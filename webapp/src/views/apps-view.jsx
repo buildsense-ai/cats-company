@@ -127,6 +127,10 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
   const title = appTitle(app);
   const iconURL = appIconURL(app) || String(agent?.avatar_url || '').trim();
   const updatedAt = formatUpdatedAt(app?.updated_at || app?.created_at);
+  // The share button copies the gateway address, which normally opens for any
+  // recipient. A private application asks for its owner on every request, so the
+  // same link only works for the person who copied it.
+  const privateApp = app?.visibility === 'private';
   return (
     <article className={`cc-app-card${app.can_manage === true ? ' is-manageable' : ''}`} key={id}>
       <button type="button" className="cc-app-card-button" onClick={() => onOpen(app)} disabled={openingID === String(app?.id || '')} aria-label={`打开应用 ${title}`}>
@@ -157,7 +161,9 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
           className="cc-app-card-external"
           onClick={() => onShare(app)}
           aria-label={shared ? `已复制 ${title} 的分享链接` : `复制 ${title} 的分享链接`}
-          title={shared ? '已复制（对方无需账号即可打开）' : '复制分享链接（对方无需账号即可打开）'}
+          title={shared
+            ? (privateApp ? '已复制（私有应用，只有你自己能打开）' : '已复制（对方无需账号即可打开）')
+            : (privateApp ? '复制分享链接（私有应用，只有你自己能打开）' : '复制分享链接（对方无需账号即可打开）')}
         >
           {shared ? <Check size={16} aria-hidden="true" /> : <Share2 size={16} aria-hidden="true" />}
         </button>

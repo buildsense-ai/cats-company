@@ -834,7 +834,11 @@ export default function CloudArtifactsPanel({
   // URL. The viewer URL carries this conversation's topic and the application's
   // owner, so a recipient is either refused (they are not in that conversation)
   // or would join a session that is not theirs. The gateway address needs no
-  // identity at all, so the recipient sees the application as a guest.
+  // identity at all, so the recipient sees a public application as a guest.
+  //
+  // A private application is the exception: the gateway asks for its owner on
+  // every request, so the same link only opens for the person who copied it.
+  // Saying otherwise would be a promise the copy cannot keep.
   const copyGatewayShareURL = async (app) => {
     const shareURL = gatewayApplicationShareURL(app);
     if (!shareURL) {
@@ -844,7 +848,12 @@ export default function CloudArtifactsPanel({
     try {
       await navigator.clipboard.writeText(shareURL);
       setCopiedShareID(app?.id || '');
-      feedback.notify({ tone: 'success', message: '分享链接已复制，对方无需账号即可打开。' });
+      feedback.notify({
+        tone: 'success',
+        message: app?.visibility === 'private'
+          ? '分享链接已复制。这是私有应用，只有你自己能打开。'
+          : '分享链接已复制，对方无需账号即可打开。',
+      });
     } catch {
       feedback.notify({ tone: 'warning', message: '复制失败，请手动复制：' + shareURL });
     }
@@ -1593,8 +1602,8 @@ export default function CloudArtifactsPanel({
                           ? '已复制 ' + (app?.title || app?.id || '') + ' 的分享链接'
                           : '复制 ' + (app?.title || app?.id || '') + ' 的分享链接'}
                         title={copiedShareID === app?.id
-                          ? '已复制（对方无需账号即可打开）'
-                          : '复制分享链接（对方无需账号即可打开）'}
+                          ? (app?.visibility === 'private' ? '已复制（只有你自己能打开）' : '已复制（对方无需账号即可打开）')
+                          : (app?.visibility === 'private' ? '复制分享链接（私有应用，只有你自己能打开）' : '复制分享链接（对方无需账号即可打开）')}
                         onClick={() => copyGatewayShareURL(app)}
                       >
                         {copiedShareID === app?.id
