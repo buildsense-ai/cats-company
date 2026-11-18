@@ -582,7 +582,9 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
   line-height: 1.6;
   transition: border-color 220ms ease;
 }
-.cc-app-editor select { appearance: none; cursor: pointer; }
+/* Keep the native dropdown arrow: it is the only affordance that says this
+   field opens a list, and the rest of the form is text inputs. */
+.cc-app-editor select { cursor: pointer; }
 .cc-app-editor textarea { resize: vertical; min-height: 100px; }
 .cc-app-editor input:focus-visible,
 .cc-app-editor select:focus-visible,
