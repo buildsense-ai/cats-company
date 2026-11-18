@@ -626,6 +626,9 @@ describe('CloudArtifactsPanel', () => {
     expect(container.querySelector('.cloud-artifacts-body.is-loading [data-loading-kind="apps"]')).not.toBeNull();
     await act(async () => { resolveApps({ apps: [] }); });
     expect(container.querySelector('.cc-loading-state')).toBeNull();
+    // The catalogue belongs to the signed-in user, not to the conversation's
+    // Agent, so an empty one is phrased that way.
+    expect(container.textContent).toContain('你还没有发布应用。');
   });
 
   test('loads conversation files without an Agent sender filter and opens the preview', async () => {
@@ -939,7 +942,7 @@ describe('CloudArtifactsPanel', () => {
     await flush();
     const frame = container.querySelector('.cloud-artifacts-gateway-frame');
     expect(frame).not.toBeNull();
-    expect(container.textContent).not.toContain('当前 Agent 暂无已发布的应用');
+    expect(container.textContent).not.toContain('你还没有发布应用。');
     expect(onWorkspacePreviewChange).toHaveBeenLastCalledWith(true);
     await act(async () => container.querySelector('[aria-label="全屏查看应用"]').click());
     expect(onToggleWorkspaceFullscreen).toHaveBeenCalledTimes(1);
@@ -1531,11 +1534,11 @@ describe('CloudArtifactsPanel', () => {
     await act(async () => rejectList(new Error('artifact_gateway_unavailable')));
     expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(container.textContent.match(/应用清单暂时不可用/g)).toHaveLength(1);
-    expect(container.textContent).not.toContain('当前 Agent 暂无已发布的应用');
+    expect(container.textContent).not.toContain('你还没有发布应用。');
 
     await act(async () => container.querySelector('[role="alert"] button').click());
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector('.cloud-artifacts-status')?.textContent).toBe('当前 Agent 暂无已发布的应用');
+    expect(container.querySelector('.cloud-artifacts-status')?.textContent).toBe('你还没有发布应用。');
     expect(container.querySelectorAll('.cloud-artifacts-status')).toHaveLength(1);
     expect(container.querySelector('.cloud-artifacts-list')).toBeNull();
   });

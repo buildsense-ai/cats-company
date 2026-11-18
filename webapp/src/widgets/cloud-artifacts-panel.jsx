@@ -368,7 +368,8 @@ export default function CloudArtifactsPanel({
   };
 
   const selectTab = (nextTab) => {
-    // 「文件」依赖 topicId；'gateway'（应用）是跨域公共只读清单，两者互不影响。
+    // 「文件」依赖 topicId；'gateway'（应用）是调用者自己（owner 维度）的应用
+    // 清单，两者互不影响。
     if (nextTab === 'files' && !topicId) return;
     if (tab === 'gateway' && nextTab !== 'gateway') {
       returnToGatewayList();
@@ -413,6 +414,10 @@ export default function CloudArtifactsPanel({
         return;
       }
       if (tab === 'gateway') {
+        // The production catalogue is owner-scoped, so the same list appears in
+        // every bot conversation; the Agent stays passed only because the
+        // development public fallback is narrowed by the publishing bot, which
+        // has no notion of the signed-in user.
         const result = await api.listArtifactApps(agentUid);
         if (!isCurrentRequest()) return;
         if (retry) clearError();
@@ -1063,7 +1068,9 @@ export default function CloudArtifactsPanel({
     : tab === 'files'
       ? '当前聊天还没有文件'
       : tab === 'gateway'
-        ? '当前 Agent 暂无已发布的应用'
+        // The catalogue belongs to the signed-in user rather than to the
+        // conversation's Agent, so an empty one is phrased that way.
+        ? '你还没有发布应用。'
         : '回收站是空的';
   const visibleCount = tab === 'files'
     ? files.length

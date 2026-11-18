@@ -113,7 +113,7 @@ describe('ArtifactQuickPicker', () => {
     await openSection(1);
     expect(panel().querySelector('[role="alert"]').textContent).toContain('应用加载失败');
     await act(async () => panel().querySelector('.cc-artifact-picker-error button').click());
-    expect(panel().textContent).toContain('这个 Agent 还没有共享应用');
+    expect(panel().textContent).toContain('你还没有共享应用');
     expect(api.listArtifactApps).toHaveBeenCalledTimes(2);
   });
 

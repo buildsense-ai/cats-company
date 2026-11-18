@@ -807,15 +807,23 @@ function artifactPublishCandidates(messages) {
 // teaching every card consumer about a second source. `kind: 'mini_app'` is what
 // the subtitle branches on to say 小应用 rather than 网页; a gateway application
 // is a running service, not a static page.
-export function gatewayAppsAsArtifacts(apps) {
+//
+// The agent on the card is the one the viewer opens the application under. An
+// application is owned by a person, not by the bot that first published it, so
+// the catalogue can return one that another of the owner's bots published. The
+// open binding follows the conversation's agent (§9.4), which the caller passes
+// in `conversationAgentUid`; without that, the first publisher would be used and
+// the sidebar would reject its own fresh binding as a mismatch.
+export function gatewayAppsAsArtifacts(apps, conversationAgentUid = 0) {
+  const scopedAgentUid = Number(conversationAgentUid);
   return (Array.isArray(apps) ? apps : []).flatMap((app) => {
     const url = String(app?.url || '').trim();
     const id = String(app?.id || '').trim();
     if (!url || !id) return [];
-    // The owning bot travels with the application so a card can hand it to the
-    // hosted viewer, which addresses applications by agent. Without it the card
-    // can only fall back to the generic file preview, which has no identity.
-    const agentUid = Number(app?.agent ?? app?.agent_uid ?? 0);
+    const appAgentUid = Number(app?.agent ?? app?.agent_uid ?? 0);
+    const agentUid = Number.isSafeInteger(scopedAgentUid) && scopedAgentUid > 0
+      ? scopedAgentUid
+      : appAgentUid;
     const urls = (Array.isArray(app?.urls) ? app.urls : [])
       .map((value) => String(value || '').trim())
       .filter(Boolean);
@@ -3115,7 +3123,10 @@ export default function MessagesView({
     let match = applicationMentionedInText(text, knownArtifactsRef.current);
     if (!match) {
       // A gateway-only application is not in the registry list, so ask the
-      // catalogue. This is one request, not a model round trip.
+      // catalogue. This is one request, not a model round trip. The platform
+      // catalogue is the user's own, so it answers the same in every bot's
+      // conversation; the agent is still passed because it narrows the
+      // development public fallback, which filters by first publisher.
       let apps = [];
       try {
         const response = await api.listArtifactApps(agentUid);
@@ -4357,7 +4368,7 @@ export default function MessagesView({
   //
   // Three things are checked before anything opens, and each one fails closed:
   // the command must name this conversation's Agent, the application must come
-  // back in that Agent's own catalogue, and each message may act only once.
+  // back in the caller's own catalogue, and each message may act only once.
   // The catalogue is the authority on the address, so nothing inside the message
   // can steer the viewer at a different origin.
   // Only identity/lifecycle changes cancel catalogue work. Clearing pending state
@@ -4387,6 +4398,9 @@ export default function MessagesView({
     setPendingAppOpenMessage(null);
     (async () => {
       try {
+        // Owner-scoped platform catalogue: the agent only narrows the
+        // development public fallback, so the lookup succeeds even for an
+        // application first published by another bot.
         const response = await api.listArtifactApps(agentUid);
         if (operation.cancelled || activeTopicRef.current !== topic
           || operation.authRevision !== getAuthRevision() || operation.token !== getToken()) return;
@@ -6324,11 +6338,20 @@ export default function MessagesView({
 
         // Promise.resolve() first: a caller or test double may return a plain
         // value rather than a promise, and calling .catch on it would throw.
+        //
+        // The platform application list is owner-scoped, not conversation-scoped:
+        // it is identical in every one of the user's bot conversations. The
+        // agent is still passed only because the development public fallback is
+        // narrowed by the bot that published the application, not by the user.
+        // It still merges into the state keyed by this conversation's agent only
+        // because the registry half of that state is agent-scoped; the key makes
+        // switching conversations refetch rather than reuse a stale registry, and
+        // cannot leak one conversation's list into another.
         const gateway = await Promise.resolve()
           .then(() => api.listArtifactApps(requestAgentUID, { signal: controller.signal }))
           .catch(() => null);
         if (!isCurrentRequest()) return;
-        const gatewayArtifacts = gatewayAppsAsArtifacts(gateway?.apps);
+        const gatewayArtifacts = gatewayAppsAsArtifacts(gateway?.apps, requestAgentUID);
         // No early return: the polling and retry scheduling below must still run.
         // Skipping it would stop the registry from refreshing at all whenever the
         // gateway had nothing to add, which is the common case.

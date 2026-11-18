@@ -69,6 +69,23 @@ describe('AppsView', () => {
     expect(isNewApplication({ id: 'missing-url' })).toBe(false);
   });
 
+  test('shows an owner-scoped application once, under the Agent that published it', async () => {
+    // Ownership is per user, so every accessible Agent answers with that person's
+    // whole catalogue. The page still asks each Agent and groups by publisher, so
+    // each card has to appear exactly once: without the dedupe the same card
+    // showed up once per Agent, and a friend's group listed applications that
+    // bots the caller cannot see had published.
+    mocks.listArtifactApps.mockImplementation(async () => ({
+      apps: [
+        { id: 'shared-board', title: '共享看板', agent: '42', url: 'https://artifact.catsco.cc/shared-board/', updated_at: '2026-09-17T08:00:00Z' },
+        { id: 'friend-board', title: '好友看板', agent: '43', url: 'https://artifact.catsco.cc/friend-board/', updated_at: '2026-09-18T08:00:00Z' },
+      ],
+    }));
+    await act(async () => { root.render(<AppsView user={{ uid: 7 }} />); });
+    expect(titles().filter((title) => title === '共享看板')).toHaveLength(1);
+    expect(titles().filter((title) => title === '好友看板')).toHaveLength(1);
+  });
+
   test('delays the loading motion for slow initial loading and replaces it with real cards', async () => {
     vi.useFakeTimers();
     let finish;

@@ -33,12 +33,17 @@ import { createArtifactTaskHost } from '../artifact-task-host';
 import { createArtifactRuntimeHost } from '../artifact-runtime-host';
 import { useFeedback } from '../components/feedback-system';
 import { clearPersistedComposerDrafts } from '../utils/composer-draft-storage';
+import { fetchWithRequestError } from '../utils/request-error';
 import { createCloudArtifactPreviewFile, previewFileDescriptor } from '../widgets/chat-message';
 import ControlledArtifactPreview from '../widgets/controlled-artifact-preview';
 import './artifact-fullscreen-viewer.css';
 
 const VIEWER_HEARTBEAT_MS = 2000;
 const VIEWER_SNAPSHOT_TIMEOUT_MS = 3000;
+// The authenticated and public guest catalogues both decorate the viewer, so a
+// gateway or platform that accepts the connection and never answers must not
+// leave the page on "connecting" forever. Match the sidebar's bound.
+const VIEWER_CATALOG_TIMEOUT_MS = 8000;
 
 // Every domain the gateway serves this application on. The listing carries one
 // address per entry, but a launch follows the domain the caller is signed in to,
@@ -60,6 +65,15 @@ function gatewayAppOrigins(app) {
 function viewerErrorMessage(error) {
   const code = String(error?.code || error?.message || error || '');
   if (code.includes('artifact_not_found')) return '这个应用已经不存在或不可访问。';
+  if (code.includes('artifact_viewer_forbidden')) {
+    return '这个应用可能是私有的，或当前账号没有访问它的权限。';
+  }
+  if (code.includes('artifact_viewer_unavailable')) {
+    return '这个应用不存在、未公开，或当前账号没有访问权限。';
+  }
+  if (code.includes('artifact_viewer_agent_mismatch')) {
+    return '这个应用与当前会话不匹配，请从原会话重新打开。';
+  }
   if (code.includes('artifact_viewer_invalid')) return '这个应用链接不完整。';
   if (code.includes('artifact_viewer_version')) return '指定的应用版本不可用。';
   if (code.includes('artifact_viewer_channel')) return '当前浏览器无法建立应用连接。';
@@ -77,7 +91,11 @@ function viewerErrorMessage(error) {
 async function loadGuestApplication(artifactId, signal) {
   for (const catalogURL of gatewayPublicCatalogURLs()) {
     try {
-      const response = await fetch(catalogURL, { credentials: 'omit', signal });
+      const response = await fetchWithRequestError(catalogURL, {
+        credentials: 'omit',
+        signal,
+        timeoutMs: VIEWER_CATALOG_TIMEOUT_MS,
+      });
       if (!response.ok) continue;
       const body = await response.json();
       const app = (Array.isArray(body?.apps) ? body.apps : [])
@@ -113,15 +131,26 @@ function GatewayApplicationViewer({ params }) {
     const controller = new AbortController();
     void Promise.all([
       api.listArtifactApps(params.agentUid),
-      api.getCloudArtifacts(params.agentUid, 'active', { signal: controller.signal }),
+      api.getCloudArtifacts(params.agentUid, 'active', {
+        signal: controller.signal,
+        timeoutMs: VIEWER_CATALOG_TIMEOUT_MS,
+      }),
     ]).then(async ([apps, registry]) => {
       if (cancelled) return;
       const app = (Array.isArray(apps?.apps) ? apps.apps : [])
         .find((item) => item?.id === params.artifactId);
       const artifact = (Array.isArray(registry?.artifacts) ? registry.artifacts : [])
         .find((item) => item?.id === params.artifactId);
-      if (!app || (artifact && Number(artifact.agent_uid) !== params.agentUid)) {
-        throw new Error('artifact_not_found');
+      if (!app) {
+        // Tag it: "not in the caller's catalogue" may still be a public address
+        // reached through a shared link, while a metadata mismatch below must
+        // stay closed. Only the former may try the guest catalogue.
+        const notFound = new Error('artifact_not_found');
+        notFound.code = 'artifact_not_found';
+        throw notFound;
+      }
+      if (artifact && Number(artifact.agent_uid) !== params.agentUid) {
+        throw new Error('artifact_viewer_agent_mismatch');
       }
       const version = Number(artifact?.publish_version);
       if (artifact && (!Number.isSafeInteger(version) || version <= 0)) throw new Error('artifact_viewer_version');
@@ -148,20 +177,29 @@ function GatewayApplicationViewer({ params }) {
       setLoaded({ file, params: { ...params, displayedVersion: version } });
     }).catch(async (e) => {
       if (cancelled) return;
-      // A shared link lands here: the recipient is not in the sharer's
-      // conversation, so the authenticated path is refused with 401/403. Only
-      // that refusal degrades to the guest view. Every other failure is a real
-      // error (wrong owner, unusable version, untrusted launch URL, missing
-      // application) and must stay closed — falling back there would show an
-      // application the caller is not entitled to.
+      // A shared link lands here. The authenticated path either refuses the
+      // recipient (401/403: not in the sharer's conversation) or, now that the
+      // catalogue is owner-scoped, answers 200 with a list that simply lacks
+      // somebody else's application. Both may try the public guest view, which
+      // is read-only and cannot see a private application: the gateway's public
+      // catalogue excludes them. Real metadata problems (wrong agent, unusable
+      // version, untrusted launch URL) keep their error and stay closed.
       const status = Number(e?.status || 0);
-      if (status === 401 || status === 403) {
+      const notFound = e?.code === 'artifact_not_found';
+      if (status === 401 || status === 403 || notFound) {
         const guest = await loadGuestApplication(params.artifactId, controller.signal);
         if (cancelled) return;
         if (guest) {
           setLoaded(guest);
           return;
         }
+        // The guest catalogue is public and excludes private applications, so
+        // nothing public to fall back to is final: say which kind of dead end it
+        // was instead of the generic failure, and do not retry the refused path.
+        if (status === 403) setError('artifact_viewer_forbidden');
+        else if (notFound) setError('artifact_viewer_unavailable');
+        else setError(String(e?.message || 'artifact_not_found'));
+        return;
       }
       setError(String(e?.message || 'artifact_not_found'));
     });

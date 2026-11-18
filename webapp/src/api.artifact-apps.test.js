@@ -19,7 +19,7 @@ describe('shared app list transport', () => {
     setToken('test-token');
     const result = await api.listArtifactApps(42);
     const [url, options] = fetchMock.mock.calls[0];
-    expect(url).toBe(development ? '/artifact-gateway/api/apps?agent=42' : '/api/artifacts/apps?agent=42');
+    expect(url).toBe(development ? '/artifact-gateway/api/apps?agent=42' : '/api/artifacts/apps');
     expect(result.apps[0].can_manage).toBe(!development);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     // The public catalog is bounded too: it is fetched while the artifact registry
@@ -38,8 +38,27 @@ describe('shared app list transport', () => {
     setToken('test-token');
     await expect(api.listArtifactApps(42)).resolves.toEqual({ apps: [{ id: 'demo' }] });
     const [url, options] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/artifacts/apps?agent=42');
+    expect(url).toBe('/api/artifacts/apps');
     expect(options.headers.Authorization).toBe('Bearer test-token');
+  });
+
+  test('the conversation agent no longer windows the owner-scoped list', async () => {
+    // Artifact ownership moved from the bot to the user, so the sidebar (and
+    // every other caller) must get the caller's own artifacts in any bot's
+    // conversation. Forwarding the conversation's agent would re-introduce the
+    // per-bot window this change removed.
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [{ id: 'demo' }] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const { api, setToken } = await import('./api');
+    setToken('test-token');
+    await expect(api.listArtifactApps(42)).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    await expect(api.listArtifactApps(43)).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    await expect(api.listArtifactApps()).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/artifacts/apps',
+      '/api/artifacts/apps',
+      '/api/artifacts/apps',
+    ]);
   });
 
   test('an older dev backend falls back to a read-only public catalog without forwarding credentials', async () => {

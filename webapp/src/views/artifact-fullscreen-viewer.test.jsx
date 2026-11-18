@@ -453,25 +453,90 @@ describe('ArtifactFullscreenViewer', () => {
     expect(mocks.createArtifactTask).not.toHaveBeenCalled();
   });
 
-  it('still fails closed when the platform refuses and the application is not public', async () => {
-    const refusal = Object.assign(new Error('forbidden'), { status: 403 });
-    mocks.listArtifactApps.mockRejectedValue(refusal);
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [] }) }));
+  it('falls back to the guest view when an owner-scoped list lacks a shared public application', async () => {
+    // Dropping ?agent= turned "the platform refuses a stranger" into "the
+    // platform returns the caller's own list", which silently lacks somebody
+    // else's application. That is not a refusal of the application's public
+    // address, so the shared-link guest view must still open.
+    mocks.listArtifactApps.mockResolvedValue({ apps: [] });
+    mocks.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
+    const catalog = { apps: [{ id: 'risk-register', title: '项目风险台账', url: 'https://artifact.catsco.cc/risk-register/' }] };
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => catalog });
+    vi.stubGlobal('fetch', fetchMock);
 
     await act(async () => {
       root.render(<ArtifactFullscreenViewer location={{ ...location, search: '?mode=gateway&topic=p2p_1_440&agent=440&artifact=risk-register' }} />);
       await flushPromises(20);
     });
 
-    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(fetchMock).toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('iframe')?.src).toBe('https://artifact.catsco.cc/risk-register/');
+    expect(container.textContent).toContain('访客');
+    expect(mocks.requestArtifactLaunch).not.toHaveBeenCalled();
+  });
+
+  it('gives up on a gateway that never answers the guest catalogue', async () => {
+    // The guest fallback is a network request too: an upstream that accepts the
+    // connection and then hangs must end in an error, not in "正在连接应用…"
+    // forever.
+    vi.useFakeTimers();
+    mocks.listArtifactApps.mockRejectedValue(Object.assign(new Error('forbidden'), { status: 403 }));
+    const fetchMock = vi.fn((url, options) => new Promise((resolve, reject) => {
+      options.signal.addEventListener('abort', () => {
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      }, { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(<ArtifactFullscreenViewer location={{ ...location, search: '?mode=gateway&topic=p2p_1_440&agent=440&artifact=risk-register' }} />);
+      await flushPromises(20);
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    // One bound per catalogue domain, then the viewer reports the final refusal.
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    vi.useRealTimers();
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('私有');
+    expect(mocks.listArtifactApps).toHaveBeenCalledTimes(1);
+  });
+
+  it('still fails closed when the platform refuses and the application is not public', async () => {
+    // A private application is absent from the gateway's public catalogue, so a
+    // refusal has no guest view to fall back to. The viewer must say so (not a
+    // white screen), ask each catalogue domain at most once, and not retry the
+    // refused authenticated path.
+    const refusal = Object.assign(new Error('forbidden'), { status: 403 });
+    mocks.listArtifactApps.mockRejectedValue(refusal);
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [] }) });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(<ArtifactFullscreenViewer location={{ ...location, search: '?mode=gateway&topic=p2p_1_440&agent=440&artifact=risk-register' }} />);
+      await flushPromises(20);
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('私有');
     expect(container.querySelector('iframe')).toBeNull();
+    expect(mocks.listArtifactApps).toHaveBeenCalledTimes(1);
+    expect(mocks.requestArtifactLaunch).not.toHaveBeenCalled();
+    const catalogueURLs = fetchMock.mock.calls.map(([url]) => url);
+    expect(new Set(catalogueURLs).size).toBe(catalogueURLs.length);
   });
 
   it.each(['wrong-agent', 'no-version', 'missing-app', 'untrusted-launch'])('fails closed for invalid gateway metadata: %s', async (problem) => {
     if (problem === 'wrong-agent' || problem === 'no-version') mocks.getCloudArtifacts.mockResolvedValue({ artifacts: [{
       id: 'risk-register', agent_uid: problem === 'wrong-agent' ? 441 : 440, publish_version: problem === 'no-version' ? 0 : 3,
     }] });
-    if (problem === 'missing-app') mocks.listArtifactApps.mockResolvedValue({ apps: [] });
+    if (problem === 'missing-app') {
+      mocks.listArtifactApps.mockResolvedValue({ apps: [] });
+      // The public catalogue has no entry either, so the guest fallback is
+      // exhausted and the viewer must fail closed.
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [] }) }));
+    }
     if (problem === 'untrusted-launch') mocks.requestArtifactLaunch.mockResolvedValue({ launch_url: 'https://untrusted.test/_launch/x' });
     await act(async () => {
       root.render(<ArtifactFullscreenViewer location={{ ...location, search: '?mode=gateway&topic=p2p_1_440&agent=440&artifact=risk-register' }} />);

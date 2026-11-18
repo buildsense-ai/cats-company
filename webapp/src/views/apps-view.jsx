@@ -341,18 +341,26 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
       const failed = new Set();
       const replaceAgentApps = (agent, result) => {
         const uid = agentUID(agent);
-        const seen = new Set();
-        const nextApps = normalizeApps(result).filter(isNewApplication).flatMap((app) => {
-          const key = String(app?.id || app?.url || '');
-          if (!key || seen.has(key)) return [];
-          seen.add(key);
-          return [{ ...app, sourceAgent: agent }];
+        setApps((previous) => {
+          const others = previous.filter((app) => agentUID(app.sourceAgent) !== uid);
+          // This page groups cards by the Agent that published them, and asks each
+          // accessible Agent in turn. The catalogue is owner scoped, so every Agent
+          // of one person answers with that person's whole list: without this the
+          // same card would appear once per Agent. A card whose publisher is in the
+          // roster therefore belongs only to that publisher's own query, and the
+          // cards other Agents already claimed are skipped so nothing shows twice.
+          const claimed = new Set(others.map((app) => String(app?.id || app?.url || '')));
+          const nextApps = normalizeApps(result).filter(isNewApplication).flatMap((app) => {
+            const publisher = String(app?.agent ?? '');
+            if (publisher && accessibleUIDs.has(publisher) && publisher !== String(uid)) return [];
+            const key = String(app?.id || app?.url || '');
+            if (!key || claimed.has(key)) return [];
+            claimed.add(key);
+            return [{ ...app, sourceAgent: agent }];
+          });
+          return [...others, ...nextApps].sort((left, right) => appTimestamp(right) - appTimestamp(left)
+            || appTitle(left).localeCompare(appTitle(right), 'zh-CN'));
         });
-        setApps((previous) => [
-          ...previous.filter((app) => agentUID(app.sourceAgent) !== uid),
-          ...nextApps,
-        ].sort((left, right) => appTimestamp(right) - appTimestamp(left)
-          || appTitle(left).localeCompare(appTitle(right), 'zh-CN')));
       };
       const loadAgentApps = async (agent) => {
         const uid = agentUID(agent);

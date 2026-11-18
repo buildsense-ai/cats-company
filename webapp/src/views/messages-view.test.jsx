@@ -11479,6 +11479,20 @@ describe('gateway applications in the artifact registry', () => {
     ]);
   });
 
+  it('addresses a merged application by the conversation agent, not the first publisher', () => {
+    // Ownership is per user, so the owner-scoped catalogue can return an
+    // application first published by another of the user's bots. The open
+    // binding follows the conversation's agent (§9.4); carrying the first
+    // publisher made the sidebar reject its own fresh binding as a mismatch and
+    // fall back to a guest view.
+    const [mapped] = gatewayAppsAsArtifacts([{
+      id: 'xiantu-ai',
+      agent: '365',
+      url: 'https://artifact.catsco.cc/xiantu-ai/',
+    }], 440);
+    expect(mapped.agent_uid).toBe(440);
+  });
+
   it('omits an owner or address list that the gateway did not supply', () => {
     // Absent is not the same as zero: inventing an owner would send the viewer to
     // an application under an account that does not own it.

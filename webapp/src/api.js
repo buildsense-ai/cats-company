@@ -1176,15 +1176,25 @@ export const api = {
       undefined,
       options,
     ),
+  // The application catalogue is owner-scoped, so the platform answer is the
+  // same in every conversation: without an agent window it returns the
+  // caller's own artifacts. The first argument is therefore never forwarded to
+  // the platform — doing so would filter the list back down to one bot, which is
+  // exactly what artifact ownership moved away from.
+  //
+  // The development public catalogue is a different list: it is the gateway's
+  // global public one, fetched without platform identity, so without an agent it
+  // would show every public application in every bot's sidebar. It stays
+  // narrowed to the conversation's bot, as it was before ownership moved.
   listArtifactApps: async (agentUid, options = {}) => {
     const agent = String(agentUid ?? '').trim();
-    const query = /^[0-9]+$/.test(agent) ? `?agent=${encodeURIComponent(agent)}` : '';
+    const devQuery = /^[0-9]+$/.test(agent) ? `?agent=${encodeURIComponent(agent)}` : '';
     const publicCatalog = async () => {
       // The caller renders other data alongside this list, so a gateway that
       // accepts the connection and then never answers must not hold that render
       // open. Bound it, and accept the caller's signal so a superseded request
       // stops waiting. A bare fetch has neither.
-      const response = await fetchWithRequestError(`${DEV_ARTIFACT_GATEWAY_BASE}/api/apps${query}`, {
+      const response = await fetchWithRequestError(`${DEV_ARTIFACT_GATEWAY_BASE}/api/apps${devQuery}`, {
         credentials: 'omit',
         signal: options.signal,
         timeoutMs: ARTIFACT_GATEWAY_TIMEOUT_MS,
@@ -1203,7 +1213,7 @@ export const api = {
       // decorates the artifact registry. The bound has to exceed the gateway's own
       // probe budget (4s, plus 3s per probe) or the client gives up on requests the
       // server is still working on — a cold list measures ~3.03s.
-      return await request('GET', `/api/artifacts/apps${query}`, undefined, {
+      return await request('GET', '/api/artifacts/apps', undefined, {
         signal: options.signal,
         timeoutMs: ARTIFACT_GATEWAY_TIMEOUT_MS,
       });
