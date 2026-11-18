@@ -1151,6 +1151,81 @@ func TestArtifactAppsLegacyEntryFallsBackToThePublishersCurrentOwner(t *testing.
 	}
 }
 
+// D5: a private artifact is the owner's alone. A friend who may query the
+// catalogue through an accessible Agent must not receive its title, description
+// or URL — the gateway refuses the page, but the metadata must not leak here.
+func TestArtifactAppsFriendListOmitsPrivateArtifacts(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(
+		artifactApp{ID: "shared", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPublic, Title: "Shared"},
+		artifactApp{ID: "secret", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPrivate, Title: "Secret title"},
+		artifactApp{ID: "legacy", Agent: "42", Title: "Legacy title"},
+	)
+	handler := gateway.handler()
+	handler.SetStore(newAppMetadataTestStore())
+
+	// User 8 is a friend of bot 42, which user 7 owns.
+	friend := httptest.NewRecorder()
+	handler.HandleApps(friend, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps?agent=42", ""))
+	if friend.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", friend.Code, friend.Body.String())
+	}
+	var friendPayload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(friend.Body.Bytes(), &friendPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(friendPayload.Apps) != 2 || friendPayload.Apps[0].ID != "shared" || friendPayload.Apps[1].ID != "legacy" {
+		t.Fatalf("friend list = %+v, want the public and legacy entries only", friendPayload.Apps)
+	}
+	for _, app := range friendPayload.Apps {
+		if app.CanManage {
+			t.Fatalf("friend gained management of %q", app.ID)
+		}
+		// An entry without a visibility field is public, not hidden.
+		if app.Visibility != artifactAppVisibilityPublic {
+			t.Fatalf("%q visibility = %q, want public", app.ID, app.Visibility)
+		}
+	}
+	if body := friend.Body.String(); strings.Contains(body, "secret") || strings.Contains(body, "Secret title") {
+		t.Fatalf("private artifact leaked through the friend window: %s", body)
+	}
+
+	// The owner's own window, even when named through one of their bots, still
+	// carries the private entry.
+	owner := httptest.NewRecorder()
+	handler.HandleApps(owner, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps?agent=42", ""))
+	if owner.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", owner.Code, owner.Body.String())
+	}
+	var ownerPayload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(owner.Body.Bytes(), &ownerPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(ownerPayload.Apps) != 3 {
+		t.Fatalf("owner window = %+v, want all three entries", ownerPayload.Apps)
+	}
+	foundPrivate := false
+	for _, app := range ownerPayload.Apps {
+		if app.ID == "secret" {
+			foundPrivate = app.Visibility == artifactAppVisibilityPrivate
+		}
+	}
+	if !foundPrivate {
+		t.Fatalf("owner window lost the private entry: %s", owner.Body.String())
+	}
+
+	// The same holds for the default, no-agent list.
+	defaultList := httptest.NewRecorder()
+	handler.HandleApps(defaultList, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps", ""))
+	if !strings.Contains(defaultList.Body.String(), `"id":"secret"`) {
+		t.Fatalf("owner's default list lost the private entry: %s", defaultList.Body.String())
+	}
+}
+
 // §12.1 10 / §9.2: a bot whose owner cannot be read cannot publish. The lookup
 // error is not treated as "no owner", because a guessed owner cannot be undone.
 func TestArtifactAppsRejectsABotWhoseOwnerCannotBeRead(t *testing.T) {

@@ -341,8 +341,9 @@ func publisherUID(caller int64, existing artifactApp, found bool) int64 {
 // handleList defaults to every application owned by the caller, whichever bot
 // published it. An explicit Agent stays available as a query window — it must be
 // the caller's own bot or an accepted friend — but it selects that person's
-// applications, not only the ones that one bot published. Filter here because
-// the authenticated gateway catalog covers every account.
+// applications, not only the ones that one bot published, and their private ones
+// stay hidden. Filter here because the authenticated gateway catalog covers
+// every account.
 func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	uid, ok := h.caller(w, r)
 	if !ok {
@@ -379,6 +380,21 @@ func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request)
 	if failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
+	}
+	if owner != targetOwner {
+		// Querying somebody else's window must not expose their private
+		// artifacts, even as metadata: D5 makes private mean the owner alone,
+		// and the gateway only refuses the page, not the catalogue entry. A
+		// legacy entry has no visibility and is public, so "not private" — not
+		// "public" — is what is kept here.
+		visible := make([]artifactApp, 0, len(apps))
+		for _, app := range apps {
+			if app.Visibility == artifactAppVisibilityPrivate {
+				continue
+			}
+			visible = append(visible, app)
+		}
+		apps = visible
 	}
 	if failure := h.decorateApps(r.Context(), owner, targetOwner, apps); failure != nil {
 		writeArtifactAppsFailure(w, failure)
