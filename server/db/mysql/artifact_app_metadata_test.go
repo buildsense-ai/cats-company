@@ -3,10 +3,12 @@ package mysql
 import (
 	"context"
 	"fmt"
-	"github.com/openchat/openchat/server/store"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/openchat/openchat/server/store"
 )
 
 func TestMySQLArtifactAppMetadataPersistence(t *testing.T) {
@@ -24,8 +26,9 @@ func TestMySQLArtifactAppMetadataPersistence(t *testing.T) {
 	}
 	ctx := context.Background()
 	id := fmt.Sprintf("metadata-%d", time.Now().UnixNano())
-	original := store.ArtifactAppMetadata{AppID: id, AgentUID: 42, CreatorUID: 8, Title: "Initial"}
-	defer db.DeleteArtifactAppMetadata(ctx, 42, id)
+	const ownerUID, otherOwnerUID, firstAgentUID, secondAgentUID int64 = 42, 43, 100, 101
+	original := store.ArtifactAppMetadata{AppID: id, AgentUID: firstAgentUID, OwnerUID: ownerUID, CreatorUID: 8, Title: "Initial"}
+	defer db.DeleteArtifactAppMetadata(ctx, ownerUID, id)
 	if err := db.EnsureArtifactAppMetadata(ctx, original); err != nil {
 		t.Fatal(err)
 	}
@@ -35,47 +38,91 @@ func TestMySQLArtifactAppMetadataPersistence(t *testing.T) {
 	if err := db.UpdateArtifactAppMetadata(ctx, edited); err != nil {
 		t.Fatal(err)
 	}
-	// A republish (or a racing initialization) cannot replace attribution or edits.
-	original.CreatorUID = 7
-	if err := db.EnsureArtifactAppMetadata(ctx, original); err != nil {
+	// A republish from another bot of the same owner (D3) cannot replace
+	// provenance or edits: the row is keyed by owner_uid, agent_uid stays the
+	// first publisher.
+	republished := original
+	republished.AgentUID = secondAgentUID
+	republished.CreatorUID = 7
+	republished.Title = "Republished"
+	if err := db.EnsureArtifactAppMetadata(ctx, republished); err != nil {
 		t.Fatal(err)
 	}
-	items, err := db.ListArtifactAppMetadata(ctx, 42)
+	items, err := db.ListArtifactAppMetadata(ctx, ownerUID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := items[id]
-	if got.CreatorUID != 8 || got.Title != "Edited" || got.Description != edited.Description || got.IconURL != edited.IconURL {
+	if got.AgentUID != firstAgentUID || got.OwnerUID != ownerUID || got.CreatorUID != 8 || got.Title != "Edited" || got.Description != edited.Description || got.IconURL != edited.IconURL {
 		t.Fatalf("lost metadata: %+v", got)
 	}
-	// Agent scope is enforced even if a caller passes a real app ID.
-	wrong := edited
-	wrong.AgentUID = 43
-	if err := db.EnsureArtifactAppMetadata(ctx, wrong); err == nil {
-		t.Fatal("cross-Agent initialization accepted")
-	}
-	if err := db.UpdateArtifactAppMetadata(ctx, wrong); err == nil {
-		t.Fatal("cross-Agent update accepted")
-	}
-	if err := db.DeleteArtifactAppMetadata(ctx, 43, id); err != nil {
+	// The store is keyed by owner, not by agent: asking with the agent UID gets
+	// nothing even though that agent published the app.
+	byAgent, err := db.ListArtifactAppMetadata(ctx, firstAgentUID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	items, err = db.ListArtifactAppMetadata(ctx, 42)
+	if _, exists := byAgent[id]; exists {
+		t.Fatal("metadata list is still keyed by agent_uid")
+	}
+	// Owner scope is enforced even if a caller passes a real app ID.
+	wrong := edited
+	wrong.OwnerUID = otherOwnerUID
+	if err := db.EnsureArtifactAppMetadata(ctx, wrong); err == nil {
+		t.Fatal("cross-owner initialization accepted")
+	}
+	if err := db.UpdateArtifactAppMetadata(ctx, wrong); err == nil {
+		t.Fatal("cross-owner update accepted")
+	}
+	if err := db.DeleteArtifactAppMetadata(ctx, otherOwnerUID, id); err != nil {
+		t.Fatal(err)
+	}
+	items, err = db.ListArtifactAppMetadata(ctx, ownerUID)
 	if err != nil || items[id].Title != "Edited" {
-		t.Fatalf("cross-Agent deletion changed app: %+v %v", items, err)
+		t.Fatalf("cross-owner deletion changed app: %+v %v", items, err)
 	}
 	// Saving an identical form works with MySQL's zero affected-row behavior too.
 	if err := db.UpdateArtifactAppMetadata(ctx, edited); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.DeleteArtifactAppMetadata(ctx, 42, id); err != nil {
+	if err := db.DeleteArtifactAppMetadata(ctx, ownerUID, id); err != nil {
 		t.Fatal(err)
 	}
-	items, err = db.ListArtifactAppMetadata(ctx, 42)
+	items, err = db.ListArtifactAppMetadata(ctx, ownerUID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, exists := items[id]; exists {
 		t.Fatal("metadata not removed")
+	}
+}
+
+// The startup path adds owner_uid on every boot while the numbered migration
+// runs once; both must describe the same column and index.
+func TestMySQLArtifactAppMetadataOwnerMigrationMirrorsStartup(t *testing.T) {
+	up, err := os.ReadFile("../migrations/mysql/000064_artifact_app_metadata_owner.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{
+		"ALTER TABLE artifact_app_metadata ADD COLUMN owner_uid BIGINT NOT NULL DEFAULT 0",
+		"CREATE INDEX idx_artifact_app_metadata_owner ON artifact_app_metadata (owner_uid)",
+		"COALESCE(c.owner_id, m.agent_uid)",
+	} {
+		if !strings.Contains(sqlStatementsOnly(string(up)), fragment) {
+			t.Fatalf("up 迁移缺 %q: %s", fragment, up)
+		}
+	}
+	down, err := os.ReadFile("../migrations/mysql/000064_artifact_app_metadata_owner.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{
+		"DROP INDEX idx_artifact_app_metadata_owner ON artifact_app_metadata",
+		"ALTER TABLE artifact_app_metadata DROP COLUMN owner_uid",
+	} {
+		if !strings.Contains(sqlStatementsOnly(string(down)), fragment) {
+			t.Fatalf("down 迁移必须可逆，缺 %q: %s", fragment, down)
+		}
 	}
 }

@@ -10,22 +10,36 @@ import (
 const createArtifactAppMetadataTable = `CREATE TABLE IF NOT EXISTS artifact_app_metadata (
  app_id VARCHAR(48) PRIMARY KEY,
  agent_uid BIGINT NOT NULL,
+ owner_uid BIGINT NOT NULL DEFAULT 0,
  creator_uid BIGINT NOT NULL DEFAULT 0,
  title VARCHAR(128) NOT NULL,
  description TEXT NOT NULL,
  icon_url TEXT NOT NULL,
- KEY idx_artifact_app_metadata_agent (agent_uid)
+ KEY idx_artifact_app_metadata_agent (agent_uid),
+ KEY idx_artifact_app_metadata_owner (owner_uid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+
+// 000064：owner_uid 让元数据按用户归属存取，agent_uid 保留为首次发布者。
+// 已存在的表不会被 CREATE TABLE IF NOT EXISTS 补列，所以启动路径要显式 ALTER；
+// MySQL 8.0 不支持 ADD COLUMN / CREATE INDEX 的 IF NOT EXISTS，重复列/索引错误
+// 由 schema.go 的 isIgnorableMigrationError 吞掉（1060/1061）。
+const migrateArtifactAppMetadataAddOwnerUID = `
+ALTER TABLE artifact_app_metadata ADD COLUMN owner_uid BIGINT NOT NULL DEFAULT 0;
+`
+
+const migrateArtifactAppMetadataOwnerIndex = `
+CREATE INDEX idx_artifact_app_metadata_owner ON artifact_app_metadata (owner_uid);
+`
 
 var _ store.ArtifactAppMetadataStore = (*Adapter)(nil)
 
-func (a *Adapter) DeleteArtifactAppMetadata(ctx context.Context, agentUID int64, id string) error {
-	_, err := a.db.ExecContext(ctx, `DELETE FROM artifact_app_metadata WHERE agent_uid = ? AND app_id = ?`, agentUID, id)
+func (a *Adapter) DeleteArtifactAppMetadata(ctx context.Context, ownerUID int64, id string) error {
+	_, err := a.db.ExecContext(ctx, `DELETE FROM artifact_app_metadata WHERE owner_uid = ? AND app_id = ?`, ownerUID, id)
 	return err
 }
 
-func (a *Adapter) ListArtifactAppMetadata(ctx context.Context, agentUID int64) (map[string]store.ArtifactAppMetadata, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT app_id, agent_uid, creator_uid, title, description, icon_url FROM artifact_app_metadata WHERE agent_uid = ?`, agentUID)
+func (a *Adapter) ListArtifactAppMetadata(ctx context.Context, ownerUID int64) (map[string]store.ArtifactAppMetadata, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT app_id, agent_uid, owner_uid, creator_uid, title, description, icon_url FROM artifact_app_metadata WHERE owner_uid = ?`, ownerUID)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +47,7 @@ func (a *Adapter) ListArtifactAppMetadata(ctx context.Context, agentUID int64) (
 	result := make(map[string]store.ArtifactAppMetadata)
 	for rows.Next() {
 		var item store.ArtifactAppMetadata
-		if err := rows.Scan(&item.AppID, &item.AgentUID, &item.CreatorUID, &item.Title, &item.Description, &item.IconURL); err != nil {
+		if err := rows.Scan(&item.AppID, &item.AgentUID, &item.OwnerUID, &item.CreatorUID, &item.Title, &item.Description, &item.IconURL); err != nil {
 			return nil, err
 		}
 		result[item.AppID] = item
@@ -43,24 +57,24 @@ func (a *Adapter) ListArtifactAppMetadata(ctx context.Context, agentUID int64) (
 
 // Initialization never overwrites provenance or edited presentation.
 func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.ArtifactAppMetadata) error {
-	_, err := a.db.ExecContext(ctx, `INSERT INTO artifact_app_metadata (app_id, agent_uid, creator_uid, title, description, icon_url) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE app_id = app_id`,
-		item.AppID, item.AgentUID, item.CreatorUID, item.Title, item.Description, item.IconURL)
+	_, err := a.db.ExecContext(ctx, `INSERT INTO artifact_app_metadata (app_id, agent_uid, owner_uid, creator_uid, title, description, icon_url) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE app_id = app_id`,
+		item.AppID, item.AgentUID, item.OwnerUID, item.CreatorUID, item.Title, item.Description, item.IconURL)
 	if err != nil {
 		return err
 	}
-	var agentUID int64
-	if err := a.db.QueryRowContext(ctx, `SELECT agent_uid FROM artifact_app_metadata WHERE app_id = ?`, item.AppID).Scan(&agentUID); err != nil {
+	var ownerUID int64
+	if err := a.db.QueryRowContext(ctx, `SELECT owner_uid FROM artifact_app_metadata WHERE app_id = ?`, item.AppID).Scan(&ownerUID); err != nil {
 		return err
 	}
-	if agentUID != item.AgentUID {
-		return fmt.Errorf("application metadata belongs to another Agent")
+	if ownerUID != item.OwnerUID {
+		return fmt.Errorf("application metadata belongs to another owner")
 	}
 	return nil
 }
 
 func (a *Adapter) UpdateArtifactAppMetadata(ctx context.Context, item store.ArtifactAppMetadata) error {
-	result, err := a.db.ExecContext(ctx, `UPDATE artifact_app_metadata SET title = ?, description = ?, icon_url = ? WHERE app_id = ? AND agent_uid = ?`,
-		item.Title, item.Description, item.IconURL, item.AppID, item.AgentUID)
+	result, err := a.db.ExecContext(ctx, `UPDATE artifact_app_metadata SET title = ?, description = ?, icon_url = ? WHERE app_id = ? AND owner_uid = ?`,
+		item.Title, item.Description, item.IconURL, item.AppID, item.OwnerUID)
 	if err != nil {
 		return err
 	}
@@ -70,7 +84,7 @@ func (a *Adapter) UpdateArtifactAppMetadata(ctx context.Context, item store.Arti
 	}
 	if count == 0 {
 		// MySQL reports zero for an unchanged row. Verify it still exists.
-		items, err := a.ListArtifactAppMetadata(ctx, item.AgentUID)
+		items, err := a.ListArtifactAppMetadata(ctx, item.OwnerUID)
 		if err != nil {
 			return err
 		}

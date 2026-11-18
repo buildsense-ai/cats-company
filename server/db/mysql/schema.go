@@ -172,6 +172,9 @@ func (a *Adapter) CreateSchema() error {
 		migrateServiceRunLedgerAddBillingState,
 		migrateServiceRunLedgerBillingStateIndex,
 		migrateServiceRunLedgerSettleIndex,
+		// 000064：artifact 元数据归属从 agent 改为 owner（数据回填只在编号迁移里）。
+		migrateArtifactAppMetadataAddOwnerUID,
+		migrateArtifactAppMetadataOwnerIndex,
 	}
 	for _, m := range migrations {
 		if _, err := a.db.Exec(m); err != nil {
