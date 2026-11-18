@@ -11506,6 +11506,18 @@ describe('gateway applications in the artifact registry', () => {
     expect(mapped).not.toHaveProperty('agent_uid');
   });
 
+  it('carries the visibility the card needs to describe its share link', () => {
+    // The card's share action copies this address. Only the gateway knows whether
+    // a recipient can open it, so `private` has to travel with the card.
+    const [secret] = gatewayAppsAsArtifacts([{ id: 'secret', url: 'https://artifact.catsco.cc/secret/', visibility: 'private' }]);
+    expect(secret.visibility).toBe('private');
+    const [open] = gatewayAppsAsArtifacts([{ id: 'open', url: 'https://artifact.catsco.cc/open/', visibility: 'public' }]);
+    expect(open.visibility).toBe('public');
+    // An older gateway sends no field at all, which must not read as either one.
+    const [legacy] = gatewayAppsAsArtifacts([{ id: 'legacy', url: 'https://artifact.catsco.cc/legacy/' }]);
+    expect(legacy).not.toHaveProperty('visibility');
+  });
+
   it('drops entries without a usable id or url instead of rendering a broken card', () => {
     expect(gatewayAppsAsArtifacts([
       { id: '', url: 'https://artifact.catsco.cc/a/' },
@@ -11553,6 +11565,21 @@ describe('gateway applications in the artifact registry', () => {
     );
     expect(merged).toHaveLength(1);
     expect(merged[0].kind).toBeUndefined();
+  });
+
+  it('lends the gateway visibility to a registry entry that owns the same address', () => {
+    // The registry half describes the same address and wins the dedupe, but it
+    // carries no visibility: only the gateway enforces it. Without this the card
+    // would fall back to "the recipient needs no account" for a private app.
+    const registry = [{ id: 'secret', url: 'https://artifact.catsco.cc/secret/' }];
+    const merged = mergeArtifactSources(
+      registry,
+      gatewayAppsAsArtifacts([{ id: 'secret', url: 'https://artifact.catsco.cc/secret/', visibility: 'private' }]),
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].visibility).toBe('private');
+    // Copy on write: the registry entry itself is not rewritten.
+    expect(registry[0].visibility).toBeUndefined();
   });
 
   it('keeps two entries when the same address is written with and without a trailing slash', () => {

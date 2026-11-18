@@ -2351,11 +2351,15 @@ function ArtifactMessageCard({ artifact, onPreviewFile, activePreviewFile, onOpe
             onClick={() => {
               // Share the gateway's public address, not the viewer URL: the
               // viewer URL carries this conversation, so a recipient cannot
-              // open it. The gateway address needs no identity.
+              // open it. The gateway address needs no identity, unless the
+              // application is private - then the gateway asks for its owner
+              // and the copied link only works for the sender.
               const shareURL = gatewayApplicationShareURL(artifact);
               if (shareURL) void sharePreviewLink({ url: shareURL, name: payload.name || '应用' });
             }}
-            title="复制分享链接（对方无需账号即可打开）"
+            title={artifact?.visibility === 'private'
+              ? '复制分享链接（私有应用，只有你自己能打开）'
+              : '复制分享链接（对方无需账号即可打开）'}
             aria-label={`复制 ${payload.name} 的分享链接`}
             type="button"
           >

@@ -834,6 +834,11 @@ export function gatewayAppsAsArtifacts(apps, conversationAgentUid = 0) {
       url,
       ...(urls.length > 0 ? { urls } : {}),
       ...(Number.isSafeInteger(agentUid) && agentUid > 0 ? { agent_uid: agentUid } : {}),
+      // The card's share action points at this address, so it has to know
+      // whether a recipient can actually open it. Only the gateway can answer:
+      // `private` means the owner alone, and the copied link then works for
+      // nobody else.
+      ...(app?.visibility === 'private' || app?.visibility === 'public' ? { visibility: app.visibility } : {}),
       updated_at: app?.updated_at ?? null,
     }];
   });
@@ -848,13 +853,28 @@ export function gatewayAppsAsArtifacts(apps, conversationAgentUid = 0) {
 // normalized URL so an entry that both sources spell the same way is not doubled.
 export function mergeArtifactSources(registryArtifacts, gatewayArtifacts) {
   const merged = [];
-  const seen = new Set();
+  const byKey = new Map();
   const registry = Array.isArray(registryArtifacts) ? registryArtifacts : [];
   const gateway = Array.isArray(gatewayArtifacts) ? gatewayArtifacts : [];
   for (const artifact of [...registry, ...gateway]) {
     const key = artifactNotificationURL(artifact?.url) || String(artifact?.id || '');
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
+    if (!key) continue;
+    const existing = byKey.get(key);
+    if (existing) {
+      // The two sources describe the same address from different angles. The
+      // registry owns the version and creator fields, the gateway owns the
+      // visibility it enforces, so a registry entry that wins the dedupe still
+      // has to inherit the one field only the gateway can answer. Copy on write:
+      // a card that needs no filling in keeps its identity.
+      if (existing.visibility === undefined && artifact.visibility !== undefined) {
+        const index = merged.indexOf(existing);
+        const filled = { ...existing, visibility: artifact.visibility };
+        merged[index] = filled;
+        byKey.set(key, filled);
+      }
+      continue;
+    }
+    byKey.set(key, artifact);
     merged.push(artifact);
   }
   return merged;
