@@ -350,11 +350,29 @@ describe('AppsView', () => {
     });
     await act(async () => { Simulate.change(dialog.querySelector('input[type="file"]'), { target: { files: [new File(['image'], 'icon.png', { type: 'image/png' })], value: 'icon.png' } }); });
     await act(async () => { Simulate.submit(dialog.querySelector('form')); });
-    expect(mocks.updateArtifactApp).toHaveBeenCalledWith('saturday-demo', { title: '订单工作台', description: '共享订单', icon_url: '/uploads/icon.png' });
+    expect(mocks.updateArtifactApp).toHaveBeenCalledWith('saturday-demo', { title: '订单工作台', description: '共享订单', icon_url: '/uploads/icon.png', visibility: 'public' });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(titles()).toContain('订单工作台');
     expect(container.querySelector('.is-manageable .cc-app-card-avatar img').getAttribute('src')).toBe('/uploads/icon.png');
     expect(mocks.requestArtifactLaunch).not.toHaveBeenCalled();
+  });
+
+  test('lets the owner pick who can open the application and stops promising a shared link works', async () => {
+    mocks.updateArtifactApp.mockResolvedValue({
+      id: 'saturday-demo', title: 'Saturday 演示应用', visibility: 'private', can_manage: true,
+    });
+    const dialog = await openEditor();
+    const select = dialog.querySelector('select');
+    // An application published before visibility existed is public, which is how
+    // the gateway serves it.
+    expect(select.value).toBe('public');
+    await act(async () => { Simulate.change(select, { target: { value: 'private' } }); });
+    expect(dialog.textContent).toContain('只有你的账号能打开它');
+    await act(async () => { Simulate.submit(dialog.querySelector('form')); });
+    expect(mocks.updateArtifactApp).toHaveBeenCalledWith('saturday-demo', expect.objectContaining({ visibility: 'private' }));
+    // The saved card keeps the new audience, so its share label has to follow.
+    expect(container.querySelector('button[aria-label^="复制 Saturday 演示应用"]').getAttribute('title'))
+      .toContain('私有应用');
   });
 
   test('keeps edits after a failed save and permits retry without optimistic success', async () => {

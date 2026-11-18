@@ -9,6 +9,9 @@ export default function AppMetadataEditor({ app, onClose, onSaved }) {
   const [title, setTitle] = useState(app.title || app.name || app.id);
   const [description, setDescription] = useState(app.description || '');
   const [iconURL, setIconURL] = useState(app.icon_url || '');
+  // An application written before visibility existed is public: that is how the
+  // gateway serves an entry with no owner or no visibility field.
+  const [visibility, setVisibility] = useState(app.visibility === 'private' ? 'private' : 'public');
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
@@ -54,7 +57,7 @@ export default function AppMetadataEditor({ app, onClose, onSaved }) {
     setError('');
     try {
       const updated = await api.updateArtifactApp(app.id, {
-        title: title.trim(), description: description.trim(), icon_url: iconURL,
+        title: title.trim(), description: description.trim(), icon_url: iconURL, visibility,
       });
       if (activeRef.current) onSaved(updated);
     } catch (failure) {
@@ -74,7 +77,7 @@ export default function AppMetadataEditor({ app, onClose, onSaved }) {
           <h2 id="cc-app-editor-title">编辑应用信息</h2>
           <button type="button" className="cc-app-editor-close" aria-label="关闭编辑" onClick={close} disabled={busy}><X size={18} /></button>
         </header>
-        <p className="cc-app-editor-hint">保存后，所有人看到的应用信息会同步更新。</p>
+        <p className="cc-app-editor-hint">保存后，应用信息会立即更新。</p>
         <form onSubmit={save}>
           <div className="cc-app-editor-avatar-row">
             <span className="cc-app-card-avatar" aria-hidden="true">{iconURL ? <img src={iconURL} alt="" /> : <AppWindow size={22} />}</span>
@@ -84,6 +87,17 @@ export default function AppMetadataEditor({ app, onClose, onSaved }) {
           </div>
           <label>名称<input ref={titleRef} value={title} onChange={(event) => setTitle(event.target.value)} maxLength={128} required disabled={busy} /></label>
           <label>介绍<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} rows={4} placeholder="这个应用可以帮助大家做什么？" disabled={busy} /></label>
+          <label>谁能打开
+            <select value={visibility} onChange={(event) => setVisibility(event.target.value)} disabled={busy}>
+              <option value="public">拿到链接的人都能打开</option>
+              <option value="private">只有我自己</option>
+            </select>
+          </label>
+          <p className="cc-app-editor-hint is-inline">
+            {visibility === 'private'
+              ? '保存后只有你的账号能打开它，分享出去的链接对别人无效。'
+              : '应用地址公开可访问，分享链接对拿到的人有效。'}
+          </p>
           {error && <p className="cc-app-editor-error" role="alert">{error}</p>}
           <footer>
             <button type="button" onClick={close} disabled={busy}>取消</button>
