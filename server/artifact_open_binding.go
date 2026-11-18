@@ -255,7 +255,22 @@ func (h *ArtifactOpenBindingHandler) authorizedApp(r *http.Request, appID string
 	if err != nil {
 		return artifactApp{}, http.StatusBadGateway, "artifact_gateway_unavailable"
 	}
-	if !found || app.Agent != strconv.FormatInt(agentUID, 10) {
+	if !found {
+		return artifactApp{}, http.StatusForbidden, "artifact_app_not_authorized"
+	}
+	// Permission follows the person, not the first publisher: a conversation
+	// with any bot of the owner may open that owner's applications (§9.4).
+	// Comparing app.Agent with this conversation's agent is what made an app
+	// published through a second bot impossible to open from the first.
+	callerOwner, err := h.apps.ownerFor(r.Context(), agentUID)
+	if err != nil {
+		return artifactApp{}, http.StatusServiceUnavailable, "artifact_open_binding_unavailable"
+	}
+	appOwner, err := h.apps.appOwner(r.Context(), app)
+	if err != nil {
+		return artifactApp{}, http.StatusServiceUnavailable, "artifact_open_binding_unavailable"
+	}
+	if appOwner != callerOwner {
 		return artifactApp{}, http.StatusForbidden, "artifact_app_not_authorized"
 	}
 	// All advertised URLs must be exact configured gateway app roots. A prefix

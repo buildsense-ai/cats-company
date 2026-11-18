@@ -75,8 +75,9 @@ const (
 // registered gateway application. The gateway, not the caller, is the only
 // place this can be answered from.
 type GatewayAnnotationsAppResolver interface {
-	// GatewayAppOwner returns the owning account id (as stored by the
-	// gateway, e.g. "usr7") of one registered application.
+	// GatewayAppOwner returns the owning account id of one registered
+	// application: the stored owner when the gateway entry records one,
+	// otherwise its first publisher (a legacy entry).
 	GatewayAppOwner(ctx context.Context, appID string) (owner string, found bool, err error)
 }
 
@@ -905,10 +906,11 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 	return next, nil
 }
 
-// gatewayAnnotationsAppAuthorized answers whether appID belongs to the agent
-// or the acting account, per the gateway's own registry. The resolver is the
+// gatewayAnnotationsAppAuthorized answers whether appID belongs to the owner of
+// this conversation's Agent, per the gateway's own registry. The resolver is the
 // same trusted platform path artifact_apps.go uses, so the answer never comes
-// from the message itself.
+// from the message itself. A legacy entry records no owner and answers with its
+// first publisher, which keeps the original agent match as the fallback (§8.5).
 func (h *Hub) gatewayAnnotationsAppAuthorized(agentUID int64, appID string) error {
 	if h == nil || h.gatewayAnnotationAppResolver == nil {
 		return errors.New("gateway_annotations: gateway app registry is not available")
@@ -922,6 +924,13 @@ func (h *Hub) gatewayAnnotationsAppAuthorized(agentUID int64, appID string) erro
 	if !found {
 		return errors.New("gateway_annotations.app_id does not name a registered gateway application")
 	}
+	// The app belongs to a person, and so does the conversation's Agent: any of
+	// that person's bots may open it, not only the bot that published it (§9.4).
+	if agentOwner, err := artifactOwnerFor(h.db, agentUID); err == nil && owner == strconv.FormatInt(agentOwner, 10) {
+		return nil
+	}
+	// The first publisher itself still matches a legacy entry, and an owner
+	// lookup failure has already narrowed this to the agent-only fallback.
 	if owner == strconv.FormatInt(agentUID, 10) {
 		return nil
 	}

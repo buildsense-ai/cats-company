@@ -1206,14 +1206,50 @@ func TestTransientPayloadsWithAnnotationsAreRejected(t *testing.T) {
 
 func TestArtifactAppsGatewayAppOwner(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)
-	gateway.setApps(artifactApp{ID: "board", Agent: "9"}, artifactApp{ID: "docs", Agent: "11"})
+	gateway.setApps(
+		artifactApp{ID: "owned", Agent: "9", OwnerUID: "7"},
+		artifactApp{ID: "legacy", Agent: "9"},
+	)
 	handler := gateway.handler()
 
-	if owner, found, err := handler.GatewayAppOwner(context.Background(), "board"); err != nil || !found || owner != "9" {
-		t.Fatalf("owner=(%q,%v,%v), want (9,true,nil)", owner, found, err)
+	if owner, found, err := handler.GatewayAppOwner(context.Background(), "owned"); err != nil || !found || owner != "7" {
+		t.Fatalf("owner=(%q,%v,%v), want (7,true,nil)", owner, found, err)
+	}
+	// A legacy entry has no owner to report; its first publisher is the only
+	// identity the read paths use either.
+	if owner, found, err := handler.GatewayAppOwner(context.Background(), "legacy"); err != nil || !found || owner != "9" {
+		t.Fatalf("legacy owner=(%q,%v,%v), want (9,true,nil)", owner, found, err)
 	}
 	if _, found, _ := handler.GatewayAppOwner(context.Background(), "missing"); found {
 		t.Fatal("an unknown app must not resolve")
+	}
+}
+
+// §12.1 2 / §9.4: annotations from a conversation with the owner's second bot
+// are authorized for an app the first bot published. The publishing agent used
+// to be the comparison, which made that case impossible.
+func TestGatewayAnnotationsAuthorizeThroughTheOwnerNotThePublisher(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7"})
+	handler := gateway.handler()
+	handler.SetStore(&agentTestStore{
+		users: map[int64]*types.User{
+			7:  {ID: 7},
+			9:  {ID: 9, AccountType: types.AccountBot},
+			42: {ID: 42, AccountType: types.AccountBot},
+		},
+		owners: map[int64]int64{9: 7, 42: 7},
+	})
+	storeData := &gatewayAnnotationFakeStore{
+		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
+		botOwners: map[int64]int64{9: 7},
+	}
+	hub := newAnnotationHub(t, storeData, handler)
+
+	if _, err := hub.validateGatewayAnnotationsMetadata(7, "p2p_7_9", map[string]interface{}{
+		"gateway_annotations": gatewayAnnotationRequest("board", 9.0, nil),
+	}); err != nil {
+		t.Fatalf("an app published by another bot of the owner was rejected: %v", err)
 	}
 }
 

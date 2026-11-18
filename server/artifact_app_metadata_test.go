@@ -24,39 +24,50 @@ type appMetadataTestStore struct {
 func newAppMetadataTestStore() *appMetadataTestStore {
 	return &appMetadataTestStore{
 		agentTestStore: &agentTestStore{
-			users:       map[int64]*types.User{7: {ID: 7}, 8: {ID: 8}, 9: {ID: 9}, 42: {ID: 42, AccountType: types.AccountBot}},
+			users:       map[int64]*types.User{7: {ID: 7}, 8: {ID: 8}, 9: {ID: 9}, 99: {ID: 99}, 42: {ID: 42, AccountType: types.AccountBot}},
 			owners:      map[int64]int64{42: 7},
 			friendPairs: map[string]bool{agentPairKey(8, 42): true, agentPairKey(9, 42): true},
 		},
 		items: map[string]store.ArtifactAppMetadata{},
 	}
 }
-func (s *appMetadataTestStore) ListArtifactAppMetadata(_ context.Context, agent int64) (map[string]store.ArtifactAppMetadata, error) {
+
+// ListArtifactAppMetadata and DeleteArtifactAppMetadata are keyed by owner, and
+// Ensure/Update match rows by owner_uid, mirroring the SQL stores (§14.7).
+func (s *appMetadataTestStore) ListArtifactAppMetadata(_ context.Context, owner int64) (map[string]store.ArtifactAppMetadata, error) {
 	if s.fail {
 		return nil, errors.New("offline")
 	}
 	result := map[string]store.ArtifactAppMetadata{}
 	for id, item := range s.items {
-		if item.AgentUID == agent {
+		if item.OwnerUID == owner {
 			result[id] = item
 		}
 	}
 	return result, nil
 }
 func (s *appMetadataTestStore) EnsureArtifactAppMetadata(_ context.Context, item store.ArtifactAppMetadata) error {
-	if _, exists := s.items[item.AppID]; !exists {
-		s.items[item.AppID] = item
+	if existing, exists := s.items[item.AppID]; exists {
+		if existing.OwnerUID != item.OwnerUID {
+			return errors.New("application metadata belongs to another owner")
+		}
+		return nil
 	}
+	s.items[item.AppID] = item
 	return nil
 }
 func (s *appMetadataTestStore) UpdateArtifactAppMetadata(_ context.Context, item store.ArtifactAppMetadata) error {
-	item.CreatorUID = s.items[item.AppID].CreatorUID
+	existing, exists := s.items[item.AppID]
+	if !exists || existing.OwnerUID != item.OwnerUID {
+		return errors.New("application metadata not found")
+	}
+	item.CreatorUID = existing.CreatorUID
 	s.items[item.AppID] = item
 	return nil
 }
 
-func (s *appMetadataTestStore) DeleteArtifactAppMetadata(_ context.Context, uid int64, id string) error {
-	if s.items[id].AgentUID == uid {
+func (s *appMetadataTestStore) DeleteArtifactAppMetadata(_ context.Context, owner int64, id string) error {
+	if s.items[id].OwnerUID == owner {
 		delete(s.items, id)
 	}
 	return nil
@@ -76,13 +87,20 @@ func TestArtifactAppMetadataPermissionsAndSharedRead(t *testing.T) {
 		uid     int64
 		allowed bool
 	}{
-		{"agent owner", 7, true}, {"creator", 8, true}, {"friend", 9, false}, {"publishing bot", 42, false}, {"stranger", 99, false},
+		// Management is the owner's alone. A friend, a creator who is not the
+		// owner, and a stranger all lose the old agent/creator grants (§5 #5).
+		{"owner", 7, true},
+		{"creator", 8, false},
+		{"friend", 9, false},
+		// A bot acts for its owner, so the publishing bot reaches the same owner.
+		{"publishing bot", 42, true},
+		{"stranger", 99, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := newArtifactAppsGateway(t)
 			gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Original"})
 			db := newAppMetadataTestStore()
-			db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, CreatorUID: 8, Title: "Original"}
+			db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 7, CreatorUID: 8, Title: "Original"}
 			handler := gateway.handler()
 			handler.SetStore(db)
 			response := httptest.NewRecorder()
@@ -274,5 +292,72 @@ func TestArtifactAppDirectHumanPublicationAndLegacyDeleteCleanup(t *testing.T) {
 	}
 	if _, exists := db.items["human-app"]; exists {
 		t.Fatal("deleted application's provenance would leak into a new app with the same ID")
+	}
+}
+
+// T7: visibility is an owner-only setting and it has to reach the gateway, which
+// is what actually enforces private. A presentation-only edit must stay local,
+// so the gateway write happens only when the value changes.
+func TestArtifactAppPatchChangesVisibilityThroughTheGateway(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPublic, Title: "Board"})
+	handler := gateway.handler()
+	handler.SetStore(newAppMetadataTestStore())
+
+	private := httptest.NewRecorder()
+	handler.HandleApps(private, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board",
+		`{"title":"Board","visibility":"private"}`))
+	if private.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", private.Code, private.Body.String())
+	}
+	var updated artifactApp
+	if err := json.Unmarshal(private.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Visibility != artifactAppVisibilityPrivate {
+		t.Fatalf("visibility = %q, want private", updated.Visibility)
+	}
+	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
+	if forwarded["visibility"] != artifactAppVisibilityPrivate || forwarded["ownerUid"] != "7" || forwarded["agent"] != "42" || forwarded["id"] != "board" {
+		t.Fatalf("forwarded visibility change = %v", forwarded)
+	}
+
+	// An unknown mode is refused before anything is written.
+	before := len(gateway.recorded())
+	invalid := httptest.NewRecorder()
+	handler.HandleApps(invalid, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board",
+		`{"title":"Board","visibility":"everyone"}`))
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", invalid.Code, invalid.Body.String())
+	}
+	if calls := gateway.recorded()[before:]; len(calls) != 1 || calls[0].method != http.MethodGet {
+		t.Fatalf("invalid visibility wrote to the gateway: %+v", calls)
+	}
+
+	// Only the owner may change it.
+	other := httptest.NewRecorder()
+	handler.HandleApps(other, artifactAppsRequest(8, http.MethodPatch, "/api/artifacts/apps/board",
+		`{"title":"Board","visibility":"private"}`))
+	if other.Code != http.StatusForbidden {
+		t.Fatalf("non-owner status = %d, want 403", other.Code)
+	}
+}
+
+func TestArtifactAppPatchWithoutVisibilityKeepsTheGatewayUntouched(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPrivate, Title: "Board"})
+	handler := gateway.handler()
+	handler.SetStore(newAppMetadataTestStore())
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board",
+		`{"title":"Renamed"}`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	for _, call := range gateway.recorded() {
+		if call.method != http.MethodGet {
+			t.Fatalf("presentation edit mutated the gateway: %+v", call)
+		}
 	}
 }

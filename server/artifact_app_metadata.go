@@ -3,10 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -39,12 +39,16 @@ func (h *ArtifactAppsHandler) findApp(ctx context.Context, id string) (artifactA
 
 // A bot supplies the original request message, never an arbitrary creator UID.
 // Legacy applications keep unknown provenance rather than being claimed on edit.
-func (h *ArtifactAppsHandler) prepareMetadata(ctx context.Context, uid int64, request artifactAppRequest, existing artifactApp, found bool) *artifactAppsFailure {
+// Ownership and authorship are separate facts: the artifact belongs to the
+// caller's owner, while the creator is the human who asked for the publication
+// in that conversation. The two differ when a friend publishes through somebody
+// else's bot (§9.3), so neither can be derived from the other.
+func (h *ArtifactAppsHandler) prepareMetadata(ctx context.Context, uid, owner int64, request artifactAppRequest, existing artifactApp, found bool) *artifactAppsFailure {
 	metadata, ok := h.db.(store.ArtifactAppMetadataStore)
 	if !ok {
 		return nil
 	}
-	items, err := metadata.ListArtifactAppMetadata(ctx, uid)
+	items, err := metadata.ListArtifactAppMetadata(ctx, owner)
 	if err != nil {
 		return appMetadataFailure()
 	}
@@ -90,47 +94,46 @@ func (h *ArtifactAppsHandler) prepareMetadata(ctx context.Context, uid int64, re
 	}
 	// Reserve once before publishing so retries cannot change the initiator, even
 	// if publishing succeeds but its response is lost. Content retries preserve it.
-	if err := metadata.EnsureArtifactAppMetadata(ctx, store.ArtifactAppMetadata{AppID: id, AgentUID: uid, CreatorUID: creator, Title: title, Description: existing.Description, IconURL: existing.IconURL}); err != nil {
+	// agent_uid records the first publisher: a retry through another one of the
+	// owner's bots must not take authorship away from the bot that started it.
+	if err := metadata.EnsureArtifactAppMetadata(ctx, store.ArtifactAppMetadata{AppID: id, AgentUID: publisherUID(uid, existing, found), OwnerUID: owner, CreatorUID: creator, Title: title, Description: existing.Description, IconURL: existing.IconURL}); err != nil {
 		return appMetadataFailure()
 	}
 	return nil
 }
 
-func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, caller, agentUID int64, apps []artifactApp) *artifactAppsFailure {
+// decorateApps merges the platform's presentation and permissions into the
+// gateway's records. viewerOwner is the caller's effective owner, ownerUID the
+// owner the listed applications belong to: they are equal for the caller's own
+// artifacts and differ when an accessible Agent is queried.
+func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, viewerOwner, ownerUID int64, apps []artifactApp) *artifactAppsFailure {
 	// Permission and provenance are platform facts, never trusted gateway fields.
 	for i := range apps {
 		apps[i].CanManage = false
 		apps[i].CreatorUID = 0
+		// A legacy gateway entry records no owner. Say so instead of filling one
+		// in: it is listed under the owner derived from its first publisher, but
+		// the empty value is what tells an operator the entry predates ownership.
+		if apps[i].Visibility == "" {
+			apps[i].Visibility = artifactAppVisibilityPublic
+		}
 	}
 	metadata, ok := h.db.(store.ArtifactAppMetadataStore)
 	if !ok {
 		return nil
 	}
-	items, err := metadata.ListArtifactAppMetadata(ctx, agentUID)
+	items, err := metadata.ListArtifactAppMetadata(ctx, ownerUID)
 	if err != nil {
 		return appMetadataFailure()
-	}
-	agent, err := h.db.GetUser(agentUID)
-	if err != nil || agent == nil {
-		return appMetadataFailure()
-	}
-	owner := int64(0)
-	if agent.AccountType == types.AccountBot {
-		owner, err = h.db.GetBotOwner(agentUID)
-		if err != nil {
-			return appMetadataFailure()
-		}
 	}
 	for i := range apps {
 		if item, exists := items[apps[i].ID]; exists {
 			apps[i].Title, apps[i].Description, apps[i].IconURL = item.Title, item.Description, item.IconURL
 			apps[i].CreatorUID = item.CreatorUID
 		}
-		apps[i].CanManage = caller != agentUID && (owner == caller || apps[i].CreatorUID == caller)
-		// Direct human publications are owned by the authenticated human.
-		if caller == agentUID && apps[i].CreatorUID == caller {
-			apps[i].CanManage = true
-		}
+		// Only the owner may manage an artifact; which bot published it and who
+		// asked for it no longer grant anything.
+		apps[i].CanManage = viewerOwner == ownerUID
 	}
 	return nil
 }
@@ -150,6 +153,10 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "artifact_app_not_found"})
 		return
 	}
+	owner, ok := h.callerOwner(w, r, uid)
+	if !ok {
+		return
+	}
 	app, found, failure := h.findApp(r.Context(), id)
 	if failure != nil {
 		writeArtifactAppsFailure(w, failure)
@@ -159,18 +166,18 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "artifact_app_not_found"})
 		return
 	}
-	agentUID, err := strconv.ParseInt(app.Agent, 10, 64)
-	if err != nil || agentUID <= 0 {
+	appOwner, err := h.appOwner(r.Context(), app)
+	if err != nil {
 		writeArtifactAppsFailure(w, appMetadataFailure())
 		return
 	}
-	apps := []artifactApp{app}
-	if failure := h.decorateApps(r.Context(), uid, agentUID, apps); failure != nil {
-		writeArtifactAppsFailure(w, failure)
+	if appOwner != owner {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "artifact_app_forbidden"})
 		return
 	}
-	if !apps[0].CanManage {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "artifact_app_forbidden"})
+	apps := []artifactApp{app}
+	if failure := h.decorateApps(r.Context(), owner, appOwner, apps); failure != nil {
+		writeArtifactAppsFailure(w, failure)
 		return
 	}
 	body, ok := readArtifactAppsBody(w, r)
@@ -179,12 +186,17 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 	}
 	// Full presentation replacement, with no tunnel or ownership fields accepted.
 	var input struct {
-		Title       string `json:"title"`
-		Description string `json:"description"`
-		IconURL     string `json:"icon_url"`
+		Title       string  `json:"title"`
+		Description string  `json:"description"`
+		IconURL     string  `json:"icon_url"`
+		Visibility  *string `json:"visibility"`
 	}
 	if json.Unmarshal(body, &input) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "artifact_request_invalid"})
+		return
+	}
+	if input.Visibility != nil && *input.Visibility != artifactAppVisibilityPublic && *input.Visibility != artifactAppVisibilityPrivate {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "artifact_app_visibility_invalid"})
 		return
 	}
 	input.Title, input.Description, input.IconURL = strings.TrimSpace(input.Title), strings.TrimSpace(input.Description), strings.TrimSpace(input.IconURL)
@@ -192,7 +204,7 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "artifact_app_metadata_invalid"})
 		return
 	}
-	item := store.ArtifactAppMetadata{AppID: id, AgentUID: agentUID, CreatorUID: apps[0].CreatorUID, Title: input.Title, Description: input.Description, IconURL: input.IconURL}
+	item := store.ArtifactAppMetadata{AppID: id, AgentUID: publisherUID(uid, app, true), OwnerUID: appOwner, CreatorUID: apps[0].CreatorUID, Title: input.Title, Description: input.Description, IconURL: input.IconURL}
 	if err := metadata.EnsureArtifactAppMetadata(r.Context(), item); err != nil {
 		writeArtifactAppsFailure(w, appMetadataFailure())
 		return
@@ -203,8 +215,42 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 	}
 	app = apps[0]
 	app.Title, app.Description, app.IconURL = input.Title, input.Description, input.IconURL
+	if input.Visibility != nil && *input.Visibility != app.Visibility {
+		if failure := h.setAppVisibility(r.Context(), app, appOwner, *input.Visibility); failure != nil {
+			writeArtifactAppsFailure(w, failure)
+			return
+		}
+		app.Visibility = *input.Visibility
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, app)
+}
+
+// setAppVisibility moves one application between public and private. The
+// gateway enforces visibility, so it has to be told through the same
+// registration endpoint that created the entry: there is no separate visibility
+// route, and the entry must keep its title, key and owner while it changes.
+func (h *ArtifactAppsHandler) setAppVisibility(ctx context.Context, app artifactApp, owner int64, visibility string) *artifactAppsFailure {
+	payload := map[string]any{
+		"id":         app.ID,
+		"title":      app.Title,
+		"agent":      app.Agent,
+		"ownerUid":   fmt.Sprint(owner),
+		"visibility": visibility,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return &artifactAppsFailure{status: http.StatusInternalServerError, value: "artifact_request_invalid"}
+	}
+	_, responseBody, failure := h.call(ctx, http.MethodPost, artifactAppsGatewayPath, encoded)
+	if failure != nil {
+		return failure
+	}
+	var registration artifactAppRegistration
+	if err := json.Unmarshal(responseBody, &registration); err != nil || registration.ID == "" {
+		return &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_gateway_unavailable"}
+	}
+	return nil
 }
 
 func validAppIconURL(value string) bool {

@@ -120,6 +120,9 @@ func newOpenBindingFixture(t *testing.T) *openBindingFixture {
 	f.appURL = f.gateway.URL + "/board/"
 	f.hub = NewHub(f.db, nil)
 	apps := &ArtifactAppsHandler{gatewayURL: f.gateway.URL, token: "control-test", httpClient: f.gateway.Client()}
+	// Binding authorization resolves the conversation's owner and the app's
+	// owner from the same account store the production handler is given.
+	apps.SetStore(f.db)
 	f.hub.SetGatewayAnnotationsAppResolver(apps)
 	messages := NewMessageHandler(f.db, f.hub)
 	f.bindings = NewArtifactOpenBindingHandler(f.hub, messages, apps)
@@ -330,7 +333,10 @@ func TestArtifactOpenBindingHTTPRejectsForeignRevokedExpiredAndChangedPermission
 			case "agent disabled":
 				f.db.users[9].State = 1
 			case "app owner changed":
+				// Move the app to a publisher owned by another person: ownership,
+				// not the publishing agent, is what the binding checks.
 				f.appOwner = "11"
+				f.db.botOwners[11] = 8
 			case "app URL changed":
 				f.appURL = "https://evil.example/board/"
 				want = 502
@@ -385,6 +391,7 @@ func TestArtifactOpenBindingHTTPLaunchPermissionAndCanonicalGateway(t *testing.T
 				want = 400
 			case "wrong app owner":
 				f.appOwner = "11"
+				f.db.botOwners[11] = 8
 			case "foreign app URL":
 				f.appURL = "https://evil.example/board/"
 				want = 502
@@ -417,6 +424,46 @@ func TestArtifactOpenBindingHTTPLaunchPermissionAndCanonicalGateway(t *testing.T
 	standalone := f.request(t, "POST", "/api/artifacts/launch", f.token, map[string]interface{}{"app": "board"}, 200)
 	if _, present := standalone["open_binding"]; present {
 		t.Fatal("identity-only launch gained annotation binding")
+	}
+}
+
+// §12.1 2 / judgment point 6: a conversation with a second bot of the same owner
+// can open an app the first one published. Comparing the publishing agent is
+// exactly what used to make that fail.
+func TestArtifactOpenBindingAuthorizesThroughTheOwnerNotThePublisher(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(
+		artifactApp{ID: "board", Agent: "42", OwnerUID: "7", URL: gateway.server.URL + "/board/"},
+		artifactApp{ID: "legacy", Agent: "43", URL: gateway.server.URL + "/legacy/"},
+		artifactApp{ID: "foreign", Agent: "42", OwnerUID: "8", URL: gateway.server.URL + "/foreign/"},
+		artifactApp{ID: "unowned", Agent: "44", URL: gateway.server.URL + "/unowned/"},
+	)
+	apps := gateway.handler()
+	apps.SetStore(&agentTestStore{
+		users: map[int64]*types.User{
+			42: {ID: 42, AccountType: types.AccountBot},
+			43: {ID: 43, AccountType: types.AccountBot},
+		},
+		owners: map[int64]int64{42: 7, 43: 7},
+	})
+	bindings := &ArtifactOpenBindingHandler{apps: apps, origins: []string{gateway.server.URL}}
+	request := artifactAppsRequest(7, http.MethodPost, "/api/artifacts/launch", "")
+
+	// The first publisher's app, opened from the second bot's conversation.
+	if _, status, msg := bindings.authorizedApp(request, "board", 43); status != 0 {
+		t.Fatalf("second bot could not open the owner's app: %d %s", status, msg)
+	}
+	// A legacy entry has no owner_uid and follows its publisher's owner.
+	if _, status, msg := bindings.authorizedApp(request, "legacy", 42); status != 0 {
+		t.Fatalf("legacy entry did not follow its owner: %d %s", status, msg)
+	}
+	// Another person's app stays out of reach.
+	if _, status, _ := bindings.authorizedApp(request, "foreign", 43); status != http.StatusForbidden {
+		t.Fatalf("foreign app status = %d, want 403", status)
+	}
+	// An owner that cannot be established fails closed instead of guessing.
+	if _, status, _ := bindings.authorizedApp(request, "unowned", 43); status != http.StatusServiceUnavailable {
+		t.Fatalf("unresolvable owner status = %d, want 503", status)
 	}
 }
 
