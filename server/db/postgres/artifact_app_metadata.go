@@ -26,6 +26,19 @@ ALTER TABLE artifact_app_metadata
     ADD COLUMN IF NOT EXISTS owner_uid BIGINT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_owner ON artifact_app_metadata (owner_uid)`
 
+// The backfill has to run at startup as well, not only inside 000081: the
+// numbered migration is an operator step, and a deploy that skips it would leave
+// every pre-existing row at owner_uid = 0. The owner's list would then stop
+// returning its own metadata, and the next publish of that app would fail the
+// ownership check in EnsureArtifactAppMetadata and answer 503. The WHERE makes
+// it a no-op once the column is filled, so it costs one indexed scan per boot.
+const migrateArtifactAppMetadataBackfillOwnerUID = `
+UPDATE artifact_app_metadata m
+SET owner_uid = COALESCE(
+    (SELECT c.owner_id FROM bot_config c WHERE c.user_id = m.agent_uid),
+    m.agent_uid)
+WHERE m.owner_uid = 0`
+
 var _ store.ArtifactAppMetadataStore = (*Adapter)(nil)
 
 func (a *Adapter) DeleteArtifactAppMetadata(ctx context.Context, ownerUID int64, id string) error {

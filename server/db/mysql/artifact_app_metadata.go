@@ -31,6 +31,20 @@ const migrateArtifactAppMetadataOwnerIndex = `
 CREATE INDEX idx_artifact_app_metadata_owner ON artifact_app_metadata (owner_uid);
 `
 
+// The backfill has to run at startup as well, not only inside 000064. MySQL is
+// outside the numbered-migration flow entirely (docs/DB_MIGRATIONS.md), so
+// without this every row created before ownership existed keeps owner_uid = 0:
+// the owner's list would stop returning its own metadata, and the next publish
+// of that app would fail the ownership check in EnsureArtifactAppMetadata and
+// answer 503. The WHERE makes it a no-op once the column is filled, so it costs
+// one indexed scan per boot.
+const migrateArtifactAppMetadataBackfillOwnerUID = `
+UPDATE artifact_app_metadata m
+LEFT JOIN bot_config c ON c.user_id = m.agent_uid
+SET m.owner_uid = COALESCE(c.owner_id, m.agent_uid)
+WHERE m.owner_uid = 0;
+`
+
 var _ store.ArtifactAppMetadataStore = (*Adapter)(nil)
 
 func (a *Adapter) DeleteArtifactAppMetadata(ctx context.Context, ownerUID int64, id string) error {

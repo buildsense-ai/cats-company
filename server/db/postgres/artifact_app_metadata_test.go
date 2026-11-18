@@ -107,6 +107,21 @@ func TestPostgresArtifactAppMetadataPersistence(t *testing.T) {
 	}
 }
 
+// The numbered migration is an operator step. A deploy that skips it must still
+// end up with a filled column, because an owner_uid of 0 hides the owner's own
+// metadata and makes the next publish of that app fail the ownership check.
+func TestPostgresArtifactAppMetadataOwnerBackfillAlsoRunsAtStartup(t *testing.T) {
+	for _, fragment := range []string{
+		"COALESCE(",
+		"FROM bot_config c WHERE c.user_id = m.agent_uid",
+		"WHERE m.owner_uid = 0",
+	} {
+		if !strings.Contains(migrateArtifactAppMetadataBackfillOwnerUID, fragment) {
+			t.Fatalf("启动回填缺 %q: %s", fragment, migrateArtifactAppMetadataBackfillOwnerUID)
+		}
+	}
+}
+
 // The startup path adds owner_uid on every boot while the numbered migration
 // runs once; both must describe the same column and index, and the migration
 // must stay idempotent because the integration suite replays every up file.

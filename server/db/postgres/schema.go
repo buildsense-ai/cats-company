@@ -51,8 +51,10 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createMessageSearchDocument,
 		createMessageSearchGrams,
 		createArtifactAppMetadataTable,
-		// 000081：artifact 元数据归属从 agent 改为 owner（数据回填只在编号迁移里）。
+		// 000081：artifact 元数据归属从 agent 改为 owner。回填在启动路径也跑一遍，
+		// 否则跳过运维迁移的部署会让存量行停在 owner_uid = 0。
 		migrateArtifactAppMetadataAddOwnerUID,
+		migrateArtifactAppMetadataBackfillOwnerUID,
 		createConversationTaskStatusesTable,
 		createConversationTaskStatusSourcesTable,
 		createConversationTaskRunsTable,

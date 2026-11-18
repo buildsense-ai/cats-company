@@ -97,6 +97,21 @@ func TestMySQLArtifactAppMetadataPersistence(t *testing.T) {
 	}
 }
 
+// The numbered migration is an operator step, and MySQL is not even in that
+// flow. A deploy must still end up with a filled column, because an owner_uid of
+// 0 hides the owner's own metadata and makes the next publish of that app fail
+// the ownership check.
+func TestMySQLArtifactAppMetadataOwnerBackfillAlsoRunsAtStartup(t *testing.T) {
+	for _, fragment := range []string{
+		"COALESCE(c.owner_id, m.agent_uid)",
+		"WHERE m.owner_uid = 0",
+	} {
+		if !strings.Contains(migrateArtifactAppMetadataBackfillOwnerUID, fragment) {
+			t.Fatalf("启动回填缺 %q: %s", fragment, migrateArtifactAppMetadataBackfillOwnerUID)
+		}
+	}
+}
+
 // The startup path adds owner_uid on every boot while the numbered migration
 // runs once; both must describe the same column and index.
 func TestMySQLArtifactAppMetadataOwnerMigrationMirrorsStartup(t *testing.T) {
