@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"path"
@@ -96,7 +97,12 @@ func (h *ArtifactAppsHandler) prepareMetadata(ctx context.Context, uid, owner in
 	// if publishing succeeds but its response is lost. Content retries preserve it.
 	// agent_uid records the first publisher: a retry through another one of the
 	// owner's bots must not take authorship away from the bot that started it.
-	if err := metadata.EnsureArtifactAppMetadata(ctx, store.ArtifactAppMetadata{AppID: id, AgentUID: publisherUID(uid, existing, found), OwnerUID: owner, CreatorUID: creator, Title: title, Description: existing.Description, IconURL: existing.IconURL}); err != nil {
+	item := store.ArtifactAppMetadata{AppID: id, AgentUID: publisherUID(uid, existing, found), OwnerUID: owner, CreatorUID: creator, Title: title, Description: existing.Description, IconURL: existing.IconURL}
+	if err := metadata.EnsureArtifactAppMetadata(ctx, item); err != nil {
+		// The conflict this reports is an operator problem, not a caller's: the
+		// row belongs to an account this publication did not resolve to. Log the
+		// two identities so it can be traced without reproducing the request.
+		log.Printf("[artifact_apps] metadata could not be reserved app=%s owner=%d agent=%d: %v", item.AppID, item.OwnerUID, item.AgentUID, err)
 		return appMetadataFailure()
 	}
 	return nil
@@ -206,6 +212,7 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 	}
 	item := store.ArtifactAppMetadata{AppID: id, AgentUID: publisherUID(uid, app, true), OwnerUID: appOwner, CreatorUID: apps[0].CreatorUID, Title: input.Title, Description: input.Description, IconURL: input.IconURL}
 	if err := metadata.EnsureArtifactAppMetadata(r.Context(), item); err != nil {
+		log.Printf("[artifact_apps] metadata could not be ensured app=%s owner=%d agent=%d: %v", item.AppID, item.OwnerUID, item.AgentUID, err)
 		writeArtifactAppsFailure(w, appMetadataFailure())
 		return
 	}

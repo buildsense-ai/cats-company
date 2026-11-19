@@ -6,11 +6,12 @@
 // structured value and as a server-composed, human-readable context block.
 //
 // The trust boundary mirrors artifact_apps.go: only the platform holds the
-// gateway control token, so app identity is resolved server-side against the
-// gateway's own registry (Agent == owning account). Client-sent agent_uid and
-// app_id claims are never trusted; agent_uid is cross-checked against the
-// topic's server-resolved Agent and app_id against the gateway app list. No
-// registry publish_version or legacy artifact registry record is involved.
+// gateway control token, so app ownership is resolved server-side against the
+// gateway's registry (owner_uid, else the platform's recorded owner, else the
+// first publisher's current owner). Client-sent agent_uid and app_id claims are
+// never trusted; agent_uid is cross-checked against the topic's server-resolved
+// Agent and app_id against the gateway app list. No registry publish_version or
+// legacy artifact registry record is involved.
 package server
 
 import (
@@ -909,8 +910,8 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 // gatewayAnnotationsAppAuthorized answers whether appID belongs to the owner of
 // this conversation's Agent, per the gateway's own registry. The resolver is the
 // same trusted platform path artifact_apps.go uses, so the answer never comes
-// from the message itself. A legacy entry records no owner and answers with its
-// first publisher, which keeps the original agent match as the fallback (§8.5).
+// from the message itself. A legacy entry answers with the ownership recorded at
+// publication, which is the same identity the read paths compare (§8.5).
 func (h *Hub) gatewayAnnotationsAppAuthorized(agentUID int64, appID string) error {
 	if h == nil || h.gatewayAnnotationAppResolver == nil {
 		return errors.New("gateway_annotations: gateway app registry is not available")
@@ -926,12 +927,13 @@ func (h *Hub) gatewayAnnotationsAppAuthorized(agentUID int64, appID string) erro
 	}
 	// The app belongs to a person, and so does the conversation's Agent: any of
 	// that person's bots may open it, not only the bot that published it (§9.4).
-	if agentOwner, err := artifactOwnerFor(h.db, agentUID); err == nil && owner == strconv.FormatInt(agentOwner, 10) {
-		return nil
+	// The resolver answers with an owner, so a failed owner lookup is a fault to
+	// refuse on rather than a reason to fall back to comparing the agent alone.
+	agentOwner, err := artifactOwnerFor(h.db, agentUID)
+	if err != nil {
+		return errors.New("gateway_annotations: the conversation's Agent has no owner")
 	}
-	// The first publisher itself still matches a legacy entry, and an owner
-	// lookup failure has already narrowed this to the agent-only fallback.
-	if owner == strconv.FormatInt(agentUID, 10) {
+	if owner == strconv.FormatInt(agentOwner, 10) {
 		return nil
 	}
 	return errors.New("gateway_annotations.app_id is not owned by this conversation's Agent")

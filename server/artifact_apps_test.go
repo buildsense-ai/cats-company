@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
 )
 
@@ -1106,8 +1107,9 @@ func TestArtifactAppsOwnershipFollowsThePublicationNotTheBot(t *testing.T) {
 	}
 }
 
-// §14.6's legacy fallback: an entry without owner_uid belongs to whoever owns
-// its first publisher now, and the next registration writes that owner down.
+// §14.6's last resort: an entry without owner_uid and with no ownership on
+// record belongs to whoever owns its first publisher now, and the next
+// registration writes that owner down.
 func TestArtifactAppsLegacyEntryFallsBackToThePublishersCurrentOwner(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)
 	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
@@ -1148,6 +1150,132 @@ func TestArtifactAppsLegacyEntryFallsBackToThePublishersCurrentOwner(t *testing.
 	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
 	if forwarded["ownerUid"] != "8" || forwarded["agent"] != "42" {
 		t.Fatalf("legacy upgrade identity = %v, want owner 8 / agent 42", forwarded)
+	}
+}
+
+// §9.1: ownership is fixed at publication. A legacy entry records no owner in
+// the gateway, so the ownership the platform recorded when it was published is
+// what it keeps — the bot moving to another account must not take it along, and
+// the new owner must be refused as a stranger rather than answered 503 for a row
+// it cannot claim.
+func TestArtifactAppsLegacyEntryKeepsTheOwnershipTheBackfillRecorded(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.owners[42] = 8 // the publishing bot has since moved to account 8
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 7, CreatorUID: 7, Title: "Legacy"}
+	handler.SetStore(db)
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"id":"board"`) {
+		t.Fatalf("the owner lost the artifact: %d %s", listed.Code, listed.Body.String())
+	}
+
+	inherited := httptest.NewRecorder()
+	handler.HandleApps(inherited, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+	if inherited.Code != http.StatusOK || strings.Contains(inherited.Body.String(), `"id":"board"`) {
+		t.Fatalf("the bot's new owner inherited the artifact: %d %s", inherited.Code, inherited.Body.String())
+	}
+
+	patch := httptest.NewRecorder()
+	handler.HandleApps(patch, artifactAppsRequest(8, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"stolen"}`))
+	if patch.Code != http.StatusForbidden {
+		t.Fatalf("patch status = %d, want 403: %s", patch.Code, patch.Body.String())
+	}
+
+	edit := httptest.NewRecorder()
+	handler.HandleApps(edit, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Renamed"}`))
+	if edit.Code != http.StatusOK {
+		t.Fatalf("owner edit status = %d, want 200: %s", edit.Code, edit.Body.String())
+	}
+}
+
+// §9.8: deleting the publishing bot must not make its artifacts disappear. The
+// bot no longer resolves at all, so only the recorded ownership can answer, and
+// the owner's other bots must still be able to manage the artifact.
+func TestArtifactAppsLegacyEntrySurvivesThePublishersDeletion(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	delete(db.users, 42)
+	db.owners[45] = 7
+	db.users[45] = &types.User{ID: 45, AccountType: types.AccountBot}
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 7, CreatorUID: 7, Title: "Legacy"}
+	handler.SetStore(db)
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(45, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"id":"board"`) {
+		t.Fatalf("the owner's remaining bot cannot see the artifact: %d %s", listed.Code, listed.Body.String())
+	}
+
+	edit := httptest.NewRecorder()
+	handler.HandleApps(edit, artifactAppsRequest(45, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Renamed"}`))
+	if edit.Code != http.StatusOK {
+		t.Fatalf("edit status = %d, want 200: %s", edit.Code, edit.Body.String())
+	}
+}
+
+// The ownership record can be unreadable while the gateway list is fine. That is
+// a fault, not "you do not own it": a single-application route must say so
+// instead of answering 404 for an artifact that is still there.
+func TestArtifactAppsSingleAppRouteReportsAnUnreadableOwnershipRecord(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 7, Title: "Legacy"}
+	db.fail = true
+	handler.SetStore(db)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/artifacts/apps/board"},
+		{http.MethodDelete, "/api/artifacts/apps/board"},
+		{http.MethodGet, "/api/artifacts/apps"},
+	} {
+		response := httptest.NewRecorder()
+		handler.HandleApps(response, artifactAppsRequest(7, tc.method, tc.path, ""))
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s %s status = %d, want 503: %s", tc.method, tc.path, response.Code, response.Body.String())
+		}
+	}
+}
+
+// Two legacy shapes that only the recorded ownership can answer: a row the
+// backfill left at zero (the publisher still decides) and an entry whose
+// publisher was never recorded at all (a hosted-node app).
+func TestArtifactAppsLegacyEntryOwnershipEdgeShapes(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(
+		artifactApp{ID: "unbackfilled", Agent: "42", Title: "No owner recorded"},
+		artifactApp{ID: "without-publisher", Agent: "", Title: "No publisher recorded"},
+	)
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.owners[42] = 7
+	db.items["unbackfilled"] = store.ArtifactAppMetadata{AppID: "unbackfilled", AgentUID: 42, OwnerUID: 0, Title: "No owner recorded"}
+	db.items["without-publisher"] = store.ArtifactAppMetadata{AppID: "without-publisher", AgentUID: 0, OwnerUID: 7, Title: "No publisher recorded"}
+	handler.SetStore(db)
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", listed.Code, listed.Body.String())
+	}
+	var payload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Apps) != 2 {
+		t.Fatalf("apps = %+v, want both legacy shapes listed for their owner", payload.Apps)
 	}
 }
 

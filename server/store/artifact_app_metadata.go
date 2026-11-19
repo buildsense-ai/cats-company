@@ -22,6 +22,13 @@ type ArtifactAppMetadata struct {
 // ArtifactAppMetadata.OwnerUID. AgentUID stays the immutable first publisher.
 type ArtifactAppMetadataStore interface {
 	ListArtifactAppMetadata(context.Context, int64) (map[string]ArtifactAppMetadata, error)
+	// ListArtifactAppMetadataByAppIDs returns the rows for these app ids. A
+	// gateway entry registered before ownership existed records no owner of its
+	// own, and these rows are the only record of who owned it when it was
+	// published: they are what keeps ownership fixed across a bot changing hands
+	// (§9.1). The catalogue read passes every legacy id at once so the check
+	// stays one query instead of one per entry.
+	ListArtifactAppMetadataByAppIDs(context.Context, []string) (map[string]ArtifactAppMetadata, error)
 	EnsureArtifactAppMetadata(context.Context, ArtifactAppMetadata) error
 	UpdateArtifactAppMetadata(context.Context, ArtifactAppMetadata) error
 	DeleteArtifactAppMetadata(context.Context, int64, string) error

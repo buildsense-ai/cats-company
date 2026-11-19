@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/openchat/openchat/server/store"
 )
@@ -63,6 +65,36 @@ func (a *Adapter) ListArtifactAppMetadata(ctx context.Context, ownerUID int64) (
 	return result, rows.Err()
 }
 
+// ListArtifactAppMetadataByAppIDs reads the rows for specific applications. The
+// ids come from the gateway catalogue; app_id is the primary key, so this is one
+// indexed read however many legacy entries the catalogue holds. The placeholder
+// list is bounded by that catalogue, which is far below the driver's limit.
+func (a *Adapter) ListArtifactAppMetadataByAppIDs(ctx context.Context, ids []string) (map[string]store.ArtifactAppMetadata, error) {
+	result := make(map[string]store.ArtifactAppMetadata, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	args := make([]any, len(ids))
+	placeholders := make([]string, len(ids))
+	for i, id := range ids {
+		args[i] = id
+		placeholders[i] = "$" + strconv.Itoa(i+1)
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT app_id, agent_uid, owner_uid, creator_uid, title, description, icon_url FROM artifact_app_metadata WHERE app_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item store.ArtifactAppMetadata
+		if err := rows.Scan(&item.AppID, &item.AgentUID, &item.OwnerUID, &item.CreatorUID, &item.Title, &item.Description, &item.IconURL); err != nil {
+			return nil, err
+		}
+		result[item.AppID] = item
+	}
+	return result, rows.Err()
+}
+
 // Initialization never overwrites provenance or edited presentation.
 func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.ArtifactAppMetadata) error {
 	_, err := a.db.ExecContext(ctx, `INSERT INTO artifact_app_metadata (app_id, agent_uid, owner_uid, creator_uid, title, description, icon_url) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (app_id) DO NOTHING`,
@@ -75,7 +107,7 @@ func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.Arti
 		return err
 	}
 	if ownerUID != item.OwnerUID {
-		return fmt.Errorf("application metadata belongs to another owner")
+		return fmt.Errorf("application metadata belongs to owner %d, not %d", ownerUID, item.OwnerUID)
 	}
 	return nil
 }

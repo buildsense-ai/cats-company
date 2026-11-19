@@ -34,6 +34,8 @@ func newAppMetadataTestStore() *appMetadataTestStore {
 
 // ListArtifactAppMetadata and DeleteArtifactAppMetadata are keyed by owner, and
 // Ensure/Update match rows by owner_uid, mirroring the SQL stores (§14.7).
+// ListArtifactAppMetadataByAppIDs reads by app id, because a legacy gateway
+// entry has no owner to look it up by.
 func (s *appMetadataTestStore) ListArtifactAppMetadata(_ context.Context, owner int64) (map[string]store.ArtifactAppMetadata, error) {
 	if s.fail {
 		return nil, errors.New("offline")
@@ -42,6 +44,21 @@ func (s *appMetadataTestStore) ListArtifactAppMetadata(_ context.Context, owner 
 	for id, item := range s.items {
 		if item.OwnerUID == owner {
 			result[id] = item
+		}
+	}
+	return result, nil
+}
+
+// ListArtifactAppMetadataByAppIDs is the read behind the legacy ownership
+// fallback; the fixture's map is already keyed by app id.
+func (s *appMetadataTestStore) ListArtifactAppMetadataByAppIDs(_ context.Context, ids []string) (map[string]store.ArtifactAppMetadata, error) {
+	if s.fail {
+		return nil, errors.New("offline")
+	}
+	result := make(map[string]store.ArtifactAppMetadata, len(ids))
+	for _, id := range ids {
+		if item, ok := s.items[strings.TrimSpace(id)]; ok {
+			result[item.AppID] = item
 		}
 	}
 	return result, nil

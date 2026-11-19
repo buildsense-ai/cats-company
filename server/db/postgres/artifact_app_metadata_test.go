@@ -66,6 +66,11 @@ func TestPostgresArtifactAppMetadataPersistence(t *testing.T) {
 	if got.AgentUID != firstAgentUID || got.OwnerUID != ownerUID || got.CreatorUID != 8 || got.Title != "Edited" || got.Description != edited.Description || got.IconURL != edited.IconURL {
 		t.Fatalf("lost metadata: %+v", got)
 	}
+	// The legacy ownership fallback reads specific rows by app id instead of by
+	// owner, and an id that has no row is simply absent from the answer.
+	if byID, err := db.ListArtifactAppMetadataByAppIDs(ctx, []string{id, "absent-" + id}); err != nil || len(byID) != 1 || byID[id].OwnerUID != ownerUID || byID[id].AgentUID != firstAgentUID || byID[id].Title != "Edited" {
+		t.Fatalf("read by app id = (%+v,%v)", byID, err)
+	}
 	// The store is keyed by owner, not by agent: asking with the agent UID gets
 	// nothing even though that agent published the app.
 	byAgent, err := db.ListArtifactAppMetadata(ctx, firstAgentUID)
