@@ -1176,6 +1176,10 @@ describe('MessagesView composer draft isolation', () => {
         await act(async () => { wsHandler({ data: request }); await flushPromises(); });
         const frame = container.querySelector('iframe');
         expect(frame).not.toBeNull();
+        // The app_open names an application this conversation's Agent is asking
+        // to open, so the lookup asks that Agent's window rather than the
+        // caller's own catalogue.
+        expect(api.listArtifactApps).toHaveBeenCalledWith(440, { agentWindow: true });
         if (index === 0) {
           residentFrame = frame;
           residentSrc = frame.src;

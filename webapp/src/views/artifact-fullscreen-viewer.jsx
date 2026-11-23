@@ -130,7 +130,10 @@ function GatewayApplicationViewer({ params }) {
     let cancelled = false;
     const controller = new AbortController();
     void Promise.all([
-      api.listArtifactApps(params.agentUid),
+      // The viewer was opened for an application in this conversation, so it
+      // asks that Agent's window; the caller's own catalogue alone would miss an
+      // application published by the person on the other side.
+      api.listArtifactApps(params.agentUid, { agentWindow: true }),
       api.getCloudArtifacts(params.agentUid, 'active', {
         signal: controller.signal,
         timeoutMs: VIEWER_CATALOG_TIMEOUT_MS,

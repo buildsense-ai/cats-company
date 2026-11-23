@@ -371,7 +371,10 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
       const loadAgentApps = async (agent) => {
         const uid = agentUID(agent);
         try {
-          const response = await api.listArtifactApps(uid);
+          // This page groups cards by the Agent that published them and asks
+          // each accessible Agent in turn, friends included: it needs that
+          // person's catalogue, not the caller's.
+          const response = await api.listArtifactApps(uid, { agentWindow: true });
           if (requestID !== appsRequestRef.current) return;
           replaceAgentApps(agent, response);
         } catch (reason) {

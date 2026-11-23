@@ -436,33 +436,46 @@ func TestArtifactOpenBindingAuthorizesThroughTheOwnerNotThePublisher(t *testing.
 		artifactApp{ID: "board", Agent: "42", OwnerUID: "7", URL: gateway.server.URL + "/board/"},
 		artifactApp{ID: "legacy", Agent: "43", URL: gateway.server.URL + "/legacy/"},
 		artifactApp{ID: "foreign", Agent: "42", OwnerUID: "8", URL: gateway.server.URL + "/foreign/"},
-		artifactApp{ID: "unowned", Agent: "44", URL: gateway.server.URL + "/unowned/"},
+		artifactApp{ID: "unowned", Agent: "45", URL: gateway.server.URL + "/unowned/"},
 	)
 	apps := gateway.handler()
 	apps.SetStore(&agentTestStore{
 		users: map[int64]*types.User{
+			7:  {ID: 7},
+			8:  {ID: 8},
 			42: {ID: 42, AccountType: types.AccountBot},
 			43: {ID: 43, AccountType: types.AccountBot},
+			44: {ID: 44, AccountType: types.AccountBot},
 		},
-		owners: map[int64]int64{42: 7, 43: 7},
+		owners: map[int64]int64{42: 7, 43: 7, 44: 8},
 	})
 	bindings := &ArtifactOpenBindingHandler{apps: apps, origins: []string{gateway.server.URL}}
 	request := artifactAppsRequest(7, http.MethodPost, "/api/artifacts/launch", "")
 
 	// The first publisher's app, opened from the second bot's conversation.
-	if _, status, msg := bindings.authorizedApp(request, "board", 43); status != 0 {
+	if _, status, msg := bindings.authorizedApp(request, "board", 43, 7); status != 0 {
 		t.Fatalf("second bot could not open the owner's app: %d %s", status, msg)
 	}
 	// A legacy entry has no owner_uid and follows its publisher's owner.
-	if _, status, msg := bindings.authorizedApp(request, "legacy", 42); status != 0 {
+	if _, status, msg := bindings.authorizedApp(request, "legacy", 42, 7); status != 0 {
 		t.Fatalf("legacy entry did not follow its owner: %d %s", status, msg)
 	}
+	// The owner opens their own app from a friend's bot conversation, which is
+	// what the sidebar lists in every conversation.
+	if _, status, msg := bindings.authorizedApp(request, "board", 44, 7); status != 0 {
+		t.Fatalf("owner could not open their own app from a friend's conversation: %d %s", status, msg)
+	}
 	// Another person's app stays out of reach.
-	if _, status, _ := bindings.authorizedApp(request, "foreign", 43); status != http.StatusForbidden {
+	if _, status, _ := bindings.authorizedApp(request, "foreign", 43, 7); status != http.StatusForbidden {
 		t.Fatalf("foreign app status = %d, want 403", status)
 	}
+	// A friend opening somebody else's app from their own conversation is still
+	// refused: the viewer's ownership does not widen the conversation's.
+	if _, status, _ := bindings.authorizedApp(request, "board", 44, 8); status != http.StatusForbidden {
+		t.Fatalf("friend opening a foreign app status = %d, want 403", status)
+	}
 	// An owner that cannot be established fails closed instead of guessing.
-	if _, status, _ := bindings.authorizedApp(request, "unowned", 43); status != http.StatusServiceUnavailable {
+	if _, status, _ := bindings.authorizedApp(request, "unowned", 45, 7); status != http.StatusServiceUnavailable {
 		t.Fatalf("unresolvable owner status = %d, want 503", status)
 	}
 }

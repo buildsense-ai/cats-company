@@ -3143,13 +3143,13 @@ export default function MessagesView({
     let match = applicationMentionedInText(text, knownArtifactsRef.current);
     if (!match) {
       // A gateway-only application is not in the registry list, so ask the
-      // catalogue. This is one request, not a model round trip. The platform
-      // catalogue is the user's own, so it answers the same in every bot's
-      // conversation; the agent is still passed because it narrows the
-      // development public fallback, which filters by first publisher.
+      // catalogue. This is one request, not a model round trip. The window is
+      // this conversation's Agent: a message in somebody else's conversation may
+      // name their application, and for the caller's own bots the window is the
+      // caller's whole catalogue anyway.
       let apps = [];
       try {
-        const response = await api.listArtifactApps(agentUid);
+        const response = await api.listArtifactApps(agentUid, { agentWindow: true });
         apps = Array.isArray(response?.apps) ? response.apps : [];
       } catch {
         return;
@@ -4418,10 +4418,11 @@ export default function MessagesView({
     setPendingAppOpenMessage(null);
     (async () => {
       try {
-        // Owner-scoped platform catalogue: the agent only narrows the
-        // development public fallback, so the lookup succeeds even for an
-        // application first published by another bot.
-        const response = await api.listArtifactApps(agentUid);
+        // The app_open names an application the conversation's Agent is asking
+        // to open, so the lookup asks that Agent's window; for the caller's own
+        // bots the window is the caller's whole catalogue, and in a friend's
+        // conversation it is the friend's visible one.
+        const response = await api.listArtifactApps(agentUid, { agentWindow: true });
         if (operation.cancelled || activeTopicRef.current !== topic
           || operation.authRevision !== getAuthRevision() || operation.token !== getToken()) return;
         const apps = Array.isArray(response?.apps) ? response.apps : [];
@@ -6359,16 +6360,15 @@ export default function MessagesView({
         // Promise.resolve() first: a caller or test double may return a plain
         // value rather than a promise, and calling .catch on it would throw.
         //
-        // The platform application list is owner-scoped, not conversation-scoped:
-        // it is identical in every one of the user's bot conversations. The
-        // agent is still passed only because the development public fallback is
-        // narrowed by the bot that published the application, not by the user.
-        // It still merges into the state keyed by this conversation's agent only
-        // because the registry half of that state is agent-scoped; the key makes
-        // switching conversations refetch rather than reuse a stale registry, and
-        // cannot leak one conversation's list into another.
+        // The application list for this conversation is that Agent's window: in
+        // the caller's own bot conversations the platform answers with the
+        // caller's whole catalogue, and in a friend's conversation with the
+        // friend's visible one, which is what a card or a mention there can name.
+        // It merges into the state keyed by this conversation's agent because the
+        // registry half of that state is agent-scoped; the key makes switching
+        // conversations refetch rather than reuse a stale registry.
         const gateway = await Promise.resolve()
-          .then(() => api.listArtifactApps(requestAgentUID, { signal: controller.signal }))
+          .then(() => api.listArtifactApps(requestAgentUID, { agentWindow: true, signal: controller.signal }))
           .catch(() => null);
         if (!isCurrentRequest()) return;
         const gatewayArtifacts = gatewayAppsAsArtifacts(gateway?.apps, requestAgentUID);

@@ -240,9 +240,9 @@ describe('AppsView', () => {
     expect(container.querySelector('.cc-agent-card')).toBeNull();
     expect(titles()).toEqual(['好友应用', 'Saturday 演示应用']);
     expect(container.querySelector('[aria-label="选择 Agent"]').textContent).toBe('全部 Agent');
-    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42');
-    expect(mocks.listArtifactApps).toHaveBeenCalledWith('43');
-    expect(mocks.listArtifactApps).not.toHaveBeenCalledWith('99');
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42', { agentWindow: true });
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('43', { agentWindow: true });
+    expect(mocks.listArtifactApps.mock.calls.map(([uid]) => uid)).not.toContain('99');
     expect(container.querySelector('.cc-app-card-heading-copy > span').textContent).toBe('开发者');
   });
 
@@ -403,7 +403,7 @@ describe('AppsView', () => {
 
     await selectAgent('中国传统文化分析顾问');
 
-    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42');
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42', { agentWindow: true });
     expect(titles()).toEqual(['Saturday 演示应用']);
 
     await act(async () => {
