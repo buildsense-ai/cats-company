@@ -18,15 +18,15 @@ const createArtifactAppMetadataTable = `CREATE TABLE IF NOT EXISTS artifact_app_
  description TEXT NOT NULL,
  icon_url TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_agent ON artifact_app_metadata (agent_uid);
-CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_owner ON artifact_app_metadata (owner_uid)`
+CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_agent ON artifact_app_metadata (agent_uid)`
 
 // 000081：owner_uid 让元数据按用户归属存取，agent_uid 保留为首次发布者。
 // 已存在的表不会被 CREATE TABLE IF NOT EXISTS 补列，所以启动路径要显式 ALTER。
+// 索引不在这条语句里：存量表在加列之前还没有 owner_uid，先建索引会报缺列，
+// 所以它单独排在回填之后（表 -> 列 -> 回填 -> 索引）。
 const migrateArtifactAppMetadataAddOwnerUID = `
 ALTER TABLE artifact_app_metadata
-    ADD COLUMN IF NOT EXISTS owner_uid BIGINT NOT NULL DEFAULT 0;
-CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_owner ON artifact_app_metadata (owner_uid)`
+    ADD COLUMN IF NOT EXISTS owner_uid BIGINT NOT NULL DEFAULT 0`
 
 // The backfill has to run at startup as well, not only inside 000081: the
 // numbered migration is an operator step, and a deploy that skips it would leave
@@ -34,12 +34,23 @@ CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_owner ON artifact_app_metad
 // returning its own metadata, and the next publish of that app would fail the
 // ownership check in EnsureArtifactAppMetadata and answer 503. The WHERE makes
 // it a no-op once the column is filled, so it costs one indexed scan per boot.
+//
+// It reads bot_config.owner_id, so schema.go runs it only after that table and
+// column exist: on a database created from scratch the statement would otherwise
+// fail to plan, and the whole startup would stop there.
 const migrateArtifactAppMetadataBackfillOwnerUID = `
 UPDATE artifact_app_metadata m
 SET owner_uid = COALESCE(
     (SELECT c.owner_id FROM bot_config c WHERE c.user_id = m.agent_uid),
     m.agent_uid)
 WHERE m.owner_uid = 0`
+
+// The index closes 000081 (table -> column -> backfill -> index). It cannot live
+// in the table constant: an existing table has no owner_uid until the ALTER runs,
+// and creating an index over a missing column aborts startup. Building it after
+// the backfill also keeps that one bulk update from maintaining it row by row.
+const migrateArtifactAppMetadataOwnerIndex = `
+CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_owner ON artifact_app_metadata (owner_uid)`
 
 var _ store.ArtifactAppMetadataStore = (*Adapter)(nil)
 

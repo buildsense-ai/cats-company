@@ -51,10 +51,8 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createMessageSearchDocument,
 		createMessageSearchGrams,
 		createArtifactAppMetadataTable,
-		// 000081：artifact 元数据归属从 agent 改为 owner。回填在启动路径也跑一遍，
-		// 否则跳过运维迁移的部署会让存量行停在 owner_uid = 0。
+		// 000081：列在这里补，回填和索引要等它读的表和列就绪，排在 bot_config 之后。
 		migrateArtifactAppMetadataAddOwnerUID,
-		migrateArtifactAppMetadataBackfillOwnerUID,
 		createConversationTaskStatusesTable,
 		createConversationTaskStatusSourcesTable,
 		createConversationTaskRunsTable,
@@ -180,6 +178,11 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		migrateMessagesAddReplyTo,
 		migrateBotConfigAddAPIKey,
 		migrateBotConfigAddOwnerID,
+		// 000081 的数据部分：回填读 bot_config.owner_id，必须排在上面的建表和加列
+		// 之后，否则空库执行到这条会因为关系不存在而中断整个建表流程；索引最后建，
+		// 和编号迁移一样是 表 -> 列 -> 回填 -> 索引。
+		migrateArtifactAppMetadataBackfillOwnerUID,
+		migrateArtifactAppMetadataOwnerIndex,
 		migrateBotConfigAddVisibility,
 		migrateBotConfigAddSkillsVisibility,
 		migrateBotConfigAddTenantName,
@@ -303,6 +306,20 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 				WHERE attrelid = 'users'::regclass AND attname = 'bot_disclose'
 				  AND attnum > 0 AND NOT attisdropped)`).Scan(&exists); err != nil {
 				return fmt.Errorf("inspect users.bot_disclose: %w", err)
+			}
+			if exists {
+				continue
+			}
+		}
+		if statement == migrateArtifactAppMetadataAddOwnerUID {
+			// Same reason as bot_disclose: an ALTER takes ACCESS EXCLUSIVE even
+			// when it changes nothing, and this one runs on every boot.
+			var exists bool
+			if err := conn.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM pg_catalog.pg_attribute
+				WHERE attrelid = 'artifact_app_metadata'::regclass AND attname = 'owner_uid'
+				  AND attnum > 0 AND NOT attisdropped)`).Scan(&exists); err != nil {
+				return fmt.Errorf("inspect artifact_app_metadata.owner_uid: %w", err)
 			}
 			if exists {
 				continue

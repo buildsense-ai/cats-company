@@ -7,9 +7,9 @@
 -- agent_uid 是 bot 账号，它的所有者就是 GetBotOwner 读的 bot_config.owner_id；
 -- bot_config 里没有对应行的历史 agent 回退到首次发布者，不猜。
 --
--- 幂等性说明：MySQL 8.0 不支持 ADD COLUMN / CREATE INDEX 的 IF NOT EXISTS，
--- 本文件与既有 mysql 迁移一样按版本表一次性执行；启动路径的幂等补齐在
--- schema.go（重复列/索引错误按 1060/1061 忽略）。
+-- 幂等性说明：MySQL 没有 migration 执行通道（scripts/db-migrate.sh 只支持
+-- PostgreSQL，也没有 migration 版本表），本文件是启动 DDL 的镜像记录，实际执行在
+-- schema.go：加列、回填、索引三条顺序一致，重复列/索引错误按 1060/1061 忽略。
 ALTER TABLE artifact_app_metadata ADD COLUMN owner_uid BIGINT NOT NULL DEFAULT 0;
 
 UPDATE artifact_app_metadata m

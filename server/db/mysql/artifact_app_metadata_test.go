@@ -146,3 +146,41 @@ func TestMySQLArtifactAppMetadataOwnerMigrationMirrorsStartup(t *testing.T) {
 		}
 	}
 }
+
+// 000064 的顺序在启动路径上也要成立：列、回填、索引；回填读 bot_config.owner_id，
+// 加列必须排在它之前。MySQL 没有编号迁移通道，启动列表就是它唯一的执行顺序。
+func TestMySQLArtifactAppMetadataStartupOrder(t *testing.T) {
+	source, err := os.ReadFile("schema.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := string(source)
+	start := strings.Index(list, "migrations := []string{")
+	if start < 0 {
+		t.Fatal("schema.go 没有 migrations 列表")
+	}
+	end := strings.Index(list[start:], "\n\t}")
+	if end < 0 {
+		t.Fatal("schema.go 的 migrations 列表没有闭合")
+	}
+	list = list[start : start+end]
+	position := func(name string) int {
+		at := strings.Index(list, "\t\t"+name+",")
+		if at < 0 {
+			t.Fatalf("启动路径没有执行 %s", name)
+		}
+		return at
+	}
+	if !(position("migrateBotConfigAddOwnerID") < position("migrateArtifactAppMetadataAddOwnerUID") &&
+		position("migrateArtifactAppMetadataAddOwnerUID") < position("migrateArtifactAppMetadataBackfillOwnerUID") &&
+		position("migrateArtifactAppMetadataBackfillOwnerUID") < position("migrateArtifactAppMetadataOwnerIndex")) {
+		t.Fatal("启动路径的 000064 顺序不对：要先有 bot_config.owner_id，再加列，再回填，最后建索引")
+	}
+	up, err := os.ReadFile("../migrations/mysql/000064_artifact_app_metadata_owner.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(sqlStatementsOnly(string(up))), " "), strings.Join(strings.Fields(migrateArtifactAppMetadataBackfillOwnerUID), " ")) {
+		t.Fatal("启动路径的回填语句与 000064 不一致")
+	}
+}

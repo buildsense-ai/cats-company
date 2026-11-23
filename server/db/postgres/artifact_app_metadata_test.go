@@ -158,8 +158,54 @@ func TestPostgresArtifactAppMetadataOwnerMigrationMirrorsStartup(t *testing.T) {
 			t.Fatalf("down 迁移必须可逆，缺 %q: %s", fragment, down)
 		}
 	}
-	if !strings.Contains(migrateArtifactAppMetadataAddOwnerUID, "ADD COLUMN IF NOT EXISTS owner_uid BIGINT NOT NULL DEFAULT 0") ||
-		!strings.Contains(migrateArtifactAppMetadataAddOwnerUID, "CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_owner") {
+	if !strings.Contains(migrateArtifactAppMetadataAddOwnerUID, "ADD COLUMN IF NOT EXISTS owner_uid BIGINT NOT NULL DEFAULT 0") {
 		t.Fatalf("启动路径 DDL 与编号迁移不一致: %s", migrateArtifactAppMetadataAddOwnerUID)
+	}
+	if !strings.Contains(migrateArtifactAppMetadataOwnerIndex, "CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_owner") {
+		t.Fatalf("启动路径索引与编号迁移不一致: %s", migrateArtifactAppMetadataOwnerIndex)
+	}
+}
+
+// 000081 的顺序在启动路径上也要成立：列、回填、索引；回填读 bot_config.owner_id，
+// 所以它还必须在 bot_config 建表和加列之后。空库执行到“关系不存在”的语句就会中断，
+// 整个建表流程连同后面的迁移都不会跑——升级路径能不能用，取决于这个顺序。
+func TestPostgresArtifactAppMetadataStartupOrder(t *testing.T) {
+	source, err := os.ReadFile("schema.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := string(source)
+	start := strings.Index(list, "statements := []string{")
+	if start < 0 {
+		t.Fatal("schema.go 没有 statements 列表")
+	}
+	end := strings.Index(list[start:], "\n\t}")
+	if end < 0 {
+		t.Fatal("schema.go 的 statements 列表没有闭合")
+	}
+	list = list[start : start+end]
+	position := func(name string) int {
+		at := strings.Index(list, "\t\t"+name+",")
+		if at < 0 {
+			t.Fatalf("启动路径没有执行 %s", name)
+		}
+		return at
+	}
+	if !(position("createBotConfigTable") < position("migrateBotConfigAddOwnerID") &&
+		position("migrateBotConfigAddOwnerID") < position("migrateArtifactAppMetadataBackfillOwnerUID") &&
+		position("migrateArtifactAppMetadataAddOwnerUID") < position("migrateArtifactAppMetadataBackfillOwnerUID") &&
+		position("migrateArtifactAppMetadataBackfillOwnerUID") < position("migrateArtifactAppMetadataOwnerIndex")) {
+		t.Fatal("启动路径的 000081 顺序不对：要先建 bot_config 与 owner_id，再加列，再回填，最后建索引")
+	}
+	// 存量表在 ALTER 之前没有 owner_uid，把索引写在建表常量里会让启动停在缺列上。
+	if strings.Contains(createArtifactAppMetadataTable, "idx_artifact_app_metadata_owner") {
+		t.Fatal("建表常量里带了 owner 索引，存量表会在加列之前就建它")
+	}
+	up, err := os.ReadFile("../migrations/postgres/000081_artifact_app_metadata_owner.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(string(up)), " "), strings.Join(strings.Fields(migrateArtifactAppMetadataBackfillOwnerUID), " ")) {
+		t.Fatal("启动路径的回填语句与 000081 不一致")
 	}
 }
