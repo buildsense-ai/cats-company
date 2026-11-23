@@ -1,9 +1,12 @@
 # Shared application management
 
 Publishing via `POST /api/artifacts/apps` remains the sharing action. Merely
-generating HTML does not add it to the catalog. Each application has one publishing
-Agent. The catalog uses existing owned/friend Agent visibility; application data
-permissions remain the application's responsibility.
+generating HTML does not add it to the catalog. An application belongs to the
+publisher's owner, not to the bot that publishes it: `owner_uid` is recorded at
+publication, while `agent` records the first publisher and never changes. A second
+bot of the same owner can publish or update an application, and the entry stays
+owned by the person; `can_manage` follows the owner. Application data permissions
+remain the application's responsibility.
 
 ## Attribution on first publication
 
@@ -35,23 +38,40 @@ retried under the same Agent and ID without overwriting this reservation.
 
 ## Shared presentation
 
-`GET /api/artifacts/apps?agent=<uid>` merges gateway app addresses with persistent
-platform metadata. Responses include `creator_uid` when known, `description`,
-`icon_url`, and a caller-specific `can_manage` flag. Treat absent `can_manage` as
-false. Never infer permission from a local Agent label or the public gateway list.
+`GET /api/artifacts/apps` lists the caller's own applications, whoever published
+them, and merges gateway app addresses with persistent platform metadata.
+`?agent=<uid>` is a query window rather than the default scope: it must be the
+caller's own bot or an accepted friend, and it then selects that person's
+applications, not only the ones that one bot published. Private entries are
+omitted when the window is not the caller's own. Responses include `creator_uid`
+when known, `description`, `icon_url`, `visibility`, and a caller-specific
+`can_manage` flag. Treat absent `can_manage` as false. Never infer permission from
+a local Agent label or the public gateway list.
 
-`PATCH /api/artifacts/apps/<id>` replaces only the presentation:
+`PATCH /api/artifacts/apps/<id>` replaces the presentation and accepts
+`visibility`:
 
 ```json
-{ "title": "订单工作台", "description": "团队订单跟进", "icon_url": "/uploads/example.png" }
+{ "title": "订单工作台", "description": "团队订单跟进", "icon_url": "/uploads/example.png", "visibility": "private" }
 ```
 
-The recorded creator and the publishing Agent's current owner may edit these
-fields. Friendship alone and the publishing bot's API key do not grant this
-permission. It does not grant tunnel rotation, app deletion or ownership transfer.
+`visibility` is `public` or `private`; omit it to keep the current value. Only the
+application's owner may edit these fields; the recorded creator, friendship and a
+bot credential that resolves to a different owner do not grant this permission. A
+caller who is not the owner gets `404 artifact_app_not_found`, the same answer as
+an unknown id, so ids cannot be probed. Editing does not grant tunnel rotation, app
+deletion or ownership transfer.
+
 Other viewers receive the same presentation on their next catalog load; already
 open pages are not pushed live updates. Uploading new HTML or registering again
 does not overwrite edited presentation. The generated HTML itself is unchanged.
+
+New publications are always `public`. Re-publishing an existing id never carries
+`visibility`, so it cannot flip a private application back to public; deleting and
+publishing again is a new entry and starts `public` again. Private means the owner
+alone: the gateway refuses the page to everyone else, a friend's `?agent=` window
+does not list it, and the owner still sees it in their own list with
+`can_manage: true`.
 
 The UI provides All / Manageable filtering plus an edit action on authorized
 cards. It introduces no deletion, unsharing, multi-Agent sharing or application
@@ -60,9 +80,26 @@ data-permission UI.
 ## Rollout and verification
 
 Both PostgreSQL and MySQL initialize `artifact_app_metadata` through `CreateSchema`.
-Deploy the backend together with the publishing integration's source-message
-fields before relying on management in the frontend. This repository change does
-not deploy the production service or update externally hosted publishing skills.
+Deploy the gateway before the platform, and deploy the backend together with the
+publishing integration's source-message fields before relying on management in the
+frontend. This repository change does not deploy the production service or update
+externally hosted publishing skills.
+
+An older gateway ignores `ownerUid` and `visibility` and serves every application
+as public, so a platform-first rollout would show an application as private while
+its URL stayed open. Rolling the gateway back has the same effect: every private
+application becomes public again, so set every private application to `public`
+explicitly first rather than let the rollback expose it silently. Rolling the
+platform code back does not break writes: the new column is `NOT NULL DEFAULT 0`,
+so the old code keeps inserting. The migration's `down` drops the column and its
+filled values, though, and re-running `up` recomputes them from the current
+`bot_config`, which may differ from the first derivation; export the column before
+rolling back. Before relying on ownership, review the rows the backfill derived
+for legacy gateway entries: an entry whose recorded `owner_uid` differs from the
+first publisher's current owner no longer appears in that publisher's catalog, and
+an entry whose recorded owner resolves to no live account (a bot deleted before
+the backfill) appears in no one's catalog. Such entries keep serving their public
+URL, because their gateway record carries no `ownerUid` for the gate to check.
 
 The frontend reads the authenticated platform catalog in both development and
 production. For an older development backend returning 404/405/501 only, it can
@@ -80,5 +117,5 @@ deploying the management backend to test real permissions and shared editing.
 Run focused server and UI tests, the production build and build verification.
 Database integration tests require `CATS_PG_TEST_DSN` or `CATS_MYSQL_TEST_DSN`.
 For deployment acceptance, use an owner, an initiating colleague and an unrelated
-friend: verify only the first two can edit, the third sees saved changes on reload,
-and a content republish keeps metadata and original ownership.
+friend: verify only the owner can edit, the colleague and the friend see saved
+changes on reload, and a content republish keeps metadata and original ownership.
