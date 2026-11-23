@@ -41,7 +41,7 @@ export CATS_MIGRATION_DATABASE_URL='postgres://USER:PASSWORD@HOST:5432/DB?sslmod
 
 服务启动时会确保 `schema_migrations` 表存在，并在空表时写入版本 `1`。这只是版本标记，不会修改业务数据。
 
-`server/db/mysql/schema.go` 仍可保留历史兼容代码，但不维护 migration 文件，也不会写入 migration 版本表。
+`server/db/mysql/schema.go` 仍可保留历史兼容代码；`server/db/migrations/mysql/` 下的文件与启动 DDL 同步维护（部分测试逐字比对两者），但 `scripts/db-migrate.sh` 只支持 PostgreSQL，MySQL 的升级完全由启动路径完成，也不会写入 migration 版本表。
 
 ## 之后怎么处理 schema 变更
 
@@ -51,11 +51,12 @@ export CATS_MIGRATION_DATABASE_URL='postgres://USER:PASSWORD@HOST:5432/DB?sslmod
 
 即仓库采用“双轨”：`CreateSchema()` 负责启动时幂等补齐，migration 文件负责可编排、可审核、可回滚的变更历史。二者描述同一份 DDL，必须保持一致；若出现偏差，以 `CreateSchema()` 为准，并同步修正 migration。
 
-但数据回填/数据转换属于 DML，无法表达为 `CreateSchema()` 的幂等 DDL，因此这类步骤只保留在 migration 的 `up`（`down`）文件中，是该数据变更的唯一权威来源（顺序遵循发布门禁第 4 条：表 -> 列 -> 数据回填 -> 约束/索引/trigger）。此时：
+但数据回填/数据转换属于 DML，无法表达为 `CreateSchema()` 的幂等 DDL，migration 的 `up`（`down`）文件是它的权威记录，顺序遵循发布门禁第 4 条：表 -> 列 -> 数据回填 -> 约束/索引/trigger。同时受门禁第 5 条约束：生产仍由 `CreateSchema()` 启动建表时，只加 migration 文件不代表生产会执行它，因此这类回填还要在启动路径再跑一次，并且必须满足两点：只作用于未回填的行（`WHERE ... = 0`），重复执行无副作用；语句与 migration 中的一致，由测试比对，偏差以 migration 为准修正启动路径。此时：
 
 1. 添加一对唯一编号的 `up` / `down` 文件（沿用本仓库现有编号序列，如 `000019_agent_artifact_tags`）。
 2. 在 `CreateSchema()` 中添加对应的幂等 DDL，migration 文件中的 DDL 要与之一致。
-3. 生产执行前仍需备份，先记录 `version` / `dirty`，再执行 `up`。
+3. 把同一条回填语句加进启动路径。MySQL 没有 migration 通道（`scripts/db-migrate.sh` 只支持 PostgreSQL），启动路径是它唯一的执行点（先例：`artifact_app_metadata.owner_uid`，mysql `000064` / postgres `000081`）。
+4. 生产执行前仍需备份，先记录 `version` / `dirty`，再执行 `up`。
 
 ## 发布门禁
 
