@@ -1024,7 +1024,7 @@ func TestArtifactAppsOtherOwnerCannotListUpdateOrDelete(t *testing.T) {
 	}{
 		{"read", http.MethodGet, "/api/artifacts/apps/board", "", http.StatusNotFound},
 		{"delete", http.MethodDelete, "/api/artifacts/apps/board", "", http.StatusNotFound},
-		{"presentation", http.MethodPatch, "/api/artifacts/apps/board", `{"title":"stolen"}`, http.StatusForbidden},
+		{"presentation", http.MethodPatch, "/api/artifacts/apps/board", `{"title":"stolen"}`, http.StatusNotFound},
 		{"register", http.MethodPost, "/api/artifacts/apps", `{"id":"board","title":"stolen","publicKey":"ssh-ed25519 AAAA"}`, http.StatusNotFound},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1067,8 +1067,8 @@ func TestArtifactAppsFriendCanListButNotManage(t *testing.T) {
 
 	patch := httptest.NewRecorder()
 	handler.HandleApps(patch, artifactAppsRequest(8, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"stolen"}`))
-	if patch.Code != http.StatusForbidden {
-		t.Fatalf("friend patch status = %d, want 403", patch.Code)
+	if patch.Code != http.StatusNotFound {
+		t.Fatalf("friend patch status = %d, want 404", patch.Code)
 	}
 	removal := httptest.NewRecorder()
 	handler.HandleApps(removal, artifactAppsRequest(8, http.MethodDelete, "/api/artifacts/apps/board", ""))
@@ -1181,8 +1181,8 @@ func TestArtifactAppsLegacyEntryKeepsTheOwnershipTheBackfillRecorded(t *testing.
 
 	patch := httptest.NewRecorder()
 	handler.HandleApps(patch, artifactAppsRequest(8, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"stolen"}`))
-	if patch.Code != http.StatusForbidden {
-		t.Fatalf("patch status = %d, want 403: %s", patch.Code, patch.Body.String())
+	if patch.Code != http.StatusNotFound {
+		t.Fatalf("patch status = %d, want 404: %s", patch.Code, patch.Body.String())
 	}
 
 	edit := httptest.NewRecorder()

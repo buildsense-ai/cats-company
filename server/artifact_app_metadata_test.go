@@ -122,7 +122,7 @@ func TestArtifactAppMetadataPermissionsAndSharedRead(t *testing.T) {
 			handler.SetStore(db)
 			response := httptest.NewRecorder()
 			handler.HandleApps(response, artifactAppsRequest(tc.uid, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Shared title","description":"Shared description","icon_url":"/uploads/app.png","creator_uid":99,"agent":"99","publicKey":"stolen"}`))
-			want := http.StatusForbidden
+			want := http.StatusNotFound
 			if tc.allowed {
 				want = http.StatusOK
 			}
@@ -355,8 +355,8 @@ func TestArtifactAppPatchChangesVisibilityThroughTheGateway(t *testing.T) {
 	other := httptest.NewRecorder()
 	handler.HandleApps(other, artifactAppsRequest(8, http.MethodPatch, "/api/artifacts/apps/board",
 		`{"title":"Board","visibility":"private"}`))
-	if other.Code != http.StatusForbidden {
-		t.Fatalf("non-owner status = %d, want 403", other.Code)
+	if other.Code != http.StatusNotFound {
+		t.Fatalf("non-owner status = %d, want 404", other.Code)
 	}
 }
 

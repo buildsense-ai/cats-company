@@ -178,7 +178,7 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 		return
 	}
 	if appOwner != owner {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "artifact_app_forbidden"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "artifact_app_not_found"})
 		return
 	}
 	apps := []artifactApp{app}
