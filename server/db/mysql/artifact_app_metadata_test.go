@@ -100,6 +100,151 @@ func TestMySQLArtifactAppMetadataPersistence(t *testing.T) {
 	if _, exists := items[id]; exists {
 		t.Fatal("metadata not removed")
 	}
+
+	// The backfill is the only statement that rewrites historical rows, so it
+	// has to run against a real pre-upgrade table instead of being asserted as
+	// SQL text. CreateSchema below is the whole startup path: the table has no
+	// owner_uid, and only the ALTER, the backfill and the index may add it.
+	//
+	// MySQL's test account is scoped to the test database (it cannot create a
+	// second one like the Postgres test creates a schema), so this test owns
+	// and resets artifact_app_metadata in place; bot_config is only extended
+	// with its own rows.
+	t.Run("startup backfill fills a pre-upgrade table", func(t *testing.T) {
+		suffix := time.Now().UnixNano()
+		for _, statement := range []string{createUsersTable, createBotConfigTable} {
+			if _, err := db.db.Exec(statement); err != nil {
+				t.Fatalf("pre-upgrade bot_config: %v", err)
+			}
+		}
+		if _, err := db.db.Exec(migrateBotConfigAddOwnerID); err != nil && !isIgnorableMigrationError(err) {
+			t.Fatalf("add bot_config.owner_id: %v", err)
+		}
+		insertUser := func(username string) int64 {
+			t.Helper()
+			result, err := db.db.Exec(`INSERT INTO users (username, pass_hash) VALUES (?, ?)`, username, []byte("test"))
+			if err != nil {
+				t.Fatalf("insert user %s: %v", username, err)
+			}
+			uid, err := result.LastInsertId()
+			if err != nil {
+				t.Fatalf("read user id %s: %v", username, err)
+			}
+			return uid
+		}
+		backfillOwnerUID := insertUser(fmt.Sprintf("backfill-owner-%d", suffix))
+		ownedBotUID := insertUser(fmt.Sprintf("backfill-bot-%d", suffix))
+		orphanBotUID := insertUser(fmt.Sprintf("backfill-orphan-bot-%d", suffix))
+		defer db.db.Exec(`DELETE FROM users WHERE id IN (?, ?, ?)`, backfillOwnerUID, ownedBotUID, orphanBotUID)
+		if _, err := db.db.Exec(`INSERT INTO bot_config (user_id, owner_id) VALUES (?, ?)`, ownedBotUID, backfillOwnerUID); err != nil {
+			t.Fatalf("insert bot_config: %v", err)
+		}
+		var botOwnerUID int64
+		if err := db.db.QueryRow(`SELECT owner_id FROM bot_config WHERE user_id = ?`, ownedBotUID).Scan(&botOwnerUID); err != nil {
+			t.Fatalf("read bot_config.owner_id: %v", err)
+		}
+
+		// The startup CREATE TABLE is a no-op once the table exists, so the
+		// column drop is what makes it look like a pre-upgrade database.
+		for _, statement := range []string{`DROP TABLE IF EXISTS artifact_app_metadata`, createArtifactAppMetadataTable, `ALTER TABLE artifact_app_metadata DROP COLUMN owner_uid`} {
+			if _, err := db.db.Exec(statement); err != nil {
+				t.Fatalf("pre-upgrade artifact_app_metadata: %v", err)
+			}
+		}
+		apps := []struct {
+			id       string
+			agentUID int64
+		}{
+			{fmt.Sprintf("backfill-owned-%d", suffix), ownedBotUID},
+			{fmt.Sprintf("backfill-orphan-%d", suffix), orphanBotUID},
+			{fmt.Sprintf("backfill-preowned-%d", suffix), ownedBotUID},
+		}
+		defer db.db.Exec(`DELETE FROM artifact_app_metadata WHERE app_id IN (?, ?, ?)`, apps[0].id, apps[1].id, apps[2].id)
+		for _, app := range apps {
+			if _, err := db.db.Exec(`INSERT INTO artifact_app_metadata (app_id, agent_uid, creator_uid, title, description, icon_url) VALUES (?, ?, 0, 'pre-upgrade', '', '')`, app.id, app.agentUID); err != nil {
+				t.Fatalf("insert pre-upgrade metadata %s: %v", app.id, err)
+			}
+		}
+
+		if err := db.CreateSchema(); err != nil {
+			t.Fatalf("startup schema on a pre-upgrade table: %v", err)
+		}
+
+		var nullable, dataType, columnDefault string
+		if err := db.db.QueryRow(`SELECT IS_NULLABLE, DATA_TYPE, COALESCE(COLUMN_DEFAULT, '')
+			FROM information_schema.COLUMNS
+			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'artifact_app_metadata' AND COLUMN_NAME = 'owner_uid'`).Scan(&nullable, &dataType, &columnDefault); err != nil {
+			t.Fatalf("owner_uid column is missing after startup: %v", err)
+		}
+		if nullable != "NO" || dataType != "bigint" || columnDefault != "0" {
+			t.Fatalf("owner_uid is nullable=%q type=%q default=%q, want NOT NULL bigint DEFAULT 0", nullable, dataType, columnDefault)
+		}
+		var ownerIndexColumns int
+		if err := db.db.QueryRow(`SELECT COUNT(*) FROM information_schema.STATISTICS
+			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'artifact_app_metadata'
+			  AND INDEX_NAME = 'idx_artifact_app_metadata_owner' AND COLUMN_NAME = 'owner_uid'`).Scan(&ownerIndexColumns); err != nil {
+			t.Fatalf("inspect owner index: %v", err)
+		}
+		if ownerIndexColumns == 0 {
+			t.Fatal("startup path did not create idx_artifact_app_metadata_owner")
+		}
+
+		readOwners := func() map[string]int64 {
+			t.Helper()
+			rows, err := db.db.Query(`SELECT app_id, owner_uid FROM artifact_app_metadata`)
+			if err != nil {
+				t.Fatalf("read owner_uid values: %v", err)
+			}
+			defer rows.Close()
+			owners := make(map[string]int64)
+			for rows.Next() {
+				var appID string
+				var owner int64
+				if err := rows.Scan(&appID, &owner); err != nil {
+					t.Fatalf("scan owner_uid values: %v", err)
+				}
+				owners[appID] = owner
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read owner_uid values: %v", err)
+			}
+			return owners
+		}
+		owners := readOwners()
+		if owners[apps[0].id] != botOwnerUID {
+			t.Fatalf("owned metadata owner_uid = %d, want bot_config.owner_id %d", owners[apps[0].id], botOwnerUID)
+		}
+		if owners[apps[1].id] != orphanBotUID {
+			t.Fatalf("orphan metadata owner_uid = %d, want agent_uid %d", owners[apps[1].id], orphanBotUID)
+		}
+		if owners[apps[2].id] != botOwnerUID {
+			t.Fatalf("third metadata owner_uid = %d, want bot_config.owner_id %d", owners[apps[2].id], botOwnerUID)
+		}
+
+		// A rolling deploy can already own a row while an older instance boots.
+		// The WHERE owner_uid = 0 guard must leave that row alone on the next
+		// CreateSchema, so the value deliberately disagrees with the backfill.
+		preOwnedUID := botOwnerUID + 1
+		if _, err := db.db.Exec(`UPDATE artifact_app_metadata SET owner_uid = ? WHERE app_id = ?`, preOwnedUID, apps[2].id); err != nil {
+			t.Fatalf("pre-own metadata row: %v", err)
+		}
+		before := readOwners()
+		if err := db.CreateSchema(); err != nil {
+			t.Fatalf("second startup schema: %v", err)
+		}
+		after := readOwners()
+		if len(after) != len(before) {
+			t.Fatalf("second startup changed row count: %d -> %d", len(before), len(after))
+		}
+		for appID, owner := range before {
+			if after[appID] != owner {
+				t.Fatalf("second startup changed %s owner_uid: %d -> %d", appID, owner, after[appID])
+			}
+		}
+		if after[apps[2].id] != preOwnedUID {
+			t.Fatalf("second startup overwrote an already owned row: %d, want %d", after[apps[2].id], preOwnedUID)
+		}
+	})
 }
 
 // The numbered migration is an operator step, and MySQL is not even in that
