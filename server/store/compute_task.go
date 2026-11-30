@@ -129,6 +129,19 @@ type ComputeTaskRun struct {
 	ConfirmedAt  *time.Time          `json:"confirmed_at,omitempty"`
 	ChargedUnits *int64              `json:"charged_units,omitempty"`
 	Lease        string              `json:"-"`
+	// SettledAt marks the task as settled while the worker still tears its nodes
+	// down: reads report the terminal result from here on, and the final
+	// transition only records it.
+	SettledAt        *time.Time `json:"settled_at,omitempty"`
+	SettledUnits     *int64     `json:"-"`
+	SettledSucceeded *bool      `json:"-"`
+}
+
+// ComputeTaskSettleStore is optional: it settles and receipts a task as soon as
+// its Slurm job ends instead of waiting for the provider to finish reclaiming the
+// nodes, which takes minutes the caller should not wait for.
+type ComputeTaskSettleStore interface {
+	SettleComputeTask(ctx context.Context, id, lease string, progress ComputeTaskProgress, units int64, succeeded bool, now time.Time) error
 }
 
 // ComputeTaskStore reserves and settles funds in the same transaction as each

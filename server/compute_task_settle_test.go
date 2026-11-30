@@ -1,0 +1,94 @@
+package server
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/openchat/openchat/server/store"
+)
+
+func earlySettlementFixture() (*store.ComputeTaskRun, store.ComputeTaskProgress, time.Time) {
+	confirmed := time.Now().UTC().Add(-time.Hour)
+	started := confirmed.Add(31 * time.Minute)
+	progress := store.ComputeTaskProgress{
+		Phase: "slurm_done", QueueID: "queue-1", ExpandOperation: "job-expand",
+		ProvisionStartedAt: &started, NodeIDs: []string{"n1"}, NodeNames: []string{"wn01"},
+		InstanceIDs: []string{"i1"}, VolumeIDs: []string{"v1"},
+		SlurmJobID: "42", SlurmState: "COMPLETED", SlurmExitCode: "0:0",
+		SlurmNodeList: []string{"wn01"}, SlurmAllocatedCPUs: 2, SlurmElapsed: 540,
+	}
+	run := &store.ComputeTaskRun{
+		State: store.ComputeTaskActive, Progress: progress, ConfirmedAt: &confirmed,
+		ComputeTaskQuote: store.ComputeTaskQuote{
+			Spec:           store.ComputeTaskSpec{Nodes: 1, LogicalCPUs: 2, MemoryMiB: 3400, WallSeconds: 1200},
+			Rate:           store.ComputeTaskRate{UnitsPerNodePeriod: 1_000_000, PeriodSeconds: 3600, IncrementSeconds: 60},
+			MaxUnits:       300_000,
+			MaxNodeSeconds: 1200,
+		},
+	}
+	return run, progress, started
+}
+
+func TestComputeTaskEarlySettlementChargesTheJobWindow(t *testing.T) {
+	run, progress, started := earlySettlementFixture()
+	amount, success, valid := computeTaskEarlySettlement(run, progress, started.Add(10*time.Minute))
+	if !valid || !success || amount != 166_667 {
+		t.Fatalf("early settlement = %d, %v, %v; want 166667, true, true", amount, success, valid)
+	}
+	// The quoted ceiling still caps the charge when the job runs long.
+	amount, _, valid = computeTaskEarlySettlement(run, progress, started.Add(time.Hour))
+	if !valid || amount != run.MaxUnits {
+		t.Fatalf("capped settlement = %d, %v; want %d", amount, valid, run.MaxUnits)
+	}
+}
+
+func TestComputeTaskEarlySettlementNeedsTheJobEvidence(t *testing.T) {
+	run, base, started := earlySettlementFixture()
+	now := started.Add(10 * time.Minute)
+	if _, _, valid := computeTaskEarlySettlement(run, base, now); !valid {
+		t.Fatal("the job evidence must settle")
+	}
+	// A stale payload (progress moved on) is refused rather than priced.
+	stale := base
+	stale.Phase = "shrink_intent"
+	if _, _, valid := computeTaskEarlySettlement(run, stale, now); valid {
+		t.Fatal("a payload that no longer matches the stored progress must not settle")
+	}
+	// A job that never reached Slurm costs nothing.
+	never := base
+	never.SlurmState, never.SlurmExitCode, never.SlurmElapsed = "PENDING", "", 0
+	never.SlurmAllocatedCPUs = 0
+	never.Problem = "No nodes satisfy JobId=38 requirements"
+	neverRun := *run
+	neverRun.Progress = never
+	if amount, success, valid := computeTaskEarlySettlement(&neverRun, never, now); !valid || success || amount != 0 {
+		t.Fatalf("a job that never started must settle at zero: %d %v %v", amount, success, valid)
+	}
+}
+
+func TestComputeTaskQueueETA(t *testing.T) {
+	if eta := computeTaskQueueETA(nil); eta != nil {
+		t.Fatalf("no position has no estimate: %v", eta)
+	}
+	position := 3
+	if eta := computeTaskQueueETA(&position); eta == nil || *eta != 3*240 {
+		t.Fatalf("third in queue: %v", eta)
+	}
+}
+
+func TestComputeTaskStatusViewReportsSettledWhileReclaiming(t *testing.T) {
+	confirmed := time.Now().UTC().Add(-time.Hour)
+	settledAt := confirmed.Add(20 * time.Minute)
+	units := int64(1_000_000)
+	succeeded := true
+	handler := &ComputeTaskHandler{store: &computeSettlementStore{}, queueTimeout: 30 * time.Minute}
+	run := &store.ComputeTaskRun{
+		State: store.ComputeTaskActive, ConfirmedAt: &confirmed,
+		SettledAt: &settledAt, SettledUnits: &units, SettledSucceeded: &succeeded,
+	}
+	view := handler.statusView(context.Background(), 7, "hpc_0123456789abcdef0123456789abcdef", run)
+	if view.State != store.ComputeTaskCompleted || view.ChargedUnits == nil || *view.ChargedUnits != units || !view.Reclaiming {
+		t.Fatalf("settled task must read as completed while reclaiming: %#v", view)
+	}
+}

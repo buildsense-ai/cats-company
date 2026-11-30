@@ -257,6 +257,32 @@ describe('ComputeConfirmView', () => {
     expect(text).toContain('op-shrink-1');
     expect(text).toContain('账本实际扣费 3 积分（约 ¥0.03）');
   });
+  it('estimates the queue wait from the FIFO position', async () => {
+    request.mockResolvedValue(quoteRun({
+      state: 'queued',
+      queue_position: 2,
+      queue_eta_seconds: 480,
+      queue_deadline: new Date(Date.now() + 30 * 60_000).toISOString(),
+    }));
+
+    await render();
+
+    expect(container.textContent).toContain('至少约 8 分钟');
+  });
+
+  it('says the result is final while the nodes are still being reclaimed', async () => {
+    request.mockResolvedValue(quoteRun({
+      state: 'completed',
+      reclaiming: true,
+      charged_units: 1_000_000,
+      progress: { phase: 'shrink_intent', slurm_job_id: '42' },
+    }));
+
+    await render();
+
+    expect(container.textContent).toContain('正在回收节点，不需要你等待');
+  });
+
   it('shows when a queued task will be cancelled and refunded', async () => {
     const deadline = new Date(Date.now() + 30 * 60_000).toISOString();
     request.mockResolvedValue(quoteRun({
