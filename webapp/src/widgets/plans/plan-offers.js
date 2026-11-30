@@ -72,8 +72,12 @@ export function resolvePlanOffers(offers, catalog, enabled = true) {
       && Number(plan.price_fen) === offer.price_fen
       && Number(plan.duration_days || 30) === offer.duration_days
       && (plan.currency || 'CNY') === offer.currency);
-    return match ? { ...match, description: offer.description ?? match.description }
-      : { ...offer, catalogUnavailable: true };
+    if (!match) return { ...offer, catalogUnavailable: true };
+    // A catalogue can still sell the previous allowance at the same price.
+    if (offer.monthlyCredits && Number(match.model_credit_units) !== offer.monthlyCredits * 1_000_000) {
+      return { ...match, useCatalogPresentation: true };
+    }
+    return { ...match, description: offer.description ?? match.description };
   });
 }
 
@@ -85,7 +89,7 @@ export function salePlansForOffers(offers, catalog, enabled = true) {
     // Closing sales must not discard approved copy for an otherwise exact
     // product match. Different prices and legacy products keep catalogue copy.
     const presented = resolvePlanOffers(offers, [plan]).find(item => !item.catalogUnavailable);
-    return { ...(presented || plan), useCatalogPresentation: !presented, ...(!enabled ? { catalogUnavailable: true } : {}) };
+    return { ...(presented || plan), useCatalogPresentation: !presented || Boolean(presented.useCatalogPresentation), ...(!enabled ? { catalogUnavailable: true } : {}) };
   };
   if (catalog.length && !resolved.some(plan => !plan.catalogUnavailable)) {
     return catalog.map(fromCatalog);

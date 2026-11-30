@@ -14,6 +14,7 @@ type PricingPlan = {
   name: string;
   kicker: string;
   price: number;
+  originalPrice?: number;
   tagline: string;
   description: string;
   capacity: string;
@@ -49,15 +50,16 @@ const plans: PricingPlan[] = [{
   }, {
     label: '任务进度与执行过程查看'
   }],
-  note: '当前支持 DeepSeek Flash，按套餐费率计费，无折扣；' + retentionNote
+  note: '仅支持 DeepSeek Flash，按套餐费率计费，无折扣；' + retentionNote
 }, {
   slug: 'catsco-credit-v2-monthly',
   name: '日常版',
   kicker: 'CATSCO V2',
   price: 79,
+  originalPrice: 149,
   tagline: '日常工作自动化',
   description: '适合每天整理文件、汇总数据和待办。',
-  capacity: '12,000',
+  capacity: '16,000',
   unit: 'credit',
   features: [{
     label: '入门版中的全部权益，以及：',
@@ -74,15 +76,16 @@ const plans: PricingPlan[] = [{
   }, {
     label: '任务成果集中管理与分享'
   }],
-  note: '当前支持 DeepSeek Flash，按套餐费率计费，无折扣；' + retentionNote
+  note: '仅支持 DeepSeek Flash，按套餐费率计费，无折扣；' + retentionNote
 }, {
   slug: 'catsco-credit-v3-monthly',
   name: '专业版',
   kicker: 'CATSCO V3',
   price: 159,
+  originalPrice: 389,
   tagline: '高频多任务协作',
   description: '适合多项工作并行、持续推进项目。',
-  capacity: '22,500',
+  capacity: '40,000',
   unit: 'credit',
   features: [{
     label: '日常版中的全部权益，以及：',
@@ -99,7 +102,7 @@ const plans: PricingPlan[] = [{
   }, {
     label: '高峰期优先响应'
   }],
-  note: '当前支持 DeepSeek Flash，享套餐费率 9 折；' + retentionNote
+  note: '支持全部已开通套餐计费的模型，模型调用享套餐费率 9 折；' + retentionNote
 }];
 const teamPlan: PricingPlan = {
   slug: 'catsco-team',
@@ -170,7 +173,7 @@ const comparisonSections: Array<{
     { label: '计费周期', values: comparisonPlans.map(plan => plan.unit === 'credit' ? '自然月，按购买日对日' : '30 天') },
     { label: '适合的工作方式', values: comparisonPlans.map(plan => plan.tagline) },
     { label: '每期额度', values: comparisonPlans.map(plan => plan.capacity + ' ' + plan.unit) },
-    { label: '模型范围', values: ['DeepSeek Flash', '已开通模型（当前 DeepSeek Flash）', '已开通模型（当前 DeepSeek Flash）', '待确认'] },
+    { label: '模型范围', values: ['仅 DeepSeek Flash', '仅 DeepSeek Flash', '全部已开通套餐计费的模型', '待确认'] },
     { label: '模型调用优惠', values: ['无折扣', '无折扣', '套餐费率 9 折', '待确认'] }
   ]
 }, {
@@ -201,7 +204,7 @@ function ComparisonCell({ value }: { value: ComparisonValue }) {
 }
 const pricingFaqs = [{
   question: '入门版、日常版和专业版有什么区别？',
-  answer: '三个个人套餐的差异是月额度和模型折扣：入门版 ¥39 / 4,000 credit，日常版 ¥79 / 12,000 credit，专业版 ¥159 / 22,500 credit。模型调用按套餐费率计费，专业版享 9 折。当前支持 DeepSeek Flash；三档均附带相同规格的共享云端机器，已有机器档位不会随模型套餐自动变更。套餐详情以工作台购买确认页显示为准。'
+  answer: '三个个人套餐的差异是月额度、可用模型和模型调用折扣：入门版 ¥39 / 4,000 credit，日常版 ¥79 / 16,000 credit，专业版 ¥159 / 40,000 credit。模型调用按套餐费率计费，专业版享 9 折。入门版和日常版仅支持 DeepSeek Flash，专业版支持全部已开通套餐计费的模型；三档均附带相同规格的共享云端机器，已有机器档位不会随模型套餐自动变更。套餐详情以工作台购买确认页显示为准。'
 }, {
   question: '价格按月还是按年？',
   answer: '个人套餐按月计费，周期按自然月对日计算，没有对应日期时取当月月末，不使用固定 30 天。当前展示入门版 ¥39、日常版 ¥79、专业版 ¥159，团队版 ¥599 仍按 30 天一期。尚未公布年付价格，也不会在此页发起自动续费。'
@@ -227,12 +230,8 @@ const pricingFaqs = [{
   question: '邀请码会改变套餐价格吗？',
   answer: '不会。邀请码兑换 20 credit 赠送额度，独立记账并叠加在付费套餐之上，不替代付费套餐，也不是折扣券，不改变套餐价格；赠送额度不能用于抵扣欠款。兑换有限期的公开套餐邀请码时，按该套餐首期月额度发放点数，与可配置的赠送额度分开记账、互不顶替。已有邀请码可通过页面下方入口前往 CatsCo 工作台登录。'
 }];
-function Price({
-  amount
-}: {
-  amount: number;
-}) {
-  return <div className="pricing-price"><span>¥</span><strong>{amount.toLocaleString('zh-CN')}</strong><small>/ 月</small></div>;
+function Price({ amount, original }: { amount: number; original?: number }) {
+  return <div className="pricing-price"><span>¥</span><strong>{amount.toLocaleString('zh-CN')}</strong><small>/ 月</small>{original && <del aria-label={`原价 ${original} 元每月`}>¥{original}</del>}</div>;
 }
 function PaymentIcon() {
   return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3" /><path d="M2 10h20M6 15h4" /></svg>;
@@ -276,7 +275,7 @@ export function PricingPage() {
           <div className="pricing-grid">
             {plans.map(plan => <article className="pricing-card" key={plan.slug} aria-labelledby={`${plan.slug}-title`}>
               <span className="pricing-kicker">{plan.kicker}</span><h2 id={`${plan.slug}-title`}>{plan.name}</h2>
-              <Price amount={plan.price} /><span className="pricing-tagline">{plan.tagline}</span><p className="pricing-description">{plan.description}</p>
+              <Price amount={plan.price} original={plan.originalPrice} /><span className="pricing-tagline">{plan.tagline}</span><p className="pricing-description">{plan.description}</p>
               <a className="pricing-plan-action" href={appUrl('/', { open: 'relay', plan: plan.slug, source: 'pricing' })}><PaymentIcon />获取 CatsCo {plan.name}</a>
               <dl className="pricing-allowances"><div><dt><Icon name="layers" />月额度</dt><dd>{plan.capacity}<span>{plan.unit}</span></dd></div></dl>
               <div className="pricing-feature-divider" />
