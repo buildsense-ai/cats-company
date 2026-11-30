@@ -147,6 +147,24 @@ class Rejected(WorkerError):
     """A configured provider code explicitly guarantees no operation was accepted."""
 
 
+class Busy(WorkerError):
+    """The provider accepted nothing because the cluster still runs another job.
+
+    E-HPC serializes queue and node mutations per cluster: while any expand or
+    shrink is still finishing it answers 900/Hpc.Common.BusyCluster. That is a
+    wait, not a failure — the caller retries once the other job is done.
+    """
+
+
+BUSY_ERROR_NAMES = frozenset({"Hpc.Common.BusyCluster"})
+
+
+def cluster_busy(reply):
+    if str(reply.get("error") or "") in BUSY_ERROR_NAMES:
+        return True
+    return "未完成的任务" in str(reply.get("message") or "")
+
+
 def http_child():
     request = json.load(sys.stdin)
     url = urlsplit(request["url"])
@@ -268,6 +286,7 @@ class Cloud:
             config.get("mutation_cooldown_seconds", 0.2),
         )
         self.expand_adopt_seconds = config.get("expand_adopt_seconds", 180)
+        self.cluster_busy_wait_seconds = config.get("cluster_busy_wait_seconds", 15 * 60)
         self.provision_lease_file = os.environ.get("CATS_HPC_PROVISION_LEASE_FILE") or config.get(
             "provision_lease_file", lock_file + ".provision",
         )
@@ -367,13 +386,15 @@ class Cloud:
             raise WorkerError(f"{name} returned an unexpected response")
         if reply.get("statusCode") == 800 or reply.get("statusCode") == "800":
             return reply
+        detail = " ".join(f"{key}={reply.get(key)}" for key in ("statusCode", "errorCode", "error", "message") if reply.get(key))
+        if cluster_busy(reply):
+            raise Busy(f"{name} is waiting for an unfinished provider job: {detail or 'no detail'}")
         if operation.get("error_code"):
             code = str(select(reply, operation["error_code"]))
             if code in operation.get("absent_codes", ()):
                 return None
             if code in operation.get("rejected_codes", ()):
                 raise Rejected(f"{name} explicitly rejected the request")
-        detail = " ".join(f"{key}={reply.get(key)}" for key in ("statusCode", "errorCode", "error", "message") if reply.get(key))
         raise WorkerError(f"{name} provider response did not confirm success: {detail or 'no detail'}")
 
     def record(self, name, value):

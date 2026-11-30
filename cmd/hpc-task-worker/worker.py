@@ -10,7 +10,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from cloud import Cloud, MutationLockTimeout, Rejected, WorkerError, http_request, https_base, identifier
+from cloud import Busy, Cloud, MutationLockTimeout, Rejected, WorkerError, http_request, https_base, identifier
 from slurm import Slurm, timestamp
 
 
@@ -382,7 +382,7 @@ class Task:
     def own_queue_nodes(self):
         return [row for row in self.nodes() if row["queueName"] == self.queue]
 
-    def request(self, phase, action, receipt, context, intent=None, rejected=None):
+    def request(self, phase, action, receipt, context, intent=None, rejected=None, resend=None):
         request_id = str(uuid.uuid4())
         trace = f"EOP request ID {request_id}"
 
@@ -394,6 +394,20 @@ class Task:
             result = self.cloud.outcome(action, direct, request_id, before_send=save_intent, **context)
         except MutationLockTimeout:
             return "wait"
+        except Busy as exc:
+            # The cluster still runs another task's expand or shrink. Holding the
+            # lease while waiting keeps every mutation serialized, so the retry
+            # lands as soon as that job is finished instead of parking the task
+            # in reconcile and needing an operator.
+            started = self.progress.get("cluster_busy_since") or now()
+            waited = (datetime.now(timezone.utc) - timestamp(started)).total_seconds()
+            if waited >= self.cloud.cluster_busy_wait_seconds:
+                self.move("reconcile", problem=f"{phase}: {exc}; {trace}; cluster stayed busy for {int(waited)}s")
+                return "reconcile"
+            self.move(resend or phase, problem=f"waiting for the cluster to finish another job: {exc}",
+                      cluster_busy_since=started)
+            LOG.info("%s waits for the cluster to finish another job (%ds)", self.run["quote_id"], int(waited))
+            return "wait"
         except WorkerError as exc:
             if isinstance(exc, Rejected) and rejected is not None:
                 if action == "expand":
@@ -401,6 +415,7 @@ class Task:
                 return self.move(rejected, problem=str(exc))
             self.move("reconcile", problem=f"{phase}: {exc}; {trace}; jobUUID unconfirmed")
             return "reconcile"
+        self.progress.pop("cluster_busy_since", None)
         evidence = {receipt: result["jobUUID"]}
         if action == "expand" and result.get("masterOrderID"):
             evidence["master_order_id"] = result["masterOrderID"]
@@ -430,7 +445,7 @@ class Task:
         if self.queue_record() is not None:
             raise WorkerError("queue name existed before create")
         return self.request("create_intent", "create_queue", "queue_create_operation", {"queueName": self.queue},
-                            intent={"queue_name": self.queue}, rejected="create_rejected")
+                            intent={"queue_name": self.queue}, rejected="create_rejected", resend="prepare")
 
     def created(self):
         if not self.confirmed_job("queue_create_operation"):
@@ -457,7 +472,7 @@ class Task:
         context = dict(queueUUID=self.progress["queue_id"], count=self.spec["nodes"],
                        imageUUID=sku["imageUUID"], specificationUUID=sku["specificationUUID"])
         return self.request("expand_intent", "expand", "expand_operation", context,
-                            intent={"expand_sent_at": now()}, rejected="expand_rejected")
+                            intent={"expand_sent_at": now()}, rejected="expand_rejected", resend="queue_created")
 
     def ownership(self):
         actual = self.own_queue_nodes()
@@ -565,7 +580,7 @@ class Task:
             return "wait"
         return self.request("shrink_intent", "shrink", "shrink_operation", {
             "queueUUID": self.progress["queue_id"], "nodeUUIDList": self.progress["node_ids"],
-        }, rejected="slurm_done")
+        }, rejected="slurm_done", resend="slurm_done")
 
     def absence(self, with_resources):
         node_ids = set(self.progress.get("node_ids", ()))
@@ -594,7 +609,7 @@ class Task:
             return "wait"
         return self.request("shrink_intent", "shrink", "shrink_operation", {
             "queueUUID": self.progress["queue_id"], "nodeUUIDList": self.progress["node_ids"],
-        }, intent={"shrink_operation": None}, rejected="slurm_done")
+        }, intent={"shrink_operation": None}, rejected="slurm_done", resend="slurm_done")
 
     def shrunk(self):
         operation = self.progress.get("shrink_operation", "")
@@ -621,7 +636,7 @@ class Task:
         if not self.absence(with_resources=with_resources):
             return "wait"
         return self.request("delete_intent", "delete_queue", "queue_delete_operation", {"queueUUID": self.progress["queue_id"]},
-                            rejected="nodes_released")
+                            rejected="nodes_released", resend="nodes_released")
 
     def deleted(self):
         operation = self.progress.get("queue_delete_operation", "")
@@ -639,7 +654,7 @@ class Task:
                     return "wait"
                 return self.request("delete_intent", "delete_queue", "queue_delete_operation", {
                     "queueUUID": self.progress["queue_id"]
-                }, intent={"queue_delete_operation": None}, rejected="nodes_released")
+                }, intent={"queue_delete_operation": None}, rejected="nodes_released", resend="nodes_released")
         if self.queue_record() is not None or not self.absence(with_resources):
             return "wait"
         if not with_resources:
