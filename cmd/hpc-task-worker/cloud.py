@@ -267,6 +267,7 @@ class Cloud:
             config.get("mutation_lock_timeout_seconds", 5),
             config.get("mutation_cooldown_seconds", 0.2),
         )
+        self.expand_adopt_seconds = config.get("expand_adopt_seconds", 180)
         self.provision_lease_file = os.environ.get("CATS_HPC_PROVISION_LEASE_FILE") or config.get(
             "provision_lease_file", lock_file + ".provision",
         )

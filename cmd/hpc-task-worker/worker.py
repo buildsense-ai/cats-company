@@ -21,7 +21,7 @@ CLAIM_SLICE_SECONDS = 30
 RECOVERY_GRACE_SECONDS = 10 * 60
 # A provider expand job can stay pending while the nodes it created are already registered.
 # After this grace period the worker adopts the observed nodes instead of waiting forever.
-EXPAND_ADOPT_SECONDS = 10 * 60
+EXPAND_ADOPT_SECONDS = 3 * 60
 MAX_SLURM_WALL_SECONDS = (1 << 31) - 1 - 120
 LOG = logging.getLogger("hpc-task-worker")
 
@@ -496,11 +496,15 @@ class Task:
         return self.move("discover_disks", **ownership)
 
     def adoptable_expand(self):
+        # The provider expand job only reports success when the whole order is
+        # finished, which took about seven minutes in production while the nodes
+        # joined Slurm after two. Adopt as soon as the quoted nodes are visible;
+        # the disk and Slurm checks that follow still gate the actual run.
         sent = self.progress.get("expand_sent_at")
         if not sent:
             return False
         try:
-            if (datetime.now(timezone.utc) - timestamp(sent)).total_seconds() < EXPAND_ADOPT_SECONDS:
+            if (datetime.now(timezone.utc) - timestamp(sent)).total_seconds() < self.cloud.expand_adopt_seconds:
                 return False
             return len(self.own_queue_nodes()) == self.spec["nodes"]
         except WorkerError:
