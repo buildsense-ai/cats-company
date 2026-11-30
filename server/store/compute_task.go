@@ -93,7 +93,11 @@ type ComputeTaskProgress struct {
 	MasterOrderID        string   `json:"master_order_id,omitempty"`
 	InstanceIDs          []string `json:"instance_ids,omitempty"`
 	// ExpandSentAt lets the worker adopt nodes when a provider expand job stays pending.
-	ExpandSentAt       *time.Time `json:"expand_sent_at,omitempty"`
+	ExpandSentAt *time.Time `json:"expand_sent_at,omitempty"`
+	// LeaseAcquiredAt is when the task first held the cluster mutation lease. The
+	// recovery grace starts here, so waiting for the lease never counts as a
+	// stalled provider operation.
+	LeaseAcquiredAt    *time.Time `json:"lease_acquired_at,omitempty"`
 	VolumeIDs          []string   `json:"volume_ids,omitempty"`
 	SlurmExitCode      string     `json:"slurm_exit_code,omitempty"`
 	SlurmNodeList      []string   `json:"slurm_node_list,omitempty"`

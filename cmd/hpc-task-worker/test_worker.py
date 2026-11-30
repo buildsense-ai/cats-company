@@ -103,7 +103,8 @@ class Fixture:
         self.slurm = Slurm({"account": "fixed"}, self.command)
 
     def __del__(self):
-        for path in (getattr(self, "lock_path", ""), getattr(self, "lock_path", "") + ".lock"):
+        for path in (getattr(self, "lock_path", ""), getattr(self, "lock_path", "") + ".lock",
+                     getattr(self, "lock_path", "") + ".provision"):
             try:
                 os.unlink(path)
             except OSError:
@@ -560,7 +561,9 @@ class WorkerTest(unittest.TestCase):
                 task = f.advance_to(phase)
                 if op == "shrink":
                     f.run["progress"]["provision_started_at"] = "2026-01-01T00:00:00Z"
+                    f.run["progress"]["lease_acquired_at"] = "2026-01-01T00:00:00Z"
                     task.progress["provision_started_at"] = "2026-01-01T00:00:00Z"
+                    task.progress["lease_acquired_at"] = "2026-01-01T00:00:00Z"
                 f.lose_ack = op
                 self.assertEqual(task.advance(), "reconcile")
                 self.assertNotIn(field, f.run["progress"])
@@ -572,7 +575,9 @@ class WorkerTest(unittest.TestCase):
         f = Fixture()
         task = f.advance_to("slurm_done")
         f.run["progress"]["provision_started_at"] = "2026-01-01T00:00:00Z"
+        f.run["progress"]["lease_acquired_at"] = "2026-01-01T00:00:00Z"
         task.progress["provision_started_at"] = "2026-01-01T00:00:00Z"
+        task.progress["lease_acquired_at"] = "2026-01-01T00:00:00Z"
         f.lose_ack = "shrink"
         self.assertEqual(task.advance(), "reconcile")
         self.assertNotIn("shrink_operation", f.run["progress"])
@@ -600,6 +605,7 @@ class WorkerTest(unittest.TestCase):
         f.lose_ack = "create-queue"
         self.assertEqual(task.advance(), "reconcile")
         f.queues.clear()
+        f.run["progress"]["lease_acquired_at"] = "2026-01-01T00:00:00Z"
         recovered = f.claimed()
         self.assertEqual(recovered.advance(), "next")
         self.assertEqual(f.run["progress"]["phase"], "rejected")
@@ -615,6 +621,7 @@ class WorkerTest(unittest.TestCase):
         f.instances.clear()
         f.volumes.clear()
         f.run["progress"]["provision_started_at"] = "2026-01-01T00:00:00Z"
+        f.run["progress"]["lease_acquired_at"] = "2026-01-01T00:00:00Z"
         recovered = f.claimed()
         self.assertEqual(recovered.advance(), "reconcile")
         self.assertIn("task queue remained empty", f.run["progress"]["problem"])
@@ -637,6 +644,7 @@ class WorkerTest(unittest.TestCase):
         f.lose_ack = "delete-queue"
         self.assertEqual(task.advance(), "reconcile")
         f.run["progress"]["provision_started_at"] = "2026-01-01T00:00:00Z"
+        f.run["progress"]["lease_acquired_at"] = "2026-01-01T00:00:00Z"
         recovered = f.claimed()
         self.assertEqual(recovered.advance(), "next")
         self.assertEqual(f.run["progress"]["phase"], "delete_intent")
@@ -878,5 +886,16 @@ class ProvisionLeaseTest(unittest.TestCase):
     def test_missing_lease_path_disables_the_gate(self):
         self.assertTrue(ProvisionLease("", "hpc_a", 900).acquire())
 
+    def test_teardown_waits_for_the_cluster_lease(self):
+        f = Fixture()
+        task = f.advance_to("slurm_done")
+        self.assertTrue(f.run["progress"].get("lease_acquired_at"))
+        # Another task owns the cluster while it provisions.
+        with open(f.cloud.provision_lease_file, "w", encoding="utf-8") as lease:
+            lease.write("hpc_other\n2026-01-01T00:00:00Z")
+        before = list(f.mutations)
+        self.assertEqual(task.advance(), "wait")
+        self.assertEqual(f.mutations, before)
+        self.assertNotIn("shrink_operation", f.run["progress"])
 if __name__ == "__main__":
     unittest.main()
