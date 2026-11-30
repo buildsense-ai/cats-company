@@ -588,8 +588,7 @@ details.careers-application-details {
   font-weight: 560;
 }
 
-.careers-optional,
-.careers-attachments legend span {
+.careers-optional {
   color: var(--careers-text);
   font-size: 12px;
   font-weight: 400;

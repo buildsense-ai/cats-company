@@ -307,6 +307,9 @@ func (h *RecruitingHandler) submission(form *multipart.Form) (store.RecruitingSu
 		}
 	}
 	files := form.File["attachments"]
+	if len(files) == 0 {
+		return submission, errors.New("请至少上传一个附件。")
+	}
 	if len(files) > 3 || len(form.File) > 1 {
 		return submission, errors.New("最多添加 3 个附件。")
 	}
