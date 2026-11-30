@@ -51,7 +51,7 @@ func TestPostgresComputeTaskEarlySettleThenFinish(t *testing.T) {
 		t.Fatalf("confirm: %v", err)
 	}
 	lease := "hpc_ffffffffffffffffffffffffffffffff"
-	if _, err := db.ClaimComputeTask(ctx, lease, now, now.Add(time.Minute)); err != nil {
+	if _, err := db.ClaimComputeTask(ctx, lease, now, now.Add(30*time.Minute)); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	started := now.Add(time.Minute)
