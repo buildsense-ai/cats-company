@@ -1,4 +1,4 @@
-import atexit
+﻿import atexit
 import copy
 import json
 import os
@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from datetime import datetime, timedelta, timezone
 from slurm import Slurm
 
 _TEST_LOCK_PATHS = set()
@@ -533,7 +534,22 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(f.run["progress"]["phase"], "discover_disks")
         self.assertEqual(f.run["progress"]["node_names"], ["wn01"])
 
+    def test_expand_is_adopted_after_three_minutes_not_ten(self):
+        f = Fixture()
+        task = f.advance_to("queue_created")
+        self.assertEqual(task.advance(), "next")
+        f.statuses["expand"] = "running"
+        recent = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
+        f.run["progress"]["expand_sent_at"] = recent
+        self.assertEqual(f.claimed().advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "expand_intent")
+        past = (datetime.now(timezone.utc) - timedelta(seconds=200)).isoformat().replace("+00:00", "Z")
+        f.run["progress"]["expand_sent_at"] = past
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "discover_disks")
+
     def test_unknown_provider_status_is_reported_with_its_value(self):
+
         # Ctyun reports pre_handling while an expand is being accepted; an
         # unconfigured status must stay diagnosable from the task problem text.
         f = Fixture()
