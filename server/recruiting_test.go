@@ -134,6 +134,26 @@ func recruitingTestSubmission(t *testing.T, jobID, content string) *http.Request
 	return req
 }
 
+func TestRecruitingAdministratorConfig(t *testing.T) {
+	users := recruitingTestUsers{
+		admin: &types.User{ID: 5, Username: "recruiter", AccountType: types.AccountHuman},
+		other: &types.User{ID: 6, Username: "ordinary-user", AccountType: types.AccountHuman},
+	}
+	handler, err := NewRecruitingHandler(&recruitingTestStore{}, users, "[]", " recruiter@example.com ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !handler.recruiterAllowed(users.admin) || handler.recruiterAllowed(users.other) {
+		t.Fatal("configured email must authorize only the resolved account")
+	}
+	if handler.recruiterAllowed(&types.User{ID: 7, Username: "recruiter", Email: "recruiter@example.com"}) {
+		t.Fatal("authorization must remain bound to the resolved account ID")
+	}
+	if _, err := NewRecruitingHandler(&recruitingTestStore{}, users, "[]", "missing@example.com"); err == nil {
+		t.Fatal("unknown administrator must invalidate the configuration")
+	}
+}
+
 func TestRecruitingHTTPFlow(t *testing.T) {
 	password, err := bcrypt.GenerateFromPassword([]byte("test-password"), bcrypt.MinCost)
 	if err != nil {

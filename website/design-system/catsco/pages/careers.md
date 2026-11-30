@@ -12,7 +12,7 @@
 
 招聘后台入口为 `/recruiting-admin/`，沿用千吨桌面端的深色规范。投递列表支持按姓名、邮箱、岗位和状态筛选，选中后在右侧显示详情。顶部总览显示全历史总投递、待处理数和待处理占比。已改名的岗位统一显示当前名称，关闭的岗位保留历史投递和筛选入口。图表上方可按岗位筛选趋势，也可指定开始和结束日期。按日默认近 14 天，按月默认近 6 个月，切换粒度时保留已应用的自定义日期。柱形表示每期投递量，细折线表示所选范围内截至当期、最多三期的均值。长区间可分段查看。岗位投递分布显示相同日期范围内全部岗位的投递量和占比，关闭岗位合并为历史岗位。日期统计使用北京时间，包含起止两天。
 
-生产的官网和招聘后台使用同源 `/api/recruiting/`。在部署环境中把已确认的岗位写入 `CATSCO_RECRUITING_OPENINGS`，格式为 JSON 数组，每项含 `id` 和 `title`，岗位 ID 对应前端岗位文案。把获准查看申请的 CatsCo 用户名用逗号分隔写入 `CATSCO_RECRUITING_ADMINS`。附件与投递记录在同一数据库事务内保存，通过专用后台接口下载。
+生产的官网和招聘后台使用同源 `/api/recruiting/`。在 GitHub `prod` 环境配置 `CATSCO_RECRUITING_CONFIG` 密钥。它包含 `openings` 和 `admins` 两个数组，发布时分别写入 `CATSCO_RECRUITING_OPENINGS` 和 `CATSCO_RECRUITING_ADMINS`。岗位包含 `id` 和 `title`，管理员可填写现有 CatsCo 用户名或登录邮箱，服务启动时解析为账号 ID。附件与投递记录在同一数据库事务内保存，通过专用后台接口下载。
 
 当前三个岗位沿用 `user-growth`、`ai-native-engineering` 和 `experience-design-intern`，部署时使用上方对应的新标题。关闭的岗位如果已有投递，后台仍可按历史岗位筛选。
 
