@@ -29,6 +29,7 @@ const footerGroups: { title: string; links: FooterLink[] }[] = [
     links: [
       { label: '关于 CatsCo', href: '#company-purpose' },
       { label: '团队介绍', href: '#team' },
+      { label: '加入 CatsCo', href: '/careers' },
       { label: '联系我们', href: '/contact' },
     ],
   },

@@ -21,7 +21,9 @@ RUN --mount=type=cache,id=catscompany-website-pnpm,target=/root/.local/share/pnp
 # one-time server-side media upload, but deploys only carry the application
 # code and generated assets.
 COPY website/index.html ./index.html
+COPY website/recruiting-admin ./recruiting-admin
 COPY website/src ./src
+COPY website/scripts/recruiting-preview.mjs website/scripts/recruiting-preview.d.mts ./scripts/
 COPY website/vite.config.ts website/tsconfig.json website/tsconfig.app.json website/tsconfig.node.json website/postcss.config.js website/tailwind.config.ts ./
 ARG VITE_APP_BASE_URL=https://app.catsco.cn
 ENV VITE_APP_BASE_URL=${VITE_APP_BASE_URL}
