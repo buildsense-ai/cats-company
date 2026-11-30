@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"os"
@@ -64,6 +65,7 @@ type ComputeTaskHandler struct {
 	publicBaseURL  string
 	capacityPolicy store.ComputeTaskAdmissionPolicy
 	maxWallSeconds int
+	queueTimeout   time.Duration
 	// receiptKicker 可选：装配处注入与投递器同一个实例，finish 成功即时投递。
 	receiptKicker computeTaskReceiptKicker
 }
@@ -115,6 +117,21 @@ func computeTaskMaxWallSecondsFromEnv() (int, error) {
 	return seconds, nil
 }
 
+// ComputeTaskQueueTimeoutFromEnv reads how long a confirmed task may wait in the
+// queue before the platform cancels it and returns the reservation.
+func ComputeTaskQueueTimeoutFromEnv() (time.Duration, error) {
+	const key = "CATSCOMPANY_COMPUTE_QUEUE_TIMEOUT_SECONDS"
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return 30 * time.Minute, nil
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative number of seconds", key)
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
 func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandler, error) {
 	file := strings.TrimSpace(os.Getenv("CATSCOMPANY_COMPUTE_TASK_CATALOG_FILE"))
 	token := strings.TrimSpace(os.Getenv("CATSCOMPANY_COMPUTE_TASK_WORKER_TOKEN"))
@@ -138,6 +155,10 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 		return nil, err
 	}
 	maxWallSeconds, err := computeTaskMaxWallSecondsFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	queueTimeout, err := ComputeTaskQueueTimeoutFromEnv()
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +186,7 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 		publicBaseURL:  strings.TrimRight(strings.TrimSpace(os.Getenv("CATSCO_PUBLIC_BASE_URL")), "/"),
 		capacityPolicy: capacityPolicy,
 		maxWallSeconds: maxWallSeconds,
+		queueTimeout:   queueTimeout,
 	}, nil
 }
 
@@ -431,7 +453,7 @@ func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id strin
 	if err != nil || run == nil {
 		return serviceToolError("compute_task_not_found"), nil, nil
 	}
-	return computeTaskResult(run, "Cats 算力任务状态："+run.State)
+	return computeTaskResult(h.statusView(ctx, uid, id, run), "Cats 算力任务状态："+run.State)
 }
 
 func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string) {
@@ -502,7 +524,7 @@ func (h *ComputeTaskHandler) addTools(srv *mcp.Server, uid int64) {
 		if err != nil || run == nil {
 			return serviceToolError("compute_task_not_found"), nil, nil
 		}
-		return computeTaskResult(run, "Cats 算力任务状态："+run.State)
+		return computeTaskResult(h.statusView(ctx, uid, args.ID, run), "Cats 算力任务状态："+run.State)
 	})
 }
 
@@ -549,11 +571,27 @@ func (h *ComputeTaskHandler) serveAccount(w http.ResponseWriter, r *http.Request
 	case err != nil:
 		computeTaskHTTPError(w, http.StatusServiceUnavailable, "compute_task_unavailable")
 	default:
-		writeServiceJSON(w, http.StatusOK, struct {
-			*store.ComputeTaskRun
-			UnitsPerCredit int64 `json:"units_per_credit"`
-			QueuePosition  *int  `json:"queue_position,omitempty"`
-		}{run, store.ModelCreditUnitsPerCredit, computeTaskQueuePosition(r.Context(), h.store, uid, id, run)})
+		writeServiceJSON(w, http.StatusOK, h.statusView(r.Context(), uid, id, run))
+	}
+}
+
+// computeTaskStatusView is the caller-facing snapshot: the stored run plus the
+// derived facts only the server knows. queue_deadline is when the platform stops
+// waiting for capacity and returns the whole reservation, so a long wait is never
+// silent.
+type computeTaskStatusView struct {
+	*store.ComputeTaskRun
+	UnitsPerCredit int64      `json:"units_per_credit"`
+	QueuePosition  *int       `json:"queue_position,omitempty"`
+	QueueDeadline  *time.Time `json:"queue_deadline,omitempty"`
+}
+
+func (h *ComputeTaskHandler) statusView(ctx context.Context, uid int64, id string, run *store.ComputeTaskRun) computeTaskStatusView {
+	return computeTaskStatusView{
+		ComputeTaskRun: run,
+		UnitsPerCredit: store.ModelCreditUnitsPerCredit,
+		QueuePosition:  computeTaskQueuePosition(ctx, h.store, uid, id, run),
+		QueueDeadline:  computeTaskQueueDeadline(run, h.QueueTimeout()),
 	}
 }
 
@@ -571,6 +609,51 @@ func computeTaskQueuePosition(ctx context.Context, st store.ComputeTaskStore, ui
 	}
 	position := ahead + 1
 	return &position
+}
+
+// computeTaskQueueDeadline is when the platform stops waiting for capacity and
+// returns the reservation. The caller sees it so a long wait is never silent.
+func computeTaskQueueDeadline(run *store.ComputeTaskRun, timeout time.Duration) *time.Time {
+	if run == nil || run.State != store.ComputeTaskQueued || timeout <= 0 || run.ConfirmedAt == nil {
+		return nil
+	}
+	deadline := run.ConfirmedAt.Add(timeout)
+	return &deadline
+}
+
+// QueueTimeout reports how long a confirmed task may wait for capacity.
+func (h *ComputeTaskHandler) QueueTimeout() time.Duration {
+	if h == nil {
+		return 0
+	}
+	return h.queueTimeout
+}
+
+// RunComputeTaskQueueReaper cancels queued tasks past their deadline so a caller
+// never keeps a reservation without ever getting capacity.
+func RunComputeTaskQueueReaper(expiry store.ComputeTaskQueueExpiryStore, timeout time.Duration) {
+	if expiry == nil || timeout <= 0 {
+		return
+	}
+	// Sweep once at start so a restart never leaves a task past its deadline
+	// holding credits until the first tick.
+	expireQueuedComputeTasks(expiry, timeout)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		expireQueuedComputeTasks(expiry, timeout)
+	}
+}
+
+func expireQueuedComputeTasks(expiry store.ComputeTaskQueueExpiryStore, timeout time.Duration) {
+	expired, err := expiry.ExpireQueuedComputeTasks(context.Background(), time.Now().UTC().Add(-timeout), 50)
+	if err != nil {
+		log.Printf("compute task queue reaper: %v", err)
+		return
+	}
+	if expired > 0 {
+		log.Printf("compute task queue reaper: cancelled %d task(s) past the %s queue deadline", expired, timeout)
+	}
 }
 
 func (h *ComputeTaskHandler) serveWorker(w http.ResponseWriter, r *http.Request) {

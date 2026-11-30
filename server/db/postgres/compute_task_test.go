@@ -572,3 +572,87 @@ func TestComputeTaskAdmissionMigrationMatchesStartupSchema(t *testing.T) {
 		t.Fatal("000086 down migration must remove admitted_nodes")
 	}
 }
+
+// TestPostgresComputeTaskQueueTimeoutReleasesReservation 覆盖排队超时：确认后既
+// 没等到容量、也没被 worker 领走的任务，到点整体取消、全额退预占，并留下失败回执。
+func TestPostgresComputeTaskQueueTimeoutReleasesReservation(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := context.Background()
+	unit := store.ModelCreditUnitsPerCredit
+	uid := createCreditTopupTestUser(t, db, "compute-queue-timeout")
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 1000, "topup:queue-timeout")
+
+	stale := "hpc_0123456789abcdef0123456789abcdef"
+	quote := testComputeTaskQuote(stale, 300*unit)
+	if err := db.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
+		t.Fatalf("create quote: %v", err)
+	}
+	if _, err := db.ConfirmComputeTask(ctx, uid, stale, quote.MaxUnits, time.Now().UTC().Add(-31*time.Minute)); err != nil {
+		t.Fatalf("confirm quote: %v", err)
+	}
+	if account := computeTaskAccount(t, db, uid); account.PaidUnits != 700*unit {
+		t.Fatalf("confirmation must hold the whole ceiling: %#v", account)
+	}
+
+	// cutoff 之前的才算超时；这里把刚确认的任务留作「还没到点」的对照。
+	fresh := "hpc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	freshQuote := testComputeTaskQuote(fresh, 60*unit)
+	if err := db.CreateComputeTaskQuote(ctx, uid, freshQuote); err != nil {
+		t.Fatalf("create fresh quote: %v", err)
+	}
+	if _, err := db.ConfirmComputeTask(ctx, uid, fresh, freshQuote.MaxUnits, time.Now().UTC()); err != nil {
+		t.Fatalf("confirm fresh quote: %v", err)
+	}
+	expired, err := db.ExpireQueuedComputeTasks(ctx, time.Now().UTC().Add(-30*time.Minute), 50)
+	if err != nil || expired != 1 {
+		t.Fatalf("expire queued tasks: expired=%d err=%v", expired, err)
+	}
+	// 预占全额退回，一分不扣；对照任务仍占着自己的预占。
+	if account := computeTaskAccount(t, db, uid); account.PaidUnits != 940*unit {
+		t.Fatalf("queue timeout must release the whole hold: %#v", account)
+	}
+	run, err := db.GetComputeTask(ctx, uid, stale)
+	if err != nil || run == nil || run.State != store.ComputeTaskFailed {
+		t.Fatalf("timed-out task must be failed: %#v %v", run, err)
+	}
+	if run.ChargedUnits == nil || *run.ChargedUnits != 0 {
+		t.Fatalf("timed-out task must charge nothing: %#v", run.ChargedUnits)
+	}
+	if run.Progress.Phase != "rejected" || !strings.Contains(run.Progress.Problem, "queue timeout") {
+		t.Fatalf("timed-out task must explain the deadline: %#v", run.Progress)
+	}
+	if run.Lease != "" {
+		t.Fatalf("timed-out task must drop its lease: %#v", run)
+	}
+	var receiptStatus, receiptProblem string
+	if err := db.db.QueryRow(`SELECT status, payload_json->'progress'->>'problem'
+		FROM compute_task_receipts WHERE quote_id = $1`, stale).Scan(&receiptStatus, &receiptProblem); err != nil {
+		t.Fatalf("read timeout receipt: %v", err)
+	}
+	if receiptStatus != store.ComputeTaskFailed || !strings.Contains(receiptProblem, "queue timeout") {
+		t.Fatalf("timeout receipt must be a failed receipt that explains why: %q %q", receiptStatus, receiptProblem)
+	}
+
+	// 重放不再退款、不再产生第二份回执。
+	before := computeTaskAccount(t, db, uid)
+	if again, err := db.ExpireQueuedComputeTasks(ctx, time.Now().UTC().Add(-30*time.Minute), 50); err != nil || again != 0 {
+		t.Fatalf("replayed expiry must be a no-op: %d %v", again, err)
+	}
+	if after := computeTaskAccount(t, db, uid); *after != *before {
+		t.Fatalf("replayed expiry must not move money: before=%#v after=%#v", before, after)
+	}
+
+	// 已经被 worker 领走的任务不在排队集合里，超时扫描绝不碰它。
+	lease := "hpc_ffffffffffffffffffffffffffffffff"
+	now := time.Now().UTC()
+	claimed, err := db.ClaimComputeTask(ctx, lease, now, now.Add(time.Minute))
+	if err != nil || claimed == nil || claimed.ID != fresh {
+		t.Fatalf("claim the fresh task: %#v %v", claimed, err)
+	}
+	if expired, err := db.ExpireQueuedComputeTasks(ctx, now.Add(time.Minute), 50); err != nil || expired != 0 {
+		t.Fatalf("an active task must not be expired: %d %v", expired, err)
+	}
+	if run, err := db.GetComputeTask(ctx, uid, fresh); err != nil || run == nil || run.State != store.ComputeTaskActive || run.Lease != lease {
+		t.Fatalf("claimed task must stay active: %#v %v", run, err)
+	}
+}

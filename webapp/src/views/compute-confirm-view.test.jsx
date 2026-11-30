@@ -257,4 +257,21 @@ describe('ComputeConfirmView', () => {
     expect(text).toContain('op-shrink-1');
     expect(text).toContain('账本实际扣费 3 积分（约 ¥0.03）');
   });
+  it('shows when a queued task will be cancelled and refunded', async () => {
+    const deadline = new Date(Date.now() + 30 * 60_000).toISOString();
+    request.mockResolvedValue(quoteRun({
+      state: 'queued',
+      queue_position: 2,
+      queue_deadline: deadline,
+      confirmed_at: new Date().toISOString(),
+    }));
+
+    await render();
+
+    const text = container.textContent;
+    expect(text).toContain('第 2 位（先到先服务）');
+    expect(text).toContain('前未开通将自动取消');
+    expect(text).toContain('预占积分全额退回，不会扣费');
+  });
+
 });

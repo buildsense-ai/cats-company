@@ -31,6 +31,12 @@ type ComputeTaskQueueStore interface {
 	ComputeTaskQueueAhead(ctx context.Context, uid int64, id string) (int, error)
 }
 
+// ComputeTaskQueueExpiryStore is optional: it cancels tasks that never left the
+// queue and returns their reservation in full.
+type ComputeTaskQueueExpiryStore interface {
+	ExpireQueuedComputeTasks(ctx context.Context, cutoff time.Time, limit int) (int, error)
+}
+
 var (
 	ErrComputeTaskNotFound = errors.New("compute task not found")
 	ErrComputeTaskConflict = errors.New("compute task state changed")

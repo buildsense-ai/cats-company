@@ -266,6 +266,12 @@ export default function ComputeConfirmView({ search = '' }) {
                   : run.state === 'queued' ? '排队中' : '—'}
               />
               <Fact
+                label="排队截止"
+                value={run.state === 'queued' && run.queue_deadline
+                  ? `${formatComputeTime(run.queue_deadline)} 前未开通将自动取消`
+                  : '—'}
+              />
+              <Fact
                 label="库存与排队 ETA"
                 value="未知（开通时由平台核实容量，无法提前给出排队时长）"
               />
@@ -275,6 +281,11 @@ export default function ComputeConfirmView({ search = '' }) {
             <ul className="compute-confirm-notices">
               <li>{COMPUTE_LOCKED_SPEC_NOTICE}</li>
               <li>{COMPUTE_UNKNOWN_CAPACITY_NOTICE}</li>
+              {run.state === 'queued' && run.queue_deadline && (
+                <li>
+                  {`排队到 ${formatComputeTime(run.queue_deadline)} 仍未开通，平台会自动取消这笔任务，预占积分全额退回，不会扣费。`}
+                </li>
+              )}
               <li>{COMPUTE_RESERVATION_NOTICE}</li>
               <li>{COMPUTE_SELF_CONFIRM_NOTICE}</li>
             </ul>
