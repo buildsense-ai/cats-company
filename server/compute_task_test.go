@@ -305,3 +305,37 @@ func TestComputeTaskQueuePosition(t *testing.T) {
 		t.Fatalf("stores without queue support must report nothing: %v", position)
 	}
 }
+
+func TestComputeTaskSettlementSkipsChargeWhenSlurmNeverStarted(t *testing.T) {
+	confirmed := time.Now().UTC().Add(-time.Hour)
+	started := confirmed.Add(time.Minute)
+	released := started.Add(7 * time.Minute)
+	run := &store.ComputeTaskRun{
+		ConfirmedAt: &confirmed,
+		ComputeTaskQuote: store.ComputeTaskQuote{
+			Spec:     store.ComputeTaskSpec{Nodes: 1, LogicalCPUs: 16, MemoryMiB: 30000, WallSeconds: 600},
+			Rate:     store.ComputeTaskRate{UnitsPerNodePeriod: 247_000_000, PeriodSeconds: 3600, IncrementSeconds: 60},
+			MaxUnits: 41_166_667, MaxNodeSeconds: 600,
+		},
+	}
+	progress := store.ComputeTaskProgress{
+		Phase: "released", QueueID: "pt-owned", QueueCreateOperation: "job-create", QueueDeleteOperation: "job-delete",
+		ExpandOperation: "job-expand", ShrinkOperation: "job-shrink", ProvisionStartedAt: &started, ReleasedAt: &released,
+		NodeIDs: []string{"nd-a"}, NodeNames: []string{"wn1"}, InstanceIDs: []string{"ecs-a"}, VolumeIDs: []string{"evs-a"},
+		SlurmJobID: "38", SlurmState: "FAILED", SlurmExitCode: "1:0", SlurmNodeList: []string{"wn1"},
+		Problem: "Slurm ended in FAILED with exit code 1:0",
+	}
+	run.Progress = progress
+	amount, success, valid := computeTaskSettlement(run, progress, released)
+	if !valid || success || amount != 0 {
+		t.Fatalf("a job that never started must not be billed: amount=%d success=%v valid=%v", amount, success, valid)
+	}
+
+	// The same failure that did reach Slurm is still charged for its lifetime.
+	progress.SlurmAllocatedCPUs, progress.SlurmElapsed = 16, 30
+	run.Progress = progress
+	amount, success, valid = computeTaskSettlement(run, progress, released)
+	if !valid || success || amount == 0 {
+		t.Fatalf("a started failure still pays for the node time: amount=%d success=%v valid=%v", amount, success, valid)
+	}
+}

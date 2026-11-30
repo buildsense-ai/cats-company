@@ -683,6 +683,12 @@ func computeTaskSettlement(run *store.ComputeTaskRun, progress store.ComputeTask
 	if !success && progress.Problem == "" {
 		return 0, false, false
 	}
+	// A job that never reached Slurm (for example a memory request the node
+	// cannot satisfy) produced nothing for the caller. Do not bill the node
+	// lifetime: the platform absorbs it instead of charging for a no-op.
+	if !success && progress.SlurmAllocatedCPUs == 0 && progress.SlurmElapsed == 0 && progress.SlurmJobID != "" {
+		return 0, false, true
+	}
 	seconds := int64(1 + (progress.ReleasedAt.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
 	if seconds > run.MaxNodeSeconds/int64(nodes) {
 		return run.MaxUnits, success, true
