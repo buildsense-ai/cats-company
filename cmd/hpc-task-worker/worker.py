@@ -61,6 +61,8 @@ class Cats:
             raise LeaseError(f"Cats {action} did not acknowledge the lease") from exc
         if action == "finish" and status == 422:
             raise FinishRejected("Cats finish rejected release verification (HTTP 422)")
+        if action == "settle" and status == 422:
+            raise FinishRejected("Cats settle rejected the job evidence (HTTP 422)")
         if status != 204:
             raise LeaseError(f"Cats {action} returned HTTP {status}")
 
@@ -183,7 +185,7 @@ class Task:
             "prepare": self.prepare, "create_intent": self.created, "create_rejected": self.create_rejected,
             "queue_created": self.expand, "expand_intent": self.expanded, "expand_rejected": self.delete_empty,
             "discover_disks": self.discover_disks, "nodes_ready": self.submit, "submit_intent": self.recover_submit,
-            "slurm_running": self.slurm_terminal, "slurm_done": self.shrink, "shrink_intent": self.shrunk,
+            "slurm_running": self.slurm_terminal, "slurm_done": self.settle_then_shrink, "shrink_intent": self.shrunk,
             "nodes_released": self.delete_empty, "delete_intent": self.deleted,
             "released": self.finish, "rejected": self.finish,
         }
@@ -571,6 +573,16 @@ class Task:
         if result is None:
             return "wait"
         return self.move("slurm_done", **result)
+
+    def settle_then_shrink(self):
+        # The provider's shrink takes minutes (the node stays "destroying"); the
+        # caller should not wait for it to learn the result. Settle and receipt
+        # as soon as the job ends, then keep tearing down under the same lease.
+        if not self.progress.get("settled_at"):
+            self.cats.update("settle", self.run, self.progress)
+            self.progress["settled_at"] = now()
+            self.save()
+        return self.shrink()
 
     def shrink(self):
         self.verify_ownership()

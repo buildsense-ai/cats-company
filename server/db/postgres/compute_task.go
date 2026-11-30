@@ -47,7 +47,8 @@ SELECT q.quote_id, q.spec, q.sku, q.sku_logical_cpus, q.sku_memory_mib,
        q.units_per_node_period, q.period_seconds, q.increment_seconds,
        q.max_units, q.max_node_seconds, q.expires_at, q.uid,
        COALESCE(t.state, 'quoted'), COALESCE(t.progress, '{}'::jsonb),
-       t.confirmed_at, t.charged_units, COALESCE(t.lease, '')
+       t.confirmed_at, t.charged_units, COALESCE(t.lease, ''),
+       t.settled_at, t.settled_units, t.settled_succeeded
 FROM compute_task_quotes q
 LEFT JOIN compute_tasks t ON t.quote_id = q.quote_id AND t.uid = q.uid`
 
@@ -64,12 +65,16 @@ func scanComputeTaskRun(scanner interface {
 		progressRaw []byte
 		confirmedAt sql.NullTime
 		charged     sql.NullInt64
+		settledAt   sql.NullTime
+		settled     sql.NullInt64
+		settledOK   sql.NullBool
 	)
 	if err := scanner.Scan(
 		&run.ID, &specRaw, &run.SKU, &run.SKUCPUs, &run.SKUMemoryMiB,
 		&run.Rate.UnitsPerNodePeriod, &run.Rate.PeriodSeconds, &run.Rate.IncrementSeconds,
 		&run.MaxUnits, &run.MaxNodeSeconds, &run.ExpiresAt, &run.UID,
 		&run.State, &progressRaw, &confirmedAt, &charged, &run.Lease,
+		&settledAt, &settled, &settledOK,
 	); err != nil {
 		return nil, err
 	}
@@ -88,6 +93,18 @@ func scanComputeTaskRun(scanner interface {
 	if charged.Valid {
 		value := charged.Int64
 		run.ChargedUnits = &value
+	}
+	if settledAt.Valid {
+		value := settledAt.Time
+		run.SettledAt = &value
+	}
+	if settled.Valid {
+		value := settled.Int64
+		run.SettledUnits = &value
+	}
+	if settledOK.Valid {
+		value := settledOK.Bool
+		run.SettledSucceeded = &value
 	}
 	return &run, nil
 }
@@ -646,15 +663,16 @@ func (a *Adapter) FinishComputeTask(ctx context.Context, id, lease string, progr
 		charged        sql.NullInt64
 		sameProgress   bool
 		maxUnits       int64
+		settledUnits   sql.NullInt64
 	)
 	if err := tx.QueryRowContext(ctx, `
 		SELECT t.state, t.lease, t.lease_expires_at, t.uid, t.charged_units,
-		       t.progress = $2::jsonb, q.max_units
+		       t.progress = $2::jsonb, q.max_units, t.settled_units
 		FROM compute_tasks t
 		JOIN compute_task_quotes q ON q.quote_id = t.quote_id AND q.uid = t.uid
 		WHERE t.quote_id = $1
 		FOR UPDATE OF t`, id, string(raw)).Scan(
-		&state, &storedLease, &leaseExpiresAt, &uid, &charged, &sameProgress, &maxUnits); err != nil {
+		&state, &storedLease, &leaseExpiresAt, &uid, &charged, &sameProgress, &maxUnits, &settledUnits); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.ErrComputeTaskNotFound
 		}
@@ -693,7 +711,14 @@ func (a *Adapter) FinishComputeTask(ctx context.Context, id, lease string, progr
 		return fmt.Errorf("compute task %s cannot charge %d of %d units: %w",
 			id, actualUnits, maxUnits, store.ErrComputeTaskConflict)
 	}
-	if err := settlePrepaidResourceCredits(ctx, tx, prepaidResourceHold{
+	if settledUnits.Valid {
+		// Already settled when the job ended; this transition only records the
+		// terminal state. Charging again would bill the caller twice.
+		if actualUnits != settledUnits.Int64 {
+			return fmt.Errorf("compute task %s already settled for %d units: %w",
+				id, settledUnits.Int64, store.ErrComputeTaskConflict)
+		}
+	} else if err := settlePrepaidResourceCredits(ctx, tx, prepaidResourceHold{
 		Label:     "compute task",
 		UID:       uid,
 		RequestID: id,

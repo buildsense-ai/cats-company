@@ -73,6 +73,7 @@ class Fixture:
                                    max_resource_seconds_per_node=60))
         self.calls = []
         self.mutations = []
+        self.settles = []
         self.queues = []
         self.nodes = []
         self.instances = {}
@@ -144,6 +145,10 @@ class Fixture:
                 if self.save_conflict and self.save_conflict(payload["progress"]):
                     return 409, ""
                 self.run["progress"] = copy.deepcopy(payload["progress"])
+            elif action == "settle":
+                assert payload["progress"] == self.run["progress"]
+                assert payload["progress"]["phase"] == "slurm_done"
+                self.settles.append(copy.deepcopy(payload["progress"]))
             else:
                 assert action == "finish" and payload["progress"] == self.run["progress"]
                 if self.finish_status is not None:
@@ -592,6 +597,22 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
         self.assertEqual(f.run["progress"]["shrink_operation"], "shrink")
 
+
+    def test_job_end_settles_before_the_nodes_are_reclaimed(self):
+        # The provider's shrink takes minutes; the caller is settled and receipted
+        # as soon as the job ends, and the teardown keeps running under the lease.
+        f = Fixture()
+        f.advance_to("nodes_ready")
+        self.assertEqual(f.claimed().advance(), "next")
+        f.slurm_job = True
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_done")
+        self.assertEqual(f.settles, [])
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(len(f.settles), 1)
+        self.assertIn("settled_at", f.run["progress"])
+        self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
+        self.assertEqual(len(f.settles), 1)
 
     def test_unknown_provider_status_is_reported_with_its_value(self):
 

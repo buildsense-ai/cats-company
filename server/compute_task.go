@@ -584,15 +584,34 @@ type computeTaskStatusView struct {
 	UnitsPerCredit int64      `json:"units_per_credit"`
 	QueuePosition  *int       `json:"queue_position,omitempty"`
 	QueueDeadline  *time.Time `json:"queue_deadline,omitempty"`
+	// Reclaiming is true between the job's end and the provider finishing its
+	// teardown: the result is already settled, the nodes are still going away.
+	Reclaiming bool `json:"reclaiming,omitempty"`
+	// QueueETA is a lower bound on how long the caller still waits before its job
+	// starts: each task ahead needs its own provisioning round.
+	QueueETA *int `json:"queue_eta_seconds,omitempty"`
 }
 
 func (h *ComputeTaskHandler) statusView(ctx context.Context, uid int64, id string, run *store.ComputeTaskRun) computeTaskStatusView {
-	return computeTaskStatusView{
+	view := computeTaskStatusView{
 		ComputeTaskRun: run,
 		UnitsPerCredit: store.ModelCreditUnitsPerCredit,
 		QueuePosition:  computeTaskQueuePosition(ctx, h.store, uid, id, run),
 		QueueDeadline:  computeTaskQueueDeadline(run, h.QueueTimeout()),
 	}
+	view.QueueETA = computeTaskQueueETA(view.QueuePosition)
+	// The job is over and the charge is settled; only the provider's teardown is
+	// still running. Report the terminal result instead of making the caller wait
+	// minutes for the nodes to disappear.
+	if run != nil && run.State == store.ComputeTaskActive && run.SettledAt != nil {
+		run.State = store.ComputeTaskFailed
+		if run.SettledSucceeded != nil && *run.SettledSucceeded {
+			run.State = store.ComputeTaskCompleted
+		}
+		run.ChargedUnits = run.SettledUnits
+		view.Reclaiming = true
+	}
+	return view
 }
 
 // computeTaskQueuePosition reports the 1-based FIFO position while a task waits
@@ -609,6 +628,20 @@ func computeTaskQueuePosition(ctx context.Context, st store.ComputeTaskStore, ui
 	}
 	position := ahead + 1
 	return &position
+}
+
+// computeTaskQueueETA turns the FIFO position into a lower bound on the wait
+// before the job starts. The platform opens one task at a time (the provider
+// serializes queue mutations) and each round takes roughly four minutes from
+// queue creation to the job starting, so every task ahead costs that much. The
+// jobs ahead may run longer, so this is a floor, not a promise.
+func computeTaskQueueETA(position *int) *int {
+	if position == nil || *position <= 0 {
+		return nil
+	}
+	const provisioningSeconds = 4 * 60
+	eta := *position * provisioningSeconds
+	return &eta
 }
 
 // computeTaskQueueDeadline is when the platform stops waiting for capacity and
@@ -687,11 +720,39 @@ func (h *ComputeTaskHandler) serveWorker(w http.ResponseWriter, r *http.Request)
 	switch in.Action {
 	case "save":
 		err = h.store.SaveComputeTaskProgress(ctx, in.ID, in.Lease, in.Progress)
+	case "settle":
+		var run *store.ComputeTaskRun
+		run, err = h.store.GetComputeTaskForWorker(ctx, in.ID)
+		if err == nil {
+			amount, success, valid := computeTaskEarlySettlement(run, in.Progress, now)
+			if !valid {
+				computeTaskHTTPError(w, http.StatusUnprocessableEntity, "compute_settle_unverified")
+				return
+			}
+			settler, ok := h.store.(store.ComputeTaskSettleStore)
+			if !ok {
+				computeTaskHTTPError(w, http.StatusServiceUnavailable, "compute_settle_unsupported")
+				return
+			}
+			err = settler.SettleComputeTask(ctx, in.ID, in.Lease, in.Progress, amount, success, now)
+		}
 	case "finish":
 		var run *store.ComputeTaskRun
 		run, err = h.store.GetComputeTaskForWorker(ctx, in.ID)
 		if err == nil {
-			amount, success, valid := computeTaskSettlement(run, in.Progress, now)
+			var (
+				amount         int64
+				success, valid bool
+			)
+			if run.SettledUnits != nil {
+				// Settled when the job ended; the terminal transition must not
+				// price the teardown time again.
+				amount = *run.SettledUnits
+				success = run.SettledSucceeded != nil && *run.SettledSucceeded
+				valid = true
+			} else {
+				amount, success, valid = computeTaskSettlement(run, in.Progress, now)
+			}
 			if !valid {
 				computeTaskHTTPError(w, http.StatusUnprocessableEntity, "compute_release_unverified")
 				return
@@ -708,7 +769,7 @@ func (h *ComputeTaskHandler) serveWorker(w http.ResponseWriter, r *http.Request)
 	}
 	// finish 已经提交（回执与结算同事务入箱）：立刻唤醒投递器，别让调用方等到下一个
 	// 周期扫描；Kick 丢了也有 5 秒兜底，不影响正确性。
-	if in.Action == "finish" && h.receiptKicker != nil {
+	if (in.Action == "finish" || in.Action == "settle") && h.receiptKicker != nil {
 		h.receiptKicker.Kick()
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -773,6 +834,44 @@ func computeTaskSettlement(run *store.ComputeTaskRun, progress store.ComputeTask
 		return 0, false, true
 	}
 	seconds := int64(1 + (progress.ReleasedAt.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
+	if seconds > run.MaxNodeSeconds/int64(nodes) {
+		return run.MaxUnits, success, true
+	}
+	amount, valid = computeTaskCharge(run.Rate, nodes, seconds)
+	return min(amount, run.MaxUnits), success, valid
+}
+
+// computeTaskEarlySettlement prices a task as soon as its Slurm job ends, so the
+// caller can be settled and receipted without waiting for the provider to finish
+// reclaiming the nodes (which takes minutes). The node lifetime ends at the job's
+// end rather than at the later release, which is also the window the caller
+// actually used the nodes for.
+func computeTaskEarlySettlement(run *store.ComputeTaskRun, progress store.ComputeTaskProgress, now time.Time) (amount int64, success, valid bool) {
+	if run == nil || run.ConfirmedAt == nil || !reflect.DeepEqual(run.Progress, progress) {
+		return 0, false, false
+	}
+	if progress.Phase != "slurm_done" || progress.ProvisionStartedAt == nil ||
+		progress.ProvisionStartedAt.Before(*run.ConfirmedAt) || progress.ProvisionStartedAt.After(now) ||
+		progress.SlurmJobID == "" || progress.QueueID == "" || progress.ExpandOperation == "" {
+		return 0, false, false
+	}
+	nodes := len(progress.NodeIDs)
+	if nodes == 0 || nodes > run.Spec.Nodes || len(progress.NodeNames) != nodes ||
+		len(progress.InstanceIDs) != nodes || len(progress.VolumeIDs) < nodes {
+		return 0, false, false
+	}
+	success = progress.SlurmState == "COMPLETED" && progress.SlurmExitCode == "0:0" &&
+		nodes == run.Spec.Nodes && slices.Equal(sortedComputeNodes(progress.SlurmNodeList), sortedComputeNodes(progress.NodeNames)) &&
+		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed >= 0 && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
+	if !success && progress.Problem == "" {
+		return 0, false, false
+	}
+	// A job that never reached Slurm produced nothing for the caller: the
+	// platform absorbs the node lifetime instead of charging for a no-op.
+	if !success && progress.SlurmAllocatedCPUs == 0 && progress.SlurmElapsed == 0 {
+		return 0, false, true
+	}
+	seconds := int64(1 + (now.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
 	if seconds > run.MaxNodeSeconds/int64(nodes) {
 		return run.MaxUnits, success, true
 	}
