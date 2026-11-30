@@ -86,6 +86,7 @@ class Fixture:
         self.busy = False
         self.lose_ack = None
         self.reject = None
+        self.cluster_busy = None
         self.force = None
         self.fail = None
         self.save_conflict = None
@@ -156,6 +157,9 @@ class Fixture:
             assert self.run["progress"]["phase"] == MUTATIONS[name]
             assert self.run["progress"]["problem"] == "EOP request ID " + headers["ctyun-eop-request-id"]
             self.mutations.append(name)
+            if self.cluster_busy == name:
+                return 200, json.dumps(dict(statusCode=900, error="Hpc.Common.BusyCluster",
+                                            message="集群存在未完成的任务，请稍后重试"))
             if self.reject == name:
                 return 200, json.dumps(dict(statusCode=900, errorCode="FixtureNoSideEffect"))
             if self.fail == name:
@@ -547,6 +551,47 @@ class WorkerTest(unittest.TestCase):
         f.run["progress"]["expand_sent_at"] = past
         self.assertEqual(f.claimed().advance(), "next")
         self.assertEqual(f.run["progress"]["phase"], "discover_disks")
+
+
+    def test_cluster_busy_waits_instead_of_reconciling(self):
+        # E-HPC answers 900/Hpc.Common.BusyCluster while another task's expand is
+        # still finishing. That is a wait: the same task must retry, not park.
+        f = Fixture()
+        f.cluster_busy = "create-queue"
+        self.assertEqual(f.claimed().advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "prepare")
+        self.assertIn("cluster_busy_since", f.run["progress"])
+        self.assertIn("waiting for the cluster", f.run["progress"]["problem"])
+        f.cluster_busy = None
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "create_intent")
+        self.assertEqual(f.run["progress"]["queue_create_operation"], "create-queue")
+        self.assertNotIn("cluster_busy_since", f.run["progress"])
+
+    def test_cluster_busy_gives_up_after_the_configured_wait(self):
+        f = Fixture()
+        f.cluster_busy = "create-queue"
+        f.cloud.cluster_busy_wait_seconds = 0
+        self.assertEqual(f.claimed().advance(), "reconcile")
+        self.assertEqual(f.run["progress"]["phase"], "reconcile")
+        self.assertIn("cluster stayed busy", f.run["progress"]["problem"])
+
+    def test_cluster_busy_shrink_retries_after_the_expand_finishes(self):
+        # Early adoption reaches shrink while the expand job is still submitted;
+        # the shrink must wait for it and then release the nodes.
+        f = Fixture()
+        f.advance_to("nodes_ready")
+        self.assertEqual(f.claimed().advance(), "next")
+        f.slurm_job = True
+        self.assertEqual(f.claimed().advance(), "next")
+        f.cluster_busy = "shrink"
+        self.assertEqual(f.claimed().advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_done")
+        f.cluster_busy = None
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
+        self.assertEqual(f.run["progress"]["shrink_operation"], "shrink")
+
 
     def test_unknown_provider_status_is_reported_with_its_value(self):
 
