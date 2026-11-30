@@ -10366,7 +10366,7 @@ button.catsco-download-action:disabled {
 }
 
 @media (max-width: 640px), (max-height: 640px) {
-  .oc-modal-overlay {
+  .oc-modal-overlay:where(:not(.cc-confirm-overlay)) {
     align-items: stretch !important;
   }
 
@@ -10374,7 +10374,7 @@ button.catsco-download-action:disabled {
     align-items: center !important;
   }
 
-  .oc-modal,
+  .oc-modal:where(:not(.cc-confirm-dialog)),
   .oc-modal.relay-access-modal,
   .oc-modal.oc-profile-editor-modal,
   .oc-modal.catsco-download-modal,
