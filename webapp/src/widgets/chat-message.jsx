@@ -1377,7 +1377,7 @@ export function fileAnnotationSourceForPreview(message, payload, topicId = '') {
   return index < 0 ? null : { topic_id: topic, message_id: messageId, attachment_index: index };
 }
 
-function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, allowShorten = false, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, onWikiInjection, activeInjection }) {
+function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, onWikiInjection, activeInjection }) {
   const quotedText = useMemo(() => {
     if (!replyMessage) return '查看引用的原消息';
     const blocks = replyMessage.content_blocks || [];
@@ -1610,15 +1610,18 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     }
   };
 
-  const canShorten = allowShorten && onRegenerate && !isSelf && !parsed && !message._streaming && !replyStreaming
+  const canRememberBrief = onRememberBriefReplies && onRegenerate && !isSelf && !parsed && !message._streaming && !replyStreaming
     && !message._pending && typeof renderedTextContent === 'string' && Boolean(renderedTextContent.trim());
-  const handleRegenerateClick = async (event, mode) => {
+  const canResend = onResend && isSelf && !parsed && !message._pending && !message._streaming
+    && typeof renderedTextContent === 'string' && Boolean(renderedTextContent.trim());
+  const repeatLabel = canResend ? '重新发送' : '重新生成';
+  const handleRepeatClick = async (event) => {
     event.stopPropagation();
-    if (!onRegenerate || regenerateState === 'pending') return;
+    if (regenerateState === 'pending') return;
     setMoreActionsOpen(false);
     setRegenerateState('pending');
     try {
-      if (mode === 'shorten') await onRegenerate(message, mode);
+      if (canResend) await onResend(message, renderedTextContent);
       else await onRegenerate(message);
       setRegenerateState('done');
     } catch (error) {
@@ -1839,12 +1842,12 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                 : <Copy size={15} />}
             </button>
             {copyImage && copyState === 'failed' && <span role="status">图片复制失败</span>}
-            {onRegenerate && (
+            {(onRegenerate || canResend) && (
               <button
                 className={`v3-action-btn v3-regenerate-action${regenerateState === 'pending' ? ' is-pending' : ''}${regenerateState === 'done' ? ' is-active' : ''}`}
-                onClick={handleRegenerateClick}
-                aria-label={regenerateState === 'pending' ? '正在重新生成' : '重新生成'}
-                title={regenerateState === 'failed' ? '重新生成失败，请重试' : regenerateState === 'pending' ? '正在重新生成' : '重新生成'}
+                onClick={handleRepeatClick}
+                aria-label={regenerateState === 'pending' ? '正在' + repeatLabel : repeatLabel}
+                title={regenerateState === 'failed' ? repeatLabel + '失败，请重试' : regenerateState === 'pending' ? '正在' + repeatLabel : repeatLabel}
                 disabled={regenerateState === 'pending'}
                 type="button"
               >
@@ -1876,7 +1879,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                 <Pencil size={14} />
               </button>
             )}
-            {(canShorten || onCreateConversationShare || onCreateConversationFork) && (
+            {(canRememberBrief || onCreateConversationShare || onCreateConversationFork) && (
               <div className="v3-message-more-actions">
                 <button
                   ref={moreActionsTriggerRef}
@@ -1910,11 +1913,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                       items[next]?.focus();
                     }}
                   >
-                    {canShorten && <button type="button" role="menuitem" disabled={regenerateState === 'pending'}
-                      onClick={event => { moreActionsTriggerRef.current?.focus(); handleRegenerateClick(event, 'shorten'); }}>
-                      <MessageSquareText size={15} aria-hidden="true" />这条回复简短一点
-                    </button>}
-                    {canShorten && onRememberBriefReplies && <button type="button" role="menuitem" onClick={() => {
+                    {canRememberBrief && <button type="button" role="menuitem" onClick={() => {
                       setMoreActionsOpen(false);
                       moreActionsTriggerRef.current?.focus();
                       onRememberBriefReplies(message);
@@ -1975,7 +1974,7 @@ export function chatMessagePropsEqual(prevProps, nextProps) {
     prevProps.questionAnchorKey === nextProps.questionAnchorKey &&
     prevProps.onEdit === nextProps.onEdit &&
     prevProps.onRegenerate === nextProps.onRegenerate &&
-    prevProps.allowShorten === nextProps.allowShorten &&
+    prevProps.onResend === nextProps.onResend &&
     prevProps.onRememberBriefReplies === nextProps.onRememberBriefReplies &&
     prevProps.onCreateConversationShare === nextProps.onCreateConversationShare &&
     prevProps.onCreateConversationFork === nextProps.onCreateConversationFork &&
