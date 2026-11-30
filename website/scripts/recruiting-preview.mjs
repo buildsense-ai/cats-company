@@ -141,6 +141,7 @@ export function recruitingPreview() {
           if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw invalid('请输入有效的邮箱地址。')
           if (github && !/^https:\/\/(?:www\.)?github\.com\/[a-z0-9-]+(?:[/?#]|$)/i.test(github)) throw invalid('请输入有效的 GitHub 链接。')
           const uploaded = form.getAll('attachments')
+          if (uploaded.length === 0) throw invalid('请至少上传一个附件。')
           if (uploaded.length > 3) throw invalid('最多添加 3 个附件。')
           const pendingFiles = []
           for (const file of uploaded) {

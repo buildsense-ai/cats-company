@@ -8,6 +8,7 @@ const maxAttachmentBytes = maxAttachmentMegabytes * 1024 * 1024
 const maxAttachmentNameLength = 180
 const allowedFileTypes = ['application/pdf', 'image/jpeg', 'image/png']
 const allowedExtensions = /\.(pdf|jpe?g|png)$/i
+const requiredAttachmentMessage = '请至少上传一个附件。'
 
 const contactFields = [
   { name: 'name', label: '姓名', autoComplete: 'name', placeholder: '姓名', maxLength: 100, requiredMessage: '请输入姓名。' },
@@ -100,6 +101,7 @@ function ApplicationPreview({ opening }: { opening: OpeningDetails }) {
   const [submitError, setSubmitError] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
   const attachmentsFull = files.length >= maxAttachments
+  const missingAttachments = files.length === 0 && Boolean(errors.attachments)
 
   function clearResult() {
     requestId.current = null
@@ -159,10 +161,14 @@ function ApplicationPreview({ opening }: { opening: OpeningDetails }) {
         firstInvalid ??= field
       }
     }
-    pendingFocus.current = firstInvalid ?? null
+    if (files.length === 0) {
+      nextErrors.attachments = requiredAttachmentMessage
+      setFileMessage('')
+    }
+    pendingFocus.current = firstInvalid ?? (nextErrors.attachments ? browseButton.current : null)
     setErrors(nextErrors)
     setSubmitError('')
-    if (firstInvalid) return
+    if (firstInvalid || nextErrors.attachments) return
     const payload = new FormData(form)
     const github = String(payload.get('github') ?? '').trim()
     if (github) payload.set('github', new URL(/^[a-z][a-z0-9+.-]*:/i.test(github) ? github : `https://${github}`).href)
@@ -245,7 +251,7 @@ function ApplicationPreview({ opening }: { opening: OpeningDetails }) {
         </div>
 
         <fieldset className="careers-attachments">
-          <legend>上传附件 <span>选填</span></legend>
+          <legend>上传附件 <span className="careers-required" aria-hidden="true">*</span></legend>
           <div
             className={`careers-dropzone${dragging ? ' is-dragging' : ''}`}
             onDragOver={(event) => {
@@ -270,7 +276,8 @@ function ApplicationPreview({ opening }: { opening: OpeningDetails }) {
               disabled={attachmentsFull}
               onClick={() => fileInput.current?.click()}
               aria-labelledby="careers-browse-label"
-              aria-describedby="careers-attachment-help"
+              aria-describedby="careers-attachment-help careers-attachment-message"
+              aria-invalid={missingAttachments || undefined}
             >
               <span className="careers-browse-hint"><Icon name="file" />{attachmentsFull ? '已达附件上限' : '将文件拖放到此处'}</span>
               <span className="careers-browse-label" id="careers-browse-label">浏览文件</span>
@@ -290,10 +297,12 @@ function ApplicationPreview({ opening }: { opening: OpeningDetails }) {
             />
           </div>
           <div className="careers-attachment-meta">
-            <p id="careers-attachment-help">PDF、JPEG 或 PNG，每个最大 {maxAttachmentMegabytes} MB，最多 {maxAttachments} 个文件。</p>
+            <p id="careers-attachment-help">请上传 1 至 {maxAttachments} 个 PDF、JPEG 或 PNG 文件，每个最大 {maxAttachmentMegabytes} MB。</p>
             <span role="status" aria-label="已选附件数量">{files.length} / {maxAttachments}</span>
           </div>
-          <p className="careers-file-message" role="status">{fileMessage}</p>
+          <p id="careers-attachment-message" className="careers-file-message" role="status">
+            {fileMessage || (missingAttachments ? errors.attachments : '')}
+          </p>
           {files.length > 0 && (
             <ul className="careers-file-list" aria-label="已选附件">
               {files.map((file) => (

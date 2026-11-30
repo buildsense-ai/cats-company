@@ -120,11 +120,13 @@ func recruitingTestSubmission(t *testing.T, jobID, content string) *http.Request
 			t.Fatal(err)
 		}
 	}
-	file, err := writer.CreateFormFile("attachments", "简历.pdf")
-	if err != nil {
-		t.Fatal(err)
+	if content != "" {
+		file, err := writer.CreateFormFile("attachments", "简历.pdf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(file, content)
 	}
-	_, _ = io.WriteString(file, content)
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +192,10 @@ func TestRecruitingHTTPFlow(t *testing.T) {
 	check(recruitingTestRequest(http.MethodGet, adminPath, ""), 401)
 	check(recruitingTestRequest(http.MethodPost, "/api/recruiting/session", `{"account":"ordinary-user","password":"test-password"}`), 401)
 	check(recruitingTestRequest(http.MethodGet, "/api/recruiting/openings", ""), 200)
+	missingAttachment := check(recruitingTestSubmission(t, "ai-app-development", ""), 400)
+	if !strings.Contains(missingAttachment.Body.String(), "请至少上传一个附件。") || memory.record.ID != "" {
+		t.Fatal("a submission without an attachment must be rejected before saving")
+	}
 	check(recruitingTestSubmission(t, "unpublished-job", "%PDF-1.4"), 400)
 	check(recruitingTestSubmission(t, "ai-app-development", "invalid PDF"), 400)
 	memory.err = errors.New("storage offline")
