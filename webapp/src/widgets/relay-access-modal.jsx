@@ -1904,10 +1904,10 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                   <strong>{purchasePlan.name}</strong>
                   <p>{purchasePlan.kind === 'credit_topup'
                     ? `${formatPriceFen(purchasePlan.amount_fen)}，支付确认后计入付费余额；如有欠款先抵扣欠款。充值不附带机器，不改变套餐周期，可用于模型消耗和机器升配。`
-                    : purchasePlan.catalogUnavailable && planPresentationOverrides[purchasePlan.slug]?.purchaseDescription
+                    : purchasePlan.catalogUnavailable && !purchasePlan.useCatalogPresentation && planPresentationOverrides[purchasePlan.slug]?.purchaseDescription
                     ? planPresentationOverrides[purchasePlan.slug].purchaseDescription
                     : Number(purchasePlan.model_credit_units || purchasePlan.monthlyCredits) > 0
-                    ? `${formatPriceFen(purchasePlan.price_fen)} / 月，按订阅生效日逐自然月计算；${purchaseIsRenewal ? '提前续费只延长有效期，下一期开始时发放额度' : '本期月额度在套餐生效后发放'}。有效期内未用月额度结转到下一期；到期后未用部分冻结、续费后解锁，到期期间不发新额度，不自动续费。`
+                    ? `${formatPriceFen(purchasePlan.price_fen)} / 月，每周期 ${formatModelCreditPoints(purchasePlan.model_credit_units || purchasePlan.monthlyCredits * 1_000_000)} credit，按订阅生效日逐自然月计算；${purchaseIsRenewal ? '提前续费只延长有效期，下一期开始时发放额度' : '本期月额度在套餐生效后发放'}。有效期内未用月额度结转到下一期；到期后未用部分冻结、续费后解锁，到期期间不发新额度，不自动续费。`
                     : purchaseIsRenewal
                     ? `${formatPriceFen(purchasePlan.price_fen)}，续费后从当前套餐到期日顺延 ${Number(purchasePlan.duration_days || 30)} 天；不会自动扣款。云托管员工是否恢复取决于它自己的状态：仍在数据保留期内的到期暂停机器，续费后可以恢复运行；已释放或已删除的实例无法恢复；人工暂停的机器不会因续费自动恢复，需要联系管理员处理。`
                     : purchaseIsUpgrade
