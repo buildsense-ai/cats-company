@@ -56,19 +56,35 @@ type RecruitingHandler struct {
 	users       recruitingUsers
 	jobs        []RecruitingJob
 	jobTitles   map[string]string
-	recruiters  map[string]struct{}
+	recruiters  map[int64]struct{}
 	submissions chan struct{}
 }
 
-func NewRecruitingHandler(database store.RecruitingStore, users recruitingUsers, openingsJSON, usernames string) (*RecruitingHandler, error) {
+func lookupRecruitingUser(users recruitingUsers, account string) (*types.User, error) {
+	if strings.Contains(account, "@") {
+		return users.GetUserByEmail(account)
+	}
+	return users.GetUserByUsername(account)
+}
+
+func NewRecruitingHandler(database store.RecruitingStore, users recruitingUsers, openingsJSON, accounts string) (*RecruitingHandler, error) {
 	h := &RecruitingHandler{
 		store: database, users: users, jobs: []RecruitingJob{}, jobTitles: make(map[string]string),
-		recruiters: make(map[string]struct{}), submissions: make(chan struct{}, 4),
+		recruiters: make(map[int64]struct{}), submissions: make(chan struct{}, 4),
 	}
-	for name := range strings.SplitSeq(usernames, ",") {
-		if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
-			h.recruiters[name] = struct{}{}
+	for index, account := range strings.Split(accounts, ",") {
+		account = strings.TrimSpace(account)
+		if account == "" {
+			continue
 		}
+		user, err := lookupRecruitingUser(users, account)
+		if err != nil {
+			return nil, fmt.Errorf("unable to read recruiting administrator at position %d", index+1)
+		}
+		if user == nil || user.ID <= 0 || user.State != 0 || user.AccountType == types.AccountBot || user.AccountType == types.AccountService {
+			return nil, fmt.Errorf("recruiting administrator at position %d must be an active CatsCo user", index+1)
+		}
+		h.recruiters[user.ID] = struct{}{}
 	}
 	if strings.TrimSpace(openingsJSON) != "" {
 		var jobs []RecruitingJob
@@ -121,7 +137,7 @@ func (h *RecruitingHandler) recruiterAllowed(user *types.User) bool {
 	if user == nil || user.State != 0 {
 		return false
 	}
-	_, allowed := h.recruiters[strings.ToLower(user.Username)]
+	_, allowed := h.recruiters[user.ID]
 	return allowed
 }
 
@@ -186,11 +202,7 @@ func (h *RecruitingHandler) HandleSession(w http.ResponseWriter, r *http.Request
 	account := strings.TrimSpace(request.Account)
 	var user *types.User
 	if account != "" && len(account) <= 254 && request.Password != "" && len(request.Password) <= 72 {
-		if strings.Contains(account, "@") {
-			user, _ = h.users.GetUserByEmail(account)
-		} else {
-			user, _ = h.users.GetUserByUsername(account)
-		}
+		user, _ = lookupRecruitingUser(h.users, account)
 	}
 	if user == nil || bcrypt.CompareHashAndPassword(user.PassHash, []byte(request.Password)) != nil || !h.recruiterAllowed(user) {
 		recruitingError(w, http.StatusUnauthorized, "账号、密码或招聘后台权限有误。")
