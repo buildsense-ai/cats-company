@@ -58,7 +58,7 @@ vi.mock('../api', () => {
   return {
     api,
     wsSendMessage: vi.fn(),
-    wsSendStreamCancel: vi.fn(),
+    wsSendTaskControl: vi.fn(),
     wsSendTyping: vi.fn(),
     wsSendRead: vi.fn(),
     wsSendArtifactResultReceipt: vi.fn(),

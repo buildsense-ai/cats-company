@@ -122,6 +122,8 @@ export default function ChatComposer({
   stop = false,
   separateStop = false,
   onStop,
+  onFollowup,
+  followupDisabled = false,
   stopDisabled = false,
   stopPending = false,
   agentReplyActive = false,
@@ -904,6 +906,11 @@ export default function ChatComposer({
               </button>
               {agentMenu}
             </div>
+          )}
+          {onFollowup && (
+            <button type="button" className="v3-agent-picker-button" onClick={onFollowup} disabled={followupDisabled}>
+              补充当前任务
+            </button>
           )}
           {separateStop && !stop && (
             <button

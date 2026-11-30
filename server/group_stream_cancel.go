@@ -59,6 +59,10 @@ func (t *groupAgentTurnTracker) begin(groupID, botUID, initiatorUID int64, reque
 }
 
 func (t *groupAgentTurnTracker) initiatedBy(groupID, botUID, requesterUID int64) bool {
+	return t.initiatedRunBy(groupID, botUID, requesterUID, "")
+}
+
+func (t *groupAgentTurnTracker) initiatedRunBy(groupID, botUID, requesterUID int64, runID string) bool {
 	if t == nil || groupID <= 0 || botUID <= 0 || requesterUID <= 0 {
 		return false
 	}
@@ -76,7 +80,7 @@ func (t *groupAgentTurnTracker) initiatedBy(groupID, botUID, requesterUID int64)
 		}
 		return false
 	}
-	return turn.initiatorUID == requesterUID
+	return turn.initiatorUID == requesterUID && (runID == "" || turn.runID == runID)
 }
 
 // observeTaskStatus binds the reserved request to the agent's explicit run ID.
@@ -243,7 +247,7 @@ func (h *Hub) authorizeGroupStreamCancel(groupID, requesterUID int64, metadata m
 	if memberCount == 2 && botCount == 1 && !requesterIsBot {
 		return targetBotUID, members, 0, ""
 	}
-	if !h.groupTurns.initiatedBy(groupID, targetBotUID, requesterUID) {
+	if !h.groupTurns.initiatedRunBy(groupID, targetBotUID, requesterUID, firstMetadataString(metadata, "run_id")) {
 		return 0, nil, 403, "only the current turn initiator can stop this agent"
 	}
 	return targetBotUID, members, 0, ""

@@ -1669,63 +1669,100 @@ export async function wsSendMessage(topicId, content, replyTo, mentions = []) {
   return null;
 }
 
-// Send control input only, and wait for the server to accept the cancellation.
-export async function wsSendStreamCancel(topicId, targetBotUid = 0) {
+export async function wsSendTaskControl({ topic, source_uid: agentUid, run_id: runId }, action, {
+  text, onAccepted, signal,
+} = {}) {
+  const stop = action === 'stop_task';
+  const label = stop ? '停止' : '补充';
   if (!wsConn || wsConn.readyState !== WebSocket.OPEN) {
-    throw new Error('实时连接已断开，停止指令未发送。请等待重连后再试。');
+    throw new Error(`实时连接已断开，请等待重连后再${label}。`);
   }
-  const streamId = `cancel-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const normalizedTargetBotUid = Number(targetBotUid);
+  signal?.throwIfAborted();
+  if (!stop && new TextEncoder().encode(text).length > 8192) {
+    throw new Error('补充内容过长，请缩短后重试。');
+  }
   const id = nextMsgId();
+  const requestId = `task-${Date.now()}-${id}-${Math.random().toString(36).slice(2, 10)}`;
   return new Promise((resolve, reject) => {
     let settled = false;
-    let removeHandler = () => {};
-    const finish = (error) => {
+    let timer;
+    const finish = (error, result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       removeHandler();
+      signal?.removeEventListener('abort', abort);
       if (error) reject(error);
-      else resolve(id);
+      else resolve(result);
     };
-    const timer = setTimeout(() => {
-      finish(new Error('停止请求确认超时，尚未确认停止。请重试。'));
-    }, 10_000);
-    removeHandler = onWSMessage((message) => {
+    const abort = () => finish(signal.reason);
+    const startTimeout = (timeout, message) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(new Error(message)), timeout);
+    };
+    const removeHandler = onWSMessage((message) => {
       if (message?._type === 'ws_close' || message?._type === 'ws_auth_expired') {
-        finish(new Error('实时连接已断开，尚未确认停止。请等待重连后再试。'));
+        finish(new Error(`实时连接已断开，尚未确认${label}结果。`));
         return;
       }
-      if (message?.ctrl?.id !== id) return;
-      const status = Number(message.ctrl.code || 0);
-      if (status >= 200 && status < 300) finish();
-      else if (status >= 400) {
-        const error = new Error('停止请求被拒绝，请确认你有权停止当前任务后重试。');
-        error.status = status;
-        finish(error);
+      const ctrl = message?.ctrl;
+      if (ctrl?.id === id) {
+        if (ctrl.code === 202 && ctrl.params?.task_control === 'task-control.v1' && ctrl.params?.stream_id === requestId) return;
+        const reason = {
+          403: `当前账号无权${label}此任务。`,
+          409: '该轮任务已结束或已切换。',
+          429: '操作过于频繁，请稍后再试。',
+          501: 'Agent 版本暂不支持此操作，请升级 Agent。',
+          503: 'Agent 连接或任务状态暂不可用，请稍后再试。',
+        }[ctrl.code];
+        finish(new Error(reason || (ctrl.code === 200
+          ? '服务端版本暂不支持此操作。' : `${label}请求未能送达。`)));
+        return;
+      }
+      const data = message?.data;
+      const metadata = data?.metadata;
+      if (data?.topic === topic && Number(String(data.from).replace(/^usr/, '')) === Number(agentUid)
+        && metadata?.stream_event === 'task_control' && metadata.control === 'task_control_result'
+        && metadata.stream_id === requestId && metadata.run_id === runId) {
+        switch (metadata.result) {
+          case 'accepted':
+            onAccepted?.();
+            startTimeout(stop ? 30_000 : 300_000, stop
+              ? 'Agent 已收到停止请求，尚未确认退出。可以稍后重试。'
+              : '尚未确认 Agent 已消费补充，草稿已保留。');
+            break;
+          case 'consumed':
+            if (!stop) finish(null, 'consumed');
+            break;
+          case 'expired':
+            finish(new Error('该轮任务已结束或正在停止。'));
+            break;
+          case 'rejected':
+            finish(new Error(`Agent 未接受本次${label}请求，请确认该轮任务仍在执行。`));
+            break;
+          default:
+            break;
+        }
+      }
+      const task = message?.task_status || ctrl?.params?.task_status;
+      if (stop && task?.topic_id === topic && task.run_id === runId && Number(task.source_uid) === Number(agentUid)
+        && ['completed', 'failed', 'cancelled', 'stale'].includes(task.state)) {
+        if (task.state === 'stale') finish(new Error('任务状态已失效，尚未确认 Agent 已停止。'));
+        else finish(null, task.state);
       }
     });
+    signal?.addEventListener('abort', abort, { once: true });
+    startTimeout(10_000, `尚未收到 Agent 的${label}确认，请检查连接和任务状态。`);
     try {
-      const sent = sendWS({
-        pub: {
-          id,
-          topic: topicId,
-          type: 'stream_cancel',
-          msg_type: 'stream_cancel',
-          content: '',
-          metadata: {
-            stream_id: streamId,
-            stream_event: 'cancel',
-            control: 'interrupt',
-            ...(Number.isFinite(normalizedTargetBotUid) && normalizedTargetBotUid > 0
-              ? { target_bot_uid: normalizedTargetBotUid }
-              : {}),
-          },
+      if (!sendWS({ pub: {
+        id, topic, type: 'stream_delta', content: '',
+        metadata: {
+          stream_id: requestId, run_id: runId, target_bot_uid: agentUid, control: action,
+          ...(stop ? {} : { followup_text: text }),
         },
-      });
-      if (!sent) finish(new Error('实时连接已断开，停止指令未发送。请等待重连后再试。'));
+      } })) finish(new Error(`实时连接已断开，${label}请求未发送。`));
     } catch {
-      finish(new Error('停止指令发送失败，请等待连接恢复后重试。'));
+      finish(new Error(`${label}请求发送失败，请等待连接恢复后重试。`));
     }
   });
 }
