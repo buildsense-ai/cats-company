@@ -252,6 +252,101 @@ func (a *Adapter) ComputeTaskQueueAhead(ctx context.Context, uid int64, id strin
 	return ahead, nil
 }
 
+// ExpireQueuedComputeTasks cancels tasks confirmed before cutoff that never left
+// the queue. A queued task rented no node, so the whole reservation is released
+// and the caller receives a failed receipt that explains the timeout.
+func (a *Adapter) ExpireQueuedComputeTasks(ctx context.Context, cutoff time.Time, limit int) (int, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := a.db.QueryContext(ctx, `
+		SELECT quote_id
+		  FROM compute_tasks
+		 WHERE state = 'queued' AND confirmed_at IS NOT NULL AND confirmed_at < $1
+		 ORDER BY confirmed_at
+		 LIMIT $2`, cutoff.UTC(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("select expiring compute tasks: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan expiring compute task: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("close expiring compute tasks: %w", err)
+	}
+	expired := 0
+	for _, id := range ids {
+		changed, err := a.expireQueuedComputeTask(ctx, id, time.Now().UTC())
+		if err != nil {
+			return expired, err
+		}
+		if changed {
+			expired++
+		}
+	}
+	return expired, nil
+}
+
+func (a *Adapter) expireQueuedComputeTask(ctx context.Context, id string, now time.Time) (bool, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin expire compute task: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var uid, maxUnits int64
+	var state string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT t.uid, q.max_units, t.state
+		  FROM compute_tasks t
+		  JOIN compute_task_quotes q ON q.quote_id = t.quote_id AND q.uid = t.uid
+		 WHERE t.quote_id = $1
+		 FOR UPDATE OF t`, id).Scan(&uid, &maxUnits, &state); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("lock expiring compute task: %w", err)
+	}
+	if state != store.ComputeTaskQueued {
+		// A worker claimed it while we were looking; leave it alone.
+		return false, nil
+	}
+	if err := settlePrepaidResourceCredits(ctx, tx, prepaidResourceHold{
+		Label: "compute task", UID: uid, RequestID: id, Units: maxUnits,
+	}, 0, true, now); err != nil {
+		return false, err
+	}
+	released := now
+	progress := store.ComputeTaskProgress{
+		Phase:      "rejected",
+		Problem:    "queue timeout: capacity did not free before the queue deadline",
+		ReleasedAt: &released,
+	}
+	raw, err := json.Marshal(progress)
+	if err != nil {
+		return false, fmt.Errorf("encode expiring compute task progress: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE compute_tasks
+		   SET state = 'failed', charged_units = 0, progress = $2::jsonb,
+		       lease = '', lease_expires_at = NULL, admitted_nodes = 0, updated_at = $3
+		 WHERE quote_id = $1`, id, string(raw), now); err != nil {
+		return false, fmt.Errorf("expire compute task: %w", err)
+	}
+	if err := insertComputeTaskReceiptTx(ctx, tx, id, uid, store.ComputeTaskFailed, 0, progress, now); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit expire compute task: %w", err)
+	}
+	return true, nil
+}
+
 // ConfirmComputeTask turns one quote into a queued task and holds the whole
 // quoted ceiling in the same transaction.
 //

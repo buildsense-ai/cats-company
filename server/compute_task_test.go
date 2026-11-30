@@ -306,6 +306,64 @@ func TestComputeTaskQueuePosition(t *testing.T) {
 	}
 }
 
+func TestComputeTaskQueueTimeoutFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+		valid bool
+	}{
+		{"", 30 * time.Minute, true}, {"0", 0, true}, {"60", time.Minute, true},
+		{"-1", 0, false}, {"15m", 0, false},
+	} {
+		t.Setenv("CATSCOMPANY_COMPUTE_QUEUE_TIMEOUT_SECONDS", tc.value)
+		got, err := ComputeTaskQueueTimeoutFromEnv()
+		if (err == nil) != tc.valid || got != tc.want {
+			t.Errorf("setting %q: got %s, %v", tc.value, got, err)
+		}
+	}
+}
+
+// TestComputeTaskQueueDeadline 保证排队中的任务把「最晚等到什么时候」说清楚，
+// 而没在排队、没有确认时间或超时关闭时什么都不承诺。
+func TestComputeTaskQueueDeadline(t *testing.T) {
+	confirmed := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	queued := &store.ComputeTaskRun{State: store.ComputeTaskQueued, ConfirmedAt: &confirmed}
+	deadline := computeTaskQueueDeadline(queued, 30*time.Minute)
+	if deadline == nil || !deadline.Equal(confirmed.Add(30*time.Minute)) {
+		t.Fatalf("queued task deadline: %v", deadline)
+	}
+	if deadline := computeTaskQueueDeadline(queued, 0); deadline != nil {
+		t.Fatalf("a disabled queue timeout must not promise a deadline: %v", deadline)
+	}
+	if deadline := computeTaskQueueDeadline(&store.ComputeTaskRun{State: store.ComputeTaskQueued}, time.Minute); deadline != nil {
+		t.Fatalf("an unconfirmed run has no queue deadline: %v", deadline)
+	}
+	if deadline := computeTaskQueueDeadline(&store.ComputeTaskRun{State: store.ComputeTaskActive, ConfirmedAt: &confirmed}, time.Minute); deadline != nil {
+		t.Fatalf("a running task has no queue deadline: %v", deadline)
+	}
+	if deadline := computeTaskQueueDeadline(nil, time.Minute); deadline != nil {
+		t.Fatalf("a missing run has no queue deadline: %v", deadline)
+	}
+}
+
+// TestComputeTaskStatusViewCarriesQueueDeadline 检查 HTTP/MCP 状态响应里真的带上了
+// queue_deadline，客户端和 Agent 不必自己猜。
+func TestComputeTaskStatusViewCarriesQueueDeadline(t *testing.T) {
+	confirmed := time.Now().UTC().Add(-time.Minute)
+	handler := &ComputeTaskHandler{store: &computeSettlementStore{}, queueTimeout: 30 * time.Minute}
+	const quote = "hpc_0123456789abcdef0123456789abcdef"
+	view := handler.statusView(context.Background(), 7, quote, &store.ComputeTaskRun{State: store.ComputeTaskQueued, ConfirmedAt: &confirmed})
+	raw, err := json.Marshal(view)
+	if err != nil || !strings.Contains(string(raw), `"queue_deadline"`) {
+		t.Fatalf("status payload must advertise the queue deadline: %s %v", raw, err)
+	}
+	active := handler.statusView(context.Background(), 7, quote, &store.ComputeTaskRun{State: store.ComputeTaskActive, ConfirmedAt: &confirmed})
+	raw, err = json.Marshal(active)
+	if err != nil || strings.Contains(string(raw), `"queue_deadline"`) {
+		t.Fatalf("a running task must not advertise a queue deadline: %s %v", raw, err)
+	}
+}
+
 func TestComputeTaskSettlementSkipsChargeWhenSlurmNeverStarted(t *testing.T) {
 	confirmed := time.Now().UTC().Add(-time.Hour)
 	started := confirmed.Add(time.Minute)

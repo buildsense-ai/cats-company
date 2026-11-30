@@ -1157,6 +1157,13 @@ func main() {
 		if computeTasks != nil {
 			serviceAgentsMCPHandler.SetComputeTasks(computeTasks)
 			computeTasks.RegisterRoutes(mux, jwtAuthWithDB)
+			// 排队超时：确认后既没等到容量也没被 worker 领走的任务，到点整体取消并
+			// 全额退预占。没有它，一次长时间排队就会静默扣着用户额度。
+			if expiryStore, ok := db.(store.ComputeTaskQueueExpiryStore); ok {
+				go server.RunComputeTaskQueueReaper(expiryStore, computeTasks.QueueTimeout())
+			} else {
+				log.Printf("compute task queue expiry disabled: store does not implement ComputeTaskQueueExpiryStore")
+			}
 		}
 		// Cats 算力任务的终态回执投递（独立于 service_run_receipts：算力任务不走
 		// service_runs）。回执在 FinishComputeTask 的同一事务里入箱，这里周期扫描
