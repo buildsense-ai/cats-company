@@ -372,7 +372,8 @@ class Cloud:
                 return None
             if code in operation.get("rejected_codes", ()):
                 raise Rejected(f"{name} explicitly rejected the request")
-        raise WorkerError(f"{name} provider response did not confirm success")
+        detail = " ".join(f"{key}={reply.get(key)}" for key in ("statusCode", "errorCode", "error", "message") if reply.get(key))
+        raise WorkerError(f"{name} provider response did not confirm success: {detail or 'no detail'}")
 
     def record(self, name, value):
         record = {}

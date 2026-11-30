@@ -68,7 +68,10 @@ class Cats:
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
-PROVISION_PHASES = frozenset({"prepare", "create_intent", "queue_created", "expand_intent", "discover_disks"})
+CLUSTER_MUTATION_PHASES = frozenset({
+    "prepare", "create_intent", "queue_created", "expand_intent", "discover_disks",
+    "slurm_done", "shrink_intent", "nodes_released", "delete_intent",
+})
 
 
 class ProvisionLease:
@@ -207,9 +210,12 @@ class Task:
             if self.progress.get("queue_name", self.queue) != self.queue:
                 raise WorkerError("persisted queue name does not match the task")
             self.validate_spec()
-            if phase in PROVISION_PHASES and not self.lease.acquire():
-                LOG.info("%s waits for the cluster provisioning lease", self.run["quote_id"])
+            if phase in CLUSTER_MUTATION_PHASES and not self.lease.acquire():
+                LOG.info("%s waits for the cluster mutation lease", self.run["quote_id"])
                 return "wait"
+            if phase in CLUSTER_MUTATION_PHASES and not self.progress.get("lease_acquired_at"):
+                self.progress["lease_acquired_at"] = now()
+                self.save()
             if phase == "create_intent" and not self.progress.get("queue_create_operation"):
                 outcome = self.recover_create_intent()
             elif phase == "expand_intent" and not self.progress.get("expand_operation"):
@@ -231,7 +237,7 @@ class Task:
                 self.move("reconcile", problem=problem)
             LOG.warning("%s %s", self.run["quote_id"], problem)
             return "reconcile"
-        if self.progress.get("phase") not in PROVISION_PHASES:
+        if self.progress.get("phase") not in CLUSTER_MUTATION_PHASES:
             self.lease.release()
         return outcome
 
@@ -270,7 +276,10 @@ class Task:
         timestamp(self.confirmed)
 
     def recovery_mature(self):
-        value = self.progress.get("provision_started_at") or self.confirmed
+        # The grace covers a stalled provider call, not time spent queueing for
+        # the cluster lease, so the clock starts when this task first held it.
+        value = (self.progress.get("lease_acquired_at") or self.progress.get("provision_started_at")
+                 or self.confirmed)
         try:
             return (datetime.now(timezone.utc) - timestamp(value)).total_seconds() >= RECOVERY_GRACE_SECONDS
         except WorkerError:
