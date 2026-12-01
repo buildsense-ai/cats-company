@@ -212,6 +212,10 @@ class Task:
     def move(self, phase, **fields):
         if self.progress.get("phase") != phase and fields.get("phase_since") is None:
             fields["phase_since"] = now()
+        if phase != "reconcile":
+            # Retry bookkeeping belongs to reconcile only; a stale value would
+            # send a later reconcile back to a phase this task has left behind.
+            fields.setdefault("retry_phase", "")
         self.progress.update(dict(fields, phase=phase, problem=fields.get("problem", "")))
         self.save()
         return "next"
@@ -219,12 +223,13 @@ class Task:
     def check(self, func, *args):
         self.save()
         return func(*args)
-    def escalate(self, problem):
+    def escalate(self, problem, phase=None):
         # A reconcile write can itself be rejected — that is how one bad payload
-        # turns into a silent loop. Log first, then try to record it.
+        # turns into a silent loop. Log first, then try to record it. The phase to
+        # retry is recorded explicitly: it cannot be recovered from the note.
         LOG.error("%s %s", self.run["quote_id"], problem)
         try:
-            self.move("reconcile", problem=problem)
+            self.move("reconcile", problem=problem, retry_phase=phase or self.progress.get("phase", ""))
         except WorkerError as exc:
             LOG.error("%s cannot record reconcile: %s", self.run["quote_id"], exc)
 
@@ -247,12 +252,48 @@ class Task:
             return 0
         return int(elapsed) if elapsed > 0 else 0
 
+    def retry_phase(self):
+        # The phase to retry is remembered explicitly. It used to be recovered by
+        # splitting the problem note on ":", which only works for the
+        # "{phase}: {error}" shape; "manual_finish: …" or "stalled in …" parsed
+        # into a label no step answers to, and the task could never leave
+        # reconcile (nor release its nodes) again.
+        for candidate in (self.progress.get("retry_phase"),
+                          (self.progress.get("problem") or "").split(":", 1)[0]):
+            if candidate in self.steps:
+                return candidate
+        return ""
+
+    def salvage_phase(self):
+        # Last resort: nothing recoverable is recorded, so drive the task through
+        # a teardown path that always converges instead of looping on an
+        # unrecognized label while the nodes keep billing.
+        if self.progress.get("slurm_done_at"):
+            return "slurm_done"
+        if self.progress.get("queue_id") or self.progress.get("node_ids"):
+            return "nodes_released"
+        return "released"
+
     def advance(self):
         phase = self.progress.get("phase") or "prepare"
         if phase == "reconcile":
-            phase = (self.progress.get("problem") or "").split(":", 1)[0]
+            phase = self.retry_phase()
+            if not phase:
+                phase = self.salvage_phase()
+                LOG.error("%s has no retry phase (%s); salvaging through %s", self.run["quote_id"],
+                          (self.progress.get("problem") or "")[:120], phase)
+            # Restore the phase before running it: the server validates the phase
+            # it is asked to settle (and compares the whole progress payload), so
+            # a settle sent from the reconcile label is rejected as unverified.
+            self.progress["phase"] = phase
+            self.progress["phase_since"] = now()
+            try:
+                self.save()
+            except WorkerError as exc:
+                self.escalate(f"{phase}: cannot persist the retry: {exc}", phase=phase)
+                return "reconcile"
         if phase not in self.steps:
-            self.move("reconcile", problem="unrecognized_phase: operator must recover task progress")
+            self.move("reconcile", problem=f"unknown_phase: {phase}")
             return "reconcile"
         try:
             if self.progress.get("queue_name", self.queue) != self.queue:
@@ -261,7 +302,7 @@ class Task:
             stalled = self.phase_stalled_for()
             if stalled > self.phase_budget(phase):
                 problem = f"stalled in {phase} for {stalled}s (budget {self.phase_budget(phase)}s)"
-                self.escalate(problem)
+                self.escalate(problem, phase=phase)
                 return "reconcile"
             if phase in CLUSTER_MUTATION_PHASES and not self.lease.acquire():
                 LOG.info("%s waits for the cluster mutation lease", self.run["quote_id"])
@@ -281,16 +322,16 @@ class Task:
                 outcome = self.steps[phase]()
         except FinishRejected as exc:
             problem = f"manual_finish: {phase}: {exc}"
-            self.move("reconcile", problem=problem)
+            self.move("reconcile", problem=problem, retry_phase=phase)
             LOG.error("%s %s", self.run["quote_id"], problem)
             return "reconcile"
         except UpdateRejected as exc:
-            self.escalate(f"{phase}: {exc}")
+            self.escalate(f"{phase}: {exc}", phase=phase)
             return "reconcile"
         except WorkerError as exc:
             problem = f"{phase}: {exc}"
             if self.progress.get("problem") != problem:
-                self.move("reconcile", problem=problem)
+                self.move("reconcile", problem=problem, retry_phase=phase)
             LOG.warning("%s %s", self.run["quote_id"], problem)
             return "reconcile"
         if self.progress.get("phase") not in CLUSTER_MUTATION_PHASES:
@@ -458,7 +499,8 @@ class Task:
             started = self.progress.get("cluster_busy_since") or now()
             waited = (datetime.now(timezone.utc) - timestamp(started)).total_seconds()
             if waited >= self.cloud.cluster_busy_wait_seconds:
-                self.move("reconcile", problem=f"{phase}: {exc}; {trace}; cluster stayed busy for {int(waited)}s")
+                self.move("reconcile", retry_phase=phase,
+                          problem=f"{phase}: {exc}; {trace}; cluster stayed busy for {int(waited)}s")
                 return "reconcile"
             self.move(resend or phase, problem=f"waiting for the cluster to finish another job: {exc}",
                       cluster_busy_since=started)
@@ -469,7 +511,7 @@ class Task:
                 if action == "expand":
                     return self.move(rejected, provision_started_at=None, problem=str(exc))
                 return self.move(rejected, problem=str(exc))
-            self.move("reconcile", problem=f"{phase}: {exc}; {trace}; jobUUID unconfirmed")
+            self.move("reconcile", retry_phase=phase, problem=f"{phase}: {exc}; {trace}; jobUUID unconfirmed")
             return "reconcile"
         self.progress.pop("cluster_busy_since", None)
         evidence = {receipt: result["jobUUID"]}
@@ -611,7 +653,7 @@ class Task:
         try:
             job_id = self.slurm.submit(self.queue, names, self.job, self.spec, direct)
         except WorkerError as exc:
-            self.move("reconcile", problem=f"submit_intent: {exc}; Slurm submission unconfirmed")
+            self.move("reconcile", retry_phase="submit_intent", problem=f"submit_intent: {exc}; Slurm submission unconfirmed")
             return "reconcile"
         return self.move("slurm_running", slurm_job_id=job_id)
 
@@ -633,8 +675,16 @@ class Task:
         # caller should not wait for it to learn the result. Settle and receipt
         # as soon as the job ends, then keep tearing down under the same lease.
         if not self.progress.get("settled_at"):
-            self.cats.update("settle", self.run, self.progress)
-            self.progress["settled_at"] = now()
+            try:
+                self.cats.update("settle", self.run, self.progress)
+            except FinishRejected as exc:
+                # A refused settlement must not hold the nodes hostage: the task
+                # used to retry the rejection forever while the machines kept
+                # billing. Teardown runs anyway, and finish retries the
+                # accounting once the release evidence exists.
+                LOG.error("%s settle refused, tearing down anyway: %s", self.run["quote_id"], exc)
+            else:
+                self.progress["settled_at"] = now()
             self.save()
         return self.shrink()
 

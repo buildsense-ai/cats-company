@@ -82,6 +82,51 @@ func TestComputeTaskEarlySettlementNeedsTheJobEvidence(t *testing.T) {
 	}
 }
 
+// The scheduler's own verdict is the evidence for an unsuccessful job. Requiring
+// the free-text note made a plain FAILED job unprocessable (422), and the worker
+// could only retry it into reconcile — which is how one task kept its node alive
+// for hours after the job had already died.
+func TestComputeTaskEarlySettlementAcceptsAFailedJobWithoutAProseNote(t *testing.T) {
+	run, progress, started := earlySettlementFixture()
+	done := started.Add(time.Minute)
+	progress.SlurmState, progress.SlurmExitCode, progress.SlurmElapsed = "FAILED", "255:0", 61
+	progress.SlurmDoneAt, progress.Problem = &done, ""
+	run.Progress = progress
+	amount, success, valid := computeTaskEarlySettlement(run, progress, done.Add(time.Minute))
+	if !valid || success || amount <= 0 {
+		t.Fatalf("a failed job with scheduler evidence must settle: %d %v %v", amount, success, valid)
+	}
+	// A failure with neither a recorded state nor a note stays unverified.
+	bare, bareRun := progress, *run
+	bare.SlurmState, bare.SlurmExitCode = "", ""
+	bareRun.Progress = bare
+	if _, _, valid := computeTaskEarlySettlement(&bareRun, bare, done.Add(time.Minute)); valid {
+		t.Fatal("a failure with no evidence at all must not settle")
+	}
+	// A job the scheduler calls COMPLETED is never laundered into a cheap
+	// "failed" settlement just because the rest of the payload disagrees.
+	mismatch, mismatchRun := progress, *run
+	mismatch.SlurmState, mismatch.SlurmExitCode = "COMPLETED", "0:0"
+	mismatch.SlurmNodeList = []string{"wn02"}
+	mismatchRun.Progress = mismatch
+	if _, _, valid := computeTaskEarlySettlement(&mismatchRun, mismatch, done.Add(time.Minute)); valid {
+		t.Fatal("a COMPLETED job with inconsistent evidence must not settle")
+	}
+}
+
+func TestComputeTaskSettlementAcceptsAFailedJobWithoutAProseNote(t *testing.T) {
+	run, progress, started := earlySettlementFixture()
+	released := started.Add(10 * time.Minute)
+	progress.Phase, progress.SlurmState, progress.SlurmExitCode = "released", "FAILED", "255:0"
+	progress.ShrinkOperation, progress.QueueDeleteOperation, progress.Problem = "job-shrink", "job-delete", ""
+	progress.ReleasedAt = &released
+	run.Progress = progress
+	amount, success, valid := computeTaskSettlement(run, progress, released.Add(time.Minute))
+	if !valid || success || amount <= 0 {
+		t.Fatalf("a failed job with scheduler evidence must finish: %d %v %v", amount, success, valid)
+	}
+}
+
 func TestComputeTaskEarlySettlementIsDeterministic(t *testing.T) {
 	// A retried settle (lost ack) must price the same window even though the
 	// request arrives minutes later: the amount comes from the job's end.

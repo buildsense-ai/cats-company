@@ -81,6 +81,7 @@ class Fixture:
         self.statuses = {"read-probe": "success"}
         self.finished = None
         self.finish_status = None
+        self.settle_status = None
         self.slurm_job = False
         self.slurm_state = "COMPLETED"
         self.exit_code = "0:0"
@@ -151,6 +152,8 @@ class Fixture:
             elif action == "settle":
                 assert payload["progress"] == self.run["progress"]
                 assert payload["progress"]["phase"] == "slurm_done"
+                if self.settle_status is not None:
+                    return self.settle_status, ""
                 self.settles.append(copy.deepcopy(payload["progress"]))
             else:
                 assert action == "finish" and payload["progress"] == self.run["progress"]
@@ -818,16 +821,58 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(task.advance(), "next")
         self.assertEqual(f.run["progress"]["phase"], "released")
 
-    def test_finish_release_rejection_becomes_manual_reconcile(self):
+    def test_finish_release_rejection_retries_the_same_phase(self):
         f = Fixture()
         task = f.advance_to("released")
         f.finish_status = 422
         self.assertEqual(task.advance(), "reconcile")
         self.assertIn("manual_finish", f.run["progress"]["problem"])
+        self.assertEqual(f.run["progress"]["retry_phase"], "released")
         self.assertIsNone(f.finished)
         f.finish_status = None
-        self.assertEqual(task.advance(), "reconcile")
-        self.assertIsNone(f.finished)
+        # The rejection is retried on the phase it came from, so a transient one
+        # heals instead of stranding the task on a label no step answers to.
+        self.assertEqual(task.advance(), "finish")
+        self.assertIsNotNone(f.finished)
+
+    def test_reconcile_resumes_the_recorded_retry_phase(self):
+        f = Fixture()
+        f.advance_to("slurm_done")
+        f.run["progress"].update(phase="reconcile", retry_phase="slurm_done",
+                                 problem="stalled in slurm_done for 5000s (budget 1200s)")
+        task = f.claimed()
+        self.assertEqual(task.retry_phase(), "slurm_done")
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.settles[-1]["phase"], "slurm_done")
+        # Leaving reconcile drops the retry bookkeeping so it cannot send a later
+        # reconcile back to a phase this task has already left.
+        self.assertEqual(f.run["progress"]["retry_phase"], "")
+
+    def test_reconcile_with_prose_problem_never_strands_the_task(self):
+        f = Fixture()
+        f.advance_to("slurm_done")
+        # The production shape: the note is prose, so no phase can be parsed out
+        # of it, and the task used to write "unrecognized_phase" forever while its
+        # nodes kept billing.
+        f.run["progress"].update(phase="reconcile", retry_phase="",
+                                 problem="unrecognized_phase: operator must recover task progress")
+        task = f.claimed()
+        self.assertEqual(task.salvage_phase(), "slurm_done")
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.settles[-1]["phase"], "slurm_done")
+        self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
+
+    def test_refused_settlement_still_tears_the_nodes_down(self):
+        f = Fixture()
+        f.slurm_state, f.exit_code = "FAILED", "255:0"
+        task = f.advance_to("slurm_done")
+        f.settle_status = 422
+        self.assertEqual(task.advance(), "next")
+        # The machines go back even when the accounting is refused; finish retries
+        # the settlement once the release evidence exists.
+        self.assertEqual(f.mutations.count("shrink"), 1)
+        self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
+        self.assertNotIn("settled_at", f.run["progress"])
 
     def test_sbatch_lost_ack_recovers_exact_named_job(self):
         f = Fixture()

@@ -128,7 +128,12 @@ type ComputeTaskProgress struct {
 	// SettledAt is set by the worker once the platform settled the job, so a
 	// replayed worker does not settle twice before the teardown finishes.
 	SettledAt *time.Time `json:"settled_at,omitempty"`
-	Problem   string     `json:"problem,omitempty"`
+	// RetryPhase names the phase a reconcile should resume. The worker used to
+	// recover it by splitting the problem note on ":", which only works for the
+	// "{phase}: {error}" shape; a prose note turned into a label no step answers
+	// to, so the task could never be retried (nor release its nodes) again.
+	RetryPhase string `json:"retry_phase,omitempty"`
+	Problem    string `json:"problem,omitempty"`
 }
 
 type ComputeTaskRun struct {

@@ -848,7 +848,7 @@ func computeTaskSettlement(run *store.ComputeTaskRun, progress store.ComputeTask
 	success = progress.SlurmState == "COMPLETED" && progress.SlurmExitCode == "0:0" && progress.SlurmJobID != "" &&
 		nodes == run.Spec.Nodes && slices.Equal(sortedComputeNodes(progress.SlurmNodeList), sortedComputeNodes(progress.NodeNames)) &&
 		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed >= 0 && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
-	if !success && progress.Problem == "" {
+	if !success && !computeTaskFailureRecorded(progress) {
 		return 0, false, false
 	}
 	// A job that never reached Slurm (for example a memory request the node
@@ -863,6 +863,21 @@ func computeTaskSettlement(run *store.ComputeTaskRun, progress store.ComputeTask
 	}
 	amount, valid = computeTaskCharge(run.Rate, nodes, seconds)
 	return min(amount, run.MaxUnits), success, valid
+}
+
+// computeTaskFailureRecorded decides whether an unsuccessful job carries enough
+// evidence to be settled. A scheduler verdict of "this job failed" (state plus
+// exit code) is the evidence; the free-text note is there for humans. Requiring
+// the note turned a plain "FAILED" into an unprocessable settle that no worker
+// retry could clear, which stranded the task (and the still-running nodes) in
+// reconcile. A job the scheduler calls COMPLETED is not evidence of a failure:
+// when its numbers do not add up the payload is still refused, so a mismatch
+// cannot be laundered into a cheap "failed" settlement.
+func computeTaskFailureRecorded(progress store.ComputeTaskProgress) bool {
+	if progress.SlurmState != "" && progress.SlurmState != "COMPLETED" && progress.SlurmExitCode != "" {
+		return true
+	}
+	return progress.Problem != ""
 }
 
 // computeTaskEarlySettlement prices a task as soon as its Slurm job ends, so the
@@ -887,7 +902,7 @@ func computeTaskEarlySettlement(run *store.ComputeTaskRun, progress store.Comput
 	success = progress.SlurmState == "COMPLETED" && progress.SlurmExitCode == "0:0" &&
 		nodes == run.Spec.Nodes && slices.Equal(sortedComputeNodes(progress.SlurmNodeList), sortedComputeNodes(progress.NodeNames)) &&
 		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed >= 0 && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
-	if !success && progress.Problem == "" {
+	if !success && !computeTaskFailureRecorded(progress) {
 		return 0, false, false
 	}
 	// A job that never reached Slurm produced nothing for the caller: the
