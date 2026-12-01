@@ -84,6 +84,7 @@ type Hub struct {
 	// skip recovery.
 	taskReaperInterval   time.Duration
 	taskStatusDeliveryMu sync.Mutex
+	taskControlRequests  sync.Map // taskControlRequestKey -> *taskControlRequest
 	taskStatusDelivery   chan struct{}
 	// botConnectionEpochs is incremented every time a bot registers a new
 	// connection. Disconnected-task recovery timers snapshot the current epoch
@@ -162,7 +163,7 @@ func (c *Client) setRuntimeCapabilities(values []string) {
 		// Capability names are a closed, server-owned vocabulary. Do not retain
 		// arbitrary client strings in this long-lived WebSocket object.
 		switch strings.TrimSpace(value) {
-		case xiaobaDeviceTargetsCapability, groupDeviceShareCapability:
+		case xiaobaDeviceTargetsCapability, groupDeviceShareCapability, taskControlCapability:
 			capabilities[strings.TrimSpace(value)] = struct{}{}
 		}
 	}
@@ -1844,6 +1845,13 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 			Ctrl: &MsgServerCtrl{ID: msg.ID, Code: 400, Text: "stream_id required"},
 		})
 		return
+	}
+	if streamType == "stream_delta" {
+		switch control := firstMetadataString(msg.Metadata, "control"); control {
+		case "stop_task", "followup_task", "task_control_result":
+			h.handleTaskControl(client, msg, topic, streamID, control)
+			return
+		}
 	}
 
 	_, displayContent := normalizeRawContent(msg.Content)

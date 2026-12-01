@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
+import { createComposerQueueStore } from '../widgets/composer-queue';
 import { createPortal, flushSync } from 'react-dom';
 import { api, resolveMediaURL, setToken, getToken, getAuthRevision, isCurrentAuthSession, getPushCleanupRegistrationIDs, connectWS, reconnectWS, disconnectWS, sendWSActiveTopic, sendWSPageFocus, sendWSPageVisibility } from '../api';
 import { enqueuePushOperation } from '../utils/push-operation';
@@ -550,6 +551,7 @@ function TinodeWebApp({ location }) {
   );
   const hasPersistedTaskPayload = hasNewTaskDraftPayload(composerDraftStoreRef.current);
   const draftStore = composerDraftStoreRef.current;
+  const composerQueueStore = useMemo(createComposerQueueStore, [draftStore]);
   const draftDeviceId = useSyncExternalStore(draftStore.subscribe,
     () => readComposerTaskContextDraft(draftStore, NEW_TASK_DRAFT_KEY)?.deviceId || '');
 
@@ -2157,6 +2159,7 @@ function TinodeWebApp({ location }) {
                 messageLocationRequest={messageLocationRequest}
                 onBackToSearch={() => setSearchOpen(true)}
                 composerDraftStore={composerDraftStoreRef.current}
+                composerQueueStore={composerQueueStore}
                 modelInfo={mobileModelInfo}
               />
             ) : (

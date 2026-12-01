@@ -320,7 +320,7 @@ vi.mock('../api', () => ({
     restoreCloudArtifact: vi.fn(),
   },
   wsSendMessage: vi.fn(),
-  wsSendStreamCancel: vi.fn(),
+  wsSendTaskControl: vi.fn(),
   wsSendTyping: vi.fn(),
   wsSendRead: vi.fn(),
   wsSendArtifactResultReceipt: vi.fn(),
@@ -345,7 +345,7 @@ import MessagesView, {
   shouldConvertPastedTextToDocument,
 } from './messages-view';
 import { TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
-import { api, onWSMessage, wsSendArtifactResultReceipt, wsSendStreamCancel } from '../api';
+import { api, onWSMessage, wsSendArtifactResultReceipt, wsSendTaskControl } from '../api';
 import { CHAT_ATTACHMENT_DRAG_FALLBACK_TYPE, CHAT_ATTACHMENT_DRAG_TYPE, writeChatAttachmentDrag } from '../chat-attachment-drag';
 import {
   downloadConversationShareImage,
@@ -4178,20 +4178,29 @@ describe('MessagesView composer draft isolation', () => {
     expect(groups[1].dataset.executionState).toBe('replied');
   });
 
-  it('shows stop delivery without claiming the liquid execution has stopped', async () => {
+  const publishTaskStatus = (topic, uid, run = 'active-run', state = 'running') => act(async () => {
+    wsHandler({ task_status: {
+      topic_id: topic, source_uid: uid, run_id: run, state, updated_at: new Date().toISOString(),
+    } });
+  });
+
+  it('keeps a liquid execution active until the targeted run exits', async () => {
     document.documentElement.dataset.theme = 'liquid';
     api.getMessages.mockResolvedValueOnce({ messages: [
       { id: 250, from_uid: 1, type: 'text', content: '执行长任务' },
       { id: 251, from_uid: 2, type: 'tool_use', content: 'read', metadata: { turn_id: 'run-a' } },
     ] });
     const pendingStop = deferred();
-    wsSendStreamCancel.mockReturnValueOnce(pendingStop.promise);
+    wsSendTaskControl.mockReturnValueOnce(pendingStop.promise);
     await mountTopic(root, 'p2p_1_2');
-    await act(async () => wsHandler({ info: { topic: 'p2p_1_2', what: 'kp', from: 'usr2' } }));
+    await publishTaskStatus('p2p_1_2', 2, 'run-a');
     await act(async () => Simulate.click(container.querySelector('button[aria-label="停止当前工作"]')));
-    expect(container.querySelector('[data-working-only="true"]').dataset.executionState).toBe('stopping');
-    await act(async () => { pendingStop.resolve(1); await flushPromises(); });
-    expect(container.querySelector('[data-working-only="true"]').dataset.executionState).toBe('stop-requested');
+    expect(container.querySelector('button[aria-label="正在停止"]').disabled).toBe(true);
+    expect(container.textContent).not.toContain('任务已停止。');
+    await publishTaskStatus('p2p_1_2', 2, 'run-a', 'cancelled');
+    await act(async () => { pendingStop.resolve('cancelled'); await flushPromises(); });
+    expect(container.textContent).toContain('任务已停止。');
+    expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
     expect(container.querySelector('textarea').disabled).toBe(false);
   });
 
@@ -4768,7 +4777,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelectorAll('.mock-chat-message')).toHaveLength(1);
   });
 
-  it('keeps the composer usable and sends a follow-up while the agent is working', async () => {
+  it.each(['click', 'Enter'])('queues an ordinary message by default via %s during an active task', async trigger => {
     api.getMessages.mockResolvedValueOnce({
       messages: [
         { id: 40, from_uid: 1, type: 'text', content: '先分析一下', created_at: '2026-07-17T01:00:00Z' },
@@ -4781,6 +4790,7 @@ describe('MessagesView composer draft isolation', () => {
       wsHandler({ info: { topic: 'p2p_1_2', what: 'kp', from: 'usr2' } });
     });
 
+    await publishTaskStatus('p2p_1_2', 2);
     const textarea = container.querySelector('textarea.v3-composer-input');
     expect(textarea.disabled).toBe(false);
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
@@ -4789,37 +4799,177 @@ describe('MessagesView composer draft isolation', () => {
       typeDraft(textarea, '再补充一个条件');
     });
     expect(container.querySelector('button.v3-stop-button[aria-label="停止当前工作"]')).not.toBeNull();
-    expect(container.querySelector('button[aria-label="发送"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('插入当前任务');
+    const queueSend = container.querySelector('.v3-send[aria-label="排队发送"]');
+    expect(queueSend?.textContent.trim()).toBe('排队发送');
 
     await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="发送"]'));
+      if (trigger === 'click') Simulate.click(queueSend);
+      else Simulate.keyDown(textarea, { key: 'Enter', shiftKey: false });
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', '再补充一个条件', undefined);
+    expect(wsSendTaskControl).not.toHaveBeenCalled();
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    const queue = container.querySelector('.v3-composer-queue');
+    expect(queue.nextElementSibling).toBe(container.querySelector('.v3-composer-box'));
+    expect(queue.querySelector('.v3-composer-queue-text').textContent).toBe('再补充一个条件');
+    expect(queue.querySelector('[aria-label="立即发送"]')).not.toBeNull();
+    expect(textarea.value).toBe('');
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
   });
 
-  it('returns the composer to send mode after a stop request is delivered', async () => {
+  it('sends the reordered composer queue one item per completed task and preserves the next draft', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2);
+    const textarea = container.querySelector('.v3-composer-input');
+    const enqueue = async text => {
+      await act(async () => typeDraft(textarea, text));
+      await act(async () => Simulate.click(container.querySelector('.v3-send[aria-label="排队发送"]')));
+    };
+    const queueTexts = () => [...container.querySelectorAll('.v3-composer-queue-text')].map(row => row.textContent);
+    await enqueue('第一条');
+    await enqueue('第二条');
+    await enqueue('移除这条');
+    await act(async () => Simulate.click(container.querySelectorAll('.v3-composer-queue-row')[2].querySelector('[aria-label="移除"]')));
+    await act(async () => Simulate.click(container.querySelectorAll('.v3-composer-queue-row')[1].querySelector('[aria-label="上移"]')));
+    const firstRow = container.querySelector('.v3-composer-queue-row');
+    await act(async () => Simulate.click(firstRow.querySelector('[aria-label="编辑"]')));
+    await act(async () => typeDraft(firstRow.querySelector('textarea'), '第二条，已修改'));
+    await act(async () => Simulate.click(firstRow.querySelector('[aria-label="保存编辑"]')));
+    await act(async () => typeDraft(textarea, '下一条草稿'));
+    expect(queueTexts()).toEqual(['第二条，已修改', '第一条']);
+    expect(api.sendMessage).not.toHaveBeenCalled();
+
+    await publishTaskStatus('p2p_1_2', 2, 'active-run', 'completed');
+    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith('p2p_1_2', expect.objectContaining({ content: '第二条，已修改', client_msg_id: expect.any(String) }));
+    expect(queueTexts()).toEqual(['第一条']);
+    expect(container.querySelector('[aria-label="立即发送"]')).toBeNull();
+    expect(container.querySelector('.v3-send[aria-label="发送"]')?.disabled).toBe(false);
+    await publishTaskStatus('p2p_1_2', 2, 'active-run', 'completed');
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    await publishTaskStatus('p2p_1_2', 2, 'next-run');
+    expect(container.querySelector('[aria-label="立即发送"]')).not.toBeNull();
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    api.sendMessage.mockResolvedValueOnce({ seq_id: 101 });
+    await publishTaskStatus('p2p_1_2', 2, 'next-run', 'completed');
+    expect(api.sendMessage).toHaveBeenNthCalledWith(2, 'p2p_1_2', expect.objectContaining({ content: '第一条' }));
+    expect(queueTexts()).toEqual([]);
+    expect(textarea.value).toBe('下一条草稿');
+  });
+
+  it('retains the composer queue by topic and retries a failed immediate send with the same message ID', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2);
+    await act(async () => typeDraft(container.querySelector('.v3-composer-input'), '待发消息'));
+    await act(async () => Simulate.click(container.querySelector('.v3-send[aria-label="排队发送"]')));
+    await mountTopic(root, 'p2p_1_3');
+    expect(container.querySelector('.v3-composer-queue')).toBeNull();
+    await publishTaskStatus('p2p_1_3', 3, 'other-run', 'completed');
+    expect(api.sendMessage).not.toHaveBeenCalled();
+
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2);
+    const row = container.querySelector('.v3-composer-queue-row');
+    expect(row.textContent).toContain('待发消息');
+    const send = deferred();
+    api.sendMessage.mockImplementationOnce(() => send.promise);
+    await act(async () => Simulate.click(row.querySelector('[aria-label="立即发送"]')));
+    expect(row.textContent).toContain('发送中…');
+    const textarea = container.querySelector('.v3-composer-input');
+    expect(textarea.disabled).toBe(false);
+    await act(async () => typeDraft(textarea, '发送期间写的草稿'));
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      send.reject(new Error('network failed'));
+      await flushPromises();
+    });
+    await act(async () => Simulate.click(row.querySelector('[aria-label="重试发送"]')));
+    expect(api.sendMessage.mock.calls[1]).toEqual(api.sendMessage.mock.calls[0]);
+    expect(textarea.value).toBe('发送期间写的草稿');
+    expect(container.querySelector('.v3-composer-queue')).toBeNull();
+  });
+
+  it('directly sends to a legacy Agent that only reports working activity', async () => {
+    api.getMessages.mockResolvedValueOnce({ messages: [
+      { id: 40, from_uid: 1, type: 'text', content: '开始任务', created_at: '2026-07-17T01:00:00Z' },
+      { id: 41, from_uid: 2, type: 'thinking', content: '正在处理', created_at: '2026-07-17T01:00:01Z' },
+    ] });
+    await mountTopic(root, 'p2p_1_2');
+    await act(async () => {
+      wsHandler({ info: { topic: 'p2p_1_2', what: 'kp', from: 'usr2' } });
+      typeDraft(container.querySelector('.v3-composer-input'), '正常发给旧版 Agent');
+    });
+    const send = container.querySelector('.v3-send[aria-label="发送"]');
+    expect(send?.disabled).toBe(false);
+    await act(async () => Simulate.click(send));
+    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith('p2p_1_2', '正常发给旧版 Agent', undefined);
+    expect(wsSendTaskControl).not.toHaveBeenCalled();
+  });
+
+  it('uses ordinary Enter send in an inactive topic after leaving an active task', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2);
+    await mountTopic(root, 'p2p_1_3');
+    await publishTaskStatus('p2p_1_2', 2);
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(textarea, '另一个会话的消息'));
+    expect(container.querySelector('.v3-send[aria-label="发送"]')?.disabled).toBe(false);
+
+    await act(async () => Simulate.keyDown(textarea, { key: 'Enter', shiftKey: false }));
+
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_3', '另一个会话的消息', undefined);
+    expect(wsSendTaskControl).not.toHaveBeenCalled();
+    expect(container.querySelector('.cc-conversation-notice')).toBeNull();
+  });
+
+  it('uses ordinary send to retrieve phone uploads that arrive just before sending during an active task', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2);
+    await openPhoneUploadFromComposer(container);
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    await act(async () => {
+      Simulate.click(container.querySelector('button[aria-label="关闭手机上传"]'));
+      typeDraft(textarea, '处理手机上传的文件');
+    });
+    api.getMobileUploadSession.mockResolvedValueOnce({ session_id: 'abc123', files: [{
+      file_key: 'late.jpg', url: '/uploads/images/late.jpg', name: 'late.jpg', size: 1024,
+      type: 'image', mime_type: 'image/jpeg',
+    }] });
+    const primarySend = container.querySelector('.v3-send[aria-label="发送"]');
+    expect(primarySend?.disabled).toBe(false);
+
+    await act(async () => Simulate.click(primarySend));
+
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', expect.objectContaining({
+      content: '处理手机上传的文件',
+      content_blocks: expect.arrayContaining([expect.objectContaining({ type: 'image' })]),
+    }), undefined);
+    expect(wsSendTaskControl).not.toHaveBeenCalled();
+  });
+
+  it('returns the composer to send mode after the stopped run reports its terminal state', async () => {
     api.getMessages.mockResolvedValueOnce({
       messages: [
         { id: 50, from_uid: 1, type: 'text', content: '执行长任务', created_at: '2026-07-17T02:00:00Z' },
         { id: 51, from_uid: 2, type: 'tool_use', content: '执行工具', created_at: '2026-07-17T02:00:01Z' },
       ],
     });
-    wsSendStreamCancel.mockResolvedValueOnce(1);
+    wsSendTaskControl.mockResolvedValueOnce('cancelled');
 
     await mountTopic(root, 'p2p_1_2');
     await act(async () => {
       wsHandler({ info: { topic: 'p2p_1_2', what: 'kp', from: 'usr2' } });
     });
+    await publishTaskStatus('p2p_1_2', 2);
 
     await act(async () => {
       Simulate.click(container.querySelector('button[aria-label="停止当前工作"]'));
       await flushPromises();
     });
 
-    expect(wsSendStreamCancel).toHaveBeenCalledWith('p2p_1_2', 2);
+    await publishTaskStatus('p2p_1_2', 2, 'active-run', 'cancelled');
+    expect(wsSendTaskControl).toHaveBeenCalledWith(expect.objectContaining({ topic: 'p2p_1_2', source_uid: 2, run_id: 'active-run' }), 'stop_task', expect.any(Object));
     expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
     expect(container.querySelector('button[aria-label="发送"]')).not.toBeNull();
     expect(container.querySelector('textarea.v3-composer-input').disabled).toBe(false);
@@ -4833,11 +4983,12 @@ describe('MessagesView composer draft isolation', () => {
       ],
     });
     const pendingStop = deferred();
-    wsSendStreamCancel.mockReturnValueOnce(pendingStop.promise);
+    wsSendTaskControl.mockReturnValueOnce(pendingStop.promise);
     await mountTopic(root, 'p2p_1_2');
     await act(async () => {
       wsHandler({ info: { topic: 'p2p_1_2', what: 'kp', from: 'usr2' } });
     });
+    await publishTaskStatus('p2p_1_2', 2);
     await act(async () => {
       Simulate.click(container.querySelector('button[aria-label="停止当前工作"]'));
     });
@@ -4852,9 +5003,10 @@ describe('MessagesView composer draft isolation', () => {
     await act(async () => {
       wsHandler({ info: { topic: 'p2p_1_3', what: 'kp', from: 'usr3' } });
     });
+    await publishTaskStatus('p2p_1_3', 3);
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
     await act(async () => {
-      if (outcome === 'accepted') pendingStop.resolve(1);
+      if (outcome === 'accepted') pendingStop.resolve('cancelled');
       else pendingStop.reject(new Error('old topic stop rejected'));
       await flushPromises();
     });
@@ -4883,10 +5035,14 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
       wsHandler({ info: { topic: 'grp_80', what: 'kp', from: 'usr42' } });
     });
+    await publishTaskStatus('grp_80', 42);
 
     expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(textarea, '其他成员的任务'));
+    expect(container.querySelector('.v3-send[aria-label="发送"]')?.disabled).toBe(false);
     expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('CatsCo 正在回复其他成员');
-    expect(wsSendStreamCancel).not.toHaveBeenCalled();
+    expect(wsSendTaskControl).not.toHaveBeenCalled();
   });
 
   it('lets the requesting group member stop their own agent response', async () => {
@@ -4910,8 +5066,12 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
       wsHandler({ info: { topic: 'grp_81', what: 'kp', from: 'usr42' } });
     });
+    await publishTaskStatus('grp_81', 42);
 
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(textarea, '补充我发起的任务'));
+    expect(container.querySelector('.v3-send[aria-label="排队发送"]')?.disabled).toBe(false);
     expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('可点击红色按钮停止');
   });
 
@@ -4934,6 +5094,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
       wsHandler({ info: { topic: 'grp_82', what: 'kp', from: 'usr42' } });
     });
+    await publishTaskStatus('grp_82', 42);
 
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
     expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('可点击红色按钮停止');
@@ -4967,6 +5128,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
       wsHandler({ info: { topic: 'grp_83', what: 'kp', from: 'usr42' } });
     });
+    await publishTaskStatus('grp_83', 42);
 
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
     expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('可点击红色按钮停止');
@@ -4987,12 +5149,13 @@ describe('MessagesView composer draft isolation', () => {
         { id: 61, from_uid: 2, type: 'thinking', content: '处理中', created_at: '2026-07-17T03:00:01Z' },
       ],
     });
-    wsSendStreamCancel.mockRejectedValueOnce(new Error('socket closed'));
+    wsSendTaskControl.mockRejectedValueOnce(new Error('socket closed'));
 
     await mountTopic(root, 'p2p_1_2');
     await act(async () => {
       wsHandler({ info: { topic: 'p2p_1_2', what: 'kp', from: 'usr2' } });
     });
+    await publishTaskStatus('p2p_1_2', 2);
 
     await act(async () => {
       Simulate.click(container.querySelector('button[aria-label="停止当前工作"]'));
@@ -5005,7 +5168,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.textContent).toContain('socket closed');
   });
 
-  it('drops a stale stop state after the bot activity heartbeat expires', async () => {
+  it('keeps stop available after typing expires while the run is still active', async () => {
     api.getMessages.mockResolvedValueOnce({
       messages: [
         { id: 70, from_uid: 1, type: 'text', content: '执行长任务', created_at: '2026-07-17T04:00:00Z' },
@@ -5013,18 +5176,15 @@ describe('MessagesView composer draft isolation', () => {
       ],
     });
     await mountTopic(root, 'p2p_1_2');
-    vi.useFakeTimers();
 
     await act(async () => {
       wsHandler({ info: { topic: 'p2p_1_2', what: 'kp', from: 'usr2' } });
     });
+    await publishTaskStatus('p2p_1_2', 2);
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
 
-    await act(async () => {
-      vi.advanceTimersByTime(10_001);
-    });
-    expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
-    expect(container.querySelector('button[aria-label="发送"]')).not.toBeNull();
+    await act(async () => wsHandler({ info: { topic: 'p2p_1_2', what: 'no-kp', from: 'usr2' } }));
+    expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
   });
 
   it('lists all bots plus the all-bots option from the current group after typing @', async () => {
