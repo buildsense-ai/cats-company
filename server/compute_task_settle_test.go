@@ -2,11 +2,26 @@ package server
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/openchat/openchat/server/store"
 )
+
+// TestComputeTaskProgressAcceptsSettledAt keeps the worker's settle marker
+// decodable: the worker handler rejects unknown JSON fields, and a rejected save
+// leaves the task stuck between settlement and teardown.
+func TestComputeTaskProgressAcceptsSettledAt(t *testing.T) {
+	body := `{"phase":"slurm_done","settled_at":"2026-12-01T09:00:00Z"}`
+	var progress store.ComputeTaskProgress
+	if err := decodeComputeTaskJSON(strings.NewReader(body), 16<<10, &progress); err != nil {
+		t.Fatalf("worker progress with settled_at must decode: %v", err)
+	}
+	if progress.SettledAt == nil {
+		t.Fatal("settled_at must round-trip")
+	}
+}
 
 func earlySettlementFixture() (*store.ComputeTaskRun, store.ComputeTaskProgress, time.Time) {
 	confirmed := time.Now().UTC().Add(-time.Hour)

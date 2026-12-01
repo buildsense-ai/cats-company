@@ -118,7 +118,10 @@ type ComputeTaskProgress struct {
 	SlurmRequestedMem  string     `json:"slurm_requested_memory,omitempty"`
 	ShrinkOperation    string     `json:"shrink_operation,omitempty"`
 	ReleasedAt         *time.Time `json:"released_at,omitempty"`
-	Problem            string     `json:"problem,omitempty"`
+	// SettledAt is set by the worker once the platform settled the job, so a
+	// replayed worker does not settle twice before the teardown finishes.
+	SettledAt *time.Time `json:"settled_at,omitempty"`
+	Problem   string     `json:"problem,omitempty"`
 }
 
 type ComputeTaskRun struct {
