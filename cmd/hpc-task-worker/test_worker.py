@@ -523,6 +523,8 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(f.nodes, [])
         self.assertEqual(f.instances, {})
         del f.volumes["volume-task"]
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "shrink_sent")
         self.assertEqual(task.advance(), "wait")
         self.assertIsNone(f.finished)
         self.assertNotIn("delete-queue", f.mutations)
@@ -846,6 +848,9 @@ class WorkerTest(unittest.TestCase):
         self.assertNotIn("shrink", f.mutations)
         f.busy, f.keep_volume = False, True
         self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "shrink_sent")
         self.assertEqual(task.advance(), "wait")
         self.assertNotIn("delete-queue", f.mutations)
         f.volumes.clear()
