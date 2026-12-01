@@ -145,9 +145,16 @@ class Slurm:
         workload = task.get("workload") or {}
         if workload:
             workdir = workload.get("workdir") or f"/home/galaxy/catsco-runs/{job_name}"
+            # Resolve here as well as in the prepare phase: the workload spec lives
+            # on the server, so a re-claimed task (worker restart, lease handover)
+            # would otherwise be submitted with the raw docker:// reference and
+            # fail at pull time — which is exactly what one job did.
+            image = workload.get("image") or ""
+            if image:
+                image = self.staged_image(image)
             inner = ["/bin/sh", "-lc", workload["command"]]
-            if workload.get("image"):
-                inner = [self.apptainer, "exec", "--cleanenv", "--bind", workdir, workload["image"], *inner]
+            if image:
+                inner = [self.apptainer, "exec", "--cleanenv", "--bind", workdir, image, *inner]
             command = [self.srun, f"--account={self.account}", "--exact", "--kill-on-bad-exit=1", *allocation, *inner]
             script = ("#!/bin/sh\nset -eu\nmkdir -p " + shlex.quote(workdir) +
                       "\ncd " + shlex.quote(workdir) + "\nexec " + shlex.join(command) + "\n")
