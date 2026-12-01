@@ -4313,6 +4313,7 @@ export default function MessagesView({
         ? resolveWorkingInitiatorUid(messages, lastWorkingIndex, groupBotUIDs)
         : parseUid(user.uid),
       responderUid: active ? parseUid(messages[lastWorkingIndex]?.from_uid) : 0,
+      runId: active ? messages[lastWorkingIndex]?.metadata?.run_id : undefined,
       exclusiveToCurrentUser,
     };
   }, [availableAgents, isGroup, liquidConversation, members, messages, user.uid]);
@@ -4331,15 +4332,22 @@ export default function MessagesView({
     if (task.topic_id !== topic || (taskTargetUid && !sameUID(task.source_uid, taskTargetUid))) return latest;
     return !latest || Date.parse(task.updated_at) > Date.parse(latest.updated_at) ? task : latest;
   }, null);
-  const taskControlTarget = newestTask && ['running', 'waiting'].includes(newestTask.state)
-    && !(Date.parse(newestTask.expires_at) <= Date.now())
-    && (!isGroup || workingState.exclusiveToCurrentUser
-      || workingState.initiatorUid === parseUid(user.uid))
-    ? newestTask : null;
+  const activeConversationTask = newestTask && ['running', 'waiting'].includes(newestTask.state)
+    && !(Date.parse(newestTask.expires_at) <= Date.now()) ? newestTask : null;
+  const taskControlTarget = activeConversationTask && (!isGroup || workingState.exclusiveToCurrentUser
+    || (workingState.active && workingState.initiatorUid === parseUid(user.uid)
+      && (!workingState.runId || workingState.runId === activeConversationTask.run_id)))
+    ? activeConversationTask : null;
   const canStopActiveBotWorking = Boolean(taskControlTarget) || isStopRequested;
   const canFollowupActiveTask = Boolean(taskControlTarget && input.trim() && !replyTo
-    && !input.trimStart().startsWith('/') && !readComposerMentionDraft(composerDraftStoreRef.current, topic).length
-    && !pendingAttachments.length && !gatewayAnnotationDrafts.length);
+    && !input.trimStart().startsWith('/') && !showMentionPicker
+    && !readComposerMentionDraft(composerDraftStoreRef.current, topic).length
+    && !pendingAttachments.length && !gatewayAnnotationDrafts.length
+    && !readComposerPhoneUploadSession(composerDraftStoreRef.current, topic)?.session_id
+    && !listPendingVersionDocuments(topic).latest.length);
+  const isCurrentDraftFollowupPending = isFollowupPending
+    && taskControlRequestsRef.current.get('followup_task')?.draft === input;
+  const isConversationBusy = activeBotWorking || Boolean(activeConversationTask);
   // Consume an Agent's request to open one of its applications.
   //
   // Three things are checked before anything opens, and each one fails closed:
@@ -4562,8 +4570,7 @@ export default function MessagesView({
   }, []);
 
   const handleSend = useCallback(async () => {
-    if (conversationFork.blocked) return;
-    const isConversationFollowup = liquidConversation && activeBotWorking;
+    if (conversationFork.blocked || activeTopicRef.current !== topic || isCurrentDraftFollowupPending) return;
     const originalInput = input;
     const initialText = originalInput.trim();
     const storedAttachments = readComposerAttachmentDraft(composerDraftStoreRef.current, topic);
@@ -4934,8 +4941,8 @@ export default function MessagesView({
       if (liquidConversation && activeTopicRef.current === topic && selectedAgent) {
         markConversationActivity(selectedAgent.uid || selectedAgent.id, 'waiting');
       }
-      if (isConversationFollowup && activeTopicRef.current === topic) {
-        setConversationNotice('补充要求已发送，等待 Agent 确认。');
+      if (isConversationBusy && !switchesTopic && activeTopicRef.current === topic) {
+        setConversationNotice('消息已排队，等待 Agent 处理。');
       }
       const inputStillMatches = readComposerInputDraft(
         composerDraftStoreRef.current,
@@ -5169,18 +5176,24 @@ export default function MessagesView({
       sendInFlightRef.current = false;
       setIsSendingMessage(false);
     }
-  }, [conversationFork.blocked, activeBotWorking, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, isUploadingAttachment, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyTo, selectedAgent, syncPhoneUploads, topic, updateReplyDraft, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
+  }, [conversationFork.blocked, isConversationBusy, isCurrentDraftFollowupPending, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, isUploadingAttachment, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyTo, selectedAgent, syncPhoneUploads, topic, updateReplyDraft, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
 
   const handleTaskControl = useCallback(async (action) => {
     const stop = action === 'stop_task';
-    if (!taskControlTarget || taskControlRequestsRef.current.has(action)) return;
-    if (!stop && (!canFollowupActiveTask || isStopRequested || isSendingMessage || isUploadingAttachment)) return;
+    if (!taskControlTarget || activeTopicRef.current !== topic || taskControlRequestsRef.current.has(action)) return;
+    if (Date.parse(taskControlTarget.expires_at) <= Date.now()) {
+      setAttachmentStatus({ tone: 'error', message: '该轮任务已结束或已切换。' });
+      return;
+    }
+    if (!stop && (!canFollowupActiveTask || conversationFork.blocked || isStopRequested
+      || taskControlRequestsRef.current.has('stop_task') || sendInFlightRef.current || isUploadingAttachment)) return;
     const request = new AbortController();
     const draftRevision = stop ? null : readComposerDraftMutationRevision(composerDraftStoreRef.current, topic);
     taskControlRequestsRef.current.set(action, { abort: () => request.abort(), controller: request, draft: input });
     const setPending = stop ? setIsStopRequested : setIsFollowupPending;
     setPending(true);
     setAttachmentStatus(null);
+    if (!stop) setConversationNotice('');
     try {
       const result = await wsSendTaskControl({ ...taskControlTarget, topic }, action, {
         text: stop ? undefined : input.trim(),
@@ -5210,9 +5223,11 @@ export default function MessagesView({
         setPending(false);
       }
     }
-  }, [canFollowupActiveTask, input, isSendingMessage, isStopRequested, isUploadingAttachment, taskControlTarget, topic, updateComposerDraft]);
+  }, [canFollowupActiveTask, conversationFork.blocked, input, isStopRequested, isUploadingAttachment, taskControlTarget, topic, updateComposerDraft]);
   const handleStopGeneration = () => handleTaskControl('stop_task');
-  const handleTaskFollowup = () => handleTaskControl('followup_task');
+  const handleComposerSend = () => canFollowupActiveTask ? handleTaskControl('followup_task') : handleSend();
+  const composerSendDisabled = conversationFork.blocked || isSendingMessage || isUploadingAttachment
+    || isCurrentDraftFollowupPending || (!input.trim() && pendingAttachments.length === 0);
 
   const handleRepeatMessage = useCallback(async (message, textToResend) => {
     if (conversationFork.blocked) throw new Error('新会话尚未就绪');
@@ -5365,7 +5380,7 @@ export default function MessagesView({
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
+      handleComposerSend();
     }
   };
 
@@ -8207,7 +8222,7 @@ export default function MessagesView({
           );
         })}
           {runtimePlan && !hasPersistedRuntimePlan && <RuntimePlanCard plan={runtimePlan} />}
-          {liquidConversation && conversationNotice && (
+          {conversationNotice && (
             <div className="cc-conversation-notice" role="status">{conversationNotice}</div>
           )}
           {!liquidConversation && peerTyping && (
@@ -8367,20 +8382,19 @@ export default function MessagesView({
             {isGroup && <button type="button" aria-label="@机器人" onClick={() => { setAttachmentMenuOpen(false); openMentionPicker(); }}><span className="v3-at-sign">@</span><span>提及机器人</span></button>}
           </div>
         )}
-        onSend={handleSend}
+        onSend={handleComposerSend}
+        sendLabel={canFollowupActiveTask ? '插入当前任务' : undefined}
+        onQueueSend={canFollowupActiveTask ? handleSend : undefined}
+        queueSendDisabled={composerSendDisabled}
         agentReplyActive={Boolean(selectedAgent) && (
           isSendingMessage || awaitingAgentReply || peerTyping || activeBotWorking
         )}
-        sendDisabled={conversationFork.blocked || isSendingMessage || isUploadingAttachment
-          || (isFollowupPending && taskControlRequestsRef.current.get('followup_task')?.draft === input)
-          || (!input.trim() && pendingAttachments.length === 0)}
+        sendDisabled={composerSendDisabled || (canFollowupActiveTask && (isStopRequested || isFollowupPending))}
         stop={canStopActiveBotWorking && !input.trim() && pendingAttachments.length === 0}
         separateStop={canStopActiveBotWorking && Boolean(input.trim() || pendingAttachments.length)}
         stopDisabled={isStopRequested}
         stopPending={isStopRequested}
         onStop={handleStopGeneration}
-        onFollowup={canFollowupActiveTask ? handleTaskFollowup : undefined}
-        followupDisabled={isStopRequested || isFollowupPending || isSendingMessage || isUploadingAttachment || conversationFork.blocked}
         onCloseMenus={() => {
           setAttachmentMenuOpen(false);
           setShowCommandPalette(false);

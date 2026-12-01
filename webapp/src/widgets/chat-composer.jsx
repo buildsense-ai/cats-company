@@ -118,12 +118,13 @@ export default function ChatComposer({
   onAgentToggle,
   agentMenu,
   onSend,
+  sendLabel,
   sendDisabled = false,
   stop = false,
   separateStop = false,
   onStop,
-  onFollowup,
-  followupDisabled = false,
+  onQueueSend,
+  queueSendDisabled = false,
   stopDisabled = false,
   stopPending = false,
   agentReplyActive = false,
@@ -817,7 +818,7 @@ export default function ChatComposer({
             })}
           </div>
         )}
-        <div className={`v3-composer-row${stop ? ' has-stop' : (hasComposerContent ? ' has-content' : ' is-empty')}`}>
+        <div className={`v3-composer-row${stop ? ' has-stop' : (hasComposerContent ? ' has-content' : ' is-empty')}${sendLabel ? ' has-labeled-send' : ''}`}>
           <div ref={attachmentPickerRef} className="v3-attachment-picker">
             <button
               className="v3-tool v3-composer-plus"
@@ -907,9 +908,9 @@ export default function ChatComposer({
               {agentMenu}
             </div>
           )}
-          {onFollowup && (
-            <button type="button" className="v3-agent-picker-button" onClick={onFollowup} disabled={followupDisabled}>
-              补充当前任务
+          {onQueueSend && (
+            <button type="button" className="v3-agent-picker-button v3-queue-send" onClick={onQueueSend} disabled={queueSendDisabled}>
+              排队发送
             </button>
           )}
           {separateStop && !stop && (
@@ -927,16 +928,16 @@ export default function ChatComposer({
             </button>
           )}
           <button
-            className={`v3-send${stop ? ' stop' : ''}${stop && stopPending ? ' is-stopping' : ''}`}
+            className={`v3-send${stop ? ' stop' : ''}${stop && stopPending ? ' is-stopping' : ''}${sendLabel ? ' has-label' : ''}`}
             disabled={stop ? stopDisabled || stopPending : sendDisabled}
             onClick={stop ? onStop : onSend}
-            aria-label={stop ? (stopPending ? '正在停止' : '停止当前工作') : '发送'}
-            title={stop ? (stopPending ? '正在停止' : '停止当前工作') : '发送'}
+            aria-label={stop ? (stopPending ? '正在停止' : '停止当前工作') : (sendLabel || '发送')}
+            title={stop ? (stopPending ? '正在停止' : '停止当前工作') : (sendLabel || '发送')}
             aria-busy={stop && stopPending || undefined}
             type="button"
           >
             {stop ? (stopPending ? <LoaderCircle size={18} className="cc-stop-spinner" aria-hidden="true" />
-              : <Stop size={13} fill="currentColor" />) : <ArrowUp size={18} />}
+              : <Stop size={13} fill="currentColor" />) : (sendLabel || <ArrowUp size={18} />)}
           </button>
         </div>
       </div>
