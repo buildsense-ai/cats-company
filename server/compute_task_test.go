@@ -121,7 +121,7 @@ func TestComputeTaskMCPQuoteAndStatus(t *testing.T) {
 	st := &computeTaskMCPStore{}
 	handler := NewServiceAgentsMCPHandler(newFakeServiceAgentStore())
 	handler.SetComputeTasks(&ComputeTaskHandler{
-		store: st, publicBaseURL: "https://cats.example", allowed: map[int64]bool{uid: true},
+		store: st, allowed: map[int64]bool{uid: true},
 		maxWallSeconds: 3600,
 		catalog: []computeTaskSKU{{
 			ID: "c8e.large.2", LogicalCPUs: 2, MemoryMiB: 3584,
@@ -183,8 +183,17 @@ func TestComputeTaskMCPQuoteAndStatus(t *testing.T) {
 		st.quote.MaxUnits != 2*oneNode || st.quote.MaxNodeSeconds != 2*ceiling || !computeTaskIDPattern.MatchString(st.quote.ID) {
 		t.Fatalf("stored quote for %d: %+v", st.uid, st.quote)
 	}
-	if !strings.Contains(quoted.Content[0].(*mcp.TextContent).Text, "https://cats.example/compute/confirm?quote="+st.quote.ID) {
-		t.Fatalf("missing confirmation URL: %+v", quoted.Content)
+	// The quote hands the caller a quote id and its ceiling; confirmation happens
+	// in the conversation, so no page URL is emitted any more.
+	if !strings.Contains(quoted.Content[0].(*mcp.TextContent).Text, "confirm（quote_id + max_units）") {
+		t.Fatalf("quote must explain how to confirm: %+v", quoted.Content)
+	}
+	var quotePayload map[string]any
+	if err := json.Unmarshal([]byte(quoted.Content[1].(*mcp.TextContent).Text), &quotePayload); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := quotePayload["confirm_url"]; ok {
+		t.Fatalf("quote must not carry a confirmation link any more: %+v", quotePayload)
 	}
 	status, err := session.CallTool(ctx, &mcp.CallToolParams{Name: computeToolName, Arguments: map[string]any{"action": "status", "quote_id": st.quote.ID}})
 	if err != nil || status.IsError || !strings.Contains(status.Content[0].(*mcp.TextContent).Text, "quoted") {
