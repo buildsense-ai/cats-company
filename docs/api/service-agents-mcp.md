@@ -30,7 +30,7 @@
 
 `catsco_compute` 通过 `action` 查询报价目录、比较资源、创建正式报价、确认预占和查询任务。当前托管执行使用固定 Slurm CPU 验收作业。
 
-`action=confirm` 让调用方在对话里完成确认，不必打开确认页：`{action:"confirm", quote_id, max_units}` 会按报价上限预占用户积分并把任务交给 worker 排队。`max_units` 必须与 `quote` 返回的 `max_units` 完全一致（证明调用方看过这笔价格），否则返回 `compute_quote_mismatch`。预占走调用者自己的积分账户；工具描述要求模型**只在用户于本轮对话里明确同意后**调用，不得代替用户默认确认或重复确认同一笔。确认页仍然保留，两条路径等价。
+`action=confirm` 是唯一的确认入口：`{action:"confirm", quote_id, max_units}` 会按报价上限预占用户积分并把任务交给 worker 排队。`max_units` 必须与 `quote` 返回的 `max_units` 完全一致（证明调用方看过这笔价格），否则返回 `compute_quote_mismatch`。预占走调用者自己的积分账户；工具描述要求模型**只在用户于本轮对话里明确同意后**调用，不得代替用户默认确认或重复确认同一笔。
 
 | action | 用途 | 必要参数 |
 | --- | --- | --- |

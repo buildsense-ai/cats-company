@@ -34,7 +34,6 @@ const (
 	computeTaskMaxSlurmWallSeconds = 1<<31 - 1 - 120
 	computeTaskRoute               = "/api/compute/tasks/"
 	computeTaskWorkerRoute         = "/api/compute/worker"
-	computeTaskConfirmPage         = "/compute/confirm"
 )
 
 var computeTaskIDPattern = regexp.MustCompile(`^hpc_[0-9a-f]{32}$`)
@@ -62,7 +61,6 @@ type ComputeTaskHandler struct {
 	catalog        []computeTaskSKU
 	workerToken    string
 	allowed        map[int64]bool
-	publicBaseURL  string
 	capacityPolicy store.ComputeTaskAdmissionPolicy
 	maxWallSeconds int
 	queueTimeout   time.Duration
@@ -183,7 +181,7 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 	}
 	return &ComputeTaskHandler{
 		store: st, catalog: catalog, workerToken: token, allowed: allowed,
-		publicBaseURL:  strings.TrimRight(strings.TrimSpace(os.Getenv("CATSCO_PUBLIC_BASE_URL")), "/"),
+
 		capacityPolicy: capacityPolicy,
 		maxWallSeconds: maxWallSeconds,
 		queueTimeout:   queueTimeout,
@@ -435,13 +433,11 @@ func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec st
 	if err := h.store.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
 		return serviceToolError("compute_quote_unavailable"), nil, nil
 	}
-	path := computeTaskConfirmPage + "?quote=" + id
 	return computeTaskResult(struct {
 		store.ComputeTaskQuote
-		ConfirmURL     string `json:"confirm_url"`
-		UnitsPerCredit int64  `json:"units_per_credit"`
-	}{quote, h.publicBaseURL + path, store.ModelCreditUnitsPerCredit},
-		fmt.Sprintf("%s，最多 %s 积分。用户在本轮对话确认后可立刻调用 confirm（quote_id + max_units）开始，也可以打开 %s 由本人点确认。", quote.SKU, computeCreditText(quote.MaxUnits), h.publicBaseURL+path))
+		UnitsPerCredit int64 `json:"units_per_credit"`
+	}{quote, store.ModelCreditUnitsPerCredit},
+		fmt.Sprintf("%s，最多 %s 积分。用户确认后调用 confirm（quote_id + max_units）即可开始。", quote.SKU, computeCreditText(quote.MaxUnits)))
 }
 
 // confirmQuote lets the caller confirm a quote inside the conversation instead of
@@ -582,17 +578,8 @@ func (h *ComputeTaskHandler) serveAccount(w http.ResponseWriter, r *http.Request
 	switch r.Method {
 	case http.MethodGet:
 		run, err = h.store.GetComputeTask(r.Context(), uid, id)
-	case http.MethodPost:
-		var in struct {
-			MaxUnits int64 `json:"max_units"`
-		}
-		if decodeComputeTaskJSON(r.Body, 1024, &in) != nil || in.MaxUnits <= 0 {
-			computeTaskHTTPError(w, http.StatusBadRequest, "invalid_compute_confirmation")
-			return
-		}
-		run, err = h.store.ConfirmComputeTask(r.Context(), uid, id, in.MaxUnits, time.Now().UTC())
 	default:
-		w.Header().Set("Allow", "GET, POST")
+		w.Header().Set("Allow", "GET")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
