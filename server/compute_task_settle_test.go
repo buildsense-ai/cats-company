@@ -82,6 +82,23 @@ func TestComputeTaskEarlySettlementNeedsTheJobEvidence(t *testing.T) {
 	}
 }
 
+func TestComputeTaskEarlySettlementIsDeterministic(t *testing.T) {
+	// A retried settle (lost ack) must price the same window even though the
+	// request arrives minutes later: the amount comes from the job's end.
+	run, progress, started := earlySettlementFixture()
+	done := started.Add(5 * time.Minute)
+	progress.SlurmDoneAt = &done
+	run.Progress = progress
+	first, _, valid := computeTaskEarlySettlement(run, progress, done.Add(time.Second))
+	if !valid {
+		t.Fatal("the job evidence must settle")
+	}
+	second, _, valid := computeTaskEarlySettlement(run, progress, done.Add(10*time.Minute))
+	if !valid || first != second {
+		t.Fatalf("a replayed settle must price the same window: %d then %d", first, second)
+	}
+}
+
 func TestComputeTaskQueueETA(t *testing.T) {
 	if eta := computeTaskQueueETA(nil); eta != nil {
 		t.Fatalf("no position has no estimate: %v", eta)
