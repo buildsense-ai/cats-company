@@ -681,7 +681,7 @@ func TestValidateGatewayAnnotationReplyMetadata(t *testing.T) {
 			{UserID: 7}, {UserID: 9, IsBot: true},
 		}},
 	}
-	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "9"}})
+	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "7"}})
 	reply := map[string]interface{}{gatewayAnnotationReplyMetadataKey: gatewayAnnotationReplyRequest("board", nil)}
 
 	// The owning agent's point-back survives, restamped to the canonical shape.
