@@ -106,6 +106,16 @@ func (s *computeTaskMCPStore) GetComputeTask(_ context.Context, uid int64, id st
 	return &store.ComputeTaskRun{ComputeTaskQuote: s.quote, State: "quoted"}, nil
 }
 
+func (s *computeTaskMCPStore) ConfirmComputeTask(_ context.Context, uid int64, id string, maxUnits int64, now time.Time) (*store.ComputeTaskRun, error) {
+	if uid != s.uid || id != s.quote.ID {
+		return nil, store.ErrComputeTaskNotFound
+	}
+	if maxUnits != s.quote.MaxUnits {
+		return nil, store.ErrComputeTaskConflict
+	}
+	return &store.ComputeTaskRun{ComputeTaskQuote: s.quote, State: "queued", ConfirmedAt: &now}, nil
+}
+
 func TestComputeTaskMCPQuoteAndStatus(t *testing.T) {
 	const uid = 441
 	st := &computeTaskMCPStore{}
@@ -179,6 +189,33 @@ func TestComputeTaskMCPQuoteAndStatus(t *testing.T) {
 	status, err := session.CallTool(ctx, &mcp.CallToolParams{Name: computeToolName, Arguments: map[string]any{"action": "status", "quote_id": st.quote.ID}})
 	if err != nil || status.IsError || !strings.Contains(status.Content[0].(*mcp.TextContent).Text, "quoted") {
 		t.Fatalf("status: result=%+v err=%v", status, err)
+	}
+	// Confirming in the conversation reserves the ceiling; the ceiling must be
+	// echoed back so a caller cannot confirm a price it never saw.
+	wrongCeiling, err := session.CallTool(ctx, &mcp.CallToolParams{Name: computeToolName, Arguments: map[string]any{
+		"action": "confirm", "quote_id": st.quote.ID, "max_units": st.quote.MaxUnits + 1,
+	}})
+	if err != nil || !wrongCeiling.IsError {
+		t.Fatalf("confirm with a different ceiling must fail: result=%+v err=%v", wrongCeiling, err)
+	}
+	confirmed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: computeToolName, Arguments: map[string]any{
+		"action": "confirm", "quote_id": st.quote.ID, "max_units": st.quote.MaxUnits,
+	}})
+	if err != nil || confirmed.IsError {
+		t.Fatalf("confirm: result=%+v err=%v", confirmed, err)
+	}
+	if !strings.Contains(confirmed.Content[0].(*mcp.TextContent).Text, "已确认报价") {
+		t.Fatalf("confirm must acknowledge the reservation: %+v", confirmed.Content)
+	}
+	var queued struct {
+		State        string `json:"state"`
+		ChargedUnits *int64 `json:"charged_units"`
+	}
+	if err := json.Unmarshal([]byte(confirmed.Content[1].(*mcp.TextContent).Text), &queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued.State != "queued" || queued.ChargedUnits != nil {
+		t.Fatalf("confirmed task must be queued without a charge: %+v", queued)
 	}
 }
 func TestComputeTaskAdmissionPolicyFromEnv(t *testing.T) {
