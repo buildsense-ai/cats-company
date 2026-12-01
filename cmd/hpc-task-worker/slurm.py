@@ -1,5 +1,6 @@
 """Submit and inspect the fixed Slurm CPU workload."""
 
+import json
 import os
 import re
 import shlex
@@ -8,6 +9,18 @@ from datetime import datetime, timedelta, timezone
 
 from cloud import IO_TIMEOUT, WorkerError, identifier
 
+
+IMAGE_STORE_DEFAULT = "/home/galaxy/catsco-images"
+
+
+class ImageUnavailable(WorkerError):
+    """The workload image is not staged where the compute nodes can read it."""
+
+
+def normalize_image(image):
+    """docker://library/python:3.11-slim becomes python:3.11-slim."""
+    reference = image[len("docker://"):] if image.startswith("docker://") else image
+    return reference[len("library/"):] if reference.startswith("library/") else reference
 
 TERMINAL = {
     "BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
@@ -71,7 +84,47 @@ class Slurm:
         self.apptainer = config.get("apptainer", "apptainer")
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", self.apptainer):
             raise ValueError("apptainer must be a command name or absolute path")
+        # Compute nodes have no internet, so every docker:// reference has to be
+        # resolved against the images an operator staged on the shared disk.
+        self.image_store = config.get("image_store", IMAGE_STORE_DEFAULT)
+        if not os.path.isabs(self.image_store) or not re.fullmatch(r"[A-Za-z0-9._:/\\-]{2,255}", self.image_store):
+            raise ValueError("image_store must be an absolute directory")
 
+    def staged_image(self, image):
+        """Map a workload image to the SIF copy the compute nodes can read."""
+        if not image:
+            return ""
+        store = self.image_store.rstrip("/")
+        if image.startswith("/"):
+            if not image.startswith(store + "/") or not os.path.isfile(image):
+                raise ImageUnavailable(f"workload image {image} is not inside {store}")
+            return image
+        index = self.image_index()
+        reference = normalize_image(image)
+        entry = index.get(reference)
+        if entry is None:
+            available = ", ".join(sorted(index)) or "none"
+            raise ImageUnavailable(
+                f"workload image {image} is not staged; the compute nodes have no internet. "
+                f"Staged images: {available}")
+        path = os.path.join(store, str(entry.get("sif", "")))
+        if not entry.get("sif") or not os.path.isfile(path):
+            raise ImageUnavailable(f"staged image {reference} is missing on disk: {path}")
+        return path
+
+    def image_index(self):
+        path = os.path.join(self.image_store.rstrip("/"), "index.json")
+        try:
+            with open(path, encoding="utf-8") as source:
+                data = json.load(source)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise ImageUnavailable(f"cannot read the staged image index: {exc}") from exc
+        images = data.get("images") if isinstance(data, dict) else None
+        if not isinstance(images, dict):
+            raise ImageUnavailable("staged image index has no images map")
+        return {str(key): value for key, value in images.items() if isinstance(value, dict)}
     def preflight(self):
         for command in ("sbatch", "sacct", "squeue", "scontrol", "sinfo"):
             self.run([command, "--version"])

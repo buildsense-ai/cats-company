@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 
 from cloud import Busy, Cloud, MutationLockTimeout, Rejected, WorkerError, http_request, https_base, identifier
-from slurm import Slurm, timestamp
+from slurm import ImageUnavailable, Slurm, timestamp
 
 
 TOKEN = re.compile(r"hpc_([0-9a-f]{32})")
@@ -540,10 +540,30 @@ class Task:
 
     def prepare(self):
         self.sku()
+        try:
+            self.staged_image()
+        except ImageUnavailable as exc:
+            # Nothing has been provisioned yet, so this costs the caller nothing.
+            LOG.error("%s %s", self.run["quote_id"], exc)
+            return self.reject_without_capacity(str(exc))
         if self.queue_record() is not None:
             raise WorkerError("queue name existed before create")
         return self.request("create_intent", "create_queue", "queue_create_operation", {"queueName": self.queue},
                             intent={"queue_name": self.queue}, rejected="create_rejected", resend="prepare")
+
+    def staged_image(self):
+        # The compute nodes have no internet: resolve the quoted image to the copy
+        # an operator already converted onto the shared disk, before any capacity
+        # exists. An image that is not staged is refused here instead of after two
+        # nodes have been provisioned for a pull that cannot succeed.
+        workload = self.spec.get("workload") or {}
+        image = workload.get("image") or ""
+        if not image:
+            return
+        resolved = self.slurm.staged_image(image)
+        if resolved != image:
+            workload["image"] = resolved
+            LOG.info("%s runs %s from the staged copy", self.run["quote_id"], resolved)
 
     def created(self):
         if not self.confirmed_job("queue_create_operation"):
