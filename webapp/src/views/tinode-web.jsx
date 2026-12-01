@@ -116,6 +116,7 @@ import {
   navigateBrowserPath,
   postAuthenticationPathFromSearch,
 } from '../utils/auth-routes';
+import { COMPUTE_CONFIRM_PATH } from './compute-confirm-retired';
 import { BookOpen, Frown, KeyRound, Settings2, LogOut, ShieldCheck, Users } from 'lucide-react';
 import { AppsGrid, Laptop, MoreHorizontal, Package, Plus, Search, Settings, SidebarClose, SidebarOpen } from '../widgets/desktop-icons';
 import './workspace-styles';
@@ -126,6 +127,9 @@ import CloudArtifactsPreview from '../dev/cloud-artifacts-preview';
 const RelayAdminPanel = lazy(() => import('./relay-admin-panel'));
 const ServiceAgentsPanel = lazy(() => import('./service-agents-panel'));
 const MobileUploadView = lazy(() => import('./mobile-upload-view'));
+// Old confirmation links still exist in chat history; this page explains where
+// confirmation moved instead of dropping the visitor on an unrelated screen.
+const ComputeConfirmRetired = lazy(() => import('./compute-confirm-retired'));
 const SkillHubView = lazy(() => import('./skillhub-view'));
 const AppsView = lazy(() => import('./apps-view'));
 const GroupSettings = lazy(() => import('../widgets/group-settings'));
@@ -346,6 +350,13 @@ export default function TinodeWeb({ location = window.location } = {}) {
   }
   if (isKnowledgeWikiPathname(pathname)) {
     return <KnowledgeWikiView location={location} />;
+  }
+  if (pathname === COMPUTE_CONFIRM_PATH) {
+    return (
+      <Suspense fallback={<SecondaryViewLoading label="算力任务确认" />}>
+        <ComputeConfirmRetired search={search} />
+      </Suspense>
+    );
   }
   const mobileUploadMatch = pathname.match(/^\/mobile-upload\/([^/]+)$/);
   if (mobileUploadMatch) {
