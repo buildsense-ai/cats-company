@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -62,7 +63,16 @@ func (a *Adapter) SettleComputeTask(ctx context.Context, id, lease string, progr
 		return fmt.Errorf("lock compute task for settle: %w", err)
 	}
 	if settledAt.Valid {
-		if settledUnits.Valid && settledUnits.Int64 == units {
+		// The first settle wins: a replay of the same progress is a no-op even
+		// when the recomputed amount drifted (the job-end time is the request
+		// time, so retries after a lost ack price a moment later). Without this,
+		// a lost response turns into a permanent conflict loop and the nodes are
+		// never reclaimed.
+		if sameProgress {
+			if settledUnits.Valid && settledUnits.Int64 != units {
+				log.Printf("compute task %s: replayed settle for %d units after %d; keeping the first amount",
+					id, units, settledUnits.Int64)
+			}
 			return nil
 		}
 		return fmt.Errorf("compute task %s already settled for %d units: %w", id, settledUnits.Int64, store.ErrComputeTaskConflict)
