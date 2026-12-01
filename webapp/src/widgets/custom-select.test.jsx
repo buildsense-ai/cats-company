@@ -99,6 +99,16 @@ describe('CustomSelect', () => {
     overflowAncestor.remove();
   });
 
+  it('fits a wider menu inside the viewport when its trigger is near the right edge', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    const trigger = await mount({ menuMinWidth: 160 });
+    trigger.getBoundingClientRect = () => rect({ bottom: 82, left: 320, top: 40, width: 62 });
+    await act(async () => Simulate.click(trigger));
+    const menu = document.querySelector('[role="listbox"]');
+    expect(menu.style.width).toBe('160px');
+    expect(menu.style.left).toBe('222px');
+  });
+
   it('flips above when the viewport has no useful space below', async () => {
     Object.defineProperty(window, 'innerHeight', {
       configurable: true,

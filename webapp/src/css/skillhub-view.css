@@ -1134,11 +1134,11 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
   font-size: 12px;
   font-weight: var(--cc-font-weight-medium);
 }
-:is(.cc-skillhub-page, .cc-apps-page, .cc-library-actions-slot) .cc-skillhub-navigation-tools :is(.cc-skillhub-sort-trigger, button.icon-button):is(:hover, :active, [aria-expanded='true']):not(:disabled) {
+:is(.cc-skillhub-page, .cc-apps-page, .cc-library-actions-slot) .cc-skillhub-navigation-tools :is(.cc-skillhub-sort-trigger, .cc-skillhub-category-trigger, button.icon-button):is(:hover, :active, [aria-expanded='true']):not(:disabled) {
   border-color: var(--cc-border);
   background: var(--cc-hover);
 }
-:is(.cc-skillhub-page, .cc-apps-page, .cc-library-actions-slot) .cc-skillhub-navigation-tools :is(.cc-skillhub-sort-trigger, button.icon-button):focus-visible {
+:is(.cc-skillhub-page, .cc-apps-page, .cc-library-actions-slot) .cc-skillhub-navigation-tools :is(.cc-skillhub-sort-trigger, .cc-skillhub-category-trigger, button.icon-button):focus-visible {
   border-color: var(--cc-border);
 }
 :is(.cc-skillhub-page, .cc-apps-page) .cc-skillhub-navigation-tools > button.icon-button:active:not(:disabled) { transform: none; }
@@ -1335,13 +1335,8 @@ html[data-theme='dark'] .cc-skillhub-card-illustration[data-icon-key='test'] { -
 }
 .cc-skillhub-card-actions button.cc-skillhub-update-action svg { width: 14px; height: 14px; }
 .cc-skillhub-update-version { color: var(--cc-success-text); font-weight: var(--cc-font-weight-semibold); }
-.cc-skillhub-translation-note { color: var(--cc-muted); font-size: 11px; }
-.cc-skillhub-language { display: flex; flex: 0 0 auto; gap: 2px; }
-.cc-skillhub-page .cc-skillhub-language button { min-height: 32px; border: 0; border-radius: 6px; padding: 0 8px; background: transparent; color: var(--cc-muted); font-size: 12px; white-space: nowrap; }
-.cc-skillhub-page .cc-skillhub-language button[aria-pressed='true'] { background: var(--cc-selected); color: var(--cc-text); }
-.cc-skillhub-page .cc-skillhub-language button:hover:not(:disabled) { border-color: transparent; background: var(--cc-hover); color: var(--cc-text); }
 .cc-skillhub-sort { flex: 0 0 auto; width: 150px; max-width: 100%; }
-.cc-skillhub-page .cc-skillhub-sort-trigger { min-height: 36px; border: 1px solid var(--cc-border); border-radius: 8px; padding: 0 10px; background: var(--cc-control-surface); color: var(--cc-text-secondary); font-size: 12px; white-space: nowrap; }
+.cc-skillhub-page :is(.cc-skillhub-sort-trigger, .cc-skillhub-category-trigger) { min-height: 36px; border: 1px solid var(--cc-border); border-radius: 8px; padding: 0 10px; background: var(--cc-control-surface); color: var(--cc-text-secondary); font-size: 12px; white-space: nowrap; }
 
 /* White list-page controls sit over the violet workspace background. */
 :root[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-skillhub-page {
@@ -1359,7 +1354,7 @@ html[data-theme='dark'] .cc-skillhub-card-illustration[data-icon-key='test'] { -
 }
 
 :root[data-theme="liquid"]:not([data-liquid-variant="green"]) :is(
-  .cc-apps-scope, .cc-skillhub-tabs:not(.cc-library-skill-sections), .cc-skillhub-language
+  .cc-apps-scope, .cc-skillhub-tabs:not(.cc-library-skill-sections)
 ) > .cc-segment-indicator,
 :root[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-skillhub-category-filter button[aria-pressed="true"] {
   box-shadow: 0 1px 5px rgb(31 31 31 / 12%), 0 0 0 1px rgb(31 31 31 / 5%);

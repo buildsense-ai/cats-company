@@ -417,7 +417,7 @@ test.each([false, true])('discards the draft after the Agent wheel settles only 
   expect(api.createGroup).not.toHaveBeenCalled();
 });
 
-test('only marks the displayed conversation active and retains each tool browse state', async () => {
+test('marks only the displayed conversation active and starts a fresh SkillHub visit from the sidebar', async () => {
   await act(async () => renderWorkspace());
   await selectTestConversation();
   expect(container.querySelector('nav').dataset.visibleTopic).toBe('p2p_1_2');
@@ -428,14 +428,15 @@ test('only marks the displayed conversation active and retains each tool browse 
     expect(sendWSActiveTopic).toHaveBeenLastCalledWith('');
     const holder = mocks[refKey];
     expect(holder).toBeTruthy();
-    holder.current = { query: 'saved browse query' };
+    holder.current = { query: 'saved browse query', catalogueCategory: 'recommended' };
     await selectTestConversation();
     expect(container.querySelector('nav').dataset.visibleTopic).toBe('p2p_1_2');
     expect(sendWSActiveTopic).toHaveBeenLastCalledWith('p2p_1_2');
     await act(async () => container.querySelector('[aria-label="打开应用与能力"]').click());
     expect(container.querySelector(`#cc-library-${tab}-tab`).getAttribute('aria-selected')).toBe('true');
     expect(mocks[refKey]).toBe(holder);
-    expect(mocks[refKey].current.query).toBe('saved browse query');
+    if (tab === 'skills') expect(holder.current).toBeNull();
+    else expect(holder.current.query).toBe('saved browse query');
     await selectTestConversation();
   }
   expect(mocks.appsViewStateRef).not.toBe(mocks.skillHubViewStateRef);

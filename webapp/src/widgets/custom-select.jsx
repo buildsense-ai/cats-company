@@ -20,6 +20,7 @@ export default function CustomSelect({
   disabled = false,
   listboxAriaLabel,
   menuClassName = '',
+  menuMinWidth = 0,
   onValueChange,
   optionClassName = '',
   placement = 'bottom',
@@ -199,7 +200,7 @@ export default function CustomSelect({
     );
     const maxHeight = Math.min(MAX_OPTIONS_HEIGHT, availableHeight);
     const renderedHeight = Math.min(list.scrollHeight || estimatedHeight, maxHeight);
-    const width = Math.min(triggerRect.width, viewportWidth - (VIEWPORT_GUTTER * 2));
+    const width = Math.min(Math.max(triggerRect.width, menuMinWidth), viewportWidth - (VIEWPORT_GUTTER * 2));
     const left = Math.min(
       Math.max(triggerRect.left, VIEWPORT_GUTTER),
       viewportWidth - VIEWPORT_GUTTER - width,
@@ -220,7 +221,7 @@ export default function CustomSelect({
       visibility: 'visible',
       width,
     });
-  }, [density, open, options.length, placement]);
+  }, [density, menuMinWidth, open, options.length, placement]);
 
   useLayoutEffect(() => {
     if (!open) return undefined;
