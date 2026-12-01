@@ -30,7 +30,7 @@ describe('credit account content', () => {
     allowed: true,
     monthly_units: 3_999_123_456,
     gift_units: 20_000_000,
-    paid_units: 7_000_000,
+    paid_units: 7_287_881,
     debt_units: 2_500_000,
     units_per_credit: 1_000_000,
   };
@@ -45,11 +45,11 @@ describe('credit account content', () => {
   it('keeps monthly, gift, paid balance and debt separate', async () => {
     await act(async () => root.render(<Probe />));
     const content = JSON.parse(container.textContent);
-    expect(content.meta).toBe('4,026.123456 credit');
+    expect(content.meta).toBe('4,026.41 credit');
     // 付费桶包含充值和其他已入账额度，保持账本原有名称。
     expect(MODEL_CREDIT_PAID_LABEL).toBe('付费余额');
-    expect(content.buckets).toBe('月额度 3,999.123456 credit · 邀请赠送 20 credit · 付费余额 7 credit · 欠款 2.5 credit');
-    expect(content.note).toContain('月额度 3,999.123456 · 邀请赠送 20 · 付费余额 7 · 欠款 2.5 credit');
+    expect(content.buckets).toBe('月额度 3,999.12 credit · 邀请赠送 20 credit · 付费余额 7.29 credit · 欠款 2.5 credit');
+    expect(content.note).toContain('月额度 3,999.12 · 邀请赠送 20 · 付费余额 7.29 · 欠款 2.5 credit');
     expect(content.buckets).not.toContain('充值余额');
     // 月额度按订阅锚定的自然月刷新；有效期内未用额度结转，提前续费不提前补额。
     expect(content.note).toContain('月额度按订阅生效日锚定的自然月刷新，有效期内未用额度结转到下一期；提前续费不会提前补额。');
@@ -140,7 +140,7 @@ describe('credit account content', () => {
   });
 
   it('keeps an unavailable credit balance visible without claiming the plan expired', async () => {
-    api.getModelCreditAccount.mockResolvedValue({ ...account, allowed: false, monthly_units: 0 });
+    api.getModelCreditAccount.mockResolvedValue({ ...account, allowed: false, monthly_units: 0, paid_units: 7_000_000 });
     await act(async () => root.render(<Probe />));
     const content = JSON.parse(container.textContent);
     expect(content.title).toBe('credit 余额（当前模型权限不可用）');
@@ -169,7 +169,7 @@ describe('credit account content', () => {
     await act(async () => root.render(<Probe />));
     expect(container.textContent).toContain('credit 余额读取失败');
     await act(async () => root.render(<Probe revision={1} />));
-    expect(container.textContent).toContain('4,026.123456 credit');
+    expect(container.textContent).toContain('4,026.41 credit');
     expect(api.getModelCreditAccount).toHaveBeenCalledTimes(2);
     expect(api.getModelCreditAccount).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 20_000 }));
   });
@@ -223,11 +223,11 @@ describe('credit frozen monthly display', () => {
     expect(modelCreditFrozenDisplay({ frozen_monthly_units: 0 })).toEqual({ units: 0, note: '' });
     expect(modelCreditFrozenDisplay({ frozen_monthly_units: -5 })).toEqual({ units: 0, note: '' });
     const display = modelCreditFrozenDisplay({
-      frozen_monthly_units: 1_500_000_000,
+      frozen_monthly_units: 1_500_123_456,
       units_per_credit: 1_000_000,
     });
-    expect(display.units).toBe(1_500_000_000);
-    expect(display.note).toBe(`冻结月额度 1,500 credit · ${MODEL_CREDIT_FROZEN_UNLOCK_NOTE}`);
+    expect(display.units).toBe(1_500_123_456);
+    expect(display.note).toBe(`冻结月额度 1,500.12 credit · ${MODEL_CREDIT_FROZEN_UNLOCK_NOTE}`);
     expect(MODEL_CREDIT_FROZEN_UNLOCK_NOTE).toBe('续费后解锁，冻结期间不计入可用额度');
   });
 });

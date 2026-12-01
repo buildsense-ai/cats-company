@@ -320,9 +320,9 @@ describe('RelayAccessModal commercial rollout', () => {
     const chooser = container.querySelector('#relay-access-personal-plan-panel');
     expect([...chooser.querySelectorAll('.relay-access-plan-highlights dd')].map(el => el.textContent)).toEqual(['4,000credit', '无优惠', '16,000credit', '无优惠', '40,000credit', '9 折']);
     const balance = container.querySelector('.relay-access-current-quota');
-    expect(balance.textContent).toContain('4,026.123456 credit');
+    expect(balance.textContent).toContain('4,026.12 credit');
     // 四个桶各自列出来，用户才知道扣的是哪一笔。
-    expect(balance.textContent).toContain('月额度 3,999.123456 credit · 邀请赠送 20 credit · 付费余额 7 credit · 欠款 0 credit');
+    expect(balance.textContent).toContain('月额度 3,999.12 credit · 邀请赠送 20 credit · 付费余额 7 credit · 欠款 0 credit');
     expect(balance.textContent).toContain('credit 账户：已启用');
     expect(balance.textContent).toContain('当期可用：是');
     // 没有独立余额充值商品/入口时只说明，不给假按钮。
