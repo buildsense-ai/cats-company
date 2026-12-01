@@ -1235,7 +1235,8 @@ export default function SkillHubView({
   const [publicationCapabilities, setPublicationCapabilities] = useState(null);
   const [syncingWorkspace, setSyncingWorkspace] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [activeSection, setActiveSection] = useState(restoredView.activeSection || 'added');
+  const [activeSection, setActiveSection] = useState(() =>
+    restoredView.activeSection || (embedded && !initialAgent && !initialAgentId ? 'catalogue' : 'added'));
   const [skillAction, setSkillAction] = useState(null);
   const [actionNotice, setActionNotice] = useState('');
   const [devices, setDevices] = useState([]);

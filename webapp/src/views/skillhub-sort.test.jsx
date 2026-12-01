@@ -30,31 +30,32 @@ it('uses addition time for Agent skills and publication time for the library', (
   expect(ids(sortSkills(skills, { timeOf: skillUploadedTimestamp }))).toEqual(['a', 'b', 'c', 'z']);
 });
 
-it('sorts the displayed localized name, with Chinese pinyin and natural numbers', () => {
+it('resolves equal dates by localized name, with Chinese pinyin and natural numbers', () => {
   const entries = [
     { skillId: 'owner/z', displayName: 'Zulu', translations: { 'zh-CN': { name: '阿尔法' } } },
     { skillId: 'owner/a', displayName: 'Alpha', translations: { 'zh-CN': { name: '北京' } } },
   ];
-  expect(ids(sortSkills(entries, { order: 'name-asc', timeOf: skillAddedTimestamp }))).toEqual(['a', 'z']);
-  expect(ids(sortSkills(entries, { order: 'name-asc', language: 'zh-CN', timeOf: skillAddedTimestamp }))).toEqual(['z', 'a']);
-  expect(ids(sortSkills(entries, { order: 'name-desc', language: 'zh-CN', timeOf: skillAddedTimestamp }))).toEqual(['a', 'z']);
+  expect(ids(sortSkills(entries, { timeOf: skillAddedTimestamp }))).toEqual(['a', 'z']);
+  expect(ids(sortSkills(entries, { language: 'zh-CN', timeOf: skillAddedTimestamp }))).toEqual(['z', 'a']);
   expect(sortSkills([{ displayName: 'Skill 10' }, { displayName: 'skill 2' }], {
-    order: 'name-asc', timeOf: skillAddedTimestamp,
+    timeOf: skillAddedTimestamp,
   }).map(skill => skill.displayName)).toEqual(['skill 2', 'Skill 10']);
 });
 
 it('isolates saved preferences by user and tab and tolerates unavailable storage', () => {
-  writeSkillSort('7', 'added', 'name-desc');
-  expect(readSkillSort('7', 'added')).toBe('name-desc');
+  writeSkillSort('7', 'added', 'time-asc');
+  expect(readSkillSort('7', 'added')).toBe('time-asc');
   expect(readSkillSort('7', 'catalogue')).toBe('time-desc');
   expect(readSkillSort('8', 'added')).toBe('time-desc');
-  localStorage.setItem('catsco.skillhub.sort.7.added', 'unknown');
-  expect(readSkillSort('7', 'added')).toBe('time-desc');
+  for (const retired of ['name-asc', 'name-desc', 'unknown']) {
+    localStorage.setItem('catsco.skillhub.sort.7.added', retired);
+    expect(readSkillSort('7', 'added')).toBe('time-desc');
+  }
   const getter = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
   const setter = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
   try {
     expect(readSkillSort('7', 'added')).toBe('time-desc');
-    expect(() => writeSkillSort('7', 'added', 'name-asc')).not.toThrow();
+    expect(() => writeSkillSort('7', 'added', 'time-asc')).not.toThrow();
   } finally { getter.mockRestore(); setter.mockRestore(); }
 });
 
@@ -92,6 +93,7 @@ describe('sorting controls', () => {
 
   it('uses recent additions in the combined page even with an older sort preference', async () => {
     writeSkillSort('7', 'added', 'time-asc');
+    localStorage.setItem('catsco.skillhub.sort.7.catalogue', 'name-desc');
     const agentPickerContainer = document.createElement('div');
     const props = { embedded: true, agentPickerContainer };
     await render('7', props);
@@ -103,38 +105,44 @@ describe('sorting controls', () => {
     expect(readSkillSort('7', 'added')).toBe('time-asc');
     expect(container.querySelector('.cc-skillhub-category-toolbar')).toBeNull();
 
-    const filter = container.querySelector('.cc-library-filter > button');
-    const panel = container.querySelector('[aria-label="能力筛选"]');
-    expect(panel.hidden).toBe(true);
-    await act(async () => filter.click());
-    expect(panel.hidden).toBe(false);
-    expect(panel.querySelectorAll('.cc-library-filter-select-trigger')).toHaveLength(2);
-
+    expect(container.querySelector('[aria-label="分类：全部分类"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="介绍语言"]')).toBeNull();
     section = 'catalogue';
     await render('7', props);
-    const catalogueFilters = container.querySelector('[aria-label="能力筛选"]');
-    expect(catalogueFilters.hidden).toBe(true);
-    await act(async () => container.querySelector('.cc-library-filter > button').click());
-    expect(catalogueFilters.querySelectorAll('.cc-library-filter-select-trigger')).toHaveLength(3);
-    expect(catalogueFilters.querySelector('[aria-label="排序"]')?.dataset.value).toBe('time-desc');
+    expect(container.querySelector('[aria-label="排序：最近发布"]')).toBeTruthy();
+    await choose('最早发布');
+    expect(readSkillSort('7', 'catalogue')).toBe('time-asc');
   });
 
-  it('keeps the chosen category separate from the library and makes it directly clearable', async () => {
+  it('selects categories directly and preserves separate selections across tabs', async () => {
     const props = { embedded: true, browseStateRef: { current: {} } };
+    const category = () => container.querySelector('.cc-skillhub-category-trigger');
+    const select = async label => {
+      await act(async () => category().click());
+      const menu = document.querySelector('[role="listbox"][aria-label="能力分类"]');
+      await act(async () => [...menu.querySelectorAll('[role="option"]')].find(option => option.textContent === label).click());
+    };
     await render('7', props);
-    await act(async () => container.querySelector('.cc-library-filter > button').click());
-    await act(async () => container.querySelector('.cc-library-filter-panel [aria-label="分类"]').click());
-    const categoryMenu = document.querySelector('[role="listbox"][aria-label="分类"]');
-    await act(async () => [...categoryMenu.querySelectorAll('[role="option"]')].find(option => option.textContent === '其他').click());
-    expect(container.querySelector('[aria-label="清除分类筛选 其他"]')).toBeTruthy();
+    await select('其他');
+    expect(category().textContent).toContain('其他');
     section = 'catalogue';
     await render('7', props);
-    expect(container.querySelector('[aria-label="清除分类筛选 其他"]')).toBeNull();
+    expect(category().textContent).toContain('全部分类');
     section = 'added';
     await render('7', props);
-    await act(async () => container.querySelector('[aria-label="清除分类筛选 其他"]').click());
-    expect(container.querySelector('.cc-library-filter-chips')).toBeNull();
-    expect(document.activeElement).toBe(container.querySelector('.cc-library-filter > button'));
+    expect(category().textContent).toContain('其他');
+    await select('全部分类');
+    expect(document.activeElement).toBe(category());
+  });
+
+  it('keeps a single search action after repeated tab changes', async () => {
+    for (const next of ['added', 'catalogue', 'added', 'catalogue', 'added', 'catalogue']) {
+      section = next;
+      await render('7', { embedded: true });
+      const toolbar = container.querySelector('.cc-skillhub-navigation-tools');
+      expect(toolbar.querySelectorAll('.cc-skillhub-search-toggle')).toHaveLength(1);
+      expect(toolbar.querySelectorAll('.cc-skillhub-category-trigger')).toHaveLength(1);
+    }
   });
 
   it('keeps empty inventory controls out of view and supplies retry for a failed definition load', async () => {
@@ -159,11 +167,10 @@ describe('sorting controls', () => {
     expect(tools.querySelector('.cc-skillhub-language')).toBeNull();
     expect(tools.querySelector('.cc-skillhub-search-toggle')).toBeTruthy();
     expect(tools.lastElementChild.className).toContain('cc-skillhub-sort');
-    expect(container.querySelector('.cc-skillhub-category-toolbar').lastElementChild.className)
-      .toContain('cc-skillhub-language');
-    await choose('名称 Z → A');
-    expect(names()).toEqual(['Zulu', 'Charlie', 'Beta', 'Alpha']);
-    expect(container.querySelector('.cc-skillhub-sort-trigger').getAttribute('aria-label')).toBe('排序：名称 Z → A');
+    expect(container.querySelector('[aria-label="能力介绍语言"]')).toBeNull();
+    await choose('最早添加');
+    expect(names()).toEqual(['Alpha', 'Beta', 'Charlie', 'Zulu']);
+    expect(container.querySelector('.cc-skillhub-sort-trigger').getAttribute('aria-label')).toBe('排序：最早添加');
     query = 'Alpha'; await render(); expect(names()).toEqual(['Alpha']);
     query = ''; section = 'catalogue'; await render();
     await selectAll();
@@ -171,15 +178,15 @@ describe('sorting controls', () => {
     await choose('最早发布');
     expect(names()).toEqual(['Beta', 'Alpha', 'Charlie', 'Zulu']);
     section = 'added'; await render();
-    expect(names()).toEqual(['Zulu', 'Charlie', 'Beta', 'Alpha']);
+    expect(names()).toEqual(['Alpha', 'Beta', 'Charlie', 'Zulu']);
     await act(async () => root.render(null));
     await render();
-    expect(names()).toEqual(['Zulu', 'Charlie', 'Beta', 'Alpha']);
+    expect(names()).toEqual(['Alpha', 'Beta', 'Charlie', 'Zulu']);
     await render('8');
     expect(names()).toEqual(['Beta', 'Alpha', 'Charlie', 'Zulu']);
   });
 
-  it('resorts using the visible label when changing language', async () => {
+  it('uses the visible Chinese name when publication dates are missing', async () => {
     const translations = [
       { skillId: 'owner/z', displayName: 'Zulu', translations: { 'zh-CN': { name: '阿尔法' } } },
       { skillId: 'owner/a', displayName: 'Alpha', translations: { 'zh-CN': { name: '北京' } } },
@@ -190,8 +197,7 @@ describe('sorting controls', () => {
       agentOptions={[]} definition={{ skills: [] }} installedByID={new Map()} librarySkills={translations}
     />));
     await selectAll();
-    await choose('名称 A → Z'); expect(names()).toEqual(['Alpha', 'Zulu']);
-    await act(async () => [...container.querySelectorAll('.cc-skillhub-language button')].find(node => node.textContent === '中文').click());
+    await choose('最早发布');
     expect(names()).toEqual(['阿尔法', '北京']);
   });
 
@@ -209,7 +215,7 @@ describe('sorting controls', () => {
     expect(container.querySelector('#cc-skillhub-added-search-input')).toBeNull();
   });
 
-  it('prioritizes update cards in both views while respecting sorting, category and search', async () => {
+  it('marks updates without overriding dates, category or search in either view', async () => {
     const entries = [
       { skillId: 'owner/alpha', displayName: 'Alpha', addedAt: '2026-11-12', primaryCategory: 'office' },
       { skillId: 'owner/zulu', displayName: 'Zulu', primaryCategory: 'development' },
@@ -230,11 +236,11 @@ describe('sorting controls', () => {
     for (const activeSection of ['added', 'catalogue']) {
       await present(activeSection);
       if (activeSection === 'catalogue') await selectAll();
-      expect(names()).toEqual(['Beta', 'Zulu', 'Alpha']);
+      expect(names()).toEqual(['Alpha', 'Beta', 'Zulu']);
       expect(container.querySelectorAll('.cc-skillhub-card.is-updatable')).toHaveLength(2);
       expect(container.querySelector('.cc-skillhub-updates-filter')).toBeNull();
-      await choose('名称 Z → A');
-      expect(names()).toEqual(['Zulu', 'Beta', 'Alpha']);
+      await choose(activeSection === 'added' ? '最早添加' : '最早发布');
+      expect(names()).toEqual(['Beta', 'Alpha', 'Zulu']);
       await act(async () => [...container.querySelectorAll('.cc-skillhub-category-filter button')].find(button => button.textContent === '办公协作').click());
       expect(names()).toEqual(['Alpha']);
       await act(async () => [...container.querySelectorAll('.cc-skillhub-category-filter button')].find(button => button.textContent === '全部').click());

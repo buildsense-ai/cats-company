@@ -225,6 +225,50 @@ it('defaults to the curated list, preserves its order, and keeps legacy entries 
   expect(names()).toEqual(['Zulu', 'Alpha']);
 });
 
+it('keeps the workspace toolbar visible and sorts across every page of recommendations', async () => {
+  vi.useFakeTimers();
+  const older = { skillId: 'owner/alpha', displayName: 'Alpha', primaryCategory: 'office', publishedAt: '2026-01-01', uploadedAt: '2026-12-01' };
+  const newer = { skillId: 'owner/zulu', displayName: 'Zulu', primaryCategory: 'development', publishedAt: '2026-11-01' };
+  const extra = { skillId: 'owner/extra', displayName: 'Extra' };
+  marketplaceApi.catalogue.mockImplementation(async ({ scope, cursor }) => scope === 'recommended'
+    ? { scope, skills: cursor ? [newer] : [older], total: 2, nextCursor: cursor ? '' : 'page2' }
+    : { skills: [extra, older, newer], total: 3 });
+  const show = query => render(<MarketplaceProvider><SkillHubContent embedded activeSection='catalogue'
+    query={query} agentOptions={[]} definition={{ skills: [] }} librarySkills={[]} installedByID={new Map()} /></MarketplaceProvider>);
+  const names = () => [...container.querySelectorAll('article h3')].map(node => node.textContent);
+  const choose = async (selector, label) => {
+    await act(async () => container.querySelector(selector).click());
+    const option = [...document.querySelectorAll('[role="listbox"] [role="option"]')].find(node => node.textContent === label);
+    await act(async () => option.click());
+  };
+  await show('');
+  await click('推荐');
+  await act(async () => vi.advanceTimersByTimeAsync(50));
+  expect(container.querySelector('.cc-skillhub-search-toggle')).toBeTruthy();
+  expect(container.querySelector('.cc-skillhub-sort-trigger').textContent).toBe('最近发布');
+  expect(names()).toEqual(['Zulu', 'Alpha']);
+  await act(async () => container.querySelector('.cc-skillhub-sort-trigger').click());
+  const sortOptions = [...document.querySelectorAll('[role="listbox"] [role="option"]')];
+  expect(sortOptions.map(option => option.textContent)).toEqual(['最近发布', '最早发布']);
+  await act(async () => sortOptions[1].click());
+  expect(names()).toEqual(['Alpha', 'Zulu']);
+  await choose('.cc-skillhub-category-trigger', '开发工具');
+  expect(button('推荐').getAttribute('aria-pressed')).toBe('true');
+  expect(names()).toEqual(['Zulu']);
+  await choose('.cc-skillhub-category-trigger', '金融研究');
+  expect(container.textContent).toContain('当前分类暂无推荐能力');
+  await choose('.cc-skillhub-category-trigger', '开发工具');
+  await show('Zulu');
+  await act(async () => vi.advanceTimersByTimeAsync(50));
+  expect(names()).toEqual(['Zulu']);
+  await show('');
+  await click('推荐');
+  expect(container.querySelector('.cc-skillhub-category-trigger').textContent).toBe('开发工具');
+  await choose('.cc-skillhub-category-trigger', '全部分类');
+  await act(async () => vi.advanceTimersByTimeAsync(50));
+  expect(names()).toEqual(['Alpha', 'Zulu', 'Extra']);
+});
+
 it('does not show the full catalogue as recommended if an older upstream ignores scope', async () => {
   vi.useFakeTimers();
   marketplaceApi.catalogue.mockResolvedValue({ skills: [{ skillId: 'not-selected' }], total: 1 });

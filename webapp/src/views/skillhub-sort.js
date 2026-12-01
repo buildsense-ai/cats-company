@@ -1,15 +1,13 @@
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
-import { localizedSkillText } from './skillhub-categories';
+import { localizedSkillText, skillUploadedTimestamp } from './skillhub-categories';
 
-const orders = new Set(['time-desc', 'time-asc', 'name-asc', 'name-desc']);
+const orders = new Set(['time-desc', 'time-asc']);
 const names = new Intl.Collator('zh-CN-u-co-pinyin', { numeric: true, sensitivity: 'base' });
 
 export function skillSortOptions(section) {
   return [
     ['time-desc', section === 'added' ? '最近添加' : '最近发布'],
     ['time-asc', section === 'added' ? '最早添加' : '最早发布'],
-    ['name-asc', '名称 A → Z'],
-    ['name-desc', '名称 Z → A'],
   ];
 }
 
@@ -32,7 +30,12 @@ export function skillAddedTimestamp(skill) {
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
-export function sortSkills(skills, { order = 'time-desc', language = 'source', timeOf, presentationOf = skill => skill, isPriority = () => false }) {
+export function skillPublishedTimestamp(skill) {
+  const published = Date.parse(skill.publishedAt || skill.published_at);
+  return Number.isFinite(published) ? published : skillUploadedTimestamp(skill);
+}
+
+export function sortSkills(skills, { order = 'time-desc', language = 'source', timeOf, presentationOf = skill => skill }) {
   const byName = (left, right) => names.compare(left.name, right.name);
   const byID = (left, right) => {
     const a = String(left.skill.skillId || '');
@@ -43,12 +46,7 @@ export function sortSkills(skills, { order = 'time-desc', language = 'source', t
     skill,
     name: localizedSkillText(presentationOf(skill), language).name,
     time: timeOf(skill),
-    priority: Number(isPriority(skill)),
   })).sort((left, right) => {
-    if (left.priority !== right.priority) return right.priority - left.priority;
-    if (order === 'name-asc' || order === 'name-desc') {
-      return byName(left, right) * (order === 'name-desc' ? -1 : 1) || byID(left, right);
-    }
     // Unknown dates belong at the end in both directions, never at the start
     // of "oldest first". Equal or absent dates have a stable name/ID order.
     const leftKnown = Number.isFinite(left.time) && left.time > 0;

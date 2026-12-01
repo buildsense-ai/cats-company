@@ -425,16 +425,18 @@ function TinodeWebApp({ location }) {
   const lastLibraryTabRef = useMemo(() => ({
     current: libraryTabKey && readStorageValue(libraryTabKey) === 'skillhub' ? 'skillhub' : 'apps',
   }), [libraryTabKey]);
+  const appsViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
+  const skillHubViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
   const openLibraryTab = (tab, agent = null) => {
     lastLibraryTabRef.current = tab;
     if (libraryTabKey) writeStorageValue(libraryTabKey, tab);
-    if (tab === 'skillhub') setSkillHubInitialAgent(agent);
+    if (tab === 'skillhub') {
+      if (!agent) skillHubViewStateRef.current = null;
+      setSkillHubInitialAgent(agent);
+    }
     setActiveView(tab);
     setMobileSidebarOpen(false);
   };
-  // Keep browse-only state while switching tools, without sharing it between accounts.
-  const appsViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
-  const skillHubViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
   const [skillHubUpdateSummary, setSkillHubUpdateSummary] = useState(() => createEmptySkillHubUpdateSummary());
   const skillHubUpdateRequestRef = useRef(0);
   const skillHubCatalogueByIDRef = useRef(new Map());

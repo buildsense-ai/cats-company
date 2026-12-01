@@ -553,19 +553,16 @@ describe('SkillHubView', () => {
     expect(document.body.querySelector('.cc-skillhub-publish-dialog .cc-skillhub-category-field select').value).toBe('writing');
   });
 
-  it('orders All by upload time and switches card and detail copy to Chinese without changing install references', async () => {
+  it('orders All by upload time and uses available Chinese card and detail copy without changing install references', async () => {
     const older = { id: 'tools/older', name: 'Older', uploaded_at: '2026-09-01', latestVersion: '1.0.0' };
     const newer = { id: 'tools/newer', name: 'Newer', uploaded_at: '2026-10-01', latestVersion: '1.0.0', description: 'Original copy', translations: { 'zh-CN': { name: '新能力', description: '中文版说明' } } };
     api.searchSkillHubSkills.mockResolvedValue({ skills: [older, newer] });
     await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
     await openCatalogue();
-    expect([...container.querySelectorAll('.cc-skillhub-card h3')].map(el => el.textContent)).toEqual(['Newer', 'Older']);
-    const chineseButton = [...container.querySelectorAll('.cc-skillhub-language button')].find(b => b.textContent === '中文');
-    await act(async () => chineseButton.click());
+    expect([...container.querySelectorAll('.cc-skillhub-card h3')].map(el => el.textContent)).toEqual(['新能力', 'Older']);
     const card = container.querySelector('.cc-skillhub-card');
     expect(card.querySelector('h3').textContent).toBe('新能力');
     expect(card.querySelector('p').textContent).toBe('中文版说明');
-    expect(localStorage.getItem('catsco.skillhub.language.7')).toBe('zh-CN');
     await act(async () => card.querySelector('.cc-skillhub-card-open').click());
     expect(document.body.querySelector('[role="dialog"]').textContent).toContain('tools/newer');
     expect(document.body.querySelector('.cc-skillhub-detail-description').textContent).toBe('中文版说明');
@@ -1239,7 +1236,7 @@ describe('SkillHubView', () => {
     const card = [...container.querySelectorAll('.cc-skillhub-card')]
       .find(candidate => candidate.textContent.includes('Legacy Tool'));
     expect(card?.querySelector('.cc-skillhub-card-source')?.textContent)
-      .toBe('发布人：发布者待确认上传时间待确认版本：待确认');
+      .toBe('发布人：发布者待确认发布时间待确认版本：待确认');
   });
 
   it('opens the full catalogue description without installing or requesting Agent version history', async () => {
@@ -2312,7 +2309,7 @@ describe('SkillHubView', () => {
     expect(initialNames.length).toBeGreaterThan(0);
     expect(container.querySelector('.cc-skillhub-addition-notice')).toBeNull();
     await act(async () => { Simulate.click(container.querySelector('.cc-skillhub-sort-trigger')); });
-    await act(async () => { Simulate.click([...document.querySelectorAll('[role="option"]')].find(el => el.textContent.includes('名称 A → Z'))); });
+    await act(async () => { Simulate.click([...document.querySelectorAll('[role="option"]')].find(el => el.textContent.includes('最早添加'))); });
     expect(names()).toEqual(initialNames);
     expect(container.querySelector('.cc-skillhub-addition-notice')).toBeNull();
   });
@@ -4486,6 +4483,16 @@ describe('SkillHubView', () => {
       capabilities: ['skillhub.localWorkspace.get', 'skillhub.localWorkspace.pagination.v1', 'skillhub.localSkill.share', 'skillhub.localSkill.finalize'],
     }] }));
     expect(requestSkillHubDeviceTool).not.toHaveBeenCalled();
+  });
+
+  it('opens the workspace SkillHub on the full catalogue with search and recent publications', async () => {
+    const viewStateRef = { current: null };
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} embedded viewStateRef={viewStateRef} />));
+    expect(container.querySelector('#skillhub-catalogue-tab').getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('.cc-skillhub-search-toggle')).toBeTruthy();
+    expect(container.querySelector('.cc-skillhub-category-trigger').textContent).toBe('全部分类');
+    expect(container.querySelector('.cc-skillhub-sort-trigger').textContent).toBe('最近发布');
+    expect(viewStateRef.current.catalogueCategory).toBe('');
   });
 
   it('restores browsing context and catalogue while revalidating Agent authority, preserving results on refresh failure', async () => {
