@@ -22,6 +22,9 @@ RECOVERY_GRACE_SECONDS = 10 * 60
 # A provider expand job can stay pending while the nodes it created are already registered.
 # After this grace period the worker adopts the observed nodes instead of waiting forever.
 EXPAND_ADOPT_SECONDS = 3 * 60
+# The create-queue job is reported long after the queue is usable; after this
+# grace the worker adopts the visible queue instead of waiting for the receipt.
+QUEUE_ADOPT_SECONDS = 20
 MAX_SLURM_WALL_SECONDS = (1 << 31) - 1 - 120
 LOG = logging.getLogger("hpc-task-worker")
 
@@ -216,6 +219,12 @@ class Task:
             # Retry bookkeeping belongs to reconcile only; a stale value would
             # send a later reconcile back to a phase this task has left behind.
             fields.setdefault("retry_phase", "")
+        # One line per transition: the phases that cost the caller wall time are
+        # queue creation, expansion and Slurm hand-off, and this is where the
+        # numbers come from when someone asks why a run took ten minutes.
+        if self.progress.get("phase") != phase:
+            LOG.info("%s %s -> %s after %ds", self.run["quote_id"], self.progress.get("phase") or "start",
+                     phase, self.phase_stalled_for())
         self.progress.update(dict(fields, phase=phase, problem=fields.get("problem", "")))
         self.save()
         return "next"
@@ -566,6 +575,15 @@ class Task:
             LOG.info("%s runs %s from the staged copy", self.run["quote_id"], resolved)
 
     def created(self):
+        # The provider reports the create-queue job well after the queue is usable;
+        # waiting for that receipt held every run for a minute before the VM request
+        # was even sent. Adopt the queue once it has been visible past a short grace,
+        # and keep the receipt as the fallback when the queue has not appeared yet.
+        if self.phase_stalled_for() >= QUEUE_ADOPT_SECONDS:
+            queue = self.queue_record()
+            if queue is not None and same_enum(queue["default"], self.cloud.nondefault_value):
+                LOG.info("%s adopts queue %s before the provider reports it", self.run["quote_id"], self.queue)
+                return self.move("queue_created", queue_id=queue["queueUUID"])
         if not self.confirmed_job("queue_create_operation"):
             return "wait"
         queue = self.queue_record(bound=True)
