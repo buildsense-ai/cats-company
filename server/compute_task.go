@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"os"
@@ -64,6 +65,7 @@ type ComputeTaskHandler struct {
 	publicBaseURL  string
 	capacityPolicy store.ComputeTaskAdmissionPolicy
 	maxWallSeconds int
+	queueTimeout   time.Duration
 	// receiptKicker 可选：装配处注入与投递器同一个实例，finish 成功即时投递。
 	receiptKicker computeTaskReceiptKicker
 }
@@ -115,6 +117,21 @@ func computeTaskMaxWallSecondsFromEnv() (int, error) {
 	return seconds, nil
 }
 
+// ComputeTaskQueueTimeoutFromEnv reads how long a confirmed task may wait in the
+// queue before the platform cancels it and returns the reservation.
+func ComputeTaskQueueTimeoutFromEnv() (time.Duration, error) {
+	const key = "CATSCOMPANY_COMPUTE_QUEUE_TIMEOUT_SECONDS"
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return 30 * time.Minute, nil
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative number of seconds", key)
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
 func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandler, error) {
 	file := strings.TrimSpace(os.Getenv("CATSCOMPANY_COMPUTE_TASK_CATALOG_FILE"))
 	token := strings.TrimSpace(os.Getenv("CATSCOMPANY_COMPUTE_TASK_WORKER_TOKEN"))
@@ -138,6 +155,10 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 		return nil, err
 	}
 	maxWallSeconds, err := computeTaskMaxWallSecondsFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	queueTimeout, err := ComputeTaskQueueTimeoutFromEnv()
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +186,7 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 		publicBaseURL:  strings.TrimRight(strings.TrimSpace(os.Getenv("CATSCO_PUBLIC_BASE_URL")), "/"),
 		capacityPolicy: capacityPolicy,
 		maxWallSeconds: maxWallSeconds,
+		queueTimeout:   queueTimeout,
 	}, nil
 }
 
@@ -431,7 +453,7 @@ func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id strin
 	if err != nil || run == nil {
 		return serviceToolError("compute_task_not_found"), nil, nil
 	}
-	return computeTaskResult(run, "Cats 算力任务状态："+run.State)
+	return computeTaskResult(h.statusView(ctx, uid, id, run), "Cats 算力任务状态："+run.State)
 }
 
 func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string) {
@@ -502,7 +524,7 @@ func (h *ComputeTaskHandler) addTools(srv *mcp.Server, uid int64) {
 		if err != nil || run == nil {
 			return serviceToolError("compute_task_not_found"), nil, nil
 		}
-		return computeTaskResult(run, "Cats 算力任务状态："+run.State)
+		return computeTaskResult(h.statusView(ctx, uid, args.ID, run), "Cats 算力任务状态："+run.State)
 	})
 }
 
@@ -549,12 +571,47 @@ func (h *ComputeTaskHandler) serveAccount(w http.ResponseWriter, r *http.Request
 	case err != nil:
 		computeTaskHTTPError(w, http.StatusServiceUnavailable, "compute_task_unavailable")
 	default:
-		writeServiceJSON(w, http.StatusOK, struct {
-			*store.ComputeTaskRun
-			UnitsPerCredit int64 `json:"units_per_credit"`
-			QueuePosition  *int  `json:"queue_position,omitempty"`
-		}{run, store.ModelCreditUnitsPerCredit, computeTaskQueuePosition(r.Context(), h.store, uid, id, run)})
+		writeServiceJSON(w, http.StatusOK, h.statusView(r.Context(), uid, id, run))
 	}
+}
+
+// computeTaskStatusView is the caller-facing snapshot: the stored run plus the
+// derived facts only the server knows. queue_deadline is when the platform stops
+// waiting for capacity and returns the whole reservation, so a long wait is never
+// silent.
+type computeTaskStatusView struct {
+	*store.ComputeTaskRun
+	UnitsPerCredit int64      `json:"units_per_credit"`
+	QueuePosition  *int       `json:"queue_position,omitempty"`
+	QueueDeadline  *time.Time `json:"queue_deadline,omitempty"`
+	// Reclaiming is true between the job's end and the provider finishing its
+	// teardown: the result is already settled, the nodes are still going away.
+	Reclaiming bool `json:"reclaiming,omitempty"`
+	// QueueETA is a lower bound on how long the caller still waits before its job
+	// starts: each task ahead needs its own provisioning round.
+	QueueETA *int `json:"queue_eta_seconds,omitempty"`
+}
+
+func (h *ComputeTaskHandler) statusView(ctx context.Context, uid int64, id string, run *store.ComputeTaskRun) computeTaskStatusView {
+	view := computeTaskStatusView{
+		ComputeTaskRun: run,
+		UnitsPerCredit: store.ModelCreditUnitsPerCredit,
+		QueuePosition:  computeTaskQueuePosition(ctx, h.store, uid, id, run),
+		QueueDeadline:  computeTaskQueueDeadline(run, h.QueueTimeout()),
+	}
+	view.QueueETA = computeTaskQueueETA(view.QueuePosition)
+	// The job is over and the charge is settled; only the provider's teardown is
+	// still running. Report the terminal result instead of making the caller wait
+	// minutes for the nodes to disappear.
+	if run != nil && run.State == store.ComputeTaskActive && run.SettledAt != nil {
+		run.State = store.ComputeTaskFailed
+		if run.SettledSucceeded != nil && *run.SettledSucceeded {
+			run.State = store.ComputeTaskCompleted
+		}
+		run.ChargedUnits = run.SettledUnits
+		view.Reclaiming = true
+	}
+	return view
 }
 
 // computeTaskQueuePosition reports the 1-based FIFO position while a task waits
@@ -571,6 +628,65 @@ func computeTaskQueuePosition(ctx context.Context, st store.ComputeTaskStore, ui
 	}
 	position := ahead + 1
 	return &position
+}
+
+// computeTaskQueueETA turns the FIFO position into a lower bound on the wait
+// before the job starts. The platform opens one task at a time (the provider
+// serializes queue mutations) and each round takes roughly four minutes from
+// queue creation to the job starting, so every task ahead costs that much. The
+// jobs ahead may run longer, so this is a floor, not a promise.
+func computeTaskQueueETA(position *int) *int {
+	if position == nil || *position <= 0 {
+		return nil
+	}
+	const provisioningSeconds = 4 * 60
+	eta := *position * provisioningSeconds
+	return &eta
+}
+
+// computeTaskQueueDeadline is when the platform stops waiting for capacity and
+// returns the reservation. The caller sees it so a long wait is never silent.
+func computeTaskQueueDeadline(run *store.ComputeTaskRun, timeout time.Duration) *time.Time {
+	if run == nil || run.State != store.ComputeTaskQueued || timeout <= 0 || run.ConfirmedAt == nil {
+		return nil
+	}
+	deadline := run.ConfirmedAt.Add(timeout)
+	return &deadline
+}
+
+// QueueTimeout reports how long a confirmed task may wait for capacity.
+func (h *ComputeTaskHandler) QueueTimeout() time.Duration {
+	if h == nil {
+		return 0
+	}
+	return h.queueTimeout
+}
+
+// RunComputeTaskQueueReaper cancels queued tasks past their deadline so a caller
+// never keeps a reservation without ever getting capacity.
+func RunComputeTaskQueueReaper(expiry store.ComputeTaskQueueExpiryStore, timeout time.Duration) {
+	if expiry == nil || timeout <= 0 {
+		return
+	}
+	// Sweep once at start so a restart never leaves a task past its deadline
+	// holding credits until the first tick.
+	expireQueuedComputeTasks(expiry, timeout)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		expireQueuedComputeTasks(expiry, timeout)
+	}
+}
+
+func expireQueuedComputeTasks(expiry store.ComputeTaskQueueExpiryStore, timeout time.Duration) {
+	expired, err := expiry.ExpireQueuedComputeTasks(context.Background(), time.Now().UTC().Add(-timeout), 50)
+	if err != nil {
+		log.Printf("compute task queue reaper: %v", err)
+		return
+	}
+	if expired > 0 {
+		log.Printf("compute task queue reaper: cancelled %d task(s) past the %s queue deadline", expired, timeout)
+	}
 }
 
 func (h *ComputeTaskHandler) serveWorker(w http.ResponseWriter, r *http.Request) {
@@ -604,11 +720,39 @@ func (h *ComputeTaskHandler) serveWorker(w http.ResponseWriter, r *http.Request)
 	switch in.Action {
 	case "save":
 		err = h.store.SaveComputeTaskProgress(ctx, in.ID, in.Lease, in.Progress)
+	case "settle":
+		var run *store.ComputeTaskRun
+		run, err = h.store.GetComputeTaskForWorker(ctx, in.ID)
+		if err == nil {
+			amount, success, valid := computeTaskEarlySettlement(run, in.Progress, now)
+			if !valid {
+				computeTaskHTTPError(w, http.StatusUnprocessableEntity, "compute_settle_unverified")
+				return
+			}
+			settler, ok := h.store.(store.ComputeTaskSettleStore)
+			if !ok {
+				computeTaskHTTPError(w, http.StatusServiceUnavailable, "compute_settle_unsupported")
+				return
+			}
+			err = settler.SettleComputeTask(ctx, in.ID, in.Lease, in.Progress, amount, success, now)
+		}
 	case "finish":
 		var run *store.ComputeTaskRun
 		run, err = h.store.GetComputeTaskForWorker(ctx, in.ID)
 		if err == nil {
-			amount, success, valid := computeTaskSettlement(run, in.Progress, now)
+			var (
+				amount         int64
+				success, valid bool
+			)
+			if run.SettledUnits != nil {
+				// Settled when the job ended; the terminal transition must not
+				// price the teardown time again.
+				amount = *run.SettledUnits
+				success = run.SettledSucceeded != nil && *run.SettledSucceeded
+				valid = true
+			} else {
+				amount, success, valid = computeTaskSettlement(run, in.Progress, now)
+			}
 			if !valid {
 				computeTaskHTTPError(w, http.StatusUnprocessableEntity, "compute_release_unverified")
 				return
@@ -625,7 +769,7 @@ func (h *ComputeTaskHandler) serveWorker(w http.ResponseWriter, r *http.Request)
 	}
 	// finish 已经提交（回执与结算同事务入箱）：立刻唤醒投递器，别让调用方等到下一个
 	// 周期扫描；Kick 丢了也有 5 秒兜底，不影响正确性。
-	if in.Action == "finish" && h.receiptKicker != nil {
+	if (in.Action == "finish" || in.Action == "settle") && h.receiptKicker != nil {
 		h.receiptKicker.Kick()
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -683,7 +827,61 @@ func computeTaskSettlement(run *store.ComputeTaskRun, progress store.ComputeTask
 	if !success && progress.Problem == "" {
 		return 0, false, false
 	}
+	// A job that never reached Slurm (for example a memory request the node
+	// cannot satisfy) produced nothing for the caller. Do not bill the node
+	// lifetime: the platform absorbs it instead of charging for a no-op.
+	if !success && progress.SlurmAllocatedCPUs == 0 && progress.SlurmElapsed == 0 && progress.SlurmJobID != "" {
+		return 0, false, true
+	}
 	seconds := int64(1 + (progress.ReleasedAt.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
+	if seconds > run.MaxNodeSeconds/int64(nodes) {
+		return run.MaxUnits, success, true
+	}
+	amount, valid = computeTaskCharge(run.Rate, nodes, seconds)
+	return min(amount, run.MaxUnits), success, valid
+}
+
+// computeTaskEarlySettlement prices a task as soon as its Slurm job ends, so the
+// caller can be settled and receipted without waiting for the provider to finish
+// reclaiming the nodes (which takes minutes). The node lifetime ends at the job's
+// end rather than at the later release, which is also the window the caller
+// actually used the nodes for.
+func computeTaskEarlySettlement(run *store.ComputeTaskRun, progress store.ComputeTaskProgress, now time.Time) (amount int64, success, valid bool) {
+	if run == nil || run.ConfirmedAt == nil || !reflect.DeepEqual(run.Progress, progress) {
+		return 0, false, false
+	}
+	if progress.Phase != "slurm_done" || progress.ProvisionStartedAt == nil ||
+		progress.ProvisionStartedAt.Before(*run.ConfirmedAt) || progress.ProvisionStartedAt.After(now) ||
+		progress.SlurmJobID == "" || progress.QueueID == "" || progress.ExpandOperation == "" {
+		return 0, false, false
+	}
+	nodes := len(progress.NodeIDs)
+	if nodes == 0 || nodes > run.Spec.Nodes || len(progress.NodeNames) != nodes ||
+		len(progress.InstanceIDs) != nodes || len(progress.VolumeIDs) < nodes {
+		return 0, false, false
+	}
+	success = progress.SlurmState == "COMPLETED" && progress.SlurmExitCode == "0:0" &&
+		nodes == run.Spec.Nodes && slices.Equal(sortedComputeNodes(progress.SlurmNodeList), sortedComputeNodes(progress.NodeNames)) &&
+		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed >= 0 && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
+	if !success && progress.Problem == "" {
+		return 0, false, false
+	}
+	// A job that never reached Slurm produced nothing for the caller: the
+	// platform absorbs the node lifetime instead of charging for a no-op.
+	if !success && progress.SlurmAllocatedCPUs == 0 && progress.SlurmElapsed == 0 {
+		return 0, false, true
+	}
+	// Price from the job's end, not from the request time: a retried settle must
+	// compute the exact same amount, otherwise every lost ack turns into a
+	// conflict and the task never reaches its teardown.
+	end := now
+	if progress.SlurmDoneAt != nil {
+		if progress.SlurmDoneAt.Before(*progress.ProvisionStartedAt) || progress.SlurmDoneAt.After(now.Add(5*time.Second)) {
+			return 0, false, false
+		}
+		end = *progress.SlurmDoneAt
+	}
+	seconds := int64(1 + (end.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
 	if seconds > run.MaxNodeSeconds/int64(nodes) {
 		return run.MaxUnits, success, true
 	}

@@ -3909,7 +3909,28 @@ describe('MessagesView composer draft isolation', () => {
     expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', '检查这段代码', undefined);
   });
 
-  it.each([true, false])('quotes the selected answer to shorten it; saving a default requires ownership (%s) and confirmation', async (owned) => {
+  it('resends the selected outgoing text once and preserves the draft', async () => {
+    sourceJourney.enabled = true;
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const original = '你好\n这是第二行';
+    api.getMessages.mockResolvedValueOnce({ messages: [
+      { id: 70, from_uid: 1, type: 'text', content: original },
+      { id: 71, from_uid: 1, type: 'text', content: '后来发的消息' },
+      { id: 72, from_uid: 2, type: 'text', role: 'assistant', content: '收到' },
+    ] });
+    await mountTopic(root, 'p2p_1_2');
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    await act(async () => { typeDraft(textarea, '没写完的草稿'); });
+    const action = container.querySelector('[data-search-message-id="70"] [aria-label="重新发送"]');
+    expect(action).not.toBeNull();
+    expect(container.querySelector('[data-search-message-id="72"] [aria-label="重新发送"]')).toBeNull();
+    await act(async () => { action.click(); action.click(); await flushPromises(); });
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', original, undefined);
+    expect(textarea.value).toBe('没写完的草稿');
+  });
+
+  it.each([true, false])('omits one-shot shortening and keeps the historical preference action for owners (%s)', async (owned) => {
     sourceJourney.enabled = true;
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
     api.getAgents.mockResolvedValue({ agents: [{ uid: 2, is_bot: true, is_owner: owned, display_name: 'Pi' }] });
@@ -3937,10 +3958,10 @@ describe('MessagesView composer draft isolation', () => {
     row = container.querySelector('[data-search-message-id="71"]');
     await open();
     expect(item('以后默认')).toBeUndefined();
-    const previousWrites = api.updateBotDefinitionPrompt.mock.calls.length;
-    await click(item('这条回复简短一点'));
-    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', expect.stringContaining('简短'), 71);
-    expect(api.updateBotDefinitionPrompt.mock.calls.length).toBe(previousWrites);
+    expect(item('这条回复简短一点')).toBeUndefined();
+    expect(item('制作分享图')).toBeDefined();
+    expect(Boolean(item('复制对话'))).toBe(owned);
+    expect(api.sendMessage).not.toHaveBeenCalled();
   });
 
   it('keeps the visible Artifact focus when regenerating a bot reply', async () => {

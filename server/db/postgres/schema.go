@@ -100,6 +100,9 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createWikiInjections,
 		createGroupInviteRequestsTable,
 		createFeedbackReportsTable,
+		createRecruitingApplicationsTable,
+		createRecruitingSubmittedIndex,
+		createRecruitingAttachmentsTable,
 		createAuthServicesTable,
 		createCommercialPlansTable,
 		migrateCommercialPlansAddSaleFields,
@@ -263,6 +266,8 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createComputeTaskTables,
 		// 000086：已有 compute_tasks 表补齐数据库容量预留字段。
 		migrateComputeTaskAdmission,
+		// 000087：作业结束即结算、回收在后台继续所需的三列。
+		migrateComputeTaskSettle,
 		// Cats 算力任务终态回执收件箱（migration 000085）：quote_id 唯一引用
 		// compute_tasks，一个任务至多一份回执。必须排在 083 之后（外键指向
 		// compute_tasks）；与 service_run_receipts 是两条独立链路。

@@ -5214,17 +5214,16 @@ export default function MessagesView({
   const handleStopGeneration = () => handleTaskControl('stop_task');
   const handleTaskFollowup = () => handleTaskControl('followup_task');
 
-  const handleRegenerateMessage = useCallback(async (message, mode = 'regenerate') => {
+  const handleRepeatMessage = useCallback(async (message, textToResend) => {
     if (conversationFork.blocked) throw new Error('新会话尚未就绪');
     if (sendInFlightRef.current) {
       throw new Error('当前有消息正在发送');
     }
 
-    const shorten = mode === 'shorten';
-    const replyTo = shorten ? (Number(message?.id) || historyMessageID(message)) : undefined;
-    let taskText = SHORTEN_REPLY_REQUEST;
-    if (shorten) {
-      if (!(replyTo > 0) || message._pending || message._streaming) throw new Error('请等回复完成后再试');
+    const resend = typeof textToResend === 'string';
+    let taskText = textToResend;
+    if (resend) {
+      if (!sameUID(message.from_uid, user.uid) || !taskText.trim() || message._pending) throw new Error('消息尚不可重发');
     } else {
       const messages = latestMessagesRef.current;
       const messageIndex = messages.findIndex((item) => item.id === message?.id);
@@ -5238,8 +5237,12 @@ export default function MessagesView({
 
     sendInFlightRef.current = true;
     setIsSendingMessage(true);
-    setAwaitingAgentReply(true);
-    clearRuntimePlan();
+    const expectsAgent = !resend || Boolean(selectedAgent);
+    if (expectsAgent) {
+      setAwaitingAgentReply(true);
+      clearRuntimePlan();
+    }
+    const mentions = resend && isGroup && Array.isArray(message.mentions) ? message.mentions : [];
     const tempId = Date.now();
     stickToBottomRef.current = true;
     setMessages((current) => mergeMessages(current, [{
@@ -5248,7 +5251,7 @@ export default function MessagesView({
       topic_id: topic,
       from_uid: user.uid,
       content: taskText,
-      ...(shorten ? { reply_to: replyTo } : {}),
+      ...(mentions.length ? { mentions } : {}),
       type: 'text',
       msg_type: 'text',
       created_at: new Date().toISOString(),
@@ -5257,11 +5260,13 @@ export default function MessagesView({
 
     try {
       let sendPayload = taskText;
-      if (!shorten) {
+      if (!resend) {
         const artifactContext = await captureArtifactMessageContext();
         sendPayload = withArtifactContextRef(taskText, artifactContext.contextRef);
       }
-      const result = await api.sendMessage(topic, sendPayload, replyTo);
+      const result = mentions.length
+        ? await api.sendMessage(topic, sendPayload, undefined, mentions)
+        : await api.sendMessage(topic, sendPayload, undefined);
       if (activeTopicRef.current !== topic) return;
       finalizeOptimisticMessage(tempId, result);
     } catch (error) {
@@ -5270,14 +5275,14 @@ export default function MessagesView({
       setAwaitingAgentReply(false);
       setAttachmentStatus({
         tone: 'error',
-        message: `${shorten ? '简写请求发送失败' : '重新生成失败'}：${error?.message || '请稍后重试'}`,
+        message: `${resend ? '重新发送失败' : '重新生成失败'}：${error?.message || '请稍后重试'}`,
       });
       throw error;
     } finally {
       sendInFlightRef.current = false;
       setIsSendingMessage(false);
     }
-  }, [conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, removeOptimisticMessage, topic, user.uid]);
+  }, [conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, isGroup, removeOptimisticMessage, selectedAgent, topic, user.uid]);
 
   const selectCommand = (command) => {
     if (!command?.name) return;
@@ -8168,14 +8173,15 @@ export default function MessagesView({
                   textareaRef.current?.focus({ preventScroll: true });
                 }}
                 onEdit={sameUID(group.message.from_uid, user.uid) ? handleEditMessage : undefined}
-                allowShorten={!conversationShareMode && !activeBotWorking && !isSendingMessage
-                  && historyMessageID(group.message) > 0}
-                onRememberBriefReplies={group.followsShortenRequest && ownedPreferenceUID > 0 && sameUID(group.message.from_uid, ownedPreferenceUID)
+                onResend={!conversationFork.blocked && !conversationShareMode && sameUID(group.message.from_uid, user.uid)
+                  ? handleRepeatMessage : undefined}
+                onRememberBriefReplies={!conversationShareMode && !activeBotWorking && !isSendingMessage && historyMessageID(group.message) > 0
+                  && group.followsShortenRequest && ownedPreferenceUID > 0 && sameUID(group.message.from_uid, ownedPreferenceUID)
                   ? rememberBriefReplies : undefined}
                 onRegenerate={!conversationFork.blocked && canRegenerateAssistantMessages
                   && !sameUID(group.message.from_uid, user.uid)
                   && isAssistantAuthoredMessage(group.message, group.sender.isBot)
-                  ? handleRegenerateMessage
+                  ? handleRepeatMessage
                   : undefined}
                 onCreateConversationShare={candidate && !conversationShareMode
                   ? timelineGroupAction('share', group.renderKey)

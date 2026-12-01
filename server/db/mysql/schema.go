@@ -49,6 +49,8 @@ func (a *Adapter) CreateSchema() error {
 		"CREATE TABLE IF NOT EXISTS wiki_injection_votes (" + wikiinjection.VoteColumns + ")",
 		createGroupInviteRequestsTable,
 		createFeedbackReportsTable,
+		createRecruitingApplicationsTable,
+		createRecruitingAttachmentsTable,
 		createAuthServicesTable,
 		createChannelAgentEntriesTable,
 		createChannelAgentAccessRequestsTable,

@@ -5330,6 +5330,7 @@ html[data-theme='liquid'][data-liquid-variant='green'] .v3-composer-notices {
 
 .cc-confirm-copy {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .cc-confirm-copy h2,

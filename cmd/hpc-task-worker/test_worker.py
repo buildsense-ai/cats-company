@@ -1,4 +1,4 @@
-import atexit
+﻿import atexit
 import copy
 import json
 import os
@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from datetime import datetime, timedelta, timezone
 from slurm import Slurm
 
 _TEST_LOCK_PATHS = set()
@@ -72,6 +73,7 @@ class Fixture:
                                    max_resource_seconds_per_node=60))
         self.calls = []
         self.mutations = []
+        self.settles = []
         self.queues = []
         self.nodes = []
         self.instances = {}
@@ -85,9 +87,11 @@ class Fixture:
         self.busy = False
         self.lose_ack = None
         self.reject = None
+        self.cluster_busy = None
         self.force = None
         self.fail = None
         self.save_conflict = None
+        self.save_status = None
         self.keep_volume = False
         self.node_names = ["wn01"]
         self.missing_master = False
@@ -139,9 +143,15 @@ class Fixture:
                 return (204, "") if self.finished else (200, json.dumps(self.run))
             assert payload["quote_id"] == QUOTE and payload["lease"] == self.run["lease"]
             if action == "save":
+                if self.save_status:
+                    return self.save_status, ""
                 if self.save_conflict and self.save_conflict(payload["progress"]):
                     return 409, ""
                 self.run["progress"] = copy.deepcopy(payload["progress"])
+            elif action == "settle":
+                assert payload["progress"] == self.run["progress"]
+                assert payload["progress"]["phase"] == "slurm_done"
+                self.settles.append(copy.deepcopy(payload["progress"]))
             else:
                 assert action == "finish" and payload["progress"] == self.run["progress"]
                 if self.finish_status is not None:
@@ -155,6 +165,9 @@ class Fixture:
             assert self.run["progress"]["phase"] == MUTATIONS[name]
             assert self.run["progress"]["problem"] == "EOP request ID " + headers["ctyun-eop-request-id"]
             self.mutations.append(name)
+            if self.cluster_busy == name:
+                return 200, json.dumps(dict(statusCode=900, error="Hpc.Common.BusyCluster",
+                                            message="集群存在未完成的任务，请稍后重试"))
             if self.reject == name:
                 return 200, json.dumps(dict(statusCode=900, errorCode="FixtureNoSideEffect"))
             if self.fail == name:
@@ -533,7 +546,103 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(f.run["progress"]["phase"], "discover_disks")
         self.assertEqual(f.run["progress"]["node_names"], ["wn01"])
 
+    def test_expand_is_adopted_after_three_minutes_not_ten(self):
+        f = Fixture()
+        task = f.advance_to("queue_created")
+        self.assertEqual(task.advance(), "next")
+        f.statuses["expand"] = "running"
+        recent = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
+        f.run["progress"]["expand_sent_at"] = recent
+        self.assertEqual(f.claimed().advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "expand_intent")
+        past = (datetime.now(timezone.utc) - timedelta(seconds=200)).isoformat().replace("+00:00", "Z")
+        f.run["progress"]["expand_sent_at"] = past
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "discover_disks")
+
+
+    def test_cluster_busy_waits_instead_of_reconciling(self):
+        # E-HPC answers 900/Hpc.Common.BusyCluster while another task's expand is
+        # still finishing. That is a wait: the same task must retry, not park.
+        f = Fixture()
+        f.cluster_busy = "create-queue"
+        self.assertEqual(f.claimed().advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "prepare")
+        self.assertIn("cluster_busy_since", f.run["progress"])
+        self.assertIn("waiting for the cluster", f.run["progress"]["problem"])
+        f.cluster_busy = None
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "create_intent")
+        self.assertEqual(f.run["progress"]["queue_create_operation"], "create-queue")
+        self.assertNotIn("cluster_busy_since", f.run["progress"])
+
+    def test_cluster_busy_gives_up_after_the_configured_wait(self):
+        f = Fixture()
+        f.cluster_busy = "create-queue"
+        f.cloud.cluster_busy_wait_seconds = 0
+        self.assertEqual(f.claimed().advance(), "reconcile")
+        self.assertEqual(f.run["progress"]["phase"], "reconcile")
+        self.assertIn("cluster stayed busy", f.run["progress"]["problem"])
+
+    def test_cluster_busy_shrink_retries_after_the_expand_finishes(self):
+        # Early adoption reaches shrink while the expand job is still submitted;
+        # the shrink must wait for it and then release the nodes.
+        f = Fixture()
+        f.advance_to("nodes_ready")
+        self.assertEqual(f.claimed().advance(), "next")
+        f.slurm_job = True
+        self.assertEqual(f.claimed().advance(), "next")
+        f.cluster_busy = "shrink"
+        self.assertEqual(f.claimed().advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_done")
+        f.cluster_busy = None
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
+        self.assertEqual(f.run["progress"]["shrink_operation"], "shrink")
+
+
+    def test_job_end_settles_before_the_nodes_are_reclaimed(self):
+        # The provider's shrink takes minutes; the caller is settled and receipted
+        # as soon as the job ends, and the teardown keeps running under the lease.
+        f = Fixture()
+        f.advance_to("nodes_ready")
+        self.assertEqual(f.claimed().advance(), "next")
+        f.slurm_job = True
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_done")
+        self.assertEqual(f.settles, [])
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(len(f.settles), 1)
+        self.assertIn("settled_at", f.run["progress"])
+        self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
+        self.assertEqual(len(f.settles), 1)
+
+    def test_phase_watchdog_escalates_a_silent_stall(self):
+        # A phase can no longer sit still forever: the watchdog turns it into a
+        # visible reconcile with the elapsed time in the problem text.
+        f = Fixture()
+        f.run["progress"].update(phase="slurm_done", phase_since="2026-01-01T00:00:00Z",
+                                 settled_at="2026-01-01T00:00:00Z")
+        self.assertEqual(f.claimed().advance(), "reconcile")
+        self.assertIn("stalled in slurm_done", f.run["progress"]["problem"])
+
+    def test_a_rejected_progress_write_escalates_instead_of_looping(self):
+        # 4xx means "no", not "later": retrying it forever is what hid the stall.
+        f = Fixture()
+        f.save_status = 400
+        self.assertEqual(f.claimed().advance(), "reconcile")
+
+    def test_job_end_is_recorded_for_deterministic_pricing(self):
+        f = Fixture()
+        f.advance_to("nodes_ready")
+        self.assertEqual(f.claimed().advance(), "next")
+        f.slurm_job = True
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_done")
+        self.assertIn("slurm_done_at", f.run["progress"])
+
     def test_unknown_provider_status_is_reported_with_its_value(self):
+
         # Ctyun reports pre_handling while an expand is being accepted; an
         # unconfigured status must stay diagnosable from the task problem text.
         f = Fixture()

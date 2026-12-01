@@ -31,6 +31,12 @@ type ComputeTaskQueueStore interface {
 	ComputeTaskQueueAhead(ctx context.Context, uid int64, id string) (int, error)
 }
 
+// ComputeTaskQueueExpiryStore is optional: it cancels tasks that never left the
+// queue and returns their reservation in full.
+type ComputeTaskQueueExpiryStore interface {
+	ExpireQueuedComputeTasks(ctx context.Context, cutoff time.Time, limit int) (int, error)
+}
+
 var (
 	ErrComputeTaskNotFound = errors.New("compute task not found")
 	ErrComputeTaskConflict = errors.New("compute task state changed")
@@ -112,7 +118,17 @@ type ComputeTaskProgress struct {
 	SlurmRequestedMem  string     `json:"slurm_requested_memory,omitempty"`
 	ShrinkOperation    string     `json:"shrink_operation,omitempty"`
 	ReleasedAt         *time.Time `json:"released_at,omitempty"`
-	Problem            string     `json:"problem,omitempty"`
+	// SlurmDoneAt is when the worker saw the job end. Pricing uses this instead
+	// of the request time, so a retried settle always prices the same window.
+	SlurmDoneAt *time.Time `json:"slurm_done_at,omitempty"`
+	// PhaseSince is when the task entered its current phase. The worker uses it
+	// as a watchdog: a phase that overruns its budget escalates instead of
+	// retrying forever in silence.
+	PhaseSince *time.Time `json:"phase_since,omitempty"`
+	// SettledAt is set by the worker once the platform settled the job, so a
+	// replayed worker does not settle twice before the teardown finishes.
+	SettledAt *time.Time `json:"settled_at,omitempty"`
+	Problem   string     `json:"problem,omitempty"`
 }
 
 type ComputeTaskRun struct {
@@ -123,6 +139,19 @@ type ComputeTaskRun struct {
 	ConfirmedAt  *time.Time          `json:"confirmed_at,omitempty"`
 	ChargedUnits *int64              `json:"charged_units,omitempty"`
 	Lease        string              `json:"-"`
+	// SettledAt marks the task as settled while the worker still tears its nodes
+	// down: reads report the terminal result from here on, and the final
+	// transition only records it.
+	SettledAt        *time.Time `json:"settled_at,omitempty"`
+	SettledUnits     *int64     `json:"-"`
+	SettledSucceeded *bool      `json:"-"`
+}
+
+// ComputeTaskSettleStore is optional: it settles and receipts a task as soon as
+// its Slurm job ends instead of waiting for the provider to finish reclaiming the
+// nodes, which takes minutes the caller should not wait for.
+type ComputeTaskSettleStore interface {
+	SettleComputeTask(ctx context.Context, id, lease string, progress ComputeTaskProgress, units int64, succeeded bool, now time.Time) error
 }
 
 // ComputeTaskStore reserves and settles funds in the same transaction as each

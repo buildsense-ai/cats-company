@@ -34,7 +34,7 @@ test('shared preview has explicit ownership and identity', async () => {
 test('public routes have unique metadata and page contracts', async () => {
   const routes = await read('src/site-routes.ts')
   const entries = [...routes.matchAll(/page: '([^']+)',\s+path: '([^']+)',\s+title: '([^']+)',\s+description: '([^']+)'/g)]
-  const expectedPaths = ['/', '/pricing', '/login', '/download', '/contact', '/privacy', '/terms']
+  const expectedPaths = ['/', '/pricing', '/login', '/download', '/contact', '/careers', '/privacy', '/terms']
 
   assert.equal(entries.length, expectedPaths.length)
   assert.deepEqual(entries.map(([, , path]) => path), expectedPaths)
@@ -205,7 +205,7 @@ test('source avoids known interaction regressions', async () => {
   const pricingStyles = await read('src/styles/pages/pricing.css')
   const responsive = await read('src/styles/legacy-responsive.css')
   assert.match(app, /className="skip-link" href="#main-content"/)
-  assert.match(app, /route \? renderPage\(route\.page\) : <AsyncNotFoundPage \/>/)
+  assert.match(app, /route \? renderPage\(route, updateRoute, openings\) : <AsyncNotFoundPage \/>/)
   assert.match(header, /aria-expanded=\{menuOpen\}/)
   assert.match(header, /inert=\{!menuOpen\}/)
   assert.match(header, /event\.key !== 'Escape'/)

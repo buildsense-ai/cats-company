@@ -1,7 +1,9 @@
 import re
 import importlib.util
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +17,32 @@ SPEC.loader.exec_module(GATE)
 
 
 class DeployProdWorkflowTest(unittest.TestCase):
+    def test_prod_synchronizes_recruiting_config_from_stdin(self):
+        workflow = (ROOT / ".github/workflows/deploy-prod.yml").read_text(encoding="utf-8")
+        self.assertIn("CATSCO_RECRUITING_CONFIG: ${{ secrets.CATSCO_RECRUITING_CONFIG }}", workflow)
+        self.assertIn('if [ -n "$CATSCO_RECRUITING_CONFIG" ]; then', workflow)
+        self.assertIn('printf \'%s\' "$CATSCO_RECRUITING_CONFIG" |', workflow)
+        self.assertIn("compose/sync-recruiting-env.py", workflow)
+
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "prod.env"
+            source = "IMAGE_TAG=current\nCATSCO_RECRUITING_ADMINS=old\n"
+            env_file.write_text(source, encoding="utf-8")
+            command = [sys.executable, str(ROOT / "deploy/sync-recruiting-env.py"), str(env_file)]
+            openings = [{"id": "user-growth", "title": "Growth Builder's Internship"}]
+            bad = subprocess.run(command, input=json.dumps({"openings": openings, "admins": []}).encode(), capture_output=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertEqual(env_file.read_text(encoding="utf-8"), source)
+            admins = ["mentor@example.com", "recruiter"]
+            good = subprocess.run(command, input=json.dumps({"openings": openings, "admins": admins}).encode(), capture_output=True)
+            self.assertEqual(good.returncode, 0, good.stderr.decode())
+            contents = env_file.read_text(encoding="utf-8")
+            self.assertIn("IMAGE_TAG=current\n", contents)
+            self.assertEqual(contents.count("CATSCO_RECRUITING_ADMINS="), 1)
+            self.assertIn("CATSCO_RECRUITING_ADMINS='mentor@example.com,recruiter'\n", contents)
+            value = next(line for line in contents.splitlines() if line.startswith("CATSCO_RECRUITING_OPENINGS="))
+            self.assertEqual(json.loads(value.split("=", 1)[1][1:-1]), openings)
+
     def test_prod_requires_both_upstream_workflows_before_using_deployment_secrets(self):
         workflow = (ROOT / ".github/workflows/deploy-prod.yml").read_text(encoding="utf-8")
         # Only CI triggers production; the test deployment is waited for by the

@@ -25,7 +25,7 @@ const balances = structuredClone(opening);
 const records = [];
 for (let i = 0; i < 45; i++) {
   const person = people[i % people.length];
-  const price = priceVersions[person.plan === 'V1' || person.plan === '体验' ? 0 : i % 3];
+  const price = priceVersions[person.plan === 'V3' ? i % priceVersions.length : 0];
   const agent = agents[i % agents.length];
   const usage = { input: 42000 + (i * 9317 % 160000), cached: 12000 + (i * 641 % 30000), output: 2200 + (i * 953 % 18000) };
   const amount = calculateCall(usage, { input: price.input, cached: price.cached, output: price.output }, creditPlans[person.plan]?.discountBps || creditPlans.V1.discountBps);

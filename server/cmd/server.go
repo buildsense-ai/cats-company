@@ -939,6 +939,9 @@ func main() {
 	feedbackUserLimit := httpLimiter.LimitUser(server.HTTPRateLimitConfig{
 		Name: "feedback_user", Limit: 10, Window: 10 * time.Minute, Burst: 3,
 	})
+	recruitingSubmitLimit := httpLimiter.LimitIP(server.HTTPRateLimitConfig{
+		Name: "recruiting_submit_ip", Limit: 12, Window: 10 * time.Minute, Burst: 3,
+	})
 	botInviteRedeemIPLimit := httpLimiter.LimitIP(server.HTTPRateLimitConfig{
 		Name: "bot_invite_redeem_ip", Limit: 30, Window: time.Minute, Burst: 8,
 	})
@@ -1157,6 +1160,13 @@ func main() {
 		if computeTasks != nil {
 			serviceAgentsMCPHandler.SetComputeTasks(computeTasks)
 			computeTasks.RegisterRoutes(mux, jwtAuthWithDB)
+			// 排队超时：确认后既没等到容量也没被 worker 领走的任务，到点整体取消并
+			// 全额退预占。没有它，一次长时间排队就会静默扣着用户额度。
+			if expiryStore, ok := db.(store.ComputeTaskQueueExpiryStore); ok {
+				go server.RunComputeTaskQueueReaper(expiryStore, computeTasks.QueueTimeout())
+			} else {
+				log.Printf("compute task queue expiry disabled: store does not implement ComputeTaskQueueExpiryStore")
+			}
 		}
 		// Cats 算力任务的终态回执投递（独立于 service_run_receipts：算力任务不走
 		// service_runs）。回执在 FinishComputeTask 的同一事务里入箱，这里周期扫描
@@ -1328,6 +1338,22 @@ func main() {
 	mux.HandleFunc("/api/channel-agent-entry/weixin-qrcode", weixinChannelHandler.HandleQRCode)
 	mux.HandleFunc("/api/channels/weixin/events", weixinChannelHandler.HandleEvents)
 	mux.HandleFunc("/api/feedback", chainHTTP(feedbackHandler.HandleCreateFeedback, feedbackIPLimit, authWithDB, feedbackUserLimit))
+	if provider, ok := db.(interface{ RecruitingStore() store.RecruitingStore }); ok {
+		recruiting, err := server.NewRecruitingHandler(provider.RecruitingStore(), db,
+			os.Getenv("CATSCO_RECRUITING_OPENINGS"), os.Getenv("CATSCO_RECRUITING_ADMINS"))
+		if err != nil {
+			log.Printf("Recruiting endpoints disabled: %v", err)
+		} else {
+			mux.HandleFunc("GET /api/recruiting/openings", recruiting.HandleOpenings)
+			mux.HandleFunc("POST /api/recruiting/applications", recruitingSubmitLimit(recruiting.HandleSubmit))
+			mux.HandleFunc("GET /api/recruiting/session", recruiting.HandleSession)
+			mux.HandleFunc("POST /api/recruiting/session", chainHTTP(recruiting.HandleSession, authLoginIPLimit, authLoginAccountLimit))
+			mux.HandleFunc("DELETE /api/recruiting/session", recruiting.HandleSession)
+			mux.HandleFunc("GET /api/recruiting/admin/applications", recruiting.HandleApplications)
+			mux.HandleFunc("PATCH /api/recruiting/admin/applications/{id}", recruiting.HandleUpdateStatus)
+			mux.HandleFunc("GET /api/recruiting/admin/applications/{id}/attachments/{index}", recruiting.HandleAttachment)
+		}
+	}
 	mux.HandleFunc("/api/relay/config", ownerAuthWithDB(relayConfigHandler.HandleConfig))
 	mux.HandleFunc("/api/relay/commercial", ownerAuthWithDB(relayCommercialHandler.HandleSummary))
 	mux.HandleFunc("/api/relay/credits", ownerAuthWithDB(modelCreditHandler.HandleAccount))
