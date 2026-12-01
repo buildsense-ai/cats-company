@@ -103,6 +103,15 @@ func TestComputeTaskEarlySettlementAcceptsAFailedJobWithoutAProseNote(t *testing
 	if _, _, valid := computeTaskEarlySettlement(&bareRun, bare, done.Add(time.Minute)); valid {
 		t.Fatal("a failure with no evidence at all must not settle")
 	}
+	// A job the scheduler calls COMPLETED is never laundered into a cheap
+	// "failed" settlement just because the rest of the payload disagrees.
+	mismatch, mismatchRun := progress, *run
+	mismatch.SlurmState, mismatch.SlurmExitCode = "COMPLETED", "0:0"
+	mismatch.SlurmNodeList = []string{"wn02"}
+	mismatchRun.Progress = mismatch
+	if _, _, valid := computeTaskEarlySettlement(&mismatchRun, mismatch, done.Add(time.Minute)); valid {
+		t.Fatal("a COMPLETED job with inconsistent evidence must not settle")
+	}
 }
 
 func TestComputeTaskSettlementAcceptsAFailedJobWithoutAProseNote(t *testing.T) {

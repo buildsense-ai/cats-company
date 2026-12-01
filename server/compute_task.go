@@ -866,12 +866,15 @@ func computeTaskSettlement(run *store.ComputeTaskRun, progress store.ComputeTask
 }
 
 // computeTaskFailureRecorded decides whether an unsuccessful job carries enough
-// evidence to be settled. The scheduler's own verdict (state + exit code) is the
-// evidence; the free-text note is there for humans. Requiring the note turned a
-// plain "FAILED" into an unprocessable settle that no worker retry could clear,
-// which stranded the task (and the still-running nodes) in reconcile.
+// evidence to be settled. A scheduler verdict of "this job failed" (state plus
+// exit code) is the evidence; the free-text note is there for humans. Requiring
+// the note turned a plain "FAILED" into an unprocessable settle that no worker
+// retry could clear, which stranded the task (and the still-running nodes) in
+// reconcile. A job the scheduler calls COMPLETED is not evidence of a failure:
+// when its numbers do not add up the payload is still refused, so a mismatch
+// cannot be laundered into a cheap "failed" settlement.
 func computeTaskFailureRecorded(progress store.ComputeTaskProgress) bool {
-	if progress.SlurmState != "" && progress.SlurmExitCode != "" {
+	if progress.SlurmState != "" && progress.SlurmState != "COMPLETED" && progress.SlurmExitCode != "" {
 		return true
 	}
 	return progress.Problem != ""
