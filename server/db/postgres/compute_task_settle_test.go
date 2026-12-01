@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -98,12 +97,10 @@ func TestPostgresComputeTaskEarlySettleThenFinish(t *testing.T) {
 	if receipts != 1 {
 		t.Fatalf("settle must write exactly one receipt, got %d", receipts)
 	}
-	// A replay with the same amount is a no-op; a different amount conflicts.
-	if err := db.SettleComputeTask(ctx, quote.ID, lease, done, unit, true, settled.Add(time.Second)); err != nil {
+	// A replay with the same progress is a no-op even if the recomputed amount
+	// drifted; the first settle keeps its money.
+	if err := db.SettleComputeTask(ctx, quote.ID, lease, done, 2*unit, true, settled.Add(time.Second)); err != nil {
 		t.Fatalf("replayed settle must be idempotent: %v", err)
-	}
-	if err := db.SettleComputeTask(ctx, quote.ID, lease, done, 2*unit, true, settled); !errors.Is(err, store.ErrComputeTaskConflict) {
-		t.Fatalf("a different settled amount must conflict, got %v", err)
 	}
 	if events := countComputeTaskLedgerEvents(t, db, uid, quote.ID, store.ModelCreditEventSettle, store.ModelCreditBucketPaid); events != 1 {
 		t.Fatalf("settle must book one settle event, got %d", events)
