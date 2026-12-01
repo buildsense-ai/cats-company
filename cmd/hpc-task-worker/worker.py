@@ -201,6 +201,7 @@ class Task:
             "queue_created": self.expand, "expand_intent": self.expanded, "expand_rejected": self.delete_empty,
             "discover_disks": self.discover_disks, "nodes_ready": self.submit, "submit_intent": self.recover_submit,
             "slurm_running": self.slurm_terminal, "slurm_done": self.settle_then_shrink, "shrink_intent": self.shrunk,
+            "shrink_sent": self.shrink_settled,
             "nodes_released": self.delete_empty, "delete_intent": self.deleted,
             "released": self.finish, "rejected": self.finish,
         }
@@ -232,7 +233,7 @@ class Task:
         # task sit in slurm_done for sixteen hours without anyone noticing.
         if phase == "slurm_running":
             return int(self.spec.get("wall_seconds", 0)) + 900
-        if phase in ("slurm_done", "shrink_intent", "nodes_released", "delete_intent"):
+        if phase in ("slurm_done", "shrink_intent", "shrink_sent", "nodes_released", "delete_intent"):
             return 1200
         return 900
 
@@ -686,6 +687,17 @@ class Task:
             return "wait"
         if status in FAILED_CLOUD or status == "force_completed":
             return self.retry_shrink()
+        if not self.absence(with_resources=True):
+            # The nodes are still disappearing (the provider takes minutes) and
+            # our own mutation is over: drop the cluster lease so the next task
+            # can create its queue while this one finishes.
+            return self.move("shrink_sent")
+        return self.move("nodes_released")
+
+    def shrink_settled(self):
+        # The provider is still destroying the nodes, but our own mutation is done:
+        # entering this phase released the cluster lease, so the next task may
+        # create its queue while this one finishes disappearing.
         if not self.absence(with_resources=True):
             return "wait"
         return self.move("nodes_released")
