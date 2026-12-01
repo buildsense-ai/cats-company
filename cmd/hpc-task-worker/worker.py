@@ -684,20 +684,31 @@ class Task:
         else:
             status = self.operation_status("shrink_operation")
         if status in self.cloud.pending:
-            return "wait"
+            # The request is accepted and nothing else of ours may touch the
+            # cluster: wait for the provider outside the lease so the next task
+            # can create its queue now instead of in five minutes.
+            return self.move("shrink_sent")
         if status in FAILED_CLOUD or status == "force_completed":
             return self.retry_shrink()
         if not self.absence(with_resources=True):
-            # The nodes are still disappearing (the provider takes minutes) and
-            # our own mutation is over: drop the cluster lease so the next task
-            # can create its queue while this one finishes.
             return self.move("shrink_sent")
         return self.move("nodes_released")
 
     def shrink_settled(self):
-        # The provider is still destroying the nodes, but our own mutation is done:
-        # entering this phase released the cluster lease, so the next task may
-        # create its queue while this one finishes disappearing.
+        # The shrink request is already accepted; only the provider's destruction
+        # is outstanding, and no mutation of ours can shorten it. Entering this
+        # phase released the cluster lease, so the next task may create its queue
+        # while these nodes finish disappearing.
+        operation = self.progress.get("shrink_operation", "")
+        if operation.startswith("recovered-"):
+            status = "success"
+        else:
+            status = self.operation_status("shrink_operation")
+        if status in self.cloud.pending:
+            return "wait"
+        if status in FAILED_CLOUD or status == "force_completed":
+            # Re-enter the shrink under the lease instead of mutating from here.
+            return self.move("slurm_done")
         if not self.absence(with_resources=True):
             return "wait"
         return self.move("nodes_released")
