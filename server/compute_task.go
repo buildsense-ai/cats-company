@@ -69,7 +69,10 @@ type ComputeTaskHandler struct {
 	allowed        map[int64]bool
 	capacityPolicy store.ComputeTaskAdmissionPolicy
 	maxWallSeconds int
-	queueTimeout   time.Duration
+	// data 是运维放在集群共享盘上的数据集（catalog 同目录的 compute-data.json）。
+	// 节点没有外网，任务只能读这些文件，不能现场下载。
+	data         []computeTaskDataFile
+	queueTimeout time.Duration
 	// images 是运维在集群共享盘上预置好的镜像引用（与 catalog 同目录的
 	// compute-images.json）。计算节点没有外网，只有这里的引用能真正跑起来。
 	images []string
@@ -192,8 +195,12 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 	if err != nil {
 		return nil, err
 	}
+	data, err := loadComputeData(filepath.Join(filepath.Dir(file), "compute-data.json"))
+	if err != nil {
+		return nil, err
+	}
 	return &ComputeTaskHandler{
-		store: st, catalog: catalog, workerToken: token, allowed: allowed, images: images,
+		store: st, catalog: catalog, workerToken: token, allowed: allowed, images: images, data: data,
 
 		capacityPolicy: capacityPolicy,
 		maxWallSeconds: maxWallSeconds,
@@ -233,6 +240,46 @@ func loadComputeImages(file string) ([]string, error) {
 	return body.Images, nil
 }
 
+// computeTaskDataFile is one dataset an operator placed on the cluster's shared
+// disk. The compute nodes cannot download anything, so this list is the only
+// honest answer to "what can my job read?".
+type computeTaskDataFile struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes,omitempty"`
+	Note  string `json:"note,omitempty"`
+}
+
+// loadComputeData reads the dataset list that sits next to the SKU catalog. It
+// is advisory in the same way as the image list: the worker still fails the job
+// if the file is missing.
+func loadComputeData(file string) ([]computeTaskDataFile, error) {
+	f, err := os.Open(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open compute task data: %w", err)
+	}
+	defer f.Close()
+	var body struct {
+		Files []computeTaskDataFile `json:"files"`
+	}
+	if err := decodeComputeTaskJSON(f, 32<<10, &body); err != nil {
+		return nil, fmt.Errorf("decode compute task data: %w", err)
+	}
+	if len(body.Files) > 64 {
+		return nil, errors.New("invalid compute task data list size")
+	}
+	seen := map[string]bool{}
+	for _, entry := range body.Files {
+		if !computeTaskWorkDirPattern.MatchString(entry.Path) || seen[entry.Path] ||
+			entry.Bytes < 0 || len(entry.Note) > 120 {
+			return nil, errors.New("invalid compute task data entry")
+		}
+		seen[entry.Path] = true
+	}
+	return body.Files, nil
+}
 func (h *ComputeTaskHandler) RegisterRoutes(mux *http.ServeMux, authenticate func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc(computeTaskRoute, authenticate(h.serveAccount))
 	mux.HandleFunc(computeTaskWorkerRoute, h.serveWorker)
@@ -440,14 +487,16 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 		ValidUntil  time.Time             `json:"valid_until"`
 	}
 	result := struct {
-		SKUs            []pricedSKU `json:"skus"`
-		MaxNodesPerTask int         `json:"max_nodes_per_task"`
-		MaxWallSeconds  int         `json:"max_wall_seconds,omitempty"`
-		UnitsPerCredit  int64       `json:"units_per_credit"`
-		Images          []string    `json:"images,omitempty"`
+		SKUs            []pricedSKU           `json:"skus"`
+		MaxNodesPerTask int                   `json:"max_nodes_per_task"`
+		MaxWallSeconds  int                   `json:"max_wall_seconds,omitempty"`
+		UnitsPerCredit  int64                 `json:"units_per_credit"`
+		Images          []string              `json:"images,omitempty"`
+		Data            []computeTaskDataFile `json:"data,omitempty"`
 	}{
 		SKUs: make([]pricedSKU, 0, len(h.catalog)), MaxNodesPerTask: h.maxNodesPerTask(),
 		MaxWallSeconds: h.maxWallSeconds, UnitsPerCredit: store.ModelCreditUnitsPerCredit, Images: h.images,
+		Data: h.data,
 	}
 	for _, sku := range h.catalog {
 		if rate, ok := sku.rate(now); ok {
@@ -457,7 +506,7 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 			})
 		}
 	}
-	return computeTaskResult(result, "Cats 按同规格整节点计费。下列为当前有效报价规格，实时库存需在执行时确认；images 是计算节点上已经预置、可以直接运行的镜像引用。")
+	return computeTaskResult(result, "Cats 按同规格整节点计费。下列为当前有效报价规格，实时库存需在执行时确认；images 是计算节点上已经预置、可以直接运行的镜像引用，data 是共享盘上已经放好的数据集，作业只能读这些文件（节点没有外网）。")
 }
 
 func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
@@ -535,7 +584,7 @@ func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id strin
 func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string) {
 	tool := &mcp.Tool{
 		Name:        computeToolName,
-		Description: "Cats 统一算力入口。action=catalog 查询可报价的单节点规格、费率、任务限制和可用的预置镜像（images 字段），action=preview 比较当前 Agent 设备和 Cats 云算力（有容量快照时用实测空闲节点，否则按已发布规格给出按需开通的规格、费率与未知容量），action=quote 根据每节点 CPU、内存、节点数和作业时限生成整节点报价，action=confirm 用报价编号和报价上限直接确认并预占，action=status 查询任务状态和实际扣费。计算节点没有外网：workload.image 只能是 catalog.images 里列出的引用（写 docker://python:3.11-slim 这样即可），或运维预置在集群共享盘上的 .sif 绝对路径；未预置的镜像会在确认后被立即拒绝，不扣费也不开通机器。需要 numpy/scipy 等库时优先选 catsco/python-sci 这类已装好的镜像，不要在命令里 pip install（节点装不了包）。confirm 会从用户自己的积分账户预占整笔上限，只能在用户于本轮对话里明确同意（例如回复「确认」）之后调用；不要替用户默认确认，也不要重复确认同一笔。计费从平台观察到节点开始，按实际存活时长结算，每节点上限由平台按作业时限自动推导，调用方不需要填写。报价不会自动开通资源。",
+		Description: "Cats 统一算力入口。action=catalog 查询可报价的单节点规格、费率、任务限制、可用的预置镜像（images）和共享盘上的数据集（data），action=preview 比较当前 Agent 设备和 Cats 云算力（有容量快照时用实测空闲节点，否则按已发布规格给出按需开通的规格、费率与未知容量），action=quote 根据每节点 CPU、内存、节点数和作业时限生成整节点报价，action=confirm 用报价编号和报价上限直接确认并预占，action=status 查询任务状态和实际扣费。计算节点没有外网，这一点决定了 workload 怎么写：image 只能取 catalog.images 里的引用（写 docker://python:3.11-slim 这样即可）或共享盘上预置的 .sif 绝对路径，未预置的镜像会在确认后被立即拒绝（不扣费也不开机）；数据只能读 catalog.data 里列出的路径，命令里不能出现 curl、wget、urllib、pip install 这类访问网络的步骤，需要 numpy/scipy 等库就直接选 catsco/python-sci 这类已装好的镜像。confirm 会从用户自己的积分账户预占整笔上限，只能在用户于本轮对话里明确同意（例如回复「确认」）之后调用；不要替用户默认确认，也不要重复确认同一笔。计费从平台观察到节点开始，按实际存活时长结算，每节点上限由平台按作业时限自动推导，调用方不需要填写。报价不会自动开通资源。",
 		InputSchema: computeTaskInputSchema(h.maxWallSeconds),
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
