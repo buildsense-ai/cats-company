@@ -299,16 +299,26 @@ class SlurmTest(unittest.TestCase):
             scripts.append(script)
             return "123"
 
-        slurm = Slurm({"account": "fixed"}, submit)
-        task = dict(nodes=1, logical_cpus=2, memory_mib=512, wall_seconds=600,
-                    workload=dict(command="foamRun -solver incompressibleFluid",
-                                  image="docker://openfoam/openfoam12-paraview512:latest"))
-        self.assertEqual(slurm.submit(QUEUE, ["wn01"], JOB, task, lambda func, *args: func(*args)), "123")
+        store = tempfile.mkdtemp(prefix="catsco-images-")
+        try:
+            sif = os.path.join(store, "openfoam-12.sif")
+            open(sif, "w").close()
+            with open(os.path.join(store, "index.json"), "w", encoding="utf-8") as out:
+                json.dump({"images": {"openfoam/openfoam12-paraview512:latest": {"sif": "openfoam-12.sif"}}}, out)
+            slurm = Slurm({"account": "fixed", "image_store": store}, submit)
+            task = dict(nodes=1, logical_cpus=2, memory_mib=512, wall_seconds=600,
+                        workload=dict(command="foamRun -solver incompressibleFluid",
+                                      image="docker://openfoam/openfoam12-paraview512:latest"))
+            self.assertEqual(slurm.submit(QUEUE, ["wn01"], JOB, task, lambda func, *args: func(*args)), "123")
+        finally:
+            shutil.rmtree(store, ignore_errors=True)
         self.assertIn(f"--chdir=/home/galaxy/catsco-runs/{JOB}", commands)
         self.assertIn(f"--output=/home/galaxy/catsco-runs/{JOB}/slurm-%j.out", commands)
         self.assertIn("apptainer", scripts[0])
         self.assertIn("--cleanenv", scripts[0])
-        self.assertIn("docker://openfoam/openfoam12-paraview512:latest", scripts[0])
+        # The registry reference is never submitted: the staged copy is.
+        self.assertNotIn("docker://openfoam/openfoam12-paraview512:latest", scripts[0])
+        self.assertIn("openfoam-12.sif", scripts[0])
         self.assertIn("foamRun -solver incompressibleFluid", scripts[0])
 
     def test_submit_falls_back_to_builtin_job_without_workload(self):
