@@ -4460,6 +4460,85 @@ html[data-theme="liquid"] .catsco-brand-mark {
   background: transparent;
 }
 
+.v3-composer-queue {
+  display: grid;
+  gap: 4px;
+  width: min(760px, 100%);
+  max-height: min(180px, 26vh);
+  margin: 0 auto 8px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.v3-composer-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 3px 7px 3px 12px;
+  border-radius: 16px;
+  background: var(--cc-panel);
+  color: var(--cc-text);
+  font-size: 13px;
+}
+
+.v3-composer-queue-text,
+.v3-composer-queue-edit {
+  flex: 1;
+  min-width: 0;
+}
+
+.v3-composer-queue-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.v3-composer-queue-edit {
+  resize: vertical;
+  max-height: 96px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+
+.v3-composer-queue-action {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  min-height: 30px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.v3-composer-queue-action:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.v3-composer-queue-action:disabled {
+  opacity: .38;
+  cursor: default;
+}
+
+.v3-composer-queue-status {
+  flex: 0 0 auto;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .v3-composer.cc-empty-composer-wrap {
   padding-right: 0;
   padding-left: 0;

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, MessageSquare, Minus, Smartphone, Users } from 'lucide-react';
 import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
@@ -15,6 +15,7 @@ import QRCode from '../widgets/qr-code';
 import { TutorialEmptyState, TutorialTaskModal, TutorialTaskPicker, TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
 import { attachmentFromContentBlock, attachmentIdentity, clearChatAttachmentDrag, hasChatAttachmentDrag, readChatAttachmentDrag } from '../chat-attachment-drag';
 import ChatComposer from '../widgets/chat-composer';
+import ComposerQueue, { createComposerQueueStore } from '../widgets/composer-queue';
 import HistoryLoadingState from '../widgets/history-loading-state';
 import { ConversationForkNotice } from '../widgets/conversation-fork';
 import { canForkConversation, forkAnchorMessageId, forkComposerNotice, forkMidTurnChecker } from '../utils/conversation-fork';
@@ -881,6 +882,7 @@ export default function MessagesView({
   messageLocationRequest,
   onBackToSearch,
   composerDraftStore,
+  composerQueueStore,
   modelInfo = null,
 }) {
   const feedback = useFeedback();
@@ -1174,6 +1176,12 @@ export default function MessagesView({
   const [cloudWorkerUpdateVisible, setCloudWorkerUpdateVisible] = useState(false);
   const [isSendingMessage, setIsSendingMessage] = useState(false);
   const [awaitingAgentReply, setAwaitingAgentReply] = useState(false);
+  const [localQueueStore] = useState(createComposerQueueStore);
+  const queueStore = composerQueueStore || localQueueStore;
+  const readQueue = useCallback(() => queueStore.read(topic), [queueStore, topic]);
+  const composerQueue = useSyncExternalStore(queueStore.subscribe, readQueue);
+  const hasQueuedMessages = composerQueue.items.length > 0;
+  const sendingQueuedMessage = composerQueue.items.some(item => item.status === 'sending');
   const [activeQuestionKey, setActiveQuestionKey] = useState('');
   const [questionIndexItems, setQuestionIndexItems] = useState([]);
   const [questionIndexLoading, setQuestionIndexLoading] = useState(false);
@@ -1205,8 +1213,9 @@ export default function MessagesView({
   // resolver, so the send path can await a real answer without branching into callbacks.
   const [attachApproval, setAttachApproval] = useState(null);
   const reconnectingConversation = conversationConnection === 'reconnecting';
+  const shouldLoadTaskSummary = liquidConversation || hasQueuedMessages;
   useEffect(() => {
-    if (!liquidConversation || !topic) return undefined;
+    if (!shouldLoadTaskSummary || !topic) return undefined;
     let cancelled = false;
     Promise.resolve().then(() => api.getConversations()).then(result => {
       if (cancelled) return;
@@ -1214,7 +1223,7 @@ export default function MessagesView({
       if (summary?.task_status) setConversationTasks(current => mergeConversationTaskStatus(current, summary.task_status, topic));
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [liquidConversation, reconnectingConversation, topic]);
+  }, [reconnectingConversation, shouldLoadTaskSummary, topic]);
   const conversationActivityTimers = useRef(new Map());
   const markConversationActivity = useCallback((uid, runId = '') => {
     const key = `${parseUid(uid)}${runId ? `:${runId}` : ''}`;
@@ -5299,6 +5308,99 @@ export default function MessagesView({
     }
   }, [conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, isGroup, removeOptimisticMessage, selectedAgent, topic, user.uid]);
 
+  const updateQueue = useCallback(change => queueStore.update(topic, change), [queueStore, topic]);
+  const changeQueueItem = useCallback((id, change) => updateQueue(queue => ({
+    ...queue,
+    items: queue.items.map(item => item.id === id ? change(item) : item),
+  })), [updateQueue]);
+  const enqueueComposerDraft = () => {
+    if (!canFollowupActiveTask || composerSendDisabled || activeTopicRef.current !== topic
+      || readComposerInputDraft(composerDraftStoreRef.current, topic) !== input) return;
+    const id = globalThis.crypto.randomUUID();
+    updateQueue(queue => ({
+      items: [...queue.items, { id, clientId: id, text: input.trim() }],
+      waitFor: queue.waitFor || { task: taskControlTarget, nextRun: false },
+    }));
+    setInput('');
+    updateComposerDraft(topic, '');
+    textareaRef.current?.focus();
+  };
+
+  const queuedTask = composerQueue.waitFor && Object.values(conversationTasks).reduce((latest, task) => {
+    if (task.topic_id !== topic || !sameUID(task.source_uid, composerQueue.waitFor.task.source_uid)) return latest;
+    return !latest || Date.parse(task.updated_at) > Date.parse(latest.updated_at) ? task : latest;
+  }, null);
+  const queueSendDisabled = conversationFork.blocked || isSendingMessage || isUploadingAttachment
+    || conversationConnection === 'disconnected';
+  const sendQueuedMessage = useCallback(async id => {
+    const queue = readQueue();
+    const item = queue.items.find(row => row.id === id);
+    if (!item || item.editText !== undefined || queueSendDisabled || sendInFlightRef.current
+      || queue.items.some(row => row.status === 'sending')
+      || activeTopicRef.current !== topic || !isWSConnected()) return;
+
+    const authRevision = getAuthRevision();
+    const previousTask = queuedTask || queue.waitFor.task;
+    // A failed request may already have reached the server. Keep its original
+    // task boundary as well as the message ID when retrying that request.
+    const waitFor = { task: previousTask, nextRun: true };
+    const sentAfter = item.sentAfter || waitFor;
+    sendInFlightRef.current = true;
+    setIsSendingMessage(true);
+    changeQueueItem(id, row => ({ ...row, status: 'sending', sentAfter }));
+    try {
+      const result = await api.sendMessage(topic, { content: item.text, client_msg_id: item.clientId });
+      updateQueue(current => ({
+        items: current.items.filter(row => row.id !== id),
+        waitFor: result?.duplicate ? sentAfter : waitFor,
+      }));
+      if (activeTopicRef.current !== topic || getAuthRevision() !== authRevision) return;
+      const seq = result?.seq_id || result?.id;
+      if (seq) {
+        setMessages(current => current.some(message => message.id === seq) ? current : mergeMessages(current, [{
+          id: seq, seq_id: seq, topic_id: topic, from_uid: user.uid,
+          content: item.text, type: 'text', msg_type: 'text', created_at: new Date().toISOString(),
+        }]));
+      }
+      if (liquidConversation) markConversationActivity(previousTask.source_uid, 'waiting');
+    } catch {
+      changeQueueItem(id, row => ({ ...row, status: 'failed' }));
+    } finally {
+      sendInFlightRef.current = false;
+      setIsSendingMessage(false);
+    }
+  }, [changeQueueItem, liquidConversation, markConversationActivity, queueSendDisabled, queuedTask, readQueue, topic, updateQueue, user.uid]);
+
+  const head = composerQueue.items[0];
+  const waitFor = composerQueue.waitFor;
+  const queuedTaskFinished = waitFor && queuedTask
+    && ['completed', 'failed', 'cancelled', 'stale', 'idle'].includes(queuedTask.state)
+    && (queuedTask.run_id === waitFor.task.run_id
+      ? !waitFor.nextRun
+      : Date.parse(queuedTask.updated_at) > Date.parse(waitFor.task.updated_at));
+  useEffect(() => {
+    if (head && !head.status && head.editText === undefined && queuedTaskFinished
+      && !activeConversationTask && !isStopRequested) {
+      void sendQueuedMessage(head.id);
+    }
+  }, [activeConversationTask, head, isStopRequested, queuedTaskFinished, sendQueuedMessage]);
+
+  const moveQueueItem = (id, direction) => updateQueue(queue => {
+    const index = queue.items.findIndex(item => item.id === id);
+    const destination = index + direction;
+    if (index < 0 || destination < 0 || destination >= queue.items.length
+      || queue.items.some(item => item.status === 'sending')) return queue;
+    const items = [...queue.items];
+    [items[index], items[destination]] = [items[destination], items[index]];
+    return { ...queue, items };
+  });
+  const saveQueueEdit = id => changeQueueItem(id, item => {
+    const text = item.editText?.trim();
+    if (!text) return item;
+    if (text === item.text) return { ...item, editText: undefined };
+    return { id, text, clientId: globalThis.crypto.randomUUID(), status: item.status };
+  });
+
   const selectCommand = (command) => {
     if (!command?.name) return;
     setInput(command.name);
@@ -8341,7 +8443,7 @@ export default function MessagesView({
         textareaRef={textareaRef}
         value={input}
         placeholder={composerPlaceholder}
-        disabled={conversationFork.blocked || isSendingMessage}
+        disabled={conversationFork.blocked || (isSendingMessage && !sendingQueuedMessage)}
         onChange={handleInputChange}
         onKeyDown={event => {
           if (previewExpanded && event.altKey && event.key === 'ArrowUp') {
@@ -8384,7 +8486,20 @@ export default function MessagesView({
         )}
         onSend={handleComposerSend}
         sendLabel={canFollowupActiveTask ? '插入当前任务' : undefined}
-        onQueueSend={canFollowupActiveTask ? handleSend : undefined}
+        onQueueSend={canFollowupActiveTask ? enqueueComposerDraft : undefined}
+        queue={hasQueuedMessages && (
+          <ComposerQueue
+            items={composerQueue.items}
+            sendDisabled={queueSendDisabled}
+            onSend={sendQueuedMessage}
+            onMove={moveQueueItem}
+            onEdit={(id, editText) => changeQueueItem(id, item => ({ ...item, editText }))}
+            onSave={saveQueueEdit}
+            onRemove={id => updateQueue(queue => ({
+              ...queue, items: queue.items.filter(item => item.id !== id || item.status === 'sending'),
+            }))}
+          />
+        )}
         queueSendDisabled={composerSendDisabled}
         agentReplyActive={Boolean(selectedAgent) && (
           isSendingMessage || awaitingAgentReply || peerTyping || activeBotWorking

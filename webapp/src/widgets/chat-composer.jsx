@@ -124,6 +124,7 @@ export default function ChatComposer({
   separateStop = false,
   onStop,
   onQueueSend,
+  queue,
   queueSendDisabled = false,
   stopDisabled = false,
   stopPending = false,
@@ -745,6 +746,7 @@ export default function ChatComposer({
       className={`v3-composer${className ? ` ${className}` : ''}`}
     >
       {overlay}
+      {queue}
       <div
         className={[
           'v3-composer-box',

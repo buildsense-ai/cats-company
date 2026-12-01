@@ -4809,10 +4809,77 @@ describe('MessagesView composer draft isolation', () => {
     });
 
     expect(wsSendTaskControl).not.toHaveBeenCalled();
-    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', '再补充一个条件', undefined);
-    expect(container.querySelector('.cc-conversation-notice')?.textContent).toBe('消息已排队，等待 Agent 处理。');
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    const queue = container.querySelector('.v3-composer-queue');
+    expect(queue.nextElementSibling).toBe(container.querySelector('.v3-composer-box'));
+    expect(queue.querySelector('.v3-composer-queue-text').textContent).toBe('再补充一个条件');
     expect(textarea.value).toBe('');
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
+  });
+
+  it('sends the reordered composer queue one item per completed task and preserves the next draft', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2);
+    const textarea = container.querySelector('.v3-composer-input');
+    const enqueue = async text => {
+      await act(async () => typeDraft(textarea, text));
+      await act(async () => Simulate.click(container.querySelector('.v3-queue-send')));
+    };
+    const queueTexts = () => [...container.querySelectorAll('.v3-composer-queue-text')].map(row => row.textContent);
+    await enqueue('第一条');
+    await enqueue('第二条');
+    await enqueue('移除这条');
+    await act(async () => Simulate.click(container.querySelectorAll('.v3-composer-queue-row')[2].querySelector('[aria-label="移除"]')));
+    await act(async () => Simulate.click(container.querySelectorAll('.v3-composer-queue-row')[1].querySelector('[aria-label="上移"]')));
+    const firstRow = container.querySelector('.v3-composer-queue-row');
+    await act(async () => Simulate.click(firstRow.querySelector('[aria-label="编辑"]')));
+    await act(async () => typeDraft(firstRow.querySelector('textarea'), '第二条，已修改'));
+    await act(async () => Simulate.click(firstRow.querySelector('[aria-label="保存编辑"]')));
+    await act(async () => typeDraft(textarea, '下一条草稿'));
+    expect(queueTexts()).toEqual(['第二条，已修改', '第一条']);
+    expect(api.sendMessage).not.toHaveBeenCalled();
+
+    await publishTaskStatus('p2p_1_2', 2, 'active-run', 'completed');
+    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith('p2p_1_2', expect.objectContaining({ content: '第二条，已修改', client_msg_id: expect.any(String) }));
+    expect(queueTexts()).toEqual(['第一条']);
+    await publishTaskStatus('p2p_1_2', 2, 'next-run');
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    api.sendMessage.mockResolvedValueOnce({ seq_id: 101 });
+    await publishTaskStatus('p2p_1_2', 2, 'next-run', 'completed');
+    expect(api.sendMessage).toHaveBeenNthCalledWith(2, 'p2p_1_2', expect.objectContaining({ content: '第一条' }));
+    expect(queueTexts()).toEqual([]);
+    expect(textarea.value).toBe('下一条草稿');
+  });
+
+  it('retains the composer queue by topic and retries a failed immediate send with the same message ID', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2);
+    await act(async () => typeDraft(container.querySelector('.v3-composer-input'), '待发消息'));
+    await act(async () => Simulate.click(container.querySelector('.v3-queue-send')));
+    await mountTopic(root, 'p2p_1_3');
+    expect(container.querySelector('.v3-composer-queue')).toBeNull();
+    await publishTaskStatus('p2p_1_3', 3, 'other-run', 'completed');
+    expect(api.sendMessage).not.toHaveBeenCalled();
+
+    await mountTopic(root, 'p2p_1_2');
+    const row = container.querySelector('.v3-composer-queue-row');
+    expect(row.textContent).toContain('待发消息');
+    const send = deferred();
+    api.sendMessage.mockImplementationOnce(() => send.promise);
+    await act(async () => Simulate.click(row.querySelector('[aria-label="立即发送"]')));
+    expect(row.textContent).toContain('发送中…');
+    const textarea = container.querySelector('.v3-composer-input');
+    expect(textarea.disabled).toBe(false);
+    await act(async () => typeDraft(textarea, '发送期间写的草稿'));
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      send.reject(new Error('network failed'));
+      await flushPromises();
+    });
+    await act(async () => Simulate.click(row.querySelector('[aria-label="重试发送"]')));
+    expect(api.sendMessage.mock.calls[1]).toEqual(api.sendMessage.mock.calls[0]);
+    expect(textarea.value).toBe('发送期间写的草稿');
+    expect(container.querySelector('.v3-composer-queue')).toBeNull();
   });
 
   it.each([
