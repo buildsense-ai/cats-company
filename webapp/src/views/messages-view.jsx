@@ -4346,6 +4346,11 @@ export default function MessagesView({
       && (!workingState.runId || workingState.runId === activeConversationTask.run_id)))
     ? activeConversationTask : null;
   const canStopActiveBotWorking = Boolean(taskControlTarget) || isStopRequested;
+  const isReplyingToAnotherMember = isGroup
+    && Boolean(activeConversationTask)
+    && (!workingState.runId || workingState.runId === activeConversationTask.run_id)
+    && !sameUID(workingState.initiatorUid, user.uid)
+    && members.some((member) => sameUID(member.user_id, workingState.initiatorUid));
   const canQueueComposerDraft = Boolean(taskControlTarget && input.trim() && !replyTo
     && !input.trimStart().startsWith('/') && !showMentionPicker
     && !readComposerMentionDraft(composerDraftStoreRef.current, topic).length
@@ -8637,7 +8642,7 @@ export default function MessagesView({
               <div className="v3-live-input-status" role="status">
                 {canStopActiveBotWorking
                   ? (isStopRequested ? '已请求 CatsCo 停止当前工作。' : 'CatsCo 正在处理，可点击红色按钮停止。')
-                  : (isGroup ? 'CatsCo 正在回复其他成员。' : 'CatsCo 正在处理。')}
+                  : (isReplyingToAnotherMember ? 'CatsCo 正在回复其他成员。' : 'CatsCo 正在处理。')}
               </div>
             )}
             {(attachmentStatus?.message || isUploadingAttachment || pendingAttachments.length > 0) && (

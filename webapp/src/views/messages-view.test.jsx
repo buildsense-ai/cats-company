@@ -5094,6 +5094,9 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
       wsHandler({ info: { topic: 'grp_82', what: 'kp', from: 'usr42' } });
     });
+    expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
+    expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
+
     await publishTaskStatus('grp_82', 42);
 
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
@@ -5139,7 +5142,7 @@ describe('MessagesView composer draft isolation', () => {
     });
 
     expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
-    expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('CatsCo 正在回复其他成员');
+    expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
   });
 
   it('keeps the stop action available when cancel delivery fails', async () => {
