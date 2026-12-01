@@ -4777,7 +4777,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelectorAll('.mock-chat-message')).toHaveLength(1);
   });
 
-  it('queues an ordinary message only when the explicit queue action is clicked in an active task', async () => {
+  it.each(['click', 'Enter'])('queues an ordinary message by default via %s during an active task', async trigger => {
     api.getMessages.mockResolvedValueOnce({
       messages: [
         { id: 40, from_uid: 1, type: 'text', content: '先分析一下', created_at: '2026-07-17T01:00:00Z' },
@@ -4799,12 +4799,13 @@ describe('MessagesView composer draft isolation', () => {
       typeDraft(textarea, '再补充一个条件');
     });
     expect(container.querySelector('button.v3-stop-button[aria-label="停止当前工作"]')).not.toBeNull();
-    expect(container.querySelector('.v3-send[aria-label="插入当前任务"]')?.textContent.trim()).toBe('插入当前任务');
-    const queueSend = container.querySelector('.v3-queue-send');
+    expect(container.textContent).not.toContain('插入当前任务');
+    const queueSend = container.querySelector('.v3-send[aria-label="排队发送"]');
     expect(queueSend?.textContent.trim()).toBe('排队发送');
 
     await act(async () => {
-      Simulate.click(queueSend);
+      if (trigger === 'click') Simulate.click(queueSend);
+      else Simulate.keyDown(textarea, { key: 'Enter', shiftKey: false });
       await flushPromises();
     });
 
@@ -4813,6 +4814,7 @@ describe('MessagesView composer draft isolation', () => {
     const queue = container.querySelector('.v3-composer-queue');
     expect(queue.nextElementSibling).toBe(container.querySelector('.v3-composer-box'));
     expect(queue.querySelector('.v3-composer-queue-text').textContent).toBe('再补充一个条件');
+    expect(queue.querySelector('[aria-label="立即发送"]')).not.toBeNull();
     expect(textarea.value).toBe('');
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
   });
@@ -4823,7 +4825,7 @@ describe('MessagesView composer draft isolation', () => {
     const textarea = container.querySelector('.v3-composer-input');
     const enqueue = async text => {
       await act(async () => typeDraft(textarea, text));
-      await act(async () => Simulate.click(container.querySelector('.v3-queue-send')));
+      await act(async () => Simulate.click(container.querySelector('.v3-send[aria-label="排队发送"]')));
     };
     const queueTexts = () => [...container.querySelectorAll('.v3-composer-queue-text')].map(row => row.textContent);
     await enqueue('第一条');
@@ -4842,7 +4844,12 @@ describe('MessagesView composer draft isolation', () => {
     await publishTaskStatus('p2p_1_2', 2, 'active-run', 'completed');
     expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith('p2p_1_2', expect.objectContaining({ content: '第二条，已修改', client_msg_id: expect.any(String) }));
     expect(queueTexts()).toEqual(['第一条']);
+    expect(container.querySelector('[aria-label="立即发送"]')).toBeNull();
+    expect(container.querySelector('.v3-send[aria-label="发送"]')?.disabled).toBe(false);
+    await publishTaskStatus('p2p_1_2', 2, 'active-run', 'completed');
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
     await publishTaskStatus('p2p_1_2', 2, 'next-run');
+    expect(container.querySelector('[aria-label="立即发送"]')).not.toBeNull();
     expect(api.sendMessage).toHaveBeenCalledTimes(1);
     api.sendMessage.mockResolvedValueOnce({ seq_id: 101 });
     await publishTaskStatus('p2p_1_2', 2, 'next-run', 'completed');
@@ -4855,13 +4862,14 @@ describe('MessagesView composer draft isolation', () => {
     await mountTopic(root, 'p2p_1_2');
     await publishTaskStatus('p2p_1_2', 2);
     await act(async () => typeDraft(container.querySelector('.v3-composer-input'), '待发消息'));
-    await act(async () => Simulate.click(container.querySelector('.v3-queue-send')));
+    await act(async () => Simulate.click(container.querySelector('.v3-send[aria-label="排队发送"]')));
     await mountTopic(root, 'p2p_1_3');
     expect(container.querySelector('.v3-composer-queue')).toBeNull();
     await publishTaskStatus('p2p_1_3', 3, 'other-run', 'completed');
     expect(api.sendMessage).not.toHaveBeenCalled();
 
     await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2);
     const row = container.querySelector('.v3-composer-queue-row');
     expect(row.textContent).toContain('待发消息');
     const send = deferred();
@@ -4882,44 +4890,21 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('.v3-composer-queue')).toBeNull();
   });
 
-  it.each([
-    ['click', 'consumed', ''],
-    ['Enter', 'consumed', ''],
-    ['Enter', 'expired', '补充条件'],
-    ['click', 'unsupported', '补充条件'],
-    ['click', 'edited', '另一份草稿'],
-  ])('routes %s to the active task and preserves the correct draft after %s', async (trigger, outcome, expectedDraft) => {
+  it('directly sends to a legacy Agent that only reports working activity', async () => {
+    api.getMessages.mockResolvedValueOnce({ messages: [
+      { id: 40, from_uid: 1, type: 'text', content: '开始任务', created_at: '2026-07-17T01:00:00Z' },
+      { id: 41, from_uid: 2, type: 'thinking', content: '正在处理', created_at: '2026-07-17T01:00:01Z' },
+    ] });
     await mountTopic(root, 'p2p_1_2');
-    await publishTaskStatus('p2p_1_2', 2);
-    const textarea = container.querySelector('textarea.v3-composer-input');
-    await act(async () => typeDraft(textarea, '补充条件'));
-    const pending = deferred();
-    wsSendTaskControl.mockImplementationOnce((_task, _action, { onAccepted }) => {
-      onAccepted();
-      return pending.promise;
-    });
-    const primarySend = container.querySelector('.v3-send[aria-label="插入当前任务"]');
     await act(async () => {
-      if (trigger === 'click') Simulate.click(primarySend);
-      else Simulate.keyDown(textarea, { key: 'Enter', shiftKey: false });
+      wsHandler({ info: { topic: 'p2p_1_2', what: 'kp', from: 'usr2' } });
+      typeDraft(container.querySelector('.v3-composer-input'), '正常发给旧版 Agent');
     });
-    expect(wsSendTaskControl).toHaveBeenCalledWith(expect.objectContaining({ topic: 'p2p_1_2', source_uid: 2, run_id: 'active-run' }),
-      'followup_task', expect.objectContaining({ text: '补充条件' }));
-    expect(textarea.value).toBe('补充条件');
-    expect(container.textContent).toContain('Agent 已收到补充');
-    expect(primarySend.disabled).toBe(true);
-    expect(container.querySelector('.v3-queue-send').disabled).toBe(true);
-    await act(async () => Simulate.keyDown(textarea, { key: 'Enter', shiftKey: false }));
-    expect(wsSendTaskControl).toHaveBeenCalledTimes(1);
-    if (outcome === 'edited') await act(async () => typeDraft(textarea, '另一份草稿'));
-    await act(async () => {
-      if (outcome === 'expired') pending.reject(new Error('该轮任务已结束'));
-      else if (outcome === 'unsupported') pending.reject(new Error('Agent 版本暂不支持此操作，请升级 Agent。'));
-      else pending.resolve('consumed');
-      await flushPromises();
-    });
-    expect(textarea.value).toBe(expectedDraft);
-    expect(api.sendMessage).not.toHaveBeenCalled();
+    const send = container.querySelector('.v3-send[aria-label="发送"]');
+    expect(send?.disabled).toBe(false);
+    await act(async () => Simulate.click(send));
+    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith('p2p_1_2', '正常发给旧版 Agent', undefined);
+    expect(wsSendTaskControl).not.toHaveBeenCalled();
   });
 
   it('uses ordinary Enter send in an inactive topic after leaving an active task', async () => {
@@ -4930,7 +4915,6 @@ describe('MessagesView composer draft isolation', () => {
     const textarea = container.querySelector('textarea.v3-composer-input');
     await act(async () => typeDraft(textarea, '另一个会话的消息'));
     expect(container.querySelector('.v3-send[aria-label="发送"]')?.disabled).toBe(false);
-    expect(container.querySelector('.v3-queue-send')).toBeNull();
 
     await act(async () => Simulate.keyDown(textarea, { key: 'Enter', shiftKey: false }));
 
@@ -4954,7 +4938,6 @@ describe('MessagesView composer draft isolation', () => {
     }] });
     const primarySend = container.querySelector('.v3-send[aria-label="发送"]');
     expect(primarySend?.disabled).toBe(false);
-    expect(container.querySelector('.v3-queue-send')).toBeNull();
 
     await act(async () => Simulate.click(primarySend));
 
@@ -5058,7 +5041,6 @@ describe('MessagesView composer draft isolation', () => {
     const textarea = container.querySelector('textarea.v3-composer-input');
     await act(async () => typeDraft(textarea, '其他成员的任务'));
     expect(container.querySelector('.v3-send[aria-label="发送"]')?.disabled).toBe(false);
-    expect(container.querySelector('.v3-queue-send')).toBeNull();
     expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('CatsCo 正在回复其他成员');
     expect(wsSendTaskControl).not.toHaveBeenCalled();
   });
@@ -5089,7 +5071,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
     const textarea = container.querySelector('textarea.v3-composer-input');
     await act(async () => typeDraft(textarea, '补充我发起的任务'));
-    expect(container.querySelector('.v3-send[aria-label="插入当前任务"]')?.disabled).toBe(false);
+    expect(container.querySelector('.v3-send[aria-label="排队发送"]')?.disabled).toBe(false);
     expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('可点击红色按钮停止');
   });
 

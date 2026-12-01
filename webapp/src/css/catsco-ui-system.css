@@ -5045,11 +5045,9 @@ html:not([data-theme="liquid"]) .v3-composer-box:focus-within:where(:not(:has(.c
   font-weight: 600;
   white-space: nowrap;
 }
-.v3-queue-send { flex: 0 0 auto; white-space: nowrap; }
 @media (max-width: 480px) {
   .v3-composer-row.has-labeled-send { flex-wrap: wrap; }
   .v3-composer-row.has-labeled-send .v3-composer-input { flex-basis: 100%; order: -1; }
-  .v3-composer-row.has-labeled-send .v3-queue-send { margin-inline-start: auto; }
 }
 .v3-send:hover:not(:disabled) {
   background: var(--cc-accent-hover);

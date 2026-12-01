@@ -123,9 +123,7 @@ export default function ChatComposer({
   stop = false,
   separateStop = false,
   onStop,
-  onQueueSend,
   queue,
-  queueSendDisabled = false,
   stopDisabled = false,
   stopPending = false,
   agentReplyActive = false,
@@ -909,11 +907,6 @@ export default function ChatComposer({
               </button>
               {agentMenu}
             </div>
-          )}
-          {onQueueSend && (
-            <button type="button" className="v3-agent-picker-button v3-queue-send" onClick={onQueueSend} disabled={queueSendDisabled}>
-              排队发送
-            </button>
           )}
           {separateStop && !stop && (
             <button

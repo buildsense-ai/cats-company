@@ -34,7 +34,7 @@ function QueueButton({ label, icon: Icon, onClick, disabled }) {
   );
 }
 
-export default function ComposerQueue({ items, sendDisabled, onSend, onMove, onEdit, onSave, onRemove }) {
+export default function ComposerQueue({ items, agentWorking, sendDisabled, onSend, onMove, onEdit, onSave, onRemove }) {
   if (!items.length) return null;
   const sending = items.some(item => item.status === 'sending');
   return (
@@ -65,7 +65,9 @@ export default function ComposerQueue({ items, sendDisabled, onSend, onMove, onE
                   <>
                     <QueueButton label="上移" icon={ArrowUp} disabled={sending || index === 0} onClick={() => onMove(item.id, -1)} />
                     <QueueButton label="下移" icon={ArrowDown} disabled={sending || index === items.length - 1} onClick={() => onMove(item.id, 1)} />
-                    <QueueButton label={item.status === 'failed' ? '重试发送' : '立即发送'} disabled={sendDisabled || sending} onClick={() => onSend(item.id)} />
+                    {(agentWorking || item.status === 'failed') && (
+                      <QueueButton label={item.status === 'failed' ? '重试发送' : '立即发送'} disabled={sendDisabled || sending} onClick={() => onSend(item.id)} />
+                    )}
                     <QueueButton label="编辑" icon={Pencil} onClick={() => onEdit(item.id, item.text)} />
                     <QueueButton label="移除" icon={X} onClick={() => onRemove(item.id)} />
                   </>
