@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -101,11 +102,12 @@ class Fixture:
         _TEST_LOCK_PATHS.update((self.lock_path, self.lock_path + ".lock"))
         os.close(fd)
         os.unlink(self.lock_path)
+        self.image_store = tempfile.mkdtemp(prefix="catsco-images-")
         cloud_config = config()
         cloud_config["mutation_lock_file"] = self.lock_path
         cloud_config["mutation_cooldown_seconds"] = 0
         self.cloud = Cloud(cloud_config, "fixture-ak", "fixture-sk", self.http)
-        self.slurm = Slurm({"account": "fixed"}, self.command)
+        self.slurm = Slurm({"account": "fixed", "image_store": self.image_store}, self.command)
 
     def __del__(self):
         for path in (getattr(self, "lock_path", ""), getattr(self, "lock_path", "") + ".lock",
@@ -114,6 +116,7 @@ class Fixture:
                 os.unlink(path)
             except OSError:
                 pass
+        shutil.rmtree(getattr(self, "image_store", ""), ignore_errors=True)
 
     def claimed(self):
         return Task(self.cats, self.cloud, self.slurm, self.cats.claim())
@@ -873,6 +876,38 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(f.mutations.count("shrink"), 1)
         self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
         self.assertNotIn("settled_at", f.run["progress"])
+
+    def test_unstaged_image_is_refused_before_any_capacity_exists(self):
+        f = Fixture()
+        f.run["task"]["workload"] = dict(image="docker://python:3.11-slim", command="python -c 'print(1)'")
+        task = f.claimed()
+        self.assertEqual(task.advance(), "next")
+        # The nodes have no internet, so the pull could only fail after six
+        # minutes of provisioning. Refusing here costs the caller nothing.
+        self.assertEqual(f.run["progress"]["phase"], "rejected")
+        self.assertIn("not staged", f.run["progress"]["problem"])
+        self.assertEqual(f.mutations, [])
+
+    def test_staged_image_replaces_the_registry_pull(self):
+        f = Fixture()
+        sif = os.path.join(f.image_store, "python-3.11-slim.sif")
+        open(sif, "w").close()
+        with open(os.path.join(f.image_store, "index.json"), "w", encoding="utf-8") as out:
+            json.dump({"images": {"python:3.11-slim": {"sif": "python-3.11-slim.sif"}}}, out)
+        f.run["task"]["workload"] = dict(image="docker://python:3.11-slim", command="python -c 'print(1)'")
+        task = f.claimed()
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "create_intent")
+        self.assertEqual(task.spec["workload"]["image"], sif)
+
+    def test_image_outside_the_store_or_missing_on_disk_is_refused(self):
+        f = Fixture()
+        with self.assertRaises(WorkerError):
+            f.slurm.staged_image("/tmp/elsewhere.sif")
+        with open(os.path.join(f.image_store, "index.json"), "w", encoding="utf-8") as out:
+            json.dump({"images": {"python:3.11-slim": {"sif": "gone.sif"}}}, out)
+        with self.assertRaises(WorkerError):
+            f.slurm.staged_image("docker://python:3.11-slim")
 
     def test_sbatch_lost_ack_recovers_exact_named_job(self):
         f = Fixture()
