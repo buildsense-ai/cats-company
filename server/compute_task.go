@@ -871,7 +871,17 @@ func computeTaskEarlySettlement(run *store.ComputeTaskRun, progress store.Comput
 	if !success && progress.SlurmAllocatedCPUs == 0 && progress.SlurmElapsed == 0 {
 		return 0, false, true
 	}
-	seconds := int64(1 + (now.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
+	// Price from the job's end, not from the request time: a retried settle must
+	// compute the exact same amount, otherwise every lost ack turns into a
+	// conflict and the task never reaches its teardown.
+	end := now
+	if progress.SlurmDoneAt != nil {
+		if progress.SlurmDoneAt.Before(*progress.ProvisionStartedAt) || progress.SlurmDoneAt.After(now.Add(5*time.Second)) {
+			return 0, false, false
+		}
+		end = *progress.SlurmDoneAt
+	}
+	seconds := int64(1 + (end.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
 	if seconds > run.MaxNodeSeconds/int64(nodes) {
 		return run.MaxUnits, success, true
 	}

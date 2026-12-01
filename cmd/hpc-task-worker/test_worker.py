@@ -91,6 +91,7 @@ class Fixture:
         self.force = None
         self.fail = None
         self.save_conflict = None
+        self.save_status = None
         self.keep_volume = False
         self.node_names = ["wn01"]
         self.missing_master = False
@@ -142,6 +143,8 @@ class Fixture:
                 return (204, "") if self.finished else (200, json.dumps(self.run))
             assert payload["quote_id"] == QUOTE and payload["lease"] == self.run["lease"]
             if action == "save":
+                if self.save_status:
+                    return self.save_status, ""
                 if self.save_conflict and self.save_conflict(payload["progress"]):
                     return 409, ""
                 self.run["progress"] = copy.deepcopy(payload["progress"])
@@ -613,6 +616,30 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("settled_at", f.run["progress"])
         self.assertEqual(f.run["progress"]["phase"], "shrink_intent")
         self.assertEqual(len(f.settles), 1)
+
+    def test_phase_watchdog_escalates_a_silent_stall(self):
+        # A phase can no longer sit still forever: the watchdog turns it into a
+        # visible reconcile with the elapsed time in the problem text.
+        f = Fixture()
+        f.run["progress"].update(phase="slurm_done", phase_since="2026-01-01T00:00:00Z",
+                                 settled_at="2026-01-01T00:00:00Z")
+        self.assertEqual(f.claimed().advance(), "reconcile")
+        self.assertIn("stalled in slurm_done", f.run["progress"]["problem"])
+
+    def test_a_rejected_progress_write_escalates_instead_of_looping(self):
+        # 4xx means "no", not "later": retrying it forever is what hid the stall.
+        f = Fixture()
+        f.save_status = 400
+        self.assertEqual(f.claimed().advance(), "reconcile")
+
+    def test_job_end_is_recorded_for_deterministic_pricing(self):
+        f = Fixture()
+        f.advance_to("nodes_ready")
+        self.assertEqual(f.claimed().advance(), "next")
+        f.slurm_job = True
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_done")
+        self.assertIn("slurm_done_at", f.run["progress"])
 
     def test_unknown_provider_status_is_reported_with_its_value(self):
 

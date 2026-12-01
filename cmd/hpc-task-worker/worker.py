@@ -34,6 +34,14 @@ class FinishRejected(WorkerError):
     pass
 
 
+class UpdateRejected(WorkerError):
+    """The platform refused a progress write for a reason retrying cannot fix."""
+
+
+class LeaseLost(LeaseError):
+    """Our lease no longer owns the task; re-read it instead of guessing."""
+
+
 class Cats:
     def __init__(self, base, token, transport=http_request):
         self.url = https_base(base) + "/api/compute/worker"
@@ -59,12 +67,19 @@ class Cats:
             status, _ = self.post(action, quote_id=run["quote_id"], lease=run["lease"], progress=progress)
         except WorkerError as exc:
             raise LeaseError(f"Cats {action} did not acknowledge the lease") from exc
-        if action == "finish" and status == 422:
-            raise FinishRejected("Cats finish rejected release verification (HTTP 422)")
-        if action == "settle" and status == 422:
-            raise FinishRejected("Cats settle rejected the job evidence (HTTP 422)")
-        if status != 204:
+        if action in ("finish", "settle") and status == 422:
+            raise FinishRejected(f"Cats {action} rejected the job evidence (HTTP 422)")
+        if status in (408, 429) or status >= 500:
             raise LeaseError(f"Cats {action} returned HTTP {status}")
+        if status in (404, 409, 410):
+            # The lease moved or the task is gone: stop and let the next claim
+            # read the platform's truth instead of replaying a stale snapshot.
+            raise LeaseLost(f"Cats {action} no longer owns the task (HTTP {status})")
+        if 400 <= status < 500:
+            # 4xx means the platform understood us and said no: retrying the same
+            # request forever is what turned one bad payload into a sixteen-hour
+            # stall. Escalate instead.
+            raise UpdateRejected(f"Cats {action} returned HTTP {status}")
 
 
 def now():
@@ -194,6 +209,8 @@ class Task:
         self.cats.update("save", self.run, self.progress)
 
     def move(self, phase, **fields):
+        if self.progress.get("phase") != phase and fields.get("phase_since") is None:
+            fields["phase_since"] = now()
         self.progress.update(dict(fields, phase=phase, problem=fields.get("problem", "")))
         self.save()
         return "next"
@@ -201,6 +218,34 @@ class Task:
     def check(self, func, *args):
         self.save()
         return func(*args)
+    def escalate(self, problem):
+        # A reconcile write can itself be rejected — that is how one bad payload
+        # turns into a silent loop. Log first, then try to record it.
+        LOG.error("%s %s", self.run["quote_id"], problem)
+        try:
+            self.move("reconcile", problem=problem)
+        except WorkerError as exc:
+            LOG.error("%s cannot record reconcile: %s", self.run["quote_id"], exc)
+
+    def phase_budget(self, phase):
+        # Every phase must finish inside its budget: a silent stall is what let one
+        # task sit in slurm_done for sixteen hours without anyone noticing.
+        if phase == "slurm_running":
+            return int(self.spec.get("wall_seconds", 0)) + 900
+        if phase in ("slurm_done", "shrink_intent", "nodes_released", "delete_intent"):
+            return 1200
+        return 900
+
+    def phase_stalled_for(self):
+        since = self.progress.get("phase_since")
+        if not since:
+            return 0
+        try:
+            elapsed = (datetime.now(timezone.utc) - timestamp(since)).total_seconds()
+        except (WorkerError, TypeError, ValueError):
+            return 0
+        return int(elapsed) if elapsed > 0 else 0
+
     def advance(self):
         phase = self.progress.get("phase") or "prepare"
         if phase == "reconcile":
@@ -212,6 +257,11 @@ class Task:
             if self.progress.get("queue_name", self.queue) != self.queue:
                 raise WorkerError("persisted queue name does not match the task")
             self.validate_spec()
+            stalled = self.phase_stalled_for()
+            if stalled > self.phase_budget(phase):
+                problem = f"stalled in {phase} for {stalled}s (budget {self.phase_budget(phase)}s)"
+                self.escalate(problem)
+                return "reconcile"
             if phase in CLUSTER_MUTATION_PHASES and not self.lease.acquire():
                 LOG.info("%s waits for the cluster mutation lease", self.run["quote_id"])
                 return "wait"
@@ -232,6 +282,9 @@ class Task:
             problem = f"manual_finish: {phase}: {exc}"
             self.move("reconcile", problem=problem)
             LOG.error("%s %s", self.run["quote_id"], problem)
+            return "reconcile"
+        except UpdateRejected as exc:
+            self.escalate(f"{phase}: {exc}")
             return "reconcile"
         except WorkerError as exc:
             problem = f"{phase}: {exc}"
@@ -572,7 +625,7 @@ class Task:
                                      self.confirmed, self.spec, self.check)
         if result is None:
             return "wait"
-        return self.move("slurm_done", **result)
+        return self.move("slurm_done", slurm_done_at=now(), **result)
 
     def settle_then_shrink(self):
         # The provider's shrink takes minutes (the node stays "destroying"); the

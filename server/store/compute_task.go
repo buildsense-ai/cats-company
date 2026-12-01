@@ -118,6 +118,13 @@ type ComputeTaskProgress struct {
 	SlurmRequestedMem  string     `json:"slurm_requested_memory,omitempty"`
 	ShrinkOperation    string     `json:"shrink_operation,omitempty"`
 	ReleasedAt         *time.Time `json:"released_at,omitempty"`
+	// SlurmDoneAt is when the worker saw the job end. Pricing uses this instead
+	// of the request time, so a retried settle always prices the same window.
+	SlurmDoneAt *time.Time `json:"slurm_done_at,omitempty"`
+	// PhaseSince is when the task entered its current phase. The worker uses it
+	// as a watchdog: a phase that overruns its budget escalates instead of
+	// retrying forever in silence.
+	PhaseSince *time.Time `json:"phase_since,omitempty"`
 	// SettledAt is set by the worker once the platform settled the job, so a
 	// replayed worker does not settle twice before the teardown finishes.
 	SettledAt *time.Time `json:"settled_at,omitempty"`
