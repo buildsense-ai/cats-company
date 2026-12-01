@@ -367,10 +367,11 @@ func computeTaskInputSchema(maxWallSeconds int) map[string]any {
 		"type":        "object",
 		"description": "Cats 统一算力入口。catalog 查询报价规格和限制，preview 比较资源，quote 创建需本人确认的报价，status 查询任务。",
 		"properties": map[string]any{
-			"action":        map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "status"}, "description": "catalog=报价规格和限制，preview=资源比较，quote=正式报价，status=查询已创建任务"},
+			"action":        map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "status", "confirm"}, "description": "catalog=报价规格和限制，preview=资源比较，quote=正式报价，status=查询已创建任务，confirm=按报价确认并预占（仅当用户在本轮对话里明确同意）"},
 			"task":          map[string]any{"type": "object", "description": "preview 或 quote 的任务参数。字段含义和必填条件由 action 决定", "properties": taskProperties},
 			"agent_runtime": map[string]any{"type": "object", "description": "可选的 local_compute_resources 采样结果，仅 preview 使用", "properties": runtimeProperties},
-			"quote_id":      map[string]any{"type": "string", "description": "status 使用的报价编号，形如 hpc_ 加 32 位小写十六进制字符"},
+			"quote_id":      map[string]any{"type": "string", "description": "status / confirm 使用的报价编号，形如 hpc_ 加 32 位小写十六进制字符"},
+			"max_units":     map[string]any{"type": "integer", "minimum": 1, "description": "confirm 时回传 quote 结果里的 max_units，用来证明调用方确实看过这笔上限"},
 		},
 		"required":             []string{"action"},
 		"additionalProperties": false,
@@ -379,6 +380,7 @@ func computeTaskInputSchema(maxWallSeconds int) map[string]any {
 			map[string]any{"properties": map[string]any{"action": map[string]any{"const": "preview"}}, "required": []string{"action", "task"}},
 			map[string]any{"properties": map[string]any{"action": map[string]any{"const": "quote"}}, "required": []string{"action", "task"}},
 			map[string]any{"properties": map[string]any{"action": map[string]any{"const": "status"}}, "required": []string{"action", "quote_id"}},
+			map[string]any{"properties": map[string]any{"action": map[string]any{"const": "confirm"}}, "required": []string{"action", "quote_id", "max_units"}},
 		},
 	}
 }
@@ -439,7 +441,39 @@ func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec st
 		ConfirmURL     string `json:"confirm_url"`
 		UnitsPerCredit int64  `json:"units_per_credit"`
 	}{quote, h.publicBaseURL + path, store.ModelCreditUnitsPerCredit},
-		fmt.Sprintf("%s，最多 %s 积分。请本人打开 %s 确认。", quote.SKU, computeCreditText(quote.MaxUnits), h.publicBaseURL+path))
+		fmt.Sprintf("%s，最多 %s 积分。用户在本轮对话确认后可立刻调用 confirm（quote_id + max_units）开始，也可以打开 %s 由本人点确认。", quote.SKU, computeCreditText(quote.MaxUnits), h.publicBaseURL+path))
+}
+
+// confirmQuote lets the caller confirm a quote inside the conversation instead of
+// opening the confirmation page: the whole quoted ceiling is reserved and the
+// task joins the worker queue. max_units must echo the quote's own ceiling, so a
+// caller can only confirm a price it has actually seen.
+//
+// Consent belongs to the person in the conversation: the tool description tells
+// the model to confirm only after that person explicitly agrees, and the
+// reservation always comes out of their own credit account.
+func (h *ComputeTaskHandler) confirmQuote(ctx context.Context, uid int64, quoteID string, maxUnits int64) (*mcp.CallToolResult, any, error) {
+	if h == nil || h.store == nil {
+		return serviceToolError("compute_task_unavailable"), nil, nil
+	}
+	quoteID = strings.TrimSpace(quoteID)
+	if !computeTaskIDPattern.MatchString(quoteID) || maxUnits <= 0 {
+		return serviceToolError("compute_task_not_found"), nil, nil
+	}
+	run, err := h.store.ConfirmComputeTask(ctx, uid, quoteID, maxUnits, time.Now().UTC())
+	switch {
+	case errors.Is(err, store.ErrComputeTaskNotFound) || err == nil && run == nil:
+		return serviceToolError("compute_task_not_found"), nil, nil
+	case errors.Is(err, store.ErrComputeQuoteExpired):
+		return serviceToolError("compute_quote_expired"), nil, nil
+	case errors.Is(err, store.ErrComputeTaskConflict):
+		return serviceToolError("compute_quote_mismatch"), nil, nil
+	case errors.Is(err, store.ErrModelCreditInsufficient):
+		return serviceToolError("compute_credit_insufficient"), nil, nil
+	case err != nil:
+		return serviceToolError("compute_task_unavailable"), nil, nil
+	}
+	return computeTaskResult(h.statusView(ctx, uid, quoteID, run), "已确认报价并预占上限："+quoteID)
 }
 
 func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id string) (*mcp.CallToolResult, any, error) {
@@ -459,7 +493,7 @@ func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id strin
 func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string) {
 	tool := &mcp.Tool{
 		Name:        computeToolName,
-		Description: "Cats 统一算力入口。action=catalog 查询可报价的单节点规格、费率和任务限制，action=preview 比较当前 Agent 设备和 Cats 云算力（有容量快照时用实测空闲节点，否则按已发布规格给出按需开通的规格、费率与未知容量），action=quote 根据每节点 CPU、内存、节点数和作业时限生成需本人确认的整节点报价，action=status 查询任务状态和实际扣费。计费从平台观察到节点开始，按实际存活时长结算，每节点上限由平台按作业时限自动推导，调用方不需要填写。报价不会自动开通资源。",
+		Description: "Cats 统一算力入口。action=catalog 查询可报价的单节点规格、费率和任务限制，action=preview 比较当前 Agent 设备和 Cats 云算力（有容量快照时用实测空闲节点，否则按已发布规格给出按需开通的规格、费率与未知容量），action=quote 根据每节点 CPU、内存、节点数和作业时限生成整节点报价，action=confirm 用报价编号和报价上限直接确认并预占，action=status 查询任务状态和实际扣费。confirm 会从用户自己的积分账户预占整笔上限，只能在用户于本轮对话里明确同意（例如回复「确认」）之后调用；不要替用户默认确认，也不要重复确认同一笔。计费从平台观察到节点开始，按实际存活时长结算，每节点上限由平台按作业时限自动推导，调用方不需要填写。报价不会自动开通资源。",
 		InputSchema: computeTaskInputSchema(h.maxWallSeconds),
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -468,6 +502,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			Task         json.RawMessage `json:"task"`
 			AgentRuntime json.RawMessage `json:"agent_runtime"`
 			QuoteID      string          `json:"quote_id"`
+			MaxUnits     int64           `json:"max_units"`
 		}
 		if len(req.Params.Arguments) == 0 || json.Unmarshal(req.Params.Arguments, &args) != nil {
 			return serviceToolError("invalid_compute_arguments"), nil
@@ -494,6 +529,8 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			result, structured, err = h.createQuote(ctx, uid, request.Task)
 		case "status":
 			result, structured, err = h.taskStatus(ctx, uid, strings.TrimSpace(args.QuoteID))
+		case "confirm":
+			result, structured, err = h.confirmQuote(ctx, uid, args.QuoteID, args.MaxUnits)
 		default:
 			return serviceToolError("compute_action_required"), nil
 		}

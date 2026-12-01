@@ -15,7 +15,7 @@
 | --- | --- |
 | `catsco_<slug>` | 每个上架应用对应一个工具（如 `catsco_hello`） |
 | `catsco_run_status` | 查询 run 状态/结果（`{run_id}`） |
-| `catsco_compute` | 统一算力入口，查询报价目录、比较资源、正式报价和查询任务 |
+| `catsco_compute` | 统一算力入口，查询报价目录、比较资源、正式报价、确认预占和查询任务 |
 
 `catsco_<slug>` 参数：
 
@@ -28,13 +28,16 @@
 
 ## 统一算力入口
 
-`catsco_compute` 通过 `action` 查询报价目录、比较资源、创建正式报价和查询任务。当前托管执行使用固定 Slurm CPU 验收作业。
+`catsco_compute` 通过 `action` 查询报价目录、比较资源、创建正式报价、确认预占和查询任务。当前托管执行使用固定 Slurm CPU 验收作业。
+
+`action=confirm` 让调用方在对话里完成确认，不必打开确认页：`{action:"confirm", quote_id, max_units}` 会按报价上限预占用户积分并把任务交给 worker 排队。`max_units` 必须与 `quote` 返回的 `max_units` 完全一致（证明调用方看过这笔价格），否则返回 `compute_quote_mismatch`。预占走调用者自己的积分账户；工具描述要求模型**只在用户于本轮对话里明确同意后**调用，不得代替用户默认确认或重复确认同一笔。确认页仍然保留，两条路径等价。
 
 | action | 用途 | 必要参数 |
 | --- | --- | --- |
 | `catalog` | 只读查询当前有效的单节点报价规格、按节点费率和单任务节点上限 | 无 |
 | `preview` | 比较当前 Agent 设备和 Cats 托管 Slurm，只读返回容量、适配性、费率和预览估算 | `task`，可选 `agent_runtime` |
-| `quote` | 创建需要用户本人确认的正式报价 | `task.nodes`、`logical_cpus`、`memory_mib`、`wall_seconds` |
+| `quote` | 创建正式报价（用户本人确认后才会预占积分） | `task.nodes`、`logical_cpus`、`memory_mib`、`wall_seconds` |
+| `confirm` | 在对话里确认报价：按上限预占积分并把任务交给 worker 排队 | `quote_id`、`max_units`（必须等于报价返回的上限） |
 | `status` | 查询已创建任务的状态、云操作号、Slurm 作业号、资源回收和实际扣费 | `quote_id` |
 
 本机资源采样可以由 XiaoBa 的 `local_compute_resources` 提供。它属于本机采样能力，不再作为算力执行入口展示。采样结果放入 `agent_runtime`，并标明来源为 `agent_reported`。没有采样结果时，预览保留未知状态。
