@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -39,6 +40,11 @@ const (
 var computeTaskIDPattern = regexp.MustCompile(`^hpc_[0-9a-f]{32}$`)
 var computeTaskSKUPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$`)
 var computeTaskImagePattern = regexp.MustCompile(`^(docker://[A-Za-z0-9][A-Za-z0-9._/:@+-]{2,255}|/[A-Za-z0-9._/-]{2,255}\.sif)$`)
+
+// computeTaskStagedImagePattern matches the references an operator publishes in
+// compute-images.json: the shape a docker:// reference has once the scheme is
+// stripped (docker://python:3.11-slim is published as python:3.11-slim).
+var computeTaskStagedImagePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}(:[A-Za-z0-9._-]{1,64})?$`)
 var computeTaskWorkDirPattern = regexp.MustCompile(`^/[A-Za-z0-9._/-]{1,255}$`)
 
 // computeTaskSKU pins the Slurm-usable capacity and customer tariff of an
@@ -64,6 +70,9 @@ type ComputeTaskHandler struct {
 	capacityPolicy store.ComputeTaskAdmissionPolicy
 	maxWallSeconds int
 	queueTimeout   time.Duration
+	// images 是运维在集群共享盘上预置好的镜像引用（与 catalog 同目录的
+	// compute-images.json）。计算节点没有外网，只有这里的引用能真正跑起来。
+	images []string
 	// receiptKicker 可选：装配处注入与投递器同一个实例，finish 成功即时投递。
 	receiptKicker computeTaskReceiptKicker
 }
@@ -179,13 +188,49 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 		}
 		seen[sku.ID] = true
 	}
+	images, err := loadComputeImages(filepath.Join(filepath.Dir(file), "compute-images.json"))
+	if err != nil {
+		return nil, err
+	}
 	return &ComputeTaskHandler{
-		store: st, catalog: catalog, workerToken: token, allowed: allowed,
+		store: st, catalog: catalog, workerToken: token, allowed: allowed, images: images,
 
 		capacityPolicy: capacityPolicy,
 		maxWallSeconds: maxWallSeconds,
 		queueTimeout:   queueTimeout,
 	}, nil
+}
+
+// loadComputeImages reads the references an operator staged on the cluster's
+// shared disk. The file is advisory - the worker refuses an unstaged image on
+// its own - but it lets a first-time caller see what it may ask for instead of
+// learning it from a rejected task.
+func loadComputeImages(file string) ([]string, error) {
+	f, err := os.Open(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open compute task images: %w", err)
+	}
+	defer f.Close()
+	var body struct {
+		Images []string `json:"images"`
+	}
+	if err := decodeComputeTaskJSON(f, 16<<10, &body); err != nil {
+		return nil, fmt.Errorf("decode compute task images: %w", err)
+	}
+	if len(body.Images) > 64 {
+		return nil, errors.New("invalid compute task image list size")
+	}
+	seen := map[string]bool{}
+	for _, image := range body.Images {
+		if !computeTaskStagedImagePattern.MatchString(image) || seen[image] {
+			return nil, errors.New("invalid compute task image reference")
+		}
+		seen[image] = true
+	}
+	return body.Images, nil
 }
 
 func (h *ComputeTaskHandler) RegisterRoutes(mux *http.ServeMux, authenticate func(http.HandlerFunc) http.HandlerFunc) {
@@ -347,7 +392,7 @@ func computeTaskInputSchema(maxWallSeconds int) map[string]any {
 		"workload": map[string]any{"type": "object", "additionalProperties": false, "description": "可选；在租用节点上执行的作业。缺省时执行内置 CPU 验收作业",
 			"properties": map[string]any{
 				"command": map[string]any{"type": "string", "minLength": 1, "maxLength": 8192, "description": "在分配节点上执行的 Shell 命令"},
-				"image":   map[string]any{"type": "string", "description": "可选容器镜像：绝对 .sif 路径或 docker:// 引用。留空则直接在节点上执行命令"},
+				"image":   map[string]any{"type": "string", "description": "可选容器镜像：catalog.images 里列出的预置引用（例如 docker://python:3.11-slim），或共享盘上已预置的 .sif 绝对路径。节点没有外网，未预置的镜像会被拒绝"},
 				"workdir": map[string]any{"type": "string", "description": "可选绝对工作目录，默认使用任务专属目录"},
 			},
 			"required": []string{"command"}},
@@ -399,9 +444,10 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 		MaxNodesPerTask int         `json:"max_nodes_per_task"`
 		MaxWallSeconds  int         `json:"max_wall_seconds,omitempty"`
 		UnitsPerCredit  int64       `json:"units_per_credit"`
+		Images          []string    `json:"images,omitempty"`
 	}{
 		SKUs: make([]pricedSKU, 0, len(h.catalog)), MaxNodesPerTask: h.maxNodesPerTask(),
-		MaxWallSeconds: h.maxWallSeconds, UnitsPerCredit: store.ModelCreditUnitsPerCredit,
+		MaxWallSeconds: h.maxWallSeconds, UnitsPerCredit: store.ModelCreditUnitsPerCredit, Images: h.images,
 	}
 	for _, sku := range h.catalog {
 		if rate, ok := sku.rate(now); ok {
@@ -411,7 +457,7 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 			})
 		}
 	}
-	return computeTaskResult(result, "Cats 按同规格整节点计费。下列为当前有效报价规格，实时库存需在执行时确认。")
+	return computeTaskResult(result, "Cats 按同规格整节点计费。下列为当前有效报价规格，实时库存需在执行时确认；images 是计算节点上已经预置、可以直接运行的镜像引用。")
 }
 
 func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
@@ -489,7 +535,7 @@ func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id strin
 func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string) {
 	tool := &mcp.Tool{
 		Name:        computeToolName,
-		Description: "Cats 统一算力入口。action=catalog 查询可报价的单节点规格、费率和任务限制，action=preview 比较当前 Agent 设备和 Cats 云算力（有容量快照时用实测空闲节点，否则按已发布规格给出按需开通的规格、费率与未知容量），action=quote 根据每节点 CPU、内存、节点数和作业时限生成整节点报价，action=confirm 用报价编号和报价上限直接确认并预占，action=status 查询任务状态和实际扣费。confirm 会从用户自己的积分账户预占整笔上限，只能在用户于本轮对话里明确同意（例如回复「确认」）之后调用；不要替用户默认确认，也不要重复确认同一笔。计费从平台观察到节点开始，按实际存活时长结算，每节点上限由平台按作业时限自动推导，调用方不需要填写。报价不会自动开通资源。",
+		Description: "Cats 统一算力入口。action=catalog 查询可报价的单节点规格、费率、任务限制和可用的预置镜像（images 字段），action=preview 比较当前 Agent 设备和 Cats 云算力（有容量快照时用实测空闲节点，否则按已发布规格给出按需开通的规格、费率与未知容量），action=quote 根据每节点 CPU、内存、节点数和作业时限生成整节点报价，action=confirm 用报价编号和报价上限直接确认并预占，action=status 查询任务状态和实际扣费。计算节点没有外网：workload.image 只能是 catalog.images 里列出的引用（写 docker://python:3.11-slim 这样即可），或运维预置在集群共享盘上的 .sif 绝对路径；未预置的镜像会在确认后被立即拒绝，不扣费也不开通机器。需要 numpy/scipy 等库时优先选 catsco/python-sci 这类已装好的镜像，不要在命令里 pip install（节点装不了包）。confirm 会从用户自己的积分账户预占整笔上限，只能在用户于本轮对话里明确同意（例如回复「确认」）之后调用；不要替用户默认确认，也不要重复确认同一笔。计费从平台观察到节点开始，按实际存活时长结算，每节点上限由平台按作业时限自动推导，调用方不需要填写。报价不会自动开通资源。",
 		InputSchema: computeTaskInputSchema(h.maxWallSeconds),
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
