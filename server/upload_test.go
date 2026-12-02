@@ -79,6 +79,75 @@ func TestHandleUploadPreservesSkillArchiveAttachment(t *testing.T) {
 	}
 }
 
+func TestHandleUploadAndDownloadAPK(t *testing.T) {
+	var archive bytes.Buffer
+	if err := zip.NewWriter(&archive).Close(); err != nil {
+		t.Fatal(err)
+	}
+	content := archive.Bytes()
+	const fileName = "example.APK"
+	const apkMIME = "application/vnd.android.package-archive"
+	for _, transport := range []string{"multipart-local", "raw-remote"} {
+		t.Run(transport, func(t *testing.T) {
+			handler := NewUploadHandler(t.TempDir(), "/uploads")
+			const target = "/api/upload?type=file"
+			var req *http.Request
+			if transport == "raw-remote" {
+				storage := newMemoryUploadStorage()
+				storage.localFallback = false
+				handler.SetStorage(storage)
+				req = httptest.NewRequest(http.MethodPost, target+"&raw=1", bytes.NewReader(content))
+				req.Header.Set("Content-Type", "application/octet-stream")
+				req.Header.Set(rawUploadFileNameHeader, url.PathEscape(fileName))
+				req.Header.Set(rawUploadFileSizeHeader, fmt.Sprint(len(content)))
+			} else {
+				req = buildUploadRequestWithPartContentType(t, target, fileName, "application/zip", content)
+			}
+			response := httptest.NewRecorder()
+			handler.HandleUpload(response, req)
+			if response.Code != http.StatusOK {
+				t.Fatalf("upload status=%d body=%s", response.Code, response.Body.String())
+			}
+			var payload uploadPayload
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Name != fileName || payload.Type != "file" || payload.MimeType != apkMIME ||
+				payload.Size != int64(len(content)) || !strings.HasSuffix(payload.FileKey, ".apk") ||
+				payload.URL != "/uploads/files/"+payload.FileKey {
+				t.Fatalf("unexpected upload metadata: %+v", payload)
+			}
+
+			for _, download := range []struct{ query, name string }{
+				{"", payload.FileKey},
+				{"?download=1&name=" + url.QueryEscape(payload.Name), payload.Name},
+			} {
+				response := httptest.NewRecorder()
+				handler.HandleServeFile(response, httptest.NewRequest(http.MethodGet, payload.URL+download.query, nil))
+				if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), content) {
+					t.Fatalf("download changed: status=%d", response.Code)
+				}
+				if got := response.Header().Get("Content-Type"); got != apkMIME {
+					t.Fatalf("Content-Type = %q, want %q", got, apkMIME)
+				}
+				if got := response.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+					t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+				}
+				disposition, params, err := mime.ParseMediaType(response.Header().Get("Content-Disposition"))
+				if err != nil || disposition != "attachment" || params["filename"] != download.name {
+					t.Fatalf("download disposition = %q, want attachment named %q", response.Header().Get("Content-Disposition"), download.name)
+				}
+			}
+
+			preview := httptest.NewRecorder()
+			handler.HandleServeFile(preview, httptest.NewRequest(http.MethodGet, payload.URL+"?preview=1", nil))
+			if preview.Code != http.StatusNotFound {
+				t.Fatalf("preview status = %d, want 404", preview.Code)
+			}
+		})
+	}
+}
+
 func TestHandleUploadAllowsHTMLAsFileAttachment(t *testing.T) {
 	handler := NewUploadHandler(t.TempDir(), "/uploads")
 	req := buildUploadRequest(t, "/api/upload?type=file", "page.html", []byte("<!doctype html><script>alert(1)</script>"))
