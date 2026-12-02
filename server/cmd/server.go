@@ -1028,6 +1028,7 @@ func main() {
 	mux.HandleFunc("/api/account/commercial-ops/cloud-workers/import", commercialOpsHandler.HandleCloudWorkerImport)
 	mux.HandleFunc("/api/account/commercial-ops/cloud-workers/billing", commercialOpsHandler.HandleCloudWorkerBilling)
 	mux.HandleFunc("/api/account/commercial-ops/adjustments", commercialOpsHandler.HandleAdjustments)
+	mux.HandleFunc("/api/account/commercial-ops/model-credit-grants", commercialOpsHandler.HandleModelCreditGrants)
 	mux.HandleFunc("/api/account/commercial-ops/actions", commercialOpsHandler.HandleActions)
 	mux.HandleFunc("/api/account/commercial-ops/baseline-repair", commercialOpsHandler.HandleBaselineRepair)
 	mux.HandleFunc("/api/account/commercial-ops/auto-renew", commercialOpsHandler.HandleAutoRenew)
