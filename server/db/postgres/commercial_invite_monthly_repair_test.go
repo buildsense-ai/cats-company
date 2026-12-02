@@ -179,7 +179,7 @@ func TestPostgresInviteTermMonthlyRepair(t *testing.T) {
 		}
 	}
 	assertHistoricalTerm(recentInvite)
-	preview, err := db.PreviewCommercialAction(types.CommercialActionRequest{UID: uid, Intent: "renew_plan", Note: "historical invite preview"})
+	preview, err := db.PreviewCommercialAction(types.CommercialActionRequest{UID: uid, Intent: "renew_plan", Note: "historical invite preview", Preview: true})
 	if err != nil || preview.CanApply || preview.PackageEffect != "none" || preview.ExpiresAt != nil || preview.InviteMonthlyExpiresAt == nil || !preview.InviteMonthlyExpiresAt.Equal(end.Time) || !strings.Contains(strings.Join(preview.Warnings, " "), "正式购买") {
 		t.Fatalf("expected blocked renewal with point deadline, got %+v, err=%v", preview, err)
 	}
