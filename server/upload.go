@@ -92,11 +92,13 @@ func isAllowedImageContentType(contentType string) bool {
 	return allowedImageTypes[strings.ToLower(mediaType)]
 }
 
+const apkUploadMimeType = "application/vnd.android.package-archive"
+
 // Allowed file extensions (whitelist)
 var allowedFileExts = map[string]bool{
 	".txt": true, ".pdf": true, ".doc": true, ".docx": true,
 	".xls": true, ".xlsx": true, ".ppt": true, ".pptx": true,
-	".zip": true, ".skill": true, ".rar": true, ".7z": true,
+	".zip": true, ".skill": true, ".rar": true, ".7z": true, ".apk": true,
 	".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true,
 	".mp3": true, ".mp4": true, ".webm": true, ".ogg": true, ".ogv": true,
 	".m4v": true, ".mov": true, ".wav": true, ".amr": true, ".opus": true,
@@ -583,6 +585,8 @@ func (h *UploadHandler) HandleServeFile(w http.ResponseWriter, r *http.Request) 
 			w.Header().Set("Content-Type", audioMime)
 		} else if textMime, ok := staticUploadTextMimeType(ext); ok {
 			w.Header().Set("Content-Type", textMime)
+		} else if ext == ".apk" {
+			w.Header().Set("Content-Type", apkUploadMimeType)
 		}
 		if isHTMLUploadExtension(ext) && !forceDownload {
 			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals")
@@ -1157,6 +1161,8 @@ func normalizedUploadMimeType(ext, headerType string) string {
 		return "application/json"
 	case ".xml":
 		return "application/xml"
+	case ".apk":
+		return apkUploadMimeType
 	}
 
 	// Preserve channel-provided audio types before consulting the host MIME
