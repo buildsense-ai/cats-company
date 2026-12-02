@@ -1101,5 +1101,20 @@ class ProvisionLeaseTest(unittest.TestCase):
         self.assertEqual(task.advance(), "wait")
         self.assertEqual(f.mutations, before)
         self.assertNotIn("shrink_operation", f.run["progress"])
+
+    def test_queue_is_adopted_before_the_provider_reports_it(self):
+        f = Fixture()
+        task = f.claimed()
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "create_intent")
+        # The provider keeps reporting the create-queue job as running while the
+        # queue already exists: every run paid about a minute for that receipt.
+        f.statuses["create-queue"] = "running"
+        self.assertEqual(task.advance(), "wait")
+        task.progress["phase_since"] = (datetime.now(timezone.utc) - timedelta(seconds=25)).isoformat().replace("+00:00", "Z")
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "queue_created")
+        self.assertEqual(f.run["progress"]["queue_id"], "queue-task")
+
 if __name__ == "__main__":
     unittest.main()
