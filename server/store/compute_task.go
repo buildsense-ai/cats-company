@@ -158,6 +158,10 @@ type ComputeTaskProgress struct {
 	// to, so the task could never be retried (nor release its nodes) again.
 	RetryPhase string `json:"retry_phase,omitempty"`
 	Problem    string `json:"problem,omitempty"`
+	// Output is the tail of what the job printed (stdout+stderr merged). The
+	// caller cannot reach the compute node, so this is the only way to read a
+	// result or a traceback from the conversation.
+	Output string `json:"output,omitempty"`
 }
 
 type ComputeTaskRun struct {

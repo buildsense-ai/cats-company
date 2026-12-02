@@ -748,6 +748,36 @@ class WorkerTest(unittest.TestCase):
         self.assertTrue(f.run["progress"]["released_at"])
         self.assertEqual(recovered.advance(), "finish")
 
+    def test_job_output_tail_is_returned_and_bounded(self):
+        f = Fixture()
+        workdir = tempfile.mkdtemp(prefix="catsco-run-")
+        try:
+            with open(os.path.join(workdir, "slurm-42.out"), "w", encoding="utf-8") as handle:
+                handle.write("x" * 5000)
+            text = f.slurm.output_tail({"workload": {"workdir": workdir}}, "job", "42", limit=100)
+            self.assertTrue(text.startswith("…(只显示最后 100 字节)"))
+            self.assertEqual(len(text.split("\n", 1)[1]), 100)
+            self.assertEqual(f.slurm.output_tail({"workload": {"workdir": workdir}}, "job", "7", limit=100), "")
+            self.assertEqual(f.slurm.output_tail({}, "job", "42"), "")
+        finally:
+            shutil.rmtree(workdir)
+
+    def test_slurm_terminal_carries_the_job_output(self):
+        f = Fixture()
+        task = f.advance_to("slurm_running")
+
+        class StubSlurm:
+            def terminal(self, *args):
+                return {"slurm_state": "COMPLETED", "slurm_exit_code": "0:0"}
+
+            def output_tail(self, *args):
+                return "hello\nwn01\n"
+
+        task.slurm = StubSlurm()
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_done")
+        self.assertEqual(f.run["progress"]["output"], "hello\nwn01\n")
+
     def test_recovery_tears_down_an_empty_queue_instead_of_bouncing(self):
         f = Fixture()
         task = f.advance_to("queue_created")
