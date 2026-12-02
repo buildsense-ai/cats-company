@@ -904,7 +904,8 @@ class WorkerTest(unittest.TestCase):
         # The nodes have no internet, so the pull could only fail after six
         # minutes of provisioning. Refusing here costs the caller nothing.
         self.assertEqual(f.run["progress"]["phase"], "rejected")
-        self.assertIn("not staged", f.run["progress"]["problem"])
+        self.assertIn("没有预置", f.run["progress"]["problem"])
+        self.assertIn("pip install", f.run["progress"]["problem"])
         self.assertEqual(f.mutations, [])
 
     def test_staged_image_replaces_the_registry_pull(self):

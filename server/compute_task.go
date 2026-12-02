@@ -711,6 +711,10 @@ type computeTaskStatusView struct {
 	// QueueETA is a lower bound on how long the caller still waits before its job
 	// starts: each task ahead needs its own provisioning round.
 	QueueETA *int `json:"queue_eta_seconds,omitempty"`
+	// ProvisionETA answers "how much longer" while the nodes are still being
+	// built: the platform is spending the caller's patience, not their credits,
+	// and silence here is what makes a five-minute wait feel broken.
+	ProvisionETA *int `json:"provision_eta_seconds,omitempty"`
 }
 
 // computeTaskStatusText is the sentence the caller reads first: a state enum
@@ -735,6 +739,9 @@ func computeTaskStatusText(view computeTaskStatusView) string {
 	if view.State == "active" && progress.Phase != "" {
 		text += "（阶段 " + progress.Phase + "）"
 	}
+	if view.ProvisionETA != nil {
+		text += fmt.Sprintf("，预计还需约 %d 分钟", (*view.ProvisionETA+59)/60)
+	}
 	if view.State == "queued" && view.QueuePosition != nil {
 		text += fmt.Sprintf("，排第 %d 位", *view.QueuePosition)
 		if view.QueueETA != nil {
@@ -758,6 +765,9 @@ func (h *ComputeTaskHandler) statusView(ctx context.Context, uid int64, id strin
 		QueueDeadline:  computeTaskQueueDeadline(run, h.QueueTimeout()),
 	}
 	view.QueueETA = computeTaskQueueETA(view.QueuePosition)
+	if run != nil && run.State == store.ComputeTaskActive && run.Progress.SlurmJobID == "" && run.SettledAt == nil {
+		view.ProvisionETA = computeTaskProvisionETA(run, time.Now().UTC())
+	}
 	// The job is over and the charge is settled; only the provider's teardown is
 	// still running. Report the terminal result instead of making the caller wait
 	// minutes for the nodes to disappear.
@@ -789,6 +799,26 @@ func computeCreditDisplay(units int64) string {
 	return strings.TrimRight(fmt.Sprintf("%d.%02d", hundredths/100, hundredths%100), "0")
 }
 
+// computeTaskProvisioningSeconds is one provisioning round from confirm to the
+// job starting, measured on 2026-12-02: 81s queue, 223s for the provider to
+// build the nodes, 69s for them to register with Slurm.
+const computeTaskProvisioningSeconds = 390
+
+// computeTaskProvisionETA answers "how much longer" while the platform is still
+// building capacity. It is a straight-line remainder of the measured round, with
+// a one-minute floor so the answer never reads as "0 minutes" while the user is
+// still waiting.
+func computeTaskProvisionETA(run *store.ComputeTaskRun, now time.Time) *int {
+	if run == nil || run.ConfirmedAt == nil {
+		return nil
+	}
+	remaining := computeTaskProvisioningSeconds - int(now.Sub(*run.ConfirmedAt).Seconds())
+	if remaining < 60 {
+		remaining = 60
+	}
+	return &remaining
+}
+
 // computeTaskQueuePosition reports the 1-based FIFO position while a task waits
 // for capacity. Stores that do not track the queue return nil and the page keeps
 // saying the wait is unknown.
@@ -815,8 +845,7 @@ func computeTaskQueueETA(position *int) *int {
 	if position == nil || *position <= 0 {
 		return nil
 	}
-	const provisioningSeconds = 390
-	eta := *position * provisioningSeconds
+	eta := *position * computeTaskProvisioningSeconds
 	return &eta
 }
 

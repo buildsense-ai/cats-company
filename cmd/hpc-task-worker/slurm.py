@@ -112,8 +112,11 @@ class Slurm:
         if entry is None:
             available = ", ".join(sorted(index)) or "none"
             raise ImageUnavailable(
-                f"workload image {image} is not staged; the compute nodes have no internet. "
-                f"Staged images: {available}")
+                f"镜像 {image} 没有预置：计算节点没有外网，只能跑运维放在共享盘上的镜像。"
+                f"可用镜像：{available}。"
+                "需要 numpy/scipy/pandas/sklearn 时直接用上面列出的科学计算镜像，"
+                "不要在命令里 pip install（节点装不了包）；其它镜像请让运维用 "
+                "stage-image.sh 预置后再提交。")
         path = os.path.join(store, str(entry.get("sif", "")))
         if not entry.get("sif") or not os.path.isfile(path):
             raise ImageUnavailable(f"staged image {reference} is missing on disk: {path}")

@@ -24,7 +24,7 @@ RECOVERY_GRACE_SECONDS = 10 * 60
 EXPAND_ADOPT_SECONDS = 3 * 60
 # The create-queue job is reported long after the queue is usable; after this
 # grace the worker adopts the visible queue instead of waiting for the receipt.
-QUEUE_ADOPT_SECONDS = 20
+QUEUE_ADOPT_SECONDS = 8
 MAX_SLURM_WALL_SECONDS = (1 << 31) - 1 - 120
 # A platform deploy restarts the API for a minute or two; the worker's writes are
 # idempotent, so it waits the window out instead of losing the operation receipt.
