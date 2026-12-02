@@ -24,6 +24,9 @@ func (f *stallWatchFake) RequeueStalledComputeTask(_ context.Context, id string,
 		if stall.ID != id {
 			continue
 		}
+		if stall.HasNodes {
+			return false, nil
+		}
 		// Mirror the SQL guard: only phases that never reached Slurm requeue.
 		switch stall.Phase {
 		case "slurm_running", "slurm_done", "shrink_intent", "shrink_sent", "nodes_released", "delete_intent", "released", "rejected":
@@ -36,14 +39,15 @@ func (f *stallWatchFake) RequeueStalledComputeTask(_ context.Context, id string,
 }
 
 // A task stuck before Slurm has no running job to protect, so the watch puts it
-// back in the queue. A task already inside Slurm must only be reported: its
-// confirmed_at is older than the queue deadline, so a requeue would cancel work
-// that is still computing.
+// back in the queue. A task that already owns nodes or instances must only be
+// reported even in an early phase: the queue deadline would cancel it and refund
+// it while the provider keeps billing those resources.
 func TestComputeTaskStallWatchRequeuesOnlyPreSlurmPhases(t *testing.T) {
 	fake := &stallWatchFake{stalls: []store.ComputeTaskStall{
 		{ID: "hpc_00000000000000000000000000000001", Phase: "expand_intent"},
 		{ID: "hpc_00000000000000000000000000000002", Phase: "slurm_running", HasNodes: true},
 		{ID: "hpc_00000000000000000000000000000003", Phase: "create_intent"},
+		{ID: "hpc_00000000000000000000000000000005", Phase: "expand_sent", HasNodes: true},
 	}}
 	sweepStalledComputeTasks(fake, 15*time.Minute, map[string]time.Time{})
 	if len(fake.requeued) != 2 || fake.requeued[0] != "hpc_00000000000000000000000000000001" ||

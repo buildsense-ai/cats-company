@@ -492,7 +492,18 @@ class Task:
         if not actual:
             if not self.recovery_mature():
                 return "wait"
-            raise WorkerError("expansion was unconfirmed but the task queue remained empty")
+            if any(self.progress.get(key) for key in ("node_ids", "instance_ids", "volume_ids")):
+                raise WorkerError("expanded resources are unconfirmed and persisted ownership is incomplete")
+            # The queue is ours but no node ever appeared: the expansion never
+            # landed. Raising here only bounced the task between reconcile and
+            # expand_intent forever (two workers take turns every lease), so tear
+            # the empty queue down through the normal path and settle at zero.
+            # The provisioning trace must go with it: the zero-usage teardown
+            # refuses to run while it still looks like capacity was requested.
+            for key in ("expand_operation", "expand_sent_at", "provision_started_at"):
+                self.progress.pop(key, None)
+            return self.move("nodes_released",
+                             problem="expansion was unconfirmed and the task queue stayed empty")
         ownership = self.ownership()
         if not self.progress.get("provision_started_at"):
             ownership["provision_started_at"] = now()

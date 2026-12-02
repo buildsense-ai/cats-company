@@ -1071,6 +1071,19 @@ func sweepStalledComputeTasks(watch store.ComputeTaskStallStore, window time.Dur
 	requeued, reported := 0, 0
 	for _, stall := range stalls {
 		seen[stall.ID] = true
+		if stall.HasNodes {
+			// It already owns provider resources. Requeueing would let the queue
+			// deadline cancel the task and refund it while the nodes keep billing,
+			// so only report; the worker's lease takeover reclaims them.
+			reported++
+			if last, ok := alerted[stall.ID]; ok && time.Since(last) < time.Hour {
+				continue
+			}
+			alerted[stall.ID] = time.Now()
+			log.Printf("compute task stall watch: %s has no worker progress for %s (phase %s, nodes=true); left for the worker to reclaim",
+				stall.ID, window, stall.Phase)
+			continue
+		}
 		done, err := watch.RequeueStalledComputeTask(context.Background(), stall.ID, cutoff, time.Now().UTC())
 		if err != nil {
 			log.Printf("compute task stall watch: requeue %s: %v", stall.ID, err)
@@ -1078,12 +1091,12 @@ func sweepStalledComputeTasks(watch store.ComputeTaskStallStore, window time.Dur
 		}
 		if done {
 			requeued++
-			log.Printf("compute task stall watch: requeued %s (phase %s, nodes=%v) after %s without progress",
-				stall.ID, stall.Phase, stall.HasNodes, window)
+			log.Printf("compute task stall watch: requeued %s (phase %s) after %s without progress",
+				stall.ID, stall.Phase, window)
 			continue
 		}
-		// A task past Slurm keeps its nodes and its lease; the worker reclaims it
-		// on its own. Report it once an hour instead of every sweep.
+		// The database refused it (a phase that reached Slurm, or a resource that
+		// appeared between the listing and the update). Report it once an hour.
 		reported++
 		if last, ok := alerted[stall.ID]; ok && time.Since(last) < time.Hour {
 			continue
@@ -1115,7 +1128,11 @@ func (h *ComputeTaskHandler) serveWorker(w http.ResponseWriter, r *http.Request)
 		Lease    string                    `json:"lease,omitempty"`
 		Progress store.ComputeTaskProgress `json:"progress,omitempty"`
 	}
-	if decodeComputeTaskJSON(r.Body, 16<<10, &in) != nil {
+	if err := decodeComputeTaskJSON(r.Body, 16<<10, &in); err != nil {
+		// A truncated body from a container swap looks exactly like a real
+		// refusal; the decode error is the only thing that tells them apart, so
+		// keep it in the log instead of answering a bare 400.
+		log.Printf("compute task worker request rejected: %v", err)
 		computeTaskHTTPError(w, http.StatusBadRequest, "invalid_compute_worker_request")
 		return
 	}
