@@ -30,6 +30,9 @@ MAX_SLURM_WALL_SECONDS = (1 << 31) - 1 - 120
 # idempotent, so it waits the window out instead of losing the operation receipt.
 CATS_RETRY_DELAYS = (1, 2, 4, 8, 15, 30, 30, 30, 30, 30)
 CATS_RETRY_STATUSES = (400, 408, 429)
+# A 400 that carries the platform's own error code may still be a truncated
+# request from a container swap; two quick retries tell them apart.
+CATS_REFUSAL_RETRIES = 2
 def platform_error(body):
     """True when the response is the platform's own refusal, not a proxy error.
 
@@ -85,7 +88,8 @@ class Cats:
             raise WorkerError("Cats claim returned invalid JSON") from None
 
     def update(self, action, run, progress):
-        status, failure = None, None
+        status, body, failure = None, "", None
+        refusals = 0
         for delay in (0,) + CATS_RETRY_DELAYS:
             if delay:
                 LOG.info("%s waits %ss before retrying %s", run["quote_id"], delay, action)
@@ -96,13 +100,26 @@ class Cats:
                 # Connection refused or reset: the platform is restarting.
                 status, failure = None, exc
                 continue
+            if status == 400 and platform_error(body):
+                # A container swap can cut the request body in half, and a
+                # truncated body reaches the handler as an invalid request. That
+                # is indistinguishable from a real refusal by status alone, so
+                # give it two quick retries before believing it — and keep the
+                # body, because that is the only thing that tells them apart.
+                refusals += 1
+                LOG.warning("%s %s answered HTTP 400: %s", run["quote_id"], action, body[:160])
+                if refusals > CATS_REFUSAL_RETRIES:
+                    break
+                failure, status = f"HTTP 400 {body[:80]}", status
+                SLEEP(refusals)
+                continue
             if status >= 500 or (status in CATS_RETRY_STATUSES and not platform_error(body)):
                 # A deploy restarts the server and its ingress answers 400/502/503
                 # for a few seconds. Every write here is idempotent (same progress
                 # snapshot, first settle wins), so ride the window out instead of
                 # turning it into a reconcile that loses the operation receipt. A
-                # 400 that carries the platform's own error code is not a restart:
-                # that one is understood and refused, and falls through below.
+                # 400 that carries the platform's own error code falls through to
+                # the short retry above instead.
                 failure, status = f"HTTP {status}", status
                 continue
             break
@@ -117,8 +134,8 @@ class Cats:
         if 400 <= status < 500:
             # 4xx means the platform understood us and said no: retrying the same
             # request forever is what turned one bad payload into a sixteen-hour
-            # stall. Escalate instead.
-            raise UpdateRejected(f"Cats {action} returned HTTP {status}")
+            # stall. Escalate instead — but carry the code so a person can act.
+            raise UpdateRejected(f"Cats {action} returned HTTP {status}: {body[:200]}")
 
 
 def now():
