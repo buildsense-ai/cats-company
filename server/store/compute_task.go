@@ -122,7 +122,12 @@ type ComputeTaskProgress struct {
 	// LeaseAcquiredAt is when the task first held the cluster mutation lease. The
 	// recovery grace starts here, so waiting for the lease never counts as a
 	// stalled provider operation.
-	LeaseAcquiredAt    *time.Time `json:"lease_acquired_at,omitempty"`
+	LeaseAcquiredAt *time.Time `json:"lease_acquired_at,omitempty"`
+	// ClusterBusySince is when the worker first saw the provider busy with
+	// another task. The worker keeps waiting under its lease and needs this to
+	// survive a restart; without the field the whole save is rejected as an
+	// unknown field and the wait degrades into a failed expansion.
+	ClusterBusySince   *time.Time `json:"cluster_busy_since,omitempty"`
 	VolumeIDs          []string   `json:"volume_ids,omitempty"`
 	SlurmExitCode      string     `json:"slurm_exit_code,omitempty"`
 	SlurmNodeList      []string   `json:"slurm_node_list,omitempty"`
