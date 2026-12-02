@@ -23,13 +23,24 @@ type computePreviewRate struct {
 	PeriodS            int64     `json:"period_s"`
 	IncrementS         int64     `json:"billing_increment_s"`
 	ValidUntil         time.Time `json:"valid_until"`
+	// ReviewOverdue says the operator has not re-confirmed this price since
+	// ValidUntil. It is a reminder, not a stop sign: a quote is a ceiling the
+	// platform may charge up to, and refusing to sell because a review date
+	// lapsed took the whole entry point down for eighty minutes.
+	ReviewOverdue bool `json:"review_overdue,omitempty"`
+}
+
+// computeTariffReviewOverdue reports whether an operator review date has lapsed.
+// A zero date means no review is scheduled, which is never the same as expired.
+func computeTariffReviewOverdue(validUntil, now time.Time) bool {
+	return !validUntil.IsZero() && !now.Before(validUntil)
 }
 
 func estimateSlurmCredits(task computePreviewTask, rate *computeSlurmRate, now time.Time) computePreviewQuote {
 	quote := computePreviewQuote{State: "unpriced", Reason: "slurm_rate_unavailable"}
 	// One fen is 10,000 micro-CNY and buys one credit in the machine ledger.
 	const unitsPerMicroCNY = commercialTopupUnitsPerFen / 10_000
-	if rate == nil || !now.Before(rate.ValidUntil) ||
+	if rate == nil ||
 		rate.CNYMicrosPerNode <= 0 || rate.CNYMicrosPerNode > maxComputeJSONInteger/unitsPerMicroCNY ||
 		rate.PeriodS <= 0 || rate.PeriodS > maxComputeJSONInteger ||
 		rate.IncrementS <= 0 || rate.IncrementS > maxComputeJSONInteger {
@@ -44,6 +55,7 @@ func estimateSlurmCredits(task computePreviewTask, rate *computeSlurmRate, now t
 		PeriodS:            rate.PeriodS,
 		IncrementS:         rate.IncrementS,
 		ValidUntil:         rate.ValidUntil,
+		ReviewOverdue:      computeTariffReviewOverdue(rate.ValidUntil, now),
 	}
 	if task.EstimatedBillableS <= 0 {
 		return quote

@@ -149,8 +149,9 @@ func TestComputeTaskMCPQuoteAndStatus(t *testing.T) {
 	}
 	var catalog struct {
 		SKUs []struct {
-			ID   string                `json:"id"`
-			Rate store.ComputeTaskRate `json:"rate"`
+			ID            string                `json:"id"`
+			Rate          store.ComputeTaskRate `json:"rate"`
+			ReviewOverdue bool                  `json:"review_overdue"`
 		} `json:"skus"`
 		MaxNodesPerTask int `json:"max_nodes_per_task"`
 		MaxWallSeconds  int `json:"max_wall_seconds"`
@@ -158,8 +159,15 @@ func TestComputeTaskMCPQuoteAndStatus(t *testing.T) {
 	if err := json.Unmarshal([]byte(directory.Content[1].(*mcp.TextContent).Text), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.SKUs) != 1 || catalog.SKUs[0].ID != "c8e.large.2" || catalog.MaxNodesPerTask != 2 || catalog.MaxWallSeconds != 3600 || st.quote.ID != "" {
+	if len(catalog.SKUs) != 2 || catalog.SKUs[0].ID != "c8e.large.2" || catalog.SKUs[0].ReviewOverdue ||
+		catalog.SKUs[1].ID != "expired" || !catalog.SKUs[1].ReviewOverdue ||
+		catalog.MaxNodesPerTask != 2 || catalog.MaxWallSeconds != 3600 || st.quote.ID != "" {
 		t.Fatalf("invalid read-only catalog result: %+v", catalog)
+	}
+	// A lapsed review date must be visible, but it must never hide the SKU: the last
+	// confirmed price still quotes, which is what kept the entry point down before.
+	if text := directory.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "已过复核日期") {
+		t.Fatalf("overdue tariff is silent: %s", text)
 	}
 	// Callers describe the job shape only; the platform derives the billing ceiling and
 	// ignores any caller-supplied value.

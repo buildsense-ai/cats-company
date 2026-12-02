@@ -156,7 +156,6 @@ func TestComputePreviewMCP(t *testing.T) {
 		"missing":        nil,
 		"malformed":      "unknown",
 		"missing period": computeSlurmRate{CNYMicrosPerNode: 286_550, IncrementS: 60, ValidUntil: rate.ValidUntil},
-		"expired":        computeSlurmRate{CNYMicrosPerNode: 300_000, PeriodS: 3600, IncrementS: 60, ValidUntil: at},
 	} {
 		t.Run(name, func(t *testing.T) {
 			writeSample(at, 2, 2, invalidRate)
@@ -166,6 +165,16 @@ func TestComputePreviewMCP(t *testing.T) {
 				t.Fatalf("invalid pricing must preserve capacity and leave cost unknown: %+v", cloud)
 			}
 		})
+	}
+	// A lapsed review date is a reminder, not a stop sign: the last confirmed price
+	// still quotes, and the quote says its review is overdue.
+	overdueRate := computeSlurmRate{CNYMicrosPerNode: 300_000, PeriodS: 3600, IncrementS: 60, ValidUntil: at}
+	writeSample(at, 2, 2, overdueRate)
+	result, _ = call(distributed, runtime)
+	overdueCloud := result.Options[1]
+	if overdueCloud.Quote.State != "estimated" || overdueCloud.Quote.Estimate == nil ||
+		*overdueCloud.Quote.Estimate != 30_000_000 || overdueCloud.Quote.Rate == nil || !overdueCloud.Quote.Rate.ReviewOverdue {
+		t.Fatalf("overdue review date must still quote and mark itself: %+v", overdueCloud)
 	}
 	for _, invalid := range []computePreviewTask{
 		{Topology: "distributed", LogicalCPUs: 2, MemoryMiB: 1024},
