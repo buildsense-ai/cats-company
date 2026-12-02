@@ -349,11 +349,38 @@ describe('WebSocket connection recovery', () => {
       stream_event: 'task_control', control: 'task_control_result', stream_id: pub.metadata.stream_id,
       run_id: taskTarget.run_id, result, ...overrides,
     } } });
-    const ack = (code = 202) => receive({ ctrl: { id: pub.id, code, params: {
-      task_control: 'task-control.v1', stream_id: pub.metadata.stream_id,
+    const ack = (code = 202, params) => receive({ ctrl: { id: pub.id, code, params: {
+      task_control: 'task-control.v1', stream_id: pub.metadata.stream_id, ...params,
     } } });
     return { socket, request, pub, receive, receipt, ack };
   }
+
+  test('legacy stop dispatch still waits for a matching terminal status without an Agent receipt', async () => {
+    const onAccepted = vi.fn();
+    const { request, ack, receive, socket } = startTaskControl('stop_task', { onAccepted });
+    const settled = vi.fn();
+    request.then(settled);
+    const sentCount = socket.send.mock.calls.length;
+    ack(202, { stop_transport: 'stream_cancel' });
+    const status = { topic_id: 'grp_80', source_uid: 42, run_id: 'run-a', state: 'cancelled' };
+    receive({ task_status: { ...status, topic_id: 'grp_81' } });
+    receive({ task_status: { ...status, run_id: 'run-b' } });
+    receive({ task_status: { ...status, source_uid: 43 } });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(settled).not.toHaveBeenCalled();
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(socket.send).toHaveBeenCalledTimes(sentCount);
+    receive({ task_status: status });
+    await expect(request).resolves.toBe('cancelled');
+  });
+
+  test('legacy stop reports an unconfirmed exit if only the dispatch is acknowledged', async () => {
+    const { request, ack } = startTaskControl();
+    const rejected = expect(request).rejects.toThrow(/尚未确认 Agent 已停止/);
+    ack(202, { stop_transport: 'stream_cancel' });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await rejected;
+  });
 
   test('stop waits for a terminal event for the requested topic, Agent and run', async () => {
     const onAccepted = vi.fn();

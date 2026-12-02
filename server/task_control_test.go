@@ -187,3 +187,103 @@ func TestTaskControlDirectStop(t *testing.T) {
 		t.Fatalf("unexpected stop receipt: %#v", receipt)
 	}
 }
+
+func TestTaskControlLegacyStop(t *testing.T) {
+	for _, tc := range []struct {
+		name, topic string
+		requester   int64
+		legacy      int
+		modern      int
+		runID       string
+		wantCode    int
+		wantType    string
+	}{
+		{"direct", "p2p_7_42", 7, 1, 0, "run-a", 202, "stream_cancel"},
+		{"group", "grp_80", 7, 1, 0, "run-a", 202, "stream_cancel"},
+		{"other group member", "grp_80", 8, 1, 0, "run-a", 403, ""},
+		{"switched direct run", "p2p_7_42", 7, 1, 0, "run-b", 409, ""},
+		{"switched group run", "grp_80", 7, 1, 0, "run-b", 409, ""},
+		{"offline with device connection", "p2p_7_42", 7, 0, 0, "run-a", 503, ""},
+		{"ambiguous legacy connections", "p2p_7_42", 7, 2, 0, "run-a", 503, ""},
+		{"modern connection preferred", "p2p_7_42", 7, 1, 1, "run-a", 202, "stream_delta"},
+		{"ambiguous modern connections", "p2p_7_42", 7, 1, 2, "run-a", 503, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &directTaskControlStore{groupStreamCancelStore: groupStreamCancelStore{
+				members:    []*types.GroupMember{{UserID: 7}, {UserID: 8}, {UserID: 42, IsBot: true}, {UserID: 43, IsBot: true}},
+				taskStatus: &types.ConversationTaskStatus{TopicID: tc.topic, SourceUID: 42, RunID: tc.runID, State: "waiting"},
+			}}
+			hub := NewHub(db, nil)
+			requester := &Client{uid: tc.requester, accountType: types.AccountHuman, send: make(chan []byte, 8)}
+			otherBot := &Client{uid: 43, accountType: types.AccountBot, send: make(chan []byte, 8)}
+			device := &Client{uid: 42, accountType: types.AccountBot, send: make(chan []byte, 8), deviceConnector: &DeviceConnectorClaims{}}
+			for _, client := range []*Client{requester, otherBot, device} {
+				hub.addClient(client)
+			}
+			var bots []*Client
+			for i := 0; i < tc.legacy+tc.modern; i++ {
+				bot := &Client{uid: 42, accountType: types.AccountBot, send: make(chan []byte, 8)}
+				if i >= tc.legacy {
+					bot.setRuntimeCapabilities([]string{taskControlCapability})
+				}
+				hub.addClient(bot)
+				bots = append(bots, bot)
+			}
+			if isGroupTopic(tc.topic) {
+				hub.groupTurns.begin(80, 42, 7, 1)
+				hub.groupTurns.observeTaskStatus(80, 42, "run-a", "waiting")
+			}
+			hub.handleStreamPub(requester, &MsgClientPub{
+				ID: "pub", Topic: tc.topic, Type: "stream_delta", Metadata: map[string]interface{}{
+					"control": "stop_task", "target_bot_uid": int64(42), "run_id": "run-a", "stream_id": "stop-a",
+				},
+			}, tc.topic)
+			var reply ServerMessage
+			decodeQueuedServerMessage(t, requester.send, &reply)
+			if reply.Ctrl == nil || reply.Ctrl.Code != tc.wantCode {
+				t.Fatalf("expected status %d, got %#v", tc.wantCode, reply.Ctrl)
+			}
+			if tc.wantType != "" {
+				params := reply.Ctrl.Params.(map[string]interface{})
+				if params["task_control"] != taskControlCapability || params["stream_id"] != "stop-a" {
+					t.Fatalf("unexpected dispatch acknowledgement: %#v", params)
+				}
+				target := bots[0]
+				wantEvent, wantControl := "cancel", "interrupt"
+				if tc.wantType == "stream_delta" {
+					target = bots[tc.legacy]
+					wantEvent, wantControl = "task_control", "stop_task"
+					if params["stop_transport"] != nil {
+						t.Fatalf("modern dispatch marked as legacy: %#v", params)
+					}
+				} else if params["stop_transport"] != "stream_cancel" {
+					t.Fatalf("missing legacy transport: %#v", params)
+				}
+				var incoming ServerMessage
+				decodeQueuedServerMessage(t, target.send, &incoming)
+				data := incoming.Data
+				if data == nil || data.Topic != tc.topic || data.From != "usr7" || data.Type != tc.wantType ||
+					data.SeqID != 0 || data.Content != "" || data.Metadata["run_id"] != "run-a" ||
+					data.Metadata["stream_id"] != "stop-a" || data.Metadata["stream_event"] != wantEvent ||
+					data.Metadata["control"] != wantControl || data.Metadata["target_bot_uid"] != float64(42) {
+					t.Fatalf("unexpected stop delivery: %#v", data)
+				}
+			}
+			for _, client := range append(bots, otherBot, device, requester) {
+				select {
+				case <-client.send:
+					t.Fatalf("unexpected extra delivery to uid=%d", client.uid)
+				default:
+				}
+			}
+			if tc.wantType == "stream_cancel" {
+				if _, ok := hub.taskControlRequests.Load(taskControlRequestKey{tc.topic, "run-a", "stop-a", 7}); ok {
+					t.Fatal("legacy dispatch left a pending receipt")
+				}
+				if db.taskStatus.State != "waiting" || (isGroupTopic(tc.topic) && !hub.groupTurns.initiatedRunBy(80, 42, 7, "run-a")) {
+					t.Fatal("legacy dispatch prematurely ended the task")
+				}
+			}
+		})
+	}
+}
