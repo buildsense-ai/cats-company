@@ -1707,7 +1707,12 @@ export async function wsSendTaskControl({ topic, source_uid: agentUid, run_id: r
       }
       const ctrl = message?.ctrl;
       if (ctrl?.id === id) {
-        if (ctrl.code === 202 && ctrl.params?.task_control === 'task-control.v1' && ctrl.params?.stream_id === requestId) return;
+        if (ctrl.code === 202 && ctrl.params?.task_control === 'task-control.v1' && ctrl.params?.stream_id === requestId) {
+          if (stop && ctrl.params.stop_transport === 'stream_cancel') {
+            startTimeout(30_000, '停止请求已转发，尚未确认 Agent 已停止。');
+          }
+          return;
+        }
         const reason = {
           403: `当前账号无权${label}此任务。`,
           409: '该轮任务已结束或已切换。',

@@ -22,7 +22,32 @@ RECOVERY_GRACE_SECONDS = 10 * 60
 # A provider expand job can stay pending while the nodes it created are already registered.
 # After this grace period the worker adopts the observed nodes instead of waiting forever.
 EXPAND_ADOPT_SECONDS = 3 * 60
+# The create-queue job is reported long after the queue is usable; after this
+# grace the worker adopts the visible queue instead of waiting for the receipt.
+QUEUE_ADOPT_SECONDS = 8
 MAX_SLURM_WALL_SECONDS = (1 << 31) - 1 - 120
+# A platform deploy restarts the API for a minute or two; the worker's writes are
+# idempotent, so it waits the window out instead of losing the operation receipt.
+CATS_RETRY_DELAYS = (1, 2, 4, 8, 15, 30, 30, 30, 30, 30)
+CATS_RETRY_STATUSES = (400, 408, 429)
+# A 400 that carries the platform's own error code may still be a truncated
+# request from a container swap; two quick retries tell them apart.
+CATS_REFUSAL_RETRIES = 2
+def platform_error(body):
+    """True when the response is the platform's own refusal, not a proxy error.
+
+    A deploy answers 400 with an empty or HTML body; the compute endpoint answers
+    with {"error": "invalid_compute_worker_request"}. Only the latter means the
+    request was understood and refused.
+    """
+    try:
+        payload = json.loads(body or "")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(payload, dict) and isinstance(payload.get("error"), str) and bool(payload["error"])
+
+
+SLEEP = time.sleep
 LOG = logging.getLogger("hpc-task-worker")
 
 
@@ -63,14 +88,45 @@ class Cats:
             raise WorkerError("Cats claim returned invalid JSON") from None
 
     def update(self, action, run, progress):
-        try:
-            status, _ = self.post(action, quote_id=run["quote_id"], lease=run["lease"], progress=progress)
-        except WorkerError as exc:
-            raise LeaseError(f"Cats {action} did not acknowledge the lease") from exc
+        status, body, failure = None, "", None
+        refusals = 0
+        for delay in (0,) + CATS_RETRY_DELAYS:
+            if delay:
+                LOG.info("%s waits %ss before retrying %s", run["quote_id"], delay, action)
+                SLEEP(delay)
+            try:
+                status, body = self.post(action, quote_id=run["quote_id"], lease=run["lease"], progress=progress)
+            except WorkerError as exc:
+                # Connection refused or reset: the platform is restarting.
+                status, failure = None, exc
+                continue
+            if status == 400 and platform_error(body):
+                # A container swap can cut the request body in half, and a
+                # truncated body reaches the handler as an invalid request. That
+                # is indistinguishable from a real refusal by status alone, so
+                # give it two quick retries before believing it — and keep the
+                # body, because that is the only thing that tells them apart.
+                refusals += 1
+                LOG.warning("%s %s answered HTTP 400: %s", run["quote_id"], action, body[:160])
+                if refusals > CATS_REFUSAL_RETRIES:
+                    break
+                failure, status = f"HTTP 400 {body[:80]}", status
+                SLEEP(refusals)
+                continue
+            if status >= 500 or (status in CATS_RETRY_STATUSES and not platform_error(body)):
+                # A deploy restarts the server and its ingress answers 400/502/503
+                # for a few seconds. Every write here is idempotent (same progress
+                # snapshot, first settle wins), so ride the window out instead of
+                # turning it into a reconcile that loses the operation receipt. A
+                # 400 that carries the platform's own error code falls through to
+                # the short retry above instead.
+                failure, status = f"HTTP {status}", status
+                continue
+            break
+        if status is None or status >= 500 or (status in CATS_RETRY_STATUSES and not platform_error(body)):
+            raise LeaseError(f"Cats {action} never reached the platform ({failure or status})")
         if action in ("finish", "settle") and status == 422:
             raise FinishRejected(f"Cats {action} rejected the job evidence (HTTP 422)")
-        if status in (408, 429) or status >= 500:
-            raise LeaseError(f"Cats {action} returned HTTP {status}")
         if status in (404, 409, 410):
             # The lease moved or the task is gone: stop and let the next claim
             # read the platform's truth instead of replaying a stale snapshot.
@@ -78,8 +134,8 @@ class Cats:
         if 400 <= status < 500:
             # 4xx means the platform understood us and said no: retrying the same
             # request forever is what turned one bad payload into a sixteen-hour
-            # stall. Escalate instead.
-            raise UpdateRejected(f"Cats {action} returned HTTP {status}")
+            # stall. Escalate instead — but carry the code so a person can act.
+            raise UpdateRejected(f"Cats {action} returned HTTP {status}: {body[:200]}")
 
 
 def now():
@@ -187,6 +243,11 @@ class Task:
             raise WorkerError("invalid Cats claim state or progress")
         self.cats, self.cloud, self.slurm, self.run = cats, cloud, slurm, run
         self.progress = dict(run["progress"])
+        # The reason a task is about to be rejected. delete_empty() captures it
+        # before the delete-queue request overwrites progress.problem with its
+        # EOP trace, so the caller reads why capacity never arrived instead of a
+        # generic "provider rejected" that may not even be true.
+        self.release_problem = ""
         hex_id = TOKEN.fullmatch(run["quote_id"])[1]
         self.queue = "ct" + hex_id[:13]
         self.job = "cats-hpc-" + hex_id
@@ -216,6 +277,12 @@ class Task:
             # Retry bookkeeping belongs to reconcile only; a stale value would
             # send a later reconcile back to a phase this task has left behind.
             fields.setdefault("retry_phase", "")
+        # One line per transition: the phases that cost the caller wall time are
+        # queue creation, expansion and Slurm hand-off, and this is where the
+        # numbers come from when someone asks why a run took ten minutes.
+        if self.progress.get("phase") != phase:
+            LOG.info("%s %s -> %s after %ds", self.run["quote_id"], self.progress.get("phase") or "start",
+                     phase, self.phase_stalled_for())
         self.progress.update(dict(fields, phase=phase, problem=fields.get("problem", "")))
         self.save()
         return "next"
@@ -430,7 +497,18 @@ class Task:
         if not actual:
             if not self.recovery_mature():
                 return "wait"
-            raise WorkerError("expansion was unconfirmed but the task queue remained empty")
+            if any(self.progress.get(key) for key in ("node_ids", "instance_ids", "volume_ids")):
+                raise WorkerError("expanded resources are unconfirmed and persisted ownership is incomplete")
+            # The queue is ours but no node ever appeared: the expansion never
+            # landed. Raising here only bounced the task between reconcile and
+            # expand_intent forever (two workers take turns every lease), so tear
+            # the empty queue down through the normal path and settle at zero.
+            # The provisioning trace must go with it: the zero-usage teardown
+            # refuses to run while it still looks like capacity was requested.
+            for key in ("expand_operation", "expand_sent_at", "provision_started_at"):
+                self.progress.pop(key, None)
+            return self.move("nodes_released",
+                             problem="expansion was unconfirmed and the task queue stayed empty")
         ownership = self.ownership()
         if not self.progress.get("provision_started_at"):
             ownership["provision_started_at"] = now()
@@ -566,6 +644,22 @@ class Task:
             LOG.info("%s runs %s from the staged copy", self.run["quote_id"], resolved)
 
     def created(self):
+        # The provider reports the create-queue job well after the queue is usable;
+        # waiting for that receipt held every run for a minute before the VM request
+        # was even sent. Adopt the queue once it has been visible past a short grace,
+        # and keep the receipt as the fallback when the queue has not appeared yet.
+        if self.phase_stalled_for() >= QUEUE_ADOPT_SECONDS:
+            try:
+                queue = self.queue_record()
+            except WorkerError as exc:
+                # A queue that is still being created can show up in the list with
+                # an identifier that does not parse yet. That is not a task failure,
+                # just not-yet: keep waiting instead of escalating to reconcile.
+                LOG.info("%s waits for the queue record: %s", self.run["quote_id"], exc)
+                queue = None
+            if queue is not None and same_enum(queue["default"], self.cloud.nondefault_value):
+                LOG.info("%s adopts queue %s before the provider reports it", self.run["quote_id"], self.queue)
+                return self.move("queue_created", queue_id=queue["queueUUID"])
         if not self.confirmed_job("queue_create_operation"):
             return "wait"
         queue = self.queue_record(bound=True)
@@ -665,7 +759,13 @@ class Task:
     def submit(self):
         self.verify_ownership()
         names = self.progress["node_names"]
-        if not self.slurm.ready(self.queue, names, self.check):
+        readiness = self.slurm.readiness(self.queue, names, self.check)
+        if readiness != "ready":
+            # "missing": the provider has not registered the nodes with Slurm yet.
+            # "blocked": they are registered in a state no job can ever start on.
+            # Anything else (configuring, powering up, mixed) queues the job now.
+            if readiness == "blocked":
+                LOG.warning("%s waits for Slurm to unblock %s", self.run["quote_id"], names)
             return "wait"
         if self.slurm.recover(self.queue, self.job, self.confirmed, self.check):
             raise WorkerError("Slurm job name existed before submission intent")
@@ -786,6 +886,11 @@ class Task:
     def delete_empty(self):
         queue = self.queue_record()
         with_resources = bool(self.progress.get("shrink_operation"))
+        # Keep the reason this task lost its capacity: the delete-queue request
+        # below replaces progress.problem with its own EOP trace, and the caller
+        # should not then be told a generic "provider rejected" story.
+        if self.progress.get("problem") and not self.progress["problem"].startswith("EOP request ID"):
+            self.release_problem = self.progress["problem"]
         if queue is None:
             if not self.absence(with_resources=with_resources):
                 return "wait"
@@ -816,7 +921,8 @@ class Task:
         if self.queue_record() is not None or not self.absence(with_resources):
             return "wait"
         if not with_resources:
-            return self.move("rejected", released_at=now(), problem="provider explicitly rejected capacity expansion")
+            problem = self.release_problem or "capacity expansion did not provision a node"
+            return self.move("rejected", released_at=now(), problem=problem)
         state = self.progress.get("slurm_state")
         code = self.progress.get("slurm_exit_code")
         if not isinstance(state, str) or not isinstance(code, str):

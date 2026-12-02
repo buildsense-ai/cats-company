@@ -1212,9 +1212,8 @@ export default function MessagesView({
   // resolver, so the send path can await a real answer without branching into callbacks.
   const [attachApproval, setAttachApproval] = useState(null);
   const reconnectingConversation = conversationConnection === 'reconnecting';
-  const shouldLoadTaskSummary = liquidConversation || hasQueuedMessages;
   useEffect(() => {
-    if (!shouldLoadTaskSummary || !topic) return undefined;
+    if (!topic) return undefined;
     let cancelled = false;
     Promise.resolve().then(() => api.getConversations()).then(result => {
       if (cancelled) return;
@@ -1222,7 +1221,7 @@ export default function MessagesView({
       if (summary?.task_status) setConversationTasks(current => mergeConversationTaskStatus(current, summary.task_status, topic));
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [reconnectingConversation, shouldLoadTaskSummary, topic]);
+  }, [reconnectingConversation, topic]);
   const conversationActivityTimers = useRef(new Map());
   const markConversationActivity = useCallback((uid, runId = '') => {
     const key = `${parseUid(uid)}${runId ? `:${runId}` : ''}`;
@@ -4346,8 +4345,9 @@ export default function MessagesView({
       && (!workingState.runId || workingState.runId === activeConversationTask.run_id)))
     ? activeConversationTask : null;
   const canStopActiveBotWorking = Boolean(taskControlTarget) || isStopRequested;
-  const isReplyingToAnotherMember = isGroup
-    && Boolean(activeConversationTask)
+  const workingForOtherMember = isGroup
+    && !workingState.exclusiveToCurrentUser
+    && activeConversationTask
     && (!workingState.runId || workingState.runId === activeConversationTask.run_id)
     && !sameUID(workingState.initiatorUid, user.uid)
     && members.some((member) => sameUID(member.user_id, workingState.initiatorUid));
@@ -8642,7 +8642,7 @@ export default function MessagesView({
               <div className="v3-live-input-status" role="status">
                 {canStopActiveBotWorking
                   ? (isStopRequested ? '已请求 CatsCo 停止当前工作。' : 'CatsCo 正在处理，可点击红色按钮停止。')
-                  : (isReplyingToAnotherMember ? 'CatsCo 正在回复其他成员。' : 'CatsCo 正在处理。')}
+                  : (workingForOtherMember ? 'CatsCo 正在回复其他成员。' : 'CatsCo 正在处理。')}
               </div>
             )}
             {(attachmentStatus?.message || isUploadingAttachment || pendingAttachments.length > 0) && (

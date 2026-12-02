@@ -12,6 +12,13 @@ from cloud import IO_TIMEOUT, WorkerError, identifier
 
 IMAGE_STORE_DEFAULT = "/home/galaxy/catsco-images"
 
+# Node states no job will ever start on. Everything else (idle, mixed, alloc,
+# completing, configuring, powering up) can still accept a queued job, which is
+# why submit no longer waits for "idle".
+BLOCKED_NODE_STATES = {
+    "down", "drain", "drained", "draining", "fail", "failing", "future",
+    "invalid", "maint", "not_responding", "power_down", "powered_down", "unknown",
+}
 
 class ImageUnavailable(WorkerError):
     """The workload image is not staged where the compute nodes can read it."""
@@ -105,8 +112,11 @@ class Slurm:
         if entry is None:
             available = ", ".join(sorted(index)) or "none"
             raise ImageUnavailable(
-                f"workload image {image} is not staged; the compute nodes have no internet. "
-                f"Staged images: {available}")
+                f"镜像 {image} 没有预置：计算节点没有外网，只能跑运维放在共享盘上的镜像。"
+                f"可用镜像：{available}。"
+                "需要 numpy/scipy/pandas/sklearn 时直接用上面列出的科学计算镜像，"
+                "不要在命令里 pip install（节点装不了包）；其它镜像请让运维用 "
+                "stage-image.sh 预置后再提交。")
         path = os.path.join(store, str(entry.get("sif", "")))
         if not entry.get("sif") or not os.path.isfile(path):
             raise ImageUnavailable(f"staged image {reference} is missing on disk: {path}")
@@ -131,12 +141,24 @@ class Slurm:
         self.run(["sacct", "--local", "--allocations", "--noheader", "--starttime=now-5minutes", "--format=JobIDRaw"])
         self.run(["squeue", "--all", "--noheader", "--format=%i"])
 
-    def ready(self, queue, names, call):
+    def readiness(self, queue, names, call):
+        """Report whether the task's nodes are usable yet.
+
+        waiting for every node to be "idle" cost about seventy seconds a run: the
+        nodes are registered with the scheduler well before they settle, and the
+        job could have been queued from that moment. "missing" means the provider
+        has not registered them yet; "blocked" means they are registered but in a
+        state no job will ever start on.
+        """
         out = call(self.run, ["sinfo", "--Node", "--noheader", f"--partition={queue}", "--format=%N|%T"])
-        found = rows(out, 2)
-        if set(node for node, _ in found) - set(names):
+        found = dict(rows(out, 2))
+        if set(found) - set(names):
             raise WorkerError("Slurm partition contains an unowned node")
-        return len(found) == len(names) and {node for node, _ in found} == set(names) and all(state == "idle" for _, state in found)
+        if any(name not in found for name in names):
+            return "missing"
+        if any(found[name] in BLOCKED_NODE_STATES for name in names):
+            return "blocked"
+        return "ready"
 
     def submit(self, queue, names, job_name, task, call):
         count, cpus = task["nodes"], task["logical_cpus"]

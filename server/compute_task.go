@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -62,6 +63,15 @@ type computeTaskReceiptKicker interface {
 	Kick()
 }
 
+// computeTaskPublished is the operator-editable half of the handler: the tariff
+// catalog plus the staged images and data it advertises. Reloading swaps this
+// whole snapshot at once, so a quote never sees a half-applied catalog.
+type computeTaskPublished struct {
+	skus   []computeTaskSKU
+	images []string
+	data   []computeTaskDataFile
+}
+
 type ComputeTaskHandler struct {
 	store          store.ComputeTaskStore
 	catalog        []computeTaskSKU
@@ -69,6 +79,11 @@ type ComputeTaskHandler struct {
 	allowed        map[int64]bool
 	capacityPolicy store.ComputeTaskAdmissionPolicy
 	maxWallSeconds int
+	catalogPath    string
+	// published holds the reloaded catalog snapshot. It stays nil until the
+	// watcher reloads once, so the fields above remain the source of truth for
+	// tests that build a handler directly.
+	published atomic.Pointer[computeTaskPublished]
 	// data 是运维放在集群共享盘上的数据集（catalog 同目录的 compute-data.json）。
 	// 节点没有外网，任务只能读这些文件，不能现场下载。
 	data         []computeTaskDataFile
@@ -78,6 +93,17 @@ type ComputeTaskHandler struct {
 	images []string
 	// receiptKicker 可选：装配处注入与投递器同一个实例，finish 成功即时投递。
 	receiptKicker computeTaskReceiptKicker
+}
+
+// currentCatalog returns one consistent snapshot of the published files.
+func (h *ComputeTaskHandler) currentCatalog() ([]computeTaskSKU, []string, []computeTaskDataFile) {
+	if h == nil {
+		return nil, nil, nil
+	}
+	if snapshot := h.published.Load(); snapshot != nil {
+		return snapshot.skus, snapshot.images, snapshot.data
+	}
+	return h.catalog, h.images, h.data
 }
 
 // SetReceiptKicker 注入回执投递器的 Kick（不注入 = 只靠投递器周期扫描）。
@@ -172,40 +198,120 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, fmt.Errorf("open compute task catalog: %w", err)
-	}
-	defer f.Close()
-	var catalog []computeTaskSKU
-	if err := decodeComputeTaskJSON(f, 64<<10, &catalog); err != nil {
-		return nil, fmt.Errorf("decode compute task catalog: %w", err)
-	}
-	if len(catalog) == 0 || len(catalog) > 32 {
-		return nil, errors.New("invalid compute task catalog size")
-	}
-	seen := map[string]bool{}
-	for _, sku := range catalog {
-		if !computeTaskSKUPattern.MatchString(sku.ID) || seen[sku.ID] || sku.LogicalCPUs < 1 || sku.MemoryMiB < 1 {
-			return nil, errors.New("invalid compute task SKU capacity or ID")
-		}
-		seen[sku.ID] = true
-	}
-	images, err := loadComputeImages(filepath.Join(filepath.Dir(file), "compute-images.json"))
-	if err != nil {
-		return nil, err
-	}
-	data, err := loadComputeData(filepath.Join(filepath.Dir(file), "compute-data.json"))
+	catalog, images, data, err := loadComputeTaskPublished(file)
 	if err != nil {
 		return nil, err
 	}
 	return &ComputeTaskHandler{
 		store: st, catalog: catalog, workerToken: token, allowed: allowed, images: images, data: data,
+		catalogPath: file,
 
 		capacityPolicy: capacityPolicy,
 		maxWallSeconds: maxWallSeconds,
 		queueTimeout:   queueTimeout,
 	}, nil
+}
+
+// loadComputeTaskPublished reads and validates the three operator files that make
+// up one published snapshot. Startup and the hot reload share it, so a catalog
+// that boots is exactly a catalog that can be swapped in later.
+func loadComputeTaskPublished(file string) ([]computeTaskSKU, []string, []computeTaskDataFile, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("open compute task catalog: %w", err)
+	}
+	defer f.Close()
+	var catalog []computeTaskSKU
+	if err := decodeComputeTaskJSON(f, 64<<10, &catalog); err != nil {
+		return nil, nil, nil, fmt.Errorf("decode compute task catalog: %w", err)
+	}
+	if len(catalog) == 0 || len(catalog) > 32 {
+		return nil, nil, nil, errors.New("invalid compute task catalog size")
+	}
+	seen := map[string]bool{}
+	now := time.Now().UTC()
+	var overdue []string
+	for _, sku := range catalog {
+		if !computeTaskSKUPattern.MatchString(sku.ID) || seen[sku.ID] || sku.LogicalCPUs < 1 || sku.MemoryMiB < 1 {
+			return nil, nil, nil, errors.New("invalid compute task SKU capacity or ID")
+		}
+		seen[sku.ID] = true
+		if computeTariffReviewOverdue(sku.Tariff.ValidUntil, now) {
+			overdue = append(overdue, sku.ID)
+		}
+	}
+	// A lapsed review date is an operator reminder, never an outage: quoting keeps
+	// using the last confirmed price and the catalog marks those SKUs overdue.
+	// Refusing to quote is what took the whole entry point down for eighty minutes.
+	if len(overdue) > 0 {
+		log.Printf("compute task catalog: %d SKU(s) past their review date (%s); quotes keep the last confirmed price, re-confirm the tariffs",
+			len(overdue), strings.Join(overdue, ", "))
+	}
+	images, err := loadComputeImages(filepath.Join(filepath.Dir(file), "compute-images.json"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	data, err := loadComputeData(filepath.Join(filepath.Dir(file), "compute-data.json"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return catalog, images, data, nil
+}
+
+// ReloadCatalog swaps in the current files. A broken edit must never take quoting
+// down: any read or validation error keeps the previous snapshot live and reports
+// the reason, so the operator can fix the file and let the watcher pick it up.
+func (h *ComputeTaskHandler) ReloadCatalog() error {
+	if h == nil || h.catalogPath == "" {
+		return errors.New("compute task catalog path is not configured")
+	}
+	catalog, images, data, err := loadComputeTaskPublished(h.catalogPath)
+	if err != nil {
+		log.Printf("compute task catalog reload failed, keeping the previous snapshot: %v", err)
+		return err
+	}
+	h.published.Store(&computeTaskPublished{skus: catalog, images: images, data: data})
+	log.Printf("compute task catalog reloaded: %d SKU(s), %d image(s), %d data file(s)",
+		len(catalog), len(images), len(data))
+	return nil
+}
+
+// WatchCatalog polls the catalog files and reloads them when they change, so a
+// tariff review or an image list update takes effect without restarting the
+// server (a restart drops in-flight worker writes into the retry backoff).
+func (h *ComputeTaskHandler) WatchCatalog(interval time.Duration) {
+	if h == nil || h.catalogPath == "" {
+		return
+	}
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	type fingerprint struct {
+		mod  time.Time
+		size int64
+	}
+	current := func() fingerprint {
+		info, err := os.Stat(h.catalogPath)
+		if err != nil {
+			return fingerprint{}
+		}
+		return fingerprint{mod: info.ModTime(), size: info.Size()}
+	}
+	last := current()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for range ticker.C {
+		next := current()
+		if next == last {
+			continue
+		}
+		// Record the attempt even when it fails: a broken file should be reported
+		// once, not on every tick, until the operator touches it again.
+		last = next
+		if err := h.ReloadCatalog(); err == nil {
+			continue
+		}
+	}
 }
 
 // loadComputeImages reads the references an operator staged on the cluster's
@@ -407,9 +513,9 @@ func chooseComputeTaskQuote(spec store.ComputeTaskSpec, catalog []computeTaskSKU
 			MaxUnits: amount, MaxNodeSeconds: int64(spec.Nodes) * ceiling,
 			ExpiresAt: now.Add(computeTaskQuoteTTL),
 		}
-		if sku.Tariff.ValidUntil.Before(best.ExpiresAt) {
-			best.ExpiresAt = sku.Tariff.ValidUntil
-		}
+		// Quote lifetime is the platform's own handle TTL, not the tariff review
+		// date. Truncating it to ValidUntil made every quote born expired, so a
+		// lapsed review date turned into "compute_quote_expired" at confirm time.
 	}
 	return best, best.MaxUnits > 0
 }
@@ -484,8 +590,12 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 		LogicalCPUs int                   `json:"logical_cpus_per_node"`
 		MemoryMiB   int                   `json:"memory_mib_per_node"`
 		Rate        store.ComputeTaskRate `json:"rate"`
-		ValidUntil  time.Time             `json:"valid_until"`
+		// ValidUntil is the operator's review date, not an expiry: a lapsed date
+		// only raises ReviewOverdue, it never stops quoting.
+		ValidUntil    time.Time `json:"valid_until"`
+		ReviewOverdue bool      `json:"review_overdue,omitempty"`
 	}
+	skus, images, data := h.currentCatalog()
 	result := struct {
 		SKUs            []pricedSKU           `json:"skus"`
 		MaxNodesPerTask int                   `json:"max_nodes_per_task"`
@@ -494,19 +604,29 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 		Images          []string              `json:"images,omitempty"`
 		Data            []computeTaskDataFile `json:"data,omitempty"`
 	}{
-		SKUs: make([]pricedSKU, 0, len(h.catalog)), MaxNodesPerTask: h.maxNodesPerTask(),
-		MaxWallSeconds: h.maxWallSeconds, UnitsPerCredit: store.ModelCreditUnitsPerCredit, Images: h.images,
-		Data: h.data,
+		SKUs: make([]pricedSKU, 0, len(skus)), MaxNodesPerTask: h.maxNodesPerTask(),
+		MaxWallSeconds: h.maxWallSeconds, UnitsPerCredit: store.ModelCreditUnitsPerCredit, Images: images,
+		Data: data,
 	}
-	for _, sku := range h.catalog {
+	for _, sku := range skus {
 		if rate, ok := sku.rate(now); ok {
 			result.SKUs = append(result.SKUs, pricedSKU{
 				ID: sku.ID, LogicalCPUs: sku.LogicalCPUs, MemoryMiB: sku.MemoryMiB,
-				Rate: rate, ValidUntil: sku.Tariff.ValidUntil,
+				Rate: rate, ValidUntil: sku.Tariff.ValidUntil, ReviewOverdue: computeTariffReviewOverdue(sku.Tariff.ValidUntil, now),
 			})
 		}
 	}
-	return computeTaskResult(result, "Cats 按同规格整节点计费。下列为当前有效报价规格，实时库存需在执行时确认；images 是计算节点上已经预置、可以直接运行的镜像引用，data 是共享盘上已经放好的数据集，作业只能读这些文件（节点没有外网）。")
+	text := "Cats 按同规格整节点计费。下列为当前有效报价规格，实时库存需在执行时确认；images 是计算节点上已经预置、可以直接运行的镜像引用，data 是共享盘上已经放好的数据集，作业只能读这些文件（节点没有外网）。"
+	overdue := 0
+	for _, sku := range result.SKUs {
+		if sku.ReviewOverdue {
+			overdue++
+		}
+	}
+	if overdue > 0 {
+		text += fmt.Sprintf("有 %d 个规格的价格已过复核日期，报价仍按上次核定的价格给出，请运维尽快复核。", overdue)
+	}
+	return computeTaskResult(result, text)
 }
 
 func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
@@ -516,7 +636,8 @@ func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec st
 	if !h.acceptsAllocation(spec) {
 		return serviceToolError("invalid_compute_task"), nil, nil
 	}
-	quote, ok := chooseComputeTaskQuote(spec, h.catalog, time.Now().UTC())
+	skus, _, _ := h.currentCatalog()
+	quote, ok := chooseComputeTaskQuote(spec, skus, time.Now().UTC())
 	if !ok {
 		return serviceToolError("no_priced_compute_shape"), nil, nil
 	}
@@ -528,11 +649,33 @@ func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec st
 	if err := h.store.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
 		return serviceToolError("compute_quote_unavailable"), nil, nil
 	}
+	now := time.Now().UTC()
+	overdue := h.tariffReviewOverdue(quote.SKU, now)
+	text := fmt.Sprintf("%s，最多 %s 积分。用户确认后调用 confirm（quote_id + max_units）即可开始。", quote.SKU, computeCreditText(quote.MaxUnits))
+	if overdue {
+		text += "该规格的价格已过复核日期，报价仍按上次核定的价格给出。"
+	}
 	return computeTaskResult(struct {
 		store.ComputeTaskQuote
 		UnitsPerCredit int64 `json:"units_per_credit"`
-	}{quote, store.ModelCreditUnitsPerCredit},
-		fmt.Sprintf("%s，最多 %s 积分。用户确认后调用 confirm（quote_id + max_units）即可开始。", quote.SKU, computeCreditText(quote.MaxUnits)))
+		ReviewOverdue  bool  `json:"review_overdue,omitempty"`
+	}{quote, store.ModelCreditUnitsPerCredit, overdue}, text)
+}
+
+// tariffReviewOverdue reports a lapsed review date for one SKU. Callers use it to
+// warn, never to refuse: the platform still charges the last confirmed price, and
+// the ceiling the user sees is exactly what gets reserved.
+func (h *ComputeTaskHandler) tariffReviewOverdue(skuID string, now time.Time) bool {
+	if h == nil {
+		return false
+	}
+	skus, _, _ := h.currentCatalog()
+	for _, sku := range skus {
+		if sku.ID == skuID {
+			return computeTariffReviewOverdue(sku.Tariff.ValidUntil, now)
+		}
+	}
+	return false
 }
 
 // confirmQuote lets the caller confirm a quote inside the conversation instead of
@@ -578,7 +721,8 @@ func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id strin
 	if err != nil || run == nil {
 		return serviceToolError("compute_task_not_found"), nil, nil
 	}
-	return computeTaskResult(h.statusView(ctx, uid, id, run), "Cats 算力任务状态："+run.State)
+	view := h.statusView(ctx, uid, id, run)
+	return computeTaskResult(view, computeTaskStatusText(view))
 }
 
 func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string) {
@@ -609,7 +753,8 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			if decodeErr := json.Unmarshal(req.Params.Arguments, &previewArgs); decodeErr != nil {
 				return serviceToolError("invalid_compute_requirements"), nil
 			}
-			result, structured, err = runComputePreview(snapshotPath, previewArgs, h.catalog, h.maxNodesPerTask(), time.Now().UTC())
+			skus, _, _ := h.currentCatalog()
+			result, structured, err = runComputePreview(snapshotPath, previewArgs, skus, h.maxNodesPerTask(), time.Now().UTC())
 		case "quote":
 			var request struct {
 				Task store.ComputeTaskSpec `json:"task"`
@@ -652,7 +797,8 @@ func (h *ComputeTaskHandler) addTools(srv *mcp.Server, uid int64) {
 		if err != nil || run == nil {
 			return serviceToolError("compute_task_not_found"), nil, nil
 		}
-		return computeTaskResult(h.statusView(ctx, uid, args.ID, run), "Cats 算力任务状态："+run.State)
+		view := h.statusView(ctx, uid, args.ID, run)
+		return computeTaskResult(view, computeTaskStatusText(view))
 	})
 }
 
@@ -709,6 +855,56 @@ type computeTaskStatusView struct {
 	// QueueETA is a lower bound on how long the caller still waits before its job
 	// starts: each task ahead needs its own provisioning round.
 	QueueETA *int `json:"queue_eta_seconds,omitempty"`
+	// ProvisionETA answers "how much longer" while the nodes are still being
+	// built: the platform is spending the caller's patience, not their credits,
+	// and silence here is what makes a five-minute wait feel broken.
+	ProvisionETA *int `json:"provision_eta_seconds,omitempty"`
+}
+
+// computeTaskStatusText is the sentence the caller reads first: a state enum
+// ("active") tells a person nothing about whether to wait or to act.
+func computeTaskStatusText(view computeTaskStatusView) string {
+	labels := map[string]string{
+		"quoted": "已报价，尚未确认", "queued": "排队中", "active": "进行中",
+		"completed": "已完成", "failed": "失败", "rejected": "已拒绝",
+	}
+	label := labels[view.State]
+	if label == "" {
+		label = view.State
+	}
+	text := "Cats 算力任务：" + label
+	if view.Reclaiming {
+		text += "，结果已出、节点回收中"
+	}
+	if view.ComputeTaskRun == nil {
+		return text
+	}
+	progress := view.Progress
+	if view.State == "active" && progress.Phase != "" {
+		text += "（阶段 " + progress.Phase + "）"
+	}
+	if view.ProvisionETA != nil {
+		text += fmt.Sprintf("，预计还需约 %d 分钟", (*view.ProvisionETA+59)/60)
+	}
+	if view.State == "queued" && view.QueuePosition != nil {
+		text += fmt.Sprintf("，排第 %d 位", *view.QueuePosition)
+		if view.QueueETA != nil {
+			text += fmt.Sprintf("，预计至少 %d 分钟", (*view.QueueETA+59)/60)
+		}
+	}
+	if view.ChargedUnits != nil {
+		text += "，扣 " + computeCreditDisplay(*view.ChargedUnits) + " 积分"
+	}
+	// A completed task can still carry a teardown note (the shrink waits for the
+	// provider to finish another job). That is not a reason the caller should
+	// read: the job succeeded and the charge is already settled. Only a failed
+	// task explains itself.
+	if view.State == store.ComputeTaskFailed {
+		if problem := strings.TrimSpace(progress.Problem); problem != "" && !strings.HasPrefix(problem, "EOP request ID") {
+			text += "，原因：" + problem
+		}
+	}
+	return text
 }
 
 func (h *ComputeTaskHandler) statusView(ctx context.Context, uid int64, id string, run *store.ComputeTaskRun) computeTaskStatusView {
@@ -719,6 +915,9 @@ func (h *ComputeTaskHandler) statusView(ctx context.Context, uid int64, id strin
 		QueueDeadline:  computeTaskQueueDeadline(run, h.QueueTimeout()),
 	}
 	view.QueueETA = computeTaskQueueETA(view.QueuePosition)
+	if run != nil && run.State == store.ComputeTaskActive && run.Progress.SlurmJobID == "" && run.SettledAt == nil {
+		view.ProvisionETA = computeTaskProvisionETA(run, time.Now().UTC())
+	}
 	// The job is over and the charge is settled; only the provider's teardown is
 	// still running. Report the terminal result instead of making the caller wait
 	// minutes for the nodes to disappear.
@@ -731,6 +930,43 @@ func (h *ComputeTaskHandler) statusView(ctx context.Context, uid int64, id strin
 		view.Reclaiming = true
 	}
 	return view
+}
+
+// computeCreditDisplay is the charge shown in a status sentence: two decimals,
+// the same rounding the webapp uses for balances, with a floor of 0.01 so a real
+// charge never reads as zero. The estimate text keeps ledger precision instead.
+func computeCreditDisplay(units int64) string {
+	if units <= 0 {
+		return "0"
+	}
+	hundredths := (units*100 + commercialTopupUnitsPerFen/2) / commercialTopupUnitsPerFen
+	if hundredths == 0 {
+		hundredths = 1
+	}
+	if hundredths%100 == 0 {
+		return fmt.Sprint(hundredths / 100)
+	}
+	return strings.TrimRight(fmt.Sprintf("%d.%02d", hundredths/100, hundredths%100), "0")
+}
+
+// computeTaskProvisioningSeconds is one provisioning round from confirm to the
+// job starting, measured on 2026-12-02: 81s queue, 223s for the provider to
+// build the nodes, 69s for them to register with Slurm.
+const computeTaskProvisioningSeconds = 390
+
+// computeTaskProvisionETA answers "how much longer" while the platform is still
+// building capacity. It is a straight-line remainder of the measured round, with
+// a one-minute floor so the answer never reads as "0 minutes" while the user is
+// still waiting.
+func computeTaskProvisionETA(run *store.ComputeTaskRun, now time.Time) *int {
+	if run == nil || run.ConfirmedAt == nil {
+		return nil
+	}
+	remaining := computeTaskProvisioningSeconds - int(now.Sub(*run.ConfirmedAt).Seconds())
+	if remaining < 60 {
+		remaining = 60
+	}
+	return &remaining
 }
 
 // computeTaskQueuePosition reports the 1-based FIFO position while a task waits
@@ -751,15 +987,15 @@ func computeTaskQueuePosition(ctx context.Context, st store.ComputeTaskStore, ui
 
 // computeTaskQueueETA turns the FIFO position into a lower bound on the wait
 // before the job starts. The platform opens one task at a time (the provider
-// serializes queue mutations) and each round takes roughly four minutes from
-// queue creation to the job starting, so every task ahead costs that much. The
-// jobs ahead may run longer, so this is a floor, not a promise.
+// serializes queue mutations) and one round takes about six and a half minutes
+// end to end — measured on 2026-12-02: 81s queue, 223s for the provider to build
+// the nodes, 69s for them to register with Slurm, then the job. The jobs ahead
+// may run longer, so this is a floor, not a promise.
 func computeTaskQueueETA(position *int) *int {
 	if position == nil || *position <= 0 {
 		return nil
 	}
-	const provisioningSeconds = 4 * 60
-	eta := *position * provisioningSeconds
+	eta := *position * computeTaskProvisioningSeconds
 	return &eta
 }
 
@@ -808,6 +1044,83 @@ func expireQueuedComputeTasks(expiry store.ComputeTaskQueueExpiryStore, timeout 
 	}
 }
 
+// RunComputeTaskStallWatch finds active tasks nobody is advancing. A live worker
+// renews its lease and writes progress on every poll (four seconds), so a task
+// whose lease lapsed and whose progress went quiet is orphaned. Tasks that never
+// reached Slurm are put back in the queue for any worker to resume; tasks that
+// already reached Slurm are only reported, because requeueing them would let the
+// queue deadline cancel a job that is still computing.
+func RunComputeTaskStallWatch(watch store.ComputeTaskStallStore, window, interval time.Duration) {
+	if watch == nil || window <= 0 {
+		return
+	}
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	alerted := map[string]time.Time{}
+	sweepStalledComputeTasks(watch, window, alerted)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for range ticker.C {
+		sweepStalledComputeTasks(watch, window, alerted)
+	}
+}
+
+func sweepStalledComputeTasks(watch store.ComputeTaskStallStore, window time.Duration, alerted map[string]time.Time) {
+	cutoff := time.Now().UTC().Add(-window)
+	stalls, err := watch.ListStalledComputeTasks(context.Background(), cutoff, 50)
+	if err != nil {
+		log.Printf("compute task stall watch: %v", err)
+		return
+	}
+	seen := make(map[string]bool, len(stalls))
+	requeued, reported := 0, 0
+	for _, stall := range stalls {
+		seen[stall.ID] = true
+		if stall.HasNodes {
+			// It already owns provider resources. Requeueing would let the queue
+			// deadline cancel the task and refund it while the nodes keep billing,
+			// so only report; the worker's lease takeover reclaims them.
+			reported++
+			if last, ok := alerted[stall.ID]; ok && time.Since(last) < time.Hour {
+				continue
+			}
+			alerted[stall.ID] = time.Now()
+			log.Printf("compute task stall watch: %s has no worker progress for %s (phase %s, nodes=true); left for the worker to reclaim",
+				stall.ID, window, stall.Phase)
+			continue
+		}
+		done, err := watch.RequeueStalledComputeTask(context.Background(), stall.ID, cutoff, time.Now().UTC())
+		if err != nil {
+			log.Printf("compute task stall watch: requeue %s: %v", stall.ID, err)
+			continue
+		}
+		if done {
+			requeued++
+			log.Printf("compute task stall watch: requeued %s (phase %s) after %s without progress",
+				stall.ID, stall.Phase, window)
+			continue
+		}
+		// The database refused it (a phase that reached Slurm, or a resource that
+		// appeared between the listing and the update). Report it once an hour.
+		reported++
+		if last, ok := alerted[stall.ID]; ok && time.Since(last) < time.Hour {
+			continue
+		}
+		alerted[stall.ID] = time.Now()
+		log.Printf("compute task stall watch: %s has no worker progress for %s (phase %s, nodes=%v); left for the worker to reclaim",
+			stall.ID, window, stall.Phase, stall.HasNodes)
+	}
+	for id := range alerted {
+		if !seen[id] {
+			delete(alerted, id)
+		}
+	}
+	if len(stalls) > 0 {
+		log.Printf("compute task stall watch: %d stalled task(s), %d requeued, %d reported", len(stalls), requeued, reported)
+	}
+}
+
 func (h *ComputeTaskHandler) serveWorker(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -821,7 +1134,11 @@ func (h *ComputeTaskHandler) serveWorker(w http.ResponseWriter, r *http.Request)
 		Lease    string                    `json:"lease,omitempty"`
 		Progress store.ComputeTaskProgress `json:"progress,omitempty"`
 	}
-	if decodeComputeTaskJSON(r.Body, 16<<10, &in) != nil {
+	if err := decodeComputeTaskJSON(r.Body, 16<<10, &in); err != nil {
+		// A truncated body from a container swap looks exactly like a real
+		// refusal; the decode error is the only thing that tells them apart, so
+		// keep it in the log instead of answering a bare 400.
+		log.Printf("compute task worker request rejected: %v", err)
 		computeTaskHTTPError(w, http.StatusBadRequest, "invalid_compute_worker_request")
 		return
 	}

@@ -94,8 +94,11 @@ class Fixture:
         self.fail = None
         self.save_conflict = None
         self.save_status = None
+        self.save_statuses = []
         self.keep_volume = False
         self.node_names = ["wn01"]
+        self.node_state = "idle"
+        self.missing_nodes = False
         self.missing_master = False
         self.cats = Cats("https://cats.invalid", "fixture-token", self.http)
         fd, self.lock_path = tempfile.mkstemp(prefix="catsco-worker-test-", suffix=".lock")
@@ -147,8 +150,12 @@ class Fixture:
                 return (204, "") if self.finished else (200, json.dumps(self.run))
             assert payload["quote_id"] == QUOTE and payload["lease"] == self.run["lease"]
             if action == "save":
+                if self.save_statuses:
+                    status, body = self.save_statuses.pop(0)
+                    return status, body
                 if self.save_status:
-                    return self.save_status, ""
+                    # 4xx from the compute endpoint always carries its error code.
+                    return self.save_status, json.dumps({"error": "invalid_compute_worker_request"})
                 if self.save_conflict and self.save_conflict(payload["progress"]):
                     return 409, ""
                 self.run["progress"] = copy.deepcopy(payload["progress"])
@@ -237,7 +244,9 @@ class Fixture:
             return ""
         if name == "sinfo":
             assert "--all" not in argv
-            return "".join(f"{node}|idle\n" for node in self.node_names)
+            if self.missing_nodes:
+                return ""
+            return "".join(f"{node}|{self.node_state}\n" for node in self.node_names)
         if name == "sbatch":
             assert self.run["progress"]["phase"] == "submit_intent"
             count = self.run["task"]["nodes"]
@@ -739,7 +748,7 @@ class WorkerTest(unittest.TestCase):
         self.assertTrue(f.run["progress"]["released_at"])
         self.assertEqual(recovered.advance(), "finish")
 
-    def test_recovery_preserves_empty_queue_and_blocks_orphan_nodes(self):
+    def test_recovery_tears_down_an_empty_queue_instead_of_bouncing(self):
         f = Fixture()
         task = f.advance_to("queue_created")
         f.lose_ack = "expand"
@@ -750,11 +759,18 @@ class WorkerTest(unittest.TestCase):
         f.run["progress"]["provision_started_at"] = "2026-01-01T00:00:00Z"
         f.run["progress"]["lease_acquired_at"] = "2026-01-01T00:00:00Z"
         recovered = f.claimed()
-        self.assertEqual(recovered.advance(), "reconcile")
-        self.assertIn("task queue remained empty", f.run["progress"]["problem"])
-        self.assertTrue(f.queues)
-        self.assertTrue(f.run["progress"].get("provision_started_at"))
-        self.assertEqual(f.mutations, ["create-queue", "expand"])
+        # A mature recovery with an empty queue used to raise, which bounced the
+        # task between reconcile and expand_intent forever. It must tear down.
+        self.assertEqual(recovered.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "nodes_released")
+        self.assertEqual(recovered.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "delete_intent")
+        self.assertIn("delete-queue", f.mutations)
+        self.assertEqual(recovered.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "rejected")
+        self.assertIn("task queue stayed empty", f.run["progress"]["problem"])
+        self.assertNotIn("provider explicitly rejected", f.run["progress"]["problem"])
+        self.assertFalse(f.queues)
 
         f = Fixture()
         task = f.advance_to("queue_created")
@@ -895,7 +911,8 @@ class WorkerTest(unittest.TestCase):
         # The nodes have no internet, so the pull could only fail after six
         # minutes of provisioning. Refusing here costs the caller nothing.
         self.assertEqual(f.run["progress"]["phase"], "rejected")
-        self.assertIn("not staged", f.run["progress"]["problem"])
+        self.assertIn("没有预置", f.run["progress"]["problem"])
+        self.assertIn("pip install", f.run["progress"]["problem"])
         self.assertEqual(f.mutations, [])
 
     def test_staged_image_replaces_the_registry_pull(self):
@@ -1101,5 +1118,82 @@ class ProvisionLeaseTest(unittest.TestCase):
         self.assertEqual(task.advance(), "wait")
         self.assertEqual(f.mutations, before)
         self.assertNotIn("shrink_operation", f.run["progress"])
+
+    def test_queue_is_adopted_before_the_provider_reports_it(self):
+        f = Fixture()
+        task = f.claimed()
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "create_intent")
+        # The provider keeps reporting the create-queue job as running while the
+        # queue already exists: every run paid about a minute for that receipt.
+        f.statuses["create-queue"] = "running"
+        self.assertEqual(task.advance(), "wait")
+        task.progress["phase_since"] = (datetime.now(timezone.utc) - timedelta(seconds=25)).isoformat().replace("+00:00", "Z")
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "queue_created")
+        self.assertEqual(f.run["progress"]["queue_id"], "queue-task")
+
+    def test_a_half_created_queue_row_is_waited_out_not_reconciled(self):
+        f = Fixture()
+        task = f.claimed()
+        self.assertEqual(task.advance(), "next")
+        f.statuses["create-queue"] = "running"
+        # The provider lists the queue before it is finished, with an identifier
+        # that does not parse. That used to escalate the whole task to reconcile.
+        f.queues[:] = [dict(queueName=QUEUE, queueUUID="", default=False)]
+        task.progress["phase_since"] = (datetime.now(timezone.utc) - timedelta(seconds=25)).isoformat().replace("+00:00", "Z")
+        self.assertEqual(task.advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "create_intent")
+        f.queues[:] = [dict(queueName=QUEUE, queueUUID="queue-task", default=False)]
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "queue_created")
+
+    def test_submit_queues_while_the_nodes_are_still_configuring(self):
+        # Waiting for "idle" cost about seventy seconds a run: the nodes are
+        # registered long before they settle, and the job could already be queued.
+        f = Fixture()
+        f.node_state = "configuring"
+        task = f.advance_to("nodes_ready")
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_running")
+
+    def test_submit_waits_for_nodes_that_could_never_run_the_job(self):
+        f = Fixture()
+        f.node_state = "down"
+        task = f.advance_to("nodes_ready")
+        self.assertEqual(task.advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "nodes_ready")
+
+    def test_submit_waits_until_the_nodes_are_registered(self):
+        f = Fixture()
+        f.missing_nodes = True
+        task = f.advance_to("nodes_ready")
+        self.assertEqual(task.advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "nodes_ready")
+
+
+    def test_a_platform_restart_is_ridden_out(self):
+        # A deploy makes the ingress answer 502/400 for a few seconds; the write is
+        # idempotent, so the worker waits and keeps the operation receipt instead of
+        # escalating the whole task to reconcile.
+        f = Fixture()
+        task = f.advance_to("nodes_ready")
+        f.save_statuses = [(502, ""), (400, ""), (204, "")]
+        with patch("worker.SLEEP", lambda seconds: None):
+            self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_running")
+
+    def test_a_platform_refusal_is_retried_twice_then_escalated(self):
+        # Same status code as a container swap, so it gets two quick retries —
+        # but a persistent refusal is still a refusal, and the code it carried
+        # has to reach the person who reads the task.
+        f = Fixture()
+        task = f.advance_to("nodes_ready")
+        refusal = (400, json.dumps({"error": "invalid_compute_worker_request"}))
+        f.save_statuses = [refusal] * 3
+        with patch("worker.SLEEP", lambda seconds: None):
+            self.assertEqual(task.advance(), "reconcile")
+        self.assertEqual(len(f.save_statuses), 0)
+        self.assertIn("invalid_compute_worker_request", f.run["progress"]["problem"])
 if __name__ == "__main__":
     unittest.main()

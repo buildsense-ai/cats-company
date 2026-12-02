@@ -141,11 +141,17 @@ func (h *Hub) handleTaskControl(client *Client, msg *MsgClientPub, topic, stream
 		return
 	}
 
-	// The current messaging path delivers on the Hub which owns the Agent's
-	// WebSocket. Require one compatible connection for unambiguous receipts.
-	var target *Client
+	// Prefer a unique task-control connection. A legacy cancellation acts on
+	// the whole session, so only send it to a single messaging connection.
+	var target, legacyTarget *Client
+	legacyCount := 0
 	for _, peer := range h.getClients(targetUID) {
-		if peer.deviceConnector != nil || peer.accountType != types.AccountBot || !peer.hasRuntimeCapability(taskControlCapability) {
+		if peer.deviceConnector != nil || peer.accountType != types.AccountBot {
+			continue
+		}
+		if !peer.hasRuntimeCapability(taskControlCapability) {
+			legacyTarget = peer
+			legacyCount++
 			continue
 		}
 		if target != nil {
@@ -154,12 +160,33 @@ func (h *Hub) handleTaskControl(client *Client, msg *MsgClientPub, topic, stream
 		}
 		target = peer
 	}
+	ackParams := map[string]interface{}{"stream_id": streamID, "task_control": taskControlCapability}
 	if target == nil {
-		if h.getClient(targetUID) == nil {
+		switch {
+		case legacyCount == 0:
 			reply(http.StatusServiceUnavailable, "Agent messaging connection unavailable")
-		} else {
+			return
+		case control != "stop_task":
 			reply(http.StatusNotImplemented, "Agent task control upgrade required")
+			return
+		case legacyCount != 1:
+			reply(http.StatusServiceUnavailable, "multiple Agent connections")
+			return
 		}
+		data.Data.Type = "stream_cancel"
+		data.Data.Role = "assistant"
+		metadata["stream_event"] = "cancel"
+		metadata["control"] = "interrupt"
+		packet, err := json.Marshal(data)
+		if err != nil || !h.sendRawToClient(legacyTarget, packet) {
+			reply(http.StatusServiceUnavailable, "task control could not be delivered")
+			return
+		}
+		// Keep the group turn and task status intact until the Agent reports
+		// its terminal state. The legacy Agent sends no task control receipt.
+		ackParams["stop_transport"] = "stream_cancel"
+		h.ackTaskControlDispatch(client, msg.ID, topic, ackParams)
+		log.Printf("legacy stop dispatched: run=%q request=%q", runID, streamID)
 		return
 	}
 	key := taskControlRequestKey{topic, runID, streamID, client.uid}
@@ -176,8 +203,11 @@ func (h *Hub) handleTaskControl(client *Client, msg *MsgClientPub, topic, stream
 	}
 	time.AfterFunc(taskControlReceiptTTL, func() { h.taskControlRequests.CompareAndDelete(key, request) })
 	log.Printf("task control dispatched: run=%q request=%q action=%s", runID, streamID, control)
+	h.ackTaskControlDispatch(client, msg.ID, topic, ackParams)
+}
+
+func (h *Hub) ackTaskControlDispatch(client *Client, id, topic string, params map[string]interface{}) {
 	h.SendToClient(client, &ServerMessage{Ctrl: &MsgServerCtrl{
-		ID: msg.ID, Topic: topic, Code: http.StatusAccepted, Text: "accepted",
-		Params: map[string]interface{}{"stream_id": streamID, "task_control": taskControlCapability},
+		ID: id, Topic: topic, Code: http.StatusAccepted, Text: "accepted", Params: params,
 	}})
 }

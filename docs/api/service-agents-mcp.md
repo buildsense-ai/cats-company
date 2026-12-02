@@ -46,7 +46,7 @@
 
 `preview` 返回 `catsco.compute-preview.v1` 结构化结果，包含各候选的 `fit`、`capacity`、`reason_code`、来源、采样时间和可用采样字段。文本第一段是聊天 Markdown 表格，第二段是结构化 JSON。预计完工 `eta_s` 当前为 `null`，供应商库存和排队时长未知时必须保留未知。
 
-`catalog` 返回 `skus`、`max_nodes_per_task` 和 `units_per_credit`。规格条目包含每节点的逻辑 CPU、内存、按节点费率、计价周期、取整粒度和费率有效期。正式报价选用满足每节点 CPU 和内存要求的最低价有效规格。多个节点使用同一规格，费用上限按节点数线性增加，CPU 和内存要求仍按每节点校验。目录提供报价条件，实时库存和空闲容量需另外查询。
+`catalog` 返回 `skus`、`max_nodes_per_task` 和 `units_per_credit`。规格条目包含每节点的逻辑 CPU、内存、按节点费率、计价周期、取整粒度和费率复核日期 `valid_until`。`valid_until` 只是运营复核提醒：过期时条目仍保留并带上 `review_overdue=true`，报价继续按上次核定的价格给出，不会因为没有复核而停卖。正式报价选用满足每节点 CPU 和内存要求的最低价规格。多个节点使用同一规格，费用上限按节点数线性增加，CPU 和内存要求仍按每节点校验。目录提供报价条件，实时库存和空闲容量需另外查询。
 
 `wall_seconds` 由 Agent 按任务填写，单位为秒，必须为正数且是整分钟。运营可通过 `CATSCOMPANY_COMPUTE_MAX_WALL_SECONDS` 按队列能力设置报价时限，设置后 `catalog` 返回 `max_wall_seconds`。留空或填 `0` 时 Cats 无额外运营时限，Slurm 仍执行其队列策略。部署时应先升级 worker，再放开原有的 300 秒限制。
 
@@ -75,7 +75,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 采集器原子替换快照，文件模式为 `0640`。让采集器可写父目录，并为 Cats 进程配置快照读取权限。两者使用不同用户时，可让父目录以共同可读组设置 setgid，使新文件继承组。容器部署应挂载快照父目录，并将 `CATSCOMPANY_COMPUTE_SLURM_SNAPSHOT_FILE` 指向容器内文件路径。省略 `--output` 时输出一份 JSON 到标准输出，供隔离网络中的部署方通过已有受控通道传递。
 
-采集文件可附带同一规格的 `pricing` 对象，字段为 `cny_micros_per_node_period`（一个节点在一个计价周期内的人民币金额，单位为百万分之一元）、`rate_period_s`、`billing_increment_s` 和 RFC 3339 `valid_until`。它是平台发布给用户的费率，应由已核实的成本口径和运营定价生成。费率未发布、过期、无有效周期或格式异常时云端仍显示待报价。节点采样异常时不会试算。Agent 不提供或覆盖费率。
+采集文件可附带同一规格的 `pricing` 对象，字段为 `cny_micros_per_node_period`（一个节点在一个计价周期内的人民币金额，单位为百万分之一元）、`rate_period_s`、`billing_increment_s` 和 RFC 3339 `valid_until`。它是平台发布给用户的费率，应由已核实的成本口径和运营定价生成。费率未发布、无有效周期或格式异常时云端仍显示待报价；`valid_until` 过期不拒绝报价，只在结果的 `rate.review_overdue` 上标记，并按上次核定的价格试算。节点采样异常时不会试算。Agent 不提供或覆盖费率。
 
 换算沿用云机器账本，1 元 = 100 积分，1 积分 = 1,000,000 账本单位。每分片或每节点的预计计费时长先向上取整到 `billing_increment_s`，再用 `ceil(节点周期价格的账本单位 × 取整后秒数 × 分片数或节点数 ÷ rate_period_s)` 计算。这里计的是按任务分配的节点时间。供应商账单仍按资源实际生命周期核对。冷启动、盘、传输、闲置与固定费用只有纳入发布费率或相应计费时长才会进入这次试算。
 

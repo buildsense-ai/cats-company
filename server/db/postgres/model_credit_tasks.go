@@ -47,14 +47,22 @@ func (a *Adapter) modelCreditTaskEnabled(ctx context.Context, uid int64) (bool, 
 	return enabled, nil
 }
 
+// HasModelCreditAccess checks current model access without reconciling monthly
+// grants. The operator preview uses it without changing the account balance.
+func (a *Adapter) HasModelCreditAccess(ctx context.Context, uid int64) (bool, error) {
+	return modelCreditTaskPermitted(ctx, a.db, uid, time.Now().UTC())
+}
+
 // modelCreditTaskPermitted 判断此刻是否还有有效的模型权限：仍然有效的、带
 // model credit 的订阅，或者账户里还有花钱买来的 paid 点数（独立充值）。余额本身
 // 不是权限（P0-4.4/P0-4.5）—— 那条规则针对的是有期限的月额度，而 paid 桶是用户
 // 用真金白银买的永久余额，没有套餐也能花。gift（邀请赠送）不算权限，legacy 用户
 // 没有账户行、paid = 0 时保持原来的失败关闭行为。
-func modelCreditTaskPermitted(ctx context.Context, tx *sql.Tx, uid int64, now time.Time) (bool, error) {
+func modelCreditTaskPermitted(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, uid int64, now time.Time) (bool, error) {
 	var permitted bool
-	if err := tx.QueryRowContext(ctx, `
+	if err := db.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM commercial_entitlements e
 			JOIN commercial_plans p ON p.id = e.plan_id`+modelCreditEntitlementOrderJoinSQL+`

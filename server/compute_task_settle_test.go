@@ -149,7 +149,7 @@ func TestComputeTaskQueueETA(t *testing.T) {
 		t.Fatalf("no position has no estimate: %v", eta)
 	}
 	position := 3
-	if eta := computeTaskQueueETA(&position); eta == nil || *eta != 3*240 {
+	if eta := computeTaskQueueETA(&position); eta == nil || *eta != 3*390 {
 		t.Fatalf("third in queue: %v", eta)
 	}
 }
@@ -167,5 +167,67 @@ func TestComputeTaskStatusViewReportsSettledWhileReclaiming(t *testing.T) {
 	view := handler.statusView(context.Background(), 7, "hpc_0123456789abcdef0123456789abcdef", run)
 	if view.State != store.ComputeTaskCompleted || view.ChargedUnits == nil || *view.ChargedUnits != units || !view.Reclaiming {
 		t.Fatalf("settled task must read as completed while reclaiming: %#v", view)
+	}
+}
+
+func TestComputeTaskProvisionETACountsDownTheMeasuredRound(t *testing.T) {
+	confirmed := time.Now().UTC().Add(-90 * time.Second)
+	eta := computeTaskProvisionETA(&store.ComputeTaskRun{ConfirmedAt: &confirmed}, time.Now().UTC())
+	if eta == nil || *eta < 290 || *eta > 310 {
+		t.Fatalf("ninety seconds in: %v", eta)
+	}
+	// A caller who has waited longer than the measured round still gets a real
+	// answer, never "0 minutes" while the platform is still working.
+	late := time.Now().UTC().Add(-time.Hour)
+	if eta = computeTaskProvisionETA(&store.ComputeTaskRun{ConfirmedAt: &late}, time.Now().UTC()); eta == nil || *eta != 60 {
+		t.Fatalf("floor: %v", eta)
+	}
+	if eta = computeTaskProvisionETA(&store.ComputeTaskRun{}, time.Now().UTC()); eta != nil {
+		t.Fatalf("an unconfirmed task has no estimate: %v", eta)
+	}
+}
+
+func TestComputeTaskStatusTextSaysHowMuchLonger(t *testing.T) {
+	eta := 300
+	view := computeTaskStatusView{
+		ComputeTaskRun: &store.ComputeTaskRun{
+			State:    store.ComputeTaskActive,
+			Progress: store.ComputeTaskProgress{Phase: "expand_intent"},
+		},
+		ProvisionETA: &eta,
+	}
+	text := computeTaskStatusText(view)
+	if !strings.Contains(text, "expand_intent") || !strings.Contains(text, "预计还需约 5 分钟") {
+		t.Fatalf("status text = %q", text)
+	}
+}
+
+// A finished job can still be tearing its nodes down, and the provider may be
+// busy with another teardown. That note is not a failure reason: the caller
+// sees a success and a settled charge, not "原因：waiting for the cluster".
+func TestComputeTaskStatusTextDoesNotExplainACompletedTask(t *testing.T) {
+	charged := int64(1_000_000)
+	completed := computeTaskStatusView{
+		ComputeTaskRun: &store.ComputeTaskRun{
+			State:        store.ComputeTaskCompleted,
+			ChargedUnits: &charged,
+			Progress: store.ComputeTaskProgress{
+				Phase:   "slurm_done",
+				Problem: "waiting for the cluster to finish another job: shrink is waiting",
+			},
+		},
+	}
+	text := computeTaskStatusText(completed)
+	if strings.Contains(text, "原因") {
+		t.Fatalf("a completed task must not show a teardown note as a reason: %q", text)
+	}
+	if !strings.Contains(text, "已完成") || !strings.Contains(text, "扣 1 积分") {
+		t.Fatalf("status text = %q", text)
+	}
+
+	failed := completed
+	failed.State = store.ComputeTaskFailed
+	if text = computeTaskStatusText(failed); !strings.Contains(text, "原因：waiting for the cluster") {
+		t.Fatalf("a failed task must still explain itself: %q", text)
 	}
 }

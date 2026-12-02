@@ -285,6 +285,9 @@ type CommercialEntitlement struct {
 	State     string     `json:"state"`
 	StartsAt  time.Time  `json:"starts_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// InviteMonthlyExpiresAt is the separately audited first-term deadline for
+	// a historical invite. ExpiresAt remains the deadline for the original access.
+	InviteMonthlyExpiresAt *time.Time `json:"invite_monthly_expires_at,omitempty"`
 	// PeriodAnchorAt is populated by the operations snapshot for credit renewals.
 	PeriodAnchorAt *time.Time `json:"period_anchor_at,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
