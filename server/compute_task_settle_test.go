@@ -169,3 +169,35 @@ func TestComputeTaskStatusViewReportsSettledWhileReclaiming(t *testing.T) {
 		t.Fatalf("settled task must read as completed while reclaiming: %#v", view)
 	}
 }
+
+func TestComputeTaskProvisionETACountsDownTheMeasuredRound(t *testing.T) {
+	confirmed := time.Now().UTC().Add(-90 * time.Second)
+	eta := computeTaskProvisionETA(&store.ComputeTaskRun{ConfirmedAt: &confirmed}, time.Now().UTC())
+	if eta == nil || *eta < 290 || *eta > 310 {
+		t.Fatalf("ninety seconds in: %v", eta)
+	}
+	// A caller who has waited longer than the measured round still gets a real
+	// answer, never "0 minutes" while the platform is still working.
+	late := time.Now().UTC().Add(-time.Hour)
+	if eta = computeTaskProvisionETA(&store.ComputeTaskRun{ConfirmedAt: &late}, time.Now().UTC()); eta == nil || *eta != 60 {
+		t.Fatalf("floor: %v", eta)
+	}
+	if eta = computeTaskProvisionETA(&store.ComputeTaskRun{}, time.Now().UTC()); eta != nil {
+		t.Fatalf("an unconfirmed task has no estimate: %v", eta)
+	}
+}
+
+func TestComputeTaskStatusTextSaysHowMuchLonger(t *testing.T) {
+	eta := 300
+	view := computeTaskStatusView{
+		ComputeTaskRun: &store.ComputeTaskRun{
+			State:    store.ComputeTaskActive,
+			Progress: store.ComputeTaskProgress{Phase: "expand_intent"},
+		},
+		ProvisionETA: &eta,
+	}
+	text := computeTaskStatusText(view)
+	if !strings.Contains(text, "expand_intent") || !strings.Contains(text, "预计还需约 5 分钟") {
+		t.Fatalf("status text = %q", text)
+	}
+}
