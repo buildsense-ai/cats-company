@@ -201,3 +201,33 @@ func TestComputeTaskStatusTextSaysHowMuchLonger(t *testing.T) {
 		t.Fatalf("status text = %q", text)
 	}
 }
+
+// A finished job can still be tearing its nodes down, and the provider may be
+// busy with another teardown. That note is not a failure reason: the caller
+// sees a success and a settled charge, not "原因：waiting for the cluster".
+func TestComputeTaskStatusTextDoesNotExplainACompletedTask(t *testing.T) {
+	charged := int64(1_000_000)
+	completed := computeTaskStatusView{
+		ComputeTaskRun: &store.ComputeTaskRun{
+			State:        store.ComputeTaskCompleted,
+			ChargedUnits: &charged,
+			Progress: store.ComputeTaskProgress{
+				Phase:   "slurm_done",
+				Problem: "waiting for the cluster to finish another job: shrink is waiting",
+			},
+		},
+	}
+	text := computeTaskStatusText(completed)
+	if strings.Contains(text, "原因") {
+		t.Fatalf("a completed task must not show a teardown note as a reason: %q", text)
+	}
+	if !strings.Contains(text, "已完成") || !strings.Contains(text, "扣 1 积分") {
+		t.Fatalf("status text = %q", text)
+	}
+
+	failed := completed
+	failed.State = store.ComputeTaskFailed
+	if text = computeTaskStatusText(failed); !strings.Contains(text, "原因：waiting for the cluster") {
+		t.Fatalf("a failed task must still explain itself: %q", text)
+	}
+}

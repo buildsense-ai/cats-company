@@ -895,8 +895,14 @@ func computeTaskStatusText(view computeTaskStatusView) string {
 	if view.ChargedUnits != nil {
 		text += "，扣 " + computeCreditDisplay(*view.ChargedUnits) + " 积分"
 	}
-	if problem := strings.TrimSpace(progress.Problem); problem != "" && !strings.HasPrefix(problem, "EOP request ID") {
-		text += "，原因：" + problem
+	// A completed task can still carry a teardown note (the shrink waits for the
+	// provider to finish another job). That is not a reason the caller should
+	// read: the job succeeded and the charge is already settled. Only a failed
+	// task explains itself.
+	if view.State == store.ComputeTaskFailed {
+		if problem := strings.TrimSpace(progress.Problem); problem != "" && !strings.HasPrefix(problem, "EOP request ID") {
+			text += "，原因：" + problem
+		}
 	}
 	return text
 }
