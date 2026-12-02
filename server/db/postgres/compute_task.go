@@ -320,8 +320,13 @@ func (a *Adapter) ListStalledComputeTasks(ctx context.Context, cutoff time.Time,
 	}
 	rows, err := a.db.QueryContext(ctx, `
 		SELECT t.quote_id, t.uid, COALESCE(t.progress->>'phase', ''),
-		       CASE WHEN jsonb_typeof(t.progress->'node_ids') = 'array'
-		            THEN jsonb_array_length(t.progress->'node_ids') > 0 ELSE false END
+		       CASE WHEN (jsonb_typeof(t.progress->'node_ids') = 'array'
+		                  AND jsonb_array_length(t.progress->'node_ids') > 0)
+		                  OR (jsonb_typeof(t.progress->'instance_ids') = 'array'
+		                  AND jsonb_array_length(t.progress->'instance_ids') > 0)
+		                  OR (jsonb_typeof(t.progress->'volume_ids') = 'array'
+		                  AND jsonb_array_length(t.progress->'volume_ids') > 0)
+		            THEN true ELSE false END
 		  FROM compute_tasks t
 		 WHERE t.state = 'active'
 		   AND t.updated_at < $1
@@ -347,10 +352,13 @@ func (a *Adapter) ListStalledComputeTasks(ctx context.Context, cutoff time.Time,
 }
 
 // RequeueStalledComputeTask puts one stuck task back in the queue so any worker
-// can resume it from its recorded phase. It refuses tasks that already reached
-// Slurm: requeueing those would let the queue deadline cancel a job that is
-// still computing, and the confirmed_at is by definition older than that
-// deadline. The caller gets no new reservation and no new charge.
+// can resume it from its recorded phase. It refuses any task that already holds
+// provider resources (nodes, instances or volumes): once the queue deadline
+// passes, the reaper would cancel the task and refund it without reclaiming
+// those resources, leaving them billing with nobody to tear them down. It also
+// refuses tasks that reached Slurm for the same reason: requeueing a running job
+// lets the queue deadline cancel work that is still computing. Both cases are
+// only reported by the watch; the worker's own lease takeover reclaims them.
 func (a *Adapter) RequeueStalledComputeTask(ctx context.Context, id string, cutoff, now time.Time) (bool, error) {
 	if !validComputeTaskToken(id) {
 		return false, store.ErrComputeTaskNotFound
@@ -367,7 +375,13 @@ func (a *Adapter) RequeueStalledComputeTask(ctx context.Context, id string, cuto
 		   AND (lease_expires_at IS NULL OR lease_expires_at < $2)
 		   AND COALESCE(progress->>'phase', '') NOT IN
 		       ('slurm_running', 'slurm_done', 'shrink_intent', 'shrink_sent',
-		        'nodes_released', 'delete_intent', 'released', 'rejected')`,
+		        'nodes_released', 'delete_intent', 'released', 'rejected')
+		   AND CASE WHEN jsonb_typeof(progress->'node_ids') = 'array'
+		            THEN jsonb_array_length(progress->'node_ids') ELSE 0 END = 0
+		   AND CASE WHEN jsonb_typeof(progress->'instance_ids') = 'array'
+		            THEN jsonb_array_length(progress->'instance_ids') ELSE 0 END = 0
+		   AND CASE WHEN jsonb_typeof(progress->'volume_ids') = 'array'
+		            THEN jsonb_array_length(progress->'volume_ids') ELSE 0 END = 0`,
 		id, now.UTC(), cutoff.UTC())
 	if err != nil {
 		return false, fmt.Errorf("requeue stalled compute task: %w", err)

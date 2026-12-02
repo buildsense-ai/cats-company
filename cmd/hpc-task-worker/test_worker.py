@@ -748,7 +748,7 @@ class WorkerTest(unittest.TestCase):
         self.assertTrue(f.run["progress"]["released_at"])
         self.assertEqual(recovered.advance(), "finish")
 
-    def test_recovery_preserves_empty_queue_and_blocks_orphan_nodes(self):
+    def test_recovery_tears_down_an_empty_queue_instead_of_bouncing(self):
         f = Fixture()
         task = f.advance_to("queue_created")
         f.lose_ack = "expand"
@@ -759,11 +759,16 @@ class WorkerTest(unittest.TestCase):
         f.run["progress"]["provision_started_at"] = "2026-01-01T00:00:00Z"
         f.run["progress"]["lease_acquired_at"] = "2026-01-01T00:00:00Z"
         recovered = f.claimed()
-        self.assertEqual(recovered.advance(), "reconcile")
-        self.assertIn("task queue remained empty", f.run["progress"]["problem"])
-        self.assertTrue(f.queues)
-        self.assertTrue(f.run["progress"].get("provision_started_at"))
-        self.assertEqual(f.mutations, ["create-queue", "expand"])
+        # A mature recovery with an empty queue used to raise, which bounced the
+        # task between reconcile and expand_intent forever. It must tear down.
+        self.assertEqual(recovered.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "nodes_released")
+        self.assertEqual(recovered.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "delete_intent")
+        self.assertIn("delete-queue", f.mutations)
+        self.assertEqual(recovered.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "rejected")
+        self.assertFalse(f.queues)
 
         f = Fixture()
         task = f.advance_to("queue_created")
