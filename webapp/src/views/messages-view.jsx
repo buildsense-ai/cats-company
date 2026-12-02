@@ -1212,9 +1212,8 @@ export default function MessagesView({
   // resolver, so the send path can await a real answer without branching into callbacks.
   const [attachApproval, setAttachApproval] = useState(null);
   const reconnectingConversation = conversationConnection === 'reconnecting';
-  const shouldLoadTaskSummary = liquidConversation || hasQueuedMessages;
   useEffect(() => {
-    if (!shouldLoadTaskSummary || !topic) return undefined;
+    if (!topic) return undefined;
     let cancelled = false;
     Promise.resolve().then(() => api.getConversations()).then(result => {
       if (cancelled) return;
@@ -1222,7 +1221,7 @@ export default function MessagesView({
       if (summary?.task_status) setConversationTasks(current => mergeConversationTaskStatus(current, summary.task_status, topic));
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [reconnectingConversation, shouldLoadTaskSummary, topic]);
+  }, [reconnectingConversation, topic]);
   const conversationActivityTimers = useRef(new Map());
   const markConversationActivity = useCallback((uid, runId = '') => {
     const key = `${parseUid(uid)}${runId ? `:${runId}` : ''}`;
@@ -4298,6 +4297,10 @@ export default function MessagesView({
       && Array.from(groupMemberUIDs).some(
         (uid) => uid !== currentUserUID && groupBotUIDs.has(uid),
       );
+    const hasOtherHumanMember = isGroup
+      && Array.from(groupMemberUIDs).some(
+        (uid) => uid !== currentUserUID && !groupBotUIDs.has(uid),
+      );
 
     messages.forEach((message, index) => {
       if (sameUID(message.from_uid, user.uid)) return;
@@ -4322,6 +4325,7 @@ export default function MessagesView({
       responderUid: active ? parseUid(messages[lastWorkingIndex]?.from_uid) : 0,
       runId: active ? messages[lastWorkingIndex]?.metadata?.run_id : undefined,
       exclusiveToCurrentUser,
+      hasOtherHumanMember,
     };
   }, [availableAgents, isGroup, liquidConversation, members, messages, user.uid]);
   const activeBotWorking = workingState.active
@@ -4346,6 +4350,10 @@ export default function MessagesView({
       && (!workingState.runId || workingState.runId === activeConversationTask.run_id)))
     ? activeConversationTask : null;
   const canStopActiveBotWorking = Boolean(taskControlTarget) || isStopRequested;
+  const workingForOtherMember = isGroup
+    && !workingState.exclusiveToCurrentUser
+    && workingState.initiatorUid !== parseUid(user.uid)
+    && (workingState.initiatorUid > 0 || workingState.hasOtherHumanMember);
   const canQueueComposerDraft = Boolean(taskControlTarget && input.trim() && !replyTo
     && !input.trimStart().startsWith('/') && !showMentionPicker
     && !readComposerMentionDraft(composerDraftStoreRef.current, topic).length
@@ -8637,7 +8645,7 @@ export default function MessagesView({
               <div className="v3-live-input-status" role="status">
                 {canStopActiveBotWorking
                   ? (isStopRequested ? '已请求 CatsCo 停止当前工作。' : 'CatsCo 正在处理，可点击红色按钮停止。')
-                  : (isGroup ? 'CatsCo 正在回复其他成员。' : 'CatsCo 正在处理。')}
+                  : (workingForOtherMember ? 'CatsCo 正在回复其他成员。' : 'CatsCo 正在处理。')}
               </div>
             )}
             {(attachmentStatus?.message || isUploadingAttachment || pendingAttachments.length > 0) && (
