@@ -1312,6 +1312,8 @@ html[data-theme='dark'] .cc-skillhub-card-illustration[data-icon-key='test'] { -
 .cc-skillhub-page .cc-skillhub-card-actions button { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; border: 0; background: transparent; color: var(--cc-text-secondary); }
 .cc-skillhub-page .cc-skillhub-card-actions button:hover:not(:disabled) { border-color: transparent; background: var(--cc-selected); color: var(--cc-text); }
 .cc-skillhub-page .cc-skillhub-card-actions button.added { background: transparent; color: var(--cc-muted); }
+.cc-skillhub-catalogue .cc-skillhub-card.is-added:not(.is-updatable) { --cc-skillhub-card-actions-width: auto; }
+.cc-skillhub-page .cc-skillhub-card-actions button.added:has(span:not(.cc-visually-hidden)) { width: auto; white-space: nowrap; gap: 3px; font-size: 12px; }
 .cc-skillhub-page .cc-skillhub-card-actions button:active:not(:disabled) { transform: none; }
 .cc-skillhub-page .cc-skillhub-card-actions button.cc-skillhub-delete-action { color: #808086; }
 .cc-skillhub-page .cc-skillhub-card-actions button.cc-skillhub-delete-action:hover:not(:disabled) { background: var(--cc-selected); color: #808086; }

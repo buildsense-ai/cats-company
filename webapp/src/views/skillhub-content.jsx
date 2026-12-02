@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import SlidingSegments from '../widgets/sliding-segments';
+import useFirstUseTip from '../utils/use-first-use-tip';
+import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
 import ToolbarSearch from '../widgets/toolbar-search';
 import { createPortal } from 'react-dom';
 import {
@@ -51,6 +53,11 @@ export default function SkillHubContent(props) {
   const { embedded, agentPickerContainer, onRegisterNavigation } = props;
   useEffect(() => onRegisterNavigation?.(navigate), [navigate, onRegisterNavigation]);
   const categoryOwner = props.categoryOwnerUID || 'guest';
+  const pickerRef = useRef(null);
+  const navRef = useRef(null);
+  const [addTarget, setAddTarget] = useState(null);
+  const [pastPicker, setPastPicker] = useState(false);
+  const guidePicker = !pastPicker && props.agentOptions?.length > 1 && (!embedded || agentPickerContainer);
   const [category, setCategory] = useState(props.browseStateRef?.current?.category || '');
   const savedCatalogueCategory = props.browseStateRef?.current?.catalogueCategory;
   const [catalogueCategory, setCatalogueCategory] = useState(() => {
@@ -108,10 +115,15 @@ export default function SkillHubContent(props) {
     setCategoryDrafts({ owner: categoryOwner, values });
     try { localStorage.setItem(`catsco.skillhub.categories.${categoryOwner}`, JSON.stringify(values)); } catch {}
   };
-  const categorizedProps = { ...props, language: 'zh-CN', sortOrders, selectedCategory: category, categoryOf, onSkillCategoryChange: changeCategory };
+  const categorizedProps = { ...props, language: 'zh-CN', sortOrders, selectedCategory: category, categoryOf, onSkillCategoryChange: changeCategory,
+    onGuideTarget: setAddTarget };
   const guardedProps = {
     ...props,
-    onSelectAgent: (value) => navigate ? navigate(() => props.onSelectAgent(value)) : props.onSelectAgent(value),
+    pickerRef,
+    onSelectAgent: (value) => {
+      const select = () => { setPastPicker(true); props.onSelectAgent(value); };
+      return navigate ? navigate(select) : select();
+    },
     onChangeSection: (value) => {
       const change = () => {
         if (!embedded && value === 'added') setCategory('');
@@ -155,6 +167,32 @@ export default function SkillHubContent(props) {
     <main {...(!embedded && scrollProps)} className='cc-skillhub-page' aria-label={embedded ? 'SkillHub' : undefined}
       onWheel={cancelScrollRestore} onTouchStart={cancelScrollRestore} onKeyDown={cancelScrollRestore}>
       <div className='cc-skillhub-shell'>
+        {props.tourStep === 'catalogue' && <AnchoredGuideLoupe anchorRef={navRef} selector="#skillhub-catalogue-tab"
+          step="library-catalogue" description="在能力库搜索或按分类找技能，添加前看一眼当前选中的助手。"
+          onNext={() => {
+            if (inCatalogue && addTarget) {
+              addTarget.button.scrollIntoView({ block: 'nearest' });
+              props.onTourStep('add');
+            } else props.onTourStep('added');
+          }} onDismiss={() => props.onTourStep('done')} />}
+        {props.tourStep === 'add' && <AnchoredGuideLoupe
+          target={inCatalogue ? addTarget?.button : null} anchorRef={navRef} selector={inCatalogue && addTarget ? 'svg' : '#skillhub-catalogue-tab'}
+          step="library-add" description={inCatalogue && addTarget ? `点加号，把「${addTarget.label}」加给「${addTarget.agent}」。` : '找到需要的能力后，点卡片上的加号添加。'}
+          onNext={() => props.onTourStep('added')} onDismiss={() => props.onTourStep('done')} />}
+        {props.tourStep === 'added' && <AnchoredGuideLoupe anchorRef={navRef} selector="#skillhub-added-tab"
+          step="library-added" description="在「已添加」查看当前助手有哪些能力。"
+          onDismiss={props.onTourFinish} />}
+        {!props.tourStep && inCatalogue && addTarget && <AnchoredGuideLoupe
+          anchorRef={guidePicker ? pickerRef : undefined} target={guidePicker ? null : addTarget.button}
+          selector={guidePicker ? '.cc-skillhub-agent-select-trigger .v3-custom-model-select-chevron' : 'svg'}
+          onNext={guidePicker ? () => {
+            setPastPicker(true);
+            addTarget.button.scrollIntoView({ block: 'nearest' });
+            addTarget.button.focus({ preventScroll: true });
+          } : undefined} onDismiss={addTarget.dismiss}
+          step={guidePicker ? 'skill-agent' : 'skill-add'} description={guidePicker
+            ? '选一位助手，为它添加能力。'
+            : `点加号，把「${addTarget.label}」加给「${addTarget.agent}」。`} />}
         {embedded && agentPickerContainer && createPortal(<AgentContext {...guardedProps} />, agentPickerContainer)}
         {!embedded && (
           <header className='cc-skillhub-header'>
@@ -166,6 +204,7 @@ export default function SkillHubContent(props) {
           </header>
         )}
         <SkillNavigation
+          navRef={navRef}
           {...guardedProps}
           activeSection={visibleSection}
           curatedOrder={curatedOrder}
@@ -210,12 +249,12 @@ export default function SkillHubContent(props) {
 }
 
 function AgentContext({
-  agentOptions, loadingBots, onSelectAgent, saving, selectedBotUID, sharingSkill, syncingWorkspace,
+  agentOptions, loadingBots, onSelectAgent, saving, selectedBotUID, sharingSkill, syncingWorkspace, pickerRef,
 }) {
   const disabled = loadingBots || agentOptions.length === 0 || Boolean(sharingSkill) || saving || syncingWorkspace;
   const totalUpdates = agentOptions.reduce((total, agent) => total + (agent.updateCount || 0), 0);
   return (
-    <div className='cc-skillhub-agent-context'>
+    <div className='cc-skillhub-agent-context' ref={pickerRef}>
       <label className='cc-skillhub-bot-picker'>
         <span className='cc-skillhub-agent-label'>
           <AssistantBadge size={15} aria-hidden='true' /> 当前 Agent
@@ -280,7 +319,7 @@ function AgentSelect({ agents, disabled, onChange, value }) {
 function SkillNavigation(props) {
   const { activeSection, addedCount, embedded, isLocalEnabled, categorySelect, onChangeSection, onRefreshDefinition, selectedBotUID, loadingDefinition, saving, sharingSkill } = props;
   return (
-    <nav className='cc-skillhub-navigation' aria-label='Agent 能力视图'>
+    <nav ref={props.navRef} className='cc-skillhub-navigation' aria-label='Agent 能力视图'>
       <div className='cc-skillhub-tabs-actions'>
         <SlidingSegments value={activeSection} className={`cc-skillhub-tabs${embedded ? ' cc-library-skill-sections' : ''}`} keyboardTabs role='tablist' aria-label='能力管理'>
           <button type='button' id='skillhub-added-tab' role='tab' aria-selected={activeSection === 'added'} aria-controls='skillhub-added-panel' className={activeSection === 'added' ? 'active' : ''} onClick={() => onChangeSection('added')}>
@@ -886,6 +925,12 @@ function Catalogue(props) {
     loadingLibraryLocalSkills,
   } = props;
   const { recommended } = props;
+  const [showAddTip, dismissAddTip] = useFirstUseTip('skill-add', props.categoryOwnerUID);
+  const targetAgent = props.agentOptions?.find(agent => String(agent.value) === String(props.selectedBotUID))?.label;
+  const attemptedSkill = useRef('');
+  useEffect(() => {
+    if (showAddTip && attemptedSkill.current && props.installedByID.has(attemptedSkill.current)) dismissAddTip();
+  }, [showAddTip, props.installedByID, dismissAddTip]);
   const completeSort = recommended ? props.embedded : props.sortOrders.catalogue !== 'time-desc' || Boolean(props.selectedCategory);
   const market = useMarketplaceCatalogue(skillSourceQuery(props.query || ''), { loadAll: completeSort, recommended });
   const needsCatalogueFallback = recommended && Boolean(market.state?.error) && !market.state?.skills;
@@ -908,6 +953,9 @@ function Catalogue(props) {
   });
   const loading = recommended ? market.checkingCapabilities || (market.enabled && (!market.state || market.state.loading))
     : (market.enabled ? Boolean(market.state?.loading) : loadingCatalogue) || loadingLibraryLocalSkills;
+  const guideAddAction = props.tourStep ? props.tourStep !== 'done' : showAddTip && !props.installedByID.size;
+  const tipSkill = guideAddAction && targetAgent && !props.isReadOnly && props.definitionReady && !market.cached
+    && librarySkills.find(skill => !props.installedByID.has(skill.skillId) && (!skill.isLocalSkill || skill.canBind));
   const empty = recommended && !search ? <EmptyState icon={<Sparkles size={21} />} title={props.selectedCategory ? '当前分类暂无推荐能力' : '暂无推荐能力'} copy={props.embedded ? '关闭推荐即可查看此范围内的全部能力。' : '可切换到「全部」浏览能力。'} />
       : <EmptyState icon={<Search size={21} />} title='没有找到匹配的能力' copy='换一个更宽泛的关键词再试试。' />;
   return (
@@ -927,7 +975,10 @@ function Catalogue(props) {
         <>
           {loading && <div className='cc-skillhub-library-status' role='status'><RefreshCw className='is-spinning' size={13} aria-hidden='true' /> {!recommended && completeSort ? '正在加载完整能力库以排序…' : '正在更新能力…'}</div>}
           <div className='cc-skillhub-grid'>
-            {librarySkills.map((skill) => <CatalogueCard key={skill.skillId} skill={skill} {...props} artwork={recommended ? recommendationArtwork.get(skill.skillId) : undefined} definitionReady={props.definitionReady && !market.cached} />)}
+            {librarySkills.map((skill) => <CatalogueCard key={skill.skillId} skill={skill} {...props}
+              targetAgent={targetAgent} showTip={skill === tipSkill} dismissTip={dismissAddTip}
+              onInstallSkill={item => { attemptedSkill.current = item.skillId; return props.onInstallSkill(item); }}
+              artwork={recommended ? recommendationArtwork.get(skill.skillId) : undefined} definitionReady={props.definitionReady && !market.cached} />)}
           </div>
         </>
       )}
@@ -976,7 +1027,7 @@ function SkillIllustration({ skill, category, artwork }) {
   </span>;
 }
 
-function CatalogueCard({ artwork, categoryOf, onSkillCategoryChange, definitionReady, installedByID, isReadOnly, language, onInstallSkill, saving, sharingSkill, skill, skillAction }) {
+function CatalogueCard({ artwork, categoryOf, onSkillCategoryChange, definitionReady, installedByID, isReadOnly, language, onInstallSkill, saving, sharingSkill, skill, skillAction, targetAgent, showTip, dismissTip, onGuideTarget }) {
   const { enabled: marketEnabled } = useMarketplace();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -989,6 +1040,12 @@ function CatalogueCard({ artwork, categoryOf, onSkillCategoryChange, definitionR
   const summary = marketEnabled && typeof skill.presentationSummary?.summary === 'string' ? skill.presentationSummary.summary : '';
   const localized = localizedSkillText({ ...skill, description: summary || skill.description }, language);
   const label = localized.name;
+  useLayoutEffect(() => {
+    if (showTip && !detailsOpen && !publishOpen && !saving && !sharingSkill) {
+      onGuideTarget({ button: actionRef.current, agent: targetAgent, label, dismiss: dismissTip });
+      return () => onGuideTarget(null);
+    }
+  }, [showTip, detailsOpen, publishOpen, saving, sharingSkill, onGuideTarget, targetAgent, label, dismissTip]);
   const installedReference = installedByID.get(skill.skillId) || null;
   const installed = Boolean(installedReference);
   const updatable = !isReadOnly && isSkillHubUpdateAvailable(installedReference, skill);
@@ -1030,11 +1087,11 @@ function CatalogueCard({ artwork, categoryOf, onSkillCategoryChange, definitionR
             disabled={!definitionReady || (installed && !updatable) || unavailable || saving || Boolean(sharingSkill)}
             title={unavailable
               ? '此能力暂时不能同步'
-              : updatable ? `更新到 ${formatSkillHubVersion(skill.latestVersion)}` : `${actionLabel} ${label}`}
+              : updatable ? `更新到 ${formatSkillHubVersion(skill.latestVersion)}` : targetAgent && !installed ? `把「${label}」添加给「${targetAgent}」` : `${actionLabel} ${label}`}
             onClick={() => skill.isLocalSkill && !skill.canBind ? setPublishOpen(true) : onInstallSkill(skill)}
           >
             {adding || sharing ? <RefreshCw className='is-spinning' size={14} aria-hidden='true' /> : <ActionIcon size={14} aria-hidden='true' />}
-            <span className='cc-visually-hidden'>{actionLabel}</span>
+            <span className={installed && !updatable ? undefined : 'cc-visually-hidden'}>{actionLabel}</span>
           </button>}
         </div>
       </div>

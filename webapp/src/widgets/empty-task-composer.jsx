@@ -5,6 +5,7 @@ import { CircleAlert, Image, Smartphone } from 'lucide-react';
 import { FileText, Plus, X } from './desktop-icons';
 import { api } from '../api';
 import { insertTranscriptAtSelection } from '../utils/composer-transcript';
+import { taskAgentName } from '../utils/empty-task-greeting';
 import { readLastTaskAgent, rememberLastTaskAgent } from '../utils/agent-task-topic';
 import {
   invalidateComposerDraftRevision,
@@ -614,7 +615,7 @@ export default function EmptyTaskComposer({
   }, [hasDraftPayload, onSelectedAgentChange, selectedAgent]);
 
   const selectedAgentName = selectedAgent
-    ? (selectedAgent.display_name || selectedAgent.username || 'Agent')
+    ? taskAgentName(selectedAgent)
     : (agentsLoading ? '正在加载 Agent' : '选择 Agent');
 
   const syncPhoneUploads = useCallback(async ({ final = false } = {}) => {
@@ -1106,7 +1107,7 @@ export default function EmptyTaskComposer({
       )}
       {agents.map((agent, index) => {
         const key = agentKey(agent);
-        const name = agent.display_name || agent.username || 'Agent';
+        const name = taskAgentName(agent);
         const selected = key === String(selectedAgentId || '');
         return (
           <button

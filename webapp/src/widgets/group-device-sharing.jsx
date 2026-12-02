@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import CustomSelect from './custom-select';
+import { AnchoredGuideLoupe } from './guide-loupe';
+import useFirstUseTip from '../utils/use-first-use-tip';
 import SlidingSegments from './sliding-segments';
 import LoadingState from './loading-state';
 import useDialogBehavior from '../utils/use-dialog-behavior';
@@ -16,6 +18,9 @@ const READ_ERROR = '暂时无法读取设备状态，请刷新重试。';
 export default function GroupDeviceSharing({ topicId, embedded = false, onOpen }) {
   const [open, setOpen] = useState(embedded);
   const [data, setData] = useState(null);
+  const [guideAvailable, dismissGuide] = useFirstUseTip('group-device', data?.actor_uid);
+  const shareTabRef = useRef(null);
+  const membersRef = useRef(null);
   const [botId, setBotId] = useState(null);
   const [sharingOpen, setSharingOpen] = useState(false);
   const sharingId = useId();
@@ -105,6 +110,7 @@ export default function GroupDeviceSharing({ topicId, embedded = false, onOpen }
   });
 
   const stageShare = (device, person, checked) => {
+    dismissGuide();
     const key = `${device.deviceId}/${person.user_id}`;
     const share = data.shares.find(item => item.owner_uid === data.actor_uid && item.grantee_uid === person.user_id && item.device_id === device.deviceId);
     setShareDrafts(previous => {
@@ -115,6 +121,7 @@ export default function GroupDeviceSharing({ topicId, embedded = false, onOpen }
     });
   };
   const stageDefault = (device, bot, snapshot) => {
+    dismissGuide();
     setDefaultDrafts(previous => {
       const next = { ...previous };
       if (device ? snapshot.status !== 'automatic' && snapshot.selected_device_id === device.deviceId && Number(snapshot.selected_owner_uid || data.actor_uid) === ownerUid(device) : !snapshot.selected_device_id) delete next[bot.user_id];
@@ -153,6 +160,7 @@ export default function GroupDeviceSharing({ topicId, embedded = false, onOpen }
       }
       if (!current()) return;
       setError(noticePending ? '设置已保存，对话提示暂未确认，请刷新对话核对。' : '');
+      dismissGuide();
       await load();
     } catch {
       if (current()) {
@@ -183,15 +191,20 @@ export default function GroupDeviceSharing({ topicId, embedded = false, onOpen }
   const snapshot = bot && data.snapshots[data.bots.indexOf(bot)];
   const draft = bot && defaultDrafts[bot.user_id];
   const blocked = busy || needsRefresh;
+  const showGuide = guideAvailable && !blocked && !error && !invalidShareScope && !data?.sharingUnavailable
+    && people.length > 0 && data?.ownDevices.length > 0;
   const deviceLabel = device => device.displayName || device.deviceId;
   const deviceName = device => devices.some(other => deviceKey(other) !== deviceKey(device) && deviceLabel(other) === deviceLabel(device))
     ? `${deviceLabel(device)} · ${device.deviceId}` : deviceLabel(device);
+  const guideDescription = sharingOpen
+    ? '选好成员，点「确认」后授权生效。'
+    : '在这里管理谁可以使用你的电脑。';
   const content = <>
     {!embedded && <header><h2>设备与授权</h2><button type="button" aria-label="关闭" disabled={busy} onClick={() => { setOpen(false); clearDrafts(); }}><X size={18} /></button></header>}
     <div className="cc-group-device-heading">
       <SlidingSegments className="cc-group-device-tabs" role="tablist" aria-label="设备与授权" keyboardTabs value={sharingOpen}>
         {['助手设备', '成员授权'].map((label, index) => (
-          <button key={label} type="button" role="tab" id={`${sharingId}-tab-${index}`}
+          <button key={label} ref={index === 1 ? shareTabRef : undefined} type="button" role="tab" id={`${sharingId}-tab-${index}`}
             aria-selected={sharingOpen === Boolean(index)} aria-controls={sharingId} onClick={() => setSharingOpen(Boolean(index))}>{label}</button>
         ))}
       </SlidingSegments>
@@ -227,8 +240,9 @@ export default function GroupDeviceSharing({ topicId, embedded = false, onOpen }
         </fieldset>
         {snapshot.status === 'unavailable' && <p role="status">已选设备不可用</p>}
         {snapshot.status === 'bot_unavailable' && <p role="status">暂时无法读取这位助手的设备</p>}
+        {draft && <p className="cc-device-note" aria-live="polite">确认后，{memberName(bot)} 在本群的设备操作将使用{draft.device ? `「${deviceName(draft.device)}」` : '云端环境'}。</p>}
       </> : <p>群内暂无助手</p>)}
-      {sharingOpen && <div className="cc-group-device-shares">
+      {sharingOpen && <div className="cc-group-device-shares" ref={membersRef}>
         {data.sharingUnavailable ? <p role="status">共享暂不可用</p>
           : !people.length ? <p>群内没有其他成员可授权</p>
           : !data.ownDevices.length ? <p>尚未连接自己的电脑</p>
@@ -242,6 +256,7 @@ export default function GroupDeviceSharing({ topicId, embedded = false, onOpen }
                   checked={change?.checked ?? (share?.status === 'active')} disabled={blocked}
                   onChange={event => stageShare(device, person, event.target.checked)} />
                 <span>{memberName(person)}</span>
+                {change && <small>{change.checked ? '确认后可在本群使用' : '确认后撤销授权'}</small>}
               </label>;
             })}
           </fieldset>)}
@@ -253,6 +268,10 @@ export default function GroupDeviceSharing({ topicId, embedded = false, onOpen }
       <button type="button" className="oc-btn oc-btn-default" disabled={!pendingCount || busy} onClick={clearDrafts}>取消更改</button>
       <button type="button" className="oc-btn oc-btn-primary" disabled={!pendingCount || blocked || invalidShareScope} onClick={() => void confirm()}>确认</button>
     </div>
+    {showGuide && <AnchoredGuideLoupe anchorRef={sharingOpen ? membersRef : shareTabRef}
+      selector={sharingOpen ? 'input[type="checkbox"]:enabled' : undefined}
+      onNext={!sharingOpen ? () => setSharingOpen(true) : undefined} onDismiss={dismissGuide}
+      step={sharingOpen ? 'group-members' : 'group-access'} description={guideDescription} />}
   </>;
   if (embedded) return <section className="cc-group-devices">{content}</section>;
   return <>
