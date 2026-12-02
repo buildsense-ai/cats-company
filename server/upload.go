@@ -94,6 +94,16 @@ func isAllowedImageContentType(contentType string) bool {
 
 const apkUploadMimeType = "application/vnd.android.package-archive"
 
+// Some clients append a copy number after the APK extension.
+var apkDuplicateSuffixPattern = regexp.MustCompile(`(?i)\.apk((?:\.[0-9]+)+| *\([0-9]+\))$`)
+
+func uploadFileExtension(name string) string {
+	if apkDuplicateSuffixPattern.MatchString(name) {
+		return ".apk"
+	}
+	return strings.ToLower(filepath.Ext(name))
+}
+
 // Allowed file extensions (whitelist)
 var allowedFileExts = map[string]bool{
 	".txt": true, ".pdf": true, ".doc": true, ".docx": true,
@@ -219,7 +229,7 @@ func (h *UploadHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	// Validate file extension
-	ext := strings.ToLower(filepath.Ext(header.Filename))
+	ext := uploadFileExtension(header.Filename)
 	if isImageUpload && !allowedImageExts[ext] {
 		writeUploadJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid image type"})
 		return
@@ -440,7 +450,7 @@ func (h *UploadHandler) handleMobileUploadFile(w http.ResponseWriter, r *http.Re
 	}
 	defer file.Close()
 
-	ext := strings.ToLower(filepath.Ext(header.Filename))
+	ext := uploadFileExtension(header.Filename)
 	if isImageUpload && !allowedImageExts[ext] {
 		writeUploadJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid image type"})
 		return
@@ -1065,6 +1075,9 @@ func uploadDownloadName(name, storedName string) string {
 		return storedName
 	}
 	ext := filepath.Ext(storedName)
+	if strings.EqualFold(ext, ".apk") {
+		name = apkDuplicateSuffixPattern.ReplaceAllString(name, "${1}"+ext)
+	}
 	if !strings.EqualFold(filepath.Ext(name), ext) {
 		name += ext
 	}
@@ -1231,7 +1244,7 @@ func (h *UploadHandler) receiveRawUpload(
 		writeUploadMetadataInvalid(w)
 		return uploadPayload{}, false
 	}
-	ext := strings.ToLower(filepath.Ext(fileName))
+	ext := uploadFileExtension(fileName)
 	if isImageUpload && !allowedImageExts[ext] {
 		writeUploadJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid image type"})
 		return uploadPayload{}, false

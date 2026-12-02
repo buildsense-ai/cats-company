@@ -85,64 +85,115 @@ func TestHandleUploadAndDownloadAPK(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := archive.Bytes()
-	const fileName = "example.APK"
 	const apkMIME = "application/vnd.android.package-archive"
-	for _, transport := range []string{"multipart-local", "raw-remote"} {
-		t.Run(transport, func(t *testing.T) {
+	names := []struct{ upload, download string }{
+		{"example.APK", "example.APK"},
+		{"应用 (1).apk", "应用 (1).apk"},
+		{"应用.apk.1", "应用.1.apk"},
+		{"example.APK.001.2", "example.001.2.apk"},
+		{"example.apk(2)", "example(2).apk"},
+		{"example.apk (3)", "example (3).apk"},
+		{"example.apk.1.exe", ""},
+		{"example.apk.tmp", ""},
+		{"example.apk(test)", ""},
+		{"example.zip.1", ""},
+		{"example.apks", ""},
+		{"example.xapk", ""},
+		{"example.apkm", ""},
+		{"example.aab", ""},
+	}
+	for _, transport := range []struct {
+		name        string
+		raw, mobile bool
+	}{
+		{"chat-multipart-local", false, false},
+		{"chat-raw-remote", true, false},
+		{"mobile-multipart-local", false, true},
+		{"mobile-raw-remote", true, true},
+	} {
+		t.Run(transport.name, func(t *testing.T) {
 			handler := NewUploadHandler(t.TempDir(), "/uploads")
-			const target = "/api/upload?type=file"
-			var req *http.Request
-			if transport == "raw-remote" {
+			if transport.raw {
 				storage := newMemoryUploadStorage()
 				storage.localFallback = false
 				handler.SetStorage(storage)
-				req = httptest.NewRequest(http.MethodPost, target+"&raw=1", bytes.NewReader(content))
-				req.Header.Set("Content-Type", "application/octet-stream")
-				req.Header.Set(rawUploadFileNameHeader, url.PathEscape(fileName))
-				req.Header.Set(rawUploadFileSizeHeader, fmt.Sprint(len(content)))
-			} else {
-				req = buildUploadRequestWithPartContentType(t, target, fileName, "application/zip", content)
 			}
-			response := httptest.NewRecorder()
-			handler.HandleUpload(response, req)
-			if response.Code != http.StatusOK {
-				t.Fatalf("upload status=%d body=%s", response.Code, response.Body.String())
-			}
-			var payload uploadPayload
-			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
-				t.Fatal(err)
-			}
-			if payload.Name != fileName || payload.Type != "file" || payload.MimeType != apkMIME ||
-				payload.Size != int64(len(content)) || !strings.HasSuffix(payload.FileKey, ".apk") ||
-				payload.URL != "/uploads/files/"+payload.FileKey {
-				t.Fatalf("unexpected upload metadata: %+v", payload)
-			}
-
-			for _, download := range []struct{ query, name string }{
-				{"", payload.FileKey},
-				{"?download=1&name=" + url.QueryEscape(payload.Name), payload.Name},
-			} {
+			target := "/api/upload"
+			upload := handler.HandleUpload
+			if transport.mobile {
+				const sessionPath = "/api/mobile-upload/sessions"
 				response := httptest.NewRecorder()
-				handler.HandleServeFile(response, httptest.NewRequest(http.MethodGet, payload.URL+download.query, nil))
-				if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), content) {
-					t.Fatalf("download changed: status=%d", response.Code)
+				handler.HandleMobileUploadSession(response, httptest.NewRequest(http.MethodPost, sessionPath, strings.NewReader(`{"topic":"p2p_1_2"}`)))
+				var session struct {
+					UploadURL string `json:"api_upload_url"`
 				}
-				if got := response.Header().Get("Content-Type"); got != apkMIME {
-					t.Fatalf("Content-Type = %q, want %q", got, apkMIME)
+				if err := json.Unmarshal(response.Body.Bytes(), &session); err != nil || response.Code != http.StatusOK || session.UploadURL == "" {
+					t.Fatalf("create mobile session: status=%d body=%s", response.Code, response.Body)
 				}
-				if got := response.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-					t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
-				}
-				disposition, params, err := mime.ParseMediaType(response.Header().Get("Content-Disposition"))
-				if err != nil || disposition != "attachment" || params["filename"] != download.name {
-					t.Fatalf("download disposition = %q, want attachment named %q", response.Header().Get("Content-Disposition"), download.name)
-				}
+				target = session.UploadURL
+				upload = handler.HandleMobileUploadSession
 			}
+			target += "?type=file"
+			for _, name := range names {
+				t.Run(name.upload, func(t *testing.T) {
+					var req *http.Request
+					if transport.raw {
+						req = httptest.NewRequest(http.MethodPost, target+"&raw=1", bytes.NewReader(content))
+						req.Header.Set("Content-Type", "application/octet-stream")
+						req.Header.Set(rawUploadFileNameHeader, url.PathEscape(name.upload))
+						req.Header.Set(rawUploadFileSizeHeader, fmt.Sprint(len(content)))
+					} else {
+						req = buildUploadRequestWithPartContentType(t, target, name.upload, "application/zip", content)
+					}
+					response := httptest.NewRecorder()
+					upload(response, req)
+					if name.download == "" {
+						var rejection struct{ Error string }
+						if err := json.Unmarshal(response.Body.Bytes(), &rejection); err != nil || response.Code != http.StatusBadRequest || rejection.Error != "file type not allowed" {
+							t.Fatalf("want file type rejection, got status=%d body=%s", response.Code, response.Body)
+						}
+						return
+					}
+					if response.Code != http.StatusOK {
+						t.Fatalf("upload status=%d body=%s", response.Code, response.Body)
+					}
+					var payload uploadPayload
+					if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+						t.Fatal(err)
+					}
+					if payload.Name != name.upload || payload.Type != "file" || payload.MimeType != apkMIME ||
+						payload.Size != int64(len(content)) || filepath.Ext(payload.FileKey) != ".apk" ||
+						!uploadFileNamePattern.MatchString(payload.FileKey) || payload.URL != "/uploads/files/"+payload.FileKey {
+						t.Fatalf("unexpected upload metadata: %+v", payload)
+					}
 
-			preview := httptest.NewRecorder()
-			handler.HandleServeFile(preview, httptest.NewRequest(http.MethodGet, payload.URL+"?preview=1", nil))
-			if preview.Code != http.StatusNotFound {
-				t.Fatalf("preview status = %d, want 404", preview.Code)
+					for _, download := range []struct{ query, name string }{
+						{"", payload.FileKey},
+						{"?download=1&name=" + url.QueryEscape(payload.Name), name.download},
+					} {
+						response := httptest.NewRecorder()
+						handler.HandleServeFile(response, httptest.NewRequest(http.MethodGet, payload.URL+download.query, nil))
+						if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), content) {
+							t.Fatalf("download changed: status=%d", response.Code)
+						}
+						if got := response.Header().Get("Content-Type"); got != apkMIME {
+							t.Fatalf("Content-Type = %q, want %q", got, apkMIME)
+						}
+						if got := response.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+							t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+						}
+						disposition, params, err := mime.ParseMediaType(response.Header().Get("Content-Disposition"))
+						if err != nil || disposition != "attachment" || params["filename"] != download.name {
+							t.Fatalf("download disposition = %q, want attachment named %q", response.Header().Get("Content-Disposition"), download.name)
+						}
+					}
+
+					preview := httptest.NewRecorder()
+					handler.HandleServeFile(preview, httptest.NewRequest(http.MethodGet, payload.URL+"?preview=1", nil))
+					if preview.Code != http.StatusNotFound {
+						t.Fatalf("preview status = %d, want 404", preview.Code)
+					}
+				})
 			}
 		})
 	}
