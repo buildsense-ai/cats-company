@@ -37,6 +37,25 @@ type ComputeTaskQueueExpiryStore interface {
 	ExpireQueuedComputeTasks(ctx context.Context, cutoff time.Time, limit int) (int, error)
 }
 
+// ComputeTaskStall is one active task whose worker stopped reporting progress.
+// It is evidence for the stall watch, not a task state: nothing here changes the
+// caller-visible lifecycle unless the watch can safely requeue the task.
+type ComputeTaskStall struct {
+	ID       string
+	UID      int64
+	Phase    string
+	HasNodes bool
+}
+
+// ComputeTaskStallStore is optional: it finds active tasks whose lease expired
+// without any progress update, and requeues the ones that never reached Slurm.
+// A running job is never requeued: its confirmed_at is already older than the
+// queue deadline, so a requeue would cancel a job that is still doing work.
+type ComputeTaskStallStore interface {
+	ListStalledComputeTasks(ctx context.Context, cutoff time.Time, limit int) ([]ComputeTaskStall, error)
+	RequeueStalledComputeTask(ctx context.Context, id string, cutoff, now time.Time) (bool, error)
+}
+
 var (
 	ErrComputeTaskNotFound = errors.New("compute task not found")
 	ErrComputeTaskConflict = errors.New("compute task state changed")
