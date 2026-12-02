@@ -63,6 +63,7 @@ export default function ProfileEditor({
   onOpenDownload,
   onOpenDesktopConnect,
   onOpenOnboardingGuide,
+  onboardingGuideLabel = '新手指引',
   onOpenAgentManager,
   onAddAssistant,
   onLogout,
@@ -291,7 +292,7 @@ export default function ProfileEditor({
                   {onOpenOnboardingGuide && (
                     <button type="button" onClick={() => openMobileDestination(onOpenOnboardingGuide)}>
                       <span className="oc-profile-mobile-home-icon" aria-hidden="true"><BookOpen size={24} /></span>
-                      <span>新手指引</span>
+                      <span>{onboardingGuideLabel}</span>
                       <ChevronRight size={21} aria-hidden="true" />
                     </button>
                   )}

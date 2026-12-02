@@ -44,7 +44,7 @@ function PromptStatus({ state }) {
   );
 }
 
-export default function AgentSystemPromptCard({ agent, onAvatarApplied }) {
+export default function AgentSystemPromptCard({ agent, onAvatarApplied, renderEntry }) {
   const feedback = useFeedback();
   const uid = agentUID(agent);
   const [remote, setRemote] = useState(null);
@@ -335,7 +335,15 @@ export default function AgentSystemPromptCard({ agent, onAvatarApplied }) {
   const modeLabel = savedPrompt.selected === 'custom' ? savedPriority?.label || '自定义设定' : '默认设定';
 
   return (
-    <section className="cc-agent-behavior-card" aria-labelledby="cc-agent-behavior-title">
+    <section className={renderEntry ? undefined : 'cc-agent-behavior-card'} aria-labelledby={renderEntry ? undefined : 'cc-agent-behavior-title'}>
+      {renderEntry ? renderEntry({
+        disabled: loading || saving,
+        ready: Boolean(remote?.configured && !loading && !saving && !error),
+        editorOpen,
+        customized: savedPrompt.selected === 'custom',
+        error,
+        onClick: remote?.configured ? openEditor : () => loadPrompt(),
+      }) : <>
       <div className="cc-agent-behavior-heading">
         <div className="cc-agent-behavior-icon" aria-hidden="true"><FileText size={18} /></div>
         <div className="cc-agent-behavior-copy">
@@ -395,6 +403,7 @@ export default function AgentSystemPromptCard({ agent, onAvatarApplied }) {
         </div>
       )}
 
+      </>}
       {editorOpen && typeof document !== 'undefined' && createPortal(
         <div
           className="oc-modal-overlay cc-agent-prompt-editor-overlay"

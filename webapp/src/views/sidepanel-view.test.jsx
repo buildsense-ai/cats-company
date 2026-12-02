@@ -866,6 +866,42 @@ describe('ChatListView sidebar sections', () => {
     expect(api.getConversations.mock.calls.length).toBeGreaterThan(fetches);
   });
 
+  it.each(['typing', 'stream'])('shows live agent %s until the reply arrives without a task receipt', async kind => {
+    const topic = 'grp_147';
+    api.getConversations.mockResolvedValue({ conversations: [{
+      id: topic, name: 'PPT', is_group: true, is_agent_task: true, agent_ids: [42],
+    }] });
+    await mount({ activeTopic: topic });
+    const working = () => container.querySelector('[aria-label="任务进行中"]');
+    await act(async () => wsHandler({ info: { topic, what: 'kp', from: 'usr88' } }));
+    expect(working()).toBeNull();
+    await act(async () => wsHandler(kind === 'typing'
+      ? { info: { topic, what: 'kp', from: 'usr42' } }
+      : { data: { topic, from: 'usr42', type: 'stream_delta', content: '正', metadata: { stream_id: 'reply' } } }));
+    expect(working()).toBeTruthy();
+    await act(async () => wsHandler({ data: { topic, from: 'usr42', seq: 20, type: 'text', content: '好了', metadata: { stream_id: 'reply' } } }));
+    expect(working()).toBeNull();
+    expect(container.querySelector('[aria-label="任务已完成"]')).toBeNull();
+  });
+
+  it('retires transient reply activity on cancellation or silence without marking a task complete', async () => {
+    vi.useFakeTimers();
+    const topic = 'p2p_7_42';
+    api.getConversations.mockResolvedValue({ conversations: [{ id: topic, friend_id: 42, is_bot: true, name: 'PPT' }] });
+    await mount();
+    const delta = { topic, from: 'usr42', type: 'stream_delta', content: '好', metadata: { stream_id: 's1' } };
+    await act(async () => {
+      wsHandler({ data: delta });
+      wsHandler({ data: { ...delta, type: 'stream_cancel' } });
+    });
+    expect(container.querySelector('[aria-label="任务进行中"]')).toBeNull();
+    await act(async () => wsHandler({ info: { topic, what: 'kp', from: 'usr42' } }));
+    expect(container.querySelector('[aria-label="任务进行中"]')).toBeTruthy();
+    await act(async () => vi.advanceTimersByTime(31_000));
+    expect(container.querySelector('[aria-label="任务进行中"]')).toBeNull();
+    expect(container.querySelector('[aria-label="任务已完成"]')).toBeNull();
+  });
+
   it('shows unread friend dots while contacts are collapsed and clears them after opening the friend', async () => {
     api.getFriends.mockResolvedValue({
       friends: [{ id: 8, username: 'alice', display_name: 'Alice', topic_id: 'p2p_7_8' }],

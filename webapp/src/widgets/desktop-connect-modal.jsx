@@ -5,6 +5,7 @@ import PwaDownloadLink from './pwa-download-link';
 import LoadingState from './loading-state';
 import useDialogBehavior from '../utils/use-dialog-behavior';
 import ConversationDevicePicker from './conversation-device-picker';
+import { AnchoredGuideLoupe } from './guide-loupe';
 import GroupDeviceSharing from './group-device-sharing';
 import {
   FALLBACK_RELEASE_VERSION,
@@ -83,10 +84,12 @@ function openDesktopDeepLink(href) {
 export default function DesktopConnectModal({
   userId, onClose, onConnected, onStatusChange, initialMode = 'connect',
   topicId = '', activeAgent = null, draftDeviceId = '', onDraftDeviceChange, returnFocusRef,
+  guidedVisit = false,
 }) {
   const task = initialMode === 'computers';
   const group = initialMode === 'group-devices';
   const [connecting, setConnecting] = useState(false);
+  const [deviceTourStep, setDeviceTourStep] = useState(guidedVisit ? 'environment' : null);
   const modalRef = useRef(null);
   const headingRef = useRef(null);
   const connectButtonRef = useRef(null);
@@ -117,9 +120,12 @@ export default function DesktopConnectModal({
         <div data-loading-region="" className="catsco-connect-body">
           {group ? <GroupDeviceSharing key={topicId} topicId={topicId} embedded />
             : task && !connecting ? <ConversationDevicePicker userId={userId} topicId={topicId} activeAgent={activeAgent}
+              tourStep={deviceTourStep} onTourStep={setDeviceTourStep} onTourFinish={onClose} connectButtonRef={connectButtonRef}
               embedded groupSharing={false} draftDeviceId={draftDeviceId} onDraftDeviceChange={onDraftDeviceChange} onConfirmed={onClose}
               connectButton={<button ref={connectButtonRef} className="oc-btn oc-btn-default" type="button" onClick={() => setConnecting(true)}>连接本机</button>} />
             : <DesktopConnectionBody userId={userId} initialMode={initialMode} onStatusChange={onStatusChange}
+              guidedVisit={guidedVisit && connecting && deviceTourStep !== 'skipped'}
+              onTourFinish={onClose}
               onConnected={task ? (device) => { setConnecting(false); onConnected?.(device); } : onConnected} />}
         </div>
       </div>
@@ -127,7 +133,9 @@ export default function DesktopConnectModal({
   );
 }
 
-function DesktopConnectionBody({ userId, initialMode, onStatusChange, onConnected }) {
+function DesktopConnectionBody({ userId, initialMode, onStatusChange, onConnected, guidedVisit, onTourFinish }) {
+  const launchRef = useRef(null);
+  const [launchGuide, setLaunchGuide] = useState(guidedVisit);
   const computersMode = initialMode === 'computers';
   const [state, setState] = useState('idle');
   const [error, setError] = useState('');
@@ -621,7 +629,9 @@ function DesktopConnectionBody({ userId, initialMode, onStatusChange, onConnecte
       )}
 
       <div className="catsco-connect-actions">
-        <button className={`oc-btn ${computersMode ? 'oc-btn-default' : 'oc-btn-primary'}`} type="button" onClick={startConnect} disabled={busy}>
+        {launchGuide && !busy && <AnchoredGuideLoupe anchorRef={launchRef} step="device-launch"
+          description="已安装就打开桌面端连接，首次使用可以先下载。" onDismiss={onTourFinish} />}
+        <button ref={launchRef} className={`oc-btn ${computersMode ? 'oc-btn-default' : 'oc-btn-primary'}`} type="button" onClick={() => { setLaunchGuide(false); startConnect(); }} disabled={busy}>
           {busy && <Loader2 className="catsco-spin" size={16} />}
           {busy ? '等待连接...' : connectionReady ? '重新打开本机' : '打开 CatsCo 桌面端'}
         </button>

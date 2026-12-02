@@ -214,7 +214,7 @@ export default function IdentityOnboarding({ initialName = '', onComplete }) {
     event.preventDefault();
     const displayName = name.trim();
     if (!displayName) {
-      setError('请输入一个名字');
+      setError('请输入账号昵称');
       inputRef.current?.focus();
       return;
     }
@@ -223,7 +223,7 @@ export default function IdentityOnboarding({ initialName = '', onComplete }) {
     try {
       await onComplete(displayName);
     } catch (submitError) {
-      setError(submitError?.message || '名字保存失败，请重试');
+      setError(submitError?.message || '昵称保存失败，请重试');
       setSubmitting(false);
     }
   };
@@ -237,7 +237,7 @@ export default function IdentityOnboarding({ initialName = '', onComplete }) {
 
       <section className="cc-identity-onboarding__content" aria-labelledby="identity-onboarding-title">
         <header className="cc-identity-onboarding__intro">
-          <h1 id="identity-onboarding-title">怎么称呼你？</h1>
+          <h1 id="identity-onboarding-title">设置账号昵称</h1>
         </header>
         <div className="cc-identity-onboarding__stage">
           <IdentityCat name={name} />
@@ -246,7 +246,7 @@ export default function IdentityOnboarding({ initialName = '', onComplete }) {
         <form className="cc-identity-onboarding__form" onSubmit={handleSubmit}>
           <div className="cc-identity-onboarding__field">
             <div className="cc-identity-onboarding__field-header">
-              <label htmlFor="catsco-display-name">你的名字</label>
+              <label htmlFor="catsco-display-name">你在 CatsCo 显示的名字</label>
               <span className="cc-identity-onboarding__counter">{name.length}/32</span>
             </div>
             <input
@@ -256,7 +256,7 @@ export default function IdentityOnboarding({ initialName = '', onComplete }) {
               type="text"
               autoComplete="nickname"
               maxLength={32}
-              placeholder="输入名字…"
+              placeholder="输入昵称…"
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
