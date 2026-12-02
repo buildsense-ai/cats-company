@@ -90,10 +90,11 @@ export function AuthView({
   onRegister,
 }) {
   const [username, setUsername] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [code, setCode] = useState('');
-  const [planInviteCode, setPlanInviteCode] = useState('');
+  const firstVisitDemo = import.meta.env.DEV && import.meta.env.MODE === 'first-visit' && mode === 'register';
+  const [email, setEmail] = useState(firstVisitDemo ? 'guest@example.com' : '');
+  const [password, setPassword] = useState(firstVisitDemo ? 'try-catsco' : '');
+  const [code, setCode] = useState(firstVisitDemo ? '123456' : '');
+  const [planInviteCode, setPlanInviteCode] = useState(firstVisitDemo ? 'XIAOBA' : '');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
@@ -124,7 +125,7 @@ export function AuthView({
       setCodeSent(true);
       setCountdown(60);
       setError('');
-      setSentHint('验证码已发送，请使用最新邮件中的验证码（旧验证码将失效）');
+      setSentHint(firstVisitDemo ? '本地体验验证码为 123456' : '验证码已发送，请使用最新邮件中的验证码（旧验证码将失效）');
     } catch (err) {
       // A 429 carries how long the bucket needs; mirror it in the button
       // countdown so the user does not keep clicking into the same rejection.
@@ -201,6 +202,7 @@ export function AuthView({
         <span className="oc-auth-wordmark">CatsCo</span>
       </div>
       {error && <InlineFeedback tone="error" className="oc-auth-feedback">{error}</InlineFeedback>}
+      {firstVisitDemo && <p className="oc-settings-secondary">本地体验资料已填好，点「注册」开始。</p>}
 
       {mode === 'login' ? (
         <>
@@ -300,7 +302,7 @@ export function AuthView({
           </span>
         )}
       </div>
-      {import.meta.env.DEV && mode === 'register'
+      {import.meta.env.DEV && !firstVisitDemo && mode === 'register'
         && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname) && (
           <div className="oc-auth-link">
             <a href="/__dev/onboarding">本地测试：体验注册后引导</a>

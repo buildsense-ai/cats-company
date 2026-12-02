@@ -461,15 +461,18 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
           ) : customEditorOpen ? (
             <form className="v3-custom-model-editor" onSubmit={saveCustomModel}>
               <div className="v3-custom-model-heading">
-                <span><Settings2 size={15} /> 自定义模型</span>
                 <button
                   type="button"
                   aria-label="返回模型列表"
                   title="返回模型列表"
-                  onClick={() => setCustomEditorOpen(false)}
+                  onClick={() => {
+                    setCustomEditorOpen(false);
+                    requestAnimationFrame(() => menuRef.current?.querySelector('.v3-custom-model-entry')?.focus());
+                  }}
                 >
                   <ArrowLeft size={16} aria-hidden="true" />
                 </button>
+                <span>自定义模型</span>
               </div>
               <div className="v3-custom-model-field">
                 <span>API 协议</span>

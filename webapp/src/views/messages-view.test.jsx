@@ -5066,6 +5066,8 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
       wsHandler({ info: { topic: 'grp_81', what: 'kp', from: 'usr42' } });
     });
+    expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
+    expect(container.querySelector('.v3-peer-typing')).toBeNull();
     await publishTaskStatus('grp_81', 42);
 
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();

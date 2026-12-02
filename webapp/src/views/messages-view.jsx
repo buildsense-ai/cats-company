@@ -62,6 +62,9 @@ import {
   writeComposerPhoneUploadSession,
 } from '../utils/composer-draft-storage';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
+import useFirstUseTip from '../utils/use-first-use-tip';
+import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
+import { GripHorizontal } from 'lucide-react';
 import {
   emptyArtifactPanelEntry,
   forgetArtifactPanel,
@@ -971,7 +974,8 @@ export default function MessagesView({
   const [pendingAttachments, setPendingAttachments] = useState([]);
   const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
-  const [peerTyping, setPeerTyping] = useState(false);
+  const [typingPeerUid, setTypingPeerUid] = useState(null);
+  const peerTyping = typingPeerUid !== null;
   const [runtimePlan, setRuntimePlan] = useState(null);
   const [members, setMembers] = useState([]);
   const [groupInfo, setGroupInfo] = useState(null);
@@ -988,6 +992,8 @@ export default function MessagesView({
   const [previewContextOpen, setPreviewContextOpen] = useState(false);
   const [previewComposerMinimized, setPreviewComposerMinimized] = useState(false);
   const [previewComposerActive, setPreviewComposerActive] = useState(false);
+  const [dockTipAvailable, dismissDockTip] = useFirstUseTip('app-dock', user?.uid);
+  const [dockGuideTarget, setDockGuideTarget] = useState(null);
   const [previewContextPlacement, setPreviewContextPlacement] = useState('above');
   const [previewDockPoint, setPreviewDockPoint] = useState(null);
   const [previewDockPlacement, setPreviewDockPlacement] = useState(DEFAULT_PREVIEW_DOCK_PLACEMENT);
@@ -3350,7 +3356,7 @@ export default function MessagesView({
     setPendingAttachments(attachmentDraft);
     setIsDragActive(false);
     dragDepthRef.current = 0;
-    setPeerTyping(false);
+    setTypingPeerUid(null);
     setShowMentionPicker(false);
     setMentionFilter('');
     setMentionActiveIndex(0);
@@ -3725,7 +3731,7 @@ export default function MessagesView({
           clearRuntimePlan();
           clearLiveWorking();
           clearTimeout(peerTypingTimer.current);
-          setPeerTyping(false);
+          setTypingPeerUid(null);
           setAwaitingAgentReply(false);
           return;
         }
@@ -3818,7 +3824,7 @@ export default function MessagesView({
           clearRuntimePlan();
           clearLiveWorking();
           clearTimeout(peerTypingTimer.current);
-          setPeerTyping(false);
+          setTypingPeerUid(null);
           setAwaitingAgentReply(false);
         }
         updateTopicSeq(topic, serverMsg.id);
@@ -3886,9 +3892,9 @@ export default function MessagesView({
         if (!sameUID(fromUid, user.uid)) {
           markConversationActivity(fromUid);
           setConversationConnection('connected');
-          setPeerTyping(true);
+          setTypingPeerUid(fromUid);
           clearTimeout(peerTypingTimer.current);
-          peerTypingTimer.current = setTimeout(() => setPeerTyping(false), TYPING_TIMEOUT_MS);
+          peerTypingTimer.current = setTimeout(() => setTypingPeerUid(null), TYPING_TIMEOUT_MS);
         }
       }
 
@@ -4323,8 +4329,9 @@ export default function MessagesView({
       exclusiveToCurrentUser,
     };
   }, [availableAgents, isGroup, liquidConversation, members, messages, user.uid]);
+  const responderTyping = peerTyping && typingPeerUid === workingState.responderUid;
   const activeBotWorking = workingState.active
-    && (peerTyping || workingState.key === liveWorkingKey);
+    && (responderTyping || workingState.key === liveWorkingKey);
   const topicAgent = availableAgents.find((agent) => agent.topic_id === topic) || null;
   const groupAgent = isGroup
     ? availableAgents.find((agent) => members.some((member) => sameUID(member.user_id, agent.uid || agent.id))) || null
@@ -7875,6 +7882,7 @@ export default function MessagesView({
         const dock = chatColumnRef.current;
         const bounds = dock?.parentElement?.getBoundingClientRect();
         if (bounds && event.type !== 'pointercancel') {
+          dismissDockTip();
           const rect = dock.getBoundingClientRect();
           previewDockSnapRef.current = { left: rect.left, top: rect.top };
           const left = drag.point?.left ?? rect.left - bounds.left;
@@ -7890,7 +7898,7 @@ export default function MessagesView({
         setPreviewDockPoint(null);
       }
     }
-  }, []);
+  }, [dismissDockTip]);
   useEffect(() => {
     if (!previewExpanded) return undefined;
     document.addEventListener('pointermove', movePreviewDock, { capture: true, passive: false });
@@ -7906,6 +7914,7 @@ export default function MessagesView({
     const { key } = event;
     if (event.target.closest('button') || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return;
     event.preventDefault();
+    dismissDockTip();
     setPreviewDockPlacement(current => {
       if (key === 'ArrowUp') return { ...current, y: 'top' };
       if (key === 'ArrowDown') return { ...current, y: 'bottom' };
@@ -7916,7 +7925,7 @@ export default function MessagesView({
     });
     setPreviewDockPoint(null);
     setPreviewContextOpen(false);
-  }, []);
+  }, [dismissDockTip]);
   const minimizePreviewComposer = useCallback(() => {
     setPreviewComposerMinimized(true);
     setPreviewContextOpen(false);
@@ -8307,7 +8316,7 @@ export default function MessagesView({
           {conversationNotice && (
             <div className="cc-conversation-notice" role="status">{conversationNotice}</div>
           )}
-          {!liquidConversation && peerTyping && (
+          {!liquidConversation && peerTyping && !(activeBotWorking && responderTyping) && (
             <div className="v3-peer-typing" role="status">
               <span className="v3-peer-typing-label">{t('typing')}</span>
             </div>
@@ -8569,7 +8578,7 @@ export default function MessagesView({
         overlay={(
           <>
             {previewExpanded && (
-              <div className="cc-app-composer-toolbar" tabIndex={0} role="group" aria-label="输入栏位置"
+              <div ref={setDockGuideTarget} className="cc-app-composer-toolbar" tabIndex={0} role="group" aria-label="输入栏位置"
                 title="按住拖动 · 方向键切换停靠位置 · 双击查看上下文"
                 onKeyDown={movePreviewDockWithKeyboard} onDoubleClick={event => {
                   if (!event.target.closest('button')) {
@@ -8584,9 +8593,13 @@ export default function MessagesView({
                 ) : <>
                   <button type="button" className="cc-app-composer-minimize" aria-label="最小化输入栏"
                     title="最小化输入栏" onClick={minimizePreviewComposer}><Minus size={16} /></button>
-                  <span className="cc-app-composer-title" title={topicName || peerProfile?.display_name || '当前对话'}>
+                  {dockTipAvailable && !previewContextOpen ? <>
+                    {!previewDockDragging && <AnchoredGuideLoupe target={dockGuideTarget} selector=".cc-app-dock-tip > svg" step="app-dock"
+                      description="按住这里，可以拖动输入框。" onDismiss={dismissDockTip} />}
+                    <span className="cc-app-composer-title cc-app-dock-tip"><GripHorizontal size={15} aria-hidden="true" />移动输入框</span>
+                  </> : <span className="cc-app-composer-title" title={topicName || peerProfile?.display_name || '当前对话'}>
                     {topicName || peerProfile?.display_name || '当前对话'}
-                  </span>
+                  </span>}
                 </>}
               </div>
             )}
