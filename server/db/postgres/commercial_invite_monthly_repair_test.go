@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"strings"
 	"sync"
@@ -24,6 +25,24 @@ func TestPostgresInviteTermMonthlyRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	ent, start, end, _ := readInviteSnapshotEntitlement(t, db, uid)
+	pagedInvite := func() *types.CommercialEntitlement {
+		t.Helper()
+		page, err := db.ListCommercialRecords(ctx, types.CommercialRecordsQuery{Kind: "entitlements", UID: uid, Search: "INVITE-REPAIR", Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var records []types.CommercialEntitlement
+		if err := json.Unmarshal(page.Records, &records); err != nil {
+			t.Fatal(err)
+		}
+		if page.Total != 1 || len(records) != 1 || records[0].ID != ent || records[0].UID != uid || records[0].Source != "invite" {
+			t.Fatalf("expected one paged invite entitlement %d for UID %d, got %d total: %+v", ent, uid, page.Total, records)
+		}
+		return &records[0]
+	}
+	if item := pagedInvite(); !end.Valid || item.ExpiresAt == nil || !item.ExpiresAt.Equal(end.Time) || item.InviteMonthlyExpiresAt != nil {
+		t.Fatalf("expected ordinary finite invite term %v, got %+v", end, item)
+	}
 	end = sql.NullTime{Time: start.AddDate(0, 0, 30), Valid: true}
 	// Recreate the old redemption's durable state: a gift and a finite worker
 	// credit, but neither a model-access expiry nor a canonical monthly grant.
@@ -120,6 +139,9 @@ func TestPostgresInviteTermMonthlyRepair(t *testing.T) {
 	if n := creditSubscriptionEventCount(t, db, uid, store.ModelCreditBucketMonthly, store.ModelCreditEventGrant); n != 0 {
 		t.Fatalf("preview left %d monthly events", n)
 	}
+	if item := pagedInvite(); item.ExpiresAt != nil || item.InviteMonthlyExpiresAt != nil {
+		t.Fatalf("preview must not publish a historical deadline: %+v", item)
+	}
 	in.Commit = true
 	type result struct {
 		changed bool
@@ -179,6 +201,7 @@ func TestPostgresInviteTermMonthlyRepair(t *testing.T) {
 		}
 	}
 	assertHistoricalTerm(recentInvite)
+	assertHistoricalTerm(pagedInvite())
 	preview, err := db.PreviewCommercialAction(types.CommercialActionRequest{UID: uid, Intent: "renew_plan", Note: "historical invite preview", Preview: true})
 	if err != nil || preview.CanApply || preview.PackageEffect != "none" || preview.ExpiresAt != nil || preview.InviteMonthlyExpiresAt == nil || !preview.InviteMonthlyExpiresAt.Equal(end.Time) || !strings.Contains(strings.Join(preview.Warnings, " "), "正式购买") {
 		t.Fatalf("expected blocked renewal with point deadline, got %+v, err=%v", preview, err)

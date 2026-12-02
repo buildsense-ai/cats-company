@@ -30,9 +30,8 @@ func (a *Adapter) ListCommercialRecords(ctx context.Context, q types.CommercialR
 			e.status, LEFT(e.error_message, 500) AS error_message, e.created_at`
 		from, search, state, uid = "commercial_payment_events e LEFT JOIN commercial_orders o ON o.order_no = e.order_no", "e.order_no || ' ' || e.event_id", "e.status", "o.uid"
 	case "entitlements":
-		projection = `e.id, e.uid, e.plan_id, p.slug AS plan_slug, p.name AS plan_name,
-			e.source, e.source_ref, e.state, e.starts_at, e.expires_at, e.created_at, e.updated_at`
-		from, search, state, uid = "commercial_entitlements e JOIN commercial_plans p ON p.id = e.plan_id", "p.name || ' ' || e.source_ref", "e.state", "e.uid"
+		projection = commercialEntitlementColumns
+		from, search, state, uid = commercialEntitlementFrom, "p.name || ' ' || e.source_ref", "e.state", "e.uid"
 	case "operator-events":
 		projection = `id, service, action, target_type, target_ref, status_code, created_at`
 		from, search, state, uid = "commercial_operator_events", "service || ' ' || action || ' ' || target_ref", "status_code::text", "NULL::bigint"
