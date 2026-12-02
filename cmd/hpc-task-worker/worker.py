@@ -580,7 +580,14 @@ class Task:
         # was even sent. Adopt the queue once it has been visible past a short grace,
         # and keep the receipt as the fallback when the queue has not appeared yet.
         if self.phase_stalled_for() >= QUEUE_ADOPT_SECONDS:
-            queue = self.queue_record()
+            try:
+                queue = self.queue_record()
+            except WorkerError as exc:
+                # A queue that is still being created can show up in the list with
+                # an identifier that does not parse yet. That is not a task failure,
+                # just not-yet: keep waiting instead of escalating to reconcile.
+                LOG.info("%s waits for the queue record: %s", self.run["quote_id"], exc)
+                queue = None
             if queue is not None and same_enum(queue["default"], self.cloud.nondefault_value):
                 LOG.info("%s adopts queue %s before the provider reports it", self.run["quote_id"], self.queue)
                 return self.move("queue_created", queue_id=queue["queueUUID"])
