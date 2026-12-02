@@ -861,11 +861,15 @@ func activePaidCommercialEntitlement(tx *sql.Tx, uid int64, now time.Time) (bool
 	return active, nil
 }
 
-const commercialEntitlementSelect = `SELECT e.id, e.uid, e.plan_id, p.slug, p.name, e.source, e.source_ref,
-	       e.state, e.starts_at, e.expires_at, e.created_at, e.updated_at, r.term_ends_at
-	FROM commercial_entitlements e
+const commercialEntitlementColumns = `e.id, e.uid, e.plan_id, p.slug AS plan_slug, p.name AS plan_name,
+	e.source, e.source_ref, e.state, e.starts_at, e.expires_at, e.created_at, e.updated_at,
+	r.term_ends_at AS invite_monthly_expires_at`
+
+const commercialEntitlementFrom = `commercial_entitlements e
 	JOIN commercial_plans p ON p.id = e.plan_id
 	LEFT JOIN commercial_invite_monthly_repairs r ON r.entitlement_id = e.id AND e.source = 'invite' AND e.expires_at IS NULL`
+
+const commercialEntitlementSelect = "SELECT " + commercialEntitlementColumns + " FROM " + commercialEntitlementFrom
 
 func scanCommercialEntitlement(rows *sql.Rows) (*types.CommercialEntitlement, error) {
 	var item types.CommercialEntitlement
