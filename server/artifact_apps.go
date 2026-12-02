@@ -93,13 +93,20 @@ type artifactAppRequest struct {
 // existed leaves them empty — a legacy entry whose owner the platform recorded
 // separately, and which the gateway serves as public.
 type artifactApp struct {
-	CreatorUID  int64    `json:"creator_uid,omitempty"`
-	Description string   `json:"description"`
-	IconURL     string   `json:"icon_url"`
-	CanManage   bool     `json:"can_manage"`
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	Agent       string   `json:"agent"`
+	CreatorUID  int64  `json:"creator_uid,omitempty"`
+	Description string `json:"description"`
+	IconURL     string `json:"icon_url"`
+	CanManage   bool   `json:"can_manage"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Agent       string `json:"agent"`
+	// AgentName and CreatorName are the label under the title: the Agent that
+	// published the application and the person who asked for it. They are
+	// resolved only when the caller asks (`names=1`), because the same list backs
+	// the conversation's registry poll, which matches addresses and never shows
+	// a label.
+	AgentName   string   `json:"agent_name,omitempty"`
+	CreatorName string   `json:"creator_name,omitempty"`
 	OwnerUID    string   `json:"owner_uid"`
 	Visibility  string   `json:"visibility"`
 	RemotePort  int      `json:"remote_port"`
@@ -408,6 +415,9 @@ func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request)
 	if failure := h.decorateApps(r.Context(), owner, targetOwner, apps); failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
+	}
+	if artifactAppsWantsNames(r) {
+		h.decorateAppNames(r.Context(), apps)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})

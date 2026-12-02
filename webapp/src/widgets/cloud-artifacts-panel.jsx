@@ -418,7 +418,11 @@ export default function CloudArtifactsPanel({
         // every bot conversation; the Agent stays passed only because the
         // development public fallback is narrowed by the publishing bot, which
         // has no notion of the signed-in user.
-        const result = await api.listArtifactApps(agentUid);
+        //
+        // `names` labels each card with the Agent that published it and the
+        // person who asked for it: the catalogue belongs to the person, but the
+        // application does not therefore come from the conversation's Agent.
+        const result = await api.listArtifactApps(agentUid, { names: true });
         if (!isCurrentRequest()) return;
         if (retry) clearError();
         setGatewayApps(Array.isArray(result?.apps) ? result.apps : []);
@@ -1568,13 +1572,23 @@ export default function CloudArtifactsPanel({
             >
               {gatewayApps.map((app) => {
                 const updatedAt = formatUpdatedAt(app?.updated_at || '');
+                // The catalogue is the caller's, so which Agent published an
+                // application and who asked for it is not implied by the
+                // conversation. Say both, and name them to a screen reader too.
+                const publishedBy = String(app?.agent_name || '').trim();
+                const createdBy = String(app?.creator_name || '').trim();
+                const openLabel = [
+                  `打开应用 ${app?.title || app?.id || ''}`,
+                  publishedBy ? `由 ${publishedBy} 发布` : '',
+                  createdBy ? `创建人 ${createdBy}` : '',
+                ].filter(Boolean).join('，');
                 return (
                   <article className="cloud-artifact-item" key={app?.id || app?.url}>
                     <button
                       type="button"
                       className="cloud-artifact-main"
                       onClick={() => openGatewayApp(app, 'panel')}
-                      aria-label={'打开应用 ' + (app?.title || app?.id || '')}
+                      aria-label={openLabel}
                     >
                       <span className="cloud-artifact-kind-icon application" aria-hidden="true">
                         <Cloud size={22} />
@@ -1582,6 +1596,8 @@ export default function CloudArtifactsPanel({
                       <div className="cloud-artifact-copy">
                         <h4>{app?.title || app?.id}</h4>
                         <p>
+                          {publishedBy && <span>{publishedBy} 发布</span>}
+                          {createdBy && <span>创建人 {createdBy}</span>}
                           {app?.status && <span>{app.status}</span>}
                           {updatedAt && <span>{updatedAt}</span>}
                         </p>

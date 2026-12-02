@@ -1197,6 +1197,11 @@ export const api = {
     const numeric = /^[0-9]+$/.test(agent);
     const devQuery = numeric ? `?agent=${encodeURIComponent(agent)}` : '';
     const windowQuery = numeric && options.agentWindow === true ? devQuery : '';
+    // `names=1` asks the platform to label each application with the Agent that
+    // published it and the person who asked for it. Each distinct uid costs a
+    // user lookup, so only the catalogue that shows the labels asks for them.
+    const nameQuery = options.names === true ? 'names=1' : '';
+    const platformQuery = [windowQuery.replace(/^\?/, ''), nameQuery].filter(Boolean).join('&');
     const publicCatalog = async () => {
       // The caller renders other data alongside this list, so a gateway that
       // accepts the connection and then never answers must not hold that render
@@ -1221,7 +1226,7 @@ export const api = {
       // decorates the artifact registry. The bound has to exceed the gateway's own
       // probe budget (4s, plus 3s per probe) or the client gives up on requests the
       // server is still working on — a cold list measures ~3.03s.
-      return await request('GET', `/api/artifacts/apps${windowQuery}`, undefined, {
+      return await request('GET', `/api/artifacts/apps${platformQuery ? `?${platformQuery}` : ''}`, undefined, {
         signal: options.signal,
         timeoutMs: ARTIFACT_GATEWAY_TIMEOUT_MS,
       });

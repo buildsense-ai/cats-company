@@ -631,6 +631,28 @@ describe('CloudArtifactsPanel', () => {
     expect(container.textContent).toContain('你还没有发布应用。');
   });
 
+  test('labels a catalogue entry with the Agent that published it and its creator', async () => {
+    api.listArtifactApps.mockResolvedValue({ apps: [{
+      id: 'saturday-demo',
+      title: 'Saturday',
+      url: 'https://artifact.catsco.cc/saturday-demo/',
+      agent_name: '设计助手',
+      creator_name: '成员甲',
+    }] });
+    await renderPanel({ initialTab: 'gateway' });
+    await flush();
+
+    const item = container.querySelector('.cloud-artifacts-list .cloud-artifact-item');
+    expect(item?.textContent).toContain('设计助手 发布');
+    expect(item?.textContent).toContain('创建人 成员甲');
+    // The labels are part of what the entry says, so a screen reader gets them
+    // even though the button's own label overrides its content.
+    expect(item?.querySelector('.cloud-artifact-main')?.getAttribute('aria-label'))
+      .toContain('由 设计助手 发布');
+    // Names cost a user read per distinct uid; only the label view asks.
+    expect(api.listArtifactApps).toHaveBeenCalledWith(440, { names: true });
+  });
+
   test('loads conversation files without an Agent sender filter and opens the preview', async () => {
     await renderPanel({ initialTab: 'files' });
 
@@ -1256,7 +1278,7 @@ describe('CloudArtifactsPanel', () => {
       await Promise.resolve();
     });
 
-    expect(api.listArtifactApps).toHaveBeenCalledWith(440);
+    expect(api.listArtifactApps).toHaveBeenCalledWith(440, { names: true });
     expect(container.textContent).toContain('Saturday 演示应用');
     expect(container.textContent).toContain('ready');
 

@@ -190,6 +190,46 @@ func TestArtifactAppContentRepublishPreservesMetadataAndCreator(t *testing.T) {
 	}
 }
 
+// The sidebar labels each application with the Agent that published it and the
+// person who asked for it: the catalogue belongs to the person, so neither is
+// implied by the conversation. Names cost a user read per distinct uid, so they
+// are only in the answer when the caller asks for them.
+func TestArtifactAppListLabelsPublisherAndCreatorOnRequest(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Title: "Board"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.users[42].DisplayName = "设计助手"
+	db.users[8].DisplayName = "小明"
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 7, CreatorUID: 8, Title: "Board"}
+	handler.SetStore(db)
+
+	read := func(path string) []artifactApp {
+		r := httptest.NewRecorder()
+		handler.HandleApps(r, artifactAppsRequest(7, http.MethodGet, path, ""))
+		if r.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, body = %s", path, r.Code, r.Body.String())
+		}
+		var payload struct {
+			Apps []artifactApp `json:"apps"`
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.Apps
+	}
+
+	labelled := read("/api/artifacts/apps?names=1")
+	if len(labelled) != 1 || labelled[0].AgentName != "设计助手" || labelled[0].CreatorName != "小明" {
+		t.Fatalf("labelled = %+v, want the publishing Agent and the creator", labelled)
+	}
+	// The registry poll asks for the same list and must not pay for the names.
+	plain := read("/api/artifacts/apps")
+	if len(plain) != 1 || plain[0].AgentName != "" || plain[0].CreatorName != "" {
+		t.Fatalf("unlabelled = %+v, want no names without the request", plain)
+	}
+}
+
 // A registration the gateway refuses must leave no reservation behind: the row
 // is keyed by app id and belongs to one account, so a leftover row answers 503 to
 // every later publication of that id, while DELETE cannot clean it up because the

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -159,6 +160,51 @@ func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, viewerOwner, own
 		apps[i].CanManage = viewerOwner == ownerUID
 	}
 	return nil
+}
+
+// artifactAppsWantsNames reports whether the caller asked for the presentation
+// names. They are opt-in because the same list backs the conversation's registry
+// poll every few seconds, which matches addresses and shows no label.
+func artifactAppsWantsNames(r *http.Request) bool {
+	switch strings.TrimSpace(r.URL.Query().Get("names")) {
+	case "1", "true":
+		return true
+	default:
+		return false
+	}
+}
+
+// decorateAppNames labels each application with the Agent that published it and
+// the person who asked for it. Both are decoration: an account that cannot be
+// read leaves the label off rather than failing the catalogue, and each uid is
+// read once however many applications name it.
+func (h *ArtifactAppsHandler) decorateAppNames(ctx context.Context, apps []artifactApp) {
+	if h.db == nil {
+		return
+	}
+	names := make(map[int64]string, len(apps))
+	displayName := func(uid int64) string {
+		if uid <= 0 {
+			return ""
+		}
+		if cached, done := names[uid]; done {
+			return cached
+		}
+		value := ""
+		if user, err := h.db.GetUser(uid); err == nil && user != nil {
+			value = userDisplayName(user)
+			if value == "" {
+				value = userUsername(user)
+			}
+		}
+		names[uid] = value
+		return value
+	}
+	for i := range apps {
+		agentUID, _ := strconv.ParseInt(strings.TrimSpace(apps[i].Agent), 10, 64)
+		apps[i].AgentName = displayName(agentUID)
+		apps[i].CreatorName = displayName(apps[i].CreatorUID)
+	}
 }
 
 func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *http.Request) {
