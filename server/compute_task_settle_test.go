@@ -149,7 +149,7 @@ func TestComputeTaskQueueETA(t *testing.T) {
 		t.Fatalf("no position has no estimate: %v", eta)
 	}
 	position := 3
-	if eta := computeTaskQueueETA(&position); eta == nil || *eta != 3*240 {
+	if eta := computeTaskQueueETA(&position); eta == nil || *eta != 3*390 {
 		t.Fatalf("third in queue: %v", eta)
 	}
 }

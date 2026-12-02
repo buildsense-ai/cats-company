@@ -26,6 +26,25 @@ EXPAND_ADOPT_SECONDS = 3 * 60
 # grace the worker adopts the visible queue instead of waiting for the receipt.
 QUEUE_ADOPT_SECONDS = 20
 MAX_SLURM_WALL_SECONDS = (1 << 31) - 1 - 120
+# A platform deploy restarts the API for a minute or two; the worker's writes are
+# idempotent, so it waits the window out instead of losing the operation receipt.
+CATS_RETRY_DELAYS = (1, 2, 4, 8, 15, 30, 30, 30, 30, 30)
+CATS_RETRY_STATUSES = (400, 408, 429)
+def platform_error(body):
+    """True when the response is the platform's own refusal, not a proxy error.
+
+    A deploy answers 400 with an empty or HTML body; the compute endpoint answers
+    with {"error": "invalid_compute_worker_request"}. Only the latter means the
+    request was understood and refused.
+    """
+    try:
+        payload = json.loads(body or "")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(payload, dict) and isinstance(payload.get("error"), str) and bool(payload["error"])
+
+
+SLEEP = time.sleep
 LOG = logging.getLogger("hpc-task-worker")
 
 
@@ -66,14 +85,31 @@ class Cats:
             raise WorkerError("Cats claim returned invalid JSON") from None
 
     def update(self, action, run, progress):
-        try:
-            status, _ = self.post(action, quote_id=run["quote_id"], lease=run["lease"], progress=progress)
-        except WorkerError as exc:
-            raise LeaseError(f"Cats {action} did not acknowledge the lease") from exc
+        status, failure = None, None
+        for delay in (0,) + CATS_RETRY_DELAYS:
+            if delay:
+                LOG.info("%s waits %ss before retrying %s", run["quote_id"], delay, action)
+                SLEEP(delay)
+            try:
+                status, body = self.post(action, quote_id=run["quote_id"], lease=run["lease"], progress=progress)
+            except WorkerError as exc:
+                # Connection refused or reset: the platform is restarting.
+                status, failure = None, exc
+                continue
+            if status >= 500 or (status in CATS_RETRY_STATUSES and not platform_error(body)):
+                # A deploy restarts the server and its ingress answers 400/502/503
+                # for a few seconds. Every write here is idempotent (same progress
+                # snapshot, first settle wins), so ride the window out instead of
+                # turning it into a reconcile that loses the operation receipt. A
+                # 400 that carries the platform's own error code is not a restart:
+                # that one is understood and refused, and falls through below.
+                failure, status = f"HTTP {status}", status
+                continue
+            break
+        if status is None or status >= 500 or (status in CATS_RETRY_STATUSES and not platform_error(body)):
+            raise LeaseError(f"Cats {action} never reached the platform ({failure or status})")
         if action in ("finish", "settle") and status == 422:
             raise FinishRejected(f"Cats {action} rejected the job evidence (HTTP 422)")
-        if status in (408, 429) or status >= 500:
-            raise LeaseError(f"Cats {action} returned HTTP {status}")
         if status in (404, 409, 410):
             # The lease moved or the task is gone: stop and let the next claim
             # read the platform's truth instead of replaying a stale snapshot.
