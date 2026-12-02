@@ -94,6 +94,7 @@ class Fixture:
         self.fail = None
         self.save_conflict = None
         self.save_status = None
+        self.save_statuses = []
         self.keep_volume = False
         self.node_names = ["wn01"]
         self.node_state = "idle"
@@ -149,8 +150,12 @@ class Fixture:
                 return (204, "") if self.finished else (200, json.dumps(self.run))
             assert payload["quote_id"] == QUOTE and payload["lease"] == self.run["lease"]
             if action == "save":
+                if self.save_statuses:
+                    status, body = self.save_statuses.pop(0)
+                    return status, body
                 if self.save_status:
-                    return self.save_status, ""
+                    # 4xx from the compute endpoint always carries its error code.
+                    return self.save_status, json.dumps({"error": "invalid_compute_worker_request"})
                 if self.save_conflict and self.save_conflict(payload["progress"]):
                     return 409, ""
                 self.run["progress"] = copy.deepcopy(payload["progress"])
@@ -1158,5 +1163,27 @@ class ProvisionLeaseTest(unittest.TestCase):
         self.assertEqual(task.advance(), "wait")
         self.assertEqual(f.run["progress"]["phase"], "nodes_ready")
 
+
+    def test_a_platform_restart_is_ridden_out(self):
+        # A deploy makes the ingress answer 502/400 for a few seconds; the write is
+        # idempotent, so the worker waits and keeps the operation receipt instead of
+        # escalating the whole task to reconcile.
+        f = Fixture()
+        task = f.advance_to("nodes_ready")
+        f.save_statuses = [(502, ""), (400, ""), (204, "")]
+        with patch("worker.SLEEP", lambda seconds: None):
+            self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_running")
+
+    def test_a_platform_refusal_is_not_retried(self):
+        # Same status code, but the body carries the platform's own error: it was
+        # understood and refused, so retrying would only hide the bug.
+        f = Fixture()
+        task = f.advance_to("nodes_ready")
+        f.save_statuses = [(400, json.dumps({"error": "invalid_compute_worker_request"}))]
+        with patch("worker.SLEEP", lambda seconds: None):
+            self.assertEqual(task.advance(), "reconcile")
+        # The refusal was consumed once: the worker did not sit in the retry loop.
+        self.assertEqual(len(f.save_statuses), 0)
 if __name__ == "__main__":
     unittest.main()

@@ -578,7 +578,8 @@ func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id strin
 	if err != nil || run == nil {
 		return serviceToolError("compute_task_not_found"), nil, nil
 	}
-	return computeTaskResult(h.statusView(ctx, uid, id, run), "Cats 算力任务状态："+run.State)
+	view := h.statusView(ctx, uid, id, run)
+	return computeTaskResult(view, computeTaskStatusText(view))
 }
 
 func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string) {
@@ -652,7 +653,8 @@ func (h *ComputeTaskHandler) addTools(srv *mcp.Server, uid int64) {
 		if err != nil || run == nil {
 			return serviceToolError("compute_task_not_found"), nil, nil
 		}
-		return computeTaskResult(h.statusView(ctx, uid, args.ID, run), "Cats 算力任务状态："+run.State)
+		view := h.statusView(ctx, uid, args.ID, run)
+		return computeTaskResult(view, computeTaskStatusText(view))
 	})
 }
 
@@ -711,6 +713,43 @@ type computeTaskStatusView struct {
 	QueueETA *int `json:"queue_eta_seconds,omitempty"`
 }
 
+// computeTaskStatusText is the sentence the caller reads first: a state enum
+// ("active") tells a person nothing about whether to wait or to act.
+func computeTaskStatusText(view computeTaskStatusView) string {
+	labels := map[string]string{
+		"quoted": "已报价，尚未确认", "queued": "排队中", "active": "进行中",
+		"completed": "已完成", "failed": "失败", "rejected": "已拒绝",
+	}
+	label := labels[view.State]
+	if label == "" {
+		label = view.State
+	}
+	text := "Cats 算力任务：" + label
+	if view.Reclaiming {
+		text += "，结果已出、节点回收中"
+	}
+	if view.ComputeTaskRun == nil {
+		return text
+	}
+	progress := view.Progress
+	if view.State == "active" && progress.Phase != "" {
+		text += "（阶段 " + progress.Phase + "）"
+	}
+	if view.State == "queued" && view.QueuePosition != nil {
+		text += fmt.Sprintf("，排第 %d 位", *view.QueuePosition)
+		if view.QueueETA != nil {
+			text += fmt.Sprintf("，预计至少 %d 分钟", (*view.QueueETA+59)/60)
+		}
+	}
+	if view.ChargedUnits != nil {
+		text += "，扣 " + computeCreditText(*view.ChargedUnits) + " 积分"
+	}
+	if problem := strings.TrimSpace(progress.Problem); problem != "" && !strings.HasPrefix(problem, "EOP request ID") {
+		text += "，原因：" + problem
+	}
+	return text
+}
+
 func (h *ComputeTaskHandler) statusView(ctx context.Context, uid int64, id string, run *store.ComputeTaskRun) computeTaskStatusView {
 	view := computeTaskStatusView{
 		ComputeTaskRun: run,
@@ -751,14 +790,15 @@ func computeTaskQueuePosition(ctx context.Context, st store.ComputeTaskStore, ui
 
 // computeTaskQueueETA turns the FIFO position into a lower bound on the wait
 // before the job starts. The platform opens one task at a time (the provider
-// serializes queue mutations) and each round takes roughly four minutes from
-// queue creation to the job starting, so every task ahead costs that much. The
-// jobs ahead may run longer, so this is a floor, not a promise.
+// serializes queue mutations) and one round takes about six and a half minutes
+// end to end — measured on 2026-12-02: 81s queue, 223s for the provider to build
+// the nodes, 69s for them to register with Slurm, then the job. The jobs ahead
+// may run longer, so this is a floor, not a promise.
 func computeTaskQueueETA(position *int) *int {
 	if position == nil || *position <= 0 {
 		return nil
 	}
-	const provisioningSeconds = 4 * 60
+	const provisioningSeconds = 390
 	eta := *position * provisioningSeconds
 	return &eta
 }

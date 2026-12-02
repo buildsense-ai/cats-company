@@ -196,7 +196,7 @@ func TestComputeTaskMCPQuoteAndStatus(t *testing.T) {
 		t.Fatalf("quote must not carry a confirmation link any more: %+v", quotePayload)
 	}
 	status, err := session.CallTool(ctx, &mcp.CallToolParams{Name: computeToolName, Arguments: map[string]any{"action": "status", "quote_id": st.quote.ID}})
-	if err != nil || status.IsError || !strings.Contains(status.Content[0].(*mcp.TextContent).Text, "quoted") {
+	if err != nil || status.IsError || !strings.Contains(status.Content[0].(*mcp.TextContent).Text, "已报价") {
 		t.Fatalf("status: result=%+v err=%v", status, err)
 	}
 	// Confirming in the conversation reserves the ceiling; the ceiling must be
