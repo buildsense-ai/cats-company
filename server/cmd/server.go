@@ -1161,12 +1161,23 @@ func main() {
 		if computeTasks != nil {
 			serviceAgentsMCPHandler.SetComputeTasks(computeTasks)
 			computeTasks.RegisterRoutes(mux, jwtAuthWithDB)
+			// 报价目录与镜像/数据清单由运维直接改文件；热加载让复核或补镜像
+			// 不必重启 server（重启会把 worker 的进度写入打进退避窗口）。
+			go computeTasks.WatchCatalog(30 * time.Second)
 			// 排队超时：确认后既没等到容量也没被 worker 领走的任务，到点整体取消并
 			// 全额退预占。没有它，一次长时间排队就会静默扣着用户额度。
 			if expiryStore, ok := db.(store.ComputeTaskQueueExpiryStore); ok {
 				go server.RunComputeTaskQueueReaper(expiryStore, computeTasks.QueueTimeout())
 			} else {
 				log.Printf("compute task queue expiry disabled: store does not implement ComputeTaskQueueExpiryStore")
+			}
+			// 无进展巡检：worker 每 4 秒续租并写进度，超过 15 分钟既没续租也没
+			// 进度就说明没有 worker 在处理。还没进 Slurm 的任务重新排队让别的
+			// worker 接着跑；已经跑起来的只告警，绝不因重排触发排队超时误杀。
+			if stallStore, ok := db.(store.ComputeTaskStallStore); ok {
+				go server.RunComputeTaskStallWatch(stallStore, 15*time.Minute, time.Minute)
+			} else {
+				log.Printf("compute task stall watch disabled: store does not implement ComputeTaskStallStore")
 			}
 		}
 		// Cats 算力任务的终态回执投递（独立于 service_run_receipts：算力任务不走

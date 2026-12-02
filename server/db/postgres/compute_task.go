@@ -310,6 +310,75 @@ func (a *Adapter) ExpireQueuedComputeTasks(ctx context.Context, cutoff time.Time
 	return expired, nil
 }
 
+// ListStalledComputeTasks reports active tasks no worker has reported on since
+// cutoff and whose lease already lapsed. Those two conditions together mean the
+// task is not being advanced right now; a live worker renews its lease every
+// poll, and even a running Slurm job keeps writing progress.
+func (a *Adapter) ListStalledComputeTasks(ctx context.Context, cutoff time.Time, limit int) ([]store.ComputeTaskStall, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := a.db.QueryContext(ctx, `
+		SELECT t.quote_id, t.uid, COALESCE(t.progress->>'phase', ''),
+		       CASE WHEN jsonb_typeof(t.progress->'node_ids') = 'array'
+		            THEN jsonb_array_length(t.progress->'node_ids') > 0 ELSE false END
+		  FROM compute_tasks t
+		 WHERE t.state = 'active'
+		   AND t.updated_at < $1
+		   AND (t.lease_expires_at IS NULL OR t.lease_expires_at < $2)
+		 ORDER BY t.updated_at
+		 LIMIT $3`, cutoff.UTC(), time.Now().UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("select stalled compute tasks: %w", err)
+	}
+	defer rows.Close()
+	var stalls []store.ComputeTaskStall
+	for rows.Next() {
+		var stall store.ComputeTaskStall
+		if err := rows.Scan(&stall.ID, &stall.UID, &stall.Phase, &stall.HasNodes); err != nil {
+			return nil, fmt.Errorf("scan stalled compute task: %w", err)
+		}
+		stalls = append(stalls, stall)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate stalled compute tasks: %w", err)
+	}
+	return stalls, nil
+}
+
+// RequeueStalledComputeTask puts one stuck task back in the queue so any worker
+// can resume it from its recorded phase. It refuses tasks that already reached
+// Slurm: requeueing those would let the queue deadline cancel a job that is
+// still computing, and the confirmed_at is by definition older than that
+// deadline. The caller gets no new reservation and no new charge.
+func (a *Adapter) RequeueStalledComputeTask(ctx context.Context, id string, cutoff, now time.Time) (bool, error) {
+	if !validComputeTaskToken(id) {
+		return false, store.ErrComputeTaskNotFound
+	}
+	result, err := a.db.ExecContext(ctx, `
+		UPDATE compute_tasks
+		   SET state = 'queued', lease = '', lease_expires_at = NULL, admitted_nodes = 0,
+		       updated_at = $2,
+		       progress = jsonb_set(COALESCE(progress, '{}'::jsonb), '{problem}',
+		                            to_jsonb('stalled: requeued without worker progress'::text))
+		 WHERE quote_id = $1
+		   AND state = 'active'
+		   AND updated_at < $4
+		   AND (lease_expires_at IS NULL OR lease_expires_at < $2)
+		   AND COALESCE(progress->>'phase', '') NOT IN
+		       ('slurm_running', 'slurm_done', 'shrink_intent', 'shrink_sent',
+		        'nodes_released', 'delete_intent', 'released', 'rejected')`,
+		id, now.UTC(), cutoff.UTC())
+	if err != nil {
+		return false, fmt.Errorf("requeue stalled compute task: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("requeue stalled compute task rows: %w", err)
+	}
+	return changed > 0, nil
+}
+
 func (a *Adapter) expireQueuedComputeTask(ctx context.Context, id string, now time.Time) (bool, error) {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
