@@ -50,6 +50,15 @@ when known, `description`, `icon_url`, `visibility`, and a caller-specific
 `can_manage` flag. Treat absent `can_manage` as false. Never infer permission from
 a local Agent label or the public gateway list.
 
+`?names=1` adds `agent_name` and `creator_name`: the Agent that first published
+the application and the person who asked for it. The catalogue belongs to the
+person, so neither is implied by the conversation; the sidebar shows them under
+the title. Names are opt-in because each distinct account costs a user read, and
+the conversation's registry list — polled every few seconds only to match
+addresses — would pay for a label it never shows. An account that cannot be read
+leaves the label empty rather than failing the list, and a legacy entry with no
+recorded creator has none.
+
 `PATCH /api/artifacts/apps/<id>` replaces the presentation and accepts
 `visibility`:
 
