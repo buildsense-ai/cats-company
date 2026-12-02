@@ -8,6 +8,8 @@ import { isValidEmailFormat } from '../utils/email-format';
 import { formatSharedAuthError } from '../utils/auth-error';
 import { describePlanInviteError, redeemRelayInvite } from '../utils/plan-invite';
 import { normalizeUserProfile, writeStoredUserProfile } from '../utils/user-profile';
+import { writeStorageValue } from '../utils/storage-access';
+import { WORKSPACE_ONBOARDING_INVITE_REDEEMED, workspaceOnboardingStorageKey } from '../utils/workspace-onboarding';
 import {
   authModeForPathname,
   authPathForMode,
@@ -94,7 +96,7 @@ export function AuthView({
   const [email, setEmail] = useState(firstVisitDemo ? 'guest@example.com' : '');
   const [password, setPassword] = useState(firstVisitDemo ? 'try-catsco' : '');
   const [code, setCode] = useState(firstVisitDemo ? '123456' : '');
-  const [planInviteCode, setPlanInviteCode] = useState(firstVisitDemo ? 'XIAOBA' : '');
+  const [planInviteCode, setPlanInviteCode] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
@@ -202,7 +204,7 @@ export function AuthView({
         <span className="oc-auth-wordmark">CatsCo</span>
       </div>
       {error && <InlineFeedback tone="error" className="oc-auth-feedback">{error}</InlineFeedback>}
-      {firstVisitDemo && <p className="oc-settings-secondary">本地体验资料已填好，点「注册」开始。</p>}
+      {firstVisitDemo && <p className="oc-settings-secondary">点「注册」开始。体验邀请码为 XIAOBA，可在注册时或进入工作台后填写。</p>}
 
       {mode === 'login' ? (
         <>
@@ -365,6 +367,7 @@ export default function AuthGateway({
     if (invite) {
       try {
         await redeemRelayInvite(invite, { authToken: session.token });
+        writeStorageValue(workspaceOnboardingStorageKey(session.profile.uid), WORKSPACE_ONBOARDING_INVITE_REDEEMED);
         inviteFeedback = { tone: 'success', message: '套餐邀请码已兑换' };
       } catch (error) {
         inviteFeedback = {

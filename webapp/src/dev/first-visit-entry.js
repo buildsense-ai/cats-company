@@ -60,7 +60,6 @@ async function service(path, query, method, body) {
   if (path === '/api/relay/invite/redeem') {
     if (body.code.toUpperCase() !== 'XIAOBA') return response({error:'本地体验邀请码为 XIAOBA'},400);
     state.claimed = true; save();
-    if (!user.display_name) localStorage.setItem('cc_workspace_onboarding_v1:'+user.uid,'dismissed');
     return {success:true};
   }
   const agents = state.claimed ? [{...agent, avatar_url:state.avatar || '', first_task_started:state.groups.length > 0}] : [];

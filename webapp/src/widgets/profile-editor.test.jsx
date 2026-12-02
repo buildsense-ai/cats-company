@@ -174,6 +174,20 @@ describe('ProfileEditor appearance settings', () => {
     expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(onOpenOnboardingGuide.mock.invocationCallOrder[0]);
   });
 
+  it('opens the feature guide separately below the onboarding guide', async () => {
+    const onOpenOnboardingGuide = vi.fn();
+    const onOpenFeatureGuide = vi.fn();
+    const onClose = vi.fn();
+    await renderEditor({ onOpenOnboardingGuide, onOpenFeatureGuide, onClose });
+    const featureGuide = [...container.querySelectorAll('.oc-profile-mobile-home button')]
+      .find(button => button.textContent === '功能引导');
+    expect(featureGuide.previousElementSibling.textContent).toBe('新手指引');
+    await act(async () => Simulate.click(featureGuide));
+    expect(onOpenOnboardingGuide).not.toHaveBeenCalled();
+    expect(onOpenFeatureGuide).toHaveBeenCalledTimes(1);
+    expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(onOpenFeatureGuide.mock.invocationCallOrder[0]);
+  });
+
   it('opens password verification instead of selecting a locked liquid theme', async () => {
     const onThemeChange = vi.fn();
     const onUnlockLiquidTheme = vi.fn().mockResolvedValue({ ok: true });
