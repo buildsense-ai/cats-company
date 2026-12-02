@@ -742,7 +742,7 @@ func computeTaskStatusText(view computeTaskStatusView) string {
 		}
 	}
 	if view.ChargedUnits != nil {
-		text += "，扣 " + computeCreditText(*view.ChargedUnits) + " 积分"
+		text += "，扣 " + computeCreditDisplay(*view.ChargedUnits) + " 积分"
 	}
 	if problem := strings.TrimSpace(progress.Problem); problem != "" && !strings.HasPrefix(problem, "EOP request ID") {
 		text += "，原因：" + problem
@@ -770,6 +770,23 @@ func (h *ComputeTaskHandler) statusView(ctx context.Context, uid int64, id strin
 		view.Reclaiming = true
 	}
 	return view
+}
+
+// computeCreditDisplay is the charge shown in a status sentence: two decimals,
+// the same rounding the webapp uses for balances, with a floor of 0.01 so a real
+// charge never reads as zero. The estimate text keeps ledger precision instead.
+func computeCreditDisplay(units int64) string {
+	if units <= 0 {
+		return "0"
+	}
+	hundredths := (units*100 + commercialTopupUnitsPerFen/2) / commercialTopupUnitsPerFen
+	if hundredths == 0 {
+		hundredths = 1
+	}
+	if hundredths%100 == 0 {
+		return fmt.Sprint(hundredths / 100)
+	}
+	return strings.TrimRight(fmt.Sprintf("%d.%02d", hundredths/100, hundredths%100), "0")
 }
 
 // computeTaskQueuePosition reports the 1-based FIFO position while a task waits
