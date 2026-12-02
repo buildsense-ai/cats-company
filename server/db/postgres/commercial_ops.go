@@ -102,11 +102,7 @@ func (a *Adapter) ListRecentCommercialEntitlements(limit int) ([]*types.Commerci
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := a.db.Query(`
-		SELECT e.id, e.uid, e.plan_id, p.slug, p.name, e.source, e.source_ref,
-		       e.state, e.starts_at, e.expires_at, e.created_at, e.updated_at
-		FROM commercial_entitlements e
-		JOIN commercial_plans p ON p.id = e.plan_id
+	rows, err := a.db.Query(commercialEntitlementSelect+`
 		ORDER BY e.created_at DESC, e.id DESC
 		LIMIT $1`, limit)
 	if err != nil {

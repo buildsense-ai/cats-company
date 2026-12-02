@@ -24,6 +24,7 @@ func TestPostgresInviteTermMonthlyRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	ent, start, end, _ := readInviteSnapshotEntitlement(t, db, uid)
+	end = sql.NullTime{Time: start.AddDate(0, 0, 30), Valid: true}
 	// Recreate the old redemption's durable state: a gift and a finite worker
 	// credit, but neither a model-access expiry nor a canonical monthly grant.
 	exec := func(query string, args ...any) {
@@ -36,6 +37,7 @@ func TestPostgresInviteTermMonthlyRepair(t *testing.T) {
 	exec(`DELETE FROM model_credit_ledger_events WHERE uid=$1 AND bucket='monthly'`, uid)
 	exec(`UPDATE model_credit_accounts SET monthly_units=0,debt_units=100 WHERE uid=$1`, uid)
 	exec(`UPDATE commercial_entitlements SET expires_at=NULL,invite_monthly_units=NULL WHERE id=$1`, ent)
+	exec(`UPDATE cloud_worker_credits SET expires_at=$2 WHERE entitlement_id=$1`, ent, end.Time)
 	down, err := os.ReadFile("../migrations/postgres/000079_commercial_invite_monthly_repairs.down.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +154,34 @@ func TestPostgresInviteTermMonthlyRepair(t *testing.T) {
 	}
 	if account := creditSubscriptionAccount(t, db, ctx, uid); account.MonthlyUnits != rolloverAllowance-100 || account.GiftUnits != gift || account.DebtUnits != 0 {
 		t.Fatalf("unexpected repaired balance: %+v", account)
+	}
+	summary, err := db.GetCommercialSummary(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := types.PrimaryCommercialEntitlement(summary.Entitlements, time.Now())
+	assertHistoricalTerm := func(item *types.CommercialEntitlement) {
+		t.Helper()
+		if item == nil || item.ID != ent || item.ExpiresAt != nil || item.InviteMonthlyExpiresAt == nil || !item.InviteMonthlyExpiresAt.Equal(end.Time) {
+			t.Fatalf("expected historical invite %d with point deadline %v, got %+v", ent, end.Time, item)
+		}
+	}
+	assertHistoricalTerm(primary)
+	recent, err := db.ListRecentCommercialEntitlements(200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recentInvite *types.CommercialEntitlement
+	for _, item := range recent {
+		if item.ID == ent {
+			recentInvite = item
+			break
+		}
+	}
+	assertHistoricalTerm(recentInvite)
+	preview, err := db.PreviewCommercialAction(types.CommercialActionRequest{UID: uid, Intent: "renew_plan", Note: "historical invite preview"})
+	if err != nil || preview.CanApply || preview.PackageEffect != "none" || preview.ExpiresAt != nil || preview.InviteMonthlyExpiresAt == nil || !preview.InviteMonthlyExpiresAt.Equal(end.Time) || !strings.Contains(strings.Join(preview.Warnings, " "), "正式购买") {
+		t.Fatalf("expected blocked renewal with point deadline, got %+v, err=%v", preview, err)
 	}
 	beyondTerm, err := db.ReconcileModelCreditMonthlyPeriod(ctx, uid, end.Time)
 	if err != nil || beyondTerm.MonthlyUnits != 0 || beyondTerm.FrozenMonthlyUnits != rolloverAllowance-100 {
