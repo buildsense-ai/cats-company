@@ -35,8 +35,7 @@ func commercialActionSnapshot(tx *sql.Tx, uid int64, now time.Time) (*types.Comm
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err = tx.Query(`SELECT e.id,e.uid,e.plan_id,p.slug,p.name,e.source,e.source_ref,e.state,e.starts_at,e.expires_at,e.created_at,e.updated_at
- FROM commercial_entitlements e JOIN commercial_plans p ON p.id=e.plan_id
+	rows, err = tx.Query(commercialEntitlementSelect+`
  WHERE e.uid=$1 AND e.state='active' AND (e.expires_at IS NULL OR e.expires_at>$2) ORDER BY e.id`, uid, now)
 	if err != nil {
 		return nil, nil, err
@@ -155,7 +154,11 @@ func buildCommercialActionPreview(r types.CommercialActionRequest, s *types.Comm
 			break
 		}
 		if primary != nil && primary.PlanID == plan.ID {
-			warn("当前已经使用该套餐，请使用续期")
+			if primary.InviteMonthlyExpiresAt != nil {
+				warn("历史邀请码的首期月点数有独立期限，请通过正式购买续接套餐")
+			} else {
+				warn("当前已经使用该套餐，请使用续期")
+			}
 		}
 		p.DurationDays = plan.DurationDays
 		p.ExpiresAt = commercialActionPlanExpiry(plan, anchor)
@@ -174,6 +177,12 @@ func buildCommercialActionPreview(r types.CommercialActionRequest, s *types.Comm
 		}
 		if r.PlanID != 0 && r.PlanID != plan.ID {
 			warn("plan_id 与当前主套餐不一致")
+		}
+		if primary.InviteMonthlyExpiresAt != nil {
+			p.PackageEffect = "none"
+			p.InviteMonthlyExpiresAt = primary.InviteMonthlyExpiresAt
+			warn("历史邀请码的首期月点数有独立期限，请通过正式购买续接套餐")
+			break
 		}
 		if primary.ExpiresAt == nil {
 			warn("永久权益不需要续期")

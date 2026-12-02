@@ -199,18 +199,19 @@ func CloudWorkerCanBeAdopted(state, billingAction string) bool {
 }
 
 type CommercialActionPreview struct {
-	UID               int64           `json:"uid"`
-	Intent            string          `json:"intent"`
-	CanApply          bool            `json:"can_apply"`
-	Warnings          []string        `json:"warnings"`
-	PreviewToken      string          `json:"preview_token"`
-	CurrentPlan       *CommercialPlan `json:"current_plan"`
-	TargetPlan        *CommercialPlan `json:"target_plan"`
-	PreviousExpiresAt *time.Time      `json:"previous_expires_at"`
-	ExpiresAt         *time.Time      `json:"expires_at"`
-	DurationDays      int             `json:"duration_days"`
-	WorkerAction      string          `json:"worker_action"`
-	WorkerCount       int             `json:"worker_count"`
+	UID                    int64           `json:"uid"`
+	Intent                 string          `json:"intent"`
+	CanApply               bool            `json:"can_apply"`
+	Warnings               []string        `json:"warnings"`
+	PreviewToken           string          `json:"preview_token"`
+	CurrentPlan            *CommercialPlan `json:"current_plan"`
+	TargetPlan             *CommercialPlan `json:"target_plan"`
+	PreviousExpiresAt      *time.Time      `json:"previous_expires_at"`
+	ExpiresAt              *time.Time      `json:"expires_at"`
+	InviteMonthlyExpiresAt *time.Time      `json:"invite_monthly_expires_at,omitempty"`
+	DurationDays           int             `json:"duration_days"`
+	WorkerAction           string          `json:"worker_action"`
+	WorkerCount            int             `json:"worker_count"`
 	// WorkerCount is every machine the account owns; WorkerMatchingCount is how
 	// many of them belong to the deployment class of DeploymentProfile. They are
 	// separate numbers because "the account already has a machine" is not the

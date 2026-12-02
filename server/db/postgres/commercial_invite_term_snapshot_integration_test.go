@@ -12,14 +12,13 @@ import (
 	"github.com/openchat/openchat/server/store/types"
 )
 
-// inviteTermUnits is what a public credit package includes for one 30-day term
+// inviteTermUnits is what a public credit package includes for one natural month
 // (3,000 credit), in integer micro-credit units.
 const inviteTermUnits int64 = 3_000 * store.ModelCreditUnitsPerCredit
 
 // seedInviteTermPlan seeds the shape that qualifies for a term snapshot: a
-// public, finite package that sells model credit. 30 days is the only duration
-// a credit package may be sold with (CreateCommercialPlan enforces it), so the
-// term window and the worker-derived window coincide.
+// public, finite package that sells model credit. The catalog stores a monthly
+// package as 30 days, and redemption delivers one natural month.
 func seedInviteTermPlan(t *testing.T, db *Adapter, slug string, units int64, tier int) int64 {
 	t.Helper()
 	id, err := db.CreateCommercialPlan(&types.CommercialPlan{
@@ -187,7 +186,8 @@ func TestPostgresInviteTermSnapshot(t *testing.T) {
 			mintInvite(t, db, code, planID, tc.gift, tc.inherit)
 
 			owner := createGLM53MigrationUser(t, db, slug)
-			if _, err := db.RedeemCommercialInvite(owner, code); err != nil {
+			redeemAt := time.Date(2026, time.January, 31, 10, 15, 47, 0, time.UTC)
+			if _, err := db.redeemCommercialInvite(owner, code, func() time.Time { return redeemAt }); err != nil {
 				t.Fatalf("redeem invite: %v", err)
 			}
 
@@ -197,10 +197,8 @@ func TestPostgresInviteTermSnapshot(t *testing.T) {
 			if !snapshot.Valid || snapshot.Int64 != inviteTermUnits {
 				t.Fatalf("invite_monthly_units = %+v, want the package's %d units", snapshot, inviteTermUnits)
 			}
-			// A finite snapshot entitlement ends with the term the worker would
-			// get: the same duration-derived window, not a permanent grant.
-			wantEnd := pgMicro(startsAt).AddDate(0, 0, 30)
-			if !expiresAt.Valid || !pgMicro(expiresAt.Time).Equal(wantEnd) {
+			wantEnd := time.Date(2026, time.February, 28, 10, 15, 47, 0, time.UTC)
+			if !startsAt.Equal(redeemAt) || !expiresAt.Valid || !expiresAt.Time.Equal(wantEnd) {
 				t.Fatalf("snapshot entitlement expires at %+v, want the term window %s", expiresAt, wantEnd)
 			}
 
@@ -230,8 +228,13 @@ func TestPostgresInviteTermSnapshot(t *testing.T) {
 				t.Fatal("a credit invite must keep its environment even when the gift is 0")
 			}
 
+			var workerEnd time.Time
+			if err := db.db.QueryRow(`SELECT expires_at FROM cloud_worker_credits WHERE entitlement_id=$1`, entitlementID).Scan(&workerEnd); err != nil || !workerEnd.Equal(wantEnd) {
+				t.Fatalf("machine entitlement expiry = %v, want %v, err=%v", workerEnd, wantEnd, err)
+			}
+
 			// Recommitting the same period never issues a second allowance.
-			if _, err := db.ReconcileModelCreditMonthlyPeriod(context.Background(), owner, time.Now().UTC()); err != nil {
+			if _, err := db.ReconcileModelCreditMonthlyPeriod(context.Background(), owner, redeemAt.Add(time.Hour)); err != nil {
 				t.Fatalf("reconcile monthly period: %v", err)
 			}
 			if count, units := monthlyGrantTotals(t, db, owner); count != 1 || units != inviteTermUnits {
@@ -287,8 +290,8 @@ func TestPostgresInviteSnapshotSkipsPaidUser(t *testing.T) {
 	if snapshot.Valid {
 		t.Fatalf("paid user got a deferred invite allowance: %d units", snapshot.Int64)
 	}
-	if !expiresAt.Valid || !expiresAt.Time.Equal(startsAt.AddDate(0, 0, 30)) || !paidEnd.After(startsAt) || !paidEnd.Before(expiresAt.Time) {
-		t.Fatalf("want a 30-day invite spanning paid expiry %s, got [%s,%+v)", paidEnd, startsAt, expiresAt)
+	if !expiresAt.Valid || !expiresAt.Time.Equal(store.ModelCreditMonthlyBoundary(startsAt, 1)) || !paidEnd.After(startsAt) || !paidEnd.Before(expiresAt.Time) {
+		t.Fatalf("want a monthly invite spanning paid expiry %s, got [%s,%+v)", paidEnd, startsAt, expiresAt)
 	}
 	if retain, found := inviteCreditRetainData(t, db, id); !found || !retain {
 		t.Fatalf("invite machine credit: found=%v retain=%v, want both true", found, retain)
