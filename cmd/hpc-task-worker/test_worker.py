@@ -768,6 +768,8 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("delete-queue", f.mutations)
         self.assertEqual(recovered.advance(), "next")
         self.assertEqual(f.run["progress"]["phase"], "rejected")
+        self.assertIn("task queue stayed empty", f.run["progress"]["problem"])
+        self.assertNotIn("provider explicitly rejected", f.run["progress"]["problem"])
         self.assertFalse(f.queues)
 
         f = Fixture()

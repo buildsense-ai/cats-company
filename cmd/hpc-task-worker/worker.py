@@ -243,6 +243,11 @@ class Task:
             raise WorkerError("invalid Cats claim state or progress")
         self.cats, self.cloud, self.slurm, self.run = cats, cloud, slurm, run
         self.progress = dict(run["progress"])
+        # The reason a task is about to be rejected. delete_empty() captures it
+        # before the delete-queue request overwrites progress.problem with its
+        # EOP trace, so the caller reads why capacity never arrived instead of a
+        # generic "provider rejected" that may not even be true.
+        self.release_problem = ""
         hex_id = TOKEN.fullmatch(run["quote_id"])[1]
         self.queue = "ct" + hex_id[:13]
         self.job = "cats-hpc-" + hex_id
@@ -881,6 +886,11 @@ class Task:
     def delete_empty(self):
         queue = self.queue_record()
         with_resources = bool(self.progress.get("shrink_operation"))
+        # Keep the reason this task lost its capacity: the delete-queue request
+        # below replaces progress.problem with its own EOP trace, and the caller
+        # should not then be told a generic "provider rejected" story.
+        if self.progress.get("problem") and not self.progress["problem"].startswith("EOP request ID"):
+            self.release_problem = self.progress["problem"]
         if queue is None:
             if not self.absence(with_resources=with_resources):
                 return "wait"
@@ -911,7 +921,8 @@ class Task:
         if self.queue_record() is not None or not self.absence(with_resources):
             return "wait"
         if not with_resources:
-            return self.move("rejected", released_at=now(), problem="provider explicitly rejected capacity expansion")
+            problem = self.release_problem or "capacity expansion did not provision a node"
+            return self.move("rejected", released_at=now(), problem=problem)
         state = self.progress.get("slurm_state")
         code = self.progress.get("slurm_exit_code")
         if not isinstance(state, str) or not isinstance(code, str):
