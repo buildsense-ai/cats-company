@@ -1116,5 +1116,20 @@ class ProvisionLeaseTest(unittest.TestCase):
         self.assertEqual(f.run["progress"]["phase"], "queue_created")
         self.assertEqual(f.run["progress"]["queue_id"], "queue-task")
 
+    def test_a_half_created_queue_row_is_waited_out_not_reconciled(self):
+        f = Fixture()
+        task = f.claimed()
+        self.assertEqual(task.advance(), "next")
+        f.statuses["create-queue"] = "running"
+        # The provider lists the queue before it is finished, with an identifier
+        # that does not parse. That used to escalate the whole task to reconcile.
+        f.queues[:] = [dict(queueName=QUEUE, queueUUID="", default=False)]
+        task.progress["phase_since"] = (datetime.now(timezone.utc) - timedelta(seconds=25)).isoformat().replace("+00:00", "Z")
+        self.assertEqual(task.advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "create_intent")
+        f.queues[:] = [dict(queueName=QUEUE, queueUUID="queue-task", default=False)]
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "queue_created")
+
 if __name__ == "__main__":
     unittest.main()
