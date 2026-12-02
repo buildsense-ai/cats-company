@@ -96,6 +96,8 @@ class Fixture:
         self.save_status = None
         self.keep_volume = False
         self.node_names = ["wn01"]
+        self.node_state = "idle"
+        self.missing_nodes = False
         self.missing_master = False
         self.cats = Cats("https://cats.invalid", "fixture-token", self.http)
         fd, self.lock_path = tempfile.mkstemp(prefix="catsco-worker-test-", suffix=".lock")
@@ -237,7 +239,9 @@ class Fixture:
             return ""
         if name == "sinfo":
             assert "--all" not in argv
-            return "".join(f"{node}|idle\n" for node in self.node_names)
+            if self.missing_nodes:
+                return ""
+            return "".join(f"{node}|{self.node_state}\n" for node in self.node_names)
         if name == "sbatch":
             assert self.run["progress"]["phase"] == "submit_intent"
             count = self.run["task"]["nodes"]
@@ -1130,6 +1134,29 @@ class ProvisionLeaseTest(unittest.TestCase):
         f.queues[:] = [dict(queueName=QUEUE, queueUUID="queue-task", default=False)]
         self.assertEqual(task.advance(), "next")
         self.assertEqual(f.run["progress"]["phase"], "queue_created")
+
+    def test_submit_queues_while_the_nodes_are_still_configuring(self):
+        # Waiting for "idle" cost about seventy seconds a run: the nodes are
+        # registered long before they settle, and the job could already be queued.
+        f = Fixture()
+        f.node_state = "configuring"
+        task = f.advance_to("nodes_ready")
+        self.assertEqual(task.advance(), "next")
+        self.assertEqual(f.run["progress"]["phase"], "slurm_running")
+
+    def test_submit_waits_for_nodes_that_could_never_run_the_job(self):
+        f = Fixture()
+        f.node_state = "down"
+        task = f.advance_to("nodes_ready")
+        self.assertEqual(task.advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "nodes_ready")
+
+    def test_submit_waits_until_the_nodes_are_registered(self):
+        f = Fixture()
+        f.missing_nodes = True
+        task = f.advance_to("nodes_ready")
+        self.assertEqual(task.advance(), "wait")
+        self.assertEqual(f.run["progress"]["phase"], "nodes_ready")
 
 if __name__ == "__main__":
     unittest.main()
