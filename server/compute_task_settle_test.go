@@ -169,3 +169,17 @@ func TestComputeTaskStatusViewReportsSettledWhileReclaiming(t *testing.T) {
 		t.Fatalf("settled task must read as completed while reclaiming: %#v", view)
 	}
 }
+
+func TestComputeCreditTextRoundsToTwoDecimals(t *testing.T) {
+	// The caller reads these numbers in chat; six decimals are noise.
+	for units, want := range map[int64]string{
+		6_733_334:  "6.73",
+		10_100_000: "10.1",
+		3_000_000:  "3",
+		1_010_000:  "1.01",
+	} {
+		if got := computeCreditText(units); got != want {
+			t.Fatalf("computeCreditText(%d) = %q, want %q", units, got, want)
+		}
+	}
+}

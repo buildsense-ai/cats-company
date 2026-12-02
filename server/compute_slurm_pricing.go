@@ -76,10 +76,12 @@ func estimateSlurmCredits(task computePreviewTask, rate *computeSlurmRate, now t
 	return quote
 }
 
+// computeCreditText renders units as credits for humans: two decimals, the same
+// rounding the webapp uses, so a receipt reads "6.73 积分" and not "6.733334".
 func computeCreditText(units int64) string {
-	whole, remainder := units/commercialTopupUnitsPerFen, units%commercialTopupUnitsPerFen
-	if remainder == 0 {
-		return fmt.Sprint(whole)
+	hundredths := (units*100 + commercialTopupUnitsPerFen/2) / commercialTopupUnitsPerFen
+	if hundredths%100 == 0 {
+		return fmt.Sprint(hundredths / 100)
 	}
-	return strings.TrimRight(fmt.Sprintf("%d.%06d", whole, remainder), "0")
+	return strings.TrimRight(fmt.Sprintf("%d.%02d", hundredths/100, hundredths%100), "0")
 }
