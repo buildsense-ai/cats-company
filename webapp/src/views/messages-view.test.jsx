@@ -5187,6 +5187,169 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
   });
 
+  it('restores active task stop and queue controls from conversation summaries outside the liquid theme', async () => {
+    const previousTheme = document.documentElement.dataset.theme;
+    const previousLiquidVariant = document.documentElement.dataset.liquidVariant;
+    document.documentElement.dataset.theme = 'light';
+    delete document.documentElement.dataset.liquidVariant;
+    try {
+      api.getGroupInfo.mockResolvedValueOnce({
+        group: { id: 84, name: 'Solo Agent Task', has_bot: true, is_agent_task: true },
+        members: [
+          { user_id: 1, display_name: 'Me', is_bot: false },
+          { user_id: 42, display_name: 'Saturday', is_bot: true },
+        ],
+      });
+      api.getMessages.mockResolvedValueOnce({
+        messages: [
+          { id: 72, from_uid: 1, type: 'text', content: '执行长任务', created_at: '2026-07-17T04:10:00Z' },
+          { id: 73, from_uid: 42, type: 'tool_use', content: '处理中', created_at: '2026-07-17T04:10:01Z' },
+        ],
+      });
+      api.getConversations.mockResolvedValueOnce({
+        conversations: [{
+          id: 'grp_84',
+          task_status: {
+            topic_id: 'grp_84',
+            source_uid: 42,
+            run_id: 'solo-reopen-run',
+            state: 'running',
+            updated_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          },
+        }],
+      });
+
+      await mountTopic(root, 'grp_84', { isGroup: true, groupId: 84 });
+      await act(async () => {
+        await flushPromises();
+        wsHandler({ info: { topic: 'grp_84', what: 'kp', from: 'usr42' } });
+      });
+
+      expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
+      expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('可点击红色按钮停止');
+      expect(container.querySelector('.v3-live-input-status')?.textContent).not.toContain('正在回复其他成员');
+      const textarea = container.querySelector('textarea.v3-composer-input');
+      await act(async () => typeDraft(textarea, '补充下一步'));
+      expect(container.querySelector('.v3-send[aria-label="排队发送"]')).not.toBeNull();
+    } finally {
+      if (previousTheme) document.documentElement.dataset.theme = previousTheme;
+      else delete document.documentElement.dataset.theme;
+      if (previousLiquidVariant) document.documentElement.dataset.liquidVariant = previousLiquidVariant;
+      else delete document.documentElement.dataset.liquidVariant;
+    }
+  });
+
+  it('restores active task controls after websocket reconnect outside the liquid theme', async () => {
+    const previousTheme = document.documentElement.dataset.theme;
+    const previousLiquidVariant = document.documentElement.dataset.liquidVariant;
+    document.documentElement.dataset.theme = 'light';
+    delete document.documentElement.dataset.liquidVariant;
+    try {
+      api.getGroupInfo.mockResolvedValueOnce({
+        group: { id: 85, name: 'Solo Agent Task', has_bot: true, is_agent_task: true },
+        members: [
+          { user_id: 1, display_name: 'Me', is_bot: false },
+          { user_id: 42, display_name: 'Saturday', is_bot: true },
+        ],
+      });
+      api.getMessages.mockResolvedValueOnce({
+        messages: [
+          { id: 74, from_uid: 1, type: 'text', content: '执行长任务', created_at: '2026-07-17T04:15:00Z' },
+          { id: 75, from_uid: 42, type: 'thinking', content: '处理中', created_at: '2026-07-17T04:15:01Z' },
+        ],
+      });
+      api.getConversations
+        .mockResolvedValueOnce({ conversations: [] })
+        .mockResolvedValueOnce({
+          conversations: [{
+            id: 'grp_85',
+            task_status: {
+              topic_id: 'grp_85',
+              source_uid: 42,
+              run_id: 'reconnect-run',
+              state: 'running',
+              updated_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+            },
+          }],
+        });
+
+      await mountTopic(root, 'grp_85', { isGroup: true, groupId: 85 });
+      await act(async () => {
+        await flushPromises();
+        wsHandler({ info: { topic: 'grp_85', what: 'kp', from: 'usr42' } });
+      });
+      expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
+      expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
+
+      await act(async () => {
+        wsHandler({ _type: 'ws_close' });
+        wsHandler({ _type: 'ws_open' });
+        await flushPromises();
+      });
+
+      expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
+      expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('可点击红色按钮停止');
+    } finally {
+      if (previousTheme) document.documentElement.dataset.theme = previousTheme;
+      else delete document.documentElement.dataset.theme;
+      if (previousLiquidVariant) document.documentElement.dataset.liquidVariant = previousLiquidVariant;
+      else delete document.documentElement.dataset.liquidVariant;
+    }
+  });
+
+  it('does not claim the agent is replying to another member in a solo group task when task status is unavailable', async () => {
+    api.getGroupInfo.mockResolvedValueOnce({
+      group: { id: 86, name: 'Solo Agent Task', has_bot: true, is_agent_task: true },
+      members: [
+        { user_id: 1, display_name: 'Me', is_bot: false },
+        { user_id: 42, display_name: 'Saturday', is_bot: true },
+      ],
+    });
+    api.getMessages.mockResolvedValueOnce({
+      messages: [
+        { id: 76, from_uid: 1, type: 'text', content: '执行长任务', created_at: '2026-07-17T04:20:00Z' },
+        { id: 77, from_uid: 42, type: 'thinking', content: '正在处理', created_at: '2026-07-17T04:20:01Z' },
+      ],
+    });
+
+    await mountTopic(root, 'grp_86', { isGroup: true, groupId: 86 });
+    await act(async () => {
+      await flushPromises();
+      wsHandler({ info: { topic: 'grp_86', what: 'kp', from: 'usr42' } });
+    });
+
+    expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
+    expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
+  });
+
+  it('does not claim the agent is replying to another member for the requesting user in a multi-member group when task status is unavailable', async () => {
+    api.getGroupInfo.mockResolvedValueOnce({
+      group: { id: 87, name: 'Agent Room', has_bot: true },
+      members: [
+        { user_id: 1, display_name: 'Me', is_bot: false },
+        { user_id: 7, display_name: 'Alice', is_bot: false },
+        { user_id: 42, display_name: 'Saturday', is_bot: true },
+      ],
+    });
+    api.getMessages.mockResolvedValueOnce({
+      messages: [
+        { id: 78, from_uid: 1, type: 'text', content: '@Saturday 帮我分析', created_at: '2026-07-17T04:25:00Z' },
+        { id: 79, from_uid: 42, type: 'thinking', content: '正在分析', created_at: '2026-07-17T04:25:01Z' },
+      ],
+    });
+
+    await mountTopic(root, 'grp_87', { isGroup: true, groupId: 87 });
+    await act(async () => {
+      await flushPromises();
+      wsHandler({ info: { topic: 'grp_87', what: 'kp', from: 'usr42' } });
+    });
+
+    expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
+    expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
+  });
+
   it('lists all bots plus the all-bots option from the current group after typing @', async () => {
     api.getGroupInfo.mockResolvedValueOnce({
       group: { id: 80, name: 'Agent Room' },
