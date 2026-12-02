@@ -185,11 +185,23 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 		return nil, errors.New("invalid compute task catalog size")
 	}
 	seen := map[string]bool{}
+	now := time.Now().UTC()
+	var overdue []string
 	for _, sku := range catalog {
 		if !computeTaskSKUPattern.MatchString(sku.ID) || seen[sku.ID] || sku.LogicalCPUs < 1 || sku.MemoryMiB < 1 {
 			return nil, errors.New("invalid compute task SKU capacity or ID")
 		}
 		seen[sku.ID] = true
+		if computeTariffReviewOverdue(sku.Tariff.ValidUntil, now) {
+			overdue = append(overdue, sku.ID)
+		}
+	}
+	// A lapsed review date is an operator reminder, never an outage: quoting keeps
+	// using the last confirmed price and the catalog marks those SKUs overdue.
+	// Refusing to quote is what took the whole entry point down for eighty minutes.
+	if len(overdue) > 0 {
+		log.Printf("compute task catalog: %d SKU(s) past their review date (%s); quotes keep the last confirmed price, re-confirm the tariffs",
+			len(overdue), strings.Join(overdue, ", "))
 	}
 	images, err := loadComputeImages(filepath.Join(filepath.Dir(file), "compute-images.json"))
 	if err != nil {
@@ -407,9 +419,9 @@ func chooseComputeTaskQuote(spec store.ComputeTaskSpec, catalog []computeTaskSKU
 			MaxUnits: amount, MaxNodeSeconds: int64(spec.Nodes) * ceiling,
 			ExpiresAt: now.Add(computeTaskQuoteTTL),
 		}
-		if sku.Tariff.ValidUntil.Before(best.ExpiresAt) {
-			best.ExpiresAt = sku.Tariff.ValidUntil
-		}
+		// Quote lifetime is the platform's own handle TTL, not the tariff review
+		// date. Truncating it to ValidUntil made every quote born expired, so a
+		// lapsed review date turned into "compute_quote_expired" at confirm time.
 	}
 	return best, best.MaxUnits > 0
 }
@@ -484,7 +496,10 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 		LogicalCPUs int                   `json:"logical_cpus_per_node"`
 		MemoryMiB   int                   `json:"memory_mib_per_node"`
 		Rate        store.ComputeTaskRate `json:"rate"`
-		ValidUntil  time.Time             `json:"valid_until"`
+		// ValidUntil is the operator's review date, not an expiry: a lapsed date
+		// only raises ReviewOverdue, it never stops quoting.
+		ValidUntil    time.Time `json:"valid_until"`
+		ReviewOverdue bool      `json:"review_overdue,omitempty"`
 	}
 	result := struct {
 		SKUs            []pricedSKU           `json:"skus"`
@@ -502,11 +517,21 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 		if rate, ok := sku.rate(now); ok {
 			result.SKUs = append(result.SKUs, pricedSKU{
 				ID: sku.ID, LogicalCPUs: sku.LogicalCPUs, MemoryMiB: sku.MemoryMiB,
-				Rate: rate, ValidUntil: sku.Tariff.ValidUntil,
+				Rate: rate, ValidUntil: sku.Tariff.ValidUntil, ReviewOverdue: computeTariffReviewOverdue(sku.Tariff.ValidUntil, now),
 			})
 		}
 	}
-	return computeTaskResult(result, "Cats 按同规格整节点计费。下列为当前有效报价规格，实时库存需在执行时确认；images 是计算节点上已经预置、可以直接运行的镜像引用，data 是共享盘上已经放好的数据集，作业只能读这些文件（节点没有外网）。")
+	text := "Cats 按同规格整节点计费。下列为当前有效报价规格，实时库存需在执行时确认；images 是计算节点上已经预置、可以直接运行的镜像引用，data 是共享盘上已经放好的数据集，作业只能读这些文件（节点没有外网）。"
+	overdue := 0
+	for _, sku := range result.SKUs {
+		if sku.ReviewOverdue {
+			overdue++
+		}
+	}
+	if overdue > 0 {
+		text += fmt.Sprintf("有 %d 个规格的价格已过复核日期，报价仍按上次核定的价格给出，请运维尽快复核。", overdue)
+	}
+	return computeTaskResult(result, text)
 }
 
 func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
@@ -528,11 +553,32 @@ func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec st
 	if err := h.store.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
 		return serviceToolError("compute_quote_unavailable"), nil, nil
 	}
+	now := time.Now().UTC()
+	overdue := h.tariffReviewOverdue(quote.SKU, now)
+	text := fmt.Sprintf("%s，最多 %s 积分。用户确认后调用 confirm（quote_id + max_units）即可开始。", quote.SKU, computeCreditText(quote.MaxUnits))
+	if overdue {
+		text += "该规格的价格已过复核日期，报价仍按上次核定的价格给出。"
+	}
 	return computeTaskResult(struct {
 		store.ComputeTaskQuote
 		UnitsPerCredit int64 `json:"units_per_credit"`
-	}{quote, store.ModelCreditUnitsPerCredit},
-		fmt.Sprintf("%s，最多 %s 积分。用户确认后调用 confirm（quote_id + max_units）即可开始。", quote.SKU, computeCreditText(quote.MaxUnits)))
+		ReviewOverdue  bool  `json:"review_overdue,omitempty"`
+	}{quote, store.ModelCreditUnitsPerCredit, overdue}, text)
+}
+
+// tariffReviewOverdue reports a lapsed review date for one SKU. Callers use it to
+// warn, never to refuse: the platform still charges the last confirmed price, and
+// the ceiling the user sees is exactly what gets reserved.
+func (h *ComputeTaskHandler) tariffReviewOverdue(skuID string, now time.Time) bool {
+	if h == nil {
+		return false
+	}
+	for _, sku := range h.catalog {
+		if sku.ID == skuID {
+			return computeTariffReviewOverdue(sku.Tariff.ValidUntil, now)
+		}
+	}
+	return false
 }
 
 // confirmQuote lets the caller confirm a quote inside the conversation instead of
