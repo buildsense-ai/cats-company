@@ -44,60 +44,77 @@ func (h *ArtifactAppsHandler) findApp(ctx context.Context, id string) (artifactA
 // caller's owner, while the creator is the human who asked for the publication
 // in that conversation. The two differ when a friend publishes through somebody
 // else's bot (§9.3), so neither can be derived from the other.
-func (h *ArtifactAppsHandler) prepareMetadata(ctx context.Context, uid, owner int64, request artifactAppRequest, existing artifactApp, found bool) *artifactAppsFailure {
+//
+// Nothing is written here. The row is reserved only after the gateway has stored
+// the entry (see reserveMetadata), because a request the gateway refuses must not
+// leave behind an id that its owner can neither publish nor delete.
+func (h *ArtifactAppsHandler) metadataForPublication(ctx context.Context, uid, owner int64, request artifactAppRequest, existing artifactApp, found bool) (store.ArtifactAppMetadata, *artifactAppsFailure) {
+	// Without the store there is nowhere for a resolved identity to go, and this
+	// path never carried one: every SQL adapter provides it, so this only keeps a
+	// store that cannot record metadata from refusing publications it never had
+	// to prove.
+	if _, ok := h.db.(store.ArtifactAppMetadataStore); !ok {
+		return store.ArtifactAppMetadata{}, nil
+	}
+	item := store.ArtifactAppMetadata{
+		AppID:       strings.TrimSpace(request.ID),
+		AgentUID:    publisherUID(uid, existing, found),
+		OwnerUID:    owner,
+		Title:       strings.TrimSpace(request.Title),
+		Description: existing.Description,
+		IconURL:     existing.IconURL,
+	}
+	if found {
+		// An update keeps the recorded presentation and provenance; only a legacy
+		// entry without a row yet is recorded from the gateway's copy.
+		item.Title = existing.Title
+		return item, nil
+	}
+	user, err := h.db.GetUser(uid)
+	if err != nil || user == nil {
+		return item, appMetadataFailure()
+	}
+	item.CreatorUID = uid
+	if user.AccountType == types.AccountBot {
+		invalid := &artifactAppsFailure{status: http.StatusBadRequest, value: "artifact_source_message_required"}
+		if request.SourceMessageID <= 0 || request.SourceTopicID == "" {
+			return item, invalid
+		}
+		hub := &Hub{db: h.db}
+		if code, _ := hub.validateTopicReadAccess(uid, user.AccountType, request.SourceTopicID); code != 0 {
+			return item, invalid
+		}
+		messages, err := h.db.GetMessagesSince(request.SourceTopicID, request.SourceMessageID-1, 1)
+		if err != nil {
+			return item, appMetadataFailure()
+		}
+		if len(messages) != 1 || messages[0].ID != request.SourceMessageID || messages[0].TopicID != request.SourceTopicID {
+			return item, invalid
+		}
+		item.CreatorUID = messages[0].FromUID
+		human, err := h.db.GetUser(item.CreatorUID)
+		if err != nil {
+			return item, appMetadataFailure()
+		}
+		if human == nil || (human.AccountType != types.AccountHuman && human.AccountType != "") {
+			return item, invalid
+		}
+	}
+	return item, nil
+}
+
+// reserveMetadata records what a publication resolved once the gateway has
+// accepted the entry. Order matters: the row is keyed by app id and belongs to
+// one account, so a row written before a refused gateway write would answer 503
+// to every later publication of that id, while DELETE has nothing to remove
+// because the gateway never stored it. Inserting afterwards keeps the id
+// available, and a retry after a lost response still records the initiator the
+// publication resolved, because it reads the same stored entry either way.
+func (h *ArtifactAppsHandler) reserveMetadata(ctx context.Context, item store.ArtifactAppMetadata) *artifactAppsFailure {
 	metadata, ok := h.db.(store.ArtifactAppMetadataStore)
 	if !ok {
 		return nil
 	}
-	items, err := metadata.ListArtifactAppMetadata(ctx, owner)
-	if err != nil {
-		return appMetadataFailure()
-	}
-	id := strings.TrimSpace(request.ID)
-	if _, exists := items[id]; exists {
-		return nil
-	}
-	creator := int64(0)
-	title := strings.TrimSpace(request.Title)
-	if found {
-		title = existing.Title
-	} else {
-		user, err := h.db.GetUser(uid)
-		if err != nil || user == nil {
-			return appMetadataFailure()
-		}
-		creator = uid
-		if user.AccountType == types.AccountBot {
-			invalid := &artifactAppsFailure{status: http.StatusBadRequest, value: "artifact_source_message_required"}
-			if request.SourceMessageID <= 0 || request.SourceTopicID == "" {
-				return invalid
-			}
-			hub := &Hub{db: h.db}
-			if code, _ := hub.validateTopicReadAccess(uid, user.AccountType, request.SourceTopicID); code != 0 {
-				return invalid
-			}
-			messages, err := h.db.GetMessagesSince(request.SourceTopicID, request.SourceMessageID-1, 1)
-			if err != nil {
-				return appMetadataFailure()
-			}
-			if len(messages) != 1 || messages[0].ID != request.SourceMessageID || messages[0].TopicID != request.SourceTopicID {
-				return invalid
-			}
-			creator = messages[0].FromUID
-			human, err := h.db.GetUser(creator)
-			if err != nil {
-				return appMetadataFailure()
-			}
-			if human == nil || (human.AccountType != types.AccountHuman && human.AccountType != "") {
-				return invalid
-			}
-		}
-	}
-	// Reserve once before publishing so retries cannot change the initiator, even
-	// if publishing succeeds but its response is lost. Content retries preserve it.
-	// agent_uid records the first publisher: a retry through another one of the
-	// owner's bots must not take authorship away from the bot that started it.
-	item := store.ArtifactAppMetadata{AppID: id, AgentUID: publisherUID(uid, existing, found), OwnerUID: owner, CreatorUID: creator, Title: title, Description: existing.Description, IconURL: existing.IconURL}
 	if err := metadata.EnsureArtifactAppMetadata(ctx, item); err != nil {
 		// The conflict this reports is an operator problem, not a caller's: the
 		// row belongs to an account this publication did not resolve to. Log the

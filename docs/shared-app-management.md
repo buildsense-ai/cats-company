@@ -32,9 +32,11 @@ source return `400 artifact_source_message_required` before a gateway mutation.
 Existing applications remain publishable without these fields. Their creator is
 unknown unless already recorded; editing or republishing cannot claim them.
 
-Attribution and initial presentation are reserved once before the gateway write,
-so retries preserve the original initiator. A failed gateway registration can be
-retried under the same Agent and ID without overwriting this reservation.
+Attribution is resolved before the gateway write but recorded only once the
+gateway has stored the entry: a refused registration (a title the gateway will
+not accept, an unusable key, a timeout) returns its error and leaves no row, so
+the id stays publishable. A retry after a lost response resolves the same
+initiator, because the stored entry already names its first publisher.
 
 ## Shared presentation
 

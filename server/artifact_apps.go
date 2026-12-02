@@ -255,7 +255,8 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	if failure := h.prepareMetadata(r.Context(), uid, owner, request, existing, found); failure != nil {
+	item, failure := h.metadataForPublication(r.Context(), uid, owner, request, existing, found)
+	if failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
@@ -307,6 +308,12 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 	var registration artifactAppRegistration
 	if err := json.Unmarshal(responseBody, &registration); err != nil || registration.ID == "" {
 		writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_gateway_unavailable"})
+		return
+	}
+	// Only now is there an entry to describe, so only now may the reservation be
+	// written. A refusal above leaves no row behind and the id stays free.
+	if failure := h.reserveMetadata(r.Context(), item); failure != nil {
+		writeArtifactAppsFailure(w, failure)
 		return
 	}
 	decorated := []artifactApp{registration.artifactApp}

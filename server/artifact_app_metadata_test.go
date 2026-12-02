@@ -190,6 +190,49 @@ func TestArtifactAppContentRepublishPreservesMetadataAndCreator(t *testing.T) {
 	}
 }
 
+// A registration the gateway refuses must leave no reservation behind: the row
+// is keyed by app id and belongs to one account, so a leftover row answers 503 to
+// every later publication of that id, while DELETE cannot clean it up because the
+// gateway never stored an entry to remove.
+func TestArtifactAppRefusedRegistrationLeavesNoReservation(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setRespond(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"maxBody is not an nginx size"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apps":[]}`))
+	})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	handler.SetStore(db)
+
+	refused := httptest.NewRecorder()
+	handler.HandleApps(refused, artifactAppsRequest(7, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"看板","publicKey":"key"}`))
+	if refused.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, body = %s", refused.Code, refused.Body.String())
+	}
+	if item, exists := db.items["board"]; exists {
+		t.Fatalf("a refused registration reserved the id: %+v", item)
+	}
+
+	// The id is still free for the next publisher, which is what the leftover row
+	// prevented: its reservation belonged to the account that never published.
+	gateway.setRespond(nil)
+	taken := httptest.NewRecorder()
+	handler.HandleApps(taken, artifactAppsRequest(8, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"Board","publicKey":"key"}`))
+	if taken.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", taken.Code, taken.Body.String())
+	}
+	if item := db.items["board"]; item.OwnerUID != 8 || item.CreatorUID != 8 {
+		t.Fatalf("metadata = %+v, want owner 8 / creator 8", item)
+	}
+}
+
 func TestArtifactAppRejectsUnprovenCreatorBeforePublishing(t *testing.T) {
 	for _, tc := range []struct {
 		name, topic     string
