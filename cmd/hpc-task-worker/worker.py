@@ -690,7 +690,13 @@ class Task:
     def submit(self):
         self.verify_ownership()
         names = self.progress["node_names"]
-        if not self.slurm.ready(self.queue, names, self.check):
+        readiness = self.slurm.readiness(self.queue, names, self.check)
+        if readiness != "ready":
+            # "missing": the provider has not registered the nodes with Slurm yet.
+            # "blocked": they are registered in a state no job can ever start on.
+            # Anything else (configuring, powering up, mixed) queues the job now.
+            if readiness == "blocked":
+                LOG.warning("%s waits for Slurm to unblock %s", self.run["quote_id"], names)
             return "wait"
         if self.slurm.recover(self.queue, self.job, self.confirmed, self.check):
             raise WorkerError("Slurm job name existed before submission intent")
