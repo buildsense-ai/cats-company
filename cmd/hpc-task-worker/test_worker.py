@@ -1176,15 +1176,17 @@ class ProvisionLeaseTest(unittest.TestCase):
             self.assertEqual(task.advance(), "next")
         self.assertEqual(f.run["progress"]["phase"], "slurm_running")
 
-    def test_a_platform_refusal_is_not_retried(self):
-        # Same status code, but the body carries the platform's own error: it was
-        # understood and refused, so retrying would only hide the bug.
+    def test_a_platform_refusal_is_retried_twice_then_escalated(self):
+        # Same status code as a container swap, so it gets two quick retries —
+        # but a persistent refusal is still a refusal, and the code it carried
+        # has to reach the person who reads the task.
         f = Fixture()
         task = f.advance_to("nodes_ready")
-        f.save_statuses = [(400, json.dumps({"error": "invalid_compute_worker_request"}))]
+        refusal = (400, json.dumps({"error": "invalid_compute_worker_request"}))
+        f.save_statuses = [refusal] * 3
         with patch("worker.SLEEP", lambda seconds: None):
             self.assertEqual(task.advance(), "reconcile")
-        # The refusal was consumed once: the worker did not sit in the retry loop.
         self.assertEqual(len(f.save_statuses), 0)
+        self.assertIn("invalid_compute_worker_request", f.run["progress"]["problem"])
 if __name__ == "__main__":
     unittest.main()
