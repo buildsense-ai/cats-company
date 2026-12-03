@@ -281,3 +281,14 @@ type ComputeTaskReceiptStore interface {
 	// TouchComputeTaskReceiptDelivery 记录一次投递尝试（离线未送达时累计，可观测）。
 	TouchComputeTaskReceiptDelivery(ctx context.Context, receiptID string) error
 }
+
+// ComputeTaskCallerBotStore 是可选能力：回答「这个账号名下有哪些 bot」。
+//
+// 回执的首选目标是报价时登记的 bot（intake 那次 PR）。但客户端上报 bot_uid 是
+// 新行为，1.7.0 及更早的运行时只会带账号 token——那些任务回执必须还能落到正在
+// 对话的 bot 上，否则用户又得自己跑去问「任务怎么样了」。所以没有登记目标时，
+// 投递器把这些 bot 的连接一起试一遍：收件方按 quote_id 去重，只有真正发起报价的
+// 那个 bot 会消费，其余直接忽略。
+type ComputeTaskCallerBotStore interface {
+	ListBotsOwnedBy(ctx context.Context, ownerUID int64) ([]int64, error)
+}
