@@ -840,6 +840,9 @@ func (a *Adapter) FulfillCommercialOrder(orderNo string, confirmation *types.Com
 	if err := settleSharedCloudWorkerFollowPlanTerms(tx, order.UID, paidAt); err != nil {
 		return nil, false, err
 	}
+	if err := rewardUserReferral(tx, order, orderTier, paidAt); err != nil {
+		return nil, false, fmt.Errorf("reward user referral: %w", err)
+	}
 	fulfilled, err := scanCommercialOrder(tx.QueryRow(`
 		UPDATE commercial_orders
 		SET status = 'fulfilled', provider_trade_no = $2, paid_at = $3, fulfilled_at = CURRENT_TIMESTAMP,

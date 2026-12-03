@@ -817,6 +817,7 @@ func main() {
 	// get the same first-provision hook; it skips accounts that already own a
 	// worker, leaving only the renewal path for those.
 	relayCommercialHandler.SetCloudWorkerEnsure(cloudWorkerHandler.AutoProvisionForOwner)
+	userHandler.SetReferralWorkerEnsure(cloudWorkerHandler.AutoProvisionForOwner)
 	commercialOpsHandler := server.NewCommercialOpsHandler(accountAdminHandler, accountServiceVerifier, commercialOperationsStore)
 	commercialOpsHandler.SetCloudWorkerAdmin(cloudWorkerHandler)
 	commercialOpsHandler.StartActions(commercialServiceCtx)
@@ -1066,6 +1067,9 @@ func main() {
 	deviceConnectorUploadAuth := server.DeviceConnectorUploadAuthWithDB(db, hub)
 	jwtAuthWithDB := server.JWTAuthMiddlewareWithDB(db)
 	ownerAuthWithDB := server.OwnerMiddlewareWithDB(db)
+	mux.HandleFunc("/api/user-referrals", ownerAuthWithDB(userHandler.HandleUserReferrals))
+	mux.HandleFunc("/api/user-referrals/codes", ownerAuthWithDB(userHandler.HandleUserReferrals))
+	mux.HandleFunc("/api/user-referrals/onboarding", ownerAuthWithDB(userHandler.HandleUserReferrals))
 	botAPIKeyAuthWithDB := server.BotAPIKeyMiddlewareWithDB(db)
 	adminAuthWithDB := server.AdminMiddlewareWithDB(db)
 

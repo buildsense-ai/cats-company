@@ -25,15 +25,9 @@ vi.mock('../auth-session', () => ({
   setToken: mocks.setToken,
 }));
 
-vi.mock('../utils/auth-routes', () => ({
-  authModeForPathname: vi.fn((pathname) => (pathname === '/register' ? 'register' : 'login')),
-  authPathForMode: vi.fn((mode) => `/${mode}`),
-  authenticationRedirectPath: vi.fn(() => null),
+vi.mock('../utils/auth-routes', async (importOriginal) => ({
+  ...await importOriginal(),
   navigateBrowserPath: mocks.navigateBrowserPath,
-  nameOnboardingPathForNext: vi.fn((nextPath) => (
-    nextPath === '/' ? '/onboarding/name' : `/onboarding/name?next=${encodeURIComponent(nextPath)}`
-  )),
-  postAuthenticationPathFromSearch: vi.fn(() => '/'),
 }));
 
 vi.mock('../components/auth-flow-background', () => ({
@@ -47,10 +41,6 @@ vi.mock('../components/feedback-system', () => ({
 
 vi.mock('../widgets/password-reset-form', () => ({
   default: () => null,
-}));
-
-vi.mock('../i18n', () => ({
-  default: (key) => (key === 'username' ? '用户名' : '密码'),
 }));
 
 import AuthGateway from './auth-gateway';
@@ -82,6 +72,13 @@ describe('AuthGateway login', () => {
     storageWrite?.mockRestore();
     sessionStorage.clear();
   });
+
+  const setInputValue = (label, value) => {
+    const input = container.querySelector(`[aria-label="${label}"]`);
+    const valueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    valueSetter.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
 
   test('establishes a valid session when the profile cache cannot be written', async () => {
     storageWrite = vi.spyOn(globalThis.sessionStorage, 'setItem')
@@ -127,15 +124,6 @@ describe('AuthGateway login', () => {
       root.render(<AuthGateway location={{ pathname: '/register', search: '', hash: '' }} />);
     });
 
-    const setInputValue = (label, value) => {
-      const input = container.querySelector(`[aria-label="${label}"]`);
-      const valueSetter = Object.getOwnPropertyDescriptor(
-        window.HTMLInputElement.prototype,
-        'value',
-      ).set;
-      valueSetter.call(input, value);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    };
     await act(async () => {
       setInputValue('邮箱地址', 'new@example.com');
       setInputValue('邮箱验证码', '123456');
@@ -180,5 +168,68 @@ describe('AuthGateway login', () => {
       uid: 42,
       created_at: '2026-09-20T08:30:00Z',
     });
+  });
+
+  test.each([
+    ['?referral=FRIEND%2B123', undefined, 'FRIEND+123'],
+    ['', '  Manual-123  ', 'Manual-123'],
+    ['?referral=FRIEND%2B123', '  ', undefined],
+  ])('sends the optional referral from %j and an editable input %j', async (search, edit, code) => {
+    mocks.register.mockResolvedValue({});
+    mocks.login.mockResolvedValue({ token: 'session-token', uid: 42, username: 'new-user' });
+    const renderPath = (pathname) => act(async () => {
+      root.render(<AuthGateway location={{ pathname, search, hash: '' }} />);
+    });
+
+    await renderPath(search ? '/' : '/register');
+    const referralInput = () => container.querySelector('input[name="referralCode"]');
+    expect(referralInput().value).toBe(search ? 'FRIEND+123' : '');
+    expect(container.textContent).toContain('3 天 DeepSeek Flash 试用');
+    expect(container.textContent).toContain('400 试用积分');
+    expect(container.textContent).toContain('再领取 400 积分');
+    if (search) expect(mocks.navigateBrowserPath).toHaveBeenCalledWith(`/register${search}`, { replace: true });
+    if (edit !== undefined) {
+      await act(async () => setInputValue('好友邀请码（可选）', edit));
+    }
+
+    const loginLink = container.querySelector('a[href^="/login"]');
+    expect(loginLink.getAttribute('href')).toBe(`/login${search}`);
+    await act(async () => loginLink.click());
+    expect(mocks.navigateBrowserPath).toHaveBeenCalledWith(`/login${search}`);
+    await renderPath('/login');
+    expect(referralInput()).toBeNull();
+    expect(container.querySelector('a[href^="/register"]').getAttribute('href')).toBe(`/register${search}`);
+    expect(container.querySelector('a[href^="/reset-password"]').getAttribute('href')).toBe(`/reset-password${search}`);
+    await renderPath('/reset-password');
+    expect(container.querySelector('a[href^="/login"]').getAttribute('href')).toBe(`/login${search}`);
+    await renderPath('/register');
+    expect(referralInput().value).toBe(edit ?? 'FRIEND+123');
+
+    await act(async () => {
+      container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(mocks.register).toHaveBeenCalledExactlyOnceWith({
+      email: '', password: '', code: '', ...(code ? { referral_code: code } : {}),
+    });
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.navigateBrowserPath).toHaveBeenLastCalledWith('/onboarding/name', { replace: true });
+  });
+
+  test('lets the visitor clear an unavailable referral and retry signup', async () => {
+    mocks.register.mockRejectedValueOnce(new Error('invalid or unavailable referral code')).mockResolvedValueOnce({});
+    mocks.login.mockResolvedValue({ token: 'session-token', uid: 42, username: 'new-user' });
+    await act(async () => {
+      root.render(<AuthGateway location={{ pathname: '/register', search: '?referral=USED' }} />);
+    });
+    const submit = () => act(async () => {
+      container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await submit();
+    expect(container.querySelector('[role="alert"]').textContent).toContain('好友邀请码无效或已使用');
+    expect(mocks.login).not.toHaveBeenCalled();
+    await act(async () => setInputValue('好友邀请码（可选）', ''));
+    await submit();
+    expect(mocks.register).toHaveBeenLastCalledWith({ email: '', password: '', code: '' });
+    expect(mocks.navigateBrowserPath).toHaveBeenCalledWith('/onboarding/name', { replace: true });
   });
 });
