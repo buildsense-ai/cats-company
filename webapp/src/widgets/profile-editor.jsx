@@ -514,26 +514,31 @@ export default function ProfileEditor({
               )}
             </div>
           </div>
-          <div className="oc-settings-section oc-referrals-entry">
-            <button
-              type="button"
-              className="oc-settings-list-item oc-settings-list-button"
-              aria-expanded={referralsOpen}
-              aria-controls="profile-referrals"
-              onClick={() => {
-                setMobilePane('home');
-                setShowReferrals(!referralsOpen);
-              }}
-            >
-              <div className="oc-settings-list-text">
-                <div>{t('referrals_title')}</div>
-                <div className="oc-settings-secondary">{t('referrals_summary')}</div>
-              </div>
-            </button>
-          </div>
-          <div id="profile-referrals" className="oc-profile-mobile-pane oc-profile-mobile-pane-referrals">
-            {referralsOpen && <UserReferralsPanel />}
-          </div>
+          <section className="oc-settings-section oc-profile-mobile-pane oc-profile-mobile-pane-referrals">
+            <div className="oc-referrals-entry">
+              <div id="profile-referrals-title" className="oc-settings-section-title">{t('referrals_title')}</div>
+              <button
+                type="button"
+                className="oc-settings-list-item oc-settings-list-button"
+                aria-expanded={referralsOpen}
+                aria-controls="profile-referrals"
+                aria-labelledby="profile-referrals-title"
+                aria-describedby="profile-referrals-description"
+                onClick={() => {
+                  setMobilePane('home');
+                  setShowReferrals(!referralsOpen);
+                }}
+              >
+                <span id="profile-referrals-description" className="oc-settings-list-text oc-settings-secondary">
+                  {t('referrals_summary')}
+                </span>
+                <ChevronRight size={16} aria-hidden="true" style={{ rotate: referralsOpen ? '-90deg' : '90deg' }} />
+              </button>
+            </div>
+            <div id="profile-referrals">
+              {referralsOpen && <UserReferralsPanel />}
+            </div>
+          </section>
           <div className="oc-profile-behavior-section oc-profile-mobile-pane oc-profile-mobile-pane-behavior">
             <div className="oc-settings-section-title oc-profile-mobile-section-title">AI 行为</div>
             <p className="oc-settings-secondary">显示偏好即时生效，并保存在当前浏览器。</p>
