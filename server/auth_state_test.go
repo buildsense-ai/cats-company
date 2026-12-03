@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/openchat/openchat/server/store"
@@ -378,6 +379,54 @@ func TestLoginPersistentTokenRequiresExplicitRequest(t *testing.T) {
 			}
 			if !tc.persistent && claims.ExpiresAt == nil {
 				t.Fatal("ordinary web login token must expire")
+			}
+		})
+	}
+}
+
+type wsBearerTestStore struct{ authStateTestStore }
+
+func (wsBearerTestStore) GetFriends(int64) ([]*types.User, error) { return nil, nil }
+func (wsBearerTestStore) GetBotOwner(int64) (int64, error)        { return 0, errors.New("not an agent") }
+
+func TestServeWSAcceptsNativeBearerAndBrowserQuery(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("ws-native-test-secret")
+
+	token, err := GenerateToken(10, "tester", "tester@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := NewHub(wsBearerTestStore{authStateTestStore{users: map[int64]*types.User{
+		10: {ID: 10, Username: "tester", AccountType: types.AccountHuman},
+	}}}, nil)
+	go hub.Run()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ServeWS(hub, w, r)
+	}))
+	defer server.Close()
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/v0/channels"
+	for _, test := range []struct {
+		name, query, authorization string
+		status                     int
+	}{
+		{"native bearer", "", "Bearer " + token, http.StatusSwitchingProtocols},
+		{"browser query", "?token=" + token, "", http.StatusSwitchingProtocols},
+		{"invalid header takes precedence", "?token=" + token, "Bearer invalid", http.StatusUnauthorized},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers := http.Header{}
+			if test.authorization != "" {
+				headers.Set("Authorization", test.authorization)
+			}
+			conn, response, err := websocket.DefaultDialer.Dial(url+test.query, headers)
+			if conn != nil {
+				defer conn.Close()
+			}
+			closeResponse(response)
+			if response == nil || response.StatusCode != test.status {
+				t.Fatalf("websocket status=%v want=%d, err=%v", responseStatus(response), test.status, err)
 			}
 		})
 	}

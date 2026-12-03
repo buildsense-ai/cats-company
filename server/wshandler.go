@@ -1117,8 +1117,16 @@ func ServeWS(hub *Hub, w http.ResponseWriter, r *http.Request) {
 		}
 		uid, displayName, wikiAgentUID = claims.ViewerUID, usr.DisplayName, claims.AgentUID
 	} else {
-		// Try JWT token first
+		// Native clients send their session token in the Authorization header.
+		// Browser WebSocket clients retain the query parameter for compatibility.
 		tokenStr = r.URL.Query().Get("token")
+		if authorization := r.Header.Get("Authorization"); strings.HasPrefix(authorization, "Bearer ") {
+			tokenStr = strings.TrimPrefix(authorization, "Bearer ")
+			if tokenStr == "" {
+				http.Error(w, "invalid token", http.StatusUnauthorized)
+				return
+			}
+		}
 		connectorTokenStr := extractDeviceConnectorToken(r)
 		apiKeyStr := r.Header.Get("X-API-Key")
 		if apiKeyStr == "" {
