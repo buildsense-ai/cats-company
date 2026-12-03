@@ -3719,6 +3719,15 @@ export default function MessagesView({
       if (msg.data && msg.data.topic === topic) {
         if (!isStreamDelta(msg.data)) flushStreamDeltas();
         if (isStreamCancel(msg.data)) {
+          if (msg.data.metadata?.control === 'reply_preview') {
+            const streamId = getStreamId(msg.data);
+            const sender = parseUid(msg.data.from);
+            if (streamId) {
+              setMessages(previous => previous.filter(message => !message._streaming
+                || message._stream_id !== streamId || !sameUID(message.from_uid, sender)));
+            }
+            return;
+          }
           // A cancel control (including server fanout) is not a terminal runtime receipt.
           setConversationStops(current => [...current, {
             uid: parseUid(msg.data.metadata?.target_bot_uid || msg.data.from),
@@ -3762,7 +3771,7 @@ export default function MessagesView({
               fromUid,
               content: delta,
               metadata: msg.data.metadata || null,
-              ignoreFinalizedStream: liquidConversation,
+              ignoreFinalizedStream: liquidConversation || msg.data.metadata?.control === 'reply_preview',
             });
           }
           return;
@@ -3797,7 +3806,7 @@ export default function MessagesView({
         setMessages((prev) => {
           const streamId = getStreamId(serverMsg);
           if (streamId) {
-            const streamIdx = prev.findIndex((m) => m._stream_id === streamId);
+            const streamIdx = prev.findIndex((m) => m._stream_id === streamId && sameUID(m.from_uid, fromUid));
             if (streamIdx !== -1) {
               const next = [...prev];
               next[streamIdx] = { ...serverMsg, _replyArrival: prev[streamIdx]._replyArrival || serverMsg._replyArrival };
@@ -10026,7 +10035,7 @@ function streamDeltaText(content) {
 function upsertStreamingMessage(messages, { streamId, topic, fromUid, content, metadata, ignoreFinalizedStream = false }) {
   if (ignoreFinalizedStream && messages.some(message => !message._streaming
     && sameUID(message.from_uid, fromUid) && getStreamId(message) === streamId)) return messages;
-  const existingIdx = messages.findIndex((message) => message._stream_id === streamId);
+  const existingIdx = messages.findIndex((message) => message._stream_id === streamId && sameUID(message.from_uid, fromUid));
   if (existingIdx !== -1) {
     const next = [...messages];
     const existing = next[existingIdx];

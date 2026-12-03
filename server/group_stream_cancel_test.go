@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"strconv"
 	"testing"
 
 	"github.com/openchat/openchat/server/store"
@@ -123,6 +125,42 @@ func TestGroupStreamCancelRejectsThirdMemberAfterTurnStarts(t *testing.T) {
 	}
 	if drainOne(bot.send) || drainOne(initiator.send) {
 		t.Fatal("forged cancel must not be fanned out")
+	}
+}
+
+func TestGroupReplyPreviewStreamsAndCanBeDiscardedWithoutStoppingTask(t *testing.T) {
+	db := &groupStreamCancelStore{members: []*types.GroupMember{
+		{GroupID: 80, UserID: 7}, {GroupID: 80, UserID: 42, IsBot: true}, {GroupID: 80, UserID: 43, IsBot: true},
+	}}
+	hub := NewHub(db, nil)
+	human := &Client{uid: 7, accountType: types.AccountHuman, send: make(chan []byte, 8)}
+	bot := &Client{uid: 42, accountType: types.AccountBot, send: make(chan []byte, 8)}
+	hub.addClient(human)
+	hub.addClient(bot)
+	otherBot := &Client{uid: 43, accountType: types.AccountBot, send: make(chan []byte, 8)}
+	hub.addClient(otherBot)
+	hub.groupTurns.begin(80, 42, 7, 1)
+	metadata := map[string]interface{}{"control": "reply_preview", "stream_id": "preview-1", "run_id": "run-1"}
+	for _, frame := range []struct{ kind, content string }{{"stream_delta", "首段"}, {"stream_cancel", ""}} {
+		hub.handleStreamPub(bot, &MsgClientPub{ID: "preview", Topic: "grp_80", Type: frame.kind, Content: json.RawMessage(strconv.Quote(frame.content)), Metadata: metadata}, "grp_80")
+		var ack, event ServerMessage
+		decodeQueuedServerMessage(t, bot.send, &ack)
+		decodeQueuedServerMessage(t, human.send, &event)
+		if ack.Ctrl == nil || ack.Ctrl.Code != 200 || event.Data == nil || event.Data.From != "usr42" || event.Data.SeqID != 0 || event.Data.Type != frame.kind || event.Data.Content != frame.content {
+			t.Fatalf("unexpected streamed frame: ack=%+v event=%+v", ack.Ctrl, event.Data)
+		}
+	}
+	if !hub.groupTurns.initiatedBy(80, 42, 7) {
+		t.Fatal("discarding the reply preview must leave the active task intact")
+	}
+	if drainOne(otherBot.send) {
+		t.Fatal("reply previews must not enter other Agents' conversations")
+	}
+	hub.handleStreamPub(human, &MsgClientPub{ID: "invalid", Topic: "grp_80", Type: "stream_cancel", Metadata: metadata}, "grp_80")
+	var rejected ServerMessage
+	decodeQueuedServerMessage(t, human.send, &rejected)
+	if rejected.Ctrl == nil || rejected.Ctrl.Code != 403 {
+		t.Fatalf("non-Agent preview cancellation should be rejected: %+v", rejected.Ctrl)
 	}
 }
 
