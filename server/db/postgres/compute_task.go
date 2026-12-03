@@ -666,6 +666,9 @@ func (a *Adapter) SaveComputeTaskProgress(ctx context.Context, id, lease string,
 	if !validComputeTaskToken(id) || !validComputeTaskToken(lease) {
 		return store.ErrComputeTaskNotFound
 	}
+	// Bound the free-form fields before they are stored: every later read (and the
+	// completion receipt) carries them into a model context.
+	progress = progress.Normalized()
 	raw, err := json.Marshal(progress)
 	if err != nil {
 		return fmt.Errorf("encode compute task progress: %w", err)
@@ -728,6 +731,7 @@ func (a *Adapter) FinishComputeTask(ctx context.Context, id, lease string, progr
 		return fmt.Errorf("compute task %s cannot charge %d units: %w", id, actualUnits, store.ErrComputeTaskConflict)
 	}
 	now = now.UTC()
+	progress = progress.Normalized()
 	raw, err := json.Marshal(progress)
 	if err != nil {
 		return fmt.Errorf("encode compute task progress: %w", err)
