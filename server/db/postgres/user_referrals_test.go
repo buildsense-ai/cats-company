@@ -15,11 +15,11 @@ import (
 )
 
 func TestPostgresUserReferralMigration(t *testing.T) {
-	up, err := os.ReadFile("../migrations/postgres/000088_user_referrals.up.sql")
+	up, err := os.ReadFile("../migrations/postgres/000089_user_referrals.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(string(up)) != strings.TrimSpace(createUserReferralCodesTable) {
+	if strings.TrimSpace(string(up)) != strings.TrimSpace(createUserReferralCodesTable)+"\n\n"+addCommercialOrderTierSnapshot {
 		t.Fatal("user referral migration does not match runtime schema")
 	}
 }
@@ -125,13 +125,32 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 	if err := db.UpdateUserDisplayName(invitee, "Referral tester"); err != nil {
 		t.Fatal(err)
 	}
+	// Commercial codes remain free to use these names. Their grants are
+	// independent of profile completion and referral conversion.
+	const existingGift = 20 * store.ModelCreditUnitsPerCredit
+	seedInviteGift := func(uid int64, code string) {
+		t.Helper()
+		tx, err := db.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := grantCommercialInviteModelCredit(ctx, tx, uid, code, existingGift, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedInviteGift(invitee, "REFERRAL-ONBOARDING")
+	seedInviteGift(inviter, fmt.Sprintf("REFERRAL-CONVERSION-%d", invitee))
 	for range 2 {
 		if err := db.ClaimUserReferralOnboarding(invitee); err != nil {
 			t.Fatal(err)
 		}
 	}
 	account := creditSubscriptionAccount(t, db, ctx, invitee)
-	if account.MonthlyUnits != userReferralTrialUnits || account.GiftUnits != store.UserReferralOnboardingCredits*store.ModelCreditUnitsPerCredit {
+	if account.MonthlyUnits != userReferralTrialUnits || account.GiftUnits != existingGift+store.UserReferralOnboardingCredits*store.ModelCreditUnitsPerCredit {
 		t.Fatalf("invitee balance: %+v", account)
 	}
 
@@ -151,6 +170,16 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if order.PlanTierSnapshot == nil || *order.PlanTierSnapshot != 1 {
+			t.Fatalf("missing V1 snapshot: %+v", order)
+		}
+		if orderNo == "REFERRALPAID1" {
+			// Catalog changes between checkout and fulfillment must not change
+			// the reward eligibility of an already sold package.
+			if _, err := db.db.Exec(`UPDATE commercial_plans SET plan_tier = 0 WHERE id = $1`, planID); err != nil {
+				t.Fatal(err)
+			}
+		}
 		confirmation := &types.CommercialPaymentConfirmation{
 			Channel: channel, EventID: "event-" + orderNo, ProviderTradeNo: "trade-" + orderNo,
 			AmountFen: order.AmountFen, Currency: order.Currency, PaidAt: time.Now().UTC().Truncate(time.Microsecond),
@@ -164,6 +193,12 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 		return confirmation.PaidAt
 	}
 	firstPaidAt := fulfill("REFERRALPAID1", "alipay_page")
+	if account := creditSubscriptionAccount(t, db, ctx, inviter); account.GiftUnits != existingGift+paidUnits/10 {
+		t.Fatalf("first fulfilled purchase did not award the original plan tier: %+v", account)
+	}
+	if _, err := db.db.Exec(`UPDATE commercial_plans SET plan_tier = 1 WHERE id = $1`, planID); err != nil {
+		t.Fatal(err)
+	}
 	startsAt, _ := creditSubscriptionEntitlementWindow(t, db, invitee, "REFERRALPAID1")
 	if !startsAt.Equal(firstPaidAt) || !startsAt.Before(expiry) {
 		t.Fatalf("first V1 purchase deferred to V0 expiry: starts=%v paid=%v expiry=%v", startsAt, firstPaidAt, expiry)
@@ -175,7 +210,7 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 		t.Fatalf("first paid allowance was not immediately usable: %+v", account)
 	}
 	fulfill("REFERRALPAID2", "alipay_page")
-	if account := creditSubscriptionAccount(t, db, ctx, inviter); account.GiftUnits != paidUnits/10 {
+	if account := creditSubscriptionAccount(t, db, ctx, inviter); account.GiftUnits != existingGift+paidUnits/10 {
 		t.Fatalf("inviter was not paid exactly once: %+v", account)
 	}
 	status, err = db.GetUserReferrals(inviter)
@@ -195,6 +230,14 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 	}
 	if err := db.ClaimUserReferralOnboarding(expired); !errors.Is(err, store.ErrUserReferralOnboarding) {
 		t.Fatalf("expired trial claim: %v", err)
+	}
+	if _, err := db.db.Exec(`UPDATE commercial_entitlements SET starts_at = CURRENT_TIMESTAMP - INTERVAL '73 hours',
+		expires_at = CURRENT_TIMESTAMP - INTERVAL '1 hour' WHERE uid = $1 AND plan_id =
+		(SELECT id FROM commercial_plans WHERE slug = $2)`, expired, store.UserReferralPlanSlug); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, tier, units, err := db.GetModelCreditEligibility(ctx, expired); err != nil || !enabled || tier != 0 || units != 0 {
+		t.Fatalf("expired trial model eligibility: enabled=%v tier=%d units=%d err=%v", enabled, tier, units, err)
 	}
 	createAndFulfillCommercialTestOrder(t, db, expired, planID, "REFERRALGRAY", "referral-gray-order", "referral-gray-event")
 	status, err = db.GetUserReferrals(inviter)

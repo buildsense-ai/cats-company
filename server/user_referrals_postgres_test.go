@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -107,6 +108,22 @@ func TestUserReferralHTTPAgainstPostgres(t *testing.T) {
 	invitee, err := db.GetUserByEmail(email)
 	if err != nil || invitee == nil {
 		t.Fatalf("registration missing from database: %v", err)
+	}
+	modelConfig := NewBotModelConfigHandler(db, db)
+	modelConfig.SetCommercialQuotaSource(db, true, nil)
+	for _, model := range []struct {
+		id      string
+		allowed bool
+	}{
+		{deepSeekPublicModelID, true},
+		{"minimax-m3", false},
+		{"glm-5.3-flash", false},
+		{"gpt-6.1-sol", false},
+	} {
+		allowed, err := modelConfig.catalogModelAllowed(context.Background(), invitee.ID, model.id)
+		if err != nil || allowed != model.allowed {
+			t.Fatalf("V0 model %s: allowed=%v want=%v err=%v", model.id, allowed, model.allowed, err)
+		}
 	}
 	select {
 	case uid := <-workerEnsures:

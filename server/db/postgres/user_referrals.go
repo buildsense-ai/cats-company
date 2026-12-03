@@ -141,15 +141,18 @@ func (a *Adapter) CreateUserWithReferral(user *types.User, code string) (int64, 
 		return 0, err
 	}
 	ref := "user-referral:" + fmt.Sprint(uid)
-	if _, err := tx.Exec(`INSERT INTO commercial_entitlements(uid, plan_id, source, source_ref, state, starts_at, expires_at, invite_monthly_units)
-		VALUES ($1, $2, 'invite', $3, 'active', $4, $5, $6)`, uid, planID, ref, startsAt, expiresAt, userReferralTrialUnits); err != nil {
+	var entitlementID int64
+	if err := tx.QueryRow(`INSERT INTO commercial_entitlements(uid, plan_id, source, source_ref, state, starts_at, expires_at, invite_monthly_units)
+		VALUES ($1, $2, 'invite', $3, 'active', $4, $5, $6) RETURNING id`, uid, planID, ref, startsAt, expiresAt, userReferralTrialUnits).Scan(&entitlementID); err != nil {
 		return 0, err
 	}
 	if _, _, err := reconcileModelCreditMonthlyPeriod(ctx, tx, uid, startsAt); err != nil {
 		return 0, err
 	}
-	if err := grantCloudWorkerCredit(tx, uid, ref, expiresAt, types.CloudWorkerPackedShared, 3,
-		types.CloudWorkerRuntimeLight, types.CloudWorkerExpiryFollowPlan, false); err != nil {
+	if _, err := tx.Exec(`INSERT INTO cloud_worker_credits(uid, entitlement_id, source_ref, expires_at,
+		deployment_profile, billing_mode, retention_days, runtime_plan, expiry_mode)
+		VALUES ($1, $2, $3, $4, $5, $6, 3, $7, $8)`, uid, entitlementID, ref, expiresAt,
+		types.CloudWorkerPackedShared, types.CloudWorkerMonthly, types.CloudWorkerRuntimeLight, types.CloudWorkerExpiryFollowPlan); err != nil {
 		return 0, err
 	}
 	return uid, tx.Commit()
@@ -206,7 +209,8 @@ func (a *Adapter) ClaimUserReferralOnboarding(uid int64) error {
 	if !eligible {
 		return store.ErrUserReferralOnboarding
 	}
-	if err := grantCommercialInviteModelCredit(ctx, tx, uid, "referral-onboarding", store.UserReferralOnboardingCredits*store.ModelCreditUnitsPerCredit, now); err != nil {
+	key := fmt.Sprintf("%s:user-referral:onboarding:%d", store.ModelCreditEventGrant, uid)
+	if err := grantModelGiftCredit(ctx, tx, uid, key, store.UserReferralOnboardingCredits*store.ModelCreditUnitsPerCredit, now); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE user_referral_codes SET onboarding_claimed_at = $2 WHERE invitee_uid = $1`, uid, now); err != nil {
@@ -216,8 +220,11 @@ func (a *Adapter) ClaimUserReferralOnboarding(uid int64) error {
 }
 
 func rewardUserReferral(tx *sql.Tx, order *types.CommercialOrder, tier int, now time.Time) error {
-	// This is a conversion reward, once per referred account. The order's
-	// monthly allowance snapshot is the basis for the ten percent reward.
+	// Award the first eligible fulfilled purchase. New orders snapshot both
+	// the qualifying tier and the monthly allowance used to calculate the reward.
+	if order.PlanTierSnapshot != nil {
+		tier = *order.PlanTierSnapshot
+	}
 	if order.Channel != "alipay_page" || order.Kind != types.CommercialOrderKindPlan || order.AmountFen <= 0 || tier < 1 || tier > 3 || order.PlanModelCreditUnits < 10 {
 		return nil
 	}
@@ -231,5 +238,6 @@ func rewardUserReferral(tx *sql.Tx, order *types.CommercialOrder, tier int, now 
 	if err != nil {
 		return err
 	}
-	return grantCommercialInviteModelCredit(context.Background(), tx, inviter, fmt.Sprintf("referral-conversion-%d", order.UID), units, now)
+	key := fmt.Sprintf("%s:user-referral:conversion:%d", store.ModelCreditEventGrant, order.UID)
+	return grantModelGiftCredit(context.Background(), tx, inviter, key, units, now)
 }

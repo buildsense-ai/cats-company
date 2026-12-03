@@ -164,6 +164,8 @@ type CommercialOrder struct {
 	// It is the amount fulfilment grants and the only amount a refund may
 	// reverse, so editing the plan afterwards cannot change a sold order.
 	PlanModelCreditUnits int64 `json:"plan_model_credit_units,omitempty"`
+	// PlanTierSnapshot is nil for orders created before tier snapshots.
+	PlanTierSnapshot *int `json:"-"`
 }
 
 // CommercialOrderKindPlan is the historical product: a commercial package.

@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"database/sql"
 	"fmt"
 	"time"
 
@@ -16,15 +15,36 @@ func (a *Adapter) QueueCloudWorkerCredit(uid int64, reservation string) (bool, e
 	if uid <= 0 || reservation == "" {
 		return false, fmt.Errorf("invalid cloud worker queue request")
 	}
-	result, err := a.db.Exec(`
-		UPDATE cloud_worker_credits
+	tx, err := a.db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("begin cloud worker queue: %w", err)
+	}
+	defer tx.Rollback()
+	if err := lockCommercialOfficialPlanTier(tx, uid); err != nil {
+		return false, err
+	}
+	result, err := tx.Exec(`
+		UPDATE cloud_worker_credits c
 		SET state = 'queued', reservation_ref = '', reserved_at = NULL,
 		    queued_at = CURRENT_TIMESTAMP
-		WHERE uid = $1 AND reservation_ref = $2 AND state = 'reserved'`, uid, reservation)
+		WHERE c.uid = $1 AND c.reservation_ref = $2 AND c.state = 'reserved'
+		  AND (c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)
+		  AND (c.entitlement_id IS NULL OR EXISTS (
+			SELECT 1 FROM commercial_entitlements e
+			WHERE e.id = c.entitlement_id AND e.uid = c.uid AND e.state = 'active'
+		  ))
+		  AND (c.entitlement_id IS NOT NULL OR c.source_ref NOT LIKE 'order:%' OR EXISTS (
+			SELECT 1 FROM commercial_entitlements e
+			WHERE e.uid = c.uid AND e.source = 'order' AND c.source_ref = 'order:' || e.source_ref
+			  AND e.state = 'active'
+		  ))`, uid, reservation)
 	if err != nil {
 		return false, fmt.Errorf("queue cloud worker credit: %w", err)
 	}
 	n, _ := result.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit cloud worker queue: %w", err)
+	}
 	return n == 1, nil
 }
 
@@ -38,41 +58,31 @@ func (a *Adapter) CloudWorkerQueuePosition(uid int64) (int, error) {
 	if uid <= 0 {
 		return -1, fmt.Errorf("invalid cloud worker queue owner")
 	}
-	var queuedAt sql.NullTime
+	var position int
 	err := a.db.QueryRow(`
-		SELECT MIN(queued_at) FROM cloud_worker_credits
-		WHERE uid = $1 AND state = 'queued' AND source_ref NOT LIKE 'ops:%'`, uid).Scan(&queuedAt)
-	if err == sql.ErrNoRows {
-		return -1, nil
-	}
+		WITH eligible AS (
+			SELECT uid, queued_at FROM cloud_worker_credits
+			WHERE state = 'queued' AND source_ref NOT LIKE 'ops:%'
+			  AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+		), target AS (SELECT MIN(queued_at) AS queued_at FROM eligible WHERE uid = $1)
+		SELECT CASE WHEN target.queued_at IS NULL THEN -1
+			ELSE (SELECT COUNT(*) FROM eligible WHERE queued_at < target.queued_at) END
+		FROM target`, uid).Scan(&position)
 	if err != nil {
 		return -1, fmt.Errorf("cloud worker queue position: %w", err)
 	}
-	if !queuedAt.Valid {
-		return -1, nil
-	}
-	var ahead int
-	if err := a.db.QueryRow(`
-		SELECT COUNT(*) FROM cloud_worker_credits
-		WHERE state = 'queued' AND source_ref NOT LIKE 'ops:%' AND queued_at < $1`, queuedAt.Time).Scan(&ahead); err != nil {
-		return -1, fmt.Errorf("cloud worker queue position: %w", err)
-	}
-	return ahead, nil
+	return position, nil
 }
 
-// ListOrphanedCloudWorkerCredits returns owners who still hold an unspent paid
-// credit that nobody has tried to spend for a while.
+// ListOrphanedCloudWorkerCredits returns owners who still hold an unspent
+// credit from a purchase or redemption that nobody has tried to spend for a while.
 //
-// Why this exists: a plan or invite redemption mints the credit inside the
-// payment transaction, then starts provisioning on a bare goroutine
-// (commercial_payment.go). If the process dies, is redeployed, or the goroutine
-// panics between the commit and the create, the credit stays 'available'
-// forever: the buyer paid, owns a machine on paper, and nothing ever retries.
-// The only recovery was "the customer notices and clicks create".
+// A purchase or redemption grants a credit in a transaction and schedules
+// provisioning after commit. If the process exits in between, this scan
+// retries the create from the durable credit. Operator-issued credits remain
+// available for the owner to spend manually.
 //
-// Scope is deliberately narrow:
-//   - only paid sources ('order:%' / 'invite:%'), so operator grants and
-//     manually issued credits keep their current "spend it when you want" meaning
+// The scan includes:
 //   - only 'available', so a create that is still running ('reserved') or one
 //     that parked on a full pool ('queued', handled by retryQueuedCloudWorkerCredits)
 //     is never double-spent
@@ -88,7 +98,7 @@ func (a *Adapter) ListOrphanedCloudWorkerCredits(minAge time.Duration, limit int
 	rows, err := a.db.Query(`
 		SELECT uid FROM cloud_worker_credits
 		WHERE state = 'available'
-		  AND (source_ref LIKE 'order:%' OR source_ref LIKE 'invite:%')
+		  AND (source_ref LIKE 'order:%' OR source_ref LIKE 'invite:%' OR source_ref LIKE 'user-referral:%')
 		  AND created_at <= CURRENT_TIMESTAMP - $1::interval
 		  AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
 		GROUP BY uid
@@ -123,6 +133,7 @@ func (a *Adapter) ListQueuedCloudWorkerCredits(minAge time.Duration, limit int) 
 		SELECT uid, runtime_plan, queued_at
 		FROM cloud_worker_credits
 		WHERE state = 'queued' AND source_ref NOT LIKE 'ops:%' AND queued_at <= CURRENT_TIMESTAMP - $1::interval
+		  AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
 		ORDER BY queued_at
 		LIMIT $2`, fmt.Sprintf("%d seconds", int(minAge.Seconds())), limit)
 	if err != nil {

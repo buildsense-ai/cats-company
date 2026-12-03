@@ -4,3 +4,4 @@ DO $$ BEGIN
     END IF;
 END $$;
 DROP TABLE IF EXISTS user_referral_codes;
+ALTER TABLE commercial_orders DROP COLUMN IF EXISTS plan_tier_snapshot;

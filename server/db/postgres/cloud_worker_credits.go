@@ -320,18 +320,49 @@ func (a *Adapter) CommitCloudWorkerCredit(uid int64, reservation string, workerU
 		return fmt.Errorf("begin cloud worker credit commit: %w", err)
 	}
 	defer tx.Rollback()
+	// Payment and refund take this lock before their writes to credits and
+	// lifecycles. Acquire it first so settlement sees a complete package change.
+	if err := lockCommercialOfficialPlanTier(tx, uid); err != nil {
+		return err
+	}
 	var expiresAt sql.NullTime
-	var billing, expiryMode, profile string
+	var billing, expiryMode, profile, sourceRef string
 	var retainData bool
+	var entitlementID, creditRetention sql.NullInt64
 	if err := tx.QueryRow(`
 		UPDATE cloud_worker_credits
 		SET state = 'consumed', worker_uid = $3, consumed_at = CURRENT_TIMESTAMP
 		WHERE uid = $1 AND reservation_ref = $2 AND state = 'reserved'
-		RETURNING expires_at, billing_mode, expiry_mode, deployment_profile, retain_data`, uid, strings.TrimSpace(reservation), workerUID).Scan(&expiresAt, &billing, &expiryMode, &profile, &retainData); err != nil {
+		RETURNING expires_at, billing_mode, expiry_mode, deployment_profile, retain_data, source_ref, entitlement_id, retention_days`,
+		uid, strings.TrimSpace(reservation), workerUID).Scan(&expiresAt, &billing, &expiryMode, &profile, &retainData, &sourceRef, &entitlementID, &creditRetention); err != nil {
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("cloud worker credit reservation not found")
 		}
 		return fmt.Errorf("commit cloud worker credit: %w", err)
+	}
+	if creditRetention.Int64 > 0 {
+		graceDays = int(creditRetention.Int64)
+	}
+	syncPending := false
+	orderCredit := strings.HasPrefix(sourceRef, "order:")
+	if profile == types.CloudWorkerPackedShared && expiryMode == types.CloudWorkerExpiryFollowPlan &&
+		(entitlementID.Valid || orderCredit || strings.HasPrefix(sourceRef, "user-referral:")) {
+		// An order-linked credit was promoted in place from V0. Its reservation
+		// may have already sent the old expiry and retention to the provider.
+		syncPending = orderCredit && entitlementID.Valid
+		term, err := queryCloudWorkerMachineTerm(tx, uid, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if term != nil {
+			syncPending = syncPending || expiresAt.Valid != term.ExpiresAt.Valid ||
+				(expiresAt.Valid && !expiresAt.Time.Equal(term.ExpiresAt.Time))
+			expiresAt = term.ExpiresAt
+			if billing == types.CloudWorkerMonthly && term.RetentionDays > 0 && term.RetentionDays != graceDays {
+				graceDays = term.RetentionDays
+				syncPending = true
+			}
+		}
 	}
 	// Operator-issued credits may intentionally have no expiry (perpetual
 	// internal grants). They still become consumed, but must not create a
@@ -359,7 +390,7 @@ func (a *Adapter) CommitCloudWorkerCredit(uid int64, reservation string, workerU
 		}
 		if _, err := tx.Exec(`
 			INSERT INTO cloud_worker_lifecycles(worker_uid, owner_uid, tenant_name, package_expires_at, delete_after, state, billing_mode, retention_days, expiry_mode, sync_pending, retain_data)
-			VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, FALSE, $9)
+			VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $10, $9)
 			ON CONFLICT (worker_uid) DO UPDATE SET owner_uid = EXCLUDED.owner_uid,
 			  tenant_name = EXCLUDED.tenant_name, package_expires_at = EXCLUDED.package_expires_at,
 			  -- retain_data is a promise that was already made on this machine. A
@@ -373,9 +404,9 @@ func (a *Adapter) CommitCloudWorkerCredit(uid int64, reservation string, workerU
 			    THEN NULL ELSE EXCLUDED.delete_after END,
 			  billing_mode = EXCLUDED.billing_mode,
 			  retention_days = EXCLUDED.retention_days, expiry_mode = EXCLUDED.expiry_mode,
-			  sync_pending = FALSE, state = 'active', archived_at = NULL,
+			  sync_pending = cloud_worker_lifecycles.sync_pending OR EXCLUDED.sync_pending, state = 'active', archived_at = NULL,
 			  delete_started_at = NULL, last_error = '', updated_at = CURRENT_TIMESTAMP`,
-			workerUID, uid, strings.TrimSpace(tenantName), expiresAt.Time, deleteAfter, billing, graceDays, types.CloudWorkerExpiryModeOrDefault(expiryMode), retainData); err != nil {
+			workerUID, uid, strings.TrimSpace(tenantName), expiresAt.Time, deleteAfter, billing, graceDays, types.CloudWorkerExpiryModeOrDefault(expiryMode), retainData, syncPending); err != nil {
 			return fmt.Errorf("register cloud worker lifecycle: %w", err)
 		}
 	} else if profile == types.CloudWorkerPackedShared && types.CloudWorkerExpiryModeOrDefault(expiryMode) != types.CloudWorkerExpiryLegacy {
@@ -386,7 +417,7 @@ func (a *Adapter) CommitCloudWorkerCredit(uid int64, reservation string, workerU
 		// credits without an expiry keep the historical "no lifecycle" behaviour.
 		if _, err := tx.Exec(`
 			INSERT INTO cloud_worker_lifecycles(worker_uid, owner_uid, tenant_name, package_expires_at, delete_after, state, billing_mode, retention_days, expiry_mode, sync_pending, retain_data)
-			VALUES ($1, $2, $3, NULL, NULL, 'active', $4, $5, $6, FALSE, $7)
+			VALUES ($1, $2, $3, NULL, NULL, 'active', $4, $5, $6, $8, $7)
 			ON CONFLICT (worker_uid) DO UPDATE SET owner_uid = EXCLUDED.owner_uid,
 			  tenant_name = EXCLUDED.tenant_name, package_expires_at = NULL, delete_after = NULL,
 			  billing_mode = EXCLUDED.billing_mode, retention_days = EXCLUDED.retention_days,
@@ -395,9 +426,9 @@ func (a *Adapter) CommitCloudWorkerCredit(uid int64, reservation string, workerU
 			  -- later credit can withdraw it (the row keeps NULL dates either way, so
 			  -- only the marker itself needs the OR).
 			  retain_data = cloud_worker_lifecycles.retain_data OR EXCLUDED.retain_data,
-			  sync_pending = FALSE, state = 'active',
+			  sync_pending = cloud_worker_lifecycles.sync_pending OR EXCLUDED.sync_pending, state = 'active',
 			  archived_at = NULL, delete_started_at = NULL, last_error = '', updated_at = CURRENT_TIMESTAMP`,
-			workerUID, uid, strings.TrimSpace(tenantName), billing, graceDays, types.CloudWorkerExpiryModeOrDefault(expiryMode), retainData); err != nil {
+			workerUID, uid, strings.TrimSpace(tenantName), billing, graceDays, types.CloudWorkerExpiryModeOrDefault(expiryMode), retainData, syncPending); err != nil {
 			return fmt.Errorf("register perpetual cloud worker lifecycle: %w", err)
 		}
 	}
@@ -792,6 +823,36 @@ func grantCloudWorkerCredit(tx *sql.Tx, uid int64, sourceRef string, expiresAt t
 		ON CONFLICT (source_ref) DO NOTHING`, uid, strings.TrimSpace(sourceRef), expiresAt, profile, retentionDays, runtimePlan, types.CloudWorkerExpiryModeOrDefault(expiryMode), retainData)
 	if err != nil {
 		return fmt.Errorf("grant cloud worker credit: %w", err)
+	}
+	return nil
+}
+
+// promoteUserReferralCloudWorker transfers a V0 credential to the paid order.
+// Keep the row, reservation, and queue timestamp so in-flight work can finish.
+// The source reference also identifies the credit during a refund.
+func promoteUserReferralCloudWorker(tx *sql.Tx, uid, entitlementID int64, orderNo string, expiresAt time.Time, retentionDays int, runtimePlan string, retainData bool) error {
+	ref := fmt.Sprintf("user-referral:%d", uid)
+	if _, err := tx.Exec(`
+		UPDATE cloud_worker_credits
+		SET entitlement_id = $3, source_ref = $4, expires_at = $5,
+		    retention_days = $6, runtime_plan = $7, retain_data = $8
+		WHERE uid = $1 AND source_ref = $2 AND deployment_profile = 'packed_shared'
+		  AND state IN ('available', 'queued', 'reserved')`,
+		uid, ref, entitlementID, "order:"+orderNo, expiresAt, retentionDays, runtimePlan, retainData); err != nil {
+		return fmt.Errorf("promote pending referral cloud worker credit: %w", err)
+	}
+	if !retainData {
+		return nil
+	}
+	if _, err := tx.Exec(`
+		UPDATE cloud_worker_lifecycles l
+		SET retain_data = TRUE, delete_after = NULL, sync_pending = TRUE, updated_at = CURRENT_TIMESTAMP
+		FROM cloud_worker_credits c
+		WHERE c.uid = $1 AND c.source_ref = $2 AND c.state = 'consumed'
+		  AND l.owner_uid = c.uid AND l.worker_uid = c.worker_uid
+		  AND l.state IN ('active', 'delete_pending', 'delete_failed')
+		  AND NOT l.retain_data AND `+cloudWorkerSharedProfileFilter, uid, ref); err != nil {
+		return fmt.Errorf("retain paid referral cloud worker environment: %w", err)
 	}
 	return nil
 }

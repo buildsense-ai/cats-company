@@ -11,3 +11,5 @@ CREATE TABLE IF NOT EXISTS user_referral_codes (
     UNIQUE (inviter_uid, slot),
     CHECK (inviter_uid <> invitee_uid)
 );
+
+ALTER TABLE commercial_orders ADD COLUMN IF NOT EXISTS plan_tier_snapshot INTEGER;
