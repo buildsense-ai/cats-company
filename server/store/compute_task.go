@@ -106,6 +106,10 @@ type ComputeTaskQuote struct {
 	MaxUnits       int64           `json:"max_units"`
 	MaxNodeSeconds int64           `json:"max_node_seconds"`
 	ExpiresAt      time.Time       `json:"expires_at"`
+	// NotifyBotUID is the bot that asked for this quote. The receipt goes there
+	// first: the caller account is the person, but the bot is the process that
+	// has to carry on the conversation.
+	NotifyBotUID int64 `json:"-"`
 }
 
 // ComputeTaskProgress is written only by the platform worker.
@@ -206,9 +210,12 @@ const ComputeTaskReceiptContract = "catsco.compute-task-receipt.v1"
 // 写入，投递器按 caller_uid 推给调用方在线连接（至少一次 + 离线留存 + receipt_id 幂等）。
 // 它与 service_run_receipts 是两条独立链路：算力任务不走 service_runs。
 type ComputeTaskReceipt struct {
-	ReceiptID        string
-	QuoteID          string
-	CallerUID        int64
+	ReceiptID string
+	QuoteID   string
+	CallerUID int64
+	// NotifyBotUID is delivered before CallerUID: the bot is the process that
+	// reports the result in the conversation, the account is only the person.
+	NotifyBotUID     int64
 	Status           string
 	Payload          json.RawMessage
 	DeliveryAttempts int

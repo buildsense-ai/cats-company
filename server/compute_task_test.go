@@ -116,6 +116,66 @@ func (s *computeTaskMCPStore) ConfirmComputeTask(_ context.Context, uid int64, i
 	return &store.ComputeTaskRun{ComputeTaskQuote: s.quote, State: "queued", ConfirmedAt: &now}, nil
 }
 
+// 回执目标：报价时把发起报价的 bot 记进报价快照，结算后由投递器先推给它。
+// 只有调用方自己名下的 bot 才能登记——回执绝不能落到别人的会话里。
+func TestComputeTaskMCPQuoteRecordsNotifyBot(t *testing.T) {
+	const uid, botUID = 461, 962
+	ctx := context.Background()
+	newHandler := func(identity ServiceAgentBotIdentity) (*ServiceAgentsMCPHandler, *computeTaskMCPStore) {
+		st := &computeTaskMCPStore{}
+		handler := NewServiceAgentsMCPHandler(newFakeServiceAgentStore())
+		handler.SetBotIdentity(identity)
+		handler.SetComputeTasks(&ComputeTaskHandler{
+			store: st, allowed: map[int64]bool{uid: true}, maxWallSeconds: 3600,
+			catalog: []computeTaskSKU{{
+				ID: "c8e.large.2", LogicalCPUs: 2, MemoryMiB: 3584,
+				Tariff: computeSlurmRate{CNYMicrosPerNode: 300_000, PeriodS: 3600, IncrementS: 60, ValidUntil: time.Now().Add(time.Hour)},
+			}},
+		})
+		handler.NotifySubscriptionChanged(uid)
+		return handler, st
+	}
+	handler, st := newHandler(newFakeBotIdentity(botUID, uid, nil))
+	server := httptest.NewServer(mcpAuthStub(uid, handler))
+	t.Cleanup(server.Close)
+	session := newMCPSession(t, server.URL)
+	spec := store.ComputeTaskSpec{Nodes: 1, LogicalCPUs: 2, MemoryMiB: 1024, WallSeconds: 600}
+	quoted, err := session.CallTool(ctx, &mcp.CallToolParams{Name: computeToolName, Arguments: map[string]any{
+		"action": "quote", "task": spec, "bot_uid": botUID,
+	}})
+	if err != nil || quoted.IsError {
+		t.Fatalf("quote with bot identity: result=%+v err=%v", quoted, err)
+	}
+	if st.quote.NotifyBotUID != botUID || st.uid != uid {
+		t.Fatalf("stored notify target %d for uid %d, want bot %d", st.quote.NotifyBotUID, st.uid, botUID)
+	}
+
+	// 别人的 bot：整笔报价都不应该落地。
+	other, otherStore := newHandler(newFakeBotIdentity(botUID, uid+1, nil))
+	otherServer := httptest.NewServer(mcpAuthStub(uid, other))
+	t.Cleanup(otherServer.Close)
+	otherSession := newMCPSession(t, otherServer.URL)
+	rejected, err := otherSession.CallTool(ctx, &mcp.CallToolParams{Name: computeToolName, Arguments: map[string]any{
+		"action": "quote", "task": spec, "bot_uid": botUID,
+	}})
+	if err != nil || !rejected.IsError || otherStore.quote.ID != "" {
+		t.Fatalf("quote must reject a bot owned by someone else: result=%+v err=%v quote=%q",
+			rejected, err, otherStore.quote.ID)
+	}
+
+	// 未注入 bot 身份（老装配）：带 bot_uid 的调用显式失败，而不是静默降级。
+	plain, plainStore := newHandler(nil)
+	plainServer := httptest.NewServer(mcpAuthStub(uid, plain))
+	t.Cleanup(plainServer.Close)
+	plainSession := newMCPSession(t, plainServer.URL)
+	unavailable, err := plainSession.CallTool(ctx, &mcp.CallToolParams{Name: computeToolName, Arguments: map[string]any{
+		"action": "quote", "task": spec, "bot_uid": botUID,
+	}})
+	if err != nil || !unavailable.IsError || plainStore.quote.ID != "" {
+		t.Fatalf("quote without bot identity source must fail: result=%+v err=%v", unavailable, err)
+	}
+}
+
 func TestComputeTaskMCPQuoteAndStatus(t *testing.T) {
 	const uid = 441
 	st := &computeTaskMCPStore{}

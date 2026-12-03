@@ -125,7 +125,7 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 			}
 			continue
 		}
-		if d.pusher != nil && d.pusher.PushComputeTaskReceipt(receipt.CallerUID, &msg) > 0 {
+		if d.pusher != nil && d.deliver(receipt, &msg) {
 			if err := d.store.MarkComputeTaskReceiptDelivered(ctx, receipt.ReceiptID); err != nil {
 				return delivered, err
 			}
@@ -138,6 +138,23 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 		}
 	}
 	return delivered, nil
+}
+
+// deliver pushes one receipt to its targets and reports whether any online
+// connection took it. The bot goes first: it is the process that has to report
+// the result in the conversation, while the caller account is only the person
+// (whose web client may well be closed — two production receipts sat at 77 and
+// 92 delivery attempts for exactly that reason).
+func (d *ComputeTaskReceiptDeliverer) deliver(receipt store.ComputeTaskReceipt, msg *MsgComputeTaskReceipt) bool {
+	for _, uid := range []int64{receipt.NotifyBotUID, receipt.CallerUID} {
+		if uid <= 0 {
+			continue
+		}
+		if d.pusher.PushComputeTaskReceipt(uid, msg) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // PushComputeTaskReceipt 把回执推给调用方账号的在线连接（走本地 hub 路由）。
