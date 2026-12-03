@@ -516,21 +516,23 @@ export default function ProfileEditor({
           </div>
           <section className="oc-settings-section oc-profile-mobile-pane oc-profile-mobile-pane-referrals">
             <div className="oc-referrals-entry">
-              <div className="oc-settings-section-title">{t('referrals_title')}</div>
+              <div id="profile-referrals-title" className="oc-settings-section-title">{t('referrals_title')}</div>
               <button
                 type="button"
                 className="oc-settings-list-item oc-settings-list-button"
                 aria-expanded={referralsOpen}
                 aria-controls="profile-referrals"
+                aria-labelledby="profile-referrals-title"
+                aria-describedby="profile-referrals-description"
                 onClick={() => {
                   setMobilePane('home');
                   setShowReferrals(!referralsOpen);
                 }}
               >
-                <div className="oc-settings-list-text">
-                  <div>{t('referrals_codes_and_links')}</div>
-                  <div className="oc-settings-secondary">{t('referrals_summary')}</div>
-                </div>
+                <span id="profile-referrals-description" className="oc-settings-list-text oc-settings-secondary">
+                  {t('referrals_summary')}
+                </span>
+                <ChevronRight size={16} aria-hidden="true" style={{ rotate: referralsOpen ? '-90deg' : '90deg' }} />
               </button>
             </div>
             <div id="profile-referrals">

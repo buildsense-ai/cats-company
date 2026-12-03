@@ -183,10 +183,11 @@ describe('ProfileEditor settings', () => {
       const referralSection = container.querySelector('.oc-profile-mobile-pane-referrals');
       expect(referralSection.parentElement).toBe(accountSection.parentElement);
       expect(accountSection.textContent).toContain('开发者工具');
-      expect(referralSection.querySelector('.oc-settings-section-title').textContent).toBe('邀请好友');
       const entry = referralSection.querySelector('button[aria-controls="profile-referrals"]');
       const panel = referralSection.querySelector('#profile-referrals');
-      expect(entry.textContent).toContain('邀请码与链接');
+      const title = referralSection.querySelector(`#${entry.getAttribute('aria-labelledby')}`);
+      expect(title.textContent).toBe('邀请好友');
+      expect(entry.textContent).toBe('分享一次性邀请码或注册链接。');
       expect(panel.textContent).toBe('');
       await act(async () => entry.click());
       expect(entry.getAttribute('aria-expanded')).toBe('true');
