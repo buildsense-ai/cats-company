@@ -1,4 +1,4 @@
--- 000088_artifact_app_metadata_owner (up)
+-- 000090_artifact_app_metadata_owner (up)
 -- artifact 元数据归属从 bot（agent_uid）改成用户（owner_uid）：
 --   owner_uid = 用户账号，权限判定与元数据存取都按它；
 --   agent_uid = 首次发布者，只做溯源，之后不再改写（D2/§9.5）。
