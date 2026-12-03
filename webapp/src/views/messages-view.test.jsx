@@ -4758,6 +4758,23 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('[data-message-content="一二三四"]')).toBeNull();
   });
 
+  it('scopes reply preview removal to the Agent and keeps final messages', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    const frame = { topic: 'p2p_1_2', from: 'usr2', type: 'stream_delta', role: 'assistant', content: '预览片段', metadata: { control: 'reply_preview', stream_id: 'agent-reply' } };
+    await act(async () => wsHandler({ data: frame }));
+    expect(container.querySelector('[data-message-content="预览片段"]')).not.toBeNull();
+    const cancel = { ...frame, type: 'stream_cancel', content: '' };
+    await act(async () => wsHandler({ data: { ...cancel, from: 'usr3' } }));
+    expect(container.querySelector('[data-message-content="预览片段"]')).not.toBeNull();
+    await act(async () => wsHandler({ data: cancel }));
+    expect(container.querySelector('[data-message-content="预览片段"]')).toBeNull();
+    await act(async () => wsHandler({ data: { ...frame, type: 'text', seq: 761, content: '最终回复' } }));
+    await act(async () => wsHandler({ data: frame }));
+    await nextAnimationFrame();
+    expect(container.querySelector('[data-message-content="最终回复"]')).not.toBeNull();
+    expect(container.querySelector('[data-message-content="预览片段"]')).toBeNull();
+  });
+
   it('reuses the pending liquid reply component through stream updates and the persisted final', async () => {
     document.documentElement.dataset.theme = 'liquid';
     api.getAgents.mockResolvedValueOnce({ agents: [{ uid: 2, is_bot: true, topic_id: 'p2p_1_2', display_name: '达芬奇' }] });

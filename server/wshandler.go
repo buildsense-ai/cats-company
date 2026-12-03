@@ -1854,6 +1854,11 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 		})
 		return
 	}
+	replyPreview := firstMetadataString(msg.Metadata, "control") == "reply_preview"
+	if replyPreview && client.accountType != types.AccountBot {
+		h.SendToClient(client, &ServerMessage{Ctrl: &MsgServerCtrl{ID: msg.ID, Topic: topic, Code: 403, Text: "reply preview requires an Agent"}})
+		return
+	}
 	if streamType == "stream_delta" {
 		switch control := firstMetadataString(msg.Metadata, "control"); control {
 		case "stop_task", "followup_task", "task_control_result":
@@ -1897,6 +1902,11 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 		}
 
 		if streamType == "stream_cancel" {
+			if replyPreview {
+				h.SendToClient(client, streamDeltaAck(msg.ID, topic, streamID))
+				h.fanoutStreamEvent(uid, topic, streamType, "", msg.Metadata, client)
+				return
+			}
 			targetBotUID, members, code, text := h.authorizeGroupStreamCancel(groupID, uid, msg.Metadata)
 			if code != 0 {
 				h.SendToClient(client, &ServerMessage{
@@ -1996,6 +2006,13 @@ func (h *Hub) fanoutStreamEvent(uid int64, topicID string, streamType string, co
 
 	peerUID := extractPeerUID(topicID, uid)
 	if peerUID == 0 {
+		return
+	}
+	if firstMetadataString(streamMetadata, "control") == "reply_preview" {
+		peer, err := h.db.GetUser(peerUID)
+		if err == nil && peer != nil && peer.AccountType == types.AccountHuman {
+			h.SendToUser(peerUID, dataMsg)
+		}
 		return
 	}
 	h.SendToUserExcept(uid, dataMsg, exclude)
@@ -2117,13 +2134,18 @@ func messageRequestFromPub(msg *MsgClientPub) *SendMessageRequest {
 // broadcastToGroup sends a message to all online members of a group.
 // If excludeUID > 0, that user is skipped.
 func (h *Hub) broadcastToGroup(groupID int64, msg *ServerMessage, excludeUID int64) {
+	replyPreview := msg.Data != nil && (msg.Data.Type == "stream_delta" || msg.Data.Type == "stream_cancel") &&
+		firstMetadataString(msg.Data.Metadata, "control") == "reply_preview"
+	if replyPreview && h.isChannelManagedGroup(groupID) {
+		return
+	}
 	members, err := h.db.GetGroupMembers(groupID)
 	if err != nil {
 		log.Printf("broadcastToGroup: failed to get members for group %d: %v", groupID, err)
 		return
 	}
 	for _, m := range members {
-		if m.UserID == excludeUID {
+		if m.UserID == excludeUID || (replyPreview && m.IsBot) {
 			continue
 		}
 		if h.isChannelManagedGroup(groupID) {
