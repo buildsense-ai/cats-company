@@ -30,13 +30,15 @@ The publishing integration must attach these fields from the original conversati
 including when creation is delegated. New bot publications without a verifiable
 source return `400 artifact_source_message_required` before a gateway mutation.
 Existing applications remain publishable without these fields. Their creator is
-unknown unless already recorded; editing or republishing cannot claim them.
+unknown unless already recorded: an edit keeps it unknown, while a publication that
+was never recorded — the retry of an answer that never arrived — records the
+creator its source verifies.
 
 Attribution is resolved before the gateway write but recorded only once the
 gateway has stored the entry: a refused registration (a title the gateway will
 not accept, an unusable key, a timeout) returns its error and leaves no row, so
-the id stays publishable. A retry after a lost response resolves the same
-initiator, because the stored entry already names its first publisher.
+the id stays publishable. A retry after a lost answer resolves the same source again
+and writes the row the first attempt never got to write.
 
 ## Shared presentation
 
@@ -45,7 +47,8 @@ them, and merges gateway app addresses with persistent platform metadata.
 `?agent=<uid>` is a query window rather than the default scope: it must be the
 caller's own bot or an accepted friend, and it then selects that person's
 applications, not only the ones that one bot published. Private entries are
-omitted when the window is not the caller's own. Responses include `creator_uid`
+omitted when the window belongs to another account; the caller's own window,
+including another of their bots, still lists them. Responses include `creator_uid`
 when known, `description`, `icon_url`, `visibility`, and a caller-specific
 `can_manage` flag. Treat absent `can_manage` as false. Never infer permission from
 a local Agent label or the public gateway list.
@@ -113,18 +116,20 @@ migration's `down` drops the column and its filled values, though, and re-runnin
 derivation; export the column before rolling back. Before relying on ownership,
 review the rows the backfill derived for legacy gateway entries: an entry whose
 recorded `owner_uid` differs from the first publisher's current owner no longer
-appears in that publisher's catalog, and an entry whose recorded owner resolves to
-no live account (a bot deleted before the backfill) appears in no one's catalog.
-Such entries keep serving their public URL, because their gateway record carries no
-`ownerUid` for the gate to check.
+appears in that publisher's catalog, and an entry owned by a bot account that was
+deleted before the backfill — `DeleteBot` removes its `bot_config` row, so the
+backfill falls back to the bot's own uid, which stays in `users` disabled —
+appears in no human's catalog. Such entries keep serving their public URL, because
+their gateway record carries no `ownerUid` for the gate to check.
 
-The backfill has no per-publication history to consult: before this change the
-platform recorded neither an owner nor a per-entry creator for a gateway entry, so
-the publisher's current owner is the only verifiable ownership. An application
+The backfill has no ownership history to consult: before this change the platform
+recorded no per-entry owner, and a legacy gateway entry carries none, so the
+publisher's current owner is the only ownership the data supports. An application
 published before the change therefore follows its bot. If the bot changed hands in
-`bot_config`, the new owner manages it and the former owner loses it; that is the
-cost of the only rule the data supports, and the alternative — leaving such rows
-unowned — hides them from every catalog instead. Review both cases before the
+`bot_config`, the new owner manages it and the former owner loses it; leaving such
+rows unowned instead hides them from every catalog. A bot deleted before the
+backfill leaves its applications owned by its own disabled account, so no human
+manages them until an operator re-attributes them. Review both cases before the
 deploy:
 
 ```sql
@@ -132,14 +137,22 @@ deploy:
 -- bot changed hands before the backfill)
 SELECT app_id, agent_uid, owner_uid, creator_uid FROM artifact_app_metadata
 WHERE owner_uid <> creator_uid;
--- the recorded owner is no live account (a bot deleted before the backfill)
-SELECT m.app_id, m.owner_uid FROM artifact_app_metadata m
-LEFT JOIN users u ON u.id = m.owner_uid WHERE u.id IS NULL;
+-- the recorded owner is not a usable human account: a deleted bot keeps a
+-- disabled users row, and a row the backfill never resolved stays at 0
+SELECT m.app_id, m.owner_uid, u.account_type, u.state
+FROM artifact_app_metadata m
+LEFT JOIN users u ON u.id = m.owner_uid
+WHERE m.owner_uid = 0 OR u.id IS NULL OR u.state <> 0;
 ```
 
-Correct a row with an explicit `UPDATE artifact_app_metadata SET owner_uid = ...
-WHERE app_id = ...`; `owner_uid` is what every permission compares, so re-pointing
-the bot instead moves every application that bot ever published.
+Re-point a row with `UPDATE artifact_app_metadata SET owner_uid = ... WHERE
+app_id = ...`. Permissions resolve the owner in three steps — the gateway's
+`ownerUid`, then the recorded row, then the first publisher's current owner — so
+that update moves a legacy entry, whose gateway record has no owner, but not one
+published after this change: the registry's `ownerUid` answers first, and moving
+that entry means changing it in `gateway.json` as well. Changing
+`bot_config.owner_id` only affects entries where neither of the first two answers
+exists.
 
 The frontend reads the authenticated platform catalog in both development and
 production. For an older development backend returning 404/405/501 only, it can

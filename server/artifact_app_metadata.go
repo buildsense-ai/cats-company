@@ -294,6 +294,17 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "artifact_app_metadata_invalid"})
 		return
 	}
+	// The switch is made before the platform writes its own copy. The gateway is
+	// what enforces it, so an edit whose switch is refused must not leave a saved
+	// presentation behind a page that is still open, and a caller that retries
+	// then repeats both halves rather than only the half that worked.
+	if input.Visibility != nil && *input.Visibility != apps[0].Visibility {
+		if failure := h.setAppVisibility(r.Context(), apps[0], appOwner, *input.Visibility); failure != nil {
+			writeArtifactAppsFailure(w, failure)
+			return
+		}
+		apps[0].Visibility = *input.Visibility
+	}
 	item := store.ArtifactAppMetadata{AppID: id, AgentUID: publisherUID(uid, app, true), OwnerUID: appOwner, CreatorUID: apps[0].CreatorUID, Title: input.Title, Description: input.Description, IconURL: input.IconURL}
 	if err := metadata.EnsureArtifactAppMetadata(r.Context(), item); err != nil {
 		log.Printf("[artifact_apps] metadata could not be ensured app=%s owner=%d agent=%d: %v", item.AppID, item.OwnerUID, item.AgentUID, err)
@@ -306,13 +317,6 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 	}
 	app = apps[0]
 	app.Title, app.Description, app.IconURL = input.Title, input.Description, input.IconURL
-	if input.Visibility != nil && *input.Visibility != app.Visibility {
-		if failure := h.setAppVisibility(r.Context(), app, appOwner, *input.Visibility); failure != nil {
-			writeArtifactAppsFailure(w, failure)
-			return
-		}
-		app.Visibility = *input.Visibility
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, app)
 }
@@ -326,11 +330,17 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 // it and keeps serving the page publicly, and one that cannot guard the entry
 // (no owner recorded) reports it as public too. Answering the request as applied
 // would then promise a closed page that is open, so a visibility the gateway did
-// not confirm is a failure to report.
+// not confirm is a failure to report. Only the private direction is verified: a
+// gateway that has no notion of the field already serves every entry publicly, so
+// asking for public cannot be refused by one, and requiring its echo would fail a
+// switch that changed nothing.
 func (h *ArtifactAppsHandler) setAppVisibility(ctx context.Context, app artifactApp, owner int64, visibility string) *artifactAppsFailure {
+	// The title is not forwarded. The gateway keeps the stored one on an update,
+	// and its ceiling is lower than the platform's editable title, so sending the
+	// platform's copy would fail a visibility change for a title the platform
+	// accepted; the sidebar's presentation comes from the platform's row anyway.
 	payload := map[string]any{
 		"id":         app.ID,
-		"title":      app.Title,
 		"agent":      app.Agent,
 		"ownerUid":   fmt.Sprint(owner),
 		"visibility": visibility,

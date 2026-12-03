@@ -434,6 +434,7 @@ func TestArtifactOpenBindingAuthorizesThroughTheOwnerNotThePublisher(t *testing.
 	gateway := newArtifactAppsGateway(t)
 	gateway.setApps(
 		artifactApp{ID: "board", Agent: "42", OwnerUID: "7", URL: gateway.server.URL + "/board/"},
+		artifactApp{ID: "secret", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPrivate, URL: gateway.server.URL + "/secret/"},
 		artifactApp{ID: "legacy", Agent: "43", URL: gateway.server.URL + "/legacy/"},
 		artifactApp{ID: "foreign", Agent: "42", OwnerUID: "8", URL: gateway.server.URL + "/foreign/"},
 		artifactApp{ID: "unowned", Agent: "45", URL: gateway.server.URL + "/unowned/"},
@@ -477,6 +478,15 @@ func TestArtifactOpenBindingAuthorizesThroughTheOwnerNotThePublisher(t *testing.
 	// An owner that cannot be established fails closed instead of guessing.
 	if _, status, _ := bindings.authorizedApp(request, "unowned", 45, 7); status != http.StatusServiceUnavailable {
 		t.Fatalf("unresolvable owner status = %d, want 503", status)
+	}
+	// A private application is the owner's alone, whatever conversation it is
+	// opened from: the page it would lead to is refused by the gateway, so the
+	// binding must not be handed out either.
+	if _, status, _ := bindings.authorizedApp(request, "secret", 44, 7); status != 0 {
+		t.Fatalf("owner could not open their own private app: %d", status)
+	}
+	if _, status, _ := bindings.authorizedApp(request, "secret", 43, 8); status != http.StatusForbidden {
+		t.Fatalf("friend opened a private app: status = %d, want 403", status)
 	}
 }
 

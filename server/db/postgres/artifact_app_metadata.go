@@ -31,9 +31,9 @@ ALTER TABLE artifact_app_metadata
 // The backfill has to run at startup as well, not only inside 000090: the
 // numbered migration is an operator step, and a deploy that skips it would leave
 // every pre-existing row at owner_uid = 0. The owner's list would then stop
-// returning its own metadata, and the next publish of that app would fail the
-// ownership check in EnsureArtifactAppMetadata and answer 503. The WHERE makes
-// it a no-op once the column is filled, so it costs one indexed scan per boot.
+// returning its own metadata until that row is claimed by the next write, which
+// EnsureArtifactAppMetadata does for the owner it is given. The WHERE makes it a
+// no-op once the column is filled, so it costs one indexed scan per boot.
 //
 // It reads bot_config.owner_id, so schema.go runs it only after that table and
 // column exist: on a database created from scratch the statement would otherwise
@@ -54,8 +54,13 @@ CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_owner ON artifact_app_metad
 
 var _ store.ArtifactAppMetadataStore = (*Adapter)(nil)
 
+// DeleteArtifactAppMetadata removes the row of one application. Ownership was
+// checked against the gateway before this call, so the row an unowned instance
+// wrote (owner_uid = 0) goes with the application: it is unattributed, and
+// leaving it behind would hand its presentation and creator to whoever publishes
+// that id next.
 func (a *Adapter) DeleteArtifactAppMetadata(ctx context.Context, ownerUID int64, id string) error {
-	_, err := a.db.ExecContext(ctx, `DELETE FROM artifact_app_metadata WHERE owner_uid = $1 AND app_id = $2`, ownerUID, id)
+	_, err := a.db.ExecContext(ctx, `DELETE FROM artifact_app_metadata WHERE app_id = $1 AND (owner_uid = $2 OR owner_uid = 0)`, id, ownerUID)
 	return err
 }
 

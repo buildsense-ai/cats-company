@@ -91,7 +91,8 @@ func (s *appMetadataTestStore) UpdateArtifactAppMetadata(_ context.Context, item
 }
 
 func (s *appMetadataTestStore) DeleteArtifactAppMetadata(_ context.Context, owner int64, id string) error {
-	if s.items[id].OwnerUID == owner {
+	item, exists := s.items[id]
+	if exists && (item.OwnerUID == owner || item.OwnerUID == 0) {
 		delete(s.items, id)
 	}
 	return nil
@@ -409,7 +410,8 @@ func TestArtifactAppPatchChangesVisibilityThroughTheGateway(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)
 	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPublic, Title: "Board"})
 	handler := gateway.handler()
-	handler.SetStore(newAppMetadataTestStore())
+	db := newAppMetadataTestStore()
+	handler.SetStore(db)
 
 	private := httptest.NewRecorder()
 	handler.HandleApps(private, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board",
@@ -427,6 +429,27 @@ func TestArtifactAppPatchChangesVisibilityThroughTheGateway(t *testing.T) {
 	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
 	if forwarded["visibility"] != artifactAppVisibilityPrivate || forwarded["ownerUid"] != "7" || forwarded["agent"] != "42" || forwarded["id"] != "board" {
 		t.Fatalf("forwarded visibility change = %v", forwarded)
+	}
+	// The platform's title ceiling is higher than the gateway's, and the gateway
+	// keeps its stored title on an update, so the switch must not carry it.
+	if title, present := forwarded["title"]; present {
+		t.Fatalf("visibility change forwarded the platform title: %v", title)
+	}
+
+	// A title the platform accepts but the gateway would refuse still changes
+	// visibility: it is never forwarded.
+	longTitle := strings.Repeat("长", 70)
+	renamed := httptest.NewRecorder()
+	handler.HandleApps(renamed, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board",
+		`{"title":"`+longTitle+`","visibility":"private"}`))
+	if renamed.Code != http.StatusOK {
+		t.Fatalf("long title status = %d, body = %s", renamed.Code, renamed.Body.String())
+	}
+	if forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway)); forwarded["title"] != nil {
+		t.Fatalf("long title was forwarded: %v", forwarded["title"])
+	}
+	if item := db.items["board"]; item.Title != longTitle || item.OwnerUID != 7 {
+		t.Fatalf("metadata = %+v, want the platform title kept locally", item)
 	}
 
 	// An unknown mode is refused before anything is written.
@@ -556,5 +579,37 @@ func TestArtifactAppUpdateClaimsARowAnOlderInstanceLeftUnattributed(t *testing.T
 	}
 	if item := db.items["board"]; item.OwnerUID != 7 || item.Title != "Renamed" || item.CreatorUID != 8 {
 		t.Fatalf("metadata = %+v, want owner 7 / creator 8 / title Renamed", item)
+	}
+}
+
+// An unattributed row goes with the application it describes. Left behind, it
+// would hand its presentation and creator to whoever publishes that id next.
+func TestArtifactAppDeleteRemovesAnUnattributedRow(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPublic, Title: "Board"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, CreatorUID: 8, Title: "Former owner's title"}
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(7, http.MethodDelete, "/api/artifacts/apps/board", ""))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if _, exists := db.items["board"]; exists {
+		t.Fatalf("unattributed row survived the delete: %+v", db.items["board"])
+	}
+
+	// The id is free again, and the next publisher records its own copy.
+	gateway.setApps()
+	republished := httptest.NewRecorder()
+	handler.HandleApps(republished, artifactAppsRequest(8, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"New"}`))
+	if republished.Code != http.StatusCreated {
+		t.Fatalf("republish status = %d, body = %s", republished.Code, republished.Body.String())
+	}
+	if item := db.items["board"]; item.OwnerUID != 8 || item.CreatorUID != 8 || item.Title != "New" {
+		t.Fatalf("republished metadata = %+v, want the new publisher's own copy", item)
 	}
 }

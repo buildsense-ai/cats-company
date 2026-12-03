@@ -111,6 +111,39 @@ func TestPostgresArtifactAppMetadataPersistence(t *testing.T) {
 		t.Fatal("metadata not removed")
 	}
 
+	// A row an instance that predated ownership wrote has no owner. It is
+	// unattributed, not somebody else's: the owner the gateway records claims it
+	// once, and a second claimant cannot take it.
+	if _, err := db.db.Exec(`INSERT INTO artifact_app_metadata (app_id, agent_uid, owner_uid, creator_uid, title, description, icon_url) VALUES ($1, $2, 0, $3, 'Unowned', '', '')`, id, firstAgentUID, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureArtifactAppMetadata(ctx, original); err != nil {
+		t.Fatalf("claiming an ownerless row: %v", err)
+	}
+	claimed, err := db.ListArtifactAppMetadataByAppIDs(ctx, []string{id})
+	if err != nil || claimed[id].OwnerUID != ownerUID || claimed[id].CreatorUID != 8 || claimed[id].Title != "Unowned" {
+		t.Fatalf("claimed row = (%+v,%v)", claimed, err)
+	}
+	second := original
+	second.OwnerUID = otherOwnerUID
+	if err := db.EnsureArtifactAppMetadata(ctx, second); err == nil {
+		t.Fatal("a second owner claimed the same row")
+	}
+
+	// An unattributed row of another application goes with it when its owner
+	// deletes the application, so the next publisher of that id cannot inherit
+	// its presentation.
+	orphanID := id + "-orphan"
+	if _, err := db.db.Exec(`INSERT INTO artifact_app_metadata (app_id, agent_uid, owner_uid, creator_uid, title, description, icon_url) VALUES ($1, $2, 0, 0, 'Orphan', '', '')`, orphanID, firstAgentUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteArtifactAppMetadata(ctx, ownerUID, orphanID); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := db.ListArtifactAppMetadataByAppIDs(ctx, []string{orphanID}); err != nil || len(rows) != 0 {
+		t.Fatalf("unattributed row survived its application = (%+v,%v)", rows, err)
+	}
+
 	// The backfill is the only statement that rewrites historical rows, so it
 	// has to run against a real pre-upgrade table instead of being asserted as
 	// SQL text. CreateSchema below is the whole startup path: the table has no

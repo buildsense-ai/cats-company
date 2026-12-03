@@ -283,6 +283,12 @@ func (h *ArtifactOpenBindingHandler) authorizedApp(r *http.Request, appID string
 	if appOwner != conversationOwner && appOwner != viewerOwner {
 		return artifactApp{}, http.StatusForbidden, "artifact_app_not_authorized"
 	}
+	// Private means the owner alone (D5). The gateway refuses the page to everyone
+	// else, so a binding handed to them would only lead to its 403: answer the
+	// same refusal here instead of authorizing what the page will not serve.
+	if app.Visibility == artifactAppVisibilityPrivate && appOwner != viewerOwner {
+		return artifactApp{}, http.StatusForbidden, "artifact_app_not_authorized"
+	}
 	// All advertised URLs must be exact configured gateway app roots. A prefix
 	// match, userinfo, query or foreign alternate URL cannot establish identity.
 	urls := append([]string{app.URL}, app.URLs...)

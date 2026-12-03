@@ -20,6 +20,9 @@ type ArtifactAppMetadata struct {
 // ArtifactAppMetadataStore keys metadata by owner: the int64 arguments of List
 // and Delete are owner account UIDs, and Update/Ensure match rows by
 // ArtifactAppMetadata.OwnerUID. AgentUID stays the immutable first publisher.
+// A row written by an instance that predated ownership has OwnerUID 0, which is
+// unattributed rather than another account's: Ensure claims it for the owner it
+// is given, and Delete removes it together with the application.
 type ArtifactAppMetadataStore interface {
 	ListArtifactAppMetadata(context.Context, int64) (map[string]ArtifactAppMetadata, error)
 	// ListArtifactAppMetadataByAppIDs returns the rows for these app ids. A

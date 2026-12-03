@@ -35,9 +35,9 @@ CREATE INDEX idx_artifact_app_metadata_owner ON artifact_app_metadata (owner_uid
 // The backfill has to run at startup as well, not only inside 000064. MySQL is
 // outside the numbered-migration flow entirely (docs/DB_MIGRATIONS.md), so
 // without this every row created before ownership existed keeps owner_uid = 0:
-// the owner's list would stop returning its own metadata, and the next publish
-// of that app would fail the ownership check in EnsureArtifactAppMetadata and
-// answer 503. The WHERE makes it a no-op once the column is filled, so it costs
+// the owner's list would stop returning its own metadata until that row is
+// claimed by the next write, which EnsureArtifactAppMetadata does for the owner
+// it is given. The WHERE makes it a no-op once the column is filled, so it costs
 // one indexed scan per boot.
 const migrateArtifactAppMetadataBackfillOwnerUID = `
 UPDATE artifact_app_metadata m
@@ -48,8 +48,13 @@ WHERE m.owner_uid = 0;
 
 var _ store.ArtifactAppMetadataStore = (*Adapter)(nil)
 
+// DeleteArtifactAppMetadata removes the row of one application. Ownership was
+// checked against the gateway before this call, so the row an unowned instance
+// wrote (owner_uid = 0) goes with the application: it is unattributed, and
+// leaving it behind would hand its presentation and creator to whoever publishes
+// that id next.
 func (a *Adapter) DeleteArtifactAppMetadata(ctx context.Context, ownerUID int64, id string) error {
-	_, err := a.db.ExecContext(ctx, `DELETE FROM artifact_app_metadata WHERE owner_uid = ? AND app_id = ?`, ownerUID, id)
+	_, err := a.db.ExecContext(ctx, `DELETE FROM artifact_app_metadata WHERE app_id = ? AND (owner_uid = ? OR owner_uid = 0)`, id, ownerUID)
 	return err
 }
 
