@@ -1533,6 +1533,9 @@ func (h *Hub) handleHi(client *Client, displayName string, msg *MsgClientHi) {
 		return
 	}
 	features := []string{"client_msg_id", "device_rpc", "thin_tool_rpc", "device_grant_renewal.v1", "remote_shell_timeout.v1", "artifact_webmcp.v1"}
+	if client.accountType == types.AccountBot && client.deviceConnector == nil {
+		features = append(features, "reply_preview.v1")
+	}
 	params := map[string]interface{}{
 		"ver":   "0.1.0",
 		"build": "catscompany",
