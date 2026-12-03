@@ -486,6 +486,9 @@ async function uploadRawFile(path, file, { authToken = '' } = {}) {
 export const api = {
   ...authApi,
   getMe: () => request('GET', '/api/me'),
+  getUserReferrals: ({ signal } = {}) => request('GET', '/api/user-referrals', undefined, { signal }),
+  createUserReferralCode: () => request('POST', '/api/user-referrals/codes'),
+  claimUserReferralOnboarding: () => request('POST', '/api/user-referrals/onboarding'),
   getWikiMemoryAvailability: ({ signal } = {}) => request('GET', '/api/memories/availability', undefined, { signal }),
   getWikiInjection: (agentUid, eventId, signal) => request(
     'GET', `/api/agents/${encodeURIComponent(agentUid)}/wiki-injections/${encodeURIComponent(eventId)}`,

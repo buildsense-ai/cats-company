@@ -249,11 +249,9 @@ func (a *Adapter) ClaimSharedCloudWorkerSync(id int64) (*types.CloudWorkerLifecy
 
 // CompleteSharedCloudWorkerSync releases the sync claim.
 //
-// A successful sync only clears sync_pending when the row still says what the
-// sync actually applied. If a payment extended the expiry while the provider
-// call was in flight, the row no longer matches expectedExpiry, so the flag
-// stays set: the newer term is still unsynced and must not be reported as
-// applied just because an older provider call succeeded.
+// A successful sync clears sync_pending when the row still has the claimed
+// term. An update since the claim may have changed retention without moving
+// the expiry, so any such update leaves the row pending for another pass.
 //
 // A failed sync keeps sync_pending set and records the error, so the next pass
 // retries it instead of leaving the row looking reconciled.
@@ -283,6 +281,7 @@ func (a *Adapter) CompleteSharedCloudWorkerSync(id int64, expectedExpiry *time.T
 		    last_error = '',
 		    sync_pending = CASE WHEN l.package_expires_at IS NOT DISTINCT FROM $2::timestamptz
 		                         AND l.expiry_mode = $3
+		                         AND l.updated_at = l.billing_action_started_at
 		                    THEN FALSE ELSE TRUE END,
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE l.id = $1 AND l.billing_action = 'sync'`, id, expected, expectedMode)

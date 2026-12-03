@@ -11,12 +11,13 @@ import { normalizeUserProfile, writeStoredUserProfile } from '../utils/user-prof
 import { writeStorageValue } from '../utils/storage-access';
 import { WORKSPACE_ONBOARDING_INVITE_REDEEMED, workspaceOnboardingStorageKey } from '../utils/workspace-onboarding';
 import {
-  authModeForPathname,
+  authModeForLocation,
   authPathForMode,
   authenticationRedirectPath,
   nameOnboardingPathForNext,
   navigateBrowserPath,
   postAuthenticationPathFromSearch,
+  referralCodeFromSearch,
 } from '../utils/auth-routes';
 import PasswordResetForm from '../widgets/password-reset-form';
 
@@ -47,6 +48,8 @@ function formatAuthError(message) {
   if (text.includes('email already')) return '该邮箱已经注册，请直接登录';
   if (text.includes('username min 3')) return '登录名称至少 3 个字符';
   if (text.includes('invalid email format')) return '邮箱格式无效，请检查域名拼写（如 qq.com）';
+  if (text === 'invalid or unavailable referral code') return t('referrals_registration_unavailable');
+  if (text === 'could not register with referral code') return t('referrals_registration_retry');
   const sharedMessage = formatSharedAuthError(message);
   if (sharedMessage) return sharedMessage;
   return message || '操作失败，请稍后再试';
@@ -86,6 +89,7 @@ function PasswordField({ autoComplete, name, placeholder, value, onChange }) {
 export function AuthView({
   mode,
   nextPath = '/',
+  referral = '',
   onAuthenticationIntent,
   onNavigate,
   onLogin,
@@ -97,6 +101,8 @@ export function AuthView({
   const [password, setPassword] = useState(firstVisitDemo ? 'try-catsco' : '');
   const [code, setCode] = useState(firstVisitDemo ? '123456' : '');
   const [planInviteCode, setPlanInviteCode] = useState('');
+  const [referralDraft, setReferralDraft] = useState(null);
+  const referralCode = referralDraft?.source === referral ? referralDraft.value : referral;
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
@@ -152,7 +158,12 @@ export function AuthView({
       if (mode === 'login') {
         await onLogin(username, password);
       } else {
-        await onRegister(email, password, code, planInviteCode);
+        const invite = referralCode.trim();
+        if (invite) {
+          await onRegister(email, password, code, planInviteCode, invite);
+        } else {
+          await onRegister(email, password, code, planInviteCode);
+        }
       }
       onAuthenticationIntent?.();
     } catch (err) {
@@ -169,7 +180,7 @@ export function AuthView({
     </main>
   );
 
-  const authPath = (nextMode) => authPathForMode(nextMode, nextPath);
+  const authPath = (nextMode) => authPathForMode(nextMode, nextPath, referral);
   const handleAuthLink = (event, nextMode) => {
     if (event.defaultPrevented || event.button !== 0
       || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey
@@ -280,6 +291,21 @@ export function AuthView({
             value={planInviteCode}
             onChange={(event) => setPlanInviteCode(event.target.value)}
           />
+          <input
+            className="oc-auth-input"
+            name="referralCode"
+            placeholder={t('referrals_registration_code')}
+            aria-label={t('referrals_registration_code')}
+            aria-describedby="registration-referral-benefits"
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            value={referralCode}
+            onChange={(event) => setReferralDraft({ source: referral, value: event.target.value })}
+          />
+          <p id="registration-referral-benefits" className="oc-settings-secondary">
+            {t('referrals_registration_benefits')}
+          </p>
         </>
       )}
 
@@ -319,7 +345,9 @@ export default function AuthGateway({
   onAuthenticationIntent,
 } = {}) {
   const { pathname = '/', search = '', hash = '' } = location;
-  const mode = authModeForPathname(pathname);
+  const mode = authModeForLocation(location);
+  const nextPath = postAuthenticationPathFromSearch(search);
+  const referral = referralCodeFromSearch(search);
   const feedback = useFeedback();
 
   useEffect(() => {
@@ -331,7 +359,7 @@ export default function AuthGateway({
   }, [hash, pathname, search]);
 
   const navigateToAuthMode = (nextMode) => {
-    navigateBrowserPath(authPathForMode(nextMode, postAuthenticationPathFromSearch(search)));
+    navigateBrowserPath(authPathForMode(nextMode, nextPath, referral));
   };
 
   const authenticate = async (account, password) => {
@@ -356,11 +384,13 @@ export default function AuthGateway({
 
   const handleLogin = async (account, password) => {
     establishSession(await authenticate(account, password));
-    navigateBrowserPath(postAuthenticationPathFromSearch(search), { replace: true });
+    navigateBrowserPath(nextPath, { replace: true });
   };
 
-  const handleRegister = async (email, password, code, planInviteCode = '') => {
-    await authApi.register({ email, password, code });
+  const handleRegister = async (email, password, code, planInviteCode = '', referralCode) => {
+    const registration = { email, password, code };
+    if (referralCode) registration.referral_code = referralCode;
+    await authApi.register(registration);
     const session = await authenticate(email, password);
     const invite = planInviteCode.trim();
     let inviteFeedback;
@@ -380,7 +410,7 @@ export default function AuthGateway({
     }
     establishSession(session);
     navigateBrowserPath(
-      nameOnboardingPathForNext(postAuthenticationPathFromSearch(search)),
+      nameOnboardingPathForNext(nextPath),
       { replace: true },
     );
     if (inviteFeedback) feedback.notify(inviteFeedback);
@@ -389,7 +419,8 @@ export default function AuthGateway({
   return (
     <AuthView
       mode={mode}
-      nextPath={postAuthenticationPathFromSearch(search)}
+      nextPath={nextPath}
+      referral={referral}
       onAuthenticationIntent={onAuthenticationIntent}
       onNavigate={navigateToAuthMode}
       onLogin={handleLogin}

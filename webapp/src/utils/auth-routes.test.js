@@ -105,6 +105,17 @@ describe('authentication routes', () => {
     })).toBe('/');
   });
 
+  it('removes the referral from the post-registration destination while preserving other route state', () => {
+    const registrationPath = authenticationRedirectPath({
+      location: { pathname: '/', search: '?referral=Invite%2B123&source=shared', hash: '#welcome' },
+    });
+    const registration = new URL(registrationPath, window.location.origin);
+    expect(registration.pathname).toBe('/register');
+    expect(registration.searchParams.get('referral')).toBe('Invite+123');
+    expect(postAuthenticationPathFromSearch(registration.search)).toBe('/?source=shared#welcome');
+    expect(authenticationRedirectPath({ location: { pathname: '/', search: '?referral=%20' } })).toBe('/login?next=%2F%3Freferral%3D%2520');
+  });
+
   it('navigates to authentication paths as well as application paths', () => {
     const initial = `${window.location.pathname}${window.location.search}`;
     window.history.replaceState(null, '', '/login');

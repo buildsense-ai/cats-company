@@ -102,7 +102,7 @@ func scanModelCreditTask(row modelCreditTaskScanner) (*store.ModelCreditTask, er
 func modelCreditTaskPlanTier(ctx context.Context, tx *sql.Tx, uid int64, now time.Time) (int, error) {
 	var tier int
 	err := tx.QueryRowContext(ctx, `
-		SELECT p.plan_tier
+		SELECT CASE WHEN p.slug = $3 THEN $4 ELSE p.plan_tier END
 		FROM commercial_entitlements e
 		JOIN commercial_plans p ON p.id = e.plan_id`+modelCreditEntitlementOrderJoinSQL+`
 		WHERE e.uid = $1
@@ -116,7 +116,7 @@ func modelCreditTaskPlanTier(ctx context.Context, tx *sql.Tx, uid int64, now tim
 		  e.expires_at DESC NULLS LAST,
 		  e.starts_at DESC,
 		  e.id DESC
-		LIMIT 1`, uid, now.UTC()).Scan(&tier)
+		LIMIT 1`, uid, now.UTC(), store.UserReferralPlanSlug, store.ModelCreditTaskPlanTierMin).Scan(&tier)
 	if errors.Is(err, sql.ErrNoRows) {
 		// 没有生效订阅但有独立充值：paid 点数按 Relay 梯度默认的第 1 档计价。
 		// 只有真的花钱买过（paid > 0）才给档位，legacy 用户仍然拿不到可信快照

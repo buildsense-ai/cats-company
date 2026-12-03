@@ -5,6 +5,7 @@ import Avatar from './avatar';
 import PasswordResetForm from './password-reset-form';
 import NotificationSettings from './notification-settings';
 import AgentSettingsMenu from './agent-settings-menu';
+import UserReferralsPanel from './user-referrals-panel';
 import { IMAGE_UPLOAD_ACCEPT, validateImageUpload } from '../utils/upload-rules';
 import { setShowThinkingPreference, useShowThinkingPreference } from '../utils/show-thinking-preference';
 import useDialogBehavior from '../utils/use-dialog-behavior';
@@ -30,6 +31,7 @@ import {
   ShieldCheck,
   Sun,
   UserRound,
+  UserRoundPlus,
   X,
 } from 'lucide-react';
 
@@ -86,6 +88,8 @@ export default function ProfileEditor({
   const [liquidPasswordLoading, setLiquidPasswordLoading] = useState(false);
   const [liquidPasswordError, setLiquidPasswordError] = useState('');
   const [mobilePane, setMobilePane] = useState('home');
+  const [showReferrals, setShowReferrals] = useState(false);
+  const referralsOpen = showReferrals || mobilePane === 'referrals';
   const resetEmail = user?.email || (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user?.username || '') ? user.username : '');
   const userUID = user?.uid || user?.id || '';
   const currentThemeLabel = THEME_OPTIONS.find(({ id }) => id === theme)?.label || '浅色';
@@ -229,7 +233,7 @@ export default function ProfileEditor({
               <ArrowLeft size={24} aria-hidden="true" />
             </button>
           )}
-          <strong>{MOBILE_PANE_LABELS[mobilePane]}</strong>
+          <strong>{mobilePane === 'referrals' ? t('referrals_title') : MOBILE_PANE_LABELS[mobilePane]}</strong>
         </div>
         <div className="oc-profile-editor-scroll">
           <div className="oc-profile-mobile-home">
@@ -253,6 +257,11 @@ export default function ProfileEditor({
                     <ChevronRight size={21} aria-hidden="true" />
                   </button>
                 )}
+                <button type="button" onClick={() => setMobilePane('referrals')}>
+                  <span className="oc-profile-mobile-home-icon" aria-hidden="true"><UserRoundPlus size={24} /></span>
+                  <span>{t('referrals_title')}</span>
+                  <ChevronRight size={21} aria-hidden="true" />
+                </button>
               </div>
             </section>
 
@@ -504,6 +513,26 @@ export default function ProfileEditor({
                 </div>
               )}
             </div>
+          </div>
+          <div className="oc-settings-section oc-referrals-entry">
+            <button
+              type="button"
+              className="oc-settings-list-item oc-settings-list-button"
+              aria-expanded={referralsOpen}
+              aria-controls="profile-referrals"
+              onClick={() => {
+                setMobilePane('home');
+                setShowReferrals(!referralsOpen);
+              }}
+            >
+              <div className="oc-settings-list-text">
+                <div>{t('referrals_title')}</div>
+                <div className="oc-settings-secondary">{t('referrals_summary')}</div>
+              </div>
+            </button>
+          </div>
+          <div id="profile-referrals" className="oc-profile-mobile-pane oc-profile-mobile-pane-referrals">
+            {referralsOpen && <UserReferralsPanel />}
           </div>
           <div className="oc-profile-behavior-section oc-profile-mobile-pane oc-profile-mobile-pane-behavior">
             <div className="oc-settings-section-title oc-profile-mobile-section-title">AI 行为</div>

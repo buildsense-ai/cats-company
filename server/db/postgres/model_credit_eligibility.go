@@ -35,7 +35,7 @@ func (a *Adapter) GetModelCreditEligibility(ctx context.Context, uid int64) (boo
 	var tier int
 	var allowance int64
 	err = a.db.QueryRowContext(ctx, `
-		SELECT p.plan_tier, `+modelCreditEntitlementUnitsSQL+`
+		SELECT CASE WHEN p.slug = $2 THEN $3 ELSE p.plan_tier END, `+modelCreditEntitlementUnitsSQL+`
 		FROM commercial_entitlements e
 		JOIN commercial_plans p ON p.id = e.plan_id`+modelCreditEntitlementOrderJoinSQL+`
 		WHERE e.uid = $1
@@ -61,7 +61,7 @@ func (a *Adapter) GetModelCreditEligibility(ctx context.Context, uid int64) (boo
 		  e.expires_at DESC NULLS LAST,
 		  e.starts_at DESC,
 		e.id DESC
-		LIMIT 1`, uid).Scan(&tier, &allowance)
+		LIMIT 1`, uid, store.UserReferralPlanSlug, store.ModelCreditTaskPlanTierMin).Scan(&tier, &allowance)
 	if err == sql.ErrNoRows {
 		// 没有生效中的订阅：先看账本里有没有「花钱买来的」点数（独立充值）。
 		// 充值是永久可花的余额，不是月额度，所以它能在没有任何套餐的情况下

@@ -114,17 +114,54 @@ func TestCommitCloudWorkerCreditAllowsPerpetualManualGrant(t *testing.T) {
 
 	adapter := &Adapter{db: sqlDB}
 	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).WithArgs("commercial_plan_tier:784").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta(`
 		UPDATE cloud_worker_credits
 		SET state = 'consumed', worker_uid = $3, consumed_at = CURRENT_TIMESTAMP
 		WHERE uid = $1 AND reservation_ref = $2 AND state = 'reserved'
-		RETURNING expires_at, billing_mode, expiry_mode, deployment_profile, retain_data`)).
+		RETURNING expires_at, billing_mode, expiry_mode, deployment_profile, retain_data, source_ref, entitlement_id, retention_days`)).
 		WithArgs(int64(784), "create-784-test", int64(928)).
-		WillReturnRows(sqlmock.NewRows([]string{"expires_at", "billing_mode", "expiry_mode", "deployment_profile", "retain_data"}).AddRow(nil, "month", "legacy", "private_nat", false))
+		WillReturnRows(sqlmock.NewRows([]string{"expires_at", "billing_mode", "expiry_mode", "deployment_profile", "retain_data", "source_ref", "entitlement_id", "retention_days"}).
+			AddRow(nil, "month", "legacy", "private_nat", false, "manual:perpetual:1", nil, 0))
 	mock.ExpectCommit()
 
 	if err := adapter.CommitCloudWorkerCredit(784, "create-784-test", 928, "bot-bot-123-9879", 15); err != nil {
 		t.Fatalf("perpetual credit commit: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet database expectations: %v", err)
+	}
+}
+
+func TestCommitCloudWorkerCreditUsesPromotedTerms(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create mock database: %v", err)
+	}
+	defer sqlDB.Close()
+
+	adapter := &Adapter{db: sqlDB}
+	paidStart := time.Now().UTC().Add(-time.Hour)
+	paidEnd := paidStart.AddDate(0, 1, 0)
+	renewalEnd := paidEnd.AddDate(0, 1, 0)
+	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).WithArgs("commercial_plan_tier:784").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`UPDATE cloud_worker_credits`).
+		WithArgs(int64(784), "v0-reservation", int64(928)).
+		WillReturnRows(sqlmock.NewRows([]string{"expires_at", "billing_mode", "expiry_mode", "deployment_profile", "retain_data", "source_ref", "entitlement_id", "retention_days"}).
+			AddRow(paidEnd, "month", "follow_plan", "packed_shared", true, "order:referral-paid", 18, 7))
+	mock.ExpectQuery(regexp.QuoteMeta(cloudWorkerMachineTermQuery)).
+		WithArgs(int64(784)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "plan_id", "starts_at", "expires_at", "cloud_worker_retention_days", "duration_days"}).
+			AddRow(18, 5, paidStart, paidEnd, 7, 30).
+			AddRow(19, 5, paidEnd, renewalEnd, 7, 30))
+	mock.ExpectExec(`INSERT INTO cloud_worker_lifecycles`).
+		WithArgs(int64(928), int64(784), "bot-v0-promoted", renewalEnd, nil, "month", 7, "follow_plan", true, true).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := adapter.CommitCloudWorkerCredit(784, "v0-reservation", 928, "bot-v0-promoted", 3); err != nil {
+		t.Fatalf("commit promoted credit: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet database expectations: %v", err)
