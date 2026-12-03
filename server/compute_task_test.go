@@ -221,7 +221,7 @@ func TestComputeTaskMCPQuoteAndStatus(t *testing.T) {
 	}
 	if len(catalog.SKUs) != 2 || catalog.SKUs[0].ID != "c8e.large.2" || catalog.SKUs[0].ReviewOverdue ||
 		catalog.SKUs[1].ID != "expired" || !catalog.SKUs[1].ReviewOverdue ||
-		catalog.MaxNodesPerTask != 2 || catalog.MaxWallSeconds != 3600 || st.quote.ID != "" {
+		catalog.MaxNodesPerTask != computeTaskMaxNodes || catalog.MaxWallSeconds != 3600 || st.quote.ID != "" {
 		t.Fatalf("invalid read-only catalog result: %+v", catalog)
 	}
 	// A lapsed review date must be visible, but it must never hide the SKU: the last

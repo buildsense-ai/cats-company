@@ -31,7 +31,12 @@ const (
 	computeTaskQuoteTool  = "catsco_compute_task_quote"
 	computeTaskStatusTool = "catsco_compute_task_status"
 	computeTaskQuoteTTL   = 5 * time.Minute
-	computeTaskMaxNodes   = 2
+	// computeTaskMaxNodes is the hard ceiling per task. Capacity policy
+	// (CATSCOMPANY_COMPUTE_MAX_USER_NODES / MAX_TOTAL_NODES) can only lower it:
+	// the provider bills per node and one task that asks for more nodes than the
+	// cluster has ever expanded needs a longer provisioning window, so the guard
+	// lives in code while the fleet-level caps stay in the deployment env.
+	computeTaskMaxNodes = 8
 	// Bound the Slurm time conversion, including the two-minute deadline offset.
 	computeTaskMaxSlurmWallSeconds = 1<<31 - 1 - 120
 	computeTaskRoute               = "/api/compute/tasks/"
