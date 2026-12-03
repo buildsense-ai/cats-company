@@ -12,6 +12,7 @@ import {
   ArrowLeft,
   BellRing,
   BookOpen,
+  Compass,
   BrainCircuit,
   Check,
   ChevronRight,
@@ -63,7 +64,7 @@ export default function ProfileEditor({
   onOpenDownload,
   onOpenDesktopConnect,
   onOpenOnboardingGuide,
-  onboardingGuideLabel = '新手指引',
+  onOpenFeatureGuide,
   onOpenAgentManager,
   onAddAssistant,
   onLogout,
@@ -285,14 +286,21 @@ export default function ProfileEditor({
               </div>
             </section>
 
-            {(onOpenDesktopConnect || onOpenDownload || onOpenFeedback || onOpenOnboardingGuide) && (
+            {(onOpenDesktopConnect || onOpenDownload || onOpenFeedback || onOpenOnboardingGuide || onOpenFeatureGuide) && (
               <section className="oc-profile-mobile-home-section" aria-labelledby="mobile-settings-support-title">
                 <h4 id="mobile-settings-support-title">连接与支持</h4>
                 <div className="oc-profile-mobile-home-card">
                   {onOpenOnboardingGuide && (
                     <button type="button" onClick={() => openMobileDestination(onOpenOnboardingGuide)}>
                       <span className="oc-profile-mobile-home-icon" aria-hidden="true"><BookOpen size={24} /></span>
-                      <span>{onboardingGuideLabel}</span>
+                      <span>新手指引</span>
+                      <ChevronRight size={21} aria-hidden="true" />
+                    </button>
+                  )}
+                  {onOpenFeatureGuide && (
+                    <button type="button" onClick={() => openMobileDestination(onOpenFeatureGuide)}>
+                      <span className="oc-profile-mobile-home-icon" aria-hidden="true"><Compass size={24} /></span>
+                      <span>功能引导</span>
                       <ChevronRight size={21} aria-hidden="true" />
                     </button>
                   )}

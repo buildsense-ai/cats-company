@@ -87,6 +87,7 @@ import {
   writeStorageValue,
 } from '../utils/storage-access';
 import {
+  firstVisitTourStorageKey,
   WORKSPACE_ONBOARDING_DISMISSED_VALUE,
   workspaceOnboardingStorageKey,
 } from '../utils/workspace-onboarding';
@@ -118,7 +119,7 @@ import {
   postAuthenticationPathFromSearch,
 } from '../utils/auth-routes';
 import { COMPUTE_CONFIRM_PATH } from './compute-confirm-retired';
-import { ArrowLeft, BookOpen, Frown, KeyRound, Settings2, LogOut, ShieldCheck, Users } from 'lucide-react';
+import { ArrowLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, Users } from 'lucide-react';
 import { AppsGrid, Laptop, MoreHorizontal, Package, Plus, Search, Settings, SidebarClose, SidebarOpen } from '../widgets/desktop-icons';
 import './workspace-styles';
 import CloudArtifactsPreview from '../dev/cloud-artifacts-preview';
@@ -136,8 +137,7 @@ const AppsView = lazy(() => import('./apps-view'));
 const GroupSettings = lazy(() => import('../widgets/group-settings'));
 const WorkflowRichMediaDemo = lazy(() => import('./workflow-rich-media-demo'));
 const WorkspaceOnboardingCard = lazy(() => import('../widgets/workspace-onboarding-card'));
-const localFirstVisitGuide = import.meta.env.DEV && ['development', 'first-visit'].includes(import.meta.env.MODE);
-const FirstVisitSettings = localFirstVisitGuide ? lazy(() => import('../dev/first-visit-settings')) : null;
+const FirstVisitSettings = lazy(() => import('../dev/first-visit-settings'));
 
 export function SecondaryViewLoading({ label, kind }) {
   if (kind) return <LoadingState kind={kind} label={label} className="cc-secondary-view-loading" />;
@@ -632,6 +632,14 @@ function TinodeWebApp({ location }) {
       })));
 
   const [guidedDeviceVisit, setGuidedDeviceVisit] = useState(false);
+  const dismissAutomaticWorkspaceOnboarding = () => {
+    const key = firstVisitTourStorageKey(user.uid);
+    if (!readStorageValue(key)) {
+      writeStorageValue(key, 'welcome');
+      window.dispatchEvent(new Event('cc:first-visit-tour-requested'));
+    }
+    setWorkspaceOnboardingDismissedInSession(true);
+  };
   const openDesktopModal = useCallback((mode = 'connect', guided = false) => {
     setGuidedDeviceVisit(guided);
     setDesktopModalMode(mode === 'download' ? 'download' : mode === 'computers' ? 'computers' : 'connect');
@@ -657,7 +665,10 @@ function TinodeWebApp({ location }) {
     setShowRelayModal(false);
     setOpenRelayPlanChooser(false);
     setRelayLinkHandled(true);
-  }, []);
+    if (user?.uid && readStorageValue(firstVisitTourStorageKey(user.uid)) === 'welcome') {
+      window.dispatchEvent(new Event('cc:data-changed'));
+    }
+  }, [user?.uid]);
 
   useEffect(() => {
     setRelayLinkHandled(false);
@@ -745,11 +756,8 @@ function TinodeWebApp({ location }) {
   const visibleTopicId = activeView === 'chats' && !showOnboardingPreview ? activeTopicId : '';
   const restoredTaskAgent = hasPersistedTaskPayload || draftDeviceId ? persistedTaskContext?.agent : null;
   const draftAgent = taskDraft ? taskDraft.agent : emptyTaskSelectedAgent || restoredTaskAgent;
-  const replayGuide = () => {
-    if (!localFirstVisitGuide || (draftAgent && draftAgent.relation !== 'owner' && !draftAgent.is_owner)) {
-      return openWorkspaceOnboardingReplay();
-    }
-    const key = `cc_first_visit_reply_hint:${user.uid}`;
+  const replayFeatureGuide = () => {
+    const key = firstVisitTourStorageKey(user.uid);
     const saved = readStorageValue(key);
     const step = saved?.startsWith('paused:') ? saved.slice(7) : 'welcome';
     writeStorageValue(key, 'manual:' + step);
@@ -1176,6 +1184,8 @@ function TinodeWebApp({ location }) {
     setCloudArtifactsRequest(null);
     setStandaloneCloudArtifactsRequest(null);
     setStandaloneCloudArtifactsTab('active');
+    setShowWorkspaceOnboardingReplay(false);
+    setWorkspaceOnboardingDismissedInSession(false);
     composerDraftStoreRef.current?.clearPersisted?.();
     clearPersistedComposerDrafts();
     resetComposerDraftStore(composerDraftStoreRef);
@@ -1486,8 +1496,8 @@ function TinodeWebApp({ location }) {
       }
     }
 
-    if (localFirstVisitGuide && nextUser?.uid && isWorkspaceOnboardingNewUser(nextUser)) {
-      const hintKey = `cc_first_visit_reply_hint:${nextUser.uid}`;
+    if (nextUser?.uid && isWorkspaceOnboardingNewUser(nextUser)) {
+      const hintKey = firstVisitTourStorageKey(nextUser.uid);
       if (!readStorageValue(hintKey)) writeStorageValue(hintKey, 'welcome');
     }
     persistUser(nextUser);
@@ -1938,7 +1948,7 @@ function TinodeWebApp({ location }) {
       agentModelState={displayedAgentModel}
       activeAgent={displayedActiveAgent}
       deviceAgent={deviceAgent}
-      deviceButtonRef={localFirstVisitGuide && (!activeTopic || showOnboardingPreview) ? setDeviceGuideTarget : undefined}
+      deviceButtonRef={!activeTopic || showOnboardingPreview ? setDeviceGuideTarget : undefined}
       groupDeviceSharing={groupDeviceSharing}
       onManageGroup={groupDeviceSharing && activeTopic?.groupId ? () => openCollaborationManagement(activeTopic) : undefined}
       currentModelName={currentModelName}
@@ -2038,7 +2048,7 @@ function TinodeWebApp({ location }) {
             compact={appSidebarCollapsed}
             additionalSidebarTools={(
               <LibrarySidebarButton
-                buttonRef={localFirstVisitGuide ? setLibraryGuideTarget : undefined}
+                buttonRef={setLibraryGuideTarget}
                 active={libraryOpen}
                 updateCount={skillHubUpdateSummary.userUid === String(user?.uid) ? skillHubUpdateSummary.total : 0}
                 onClick={(hasUpdates) => {
@@ -2085,8 +2095,11 @@ function TinodeWebApp({ location }) {
             <button type="button" role="menuitem" className="v3-popover-item" onClick={() => { setShowProfilePopover(false); setShowFeedbackModal(true); }}>
               <Frown size={16} strokeWidth={1.8} style={{marginRight: 10}} /> 意见反馈
             </button>
-            <button type="button" role="menuitem" className="v3-popover-item" onClick={replayGuide}>
-              <BookOpen size={16} strokeWidth={1.8} style={{marginRight: 10}} /> {localFirstVisitGuide ? '再看一次引导' : '新手指引'}
+            <button type="button" role="menuitem" className="v3-popover-item" onClick={openWorkspaceOnboardingReplay}>
+              <BookOpen size={16} strokeWidth={1.8} style={{marginRight: 10}} /> 新手指引
+            </button>
+            <button type="button" role="menuitem" className="v3-popover-item" onClick={replayFeatureGuide}>
+              <Compass size={16} strokeWidth={1.8} style={{marginRight: 10}} /> 功能引导
             </button>
             <button type="button" role="menuitem" className="v3-popover-item" onClick={() => { setShowProfilePopover(false); openDesktopModal('connect'); }}>
               <Laptop size={16} style={{marginRight: 10}} /> CatsCo 桌面端
@@ -2137,7 +2150,7 @@ function TinodeWebApp({ location }) {
             {libraryOpen ? (
               <section className="cc-library-workspace" aria-labelledby="cc-library-title">
                 <header className="cc-library-header" data-library-view={activeView}>
-                  {localFirstVisitGuide ? <div className="cc-first-visit-library-title">
+                  {libraryTourStep ? <div className="cc-first-visit-library-title">
                     <button type="button" className="cc-first-visit-trigger" aria-label="返回工作台" title="返回工作台" onClick={returnFromLibrary}><ArrowLeft size={18} aria-hidden="true" /></button>
                     <h1 id="cc-library-title">应用与能力</h1>
                   </div> : <h1 id="cc-library-title">应用与能力</h1>}
@@ -2228,7 +2241,8 @@ function TinodeWebApp({ location }) {
                   {localAssistantBar}
                   <NoActiveTask
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
-                    allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay && !showDesktopConnectModal}
+                    allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
+                      && !showDesktopConnectModal && !showRelayModal && !showProfileEditor}
                     libraryGuideTarget={libraryGuideTarget}
                     deviceGuideTarget={deviceGuideTarget}
                     setGuideEntry={setGuideEntry}
@@ -2305,8 +2319,8 @@ function TinodeWebApp({ location }) {
           onOpenFeedback={() => setShowFeedbackModal(true)}
           onOpenDownload={() => openDesktopModal('download')}
           onOpenDesktopConnect={() => openDesktopModal('connect')}
-          onOpenOnboardingGuide={replayGuide}
-          onboardingGuideLabel={localFirstVisitGuide ? '再看一次引导' : undefined}
+          onOpenOnboardingGuide={openWorkspaceOnboardingReplay}
+          onOpenFeatureGuide={replayFeatureGuide}
           onOpenAgentManager={() => window.dispatchEvent(new Event('cc:open-agent-manager'))}
           onAddAssistant={() => window.dispatchEvent(new Event('cc:open-add-assistant'))}
           onLogout={handleLogout}
@@ -2338,7 +2352,7 @@ function TinodeWebApp({ location }) {
           <WorkspaceOnboardingCard
             userId={user.uid}
             visible
-            onDismiss={() => setWorkspaceOnboardingDismissedInSession(true)}
+            onDismiss={dismissAutomaticWorkspaceOnboarding}
             onChoosePlan={() => { setOpenRelayPlanChooser(true); setShowRelayModal(true); }}
             secondaryModalOpen={showDesktopConnectModal || showRelayModal}
           />
@@ -2638,13 +2652,14 @@ function NoActiveTask({
   onActivateTopic,
   modelInfo = null,
 }) {
+  const guideProgress = readStorageValue(firstVisitTourStorageKey(user.uid));
   return (
     <main className="cc-empty-task">
       <div className="cc-empty-task-inner">
         <EmptyTaskComposer
           userId={user?.uid}
-          heading={<h1>{localFirstVisitGuide && initialAgent?.first_task_started === false ? firstVisitGreeting(user, initialAgent) : formatEmptyTaskGreeting(user)}</h1>}
-          placeholder={localFirstVisitGuide ? '说说你想做什么' : undefined}
+          heading={<h1>{guideProgress && initialAgent?.first_task_started === false ? firstVisitGreeting(user, initialAgent) : formatEmptyTaskGreeting(user)}</h1>}
+          placeholder={guideProgress ? '说说你想做什么' : undefined}
           initialAgent={initialAgent}
           composerDraftStore={composerDraftStore}
           draftKey={draftKey}
@@ -2654,7 +2669,7 @@ function NoActiveTask({
           onActivateTopic={onActivateTopic}
           modelInfo={modelInfo}
         />
-        {FirstVisitSettings && (initialAgent?.relation === 'owner' || initialAgent?.is_owner) &&
+        {guideProgress && (initialAgent?.relation === 'owner' || initialAgent?.is_owner || guideProgress.startsWith('manual:')) &&
           <Suspense fallback={null}><FirstVisitSettings key={user.uid} agent={initialAgent} userId={user.uid}
             allowHint={allowFirstVisitHint} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry}
             onUseExample={prompt => {

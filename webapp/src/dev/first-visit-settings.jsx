@@ -5,6 +5,7 @@ import AgentSystemPromptCard from '../widgets/agent-system-prompt-card';
 import { centeredLoupe, GuideLoupe, placeGuideBubble } from '../widgets/guide-loupe';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
 import { taskAgentName } from '../utils/empty-task-greeting';
+import { firstVisitTourStorageKey } from '../utils/workspace-onboarding';
 import './first-visit.css';
 
 const firstTasks = [
@@ -20,13 +21,14 @@ const tourSteps = {
   input: { title: '想让我帮你做什么？' },
 };
 
-export function MagnifierTour({ agentName, trigger, libraryTrigger, deviceTrigger, step, onStep, onDismiss, onUseExample }) {
+export function MagnifierTour({ agentName, trigger, settingsPending, libraryTrigger, deviceTrigger, step, onStep, onDismiss, onUseExample }) {
   const card = useRef(null);
   const lastStep = useRef(step);
   const transition = useRef(null);
   const [geometry, setGeometry] = useState(null);
   const { next } = tourSteps[step];
-  const title = step === 'welcome' ? `欢迎来到 CatsCo，我是${agentName}！` : tourSteps[step].title;
+  const welcomeTitle = agentName ? `欢迎来到 CatsCo，我是${agentName}！` : '欢迎来到 CatsCo！';
+  const title = step === 'welcome' ? welcomeTitle : tourSteps[step].title;
   const action = {
     settings: { label: '去设置', target: trigger },
     library: { label: '逛能力库', target: libraryTrigger },
@@ -166,7 +168,7 @@ export function MagnifierTour({ agentName, trigger, libraryTrigger, deviceTrigge
         </div>}
       <div className="cc-tour-links">
         <button type="button" onClick={close}>跳过引导</button>
-        {action?.target && <button type="button" onClick={() => open(action.target)}>{action.label}</button>}
+        {action?.target && <button type="button" disabled={step === 'settings' && settingsPending} onClick={() => open(action.target)}>{action.label}</button>}
         <button type="button" className="cc-guide-primary" onClick={advanceGuide}>
           {step === 'welcome' ? '看看吧' : next ? '下一步' : '自己写任务'}<ArrowRight size={13} aria-hidden="true" /></button>
       </div>
@@ -174,9 +176,10 @@ export function MagnifierTour({ agentName, trigger, libraryTrigger, deviceTrigge
   </>, document.body);
 }
 
-function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, ready, disabled, customized, editorOpen, error, onClick, onUseExample, libraryGuideTarget, deviceGuideTarget, setGuideEntry }) {
+function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, disabled, editorOpen, error, onClick, onUseExample, libraryGuideTarget, deviceGuideTarget, setGuideEntry }) {
   const triggerRef = useRef(null);
-  const storageKey = `cc_first_visit_reply_hint:${userId}`;
+  const entryRef = useRef(null);
+  const storageKey = firstVisitTourStorageKey(userId);
   const [progress, setProgress] = useState(() => readStorageValue(storageKey));
   const [present, setPresent] = useState(false);
   const advance = useCallback(next => {
@@ -186,11 +189,15 @@ function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, re
   const dismiss = useCallback(() => advance('seen'), [advance]);
   const manual = progress?.startsWith('manual:');
   const paused = progress?.startsWith('paused:');
-  const step = (manual || paused ? progress.split(':')[1] : progress) || 'welcome';
+  const savedStep = (manual || paused ? progress.split(':')[1] : progress) || 'welcome';
+  const step = !onClick && savedStep === 'settings' ? 'library' : savedStep;
   const eligible = allowHint && !editorOpen && !paused && Object.hasOwn(tourSteps, step)
-    && (manual || (ready && firstTaskStarted !== true && (Boolean(progress) || (firstTaskStarted === false && !customized))));
+    && (manual || (firstTaskStarted !== true && Boolean(progress)));
   const pause = useCallback(() => advance('paused:' + step), [advance, step]);
-  const changeStep = next => advance(manual ? 'manual:' + next : next);
+  const changeStep = next => {
+    const availableStep = !onClick && next === 'settings' ? 'library' : next;
+    advance(manual ? 'manual:' + availableStep : availableStep);
+  };
 
   useLayoutEffect(() => {
     if (!eligible || !present || !['library', 'device'].includes(step)) return;
@@ -206,7 +213,7 @@ function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, re
 
   useEffect(() => {
     if (!eligible) return;
-    const workspace = triggerRef.current.closest('.cc-empty-task');
+    const workspace = entryRef.current.closest('.cc-empty-task');
     const composer = workspace?.querySelector('.cc-empty-composer-wrap');
     if (!composer) return;
     if (!manual && (composer.querySelector('textarea')?.value.trim() || composer.querySelector('.v3-composer-attachment-chip'))) {
@@ -220,7 +227,7 @@ function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, re
     };
     const keydown = e => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
-        if (document.activeElement?.closest('.cc-tour-caption')) triggerRef.current?.focus({preventScroll: true});
+        if (document.activeElement?.closest('.cc-tour-caption')) (triggerRef.current || entryRef.current)?.focus({preventScroll: true});
         pause();
       }
     };
@@ -246,24 +253,24 @@ function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, re
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', show); };
   }, [eligible, present]);
 
-  return <div className="cc-first-visit-settings">
-    <button ref={triggerRef} type="button" disabled={disabled} className="cc-first-visit-trigger"
-      aria-haspopup="dialog" onClick={event => {
-        if (eligible && present && !progress) changeStep(step);
-        onClick(event);
-      }}>
+  return <div ref={entryRef} tabIndex={onClick ? undefined : -1} className="cc-first-visit-settings">
+    {onClick && <button ref={triggerRef} type="button" disabled={disabled} className="cc-first-visit-trigger"
+      aria-haspopup="dialog" onClick={onClick}>
       {error ? '重试读取助手设定' : `调整${agentName}的回复方式`}
-    </button>
-    {paused && allowHint && ready && !editorOpen && !firstTaskStarted &&
+    </button>}
+    {paused && allowHint && !editorOpen && !firstTaskStarted &&
       <button type="button" className="cc-first-visit-trigger" onClick={() => advance('manual:' + step)}>继续引导</button>}
-    {eligible && present && libraryGuideTarget && deviceGuideTarget && <MagnifierTour agentName={agentName} trigger={triggerRef.current} libraryTrigger={libraryGuideTarget} deviceTrigger={deviceGuideTarget}
+    {eligible && present && libraryGuideTarget && deviceGuideTarget && <MagnifierTour agentName={agentName} trigger={triggerRef.current || entryRef.current} settingsPending={disabled} libraryTrigger={libraryGuideTarget} deviceTrigger={deviceGuideTarget}
       step={step} onStep={changeStep} onDismiss={dismiss} onUseExample={onUseExample} />}
   </div>;
 }
 
 export default function FirstVisitSettings({ userId, agent, allowHint, onUseExample, libraryGuideTarget, deviceGuideTarget, setGuideEntry }) {
-  return <AgentSystemPromptCard agent={agent} renderEntry={props => (
-    <ReplySettingsEntry {...props} userId={userId} agentName={taskAgentName(agent)} allowHint={allowHint} firstTaskStarted={agent.first_task_started}
+  const renderEntry = props => (
+    <ReplySettingsEntry {...props} userId={userId} agentName={agent ? taskAgentName(agent) : ''} allowHint={allowHint} firstTaskStarted={agent?.first_task_started}
       onUseExample={onUseExample} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry} />
-  )} />;
+  );
+  return agent?.relation === 'owner' || agent?.is_owner
+    ? <AgentSystemPromptCard agent={agent} renderEntry={renderEntry} />
+    : renderEntry();
 }
