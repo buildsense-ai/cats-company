@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type ComputeTaskAdmissionPolicy struct {
@@ -166,6 +167,51 @@ type ComputeTaskProgress struct {
 	// caller cannot reach the compute node, so this is the only way to read a
 	// result or a traceback from the conversation.
 	Output string `json:"output,omitempty"`
+}
+
+// Free-form progress fields end up verbatim in a model context: the completion
+// receipt carries `progress` into the prompt, and every status read returns it.
+// An unbounded blob is therefore a silent cost and latency bug — one worker
+// sending a megabyte turns every later read into a megabyte of context. The
+// worker already sends only the tail of the job log (~4 KiB); these limits are
+// the floor it cannot cross from the platform side.
+const (
+	ComputeTaskOutputLimit  = 8 << 10
+	ComputeTaskProblemLimit = 1 << 10
+)
+
+// Normalized returns a copy whose free-form fields respect the limits above and
+// never end in the middle of a multi-byte rune.
+//
+// Output keeps its tail: it is the end of the job log, which is the part that
+// explains a failure. Problem keeps its head: it is written as
+// "{phase}: {error}", so the phase label has to survive.
+func (p ComputeTaskProgress) Normalized() ComputeTaskProgress {
+	p.Output = truncateKeepingTail(p.Output, ComputeTaskOutputLimit)
+	p.Problem = truncateKeepingHead(p.Problem, ComputeTaskProblemLimit)
+	return p
+}
+
+func truncateKeepingTail(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	start := len(s) - limit
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return "…" + s[start:]
+}
+
+func truncateKeepingHead(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
 }
 
 type ComputeTaskRun struct {
