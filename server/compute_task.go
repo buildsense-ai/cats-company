@@ -93,6 +93,42 @@ type ComputeTaskHandler struct {
 	images []string
 	// receiptKicker 可选：装配处注入与投递器同一个实例，finish 成功即时投递。
 	receiptKicker computeTaskReceiptKicker
+	// botOwner 可选：判断 bot_uid 是否属于调用方账号。未注入时带 bot_uid 的调用
+	// 被拒绝（宁可报错，也不要把回执投给一个不属于这份报价的 bot）。
+	botOwner computeTaskBotOwner
+}
+
+// computeTaskBotOwner 报告某个 bot 的归属账号（*ServiceAgentBotIdentity 实现）。
+type computeTaskBotOwner interface {
+	GetBotOwner(botUID int64) (int64, error)
+}
+
+// SetBotOwner 注入 bot 归属来源：报价时据此校验 bot_uid，并把它记成回执目标。
+func (h *ComputeTaskHandler) SetBotOwner(owner computeTaskBotOwner) {
+	if h == nil {
+		return
+	}
+	h.botOwner = owner
+}
+
+// resolveNotifyBot 校验 bot_uid 并返回回执目标。bot_uid=0 表示账号级调用（不注入
+// bot 身份的旧客户端），沿用「只投 caller」的旧行为；非 0 时必须是调用方自己名下的
+// bot，否则拒绝——回执不能落到别人的会话里。
+func (h *ComputeTaskHandler) resolveNotifyBot(callerUID, botUID int64) (int64, error) {
+	if botUID <= 0 {
+		return 0, nil
+	}
+	if h == nil || h.botOwner == nil {
+		return 0, errors.New("bot_identity_unavailable")
+	}
+	owner, err := h.botOwner.GetBotOwner(botUID)
+	if err != nil {
+		return 0, err
+	}
+	if owner != callerUID {
+		return 0, errors.New("bot_not_owned_by_caller")
+	}
+	return botUID, nil
 }
 
 // currentCatalog returns one consistent snapshot of the published files.
@@ -568,6 +604,7 @@ func computeTaskInputSchema(maxWallSeconds int) map[string]any {
 			"agent_runtime": map[string]any{"type": "object", "description": "可选的 local_compute_resources 采样结果，仅 preview 使用", "properties": runtimeProperties},
 			"quote_id":      map[string]any{"type": "string", "description": "status / confirm 使用的报价编号，形如 hpc_ 加 32 位小写十六进制字符"},
 			"max_units":     map[string]any{"type": "integer", "minimum": 1, "description": "confirm 时回传 quote 结果里的 max_units，用来证明调用方确实看过这笔上限"},
+			"bot_uid":       map[string]any{"type": "integer", "minimum": 1, "description": "引用本对话的 bot 身份（客户端自动带）；平台据此把任务结束回执投给这个 bot，让它自己把结果说给用户，缺省则只投给调用账号"},
 		},
 		"required":             []string{"action"},
 		"additionalProperties": false,
@@ -629,7 +666,7 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 	return computeTaskResult(result, text)
 }
 
-func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
+func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid, notifyBotUID int64, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
 	if h == nil || h.store == nil {
 		return serviceToolError("compute_task_unavailable"), nil, nil
 	}
@@ -646,6 +683,7 @@ func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec st
 		return serviceToolError("compute_quote_unavailable"), nil, nil
 	}
 	quote.ID = id
+	quote.NotifyBotUID = notifyBotUID
 	if err := h.store.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
 		return serviceToolError("compute_quote_unavailable"), nil, nil
 	}
@@ -757,12 +795,17 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			result, structured, err = runComputePreview(snapshotPath, previewArgs, skus, h.maxNodesPerTask(), time.Now().UTC())
 		case "quote":
 			var request struct {
-				Task store.ComputeTaskSpec `json:"task"`
+				Task   store.ComputeTaskSpec `json:"task"`
+				BotUID int64                 `json:"bot_uid"`
 			}
 			if decodeErr := json.Unmarshal(req.Params.Arguments, &request); decodeErr != nil {
 				return serviceToolError("invalid_compute_task"), nil
 			}
-			result, structured, err = h.createQuote(ctx, uid, request.Task)
+			notifyBotUID, resolveErr := h.resolveNotifyBot(uid, request.BotUID)
+			if resolveErr != nil {
+				return serviceToolError(resolveErr.Error()), nil
+			}
+			result, structured, err = h.createQuote(ctx, uid, notifyBotUID, request.Task)
 		case "status":
 			result, structured, err = h.taskStatus(ctx, uid, strings.TrimSpace(args.QuoteID))
 		case "confirm":
@@ -782,7 +825,7 @@ func (h *ComputeTaskHandler) addTools(srv *mcp.Server, uid int64) {
 		Name:        computeTaskQuoteTool,
 		Description: "为 Cats 托管 Slurm CPU 作业报价。按实际任务填写整分钟作业时限、节点数、每节点 CPU 和内存；平台据此推导每节点计费上限并在确认时预留额度。当前可报价规格和限制可通过 catsco_compute 的 catalog 查询。",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
-		return h.createQuote(ctx, uid, spec)
+		return h.createQuote(ctx, uid, 0, spec)
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: computeTaskStatusTool, Description: "用 quote_id 查本账号的 Cats 算力任务、云操作号、Slurm 作业号、回收与实际扣费。",

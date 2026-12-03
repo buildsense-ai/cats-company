@@ -32,11 +32,13 @@
 
 `action=confirm` 是唯一的确认入口：`{action:"confirm", quote_id, max_units}` 会按报价上限预占用户积分并把任务交给 worker 排队。`max_units` 必须与 `quote` 返回的 `max_units` 完全一致（证明调用方看过这笔价格），否则返回 `compute_quote_mismatch`。预占走调用者自己的积分账户；工具描述要求模型**只在用户于本轮对话里明确同意后**调用，不得代替用户默认确认或重复确认同一笔。
 
+`action=quote` 可带 `bot_uid`（客户端自动注入）：任务结束回执会**先推给这个 bot**，再退回调用账号。MCP 调用走的是用户账号的 token，不带 bot 身份时回执只能落到用户的网页连接，正在对话的 bot 进程收不到，用户得自己去问「任务怎么样了」。`bot_uid` 必须属于调用者，否则返回 `bot_not_owned_by_caller`；未接入 bot 身份校验的部署返回 `bot_identity_unavailable`。
+
 | action | 用途 | 必要参数 |
 | --- | --- | --- |
 | `catalog` | 只读查询当前有效的单节点报价规格、按节点费率和单任务节点上限 | 无 |
 | `preview` | 比较当前 Agent 设备和 Cats 托管 Slurm，只读返回容量、适配性、费率和预览估算 | `task`，可选 `agent_runtime` |
-| `quote` | 创建正式报价（用户本人确认后才会预占积分） | `task.nodes`、`logical_cpus`、`memory_mib`、`wall_seconds` |
+| `quote` | 创建正式报价（用户本人确认后才会预占积分） | `task.nodes`、`logical_cpus`、`memory_mib`、`wall_seconds`；可选 `bot_uid` |
 | `confirm` | 在对话里确认报价：按上限预占积分并把任务交给 worker 排队 | `quote_id`、`max_units`（必须等于报价返回的上限） |
 | `status` | 查询已创建任务的状态、云操作号、Slurm 作业号、资源回收和实际扣费 | `quote_id` |
 
