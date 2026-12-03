@@ -487,7 +487,8 @@ func (a *Adapter) ConfirmComputeTask(ctx context.Context, uid int64, id string, 
 	// serialize instead of both reserving.
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO compute_tasks (quote_id, uid, notify_bot_uid)
-		 SELECT $1, $2, COALESCE((SELECT notify_bot_uid FROM compute_task_quotes WHERE quote_id = $1), 0)
+		 SELECT $1::varchar, $2::bigint,
+		        COALESCE((SELECT notify_bot_uid FROM compute_task_quotes WHERE quote_id = $1::varchar), 0)
 		 ON CONFLICT (quote_id) DO NOTHING`,
 		id, uid); err != nil {
 		return nil, fmt.Errorf("open compute task: %w", err)

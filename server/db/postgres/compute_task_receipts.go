@@ -27,7 +27,9 @@ func insertComputeTaskReceiptTx(ctx context.Context, tx *sql.Tx, quoteID string,
 	// （账号级调用），投递器就只推 caller_uid，与旧行为一致。
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO compute_task_receipts (receipt_id, quote_id, caller_uid, notify_bot_uid, status, payload_json, created_at)
-		VALUES ($1, $2, $3, COALESCE((SELECT notify_bot_uid FROM compute_tasks WHERE quote_id = $2), 0), $4, $5::jsonb, $6)
+		VALUES ($1::varchar, $2::varchar, $3::bigint,
+		        COALESCE((SELECT notify_bot_uid FROM compute_tasks WHERE quote_id = $2::varchar), 0),
+		        $4::varchar, $5::jsonb, $6::timestamptz)
 		ON CONFLICT DO NOTHING`,
 		receiptID, quoteID, uid, state, string(payload), now); err != nil {
 		return fmt.Errorf("insert compute task receipt: %w", err)
