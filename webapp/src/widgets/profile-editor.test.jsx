@@ -177,12 +177,20 @@ describe('ProfileEditor settings', () => {
     const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     try {
-      await renderEditor();
+      await renderEditor({ onOpenRelay: vi.fn() });
       expect(api.getUserReferrals).not.toHaveBeenCalled();
-      const entry = container.querySelector('.oc-referrals-entry button');
+      const accountSection = container.querySelector('.oc-profile-account-section');
+      const referralSection = container.querySelector('.oc-profile-mobile-pane-referrals');
+      expect(referralSection.parentElement).toBe(accountSection.parentElement);
+      expect(accountSection.textContent).toContain('开发者工具');
+      expect(referralSection.querySelector('.oc-settings-section-title').textContent).toBe('邀请好友');
+      const entry = referralSection.querySelector('button[aria-controls="profile-referrals"]');
+      const panel = referralSection.querySelector('#profile-referrals');
+      expect(entry.textContent).toContain('邀请码与链接');
+      expect(panel.textContent).toBe('');
       await act(async () => entry.click());
       expect(entry.getAttribute('aria-expanded')).toBe('true');
-      expect(container.textContent).toContain('已生成 1 / 2 个邀请码');
+      expect(panel.textContent).toContain('已生成 1 / 2 个邀请码');
       const create = findButton('生成邀请码');
       await act(async () => create.click());
       expect(api.createUserReferralCode).toHaveBeenCalledOnce();
@@ -199,6 +207,9 @@ describe('ProfileEditor settings', () => {
       await act(async () => copy.click());
       expect(unusedRow.querySelector('input[readonly]').value).toBe(expectedLink);
       expect(container.querySelector('[role="alert"]').textContent).toContain('请手动复制链接');
+      await act(async () => entry.click());
+      expect(entry.getAttribute('aria-expanded')).toBe('false');
+      expect(panel.textContent).toBe('');
     } finally {
       if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
       else delete navigator.clipboard;
