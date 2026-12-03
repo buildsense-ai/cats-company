@@ -26,6 +26,10 @@ EXPAND_ADOPT_SECONDS = 3 * 60
 # grace the worker adopts the visible queue instead of waiting for the receipt.
 QUEUE_ADOPT_SECONDS = 8
 MAX_SLURM_WALL_SECONDS = (1 << 31) - 1 - 120
+# Per-task node ceiling when the worker config does not say otherwise. The API
+# quotes at most 8 nodes, so the worker accepts the same number instead of the
+# pilot's literal 2; operators can lower it with `max_nodes` in the config.
+DEFAULT_MAX_NODES = 8
 # A platform deploy restarts the API for a minute or two; the worker's writes are
 # idempotent, so it waits the window out instead of losing the operation receipt.
 CATS_RETRY_DELAYS = (1, 2, 4, 8, 15, 30, 30, 30, 30, 30)
@@ -234,7 +238,7 @@ def resource_budget_seconds(run):
 
 
 class Task:
-    def __init__(self, cats, cloud, slurm, run):
+    def __init__(self, cats, cloud, slurm, run, max_nodes=DEFAULT_MAX_NODES):
         if not isinstance(run, dict) or not all(
             isinstance(run.get(key), str) and TOKEN.fullmatch(run[key]) for key in ("quote_id", "lease")
         ):
@@ -242,6 +246,11 @@ class Task:
         if run.get("state") != "active" or not isinstance(run.get("progress"), dict):
             raise WorkerError("invalid Cats claim state or progress")
         self.cats, self.cloud, self.slurm, self.run = cats, cloud, slurm, run
+        # Node ceiling per task. It used to be the literal 2 of the pilot; the
+        # provider expands every node of a task in one order, so the only real
+        # limits are the cluster's capacity and this guard. Operators raise it in
+        # the worker config (`max_nodes`), never per task.
+        self.max_nodes = max(1, int(max_nodes))
         self.progress = dict(run["progress"])
         # The reason a task is about to be rejected. delete_empty() captures it
         # before the delete-queue request overwrites progress.problem with its
@@ -411,7 +420,7 @@ class Task:
             "nodes", "logical_cpus", "memory_mib", "wall_seconds",
         )):
             raise WorkerError("invalid pilot allocation")
-        if spec["nodes"] > 2 or spec["wall_seconds"] > MAX_SLURM_WALL_SECONDS or spec["wall_seconds"] % 60:
+        if spec["nodes"] > self.max_nodes or spec["wall_seconds"] > MAX_SLURM_WALL_SECONDS or spec["wall_seconds"] % 60:
             raise WorkerError("allocation is outside the supported node count or Slurm time range")
         workload = spec.get("workload")
         if workload is not None:
@@ -951,12 +960,12 @@ def preflight(cloud, slurm):
     slurm.preflight()
 
 
-def loop(cats, cloud, slurm, once=False):
+def loop(cats, cloud, slurm, once=False, max_nodes=DEFAULT_MAX_NODES):
     while True:
         try:
             run = cats.claim()
             if run is not None:
-                task = Task(cats, cloud, slurm, run)
+                task = Task(cats, cloud, slurm, run, max_nodes=max_nodes)
                 deadline = time.monotonic() + CLAIM_SLICE_SECONDS
                 while time.monotonic() < deadline:
                     result = task.advance()
@@ -992,7 +1001,8 @@ def main():
         slurm = Slurm(config["slurm"])
         preflight(cloud, slurm)
         if not args.preflight:
-            loop(cats, cloud, slurm, args.once)
+            max_nodes = int(config.get("max_nodes", DEFAULT_MAX_NODES))
+            loop(cats, cloud, slurm, args.once, max_nodes=max_nodes)
     except (KeyError, ValueError, TypeError, OSError, WorkerError, LeaseError) as exc:
         LOG.error("%s", exc)
         return 1
