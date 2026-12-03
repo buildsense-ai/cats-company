@@ -125,7 +125,7 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 			}
 			continue
 		}
-		if d.pusher != nil && d.deliver(receipt, &msg) {
+		if d.pusher != nil && d.deliver(ctx, receipt, &msg) {
 			if err := d.store.MarkComputeTaskReceiptDelivered(ctx, receipt.ReceiptID); err != nil {
 				return delivered, err
 			}
@@ -145,16 +145,41 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 // the result in the conversation, while the caller account is only the person
 // (whose web client may well be closed — two production receipts sat at 77 and
 // 92 delivery attempts for exactly that reason).
-func (d *ComputeTaskReceiptDeliverer) deliver(receipt store.ComputeTaskReceipt, msg *MsgComputeTaskReceipt) bool {
-	for _, uid := range []int64{receipt.NotifyBotUID, receipt.CallerUID} {
-		if uid <= 0 {
+//
+// A receipt without a registered bot target (clients up to 1.7.0 report only
+// the account token) is offered to every bot that account owns; the client side
+// dedupes by quote_id, so only the bot that created the quote acts on it.
+func (d *ComputeTaskReceiptDeliverer) deliver(ctx context.Context, receipt store.ComputeTaskReceipt, msg *MsgComputeTaskReceipt) bool {
+	botUids := []int64{receipt.NotifyBotUID}
+	if receipt.NotifyBotUID <= 0 {
+		botUids = d.ownedBots(ctx, receipt.CallerUID)
+	}
+	seen := map[int64]bool{}
+	delivered := false
+	for _, uid := range append(botUids, receipt.CallerUID) {
+		if uid <= 0 || seen[uid] {
 			continue
 		}
+		seen[uid] = true
 		if d.pusher.PushComputeTaskReceipt(uid, msg) > 0 {
-			return true
+			delivered = true
 		}
 	}
-	return false
+	return delivered
+}
+
+// ownedBots lists the bots the caller owns (empty when the store cannot answer).
+func (d *ComputeTaskReceiptDeliverer) ownedBots(ctx context.Context, callerUID int64) []int64 {
+	bots, ok := d.store.(store.ComputeTaskCallerBotStore)
+	if !ok || callerUID <= 0 {
+		return nil
+	}
+	uids, err := bots.ListBotsOwnedBy(ctx, callerUID)
+	if err != nil {
+		log.Printf("compute task receipt owned bots: %v", err)
+		return nil
+	}
+	return uids
 }
 
 // PushComputeTaskReceipt 把回执推给调用方账号的在线连接（走本地 hub 路由）。
