@@ -81,7 +81,7 @@ type ComputeTaskWorkload struct {
 
 // ComputeTaskSpec contains the minimum per-node allocation and the workload to run.
 type ComputeTaskSpec struct {
-	Nodes                     int                  `json:"nodes" jsonschema:"quote 时的节点数，支持 1 至 2 个节点"`
+	Nodes                     int                  `json:"nodes" jsonschema:"quote 时的节点数，实际上限见 catalog 的 max_nodes_per_task"`
 	LogicalCPUs               int                  `json:"logical_cpus" jsonschema:"每节点最低逻辑 CPU 数，必须为正数"`
 	MemoryMiB                 int                  `json:"memory_mib" jsonschema:"每节点最低内存 MiB，必须为正数"`
 	WallSeconds               int                  `json:"wall_seconds" jsonschema:"按实际任务填写的 Slurm 作业最长运行秒数，必须为正数且是整分钟"`
