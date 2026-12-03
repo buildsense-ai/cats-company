@@ -272,6 +272,9 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		// compute_tasks，一个任务至多一份回执。必须排在 083 之后（外键指向
 		// compute_tasks）；与 service_run_receipts 是两条独立链路。
 		createComputeTaskReceiptsTable,
+		// 000088：回执要投给「发起报价的 bot」，而不是只投给调用者账号。
+		// 必须排在 083/085 之后（三张表都已存在）。
+		migrateComputeTaskNotifyBot,
 		createUsersIndexes,
 		createFriendsIndexes,
 		createTopicsIndexes,

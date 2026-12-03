@@ -90,6 +90,11 @@ func (h *ServiceAgentsMCPHandler) SetBalanceChecker(checker *ServiceBalanceCheck
 // SetComputeTasks configures the account-scoped pilot before the server starts.
 func (h *ServiceAgentsMCPHandler) SetComputeTasks(tasks *ComputeTaskHandler) {
 	h.computeTasks = tasks
+	if tasks != nil {
+		// 报价时的 bot 归属校验与回执目标都来自这里；装配顺序不确定，
+		// SetBotIdentity 里也会反向注入一次（两次都幂等）。
+		tasks.SetBotOwner(h.bots)
+	}
 }
 
 // ServiceAgentBotIdentity 是调用面校验 bot 身份所需的最小存储接口（主库实现）。
@@ -105,6 +110,9 @@ type ServiceAgentBotIdentity interface {
 // 不会静默降级成账号级调用——避免归属与计费错位。
 func (h *ServiceAgentsMCPHandler) SetBotIdentity(identity ServiceAgentBotIdentity) {
 	h.bots = identity
+	if h.computeTasks != nil {
+		h.computeTasks.SetBotOwner(identity)
+	}
 }
 
 // SetExternalRunner 注入外部执行后端（设计 §4.4 P3-a）：声明了 runner.type=http 的// agent 由平台把 run 转发到用户 endpoint；未注入 = 只支持平台自带执行。

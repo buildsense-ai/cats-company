@@ -45,7 +45,7 @@ func validComputeTaskToken(value string) bool {
 const computeTaskRunQuery = `
 SELECT q.quote_id, q.spec, q.sku, q.sku_logical_cpus, q.sku_memory_mib,
        q.units_per_node_period, q.period_seconds, q.increment_seconds,
-       q.max_units, q.max_node_seconds, q.expires_at, q.uid,
+       q.max_units, q.max_node_seconds, q.expires_at, q.uid, q.notify_bot_uid,
        COALESCE(t.state, 'quoted'), COALESCE(t.progress, '{}'::jsonb),
        t.confirmed_at, t.charged_units, COALESCE(t.lease, ''),
        t.settled_at, t.settled_units, t.settled_succeeded
@@ -72,7 +72,7 @@ func scanComputeTaskRun(scanner interface {
 	if err := scanner.Scan(
 		&run.ID, &specRaw, &run.SKU, &run.SKUCPUs, &run.SKUMemoryMiB,
 		&run.Rate.UnitsPerNodePeriod, &run.Rate.PeriodSeconds, &run.Rate.IncrementSeconds,
-		&run.MaxUnits, &run.MaxNodeSeconds, &run.ExpiresAt, &run.UID,
+		&run.MaxUnits, &run.MaxNodeSeconds, &run.ExpiresAt, &run.UID, &run.NotifyBotUID,
 		&run.State, &progressRaw, &confirmedAt, &charged, &run.Lease,
 		&settledAt, &settled, &settledOK,
 	); err != nil {
@@ -170,12 +170,12 @@ func (a *Adapter) CreateComputeTaskQuote(ctx context.Context, uid int64, quote s
 		INSERT INTO compute_task_quotes(
 			quote_id, uid, spec, sku, sku_logical_cpus, sku_memory_mib,
 			units_per_node_period, period_seconds, increment_seconds,
-			max_units, max_node_seconds, expires_at)
-		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			max_units, max_node_seconds, expires_at, notify_bot_uid)
+		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (quote_id) DO NOTHING`,
 		id, uid, string(spec), strings.TrimSpace(quote.SKU), quote.SKUCPUs, quote.SKUMemoryMiB,
 		quote.Rate.UnitsPerNodePeriod, quote.Rate.PeriodSeconds, quote.Rate.IncrementSeconds,
-		quote.MaxUnits, quote.MaxNodeSeconds, expiresAt)
+		quote.MaxUnits, quote.MaxNodeSeconds, expiresAt, quote.NotifyBotUID)
 	if err != nil {
 		return fmt.Errorf("create compute task quote: %w", err)
 	}
@@ -486,7 +486,9 @@ func (a *Adapter) ConfirmComputeTask(ctx context.Context, uid int64, id string, 
 	// to commit and then locks the same row, so two confirmations of one quote
 	// serialize instead of both reserving.
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO compute_tasks (quote_id, uid) VALUES ($1, $2) ON CONFLICT (quote_id) DO NOTHING`,
+		`INSERT INTO compute_tasks (quote_id, uid, notify_bot_uid)
+		 SELECT $1, $2, COALESCE((SELECT notify_bot_uid FROM compute_task_quotes WHERE quote_id = $1), 0)
+		 ON CONFLICT (quote_id) DO NOTHING`,
 		id, uid); err != nil {
 		return nil, fmt.Errorf("open compute task: %w", err)
 	}
