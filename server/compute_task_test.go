@@ -394,6 +394,64 @@ func TestComputeTaskWorkloadIsOptionalAndValidated(t *testing.T) {
 	}
 }
 
+func TestComputeTaskAllocationProblemNamesTheField(t *testing.T) {
+	handler := &ComputeTaskHandler{}
+	base := store.ComputeTaskSpec{Nodes: 1, LogicalCPUs: 2, MemoryMiB: 3400, WallSeconds: 600}
+	if problem := handler.allocationProblem(base); problem != "" {
+		t.Fatalf("valid spec reported a problem: %s", problem)
+	}
+
+	cases := []struct {
+		name string
+		spec store.ComputeTaskSpec
+		want []string
+	}{
+		{
+			name: "wall_seconds not a whole minute",
+			spec: store.ComputeTaskSpec{Nodes: 1, LogicalCPUs: 2, MemoryMiB: 3400, WallSeconds: 90},
+			want: []string{"wall_seconds", "90"},
+		},
+		{
+			name: "zero nodes",
+			spec: store.ComputeTaskSpec{Nodes: 0, LogicalCPUs: 2, MemoryMiB: 3400, WallSeconds: 600},
+			want: []string{"节点数", "0"},
+		},
+		{
+			name: "nodes above the per-task ceiling",
+			spec: store.ComputeTaskSpec{Nodes: 99, LogicalCPUs: 2, MemoryMiB: 3400, WallSeconds: 600},
+			want: []string{"上限是 8", "99"},
+		},
+		{
+			name: "missing cpu",
+			spec: store.ComputeTaskSpec{Nodes: 1, LogicalCPUs: 0, MemoryMiB: 3400, WallSeconds: 600},
+			want: []string{"logical_cpus", "memory_mib"},
+		},
+		{
+			name: "empty workload command",
+			spec: store.ComputeTaskSpec{Nodes: 1, LogicalCPUs: 2, MemoryMiB: 3400, WallSeconds: 600,
+				Workload: &store.ComputeTaskWorkload{Command: "  "}},
+			want: []string{"workload.command"},
+		},
+	}
+	for _, tc := range cases {
+		problem := handler.allocationProblem(tc.spec)
+		if problem == "" {
+			t.Fatalf("%s: no problem reported", tc.name)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(problem, want) {
+				t.Fatalf("%s: %q missing from %q", tc.name, want, problem)
+			}
+		}
+	}
+
+	handler.maxWallSeconds = 600
+	problem := handler.allocationProblem(store.ComputeTaskSpec{Nodes: 1, LogicalCPUs: 2, MemoryMiB: 3400, WallSeconds: 1200})
+	if !strings.Contains(problem, "1200") || !strings.Contains(problem, "600") {
+		t.Fatalf("configured wall limit is not explained: %q", problem)
+	}
+}
+
 type queueAwareComputeTaskStore struct {
 	store.ComputeTaskStore
 	ahead int

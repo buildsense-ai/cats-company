@@ -492,15 +492,41 @@ func validComputeTaskWorkload(w *store.ComputeTaskWorkload) bool {
 	return w.WorkDir == "" || computeTaskWorkDirPattern.MatchString(w.WorkDir)
 }
 
-func (h *ComputeTaskHandler) acceptsAllocation(spec store.ComputeTaskSpec) bool {
+// allocationProblem explains why a spec cannot be quoted, in the words the caller
+// needs in order to fix it. An empty string means the spec is acceptable.
+//
+// This used to be a bare bool and the tool answered with the code
+// "invalid_compute_task" and nothing else: the model had the user's request, got a
+// code back, and could only guess which of nodes / CPUs / memory / wall_seconds was
+// out of range. The code prefix stays the same, so clients that split on "code: "
+// keep working.
+func (h *ComputeTaskHandler) allocationProblem(spec store.ComputeTaskSpec) string {
 	if _, ok := computeTaskBillingCeiling(spec.WallSeconds, spec.Nodes); !ok {
-		return false
+		return fmt.Sprintf(
+			"wall_seconds 必须是 60 的整数倍且不小于 60（收到 %d），节点数至少 1（收到 %d）",
+			spec.WallSeconds, spec.Nodes,
+		)
 	}
 	if !validComputeTaskWorkload(spec.Workload) {
-		return false
+		return "workload.command 不能为空且不超过 8192 字节；image 必须是 catalog.images 里的引用（如 docker://python:3.11-slim）或共享盘上预置的 .sif 绝对路径；workdir 必须是绝对路径"
 	}
-	return spec.Nodes <= h.maxNodesPerTask() && spec.LogicalCPUs > 0 && spec.MemoryMiB > 0 &&
-		(h.maxWallSeconds == 0 || spec.WallSeconds <= h.maxWallSeconds)
+	if max := h.maxNodesPerTask(); spec.Nodes > max {
+		return fmt.Sprintf(
+			"单任务节点数上限是 %d（收到 %d），可用 catalog 查 max_nodes_per_task",
+			max, spec.Nodes,
+		)
+	}
+	if spec.LogicalCPUs <= 0 || spec.MemoryMiB <= 0 {
+		return fmt.Sprintf("每节点 logical_cpus 和 memory_mib 都必须大于 0（收到 %d / %d）", spec.LogicalCPUs, spec.MemoryMiB)
+	}
+	if h.maxWallSeconds != 0 && spec.WallSeconds > h.maxWallSeconds {
+		return fmt.Sprintf("作业时限上限是 %d 秒（收到 %d 秒）", h.maxWallSeconds, spec.WallSeconds)
+	}
+	return ""
+}
+
+func (h *ComputeTaskHandler) acceptsAllocation(spec store.ComputeTaskSpec) bool {
+	return h.allocationProblem(spec) == ""
 }
 
 func computeTaskCharge(rate store.ComputeTaskRate, nodes int, seconds int64) (int64, bool) {
@@ -675,8 +701,8 @@ func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid, notifyBotUID 
 	if h == nil || h.store == nil {
 		return serviceToolError("compute_task_unavailable"), nil, nil
 	}
-	if !h.acceptsAllocation(spec) {
-		return serviceToolError("invalid_compute_task"), nil, nil
+	if problem := h.allocationProblem(spec); problem != "" {
+		return serviceToolError("invalid_compute_task: " + problem), nil, nil
 	}
 	skus, _, _ := h.currentCatalog()
 	quote, ok := chooseComputeTaskQuote(spec, skus, time.Now().UTC())
@@ -744,7 +770,7 @@ func (h *ComputeTaskHandler) confirmQuote(ctx context.Context, uid int64, quoteI
 	case errors.Is(err, store.ErrComputeQuoteExpired):
 		return serviceToolError("compute_quote_expired"), nil, nil
 	case errors.Is(err, store.ErrComputeTaskConflict):
-		return serviceToolError("compute_quote_mismatch"), nil, nil
+		return serviceToolError("compute_quote_mismatch: 报价状态与本次确认不一致（max_units 必须与 quote 返回的上限完全一致，且该报价未被确认或过期）"), nil, nil
 	case errors.Is(err, store.ErrModelCreditInsufficient):
 		return serviceToolError("compute_credit_insufficient"), nil, nil
 	case err != nil:
