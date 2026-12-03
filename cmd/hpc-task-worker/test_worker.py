@@ -945,6 +945,19 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("pip install", f.run["progress"]["problem"])
         self.assertEqual(f.mutations, [])
 
+    def test_node_ceiling_comes_from_the_worker_config(self):
+        # The API quotes up to 8 nodes, so the worker must accept 8 by default.
+        wide = Fixture()
+        wide.run["task"]["nodes"] = 8
+        wide.claimed().validate_spec()
+
+        # A deployment can still lower it without touching code.
+        narrow = Fixture()
+        narrow.run["task"]["nodes"] = 2
+        lowered = Task(narrow.cats, narrow.cloud, narrow.slurm, narrow.run, max_nodes=1)
+        with self.assertRaisesRegex(WorkerError, "supported node count"):
+            lowered.validate_spec()
+
     def test_staged_image_replaces_the_registry_pull(self):
         f = Fixture()
         sif = os.path.join(f.image_store, "python-3.11-slim.sif")
