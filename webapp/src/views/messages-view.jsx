@@ -4388,7 +4388,7 @@ export default function MessagesView({
   //
   // Three things are checked before anything opens, and each one fails closed:
   // the command must name this conversation's Agent, the application must come
-  // back in the caller's own catalogue, and each message may act only once.
+  // back in that Agent's owner's catalogue, and each message may act only once.
   // The catalogue is the authority on the address, so nothing inside the message
   // can steer the viewer at a different origin.
   // Only identity/lifecycle changes cancel catalogue work. Clearing pending state

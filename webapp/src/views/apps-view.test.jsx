@@ -387,6 +387,21 @@ describe('AppsView', () => {
     expect(titles()).toContain('New name');
   });
 
+  test('says a refused private switch left the application public and saved nothing', async () => {
+    const failure = new Error('artifact_visibility_not_applied');
+    failure.status = 502;
+    failure.data = { error: 'artifact_visibility_not_applied' };
+    mocks.updateArtifactApp.mockRejectedValueOnce(failure);
+    const dialog = await openEditor();
+    await act(async () => { Simulate.change(dialog.querySelector('select'), { target: { value: 'private' } }); });
+    await act(async () => { Simulate.submit(dialog.querySelector('form')); });
+    const alert = dialog.querySelector('[role="alert"]').textContent;
+    expect(alert).toContain('没有生效');
+    expect(alert).toContain('仍是公开的');
+    expect(alert).toContain('没有保存');
+    expect(titles()).toContain('Saturday 演示应用');
+  });
+
   test('Escape closes the editor without saving and returns focus to its menu trigger', async () => {
     await openEditor();
     await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });

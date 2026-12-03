@@ -65,9 +65,9 @@ export default function AppMetadataEditor({ app, onClose, onSaved }) {
         ? '你已没有编辑权限，请关闭后刷新应用列表。'
         : failure.data?.error === 'artifact_visibility_not_applied'
           // The gateway did not confirm the switch, so the page is still open.
-          // Saying "saved" here would promise a closed link that works for
-          // everybody; the rest of the edit did go through, so say that too.
-          ? '「只有我自己」没有生效，应用仍是公开的，拿到链接的人仍然可以打开。标题等其他修改已保存，请稍后重试切换。'
+          // Nothing was written: the server changes visibility before it saves
+          // the presentation. Saying "saved" would promise a closed link.
+          ? '「只有我自己」没有生效，应用仍是公开的，拿到链接的人仍然可以打开。这次修改没有保存，请稍后重试。'
           : '保存失败，修改内容已保留，请重试。');
     } finally {
       busyRef.current = false;
