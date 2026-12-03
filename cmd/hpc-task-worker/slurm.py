@@ -160,6 +160,31 @@ class Slurm:
             return "blocked"
         return "ready"
 
+    def output_tail(self, task, job_name, job_id, limit=4096):
+        """Return the last bytes of the job's captured stdout+stderr.
+
+        Slurm writes both streams to <workdir>/slurm-<id>.out. The caller has no
+        other way to see what the job printed, so the worker returns the tail
+        (errors usually sit at the end) instead of making someone SSH in.
+        """
+        workload = task.get("workload") or {}
+        if not workload:
+            return ""
+        workdir = workload.get("workdir") or f"/home/galaxy/catsco-runs/{job_name}"
+        path = f"{workdir}/slurm-{job_id}.out"
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                size = handle.tell()
+                handle.seek(max(0, size - limit))
+                data = handle.read()
+        except OSError:
+            return ""
+        text = data.decode("utf-8", errors="replace")
+        if size > limit:
+            text = f"…(只显示最后 {limit} 字节)\n" + text
+        return text
+
     def submit(self, queue, names, job_name, task, call):
         count, cpus = task["nodes"], task["logical_cpus"]
         minutes = task["wall_seconds"] // 60

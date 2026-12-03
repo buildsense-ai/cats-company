@@ -788,6 +788,11 @@ class Task:
                                      self.confirmed, self.spec, self.check)
         if result is None:
             return "wait"
+        # The caller cannot reach the node, and the platform had no way to show
+        # what the job printed. Hand back the tail while the run is still ours.
+        output = self.slurm.output_tail(self.spec, self.job, self.progress["slurm_job_id"])
+        if output:
+            result["output"] = output
         return self.move("slurm_done", slurm_done_at=now(), **result)
 
     def settle_then_shrink(self):
