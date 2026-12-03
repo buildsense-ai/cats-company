@@ -82,7 +82,10 @@ New publications are always `public`. Re-publishing an existing id never carries
 publishing again is a new entry and starts `public` again. Private means the owner
 alone: the gateway refuses the page to everyone else, a friend's `?agent=` window
 does not list it, and the owner still sees it in their own list with
-`can_manage: true`.
+`can_manage: true`. A switch to `private` is reported only once the gateway answers
+with the visibility the entry will actually be served under; a gateway that did not
+confirm it leaves the page public and the edit answers
+`artifact_visibility_not_applied` instead of claiming it saved.
 
 The UI provides All / Manageable filtering plus an edit action on authorized
 cards. It introduces no deletion, unsharing, multi-Agent sharing or application
@@ -97,20 +100,46 @@ frontend. This repository change does not deploy the production service or updat
 externally hosted publishing skills.
 
 An older gateway ignores `ownerUid` and `visibility` and serves every application
-as public, so a platform-first rollout would show an application as private while
-its URL stayed open. Rolling the gateway back has the same effect: every private
-application becomes public again, so set every private application to `public`
-explicitly first rather than let the rollback expose it silently. Rolling the
-platform code back does not break writes: the new column is `NOT NULL DEFAULT 0`,
-so the old code keeps inserting. The migration's `down` drops the column and its
-filled values, though, and re-running `up` recomputes them from the current
-`bot_config`, which may differ from the first derivation; export the column before
-rolling back. Before relying on ownership, review the rows the backfill derived
-for legacy gateway entries: an entry whose recorded `owner_uid` differs from the
-first publisher's current owner no longer appears in that publisher's catalog, and
-an entry whose recorded owner resolves to no live account (a bot deleted before
-the backfill) appears in no one's catalog. Such entries keep serving their public
-URL, because their gateway record carries no `ownerUid` for the gate to check.
+as public. The platform checks the answer before reporting a switch, so a
+platform-first rollout refuses `private` with `artifact_visibility_not_applied`
+instead of showing an application as private while its URL stayed open. Rolling the
+gateway back serves every private application publicly again, so set every private
+application to `public` explicitly first rather than let the rollback expose it
+silently. Rolling the platform code back does not break writes, and an instance that
+still writes `owner_uid = 0` is reconciled: such a row is unattributed, and the next
+publication or edit from the owner claims it instead of answering 503. The
+migration's `down` drops the column and its filled values, though, and re-running
+`up` recomputes them from the current `bot_config`, which may differ from the first
+derivation; export the column before rolling back. Before relying on ownership,
+review the rows the backfill derived for legacy gateway entries: an entry whose
+recorded `owner_uid` differs from the first publisher's current owner no longer
+appears in that publisher's catalog, and an entry whose recorded owner resolves to
+no live account (a bot deleted before the backfill) appears in no one's catalog.
+Such entries keep serving their public URL, because their gateway record carries no
+`ownerUid` for the gate to check.
+
+The backfill has no per-publication history to consult: before this change the
+platform recorded neither an owner nor a per-entry creator for a gateway entry, so
+the publisher's current owner is the only verifiable ownership. An application
+published before the change therefore follows its bot. If the bot changed hands in
+`bot_config`, the new owner manages it and the former owner loses it; that is the
+cost of the only rule the data supports, and the alternative — leaving such rows
+unowned — hides them from every catalog instead. Review both cases before the
+deploy:
+
+```sql
+-- owner and author disagree (a friend published through somebody's bot, or the
+-- bot changed hands before the backfill)
+SELECT app_id, agent_uid, owner_uid, creator_uid FROM artifact_app_metadata
+WHERE owner_uid <> creator_uid;
+-- the recorded owner is no live account (a bot deleted before the backfill)
+SELECT m.app_id, m.owner_uid FROM artifact_app_metadata m
+LEFT JOIN users u ON u.id = m.owner_uid WHERE u.id IS NULL;
+```
+
+Correct a row with an explicit `UPDATE artifact_app_metadata SET owner_uid = ...
+WHERE app_id = ...`; `owner_uid` is what every permission compares, so re-pointing
+the bot instead moves every application that bot ever published.
 
 The frontend reads the authenticated platform catalog in both development and
 production. For an older development backend returning 404/405/501 only, it can

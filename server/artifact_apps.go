@@ -313,7 +313,9 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var registration artifactAppRegistration
-	if err := json.Unmarshal(responseBody, &registration); err != nil || registration.ID == "" {
+	// The id is checked rather than just required: a proxy or a gateway answer
+	// for another entry must not be described as this publication's.
+	if err := json.Unmarshal(responseBody, &registration); err != nil || registration.ID != app {
 		writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_gateway_unavailable"})
 		return
 	}

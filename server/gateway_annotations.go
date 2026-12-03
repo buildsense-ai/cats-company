@@ -821,7 +821,9 @@ func (h *Hub) validateGatewayAnnotationReplyMetadata(senderUID int64, topicID st
 		return stripped
 	}
 	appID, _ := document["app_id"].(string)
-	if err := h.gatewayAnnotationsAppAuthorized(senderUID, appID); err != nil {
+	// The sender is both the actor and the conversation's Agent here: only the
+	// topic's own Agent may attach this key, and the check above enforced it.
+	if err := h.gatewayAnnotationsAppAuthorized(senderUID, senderUID, appID); err != nil {
 		return stripped
 	}
 	if stripped == nil {
@@ -892,7 +894,7 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 	if !ok || agentUID != document.AgentUID {
 		return nil, errors.New("gateway_annotations.agent_uid does not match the topic's Agent")
 	}
-	if err := h.gatewayAnnotationsAppAuthorized(document.AgentUID, document.AppID); err != nil {
+	if err := h.gatewayAnnotationsAppAuthorized(actorUID, document.AgentUID, document.AppID); err != nil {
 		return nil, err
 	}
 	value, err := document.restamped()
@@ -907,12 +909,17 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 	return next, nil
 }
 
-// gatewayAnnotationsAppAuthorized answers whether appID belongs to the owner of
-// this conversation's Agent, per the gateway's own registry. The resolver is the
-// same trusted platform path artifact_apps.go uses, so the answer never comes
-// from the message itself. A legacy entry answers with the ownership recorded at
-// publication, which is the same identity the read paths compare (§8.5).
-func (h *Hub) gatewayAnnotationsAppAuthorized(agentUID int64, appID string) error {
+// gatewayAnnotationsAppAuthorized answers whether appID may be referenced in
+// this conversation, per the gateway's own registry. It belongs there when the
+// application is owned by the conversation's Agent's owner — the Agent is the
+// one the annotation is addressed to — or by the person referencing it, because
+// the sidebar opens and annotates the viewer's own applications in every
+// conversation, friends' included (the open binding authorizes the same pair of
+// rules). The resolver is the same trusted platform path artifact_apps.go uses,
+// so the answer never comes from the message itself. A legacy entry answers with
+// the ownership recorded at publication, which is the same identity the read
+// paths compare (§8.5).
+func (h *Hub) gatewayAnnotationsAppAuthorized(actorUID, agentUID int64, appID string) error {
 	if h == nil || h.gatewayAnnotationAppResolver == nil {
 		return errors.New("gateway_annotations: gateway app registry is not available")
 	}
@@ -936,7 +943,14 @@ func (h *Hub) gatewayAnnotationsAppAuthorized(agentUID int64, appID string) erro
 	if owner == strconv.FormatInt(agentOwner, 10) {
 		return nil
 	}
-	return errors.New("gateway_annotations.app_id is not owned by this conversation's Agent")
+	// The viewer's own applications are the rest of what the panel offers in
+	// this conversation. An owner that cannot be resolved here is not a reason
+	// to refuse: the caller already passed the topic's write check, and the
+	// agent-owner rule above is the one that has to hold.
+	if actorOwner, err := artifactOwnerFor(h.db, actorUID); err == nil && owner == strconv.FormatInt(actorOwner, 10) {
+		return nil
+	}
+	return errors.New("gateway_annotations.app_id is not owned by this conversation's Agent or by its author")
 }
 
 // gatewayAnnotationAgentContext composes the fanout-only, agent-readable view

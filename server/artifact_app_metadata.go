@@ -40,7 +40,8 @@ func (h *ArtifactAppsHandler) findApp(ctx context.Context, id string) (artifactA
 }
 
 // A bot supplies the original request message, never an arbitrary creator UID.
-// Legacy applications keep unknown provenance rather than being claimed on edit.
+// An edit keeps unknown provenance rather than claiming it, while a publication
+// that was never recorded is recorded from the retry that repeats it.
 // Ownership and authorship are separate facts: the artifact belongs to the
 // caller's owner, while the creator is the human who asked for the publication
 // in that conversation. The two differ when a friend publishes through somebody
@@ -67,41 +68,61 @@ func (h *ArtifactAppsHandler) metadataForPublication(ctx context.Context, uid, o
 	}
 	if found {
 		// An update keeps the recorded presentation and provenance; only a legacy
-		// entry without a row yet is recorded from the gateway's copy.
+		// entry without a row yet is recorded from the gateway's copy. Its creator
+		// is resolved again because a publication whose gateway write succeeded
+		// but whose reservation never ran is retried as an update, and that retry
+		// is then the only record of who asked for the application. A refusal is
+		// not fatal on this path — an update may carry no source at all — so an
+		// unverified request leaves the creator unrecorded rather than failing.
+		if creator, failure := h.verifiedCreator(ctx, uid, request); failure == nil {
+			item.CreatorUID = creator
+		}
 		item.Title = existing.Title
 		return item, nil
 	}
+	creator, failure := h.verifiedCreator(ctx, uid, request)
+	if failure != nil {
+		return item, failure
+	}
+	item.CreatorUID = creator
+	return item, nil
+}
+
+// verifiedCreator resolves the human who asked for this publication: the caller
+// when a person is publishing, and the author of the source message when a bot
+// publishes on somebody's behalf. The bot's own read access is what verifies
+// that message, so the request body never decides who is credited.
+func (h *ArtifactAppsHandler) verifiedCreator(ctx context.Context, uid int64, request artifactAppRequest) (int64, *artifactAppsFailure) {
 	user, err := h.db.GetUser(uid)
 	if err != nil || user == nil {
-		return item, appMetadataFailure()
+		return 0, appMetadataFailure()
 	}
-	item.CreatorUID = uid
-	if user.AccountType == types.AccountBot {
-		invalid := &artifactAppsFailure{status: http.StatusBadRequest, value: "artifact_source_message_required"}
-		if request.SourceMessageID <= 0 || request.SourceTopicID == "" {
-			return item, invalid
-		}
-		hub := &Hub{db: h.db}
-		if code, _ := hub.validateTopicReadAccess(uid, user.AccountType, request.SourceTopicID); code != 0 {
-			return item, invalid
-		}
-		messages, err := h.db.GetMessagesSince(request.SourceTopicID, request.SourceMessageID-1, 1)
-		if err != nil {
-			return item, appMetadataFailure()
-		}
-		if len(messages) != 1 || messages[0].ID != request.SourceMessageID || messages[0].TopicID != request.SourceTopicID {
-			return item, invalid
-		}
-		item.CreatorUID = messages[0].FromUID
-		human, err := h.db.GetUser(item.CreatorUID)
-		if err != nil {
-			return item, appMetadataFailure()
-		}
-		if human == nil || (human.AccountType != types.AccountHuman && human.AccountType != "") {
-			return item, invalid
-		}
+	if user.AccountType != types.AccountBot {
+		return uid, nil
 	}
-	return item, nil
+	invalid := &artifactAppsFailure{status: http.StatusBadRequest, value: "artifact_source_message_required"}
+	if request.SourceMessageID <= 0 || request.SourceTopicID == "" {
+		return 0, invalid
+	}
+	hub := &Hub{db: h.db}
+	if code, _ := hub.validateTopicReadAccess(uid, user.AccountType, request.SourceTopicID); code != 0 {
+		return 0, invalid
+	}
+	messages, err := h.db.GetMessagesSince(request.SourceTopicID, request.SourceMessageID-1, 1)
+	if err != nil {
+		return 0, appMetadataFailure()
+	}
+	if len(messages) != 1 || messages[0].ID != request.SourceMessageID || messages[0].TopicID != request.SourceTopicID {
+		return 0, invalid
+	}
+	human, err := h.db.GetUser(messages[0].FromUID)
+	if err != nil {
+		return 0, appMetadataFailure()
+	}
+	if human == nil || (human.AccountType != types.AccountHuman && human.AccountType != "") {
+		return 0, invalid
+	}
+	return messages[0].FromUID, nil
 }
 
 // reserveMetadata records what a publication resolved once the gateway has
@@ -109,8 +130,8 @@ func (h *ArtifactAppsHandler) metadataForPublication(ctx context.Context, uid, o
 // one account, so a row written before a refused gateway write would answer 503
 // to every later publication of that id, while DELETE has nothing to remove
 // because the gateway never stored it. Inserting afterwards keeps the id
-// available, and a retry after a lost response still records the initiator the
-// publication resolved, because it reads the same stored entry either way.
+// available, and a retry after a lost answer still records the initiator, because
+// metadataForPublication re-resolves the same verified source on that path.
 func (h *ArtifactAppsHandler) reserveMetadata(ctx context.Context, item store.ArtifactAppMetadata) *artifactAppsFailure {
 	metadata, ok := h.db.(store.ArtifactAppMetadataStore)
 	if !ok {
@@ -300,6 +321,12 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 // gateway enforces visibility, so it has to be told through the same
 // registration endpoint that created the entry: there is no separate visibility
 // route, and the entry must keep its title, key and owner while it changes.
+//
+// The answer is checked, not assumed. A gateway that predates the field ignores
+// it and keeps serving the page publicly, and one that cannot guard the entry
+// (no owner recorded) reports it as public too. Answering the request as applied
+// would then promise a closed page that is open, so a visibility the gateway did
+// not confirm is a failure to report.
 func (h *ArtifactAppsHandler) setAppVisibility(ctx context.Context, app artifactApp, owner int64, visibility string) *artifactAppsFailure {
 	payload := map[string]any{
 		"id":         app.ID,
@@ -317,8 +344,11 @@ func (h *ArtifactAppsHandler) setAppVisibility(ctx context.Context, app artifact
 		return failure
 	}
 	var registration artifactAppRegistration
-	if err := json.Unmarshal(responseBody, &registration); err != nil || registration.ID == "" {
+	if err := json.Unmarshal(responseBody, &registration); err != nil || registration.ID != app.ID {
 		return &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_gateway_unavailable"}
+	}
+	if visibility == artifactAppVisibilityPrivate && registration.Visibility != artifactAppVisibilityPrivate {
+		return &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_visibility_not_applied"}
 	}
 	return nil
 }

@@ -594,6 +594,38 @@ func TestValidateGatewayAnnotationsMetadataAuthorizesServerSideIdentity(t *testi
 	}
 }
 
+// A viewer's own application is what the sidebar offers in a friend's
+// conversation, and the open binding already authorizes it there. Submitting the
+// annotation has to follow the same rule, or the panel offers an action its own
+// server refuses.
+func TestValidateGatewayAnnotationsMetadataAllowsTheViewersOwnApplication(t *testing.T) {
+	storeData := &gatewayAnnotationFakeStore{
+		users:       map[int64]*types.User{7: gatewayAnnotationHuman(7), 8: gatewayAnnotationHuman(8), 9: gatewayAnnotationBot(9)},
+		botOwners:   map[int64]int64{9: 7},
+		friendPairs: map[string]bool{friendKeyForAnnotations(8, 9): true},
+	}
+	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"mine": "8"}})
+
+	metadata := map[string]interface{}{
+		"gateway_annotations": gatewayAnnotationRequest("mine", 9.0, nil),
+	}
+	validated, err := hub.validateGatewayAnnotationsMetadata(8, "p2p_8_9", metadata)
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	value := validated["gateway_annotations"].(map[string]interface{})
+	if value["agent_uid"].(float64) != 9 || value["app_id"] != "mine" {
+		t.Fatalf("validated identity: %+v", value)
+	}
+
+	// The same page owned by a third person is still refused: opening the
+	// viewer's own application is the only addition.
+	hub.SetGatewayAnnotationsAppResolver(&staticAppResolver{apps: map[string]string{"mine": "10"}})
+	if _, err := hub.validateGatewayAnnotationsMetadata(8, "p2p_8_9", metadata); err == nil {
+		t.Fatal("expected a stranger's application to fail")
+	}
+}
+
 func TestValidateGatewayAnnotationsMetadataBoundsScenarios(t *testing.T) {
 	storeData := &gatewayAnnotationFakeStore{
 		users: map[int64]*types.User{

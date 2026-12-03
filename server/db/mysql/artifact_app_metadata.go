@@ -99,6 +99,15 @@ func (a *Adapter) ListArtifactAppMetadataByAppIDs(ctx context.Context, ids []str
 	return result, rows.Err()
 }
 
+// A row written by an instance that predated ownership has no owner at all
+// (owner_uid = 0). That is unattributed, not somebody else's: a rolling deploy
+// leaves such rows behind, and refusing them would answer 503 to every later
+// publication of that application until the next boot's backfill. Claiming the
+// row for the owner the gateway records is the rule the backfill applies, done
+// once and conditionally, so two claimants cannot overwrite each other.
+const claimUnownedArtifactAppMetadata = `
+UPDATE artifact_app_metadata SET owner_uid = ? WHERE app_id = ? AND owner_uid = 0`
+
 // Initialization never overwrites provenance or edited presentation.
 func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.ArtifactAppMetadata) error {
 	_, err := a.db.ExecContext(ctx, `INSERT INTO artifact_app_metadata (app_id, agent_uid, owner_uid, creator_uid, title, description, icon_url) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE app_id = app_id`,
@@ -106,14 +115,28 @@ func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.Arti
 	if err != nil {
 		return err
 	}
-	var ownerUID int64
-	if err := a.db.QueryRowContext(ctx, `SELECT owner_uid FROM artifact_app_metadata WHERE app_id = ?`, item.AppID).Scan(&ownerUID); err != nil {
+	ownerUID, err := a.artifactAppMetadataOwner(ctx, item.AppID)
+	if err != nil {
 		return err
+	}
+	if ownerUID == 0 && item.OwnerUID > 0 {
+		if _, err := a.db.ExecContext(ctx, claimUnownedArtifactAppMetadata, item.OwnerUID, item.AppID); err != nil {
+			return err
+		}
+		if ownerUID, err = a.artifactAppMetadataOwner(ctx, item.AppID); err != nil {
+			return err
+		}
 	}
 	if ownerUID != item.OwnerUID {
 		return fmt.Errorf("application metadata belongs to owner %d, not %d", ownerUID, item.OwnerUID)
 	}
 	return nil
+}
+
+func (a *Adapter) artifactAppMetadataOwner(ctx context.Context, appID string) (int64, error) {
+	var ownerUID int64
+	err := a.db.QueryRowContext(ctx, `SELECT owner_uid FROM artifact_app_metadata WHERE app_id = ?`, appID).Scan(&ownerUID)
+	return ownerUID, err
 }
 
 func (a *Adapter) UpdateArtifactAppMetadata(ctx context.Context, item store.ArtifactAppMetadata) error {

@@ -65,6 +65,13 @@ func (s *appMetadataTestStore) ListArtifactAppMetadataByAppIDs(_ context.Context
 }
 func (s *appMetadataTestStore) EnsureArtifactAppMetadata(_ context.Context, item store.ArtifactAppMetadata) error {
 	if existing, exists := s.items[item.AppID]; exists {
+		// A row an instance that predated ownership wrote is unattributed; the
+		// owner the gateway records claims it once, as the SQL stores do.
+		if existing.OwnerUID == 0 && item.OwnerUID > 0 {
+			existing.OwnerUID = item.OwnerUID
+			s.items[item.AppID] = existing
+			return nil
+		}
 		if existing.OwnerUID != item.OwnerUID {
 			return errors.New("application metadata belongs to another owner")
 		}
@@ -459,5 +466,95 @@ func TestArtifactAppPatchWithoutVisibilityKeepsTheGatewayUntouched(t *testing.T)
 		if call.method != http.MethodGet {
 			t.Fatalf("presentation edit mutated the gateway: %+v", call)
 		}
+	}
+}
+
+// A private switch is reported only when the gateway says it will serve the entry
+// privately. A gateway that predates the field accepts the registration and keeps
+// the page open; answering "saved" would promise a closed link that works for
+// everybody.
+func TestArtifactAppPrivateIsReportedOnlyWhenTheGatewayConfirmsIt(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setRespond(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{"apps": []artifactApp{
+				{ID: "board", Agent: "42", OwnerUID: "7", Title: "Board"},
+			}})
+			return
+		}
+		// No visibility in the answer: the entry stays public.
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "board", "status": "updated"})
+	})
+	handler := gateway.handler()
+	handler.SetStore(newAppMetadataTestStore())
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board",
+		`{"title":"Board","visibility":"private"}`))
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502: %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "artifact_visibility_not_applied") {
+		t.Fatalf("body = %s, want the visibility failure", recorder.Body.String())
+	}
+}
+
+// A publication whose gateway write succeeded but whose answer never reached the
+// platform is retried as an update. That retry carries the same verified source
+// and is the only remaining record of who asked for the application.
+func TestArtifactAppRetryRecordsTheCreatorOfTheLostPublication(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPublic, Title: "首发"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.messages = []*types.Message{{ID: 12, TopicID: "p2p_7_42", FromUID: 8}}
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(42, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"首发","publicKey":"ssh-ed25519 AAAA","source_topic_id":"p2p_7_42","source_message_id":12}`))
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("retry status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	item, exists := db.items["board"]
+	if !exists || item.CreatorUID != 8 || item.OwnerUID != 7 || item.AgentUID != 42 {
+		t.Fatalf("metadata = %+v, want creator 8 / owner 7 / agent 42", item)
+	}
+
+	// An update that carries no source at all still goes through; it simply
+	// records no creator, because nothing verifies one.
+	gateway.setApps(artifactApp{ID: "second", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPublic, Title: "第二"})
+	unverified := httptest.NewRecorder()
+	handler.HandleApps(unverified, artifactAppsRequest(42, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"second","title":"第二"}`))
+	if unverified.Code != http.StatusCreated {
+		t.Fatalf("unverified update status = %d, body = %s", unverified.Code, unverified.Body.String())
+	}
+	if item := db.items["second"]; item.CreatorUID != 0 {
+		t.Fatalf("unverified update claimed a creator: %+v", item)
+	}
+}
+
+// A row an instance that predated ownership reserved has owner_uid = 0. It is
+// unattributed, not somebody else's: the next write from the owner claims it,
+// instead of answering 503 until the next boot's backfill.
+func TestArtifactAppUpdateClaimsARowAnOlderInstanceLeftUnattributed(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPublic, Title: "Board"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, CreatorUID: 8, Title: "Board"}
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board",
+		`{"title":"Renamed"}`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if item := db.items["board"]; item.OwnerUID != 7 || item.Title != "Renamed" || item.CreatorUID != 8 {
+		t.Fatalf("metadata = %+v, want owner 7 / creator 8 / title Renamed", item)
 	}
 }
