@@ -54,16 +54,6 @@ func (f *fakeComputeTaskReceiptStore) TouchComputeTaskReceiptDelivery(_ context.
 	return nil
 }
 
-// ownedBotsReceiptStore 让替身也能回答「这个账号名下有哪些 bot」。
-type ownedBotsReceiptStore struct {
-	*fakeComputeTaskReceiptStore
-	bots []int64
-}
-
-func (f *ownedBotsReceiptStore) ListBotsOwnedBy(context.Context, int64) ([]int64, error) {
-	return f.bots, nil
-}
-
 type fakeComputeTaskReceiptPusher struct {
 	online int
 	// offlineUIDs 模拟「这个身份此刻没有在线连接」：回执必须先试 bot，再退到账号。
@@ -181,7 +171,7 @@ func TestComputeTaskReceiptInvalidPayloadDoesNotBlockSweep(t *testing.T) {
 	}
 }
 
-// 回执先投 bot：bot 在线即可结算送达（用户网页常常不在线）。
+// 回执先投发起报价的那个 bot，投到就算送达；用户网页常常不在线，因此不再推一份。
 func TestComputeTaskReceiptDeliveredToBotBeforeCaller(t *testing.T) {
 	quoteID := "hpc_11111111111111111111111111111111"
 	const caller, bot = 471, 971
@@ -195,8 +185,8 @@ func TestComputeTaskReceiptDeliveredToBotBeforeCaller(t *testing.T) {
 	if err != nil || delivered != 1 {
 		t.Fatalf("sweep delivered=%d err=%v, want 1", delivered, err)
 	}
-	if len(pusher.uids) != 2 || pusher.uids[0] != bot || pusher.uids[1] != caller {
-		t.Fatalf("pushed uids = %v, want [%d %d]", pusher.uids, bot, caller)
+	if len(pusher.uids) != 1 || pusher.uids[0] != bot {
+		t.Fatalf("pushed uids = %v, want [%d] only", pusher.uids, bot)
 	}
 	if !st.delivered[receipt.ReceiptID] {
 		t.Fatal("receipt not marked delivered after the bot took it")
@@ -229,42 +219,6 @@ func TestComputeTaskReceiptFallsBackToCaller(t *testing.T) {
 	}
 	if offlineStore.attempts[offline.ReceiptID] != 1 || len(offlinePusher.uids) != 2 {
 		t.Fatalf("attempts=%d uids=%v", offlineStore.attempts[offline.ReceiptID], offlinePusher.uids)
-	}
-}
-
-// 老客户端（1.7.0 及更早）只带账号 token，报价里没有 bot 目标：回执要试遍这个
-// 账号名下的 bot，让正在对话的那个收到。收件方按 quote_id 去重，别的 bot 会忽略。
-func TestComputeTaskReceiptReachesOwnedBotWithoutTarget(t *testing.T) {
-	quoteID := "hpc_44444444444444444444444444444444"
-	const caller, botA, botB = 481, 981, 982
-	receipt := testComputeTaskReceipt(quoteID, caller, store.ComputeTaskCompleted, 30)
-	st := newFakeComputeTaskReceiptStore(receipt)
-	withBots := &ownedBotsReceiptStore{fakeComputeTaskReceiptStore: st, bots: []int64{botA, botB}}
-	pusher := &fakeComputeTaskReceiptPusher{online: 1, offlineUIDs: map[int64]bool{botA: true, caller: true}}
-	deliverer := NewComputeTaskReceiptDeliverer(withBots, pusher)
-
-	delivered, err := deliverer.SweepOnce(context.Background())
-	if err != nil || delivered != 1 {
-		t.Fatalf("sweep delivered=%d err=%v, want 1", delivered, err)
-	}
-	if len(pusher.uids) != 3 || pusher.uids[0] != botA || pusher.uids[1] != botB || pusher.uids[2] != caller {
-		t.Fatalf("pushed uids = %v, want [%d %d %d]", pusher.uids, botA, botB, caller)
-	}
-	if !st.delivered[receipt.ReceiptID] {
-		t.Fatal("receipt not marked delivered after an owned bot took it")
-	}
-
-	// 登记了 bot 目标时只投那个 bot（不再扩散到账号名下的其它 bot）。
-	targeted := testComputeTaskReceipt("hpc_55555555555555555555555555555555", caller, store.ComputeTaskCompleted, 30)
-	targeted.NotifyBotUID = botB
-	targetedStore := newFakeComputeTaskReceiptStore(targeted)
-	withBots2 := &ownedBotsReceiptStore{fakeComputeTaskReceiptStore: targetedStore, bots: []int64{botA, botB}}
-	pusher2 := &fakeComputeTaskReceiptPusher{online: 1}
-	if delivered, err := NewComputeTaskReceiptDeliverer(withBots2, pusher2).SweepOnce(context.Background()); err != nil || delivered != 1 {
-		t.Fatalf("targeted sweep delivered=%d err=%v", delivered, err)
-	}
-	if len(pusher2.uids) != 2 || pusher2.uids[0] != botB || pusher2.uids[1] != caller {
-		t.Fatalf("targeted pushed uids = %v, want [%d %d]", pusher2.uids, botB, caller)
 	}
 }
 
