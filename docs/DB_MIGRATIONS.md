@@ -41,7 +41,7 @@ export CATS_MIGRATION_DATABASE_URL='postgres://USER:PASSWORD@HOST:5432/DB?sslmod
 
 服务启动时会确保 `schema_migrations` 表存在，并在空表时写入版本 `1`。这只是版本标记，不会修改业务数据。
 
-`server/db/mysql/schema.go` 仍可保留历史兼容代码；`server/db/migrations/mysql/` 下的文件与启动 DDL 同步维护（部分测试逐字比对两者），但 `scripts/db-migrate.sh` 只支持 PostgreSQL，MySQL 的升级完全由启动路径完成，也不会写入 migration 版本表。
+`server/db/mysql/schema.go` 仍可保留历史兼容代码；`server/db/migrations/mysql/` 下的文件与启动 DDL 同步维护（部分测试按空白归一化后比对两者），但 `scripts/db-migrate.sh` 只支持 PostgreSQL，MySQL 的升级完全由启动路径完成，也不会写入 migration 版本表。
 
 ## 之后怎么处理 schema 变更
 

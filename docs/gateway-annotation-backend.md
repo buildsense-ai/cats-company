@@ -5,7 +5,7 @@
 
 ## 1. 定位
 
-标注是附着在**普通用户消息**上的结构化 metadata 附件（`metadata.gateway_annotations`）。它不是 artifact registry能力、不依赖 `publish_version`、不依赖旧平台 artifacts 表；唯一的服务端身份来源是 gateway 应用注册表（`ArtifactAppsHandler` 背后的 gateway `/_gateway/apps`，`Agent` 字段 = 属主账号 id 字符串，如 `"9"`）。
+标注是附着在**普通用户消息**上的结构化 metadata 附件（`metadata.gateway_annotations`）。它不是 artifact registry能力、不依赖 `publish_version`、不依赖旧平台 artifacts 表；唯一的服务端身份来源是 gateway 应用注册表（`ArtifactAppsHandler` 背后的 gateway `/_gateway/apps`）：`Agent` 是首次发布的 bot uid，属主是 `ownerUid`（缺失时取平台记录的 `owner_uid`，再缺失才回退首发 bot 的当前 owner）。
 
 ## 2. 数据契约（`catsco.gateway-annotations.v1`）
 
@@ -49,7 +49,7 @@ target 按 kind 支持：`element_id` / `selector`（element）、`text` + `pref
 
 1. **发送者必须是 human 账号**。bot/service 消息携带 `gateway_annotations` → 静默剥离（不是拒绝整条消息，避免破坏既有 bot 流量）。
 2. **topic → agent 服务端解析**：复用 `artifactAgentForTopic`（p2p 要求可达的 bot 对端 + owner/friend 关系；群组要求成员且群内恰好一个 bot agent）。客户端 `agent_uid` 声明必须等于该值，否则整条消息 400 拒绝。
-3. **app 所有权服务端验证**：通过 `Hub.SetGatewayAnnotationsAppResolver` 注入的 `ArtifactAppsHandler.GatewayAppOwner` 查询 gateway 注册表（持共享令牌的 unfiltered 列表）。`app_id` 必须存在，且其 owner 是该 topic Agent 的 owner，或就是发送者本人（侧栏在好友会话里展示的是用户自己的应用，打开绑定按同一对规则授权）；否则 400。resolver 为 nil 或 gateway 不可达 → fail-closed 400。private 应用不额外区分：标注只带定位与作者写的文字/截图，不含页面内容，页面本身仍由 gateway 按 owner 拦截；非 owner 拿不到内容，也就没有可泄露的东西。
+3. **app 所有权服务端验证**：通过 `Hub.SetGatewayAnnotationsAppResolver` 注入的 `ArtifactAppsHandler.GatewayAppOwner` 查询 gateway 注册表（持共享令牌的 unfiltered 列表）。`app_id` 必须存在，且其 owner 是该 topic Agent 的 owner，或就是发送者本人（侧栏在好友会话里展示的是用户自己的应用，打开绑定按同一对规则授权）；否则 400。resolver 为 nil 或 gateway 不可达 → fail-closed 400。private 应用不额外区分：服务端不主动读取页面，非 owner 也加载不到页面，标注里能出现的页面片段（`target.text` 等）只可能来自作者自己看到的画面；页面本身仍由 gateway 按 owner 拦截。
 4. 授权通过后服务端在 canonical 值上重新盖章（`contract_version`、序列化大小、agent_uid 覆盖为服务端解析值）。
 
 拒绝语义：任何 schema/授权失败都让**整条消息**拒绝（HTTP 400 / WS Ctrl 400），前端保留草稿；不存在“标注静默蒸发”的成功路径。错误文本对前端显示。

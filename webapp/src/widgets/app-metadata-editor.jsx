@@ -61,12 +61,19 @@ export default function AppMetadataEditor({ app, onClose, onSaved }) {
       });
       if (activeRef.current) onSaved(updated);
     } catch (failure) {
+      const refusedSwitch = failure.data?.error === 'artifact_visibility_not_applied';
+      if (refusedSwitch) {
+        // The switch is refused before anything is saved, so the record keeps the
+        // audience it had. Showing the new one would leave the dialog claiming a
+        // privacy the application does not have.
+        setVisibility(app.visibility === 'private' ? 'private' : 'public');
+      }
       setError(failure.status === 403
         ? '你已没有编辑权限，请关闭后刷新应用列表。'
-        : failure.data?.error === 'artifact_visibility_not_applied'
+        : refusedSwitch
           // The gateway did not confirm the switch, so the page is still open.
-          // Nothing was written: the server changes visibility before it saves
-          // the presentation. Saying "saved" would promise a closed link.
+          // The server changes visibility before it saves the presentation, so
+          // nothing was written.
           ? '「只有我自己」没有生效，应用仍是公开的，拿到链接的人仍然可以打开。这次修改没有保存，请稍后重试。'
           : '保存失败，修改内容已保留，请重试。');
     } finally {

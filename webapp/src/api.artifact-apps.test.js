@@ -69,6 +69,19 @@ describe('shared app list transport', () => {
     ]);
   });
 
+  test('the label query joins the Agent window without breaking either', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [{ id: 'demo' }] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const { api, setToken } = await import('./api');
+    setToken('test-token');
+    await expect(api.listArtifactApps(44, { names: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    await expect(api.listArtifactApps(44, { agentWindow: true, names: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/artifacts/apps?names=1',
+      '/api/artifacts/apps?agent=44&names=1',
+    ]);
+  });
+
   test('an older dev backend falls back to a read-only public catalog without forwarding credentials', async () => {
     vi.stubEnv('DEV', true);
     const fetchMock = vi.fn()

@@ -136,7 +136,7 @@ deploy:
 -- owner and author disagree (a friend published through somebody's bot, or the
 -- bot changed hands before the backfill)
 SELECT app_id, agent_uid, owner_uid, creator_uid FROM artifact_app_metadata
-WHERE owner_uid <> creator_uid;
+WHERE creator_uid > 0 AND owner_uid <> creator_uid;
 -- the recorded owner is not a usable human account: a deleted bot keeps a
 -- disabled users row, and a row the backfill never resolved stays at 0
 SELECT m.app_id, m.owner_uid, u.account_type, u.state

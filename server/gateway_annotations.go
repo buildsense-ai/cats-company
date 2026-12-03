@@ -622,7 +622,7 @@ func metadataWithoutGatewayAnnotationContext(metadata map[string]interface{}) ma
 // gatewayAnnotationReplyMetadataKey carries an agent's point-back at an
 // element inside one of its gateway applications. It is validated at
 // ingestion exactly like app_open: the claim must come from the topic's own
-// Agent and may only name an application that Agent owns.
+// Agent and may only name an application owned by that Agent's owner.
 const gatewayAnnotationReplyMetadataKey = "gateway_annotation_reply"
 
 // GatewayAnnotationReplyContractV1 is the exact contract_version every
@@ -653,8 +653,8 @@ func metadataWithoutGatewayAnnotationReply(metadata map[string]interface{}) map[
 
 // normalizeGatewayAnnotationReply mirrors the client-side reply gate: strict
 // keys, bounded strings and unit-bounded rect evidence. Unlike message
-// annotations it must name an application the sender owns, which is enforced
-// by the caller, not by this shape check.
+// annotations it must name an application owned by the sender's owner, which
+// is enforced by the caller, not by this shape check.
 func normalizeGatewayAnnotationReply(value interface{}) (map[string]interface{}, error) {
 	canonical, err := canonicalGatewayAnnotationsJSON(value)
 	if err != nil {
@@ -798,7 +798,8 @@ func (h *Hub) gatewayAnnotationReplySenderIsTopicAgent(senderUID int64, topicID 
 
 // validateGatewayAnnotationReplyMetadata is the shared ingestion point for
 // the agent point-back key. Only the topic's own Agent may attach it, and
-// only for an application the gateway registry says it owns; anything else
+// only for an application the gateway registry puts under its owner; anything
+// else
 // is stripped while the surrounding message still goes through, so a forged
 // reply can never reach a viewer.
 func (h *Hub) validateGatewayAnnotationReplyMetadata(senderUID int64, topicID string, metadata map[string]interface{}) map[string]interface{} {

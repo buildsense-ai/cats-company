@@ -8,7 +8,7 @@ The platform transport and its companion runtime sender are separate repository 
 
 ## Agent/runtime calling contract
 
-Discover the authenticated Agent's own existing applications with `GET /api/artifacts/apps`; authenticated callers viewing another accessible Agent use `GET /api/artifacts/apps?agent=<uid>` (use the API client's existing list operation). Select semantically by capabilities and the user's actual task, not by hardcoded application names or biological keywords. Application-specific capability/schema knowledge must come from a trusted app integration description; the existing gateway catalogue does not currently expose this. If capability is unknown, ask/initialize only; never invent a run capability or parameters.
+Discover the caller's applications with `GET /api/artifacts/apps`: the answer is the caller's owner's whole catalogue, whichever of that person's Agents published each entry. Callers viewing another accessible person's Agents use `GET /api/artifacts/apps?agent=<uid>` (the API client's existing list operation selects it). Select semantically by capabilities and the user's actual task, not by hardcoded application names or biological keywords. Application-specific capability/schema knowledge must come from a trusted app integration description; the existing gateway catalogue does not currently expose this. If capability is unknown, ask/initialize only; never invent a run capability or parameters.
 
 Emit an ordinary Agent reply with this metadata (not a code block parsed from prose):
 

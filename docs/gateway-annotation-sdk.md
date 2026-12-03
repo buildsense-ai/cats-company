@@ -164,7 +164,7 @@ agent 在回复消息里附加 `metadata.gateway_annotation_reply`（contract `c
 
 - `target`：`element_id`（优先 `document.getElementById` 精确匹配 → `data-catsco-annotation-id` 精确比对）或 `selector`，两者都解析失败时回退 `rect` + `coordinate_space:'viewport'` 区域；`note` ≤256。
 - 客户端 `normalizeGatewayAnnotationReply` 与 schema 门同源（strict keys、控制字符、几何边界）。webapp 在消息接收路径转发给 `host.reply(reply, fromUid)`；**发送者必须是当前绑定的 Agent**（`fromUid === binding.agentUid`），`app_id` 必须与当前绑定一致，且要求握手 ready——任何其他成员（人或另一 bot）的同名 metadata 与帧还没起来时的过期提示一律丢弃不重放。
-- 服务端入口同样把关：`gateway_annotation_reply` 只有话题自身 Agent 且 `app_id` 属于该 Agent 时才保留，伪造/越权/歧义（多 bot 群）一律静默剥离——消息本身不受影响。
+- 服务端入口同样把关：`gateway_annotation_reply` 只有话题自身 Agent 且 `app_id` 属于该 Agent 的 owner 时才保留，伪造/越权/歧义（多 bot 群）一律静默剥离——消息本身不受影响。
 - SDK 渲染被动高亮（`.catsco-annotation-reply`，天蓝色区别于用户标注的靛蓝 + 可选 note 气泡），`pointer-events:none`、30s 自灭、最多并存 4 个；导航/revision/重连/dispose 一律清空。SDK 回 `reply-ack.v1`（`resolved` + `reason`），宿主透传给 `onReplyAck` 供调用方观察。
 
 ## 5. 测试
