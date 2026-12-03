@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/openchat/openchat/server/store"
@@ -354,34 +353,6 @@ func (a *Adapter) GetBotOwner(botUID int64) (int64, error) {
 	}
 	return ownerID, nil
 }
-
-// ListBotsOwnedBy returns the bot accounts an owner has configured. Compute task
-// receipts use it to reach the bot that made a quote even when the client never
-// reported its own bot identity (1.7.0 and earlier send only the account token).
-func (a *Adapter) ListBotsOwnedBy(ctx context.Context, ownerUID int64) ([]int64, error) {
-	if ownerUID <= 0 {
-		return nil, nil
-	}
-	rows, err := a.db.QueryContext(ctx,
-		`SELECT user_id FROM bot_config WHERE owner_id = $1 ORDER BY user_id LIMIT 50`, ownerUID)
-	if err != nil {
-		return nil, fmt.Errorf("list bots owned by %d: %w", ownerUID, err)
-	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var uid int64
-		if err := rows.Scan(&uid); err != nil {
-			return nil, fmt.Errorf("scan owned bot: %w", err)
-		}
-		out = append(out, uid)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate owned bots: %w", err)
-	}
-	return out, nil
-}
-
 // DeleteBot removes a bot's config, disables the user account, and removes all friend relationships.
 func (a *Adapter) DeleteBot(botUID int64) error {
 	tx, err := a.db.Begin()
