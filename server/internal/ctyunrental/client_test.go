@@ -205,3 +205,33 @@ func TestReleaseDetachedUsesExactUnboundAttachmentIdentities(t *testing.T) {
 		t.Fatalf("detached cleanup operations: %v", writes)
 	}
 }
+
+func TestRentalCatalogRefreshesApprovedPublicImages(t *testing.T) {
+	client := Client{cfg: Config{RegionID: RegionID, AZName: AZName, CatalogSnapshotPath: t.TempDir() + "/catalog.json",
+		Images:      []Image{{ID: "available", Name: "Old name", Type: 1, MinDiskGB: 40}, {ID: "inactive", Name: "Old image", Type: 1}},
+		SystemDisks: []DiskLimit{{Type: "SAS", MinGB: 40, MaxGB: 100}}}}
+	var imageQueries int
+	client.run = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		switch args[1] {
+		case "ListEcsFlavor":
+			return []byte(`{"statusCode":800,"returnObj":{"flavorList":[{"flavorID":"f","flavorName":"s7","available":true,"azList":["` + AZName + `"],"flavorCPU":2,"flavorRAM":4}]}}`), nil, nil
+		case "ListImage":
+			imageQueries++
+			return []byte(`{"statusCode":800,"returnObj":{"totalCount":3,"images":[
+				{"imageID":"available","imageName":"Current name","imageStatus":"active","osType":"linux","imageVisibilityCode":1,"diskSize":50},
+				{"imageID":"inactive","imageStatus":"disabled","osType":"linux","imageVisibilityCode":1,"diskSize":40},
+				{"imageID":"unapproved","imageStatus":"active","osType":"linux","imageVisibilityCode":1,"diskSize":40}]}}`), nil, nil
+		default:
+			t.Fatalf("unexpected call %s", args[1])
+			return nil, nil, nil
+		}
+	}
+	catalog, err := client.Catalog(t.Context())
+	if err != nil || catalog.RefreshedAt.IsZero() || len(catalog.Images) != 1 || catalog.Images[0].Name != "Current name" || catalog.Images[0].MinDiskGB != 50 {
+		t.Fatalf("unexpected image catalog: %+v, err=%v", catalog, err)
+	}
+	spec := Spec{FlavorName: "s7", ImageID: "available", SystemDiskType: "SAS", SystemDiskGB: 40, BandwidthMbps: 50}
+	if _, _, err := client.validateSpec(t.Context(), spec); err == nil || imageQueries != 1 {
+		t.Fatal("spec validation must use the refreshed minimum disk size and cached catalog")
+	}
+}

@@ -153,3 +153,14 @@ func TestECSRentalMergesPartialAttachmentDiscovery(t *testing.T) {
 		t.Fatal("conflicting billing identity replaced an established attachment")
 	}
 }
+
+func TestECSRentalAllAccountsRequiresAnAuthenticatedUID(t *testing.T) {
+	public := &ECSRentalHandler{cfg: ecsRentalConfig{AllAccounts: true}}
+	pilot := &ECSRentalHandler{cfg: ecsRentalConfig{Accounts: []int64{38}}}
+	if !public.allowed(38) || !public.allowed(39) || public.allowed(0) || public.allowed(-1) {
+		t.Fatal("all-account mode must allow authenticated users only")
+	}
+	if !pilot.allowed(38) || pilot.allowed(39) || (&ECSRentalHandler{}).allowed(38) || (*ECSRentalHandler)(nil).allowed(38) {
+		t.Fatal("allowlist and disabled deployments must retain their existing behavior")
+	}
+}

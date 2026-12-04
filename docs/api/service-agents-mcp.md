@@ -87,7 +87,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 ## 佛山 7 ECS 租机
 
-开通权限的账号可以用 `mode: "ecs"` 调用以下操作。
+启用 ECS 租机的部署可通过 `all_accounts` 向所有已登录用户开放。调用时指定 `mode: "ecs"`。
 
 | `action` | 参数与结果 |
 | --- | --- |
@@ -99,13 +99,26 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `credentials` | 用 `quote_id` 读取交付中的公网 IPv4、SSH 主机指纹、`root` 和逐台随机密码，可指定零基 `machine_index` |
 | `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
 
-`rental.machines` 逐台填写 `flavor`、`image_id`、`disk_type`、`disk_gib`、`bandwidth_mbps`、`duration_seconds`、`egress_budget_gb`，并可提供 `data_disks`，每项含 `type` 和 `gib`。`rental.allow_partial` 缺省为 `false`，整单就绪后交付。设为 `true` 时逐台交付，只向用户结算已交付的机器。
+先调用 `catalog` 获取当前选项，再按 `rental.machines[]` 逐台配置。单个订单可混选规格、磁盘、带宽和租期。目录从天翼云刷新规格库存和已验证公共 Linux 镜像的可见性，`catalog.refreshed_at` 为最近刷新时间。磁盘范围由平台配置，组合的可用性和价格以 `preview` 或 `quote` 为准。目录缓存约 15 分钟，询价缓存约 5 分钟。
 
-预计使用时长从交付开始计算，`due_at` 到点提醒，`hard_deadline` 是最晚开始回收的时间。公网峰值由 `bandwidth_mbps` 控制，出向监控有采样延迟。回收后如供应商账单仍不齐全，状态为 `awaiting_bill`。实扣积分经供应商账单换算后受报价上限约束，未用预占原路退回。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
+| 字段 | Agent 可选内容 |
+| --- | --- |
+| `flavor`、`image_id` | 目录里的实例规格和镜像 |
+| `disk_type`、`disk_gib` | 目录里的系统盘类型与容量 |
+| `data_disks` | 可选数据盘，每块指定 `type` 和 `gib` |
+| `bandwidth_mbps` | 公网峰值 Mbps，控制传输速率 |
+| `duration_seconds` | 预计使用秒数，从该机器交付起算。到 `due_at` 提醒，到 `hard_deadline` 开始回收 |
+| `egress_budget_gb` | 单台出向预算，用于试算及巡检。监控采样有延迟，实际流量可能先超过预算 |
+
+`rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。佛山 7 的地域、可用区、云账号、项目、VPC、子网和安全组由 Cats 配置。平台按量开通，每台自动分配公网 IPv4，EIP 选择出向流量计费。工具以表中字段为准，其他天翼云 CLI 参数不可透传。
+
+通过 `preview` 或 `quote` 查询价格。`hourly_units` 是主机和云盘的每小时费率，逐台按预计使用时长、开通预留和 `grace_seconds` 按秒折算，再加 `traffic_units_per_gb × egress_budget_gb`，得到最高预占 `max_units`。
+
+回收后按天翼云 ECS、云盘和 EIP 实际应付明细结算。小时价是报价单位，账单的用量粒度由供应商按资源项决定。每台实扣受其报价上限约束，只有已交付机器参与结算，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
 
 WebSocket 使用 `compute_task_receipt`，ECS 事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。
 
-设置 `CATSCOMPANY_ECS_RENTAL_CONFIG_FILE` 启用。JSON 外层配置 `accounts`、`max_machines`、`max_duration_seconds`、`grace_seconds` 和 `cloud`。`cloud` 配置佛山 7 的 `project_id`、`vpc_id`、`subnet_id`、`security_group_ids`、`images`、`system_disks`，可选 `data_disks`、`max_data_disks`、`cli_path` 和 `cli_config_path`。将 `catalog_snapshot_path` 指向持久可写目录，例如 `/var/lib/catsco-worker/ecs-rental-catalog.json`。启动时需要现有的 `CATSCO_MODEL_CONFIG_ENCRYPTION_KEY`。签名 HTTPS 开通使用服务进程环境中的 `CTYUN_AK` 和 `CTYUN_SK`，其他云操作使用同一账号的 CLI 配置。暂停新单可清空 `accounts` 并保留后台回收配置，等存量租约完成后再移除该配置。
+设置 `CATSCOMPANY_ECS_RENTAL_CONFIG_FILE` 启用。JSON 外层设置 `all_accounts: true` 对所有已登录用户开放，或用 `accounts` 配置允许的账号。`max_machines`、`max_duration_seconds` 和 `grace_seconds` 定义租约范围。`cloud` 配置佛山 7 的 `project_id`、`vpc_id`、`subnet_id`、`security_group_ids`、已验证的公共 Linux `images` 和 `system_disks`，可选 `data_disks`、`max_data_disks`、`cli_path` 和 `cli_config_path`。将 `catalog_snapshot_path` 指向持久可写目录，例如 `/var/lib/catsco-worker/ecs-rental-catalog.json`。启动时需要现有的 `CATSCO_MODEL_CONFIG_ENCRYPTION_KEY`。签名 HTTPS 开通使用服务进程环境中的 `CTYUN_AK` 和 `CTYUN_SK`，其他云操作使用同一账号的 CLI 配置。暂停新单时将 `all_accounts` 设为 `false` 并清空 `accounts`，保留后台回收配置直至存量租约完成。
 
 
 ## Slurm 文件直传试点
