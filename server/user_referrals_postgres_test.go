@@ -93,7 +93,7 @@ func TestUserReferralHTTPAgainstPostgres(t *testing.T) {
 	call(http.MethodGet, path, "", http.StatusUnauthorized)
 	ownerToken := tokenFor(ownerID, owner.Username)
 	invites := call(http.MethodPost, path+"/codes", ownerToken, http.StatusOK)
-	if invites.Limit != 5 || len(invites.Codes) != 1 {
+	if !invites.CanInvite || invites.Limit != 5 || len(invites.Codes) != 1 {
 		t.Fatalf("unexpected invitations after generation: %+v", invites)
 	}
 
@@ -138,12 +138,23 @@ func TestUserReferralHTTPAgainstPostgres(t *testing.T) {
 	}
 	inviteeToken := tokenFor(invitee.ID, invitee.Username)
 	call(http.MethodPost, path+"/onboarding", inviteeToken, http.StatusConflict)
-	if err := db.UpdateUserDisplayName(invitee.ID, "Referral invitee"); err != nil {
-		t.Fatal(err)
+	profileReq := httptest.NewRequest(http.MethodPost, "/api/me/update", strings.NewReader(`{"display_name":"Referral invitee"}`))
+	profileReq.Header.Set("Authorization", "Bearer "+inviteeToken)
+	profileRec := httptest.NewRecorder()
+	OwnerMiddlewareWithDB(db)(handler.HandleUpdateMe)(profileRec, profileReq)
+	if profileRec.Code != http.StatusOK || !strings.Contains(profileRec.Body.String(), `"display_name":"Referral invitee"`) {
+		t.Fatalf("update invitee profile: status=%d body=%s", profileRec.Code, profileRec.Body.String())
 	}
-	status := call(http.MethodPost, path+"/onboarding", inviteeToken, http.StatusOK)
-	if status.Trial == nil || !status.Trial.OnboardingClaimed || status.Trial.OnboardingEligible {
-		t.Fatalf("unexpected trial after claim: %+v", status.Trial)
+	call(http.MethodPost, path+"/onboarding", inviteeToken, http.StatusConflict)
+	call(http.MethodPost, path+"/codes", inviteeToken, http.StatusForbidden)
+	status := call(http.MethodGet, path, inviteeToken, http.StatusOK)
+	if status.CanInvite || status.Limit != 0 || len(status.Codes) != 0 ||
+		status.Trial == nil || status.Trial.OnboardingClaimed || status.Trial.OnboardingEligible {
+		t.Fatalf("unexpected trial after profile save: %+v", status)
+	}
+	account, err := db.GetModelCreditAccount(context.Background(), invitee.ID)
+	if err != nil || account == nil || account.MonthlyUnits != 400*store.ModelCreditUnitsPerCredit || account.GiftUnits != 0 {
+		t.Fatalf("expected only the initial 400 trial credits: account=%+v err=%v", account, err)
 	}
 	invites = call(http.MethodGet, path, ownerToken, http.StatusOK)
 	if len(invites.Codes) != 1 || !invites.Codes[0].Redeemed || invites.Codes[0].RewardCredits != 0 {
