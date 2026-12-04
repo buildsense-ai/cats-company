@@ -19,6 +19,7 @@ import {
 import { Cloud, Copy, Download, ExternalLink, FileText, History, MoreHorizontal, Plus, RefreshCw, X } from './desktop-icons';
 import { api, resolveMediaURL } from '../api';
 import { getAuthRevision, getToken } from '../auth-session';
+import { trackBetaOpsClick, useBetaOpsPage } from '../utils/beta-ops';
 import { normalizeArtifactOpenBinding, artifactOpenBindingUsable } from '../gateway-annotations';
 import { gatewayAppAllowsBindingOrigin } from '../utils/gateway-app-origin';
 import { gatewayApplicationShareURL } from '../artifact-preview-coordinator';
@@ -187,6 +188,7 @@ export default function CloudArtifactsPanel({
   const [localTab, setLocalTab] = useState(safeInitialTab);
   const requestedTab = controlledTab ?? localTab;
   const tab = !topicId && requestedTab === 'files' ? defaultTab : requestedTab;
+  useBetaOpsPage(isActive ? 'artifact' : null, agentUid);
   const [artifacts, setArtifacts] = useState([]);
   const [files, setFiles] = useState([]);
   const [gatewayApps, setGatewayApps] = useState([]);
@@ -1230,7 +1232,8 @@ export default function CloudArtifactsPanel({
         aria-label="关闭云文件"
         onClick={onClose}
       />
-      <section className="v3-file-preview-panel cloud-artifacts-panel" aria-label="云文件">
+      <section className="v3-file-preview-panel cloud-artifacts-panel" aria-label="云文件"
+        onClickCapture={isActive ? (event) => trackBetaOpsClick(event, 'artifact') : undefined}>
         <button
           className="v3-file-preview-drag-handle"
           type="button"

@@ -1,0 +1,303 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/openchat/openchat/server/store"
+)
+
+const (
+	betaOpsDays       = 31
+	betaOpsBatchSize  = 128
+	betaOpsQueueSize  = 2048
+	betaOpsWebBatch   = 12
+	betaOpsDateLayout = "2006-01-02"
+)
+
+var (
+	betaOpsBeijing = time.FixedZone("Asia/Shanghai", 8*60*60)
+	betaOpsEventID = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	betaOpsCodeID  = regexp.MustCompile(`^[a-f0-9]{32}$`)
+)
+
+type BetaOpsStore interface {
+	RecordBetaOpsEvents(context.Context, []store.BetaOpsEvent) error
+	RefreshBetaOps(context.Context, time.Time, int) error
+	ReadBetaOps(context.Context, time.Time, string, int, int, string) (json.RawMessage, error)
+}
+
+type BetaOps struct {
+	store      BetaOpsStore
+	start, end time.Time
+	events     chan store.BetaOpsEvent
+	dropped    atomic.Uint64
+}
+
+// StartBetaOps enables a bounded observation window on PostgreSQL only.
+func StartBetaOps(ctx context.Context, db any, startDay string) *BetaOps {
+	if strings.TrimSpace(startDay) == "" {
+		return nil
+	}
+	start, err := time.ParseInLocation(betaOpsDateLayout, strings.TrimSpace(startDay), betaOpsBeijing)
+	if err != nil {
+		log.Print("beta ops disabled: CATSCO_BETA_OPS_START must be YYYY-MM-DD")
+		return nil
+	}
+	backend, ok := db.(BetaOpsStore)
+	if !ok {
+		log.Print("beta ops disabled: storage adapter does not support it")
+		return nil
+	}
+	b := &BetaOps{store: backend, start: start, end: start.AddDate(0, 0, betaOpsDays), events: make(chan store.BetaOpsEvent, betaOpsQueueSize)}
+	go b.writeEvents(ctx)
+	go b.refresh(ctx)
+	return b
+}
+
+func (b *BetaOps) collecting(now time.Time) bool {
+	return b != nil && !now.Before(b.start) && now.Before(b.end)
+}
+
+// Attach wires accepted chat and publication events before the HTTP server starts.
+func (b *BetaOps) Attach(hub *Hub, artifacts *CloudArtifactHandler) {
+	hub.betaOps = b
+	artifacts.betaOps = b
+}
+
+func (b *BetaOps) enqueue(event store.BetaOpsEvent) bool {
+	select {
+	case b.events <- event:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *BetaOps) recordChat(uid int64, payload *normalizedMessagePayload, result *savedMessageResult) {
+	if b == nil || result.ID <= 0 || uid <= 0 || (result.Duplicate && payload.ArtifactTaskRef == nil) {
+		return
+	}
+	// Account type is checked in the bulk write. This path performs no lookup.
+	if (payload.Role != "" && payload.Role != "user") || !isBetaOpsChatType(payload.DisplayType) {
+		return
+	}
+	b.recordServerEvent(store.BetaOpsEvent{Kind: "chat", UID: uid, Key: strconv.FormatInt(result.ID, 10)})
+}
+
+func isBetaOpsChatType(messageType string) bool {
+	switch messageType {
+	case "text", "image", "file", "voice", "audio", "video", "code":
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *BetaOps) recordPublish(uid, agentUID int64, artifactID string) {
+	if b == nil {
+		return
+	}
+	// Artifact IDs are scoped to the publishing Agent. Retain only a stable
+	// digest, so no external artifact locator is present in the analytics DB.
+	digest := sha256.Sum256([]byte(fmt.Sprintf("%d:%s", agentUID, artifactID)))
+	b.recordServerEvent(store.BetaOpsEvent{Kind: "artifact_publish", UID: uid, Key: hex.EncodeToString(digest[:])})
+}
+
+func (b *BetaOps) recordServerEvent(event store.BetaOpsEvent) {
+	event.OccurredAt = time.Now().UTC()
+	if b.collecting(event.OccurredAt) && !b.enqueue(event) {
+		b.dropped.Add(1)
+	}
+}
+
+func (b *BetaOps) writeEvents(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	batch := make([]store.BetaOpsEvent, 0, betaOpsBatchSize)
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		drain:
+			for len(batch) < cap(batch) {
+				select {
+				case event := <-b.events:
+					batch = append(batch, event)
+				default:
+					break drain
+				}
+			}
+			if n := b.dropped.Swap(0); n > 0 {
+				log.Printf("beta ops: event queue full, dropped %d server events", n)
+			}
+			if len(batch) == 0 {
+				continue
+			}
+			writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			err := b.store.RecordBetaOpsEvents(writeCtx, batch)
+			cancel()
+			if err == nil {
+				failures = 0
+				clear(batch)
+				batch = batch[:0]
+				continue
+			}
+			failures++
+			if failures == 1 || failures%60 == 0 {
+				log.Printf("beta ops: event batch write failed (%d consecutive attempts)", failures)
+			}
+		}
+	}
+}
+
+func (b *BetaOps) refresh(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Minute)
+	defer ticker.Stop()
+	for {
+		if !time.Now().Before(b.start) {
+			refreshCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			err := b.store.RefreshBetaOps(refreshCtx, b.start, betaOpsDays)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Print("beta ops: report refresh failed; serving the last successful snapshot")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+type betaOpsPageEvent struct {
+	ID         string    `json:"id"`
+	Kind       string    `json:"kind"`
+	Surface    string    `json:"surface"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
+func (b *BetaOps) HandlePageEvents(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	uid := UIDFromContext(r.Context())
+	if uid <= 0 {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if b == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	now := time.Now()
+	if now.Before(b.start) || !now.Before(b.end.Add(2*time.Minute)) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var input struct {
+		Events []betaOpsPageEvent `json:"events"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF || len(input.Events) < 1 || len(input.Events) > betaOpsWebBatch {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid page event batch"})
+		return
+	}
+	for _, event := range input.Events {
+		if !betaOpsEventID.MatchString(event.ID) || (event.Kind != "view" && event.Kind != "click") ||
+			(event.Surface != "apps" && event.Surface != "skills" && event.Surface != "artifact") ||
+			event.OccurredAt.Before(now.Add(-2*time.Minute)) || event.OccurredAt.After(now.Add(5*time.Second)) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid page event"})
+			return
+		}
+	}
+	for _, event := range input.Events {
+		occurredAt := event.OccurredAt.UTC()
+		if occurredAt.After(now) {
+			occurredAt = now.UTC()
+		}
+		if b.collecting(occurredAt) && !b.enqueue(store.BetaOpsEvent{Kind: event.Kind, Key: event.ID, UID: uid, OccurredAt: occurredAt, Surface: event.Surface}) {
+			w.Header().Set("Retry-After", "2")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "page event buffer busy"})
+			return
+		}
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (h *CommercialOpsHandler) BetaOpsReadHandler(b *BetaOps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		if _, ok := h.requireService(w, r, false); !ok {
+			return
+		}
+		if b == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "beta ops is not configured"})
+			return
+		}
+		query := r.URL.Query()
+		section, filter := query.Get("section"), query.Get("filter")
+		limit, limitOK := betaOpsQueryInt(query.Get("limit"), 100, 1, 100)
+		offset, offsetOK := betaOpsQueryInt(query.Get("offset"), 0, 0, 100000)
+		if !limitOK || !offsetOK || !betaOpsValidFilter(section, filter) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid beta ops report query"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		result, err := b.store.ReadBetaOps(ctx, b.start, section, offset, limit, filter)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "beta ops report unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	}
+}
+
+func betaOpsQueryInt(value string, defaultValue, minValue, maxValue int) (int, bool) {
+	if value == "" {
+		return defaultValue, true
+	}
+	parsed, err := strconv.Atoi(value)
+	return parsed, err == nil && parsed >= minValue && parsed <= maxValue
+}
+
+func betaOpsValidFilter(section, filter string) bool {
+	switch section {
+	case "overview", "invites", "orders":
+		return filter == ""
+	case "redemptions":
+		return betaOpsCodeID.MatchString(filter)
+	case "users", "recovery":
+		if filter == "" {
+			return true
+		}
+		uid, err := strconv.ParseInt(filter, 10, 64)
+		return err == nil && uid > 0 && strconv.FormatInt(uid, 10) == filter
+	default:
+		return false
+	}
+}

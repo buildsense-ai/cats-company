@@ -282,6 +282,9 @@ func (h *MessageHandler) sendMessage(w http.ResponseWriter, r *http.Request, req
 	} else if !result.Duplicate {
 		h.fanoutMessage(uid, req.TopicID, req.ReplyTo, payload, result.ID)
 	}
+	if h.hub != nil {
+		h.hub.betaOps.recordChat(uid, payload, result)
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

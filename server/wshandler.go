@@ -37,6 +37,7 @@ const (
 
 // Hub maintains the set of active clients and broadcasts messages.
 type Hub struct {
+	betaOps                    *BetaOps
 	mu                         sync.RWMutex
 	clients                    map[int64]map[*Client]struct{}
 	clientsByConn              map[string]*Client
@@ -1809,6 +1810,8 @@ func (h *Hub) handlePub(client *Client, msg *MsgClientPub) {
 		}
 	}
 
+	h.betaOps.recordChat(uid, payload, result)
+
 	// Confirm to sender only after an Artifact task turn has reached the Agent queue.
 	h.SendToClient(client, &ServerMessage{
 		Ctrl: &MsgServerCtrl{
@@ -2094,6 +2097,8 @@ func (h *Hub) handleGroupPub(client *Client, msg *MsgClientPub, topic string, pa
 			return
 		}
 	}
+
+	h.betaOps.recordChat(uid, payload, result)
 
 	// Confirm to sender only after an Artifact task turn has reached the Agent queue.
 	h.SendToClient(client, &ServerMessage{

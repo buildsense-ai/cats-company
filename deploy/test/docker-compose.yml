@@ -36,6 +36,7 @@ services:
     init: true
     environment:
       OC_DB_DRIVER: "${OC_DB_DRIVER:-mysql}"
+      CATSCO_BETA_OPS_START: "${CATSCO_BETA_OPS_START:-}"
       OC_DB_DSN: "${OC_DB_DSN:?OC_DB_DSN is required}"
       OC_DB_MAX_OPEN_CONNS: "${OC_DB_MAX_OPEN_CONNS:-}"
       OC_DB_MAX_IDLE_CONNS: "${OC_DB_MAX_IDLE_CONNS:-}"
