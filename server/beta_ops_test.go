@@ -118,3 +118,21 @@ func BenchmarkBetaOpsChatHook(b *testing.B) {
 		}
 	})
 }
+
+type betaOpsNoHubMessageStore struct{ store.Store }
+
+func (betaOpsNoHubMessageStore) CreateTopic(string, string, int64) error { return nil }
+func (betaOpsNoHubMessageStore) SaveMessage(string, int64, string, string) (int64, error) {
+	return 7, nil
+}
+
+func TestBetaOpsSendMessageWithoutHub(t *testing.T) {
+	handler := NewMessageHandler(betaOpsNoHubMessageStore{}, nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/messages/send", bytes.NewBufferString(`{"topic_id":"p2p_1_2","content":"hello"}`))
+	req = req.WithContext(context.WithValue(req.Context(), uidKey, int64(1)))
+	res := httptest.NewRecorder()
+	handler.HandleSendMessage(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status=%d: %s", res.Code, res.Body)
+	}
+}
