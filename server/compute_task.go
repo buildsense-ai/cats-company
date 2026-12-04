@@ -802,7 +802,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 		InputSchema: computeTaskInputSchema(h.maxWallSeconds),
 	}
 	if rentals.allowed(uid) {
-		tool.Description = "Cats 统一算力入口。mode=ecs 按量租用佛山 7 云主机，逐台选择规格、公网带宽、使用时长和出向流量预算，支持提前退订和 SSH 凭证交接。mode=slurm 提交 Slurm 作业，旧调用省略 mode 时走 Slurm。confirm 预占积分且开始开通，仅在用户在本轮对话中明确同意正式报价后调用。" + tool.Description
+		tool.Description = "mode=ecs 按量租用佛山 7 云主机。先调用 action=catalog 查询当前可选配置，再用 preview 或 quote 询价。支持逐台配置、提前退订和 SSH 凭证交接。confirm 会预占积分并开始开通，只在用户明确同意正式报价后调用。以下是 mode=slurm 的作业操作，省略 mode 时也走 Slurm。\n" + tool.Description
 		addECSRentalInputSchema(tool.InputSchema.(map[string]any), rentals.cfg)
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

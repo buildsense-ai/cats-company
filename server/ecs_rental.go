@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,7 @@ type ecsAttachmentRecovery interface {
 type ecsRentalConfig struct {
 	Cloud              ctyunrental.Config `json:"cloud"`
 	Accounts           []int64            `json:"accounts"`
+	AllAccounts        bool               `json:"all_accounts,omitempty"`
 	MaxMachines        int                `json:"max_machines"`
 	MaxDurationSeconds int                `json:"max_duration_seconds"`
 	GraceSeconds       int                `json:"grace_seconds"`
@@ -90,10 +92,10 @@ func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, err
 	}
 	for _, uid := range cfg.Accounts {
 		if uid <= 0 {
-			return nil, errors.New("invalid ECS rental pilot account")
+			return nil, errors.New("invalid ECS rental account")
 		}
 	}
-	if len(cfg.Accounts) > 0 && (strings.TrimSpace(os.Getenv("CTYUN_AK")) == "" || strings.TrimSpace(os.Getenv("CTYUN_SK")) == "") {
+	if (cfg.AllAccounts || len(cfg.Accounts) > 0) && (strings.TrimSpace(os.Getenv("CTYUN_AK")) == "" || strings.TrimSpace(os.Getenv("CTYUN_SK")) == "") {
 		return nil, errors.New("ECS rental creation requires CTYUN_AK and CTYUN_SK")
 	}
 	if cfg.Cloud.CLIPath == "" {
@@ -113,14 +115,7 @@ func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, err
 }
 
 func (h *ECSRentalHandler) allowed(uid int64) bool {
-	if h != nil {
-		for _, allowed := range h.cfg.Accounts {
-			if uid == allowed {
-				return true
-			}
-		}
-	}
-	return false
+	return h != nil && uid > 0 && (h.cfg.AllAccounts || slices.Contains(h.cfg.Accounts, uid))
 }
 
 type ecsRentalRequest struct {
@@ -190,7 +185,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		if err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
 		}
-		return computeTaskResult(map[string]any{"mode": "ecs", "catalog": catalog, "max_machines": h.cfg.MaxMachines, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds}, "从目录选择每台机器的规格、镜像、系统盘及可选数据盘，再填写公网峰值、预计使用秒数和出向流量预算。地域、可用区、项目、VPC、子网和安全组由 Cats 配置。每台分配公网 IPv4，EIP 按出向流量计费，租约到期由 Cats 回收。")
+		return computeTaskResult(map[string]any{"mode": "ecs", "catalog": catalog, "max_machines": h.cfg.MaxMachines, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds}, "按目录选每台机器的规格、镜像和磁盘，再填写公网峰值、预计使用秒数和出向流量预算。用 preview 或 quote 查询当前价格。网络和计费模式由 Cats 配置。")
 	case "preview", "quote":
 		var request ecsRentalRequest
 		decoder := json.NewDecoder(strings.NewReader(string(args.Rental)))
