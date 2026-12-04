@@ -114,6 +114,8 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 通过 `preview` 或 `quote` 查询价格。`hourly_units` 是主机和云盘的每小时费率，逐台按预计使用时长、开通预留和 `grace_seconds` 按秒折算，再加 `traffic_units_per_gb × egress_budget_gb`，得到最高预占 `max_units`。
 
+交付后的 `status` 逐台返回 `estimated_compute_units`，按正式报价和主机开通至回收的秒数估算。出向监控有样本时返回 `observed_egress_bytes`、最近样本的窗口结束时间 `egress_observed_through`、`estimated_egress_units` 和 `estimated_units`。出向估算沿用报价预算的 1 GB = 10⁹ 字节，监控可能迟到或缺分钟，回收后保留最后一次观测。所有机器都有估算总额时，租约也返回 `estimated_units`。报价预占和正式结算走独立字段，终态以 `charged_units` 和 `released_units` 为准。
+
 回收后按天翼云 ECS、云盘和 EIP 实际应付明细结算。小时价是报价单位，账单的用量粒度由供应商按资源项决定。每台实扣受其报价上限约束，只有已交付机器参与结算，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
 
 WebSocket 使用 `compute_task_receipt`，ECS 事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。

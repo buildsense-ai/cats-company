@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"os"
 	"os/exec"
 	"regexp"
@@ -40,7 +41,7 @@ type ecsCloud interface {
 	Release(context.Context, ctyunrental.Machine, string) error
 	Gone(context.Context, *ctyunrental.Machine) (bool, error)
 	Bills(context.Context, ctyunrental.Machine, time.Time, time.Time, time.Time) (ctyunrental.Bill, error)
-	Traffic(context.Context, ctyunrental.Machine, time.Time, time.Time) (int64, error)
+	Traffic(context.Context, ctyunrental.Machine, time.Time, time.Time) (ctyunrental.TrafficUsage, error)
 }
 
 // A provider can recover attachment identities even after its instance list loses the host.
@@ -150,6 +151,7 @@ type ecsRentalMachine struct {
 	CreateUncertain  bool                 `json:"create_uncertain,omitempty"`
 	CleanupNext      bool                 `json:"cleanup_next,omitempty"`
 	LastTrafficBytes int64                `json:"last_traffic_bytes,omitempty"`
+	TrafficThrough   time.Time            `json:"traffic_through,omitzero"`
 	Reminded         bool                 `json:"reminded,omitempty"`
 	Delivered        bool                 `json:"delivered,omitempty"`
 	Billed           bool                 `json:"billed,omitempty"`
@@ -199,12 +201,12 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		}
 		if args.Action == "preview" {
 			rental.ID = ""
-			return computeTaskResult(rentalView(rental, doc), "佛山 7 ECS 试算。主机和云盘按小时费率折算秒数，另加出向流量预算。需要正式报价后才能确认。")
+			return computeTaskResult(rentalView(rental, doc, now), "佛山 7 ECS 试算。主机和云盘按小时费率折算秒数，另加出向流量预算。需要正式报价后才能确认。")
 		}
 		if err := h.store.CreateECSRentalQuote(ctx, rental); err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
 		}
-		return computeTaskResult(rentalView(rental, doc), fmt.Sprintf("佛山 7 ECS %d 台，最高预占 %s 积分。需用户确认。回收后按天翼云实际账单结算，实扣至多为预占额。", len(doc.Machines), computeCreditText(rental.MaxUnits)))
+		return computeTaskResult(rentalView(rental, doc, now), fmt.Sprintf("佛山 7 ECS %d 台，最高预占 %s 积分。需用户确认。回收后按天翼云实际账单结算，实扣至多为预占额。", len(doc.Machines), computeCreditText(rental.MaxUnits)))
 	}
 	if !ecsRentalID.MatchString(args.QuoteID) {
 		return serviceToolError("compute_task_not_found"), nil, nil
@@ -243,7 +245,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	if args.Action == "credentials" {
 		return h.credentials(*rental, doc, args.MachineIndex, now)
 	}
-	return computeTaskResult(rentalView(*rental, doc), "佛山 7 ECS 租约状态："+rental.State)
+	return computeTaskResult(rentalView(*rental, doc, now), "佛山 7 ECS 租约状态："+rental.State)
 }
 
 func ecsRandomHex(size int) (string, error) {
@@ -302,8 +304,10 @@ func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request
 	return rental, doc, err
 }
 
-func rentalView(r store.ECSRental, doc ecsRentalDocument) map[string]any {
+func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[string]any {
 	machines := make([]map[string]any, 0, len(doc.Machines))
+	terminal := r.State == store.ECSRentalSettled || r.State == store.ECSRentalFailed
+	estimates, estimatedUnits := 0, int64(0)
 	for i, m := range doc.Machines {
 		v := map[string]any{"index": i, "spec": m.Spec, "state": m.State, "max_units": m.MaxUnits, "hourly_units": m.Price.HourlyUnits, "traffic_units_per_gb": m.Price.TrafficUnitsPerGB}
 		if !m.ReadyAt.IsZero() {
@@ -312,8 +316,33 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument) map[string]any {
 		if r.ReleaseMask&(1<<i) != 0 {
 			v["release_requested"] = true
 		}
-		if m.LastTrafficBytes > 0 {
+		if m.LastTrafficBytes > 0 || !m.TrafficThrough.IsZero() {
 			v["observed_egress_bytes"] = m.LastTrafficBytes
+		}
+		if !m.TrafficThrough.IsZero() {
+			v["egress_observed_through"] = m.TrafficThrough
+		}
+		if !terminal && m.Delivered {
+			started := m.Cloud.CreatedAt
+			if started.IsZero() {
+				started = m.StartedAt
+			}
+			end := now
+			if !m.ReleasedAt.IsZero() {
+				end = m.ReleasedAt
+			}
+			if !started.IsZero() {
+				seconds := int64(max(time.Duration(0), end.Sub(started)) / time.Second)
+				compute := estimatedRentalUnits(seconds, m.Price.HourlyUnits, 3600)
+				v["estimated_compute_units"] = compute
+				if !m.TrafficThrough.IsZero() {
+					egress := estimatedRentalUnits(m.LastTrafficBytes, m.Price.TrafficUnitsPerGB, 1_000_000_000)
+					total := min(m.MaxUnits, compute+egress)
+					v["estimated_egress_units"], v["estimated_units"] = egress, total
+					estimatedUnits += total
+					estimates++
+				}
+			}
 		}
 		if m.Delivered && m.State == "ready" && r.ReleaseMask&(1<<i) == 0 {
 			v["ip"], v["port"], v["username"], v["ssh_host_key"] = m.Cloud.IP, 22, "root", m.HostKey
@@ -330,10 +359,23 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument) map[string]any {
 	if r.ID != "" {
 		out["quote_id"], out["quote_expires_at"] = r.ID, r.ExpiresAt
 	}
-	if r.State == "settled" || r.State == "failed" {
+	if terminal {
 		out["charged_units"], out["released_units"] = r.ChargedUnits, r.MaxUnits-r.ChargedUnits
+	} else if estimates > 0 && estimates == len(machines) {
+		out["estimated_units"] = estimatedUnits
 	}
 	return out
+}
+
+func estimatedRentalUnits(quantity, rate, divisor int64) int64 {
+	var units big.Int
+	units.Mul(big.NewInt(quantity), big.NewInt(rate))
+	units.Add(&units, big.NewInt(divisor-1))
+	units.Quo(&units, big.NewInt(divisor))
+	if !units.IsInt64() {
+		return maxComputeJSONInteger
+	}
+	return min(units.Int64(), maxComputeJSONInteger)
 }
 
 func (h *ECSRentalHandler) credentials(r store.ECSRental, doc ecsRentalDocument, index *int, now time.Time) (*mcp.CallToolResult, any, error) {

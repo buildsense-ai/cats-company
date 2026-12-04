@@ -164,3 +164,36 @@ func TestECSRentalAllAccountsRequiresAnAuthenticatedUID(t *testing.T) {
 		t.Fatal("allowlist and disabled deployments must retain their existing behavior")
 	}
 }
+
+func TestECSRentalViewEstimatesOnlyObservedTraffic(t *testing.T) {
+	created := time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
+	released := created.Add(2 * time.Minute)
+	lease := store.ECSRental{State: store.ECSRentalAwaitingBill, MaxUnits: 45_955_000}
+	doc := ecsRentalDocument{Machines: []ecsRentalMachine{{
+		Cloud: ctyunrental.Machine{CreatedAt: created}, StartedAt: created.Add(-time.Minute), ReleasedAt: released,
+		Delivered: true, MaxUnits: lease.MaxUnits, LastTrafficBytes: 128,
+		Price: ctyunrental.Price{HourlyUnits: 36_200_000, TrafficUnitsPerGB: 36_000_000},
+	}}}
+	view := rentalView(lease, doc, released.Add(time.Hour))
+	machine := view["machines"].([]map[string]any)[0]
+	if machine["estimated_compute_units"] != int64(1_206_667) || machine["observed_egress_bytes"] != int64(128) || view["estimated_units"] != nil || machine["estimated_egress_units"] != nil {
+		t.Fatalf("legacy view must freeze compute after release and preserve undated bytes: %+v", view)
+	}
+	doc.Machines[0].LastTrafficBytes = 0
+	doc.Machines[0].TrafficThrough = released.Add(-time.Minute)
+	view = rentalView(lease, doc, released.Add(time.Hour))
+	machine = view["machines"].([]map[string]any)[0]
+	if machine["observed_egress_bytes"] != int64(0) || machine["estimated_egress_units"] != int64(0) || view["estimated_units"] != int64(1_206_667) || machine["egress_observed_through"] != doc.Machines[0].TrafficThrough {
+		t.Fatalf("a sampled zero must be distinguishable from missing traffic: %+v", view)
+	}
+	doc.Machines[0].LastTrafficBytes = 207_461_294
+	view = rentalView(lease, doc, released.Add(time.Hour))
+	if view["estimated_units"] != int64(8_675_274) || view["charged_units"] != nil {
+		t.Fatalf("expected monitoring estimate and no actual charge: %+v", view)
+	}
+	lease.State, lease.ChargedUnits = store.ECSRentalSettled, 5_000_000
+	view = rentalView(lease, doc, released.Add(time.Hour))
+	if view["estimated_units"] != nil || view["charged_units"] != int64(5_000_000) || view["released_units"] != int64(40_955_000) {
+		t.Fatalf("expected settlement to show the actual charge and refund: %+v", view)
+	}
+}
