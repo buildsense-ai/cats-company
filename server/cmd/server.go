@@ -1660,5 +1660,6 @@ func main() {
 	log.Println("closing WebSocket connections...")
 	// hub.Shutdown()
 
+	betaOps.Shutdown(ctx)
 	log.Println("server stopped")
 }
