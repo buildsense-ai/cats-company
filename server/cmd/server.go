@@ -765,6 +765,8 @@ func main() {
 	}
 	commercialServiceCtx, commercialServiceCancel := context.WithCancel(context.Background())
 	defer commercialServiceCancel()
+	betaOps := server.StartBetaOps(commercialServiceCtx, db, envString("CATSCO_BETA_OPS_START"))
+	betaOps.Attach(hub, cloudArtifactHandler)
 	if creditExpiryLedger, ok := db.(server.ModelCreditExpiryReleaser); ok {
 		server.StartModelCreditExpiryReaper(commercialServiceCtx, creditExpiryLedger)
 	}
@@ -1019,6 +1021,7 @@ func main() {
 	mux.HandleFunc("/api/account/introspect", accountCenterHandler.HandleIntrospect)
 	mux.HandleFunc("/api/account/users/", accountCenterHandler.HandleGetUser)
 	mux.HandleFunc("/api/account/commercial-ops/overview", commercialOpsHandler.HandleOverview)
+	mux.HandleFunc("/api/account/commercial-ops/beta-ops", commercialOpsHandler.BetaOpsReadHandler(betaOps))
 	mux.HandleFunc("/api/account/commercial-ops/records", commercialOpsHandler.HandleRecords)
 	mux.HandleFunc("/api/account/commercial-ops/plans", commercialOpsHandler.HandlePlans)
 	mux.HandleFunc("/api/account/commercial-ops/invites", commercialOpsHandler.HandleInvites)
@@ -1067,6 +1070,13 @@ func main() {
 	deviceConnectorUploadAuth := server.DeviceConnectorUploadAuthWithDB(db, hub)
 	jwtAuthWithDB := server.JWTAuthMiddlewareWithDB(db)
 	ownerAuthWithDB := server.OwnerMiddlewareWithDB(db)
+	betaOpsIPLimit := httpLimiter.LimitIP(server.HTTPRateLimitConfig{
+		Name: "beta-ops-pages-ip", Limit: 180, Window: time.Minute, Burst: 40,
+	})
+	betaOpsUserLimit := httpLimiter.LimitUser(server.HTTPRateLimitConfig{
+		Name: "beta-ops-pages-user", Limit: 30, Window: time.Minute, Burst: 12,
+	})
+	mux.HandleFunc("/api/beta-ops/page-events", chainHTTP(betaOps.HandlePageEvents, betaOpsIPLimit, ownerAuthWithDB, betaOpsUserLimit))
 	mux.HandleFunc("/api/user-referrals", ownerAuthWithDB(userHandler.HandleUserReferrals))
 	mux.HandleFunc("/api/user-referrals/codes", ownerAuthWithDB(userHandler.HandleUserReferrals))
 	mux.HandleFunc("/api/user-referrals/onboarding", ownerAuthWithDB(userHandler.HandleUserReferrals))

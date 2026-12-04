@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import { createComposerQueueStore } from '../widgets/composer-queue';
+import { trackBetaOpsClick, useBetaOpsPage } from '../utils/beta-ops';
 import { createPortal, flushSync } from 'react-dom';
 import { api, resolveMediaURL, setToken, getToken, getAuthRevision, isCurrentAuthSession, getPushCleanupRegistrationIDs, connectWS, reconnectWS, disconnectWS, sendWSActiveTopic, sendWSPageFocus, sendWSPageVisibility } from '../api';
 import { enqueuePushOperation } from '../utils/push-operation';
@@ -423,6 +424,8 @@ function TinodeWebApp({ location }) {
   const [activeTab, setActiveTab] = useState(TABS.CHATS);
   const [activeView, setActiveView] = useState('chats');
   const libraryOpen = activeView === 'apps' || activeView === 'skillhub';
+  const betaLibrarySurface = libraryOpen ? (activeView === 'apps' ? 'apps' : 'skills') : null;
+  useBetaOpsPage(betaLibrarySurface, viewerUid);
   const [libraryTourStep, setLibraryTourStep] = useState(null);
   const appsTabGuideRef = useRef(null);
   useEffect(() => {
@@ -2148,7 +2151,11 @@ function TinodeWebApp({ location }) {
           {/* A view owns its loading handoff; navigation must retire that region. */}
           <div key={libraryOpen ? 'library' : activeView} data-loading-region="" className="v3-main-content">
             {libraryOpen ? (
-              <section className="cc-library-workspace" aria-labelledby="cc-library-title">
+              <section className="cc-library-workspace" aria-labelledby="cc-library-title" onClickCapture={(event) => {
+                const tab = event.target.closest?.('[role="tab"]')?.id;
+                const surface = tab === 'cc-library-apps-tab' ? 'apps' : tab === 'cc-library-skills-tab' ? 'skills' : betaLibrarySurface;
+                trackBetaOpsClick(event, surface);
+              }}>
                 <header className="cc-library-header" data-library-view={activeView}>
                   {libraryTourStep ? <div className="cc-first-visit-library-title">
                     <button type="button" className="cc-first-visit-trigger" aria-label="返回工作台" title="返回工作台" onClick={returnFromLibrary}><ArrowLeft size={18} aria-hidden="true" /></button>

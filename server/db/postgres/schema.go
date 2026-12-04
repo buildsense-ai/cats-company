@@ -270,6 +270,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		migrateComputeTaskSettle,
 		createUserReferralCodesTable,
 		addCommercialOrderTierSnapshot,
+		createBetaOpsSchema,
 		// Cats 算力任务终态回执收件箱（migration 000085）：quote_id 唯一引用
 		// compute_tasks，一个任务至多一份回执。必须排在 083 之后（外键指向
 		// compute_tasks）；与 service_run_receipts 是两条独立链路。

@@ -65,6 +65,7 @@ func deliverInboundChannelMessageToAgent(db store.Store, hub *Hub, actorUID, age
 		return fmt.Errorf("save inbound %s message: %w", source, err)
 	}
 	if !result.Duplicate && hub != nil {
+		hub.betaOps.recordChat(conversationUID, payload, result)
 		hub.recordChannelInboundReplyRoute(topicID, conversationUID, binding)
 		hub.fanoutNormalizedMessage(conversationUID, topicID, 0, payload, result.ID, nil)
 	}
@@ -128,6 +129,7 @@ func deliverInboundChannelMessageToGroupWithTrigger(db store.Store, hub *Hub, ac
 	}
 	if !result.Duplicate && hub != nil {
 		if triggerBots {
+			hub.betaOps.recordChat(actorUID, payload, result)
 			hub.fanoutNormalizedMessage(actorUID, binding.TopicID, 0, payload, result.ID, nil)
 		} else {
 			hub.fanoutNormalizedGroupMessageToHumans(actorUID, binding.TopicID, payload, result.ID)
