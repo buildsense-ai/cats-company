@@ -235,3 +235,19 @@ func TestRentalCatalogRefreshesApprovedPublicImages(t *testing.T) {
 		t.Fatal("spec validation must use the refreshed minimum disk size and cached catalog")
 	}
 }
+
+func TestRentalTrafficUsesMinuteEndAndKeepsZeroSamples(t *testing.T) {
+	from := time.Unix(1796361421, 0).UTC()
+	through := time.Unix(1796361540, 0).UTC()
+	const response = `{"statusCode":800,"returnObj":{"itemList":[{"itemName":"egress_throughput","itemUnit":"Byte","dimensions":[{"name":"instance","value":"192.0.2.1"}],"itemData":[{"timestamp":1796361420,"value":9000},{"timestamp":1796361480,"value":16},{"timestamp":1796361480,"value":16},{"timestamp":1796361540000,"value":0}]}]}}`
+	c := Client{cfg: Config{ProjectID: "test"}, run: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		if !slices.Contains(args, "QueryMonitorHistoryMetricData") || !slices.Contains(args, "1796361420") {
+			t.Fatalf("unexpected traffic query: %q", args)
+		}
+		return []byte(response), nil, nil
+	}}
+	usage, err := c.Traffic(context.Background(), Machine{IP: "192.0.2.1"}, from, through)
+	if err != nil || usage.Bytes != 16 || !usage.Through.Equal(through) {
+		t.Fatalf("expected one chargeable sample and the latest zero sample's timestamp, got %+v, %v", usage, err)
+	}
+}

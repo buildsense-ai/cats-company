@@ -276,17 +276,23 @@ func billTime(text string) time.Time {
 	return time.Time{}
 }
 
-func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (int64, error) {
+type TrafficUsage struct {
+	Bytes   int64
+	Through time.Time
+}
+
+func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (TrafficUsage, error) {
+	var usage TrafficUsage
 	ip, err := netip.ParseAddr(m.IP)
 	if err != nil || !ip.Is4() || from.IsZero() || to.Before(from) {
-		return 0, errors.New("ctyun rental invalid traffic query")
+		return usage, errors.New("ctyun rental invalid traffic query")
 	}
 	if to.Equal(from) {
-		return 0, nil
+		return usage, nil
 	}
 	projectID := firstNonempty(m.ProjectID, c.cfg.ProjectID)
 	if projectID != c.cfg.ProjectID {
-		return 0, errors.New("ctyun rental unexpected monitoring project")
+		return usage, errors.New("ctyun rental unexpected monitoring project")
 	}
 	const metric = "egress_throughput"
 	const period = time.Minute
@@ -312,10 +318,11 @@ func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (in
 		"--fun", "sum", "--period", "60", "--projectIDList", jsonArg([]string{projectID}),
 		"--startTime", strconv.FormatInt(start, 10), "--endTime", strconv.FormatInt(end, 10))
 	if err != nil {
-		return 0, err
+		return usage, err
 	}
 	seen := make(map[int64]*big.Rat)
 	total := new(big.Rat)
+	var latest int64
 	for _, item := range result.Items {
 		if item.Name != metric {
 			continue
@@ -332,39 +339,42 @@ func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (in
 			continue
 		}
 		if item.Unit != "B" && !strings.EqualFold(item.Unit, "Byte") && !strings.EqualFold(item.Unit, "Bytes") {
-			return 0, errors.New("ctyun rental unexpected egress traffic unit")
+			return usage, errors.New("ctyun rental unexpected egress traffic unit")
 		}
 		for _, sample := range item.Data {
 			stamp, err := strconv.ParseInt(stringValue(sample.Timestamp), 10, 64)
 			if err != nil {
-				return 0, errors.New("ctyun rental invalid egress sample timestamp")
+				return usage, errors.New("ctyun rental invalid egress sample timestamp")
 			}
 			if stamp >= 1_000_000_000_000 {
 				stamp /= 1000
 			}
-			if stamp < start || stamp > end {
+			// Historical timestamps mark the end of each minute. The bucket
+			// ending at start precedes this rental's monitoring window.
+			if stamp <= start || stamp > end {
 				continue
 			}
 			value, ok := decimal(sample.Value)
 			if !ok || value.Sign() < 0 {
-				return 0, errors.New("ctyun rental invalid egress sample value")
+				return usage, errors.New("ctyun rental invalid egress sample value")
 			}
 			if previous := seen[stamp]; previous != nil {
 				if previous.Cmp(value) != 0 {
-					return 0, errors.New("ctyun rental conflicting egress samples")
+					return usage, errors.New("ctyun rental conflicting egress samples")
 				}
 				continue
 			}
 			seen[stamp] = value
+			latest = max(latest, stamp)
 			total.Add(total, value)
 		}
 	}
 	if len(seen) == 0 {
-		return 0, errors.New("ctyun rental egress samples are not available yet")
+		return usage, errors.New("ctyun rental egress samples are not available yet")
 	}
 	bytes, ok := scaleUp(total, 1)
 	if !ok {
-		return 0, errors.New("ctyun rental egress byte count exceeds supported range")
+		return usage, errors.New("ctyun rental egress byte count exceeds supported range")
 	}
-	return bytes, nil
+	return TrafficUsage{Bytes: bytes, Through: time.Unix(latest, 0).UTC()}, nil
 }

@@ -305,11 +305,13 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 	case "ready":
 		m.NextCheck = now.Add(ecsTrafficInterval)
-		bytes, err := h.cloud.Traffic(ctx, m.Cloud, m.StartedAt, now)
+		usage, err := h.cloud.Traffic(ctx, m.Cloud, m.StartedAt, now)
 		if err != nil {
 			return
 		}
-		m.LastTrafficBytes = max(m.LastTrafficBytes, bytes)
+		if usage.Bytes >= m.LastTrafficBytes && !usage.Through.Before(m.TrafficThrough) {
+			m.LastTrafficBytes, m.TrafficThrough = usage.Bytes, usage.Through
+		}
 		if m.LastTrafficBytes >= m.Spec.EgressBudgetGB*1_000_000_000 {
 			m.State, m.NextCheck, m.Ciphertext = "releasing", now, ""
 			m.Problem = "供应商监控显示出向流量达到预估预算，开始回收。"
