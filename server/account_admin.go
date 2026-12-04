@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"net"
@@ -15,9 +16,8 @@ import (
 //go:embed account_admin.html
 var accountAdminAssets embed.FS
 
-// AccountAdminHandler exposes a tiny local-only operator UI for the account
-// center. It intentionally lives outside /api so public nginx routes do not
-// expose it.
+// AccountAdminHandler serves account operations over the SSH-only routes and
+// the explicitly authorized Relay portal routes.
 type AccountAdminHandler struct {
 	users                    AccountAdminUserLookup
 	services                 AccountServiceVerifier
@@ -140,7 +140,7 @@ func (h *AccountAdminHandler) HandlePage(w http.ResponseWriter, r *http.Request)
 		writeAccountAdminJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	if !h.requireLocal(w, r) {
+	if !h.requireAccountAdminAccess(w, r) {
 		return
 	}
 
@@ -148,6 +148,10 @@ func (h *AccountAdminHandler) HandlePage(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeAccountAdminJSON(w, http.StatusInternalServerError, map[string]string{"error": "admin page unavailable"})
 		return
+	}
+	if isAccountAdminPortal(r) {
+		body = bytes.Replace(body, []byte(`<body data-admin-base="/local/account-admin">`),
+			[]byte(`<body data-admin-base="`+AccountAdminPortalPath+`" data-embedded>`), 1)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -160,7 +164,7 @@ func (h *AccountAdminHandler) HandleUserLookup(w http.ResponseWriter, r *http.Re
 		writeAccountAdminJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	if !h.requireLocal(w, r) {
+	if !h.requireAccountAdminAccess(w, r) {
 		return
 	}
 
@@ -190,7 +194,7 @@ func (h *AccountAdminHandler) HandleUserList(w http.ResponseWriter, r *http.Requ
 		writeAccountAdminJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	if !h.requireLocal(w, r) {
+	if !h.requireAccountAdminAccess(w, r) {
 		return
 	}
 
@@ -268,7 +272,7 @@ func (h *AccountAdminHandler) HandleUserState(w http.ResponseWriter, r *http.Req
 		writeAccountAdminJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	if !h.requireLocal(w, r) {
+	if !h.requireAccountAdminAccess(w, r) {
 		return
 	}
 
@@ -412,7 +416,7 @@ func accountAdminTotalPages(count, pageSize int) int {
 }
 
 func (h *AccountAdminHandler) HandleServices(w http.ResponseWriter, r *http.Request) {
-	if !h.requireLocal(w, r) {
+	if !h.requireAccountAdminAccess(w, r) {
 		return
 	}
 	if h.serviceStore == nil {
@@ -435,7 +439,7 @@ func (h *AccountAdminHandler) HandleRevokeService(w http.ResponseWriter, r *http
 		writeAccountAdminJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	if !h.requireLocal(w, r) {
+	if !h.requireAccountAdminAccess(w, r) {
 		return
 	}
 	if h.serviceStore == nil {
@@ -521,6 +525,10 @@ func (h *AccountAdminHandler) handleCreateService(w http.ResponseWriter, r *http
 		},
 		"token": token,
 	})
+}
+
+func (h *AccountAdminHandler) requireAccountAdminAccess(w http.ResponseWriter, r *http.Request) bool {
+	return isAccountAdminPortal(r) || h.requireLocal(w, r)
 }
 
 func (h *AccountAdminHandler) requireLocal(w http.ResponseWriter, r *http.Request) bool {

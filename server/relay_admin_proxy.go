@@ -373,6 +373,11 @@ func relayAdminSanitizedQuery(rawQuery string) string {
 // relayAdminRewriteBody rewrites absolute /local/ references to the proxy
 // prefix so iframe fetches and links keep going through the guarded proxy.
 func relayAdminRewriteBody(body []byte) []byte {
+	// The standalone Relay page links to the SSH tunnel in a new tab. Inside
+	// the sandboxed Cats panel, open the guarded same-origin route in this frame.
+	body = bytes.ReplaceAll(body,
+		[]byte(`href="http://127.0.0.1:26061/local/account-admin" target="_blank" rel="noreferrer"`),
+		[]byte(`href="`+AccountAdminPortalPath+`"`))
 	return bytes.ReplaceAll(body, []byte(`/local/`), []byte(relayAdminRewritePrefix+`/local/`))
 }
 
