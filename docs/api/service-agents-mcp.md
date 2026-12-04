@@ -99,9 +99,22 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `credentials` | 用 `quote_id` 读取交付中的公网 IPv4、SSH 主机指纹、`root` 和逐台随机密码，可指定零基 `machine_index` |
 | `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
 
-`rental.machines` 逐台填写 `flavor`、`image_id`、`disk_type`、`disk_gib`、`bandwidth_mbps`、`duration_seconds`、`egress_budget_gb`，并可提供 `data_disks`，每项含 `type` 和 `gib`。`rental.allow_partial` 缺省为 `false`，整单就绪后交付。设为 `true` 时逐台交付，只向用户结算已交付的机器。
+先调用 `catalog` 获取当前可报价选项，再按 `rental.machines[]` 逐台配置。单个订单可混选规格、磁盘、带宽和租期。
 
-预计使用时长从交付开始计算，`due_at` 到点提醒，`hard_deadline` 是最晚开始回收的时间。公网峰值由 `bandwidth_mbps` 控制，出向监控有采样延迟。回收后如供应商账单仍不齐全，状态为 `awaiting_bill`。实扣积分经供应商账单换算后受报价上限约束，未用预占原路退回。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
+| 字段 | Agent 可选内容 |
+| --- | --- |
+| `flavor`、`image_id` | 目录里的实例规格和镜像 |
+| `disk_type`、`disk_gib` | 目录里的系统盘类型与容量 |
+| `data_disks` | 可选数据盘，每块指定 `type` 和 `gib` |
+| `bandwidth_mbps` | 公网峰值 Mbps，控制传输速率 |
+| `duration_seconds` | 预计使用秒数，从该机器交付起算。到 `due_at` 提醒，到 `hard_deadline` 开始回收 |
+| `egress_budget_gb` | 单台出向预算，用于试算及巡检。监控采样有延迟，实际流量可能先超过预算 |
+
+`rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。佛山 7 的地域、可用区、云账号、项目、VPC、子网和安全组由 Cats 配置。平台按量开通，每台自动分配公网 IPv4，EIP 选择出向流量计费。工具以表中字段为准，其他天翼云 CLI 参数不可透传。
+
+`hourly_units` 是主机和云盘的每小时询价费率。`preview` 和 `quote` 逐台以此费率按秒折算，预留最多 240 秒开通时间与 `grace_seconds` 宽限时间，再加 `traffic_units_per_gb × egress_budget_gb`，得到最高预占 `max_units`。例如，主机和磁盘询价 `¥0.362/小时` 时，10 分钟使用时长对应 `¥0.06033`，约 `6.03` 积分。正式预占还包含开通、宽限和流量预算。
+
+回收后按天翼云 ECS、云盘和 EIP 实际应付明细结算。小时价是报价单位，账单的用量粒度由供应商按资源项决定。每台实扣受其报价上限约束，只有已交付机器参与结算，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
 
 WebSocket 使用 `compute_task_receipt`，ECS 事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。
 
