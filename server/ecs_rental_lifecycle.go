@@ -366,12 +366,16 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 }
 
 func (h *ECSRentalHandler) observeRentalTraffic(ctx context.Context, m *ecsRentalMachine, now time.Time) bool {
-	usage, err := h.cloud.Traffic(ctx, m.Cloud, m.StartedAt, now)
-	if err != nil {
+	if m.ReadyAt.IsZero() {
 		return false
 	}
-	if usage.Bytes >= m.LastTrafficBytes && !usage.Through.Before(m.TrafficThrough) {
-		m.LastTrafficBytes, m.TrafficThrough = usage.Bytes, usage.Through
+	usage, err := h.cloud.Traffic(ctx, m.Cloud, m.ReadyAt, now)
+	if err != nil || usage.Through.IsZero() {
+		return false
+	}
+	// The first verified sample replaces any estimate from the old IP-only window.
+	if !m.TrafficVerified || (usage.Bytes >= m.LastTrafficBytes && !usage.Through.Before(m.TrafficThrough)) {
+		m.LastTrafficBytes, m.TrafficThrough, m.TrafficVerified = usage.Bytes, usage.Through, true
 	}
 	return true
 }

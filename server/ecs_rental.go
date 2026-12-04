@@ -152,6 +152,7 @@ type ecsRentalMachine struct {
 	CleanupNext      bool                 `json:"cleanup_next,omitempty"`
 	LastTrafficBytes int64                `json:"last_traffic_bytes,omitempty"`
 	TrafficThrough   time.Time            `json:"traffic_through,omitzero"`
+	TrafficVerified  bool                 `json:"traffic_verified,omitempty"`
 	Reminded         bool                 `json:"reminded,omitempty"`
 	Delivered        bool                 `json:"delivered,omitempty"`
 	Billed           bool                 `json:"billed,omitempty"`
@@ -318,10 +319,9 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 		if r.ReleaseMask&(1<<i) != 0 {
 			v["release_requested"] = true
 		}
-		if m.LastTrafficBytes > 0 || !m.TrafficThrough.IsZero() {
+		trafficObserved := m.TrafficVerified && !m.TrafficThrough.IsZero()
+		if trafficObserved {
 			v["observed_egress_bytes"] = m.LastTrafficBytes
-		}
-		if !m.TrafficThrough.IsZero() {
 			v["egress_observed_through"] = m.TrafficThrough
 		}
 		if !terminal && m.Delivered {
@@ -337,7 +337,7 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 				seconds := int64(max(time.Duration(0), end.Sub(started)) / time.Second)
 				compute := estimatedRentalUnits(seconds, m.Price.HourlyUnits, 3600)
 				v["estimated_compute_units"] = compute
-				if !m.TrafficThrough.IsZero() {
+				if trafficObserved {
 					egress := estimatedRentalUnits(m.LastTrafficBytes, m.Price.TrafficUnitsPerGB, 1_000_000_000)
 					total := min(m.MaxUnits, compute+egress)
 					v["estimated_egress_units"], v["estimated_units"] = egress, total

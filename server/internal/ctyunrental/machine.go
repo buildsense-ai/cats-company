@@ -263,6 +263,11 @@ type eipDetail struct {
 	ResourceID    string `json:"resourceID"`
 }
 
+func (eip eipDetail) boundTo(m Machine) bool {
+	return eip.AssociationID != "" && (eip.AssociationID == m.ID || slices.Contains(m.NetworkCardIDs, eip.AssociationID)) ||
+		eip.PortID != "" && slices.Contains(m.NetworkCardIDs, eip.PortID)
+}
+
 type diskDetail struct {
 	ID           string            `json:"diskID"`
 	ResourceID   string            `json:"resourceID"`
@@ -396,9 +401,7 @@ func (c *Client) findEIP(ctx context.Context, item Machine) (eipDetail, error) {
 			if eip.Address != item.IP || eip.ID == "" || (item.EIPID != "" && eip.ID != item.EIPID) {
 				continue
 			}
-			boundToInstance := eip.AssociationID == item.ID ||
-				(eip.AssociationID != "" && slices.Contains(item.NetworkCardIDs, eip.AssociationID)) ||
-				(eip.PortID != "" && slices.Contains(item.NetworkCardIDs, eip.PortID))
+			boundToInstance := eip.boundTo(item)
 			if !boundToInstance && item.EIPID == eip.ID && (eip.AssociationID != "" || eip.PortID != "") && len(item.NetworkCardIDs) == 0 {
 				// The instance returned this exact EIP ID but omitted its NIC list.
 				boundToInstance = true

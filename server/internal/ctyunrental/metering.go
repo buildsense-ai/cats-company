@@ -284,11 +284,8 @@ type TrafficUsage struct {
 func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (TrafficUsage, error) {
 	var usage TrafficUsage
 	ip, err := netip.ParseAddr(m.IP)
-	if err != nil || !ip.Is4() || from.IsZero() || to.Before(from) {
+	if err != nil || !ip.Is4() || m.ID == "" || m.EIPID == "" || m.EIPResourceID == "" || from.IsZero() || to.Before(from) {
 		return usage, errors.New("ctyun rental invalid traffic query")
-	}
-	if to.Equal(from) {
-		return usage, nil
 	}
 	projectID := firstNonempty(m.ProjectID, c.cfg.ProjectID)
 	if projectID != c.cfg.ProjectID {
@@ -296,8 +293,16 @@ func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (Tr
 	}
 	const metric = "egress_throughput"
 	const period = time.Minute
-	start := from.Truncate(period).Unix()
-	end := to.Unix()
+	// The provider's IP series can contain samples from the previous allocation.
+	// Query only buckets wholly within the verified rental window.
+	start := from.Truncate(period)
+	if start.Before(from) {
+		start = start.Add(period)
+	}
+	if to.Before(start.Add(period)) {
+		return usage, nil
+	}
+	firstEnd, end := start.Add(period).Unix(), to.Unix()
 	var result struct {
 		Items []struct {
 			Name       string `json:"itemName"`
@@ -316,7 +321,7 @@ func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (Tr
 	err = c.call(ctx, "cm", "QueryMonitorHistoryMetricData", &result, "--regionID", c.cfg.RegionID,
 		"--service", "ippool", "--dimension", "fip", "--dimensions", jsonArg(dimensions), "--itemNameList", jsonArg([]string{metric}),
 		"--fun", "sum", "--period", "60", "--projectIDList", jsonArg([]string{projectID}),
-		"--startTime", strconv.FormatInt(start, 10), "--endTime", strconv.FormatInt(end, 10))
+		"--startTime", strconv.FormatInt(start.Unix(), 10), "--endTime", strconv.FormatInt(end, 10))
 	if err != nil {
 		return usage, err
 	}
@@ -349,9 +354,7 @@ func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (Tr
 			if stamp >= 1_000_000_000_000 {
 				stamp /= 1000
 			}
-			// Historical timestamps mark the end of each minute. The bucket
-			// ending at start precedes this rental's monitoring window.
-			if stamp <= start || stamp > end {
+			if stamp < firstEnd || stamp > end {
 				continue
 			}
 			value, ok := decimal(sample.Value)
@@ -375,6 +378,16 @@ func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (Tr
 	bytes, ok := scaleUp(total, 1)
 	if !ok {
 		return usage, errors.New("ctyun rental egress byte count exceeds supported range")
+	}
+	// Recheck after reading the IP series so a concurrent release cannot make
+	// a replacement allocation's samples eligible for the old rental.
+	var eip eipDetail
+	if err := c.call(ctx, "eip", "ShowEip", &eip, "--regionID", c.cfg.RegionID, "--eipID", m.EIPID); err != nil {
+		return usage, err
+	}
+	if eip.ID != m.EIPID || eip.Address != ip.String() ||
+		(eip.ResourceID != "" && eip.ResourceID != m.EIPResourceID) || !eip.boundTo(m) {
+		return usage, errors.New("ctyun rental monitoring EIP binding changed")
 	}
 	return TrafficUsage{Bytes: bytes, Through: time.Unix(latest, 0).UTC()}, nil
 }

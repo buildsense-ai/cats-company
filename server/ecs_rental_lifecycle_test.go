@@ -33,6 +33,7 @@ type ecsLifecycleCloud struct {
 	trafficErr    error
 	trafficCalls  int
 	trafficExpiry time.Time
+	trafficFrom   time.Time
 }
 
 func (c *ecsLifecycleCloud) Gone(context.Context, *ctyunrental.Machine) (bool, error) {
@@ -44,7 +45,8 @@ func (c *ecsLifecycleCloud) Release(context.Context, ctyunrental.Machine, string
 	return nil
 }
 
-func (c *ecsLifecycleCloud) Traffic(ctx context.Context, _ ctyunrental.Machine, _, _ time.Time) (ctyunrental.TrafficUsage, error) {
+func (c *ecsLifecycleCloud) Traffic(ctx context.Context, _ ctyunrental.Machine, from, _ time.Time) (ctyunrental.TrafficUsage, error) {
+	c.trafficFrom = from
 	c.trafficCalls++
 	c.trafficExpiry, _ = ctx.Deadline()
 	return c.traffic, c.trafficErr
@@ -95,7 +97,7 @@ func TestECSRentalWaitsForCompleteBillAndCapsCharge(t *testing.T) {
 	if cloud.releases != 0 || cloud.trafficCalls != 1 || doc.Machines[0].Ciphertext != "" || st.current.State != store.ECSRentalReleasing {
 		t.Fatal("release must revoke credentials and save the final observation before unsubscribing")
 	}
-	if m := doc.Machines[0]; !m.ReleaseTrafficChecked || m.LastTrafficBytes != cloud.traffic.Bytes || !m.TrafficThrough.Equal(cloud.traffic.Through) {
+	if m := doc.Machines[0]; !m.ReleaseTrafficChecked || !m.TrafficVerified || !cloud.trafficFrom.Equal(m.ReadyAt) || m.LastTrafficBytes != cloud.traffic.Bytes || !m.TrafficThrough.Equal(cloud.traffic.Through) {
 		t.Fatalf("final traffic was not persisted: %+v", m)
 	}
 	advance(st.next)
@@ -131,9 +133,9 @@ func TestECSRentalReleaseProceedsWhenTrafficQueryTimesOut(t *testing.T) {
 	cloud := &ecsLifecycleCloud{trafficErr: context.DeadlineExceeded}
 	h := &ECSRentalHandler{cloud: cloud}
 	m := ecsRentalMachine{
-		State: "releasing", Delivered: true, StartedAt: now.Add(-3 * time.Minute),
+		State: "releasing", Delivered: true, StartedAt: now.Add(-4 * time.Minute), ReadyAt: now.Add(-3 * time.Minute),
 		Cloud:            ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}},
-		LastTrafficBytes: 1680, TrafficThrough: sampleTime,
+		LastTrafficBytes: 1680, TrafficThrough: sampleTime, TrafficVerified: true,
 	}
 	ctx := context.Background()
 	h.advanceMachine(ctx, 38, &m, now)
@@ -143,6 +145,23 @@ func TestECSRentalReleaseProceedsWhenTrafficQueryTimesOut(t *testing.T) {
 	h.advanceMachine(ctx, 38, &m, m.NextCheck)
 	if cloud.releases != 1 || cloud.trafficCalls != 1 || m.LastTrafficBytes != 1680 || !m.TrafficThrough.Equal(sampleTime) {
 		t.Fatal("a failed final sample must preserve the prior observation and allow release")
+	}
+}
+
+func TestECSRentalReplacesLegacyTrafficBeforeEnforcingBudget(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	cloud := &ecsLifecycleCloud{traffic: ctyunrental.TrafficUsage{Bytes: 16, Through: now}}
+	h := &ECSRentalHandler{cloud: cloud}
+	m := ecsRentalMachine{State: "ready", Delivered: true, StartedAt: now.Add(-5 * time.Minute), ReadyAt: now.Add(-3 * time.Minute),
+		Spec: ecsRentalMachineSpec{EgressBudgetGB: 1}, LastTrafficBytes: 2_000_000_000, TrafficThrough: now.Add(-time.Minute)}
+	h.advanceMachine(t.Context(), 38, &m, now)
+	if m.State != "ready" || !m.TrafficVerified || m.LastTrafficBytes != 16 || !cloud.trafficFrom.Equal(m.ReadyAt) {
+		t.Fatalf("old IP-only estimate influenced the verified rental budget: %+v", m)
+	}
+	cloud.traffic = ctyunrental.TrafficUsage{Bytes: 1_000_000_000, Through: now.Add(time.Minute)}
+	h.advanceMachine(t.Context(), 38, &m, now.Add(time.Minute))
+	if m.State != "releasing" {
+		t.Fatalf("verified traffic reaching the budget did not start reclamation: %+v", m)
 	}
 }
 
@@ -210,16 +229,17 @@ func TestECSRentalViewEstimatesOnlyObservedTraffic(t *testing.T) {
 	lease := store.ECSRental{State: store.ECSRentalAwaitingBill, MaxUnits: 45_955_000}
 	doc := ecsRentalDocument{Machines: []ecsRentalMachine{{
 		Cloud: ctyunrental.Machine{CreatedAt: created}, StartedAt: created.Add(-time.Minute), ReleasedAt: released,
-		Delivered: true, MaxUnits: lease.MaxUnits, LastTrafficBytes: 128,
+		Delivered: true, MaxUnits: lease.MaxUnits, LastTrafficBytes: 128, TrafficThrough: released,
 		Price: ctyunrental.Price{HourlyUnits: 36_200_000, TrafficUnitsPerGB: 36_000_000},
 	}}}
 	view := rentalView(lease, doc, released.Add(time.Hour))
 	machine := view["machines"].([]map[string]any)[0]
-	if machine["estimated_compute_units"] != int64(1_206_667) || machine["observed_egress_bytes"] != int64(128) || view["estimated_units"] != nil || machine["estimated_egress_units"] != nil {
-		t.Fatalf("legacy view must freeze compute after release and preserve undated bytes: %+v", view)
+	if machine["estimated_compute_units"] != int64(1_206_667) || machine["observed_egress_bytes"] != nil || view["estimated_units"] != nil || machine["estimated_egress_units"] != nil {
+		t.Fatalf("legacy view must freeze compute after release and omit unverified traffic: %+v", view)
 	}
 	doc.Machines[0].LastTrafficBytes = 0
 	doc.Machines[0].TrafficThrough = released.Add(-time.Minute)
+	doc.Machines[0].TrafficVerified = true
 	view = rentalView(lease, doc, released.Add(time.Hour))
 	machine = view["machines"].([]map[string]any)[0]
 	if machine["observed_egress_bytes"] != int64(0) || machine["estimated_egress_units"] != int64(0) || view["estimated_units"] != int64(1_206_667) || machine["egress_observed_through"] != doc.Machines[0].TrafficThrough {
