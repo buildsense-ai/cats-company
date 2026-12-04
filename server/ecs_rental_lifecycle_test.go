@@ -31,7 +31,7 @@ type ecsLifecycleCloud struct {
 	releases     int
 }
 
-func (c *ecsLifecycleCloud) Gone(context.Context, ctyunrental.Machine) (bool, error) {
+func (c *ecsLifecycleCloud) Gone(context.Context, *ctyunrental.Machine) (bool, error) {
 	return c.resourceGone, nil
 }
 
@@ -53,7 +53,7 @@ func TestECSRentalWaitsForCompleteBillAndCapsCharge(t *testing.T) {
 	cloud := &ecsLifecycleCloud{}
 	h := &ECSRentalHandler{store: st, cloud: cloud}
 	writeRentalTestDocument(t, st, ecsRentalDocument{AllowPartial: true, GraceSeconds: 30, Machines: []ecsRentalMachine{
-		{Name: "cats-rent-test-1", State: "verified", Spec: ecsRentalMachineSpec{DurationSeconds: 60}, Ciphertext: "test-secret", MaxUnits: 12_000_000},
+		{Name: "cats-rent-test-1", State: "verified", Spec: ecsRentalMachineSpec{DurationSeconds: 60}, Ciphertext: "test-secret", MaxUnits: 12_000_000, Cloud: ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}}},
 		{Name: "cats-rent-test-2", State: "done", Billed: true, MaxUnits: 9_000_000},
 	}})
 	advance := func(at time.Time) ecsRentalDocument {
@@ -114,7 +114,7 @@ func TestECSRentalFullOrderFailureDoesNotDeliverOrCharge(t *testing.T) {
 		MachineCount: 2, MaxUnits: 20_000_000, ConfirmedAt: now,
 	}}
 	writeRentalTestDocument(t, st, ecsRentalDocument{Machines: []ecsRentalMachine{
-		{State: "verified", Ciphertext: "test-secret", MaxUnits: 10_000_000},
+		{State: "verified", Ciphertext: "test-secret", MaxUnits: 10_000_000, Cloud: ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}}},
 		{State: "done", Billed: true, MaxUnits: 10_000_000},
 	}})
 	h := &ECSRentalHandler{store: st, cloud: &ecsLifecycleCloud{resourceGone: true}}
@@ -135,5 +135,21 @@ func writeRentalTestDocument(t *testing.T, st *ecsLifecycleStore, doc ecsRentalD
 	st.current.Document, err = json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestECSRentalMergesPartialAttachmentDiscovery(t *testing.T) {
+	m := ecsRentalMachine{Name: "rental", Spec: ecsRentalMachineSpec{Spec: ctyunrental.Spec{SystemDiskType: "SAS", SystemDiskGB: 40, DataDisks: []ctyunrental.DiskSpec{{Type: "SSD", SizeGB: 20}}}}}
+	first := ctyunrental.Machine{ID: "vm", Name: m.Name, ResourceID: "compute", IP: "192.0.2.1", EIPID: "eip", EIPResourceID: "network", Disks: []ctyunrental.Disk{{ID: "system", Packaged: true, System: true, Type: "SAS", SizeGB: 40}}}
+	if !mergeRentalDiscovery(&m, first) || rentalAttachmentInventory(m) {
+		t.Fatal("incomplete inventory was accepted or could not be recorded")
+	}
+	second := ctyunrental.Machine{ID: "vm", Name: m.Name, Disks: []ctyunrental.Disk{{ID: "data", ResourceID: "volume", Type: "SSD", SizeGB: 20}}}
+	if !mergeRentalDiscovery(&m, second) || !rentalAttachmentInventory(m) || m.Cloud.IP != first.IP {
+		t.Fatalf("partial discovery lost evidence: %+v", m.Cloud)
+	}
+	second.Disks[0].ResourceID = "another-volume"
+	if mergeRentalDiscovery(&m, second) || m.Cloud.Disks[1].ResourceID != "volume" {
+		t.Fatal("conflicting billing identity replaced an established attachment")
 	}
 }

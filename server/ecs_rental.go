@@ -37,9 +37,14 @@ type ecsCloud interface {
 	Create(context.Context, ctyunrental.Spec, string, string, string, string) (ctyunrental.Order, error)
 	Find(context.Context, string) (ctyunrental.Machine, error)
 	Release(context.Context, ctyunrental.Machine, string) error
-	Gone(context.Context, ctyunrental.Machine) (bool, error)
+	Gone(context.Context, *ctyunrental.Machine) (bool, error)
 	Bills(context.Context, ctyunrental.Machine, time.Time, time.Time, time.Time) (ctyunrental.Bill, error)
 	Traffic(context.Context, ctyunrental.Machine, time.Time, time.Time) (int64, error)
+}
+
+// A provider can recover attachment identities even after its instance list loses the host.
+type ecsAttachmentRecovery interface {
+	RefreshAttachments(context.Context, ctyunrental.Machine) (ctyunrental.Machine, error)
 }
 
 type ecsRentalConfig struct {
@@ -87,6 +92,9 @@ func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, err
 		if uid <= 0 {
 			return nil, errors.New("invalid ECS rental pilot account")
 		}
+	}
+	if len(cfg.Accounts) > 0 && (strings.TrimSpace(os.Getenv("CTYUN_AK")) == "" || strings.TrimSpace(os.Getenv("CTYUN_SK")) == "") {
+		return nil, errors.New("ECS rental creation requires CTYUN_AK and CTYUN_SK")
 	}
 	if cfg.Cloud.CLIPath == "" {
 		if cli, err := exec.LookPath("ctyun-rental-cli"); err == nil {
@@ -145,6 +153,7 @@ type ecsRentalMachine struct {
 	HardDeadline     time.Time            `json:"hard_deadline"`
 	ReleasedAt       time.Time            `json:"released_at"`
 	CreateUncertain  bool                 `json:"create_uncertain,omitempty"`
+	CleanupNext      bool                 `json:"cleanup_next,omitempty"`
 	LastTrafficBytes int64                `json:"last_traffic_bytes,omitempty"`
 	Reminded         bool                 `json:"reminded,omitempty"`
 	Delivered        bool                 `json:"delivered,omitempty"`
@@ -359,8 +368,33 @@ type ecsMachineSecret struct {
 	HostPrivateKey string
 }
 
+func ecsRentalPassword() (string, error) {
+	for {
+		random, err := ecsRandomHex(11)
+		if err != nil {
+			return "", err
+		}
+		password := "R7!q" + random
+		if !hasRentalPasswordRun(password) {
+			return password, nil
+		}
+	}
+}
+
+func hasRentalPasswordRun(password string) bool {
+	password = strings.ToLower(password)
+	for i := 2; i < len(password); i++ {
+		first := int(password[i-1]) - int(password[i-2])
+		second := int(password[i]) - int(password[i-1])
+		if first == second && first >= -1 && first <= 1 {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *ECSRentalHandler) prepareMachine(uid int64, machine *ecsRentalMachine) error {
-	random, err := ecsRandomHex(11)
+	password, err := ecsRentalPassword()
 	if err != nil {
 		return err
 	}
@@ -376,7 +410,7 @@ func (h *ECSRentalHandler) prepareMachine(uid int64, machine *ecsRentalMachine) 
 	if err != nil {
 		return err
 	}
-	plain, err := json.Marshal(ecsMachineSecret{Name: machine.Name, Password: "R7!q" + random, HostPrivateKey: string(pem.EncodeToMemory(privateBlock))})
+	plain, err := json.Marshal(ecsMachineSecret{Name: machine.Name, Password: password, HostPrivateKey: string(pem.EncodeToMemory(privateBlock))})
 	if err != nil {
 		return err
 	}

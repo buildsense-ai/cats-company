@@ -66,9 +66,12 @@ func TestBillRequiresEvidenceForEveryResourceAcrossCSTCycles(t *testing.T) {
 	for _, missing := range []string{"data-billing", ""} {
 		client.run = func(_ context.Context, args ...string) ([]byte, []byte, error) {
 			resource := args[slices.Index(args, "--resourceId")+1]
+			if !slices.Contains(args, "--resourceId") {
+				resource = "system"
+			}
 			cycle := args[slices.Index(args, "--billingCycleId")+1]
 			page := args[slices.Index(args, "--pageNo")+1]
-			if !slices.Contains(args, "pilot") || resource == "system" {
+			if !slices.Contains(args, "pilot") || (resource == "system" && slices.Contains(args, "--resourceId")) {
 				t.Fatal("unexpected billing project or resource")
 			}
 			var interval string
@@ -91,6 +94,9 @@ func TestBillRequiresEvidenceForEveryResourceAcrossCSTCycles(t *testing.T) {
 					amount = "0.00"
 				}
 				rows = append(rows, map[string]string{"resourceId": resource, "billingCycleId": cycle, "consumeDate": interval, "payableAmount": amount})
+				if resource == "system" {
+					rows[0]["resourceId"], rows[0]["realResourceId"] = "system-billing", "system"
+				}
 			}
 			result := map[string]any{"statusCode": 800, "returnObj": map[string]any{"result": rows, "totalCount": count}}
 			return []byte(jsonArg(result)), nil, nil
@@ -99,11 +105,56 @@ func TestBillRequiresEvidenceForEveryResourceAcrossCSTCycles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if missing != "" && (bill.Complete || bill.Units != 3_000_000) {
+		if missing != "" && (bill.Complete || bill.Units != 6_000_000) {
 			t.Fatalf("missing disk evidence was lost: %+v", bill)
 		}
-		if missing == "" && (!bill.Complete || bill.Units != 6_000_000) {
+		if missing == "" && (!bill.Complete || bill.Units != 9_000_000) {
 			t.Fatalf("billed usage was not added across pages and cycles: %+v", bill)
+		}
+	}
+}
+
+func TestBillUsesEachResourcesConfirmedReleaseTime(t *testing.T) {
+	hour := time.Date(2026, 12, 4, 11, 0, 0, 0, billingZone)
+	machine := Machine{ID: "vm", ResourceID: "compute", EIPID: "eip", EIPResourceID: "network",
+		GoneAt: hour.Add(-time.Second), EIPGoneAt: hour.Add(time.Second), Disks: []Disk{{ID: "system", ResourceID: "disk", GoneAt: hour.Add(-time.Second)}}}
+	for _, nextHourBilled := range []bool{false, true} {
+		client := Client{run: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+			id := args[slices.Index(args, "--resourceId")+1]
+			rows := []map[string]string{{"resourceId": id, "consumeDate": "2026-12-04 10:00:00 - 2026-12-04 10:59:59", "payableAmount": "0.01"}}
+			if id == "network" && nextHourBilled {
+				rows = append(rows, map[string]string{"resourceId": id, "consumeDate": "2026-12-04 11:00:00 - 2026-12-04 11:59:59", "payableAmount": "0.01"})
+			}
+			result := map[string]any{"statusCode": 800, "returnObj": map[string]any{"result": rows, "totalCount": len(rows)}}
+			return []byte(jsonArg(result)), nil, nil
+		}}
+		bill, err := client.Bills(t.Context(), machine, hour.Add(-time.Minute), hour.Add(time.Minute), hour.Add(2*time.Hour))
+		if err != nil || bill.Complete != nextHourBilled {
+			t.Fatalf("next hour billed=%t: bill=%+v error=%v", nextHourBilled, bill, err)
+		}
+		if bill.Complete && bill.Units != 4_000_000 {
+			t.Fatalf("unexpected total: %+v", bill)
+		}
+	}
+}
+
+func TestSecondBasedBillEndDoesNotRequireAnotherHourAfterRelease(t *testing.T) {
+	hour := time.Date(2026, 12, 4, 11, 0, 0, 0, billingZone)
+	start, requested, gone := hour.Add(-time.Minute), hour.Add(-10*time.Second), hour.Add(3*time.Second)
+	for _, tc := range []struct {
+		end, now time.Time
+		complete bool
+	}{
+		{hour.Add(-3 * time.Second), hour.Add(time.Hour), true},
+		{hour.Add(-3 * time.Second), hour.Add(time.Minute), false},
+		{hour.Add(-20 * time.Second), hour.Add(time.Hour), false},
+		{hour, hour.Add(time.Hour), false},
+	} {
+		dateSpan := start.Format(time.DateTime) + " - " + tc.end.Format(time.DateTime)
+		row := billRow{ConsumeDate: json.RawMessage(jsonArg(dateSpan)), UsageType: "秒", UsageDuration: json.RawMessage(jsonArg(int(tc.end.Sub(start) / time.Second)))}
+		interval, ok := row.usageInterval()
+		if !ok || !interval.end.Equal(tc.end) || coversUsage([]usageInterval{interval}, start, gone, requested, tc.now) != tc.complete {
+			t.Fatalf("unexpected coverage for %+v: %+v", tc, interval)
 		}
 	}
 }
@@ -116,5 +167,41 @@ func TestCLIErrorDoesNotExposeArgumentsOrResponse(t *testing.T) {
 	err := client.call(t.Context(), "ecs", "CreateEcsInstance", nil, "--userPassword="+private)
 	if err == nil || strings.Contains(err.Error(), private) {
 		t.Fatal("CLI error leaked a private argument or response")
+	}
+}
+
+func TestReleaseDetachedUsesExactUnboundAttachmentIdentities(t *testing.T) {
+	machine := Machine{ID: "vm", Name: "cats-rent-0123456789abcdef0123456789abcdef-01", EIPID: "eip-1", EIPResourceID: "eip-resource", Disks: []Disk{{ID: "disk-1", ResourceID: "disk-resource"}, {ID: "disk-attached", ResourceID: "disk-other"}}}
+	var writes []string
+	client := Client{run: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		var result string
+		switch args[1] {
+		case "ListEcsInstances":
+			result = `{"totalCount":0,"results":[]}`
+		case "ShowEip":
+			result = `{"ID":"eip-1","resourceID":"eip-resource"}`
+		case "GetEbsInfo":
+			if slices.Contains(args, "disk-attached") {
+				result = `{"diskID":"disk-attached","resourceID":"disk-other","instanceID":"another-vm","diskStatus":"available"}`
+			} else {
+				result = `{"diskID":"disk-1","resourceID":"disk-resource","diskStatus":"available"}`
+			}
+		case "DeleteEip", "RefundEbs":
+			index := slices.Index(args, "--clientToken")
+			if index < 0 || args[index+1] == "release-token" || slices.Contains(args, "disk-attached") {
+				t.Fatal("unexpected attachment identity or shared token")
+			}
+			writes = append(writes, args[1])
+			result = `{}`
+		default:
+			t.Fatalf("unexpected cloud call %s", args[1])
+		}
+		return []byte(`{"statusCode":800,"returnObj":` + result + `}`), nil, nil
+	}}
+	if err := client.Release(t.Context(), machine, "release-token"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(writes, []string{"DeleteEip", "RefundEbs"}) {
+		t.Fatalf("detached cleanup operations: %v", writes)
 	}
 }

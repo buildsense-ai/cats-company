@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -260,8 +261,8 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 	case "creating":
 		if m.CreateUncertain {
 			found, err := h.cloud.Find(ctx, m.Name)
-			if err == nil {
-				m.Cloud, m.State, m.NextCheck = found, "provisioning", now
+			if mergeRentalDiscovery(m, found) {
+				m.State, m.NextCheck = "provisioning", now
 				return
 			}
 			if !errors.Is(err, ctyunrental.ErrNotFound) {
@@ -286,17 +287,16 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 	case "provisioning", "recovering":
 		found, err := h.cloud.Find(ctx, m.Name)
-		if found.ID != "" && (m.Cloud.ID == "" || (err == nil && m.Cloud.ID == found.ID)) {
-			m.Cloud = found
-		}
-		if m.State == "recovering" && m.Cloud.ID != "" {
-			m.State, m.NextCheck = "releasing", now
-			return
-		}
-		if err != nil || m.Cloud.IP == "" || m.Cloud.ID != found.ID {
-			if m.State == "recovering" {
+		matched := mergeRentalDiscovery(m, found)
+		if m.State == "recovering" {
+			if m.Cloud.ID != "" && (m.Cloud.HasAttachmentInventory(1+len(m.Spec.DataDisks)) || now.Sub(m.StartedAt) >= ecsProvisionTTL+time.Minute) {
+				m.State, m.NextCheck = "releasing", now
+			} else {
 				m.NextCheck = now.Add(time.Minute)
 			}
+			return
+		}
+		if err != nil || !matched || found.IP == "" || !rentalAttachmentInventory(*m) {
 			return
 		}
 		secret, err := h.machineSecret(uid, *m)
@@ -315,18 +315,33 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			m.Problem = "供应商监控显示出向流量达到预估预算，开始回收。"
 		}
 	case "releasing":
-		gone, err := h.cloud.Gone(ctx, m.Cloud)
-		if err != nil {
+		if !m.Cloud.HasAttachmentInventory(1 + len(m.Spec.DataDisks)) {
+			if recovery, ok := h.cloud.(ecsAttachmentRecovery); ok && !m.CleanupNext {
+				found, _ := recovery.RefreshAttachments(ctx, m.Cloud)
+				mergeRentalDiscovery(m, found)
+				m.CleanupNext = true
+				return
+			}
+			m.CleanupNext = false
+			m.Problem = "正在退订已确认的云资源，并核对附件清单。"
+			_ = h.cloud.Release(ctx, m.Cloud, m.ReleaseToken)
 			return
 		}
-		if !gone {
-			if err := h.cloud.Release(ctx, m.Cloud, m.ReleaseToken); err != nil {
-				m.Problem = "等待供应商完成退订，平台会继续重试。"
-			}
+		if !h.releaseRentalMachine(ctx, m) {
 			return
 		}
 		m.ReleasedAt = now
-		m.State, m.NextCheck, m.Problem = "awaiting_bill", now, ""
+		for _, observed := range []time.Time{m.Cloud.GoneAt, m.Cloud.EIPGoneAt} {
+			if observed.After(m.ReleasedAt) {
+				m.ReleasedAt = observed
+			}
+		}
+		for _, disk := range m.Cloud.Disks {
+			if disk.GoneAt.After(m.ReleasedAt) {
+				m.ReleasedAt = disk.GoneAt
+			}
+		}
+		m.State, m.NextCheck, m.Problem = "awaiting_bill", m.ReleasedAt, ""
 		if !m.Delivered {
 			m.State, m.Billed = "done", true
 		}
@@ -338,6 +353,88 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 		m.ChargedUnits, m.Billed, m.State = min(bill.Units, m.MaxUnits), true, "done"
 	}
+}
+
+func (h *ECSRentalHandler) releaseRentalMachine(ctx context.Context, m *ecsRentalMachine) bool {
+	gone, err := h.cloud.Gone(ctx, &m.Cloud)
+	if err != nil || gone {
+		return gone && err == nil
+	}
+	requestedAt := time.Now().UTC()
+	if err := h.cloud.Release(ctx, m.Cloud, m.ReleaseToken); err != nil {
+		m.Problem = "等待供应商完成退订，平台会继续重试。"
+	} else if m.Cloud.GoneAt.IsZero() && m.Cloud.ReleaseRequestedAt.IsZero() {
+		m.Cloud.ReleaseRequestedAt = requestedAt
+	}
+	return false
+}
+
+func rentalAttachmentInventory(m ecsRentalMachine) bool {
+	return m.Cloud.MatchesDisks(m.Spec.Spec)
+}
+
+// Keep observations already verified for this instance across partial and
+// eventually consistent snapshots. Conflicting identities stop delivery.
+func mergeRentalDiscovery(m *ecsRentalMachine, found ctyunrental.Machine) bool {
+	if found.ID == "" || found.Name != m.Name ||
+		(m.Order.ResourceID != "" && found.ResourceID != "" && m.Order.ResourceID != found.ResourceID) {
+		return false
+	}
+	known := m.Cloud
+	if known.ID == "" {
+		m.Cloud = found
+		return true
+	}
+	if known.ID != found.ID || known.Name != found.Name {
+		return false
+	}
+	merge := func(old *string, next string) bool {
+		if next == "" || next == *old {
+			return true
+		}
+		if *old != "" {
+			return false
+		}
+		*old = next
+		return true
+	}
+	if !merge(&known.ProjectID, found.ProjectID) || !merge(&known.ResourceID, found.ResourceID) ||
+		!merge(&known.EIPID, found.EIPID) || !merge(&known.EIPResourceID, found.EIPResourceID) || !merge(&known.IP, found.IP) {
+		return false
+	}
+	known.Disks = slices.Clone(known.Disks)
+	for _, disk := range found.Disks {
+		i := slices.IndexFunc(known.Disks, func(old ctyunrental.Disk) bool { return old.ID == disk.ID })
+		if i < 0 {
+			known.Disks = append(known.Disks, disk)
+			continue
+		}
+		if !merge(&known.Disks[i].ResourceID, disk.ResourceID) {
+			return false
+		}
+		known.Disks[i].Packaged = known.Disks[i].Packaged || disk.Packaged
+		if !merge(&known.Disks[i].Type, disk.Type) || (known.Disks[i].SizeGB != 0 && disk.SizeGB != 0 && known.Disks[i].SizeGB != disk.SizeGB) {
+			return false
+		}
+		if disk.SizeGB != 0 {
+			known.Disks[i].SizeGB = disk.SizeGB
+		}
+		known.Disks[i].System = known.Disks[i].System || disk.System
+	}
+	if known.CreatedAt.IsZero() {
+		known.CreatedAt = found.CreatedAt
+	}
+	if found.Status != "" {
+		known.Status = found.Status
+	}
+	known.NetworkCardIDs = slices.Clone(known.NetworkCardIDs)
+	for _, id := range found.NetworkCardIDs {
+		if !slices.Contains(known.NetworkCardIDs, id) {
+			known.NetworkCardIDs = append(known.NetworkCardIDs, id)
+		}
+	}
+	m.Cloud = known
+	return true
 }
 
 func deliverRentalMachine(rental store.ECSRental, doc *ecsRentalDocument, index int, now time.Time, receipts *[]store.ComputeTaskReceipt) {

@@ -23,32 +23,34 @@ var billingZone = time.FixedZone("CST", 8*60*60)
 type billingResource struct {
 	identifier string
 	aliases    []string
+	goneAt     time.Time
 }
 
 func billingResources(m Machine) ([]billingResource, bool) {
-	if m.ResourceID == "" || m.EIPID == "" || len(m.Disks) == 0 {
+	if m.ResourceID == "" || m.EIPResourceID == "" || !m.HasAttachmentInventory(len(m.Disks)) || len(m.Disks) == 0 {
 		return nil, false
 	}
 	resources := []billingResource{
-		{m.ResourceID, []string{m.ResourceID, m.ID}},
-		{firstNonempty(m.EIPResourceID, m.EIPID), []string{m.EIPResourceID, m.EIPID}},
+		{m.ResourceID, []string{m.ResourceID, m.ID}, m.GoneAt},
+		{m.EIPResourceID, []string{m.EIPResourceID, m.EIPID}, m.EIPGoneAt},
 	}
+	seen := map[string]bool{m.ResourceID: true}
+	if seen[m.EIPResourceID] {
+		return nil, false
+	}
+	seen[m.EIPResourceID] = true
 	for _, disk := range m.Disks {
-		if disk.ID == "" {
+		// EVS can bill a packaged disk separately. Its detail API may only return
+		// the UUID, which the vendor's resourceId filter does not accept.
+		identifier := disk.ResourceID
+		if identifier == m.ResourceID && disk.Packaged {
+			identifier = ""
+		}
+		if identifier != "" && seen[identifier] {
 			return nil, false
 		}
-		// A packaged disk with no separate billing identity belongs to the ECS order.
-		if disk.Packaged && (disk.ResourceID == "" || disk.ResourceID == m.ResourceID) {
-			continue
-		}
-		resources = append(resources, billingResource{firstNonempty(disk.ResourceID, disk.ID), []string{disk.ResourceID, disk.ID}})
-	}
-	seen := make(map[string]bool)
-	for _, resource := range resources {
-		if seen[resource.identifier] {
-			return nil, false
-		}
-		seen[resource.identifier] = true
+		seen[identifier] = true
+		resources = append(resources, billingResource{identifier, []string{identifier, disk.ID}, disk.GoneAt})
 	}
 	return resources, true
 }
@@ -68,9 +70,14 @@ type billRow struct {
 	ConsumeDate      json.RawMessage `json:"consumeDate"`
 	UsageEndTime     json.RawMessage `json:"usageEndTime"`
 	Payable          json.RawMessage `json:"payableAmount"`
+	UsageType        string          `json:"usageType"`
+	UsageDuration    json.RawMessage `json:"usageDuration"`
 }
 
 func (row billRow) matches(resource billingResource) bool {
+	if resource.identifier == "" {
+		return row.RealResourceID != "" && slices.Contains(resource.aliases, row.RealResourceID)
+	}
 	for _, id := range resource.aliases {
 		if id != "" && (row.ResourceID == id || row.RealResourceID == id ||
 			(row.ResourceID == "" && row.RealResourceID == "" && row.MasterResourceID == id)) {
@@ -98,23 +105,42 @@ func (c *Client) Bills(ctx context.Context, m Machine, from, to, now time.Time) 
 	if !to.After(from) {
 		return Bill{}, nil
 	}
-	start := from.In(billingZone)
-	end := to.In(billingZone)
+	start := from.In(billingZone).Truncate(time.Second)
 	firstCycle := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, billingZone)
-	// The provider can assign the last hour of a month to the next billing cycle.
-	lastCycleCutoff := end.Add(-time.Nanosecond).Truncate(time.Hour).Add(time.Hour)
 	total := new(big.Rat)
+	projectRows := make(map[string][]billRow)
 	for _, resource := range resources {
+		end := to.In(billingZone)
+		if !resource.goneAt.IsZero() && resource.goneAt.Before(end) {
+			end = resource.goneAt.In(billingZone)
+		}
+		if !end.After(start) {
+			return Bill{}, nil
+		}
+		// The last hour of a month can appear in the next billing cycle.
+		lastCycleCutoff := end.Add(-time.Nanosecond).Truncate(time.Hour).Add(time.Hour)
 		var intervals []usageInterval
 		for month := firstCycle; !month.After(lastCycleCutoff); month = month.AddDate(0, 1, 0) {
-			subtotal, usage, err := c.billMonth(ctx, projectID, resource, month.Format("200601"), start, end, now)
+			cycle := month.Format("200601")
+			rows, cached := projectRows[cycle]
+			if resource.identifier != "" || !cached {
+				var err error
+				rows, err = c.billRows(ctx, projectID, resource.identifier, cycle)
+				if err != nil {
+					return Bill{}, err
+				}
+				if resource.identifier == "" {
+					projectRows[cycle] = rows
+				}
+			}
+			subtotal, usage, err := sumBillRows(rows, resource, cycle, start, end, now)
 			if err != nil {
 				return Bill{}, err
 			}
 			intervals = append(intervals, usage...)
 			total.Add(total, subtotal)
 		}
-		complete = complete && coversUsage(intervals, start, end)
+		complete = complete && coversUsage(intervals, start, end, m.ReleaseRequestedAt, now)
 	}
 	if total.Sign() < 0 {
 		return Bill{}, errors.New("ctyun rental bill has a negative total")
@@ -127,81 +153,106 @@ func (c *Client) Bills(ctx context.Context, m Machine, from, to, now time.Time) 
 }
 
 type usageInterval struct {
-	start time.Time
-	end   time.Time
+	start    time.Time
+	end      time.Time
+	exactEnd bool
 }
 
-func coversUsage(intervals []usageInterval, from, to time.Time) bool {
+func coversUsage(intervals []usageInterval, from, to, releaseRequestedAt, now time.Time) bool {
 	sort.Slice(intervals, func(i, j int) bool { return intervals[i].start.Before(intervals[j].start) })
+	exactEnd := false
 	for _, interval := range intervals {
 		if interval.start.After(from) {
 			return false
 		}
 		if interval.end.After(from) {
-			from = interval.end
+			from, exactEnd = interval.end, interval.exactEnd
 		}
 		if !from.Before(to) {
 			return true
 		}
 	}
-	return false
+	// ECS and EVS can post an exact last second before the disappearance
+	// poll. A row cut at an hour boundary cannot establish that usage ended.
+	return exactEnd && !releaseRequestedAt.IsZero() && !from.Before(releaseRequestedAt.Truncate(time.Second)) &&
+		!from.Equal(from.Truncate(time.Hour)) && !now.Before(to.Truncate(time.Hour).Add(time.Hour))
 }
 
-func (c *Client) billMonth(ctx context.Context, projectID string, resource billingResource, cycle string, from, to, now time.Time) (*big.Rat, []usageInterval, error) {
-	total := new(big.Rat)
-	var intervals []usageInterval
-	seenRows := 0
+func (c *Client) billRows(ctx context.Context, projectID, resourceID, cycle string) ([]billRow, error) {
+	var rows []billRow
 	for page := 1; page <= maxListPages; page++ {
 		var result struct {
 			Rows       []billRow `json:"result"`
 			TotalCount *int      `json:"totalCount"`
 			PageNo     int       `json:"pageNo"`
 		}
-		err := c.call(ctx, "bill", "QueryUsageDetailBill", &result, "--billMode", "2", "--billingCycleId", cycle,
-			"--projectId", projectID, "--resourceId", resource.identifier, "--pageNo", strconv.Itoa(page), "--pageSize", strconv.Itoa(listPageSize))
+		args := []string{"--billMode", "2", "--billingCycleId", cycle, "--projectId", projectID,
+			"--pageNo", strconv.Itoa(page), "--pageSize", strconv.Itoa(listPageSize)}
+		if resourceID != "" {
+			args = append(args, "--resourceId", resourceID)
+		}
+		err := c.call(ctx, "bill", "QueryUsageDetailBill", &result, args...)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if result.TotalCount == nil || *result.TotalCount < 0 || (result.PageNo != 0 && result.PageNo != page) {
-			return nil, nil, errors.New("ctyun QueryUsageDetailBill: invalid pagination")
+			return nil, errors.New("ctyun QueryUsageDetailBill: invalid pagination")
 		}
-		for _, row := range result.Rows {
-			if !row.matches(resource) || (row.Cycle != "" && row.Cycle != cycle) {
-				continue
-			}
-			interval, ok := row.usageInterval()
-			if !ok {
-				return nil, nil, errors.New("ctyun QueryUsageDetailBill: invalid consumption interval")
-			}
-			if !interval.start.Before(to) || !interval.end.After(from) {
-				continue
-			}
-			amount, ok := decimal(row.Payable)
-			if !ok {
-				return nil, nil, errors.New("ctyun QueryUsageDetailBill: invalid payable amount")
-			}
-			total.Add(total, amount)
-			if !interval.end.After(now) {
-				intervals = append(intervals, interval)
-			}
+		rows = append(rows, result.Rows...)
+		if len(rows) == *result.TotalCount {
+			return rows, nil
 		}
-		seenRows += len(result.Rows)
-		if seenRows == *result.TotalCount {
-			return total, intervals, nil
-		}
-		if seenRows > *result.TotalCount || len(result.Rows) == 0 {
-			return nil, nil, errors.New("ctyun QueryUsageDetailBill: incomplete pagination")
+		if len(rows) > *result.TotalCount || len(result.Rows) == 0 {
+			return nil, errors.New("ctyun QueryUsageDetailBill: incomplete pagination")
 		}
 	}
-	return nil, nil, errors.New("ctyun QueryUsageDetailBill: pagination exceeded limit")
+	return nil, errors.New("ctyun QueryUsageDetailBill: pagination exceeded limit")
+}
+
+func sumBillRows(rows []billRow, resource billingResource, cycle string, from, to, now time.Time) (*big.Rat, []usageInterval, error) {
+	total := new(big.Rat)
+	var intervals []usageInterval
+	for _, row := range rows {
+		if !row.matches(resource) || (row.Cycle != "" && row.Cycle != cycle) {
+			continue
+		}
+		interval, ok := row.usageInterval()
+		if !ok {
+			return nil, nil, errors.New("ctyun QueryUsageDetailBill: invalid consumption interval")
+		}
+		if !interval.start.Before(to) || !interval.end.After(from) {
+			continue
+		}
+		amount, ok := decimal(row.Payable)
+		if !ok {
+			return nil, nil, errors.New("ctyun QueryUsageDetailBill: invalid payable amount")
+		}
+		total.Add(total, amount)
+		if !interval.end.After(now) {
+			intervals = append(intervals, interval)
+		}
+	}
+	return total, intervals, nil
 }
 
 func (row billRow) usageInterval() (usageInterval, bool) {
 	start, end, ranged := strings.Cut(stringValue(row.ConsumeDate), " - ")
 	interval := usageInterval{start: billTime(start), end: billTime(end)}
 	if ranged && !interval.end.IsZero() {
-		// The API expresses an inclusive end at second granularity.
-		interval.end = interval.end.Add(time.Second)
+		if row.UsageType == "秒" {
+			seconds, err := strconv.ParseInt(stringValue(row.UsageDuration), 10, 64)
+			if err != nil || seconds <= 0 || seconds > 86_400 {
+				return usageInterval{}, false
+			}
+			measured := interval.start.Add(time.Duration(seconds) * time.Second)
+			if !measured.Equal(interval.end) && !measured.Equal(interval.end.Add(time.Second)) {
+				return usageInterval{}, false
+			}
+			interval.end, interval.exactEnd = measured, true
+		} else {
+			// Hourly rows end at HH:59:59, with that second included.
+			interval.end = interval.end.Add(time.Second)
+		}
 	} else if !ranged {
 		interval.end = billTime(stringValue(row.UsageEndTime))
 	}

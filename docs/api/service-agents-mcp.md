@@ -105,7 +105,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 WebSocket 使用 `compute_task_receipt`，ECS 事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。
 
-设置 `CATSCOMPANY_ECS_RENTAL_CONFIG_FILE` 启用。JSON 外层配置 `accounts`、`max_machines`、`max_duration_seconds`、`grace_seconds` 和 `cloud`。`cloud` 配置佛山 7 的 `project_id`、`vpc_id`、`subnet_id`、`security_group_ids`、`images`、`system_disks`，可选 `data_disks`、`max_data_disks`、`cli_path` 和 `cli_config_path`。将 `catalog_snapshot_path` 指向持久可写目录，例如 `/var/lib/catsco-worker/ecs-rental-catalog.json`。启动时需要现有的 `CATSCO_MODEL_CONFIG_ENCRYPTION_KEY`。暂停新单可清空 `accounts` 并保留后台回收配置，等存量租约完成后再移除该配置。
+设置 `CATSCOMPANY_ECS_RENTAL_CONFIG_FILE` 启用。JSON 外层配置 `accounts`、`max_machines`、`max_duration_seconds`、`grace_seconds` 和 `cloud`。`cloud` 配置佛山 7 的 `project_id`、`vpc_id`、`subnet_id`、`security_group_ids`、`images`、`system_disks`，可选 `data_disks`、`max_data_disks`、`cli_path` 和 `cli_config_path`。将 `catalog_snapshot_path` 指向持久可写目录，例如 `/var/lib/catsco-worker/ecs-rental-catalog.json`。启动时需要现有的 `CATSCO_MODEL_CONFIG_ENCRYPTION_KEY`。签名 HTTPS 开通使用服务进程环境中的 `CTYUN_AK` 和 `CTYUN_SK`，其他云操作使用同一账号的 CLI 配置。暂停新单可清空 `accounts` 并保留后台回收配置，等存量租约完成后再移除该配置。
 
 
 ## Slurm 文件直传试点

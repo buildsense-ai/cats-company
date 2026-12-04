@@ -2,11 +2,15 @@ package ctyunrental
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,22 +27,78 @@ type Order struct {
 }
 
 type Machine struct {
-	ID            string    `json:"id,omitempty"`
-	Name          string    `json:"name,omitempty"`
-	Status        string    `json:"status,omitempty"`
-	IP            string    `json:"ip,omitempty"`
-	ProjectID     string    `json:"project_id,omitempty"`
-	ResourceID    string    `json:"resource_id,omitempty"`
-	CreatedAt     time.Time `json:"created_at,omitzero"`
-	EIPID         string    `json:"eip_id,omitempty"`
-	EIPResourceID string    `json:"eip_resource_id,omitempty"`
-	Disks         []Disk    `json:"disks,omitempty"`
+	ID                 string    `json:"id,omitempty"`
+	Name               string    `json:"name,omitempty"`
+	Status             string    `json:"status,omitempty"`
+	IP                 string    `json:"ip,omitempty"`
+	ProjectID          string    `json:"project_id,omitempty"`
+	ResourceID         string    `json:"resource_id,omitempty"`
+	CreatedAt          time.Time `json:"created_at,omitzero"`
+	EIPID              string    `json:"eip_id,omitempty"`
+	EIPResourceID      string    `json:"eip_resource_id,omitempty"`
+	Disks              []Disk    `json:"disks,omitempty"`
+	NetworkCardIDs     []string  `json:"network_card_ids,omitempty"`
+	GoneAt             time.Time `json:"gone_at,omitzero"`
+	EIPGoneAt          time.Time `json:"eip_gone_at,omitzero"`
+	ReleaseRequestedAt time.Time `json:"release_requested_at,omitzero"`
 }
 
 type Disk struct {
-	ID         string `json:"id"`
-	ResourceID string `json:"resource_id,omitempty"`
-	Packaged   bool   `json:"packaged,omitempty"`
+	ID         string    `json:"id"`
+	ResourceID string    `json:"resource_id,omitempty"`
+	Packaged   bool      `json:"packaged,omitempty"`
+	GoneAt     time.Time `json:"gone_at,omitzero"`
+	Type       string    `json:"type,omitempty"`
+	SizeGB     int       `json:"size_gb,omitempty"`
+	System     bool      `json:"system,omitempty"`
+}
+
+func (m Machine) HasAttachmentInventory(disks int) bool {
+	if m.ID == "" || m.EIPID == "" || len(m.Disks) != disks {
+		return false
+	}
+	seen := make(map[string]bool, disks)
+	for _, disk := range m.Disks {
+		if disk.ID == "" || seen[disk.ID] {
+			return false
+		}
+		seen[disk.ID] = true
+	}
+	return true
+}
+
+func (m Machine) HasBillingInventory(disks int) bool {
+	if !m.HasAttachmentInventory(disks) {
+		return false
+	}
+	_, ok := billingResources(m)
+	return ok
+}
+
+func (m Machine) MatchesDisks(spec Spec) bool {
+	if !m.HasBillingInventory(1 + len(spec.DataDisks)) {
+		return false
+	}
+	remaining := make(map[DiskSpec]int, len(spec.DataDisks))
+	for _, disk := range spec.DataDisks {
+		remaining[disk]++
+	}
+	system := false
+	for _, disk := range m.Disks {
+		if disk.System {
+			if system || disk.Type != spec.SystemDiskType || disk.SizeGB != spec.SystemDiskGB {
+				return false
+			}
+			system = true
+			continue
+		}
+		key := DiskSpec{Type: disk.Type, SizeGB: disk.SizeGB}
+		if remaining[key] == 0 {
+			return false
+		}
+		remaining[key]--
+	}
+	return system
 }
 
 var rentalName = regexp.MustCompile(`^cats-rent-[a-f0-9]{32}-[0-9]{2}$`)
@@ -57,25 +117,26 @@ func (c *Client) Create(ctx context.Context, spec Spec, name, token, password, h
 	}
 	_, image, err := c.validateSpec(ctx, spec)
 	if err != nil {
-		return Order{}, err
+		return Order{}, fmt.Errorf("%w: rental spec unavailable before submission", ErrRejected)
 	}
-	nic := []map[string]any{{"subnetID": c.cfg.SubnetID, "isMaster": true}}
-	args := []string{"--regionID", c.cfg.RegionID, "--azName", c.cfg.AZName, "--projectID", c.cfg.ProjectID,
-		"--clientToken", token, "--instanceName", name, "--displayName", name, "--onDemand", "true",
-		"--flavorName", spec.FlavorName, "--imageID", image.ID, "--imageType", strconv.Itoa(image.Type),
-		"--bootDiskSize", strconv.Itoa(spec.SystemDiskGB), "--bootDiskType", spec.SystemDiskType,
-		"--extIP", "1", "--demandBillingType", "upflowc", "--bandwidth", strconv.Itoa(spec.BandwidthMbps),
-		"--vpcID", c.cfg.VPCID, "--networkCardList", jsonArg(nic), "--secGroupList", jsonArg(c.cfg.SecurityGroupIDs),
-		"--userName", "root", "--userPassword=" + password, "--userData", userData}
+	body := map[string]any{
+		"regionID": c.cfg.RegionID, "azName": c.cfg.AZName, "projectID": c.cfg.ProjectID,
+		"clientToken": token, "instanceName": name, "displayName": name, "onDemand": true,
+		"flavorName": spec.FlavorName, "imageID": image.ID, "imageType": image.Type,
+		"bootDiskSize": spec.SystemDiskGB, "bootDiskType": spec.SystemDiskType,
+		"extIP": "1", "demandBillingType": "upflowc", "bandwidth": spec.BandwidthMbps,
+		"vpcID": c.cfg.VPCID, "networkCardList": []map[string]any{{"subnetID": c.cfg.SubnetID, "isMaster": true}}, "secGroupList": c.cfg.SecurityGroupIDs,
+		"userName": "root", "userPassword": password, "userData": userData,
+	}
 	if len(spec.DataDisks) != 0 {
-		args = append(args, "--dataDiskList", jsonArg(diskArgs(spec.DataDisks)))
+		body["dataDiskList"] = diskArgs(spec.DataDisks)
 	}
 	var result struct {
 		ID         string `json:"masterOrderID"`
 		Number     string `json:"masterOrderNO"`
 		ResourceID string `json:"masterResourceID"`
 	}
-	if err := c.call(ctx, "ecs", "CreateEcsInstance", &result, args...); err != nil {
+	if err := postCreateInstance(ctx, body, &result); err != nil {
 		return Order{}, err
 	}
 	if result.ID == "" && result.ResourceID == "" {
@@ -203,10 +264,17 @@ type eipDetail struct {
 }
 
 type diskDetail struct {
-	ID         string `json:"diskID"`
-	ResourceID string `json:"resourceID"`
-	Packaged   bool   `json:"isPackaged"`
-	InstanceID string `json:"instanceID"`
+	ID           string            `json:"diskID"`
+	ResourceID   string            `json:"resourceID"`
+	Packaged     bool              `json:"isPackaged"`
+	ProjectID    string            `json:"projectID"`
+	InstanceID   string            `json:"instanceID"`
+	Status       string            `json:"diskStatus"`
+	InstanceName string            `json:"instanceName"`
+	Type         string            `json:"diskType"`
+	SizeGB       int               `json:"diskSize"`
+	System       bool              `json:"isSystemVolume"`
+	Attachments  []json.RawMessage `json:"attachments"`
 }
 
 func (c *Client) Find(ctx context.Context, name string) (Machine, error) {
@@ -218,6 +286,11 @@ func (c *Client) Find(ctx context.Context, name string) (Machine, error) {
 		return Machine{}, err
 	}
 	m := Machine{ID: item.ID, Name: item.Name, Status: item.State, IP: item.IP, ProjectID: c.cfg.ProjectID, ResourceID: item.ResourceID, EIPID: item.EIPID, CreatedAt: item.CreatedAt}
+	for _, card := range item.NetworkCards {
+		if card.ID != "" {
+			m.NetworkCardIDs = append(m.NetworkCardIDs, card.ID)
+		}
+	}
 	seen := make(map[string]bool)
 	for _, id := range item.VolumeIDs {
 		if id != "" && !seen[id] {
@@ -225,38 +298,86 @@ func (c *Client) Find(ctx context.Context, name string) (Machine, error) {
 			seen[id] = true
 		}
 	}
-	if item.IP != "" {
-		address, err := netip.ParseAddr(item.IP)
-		if err != nil || !address.Is4() {
-			return m, errors.New("ctyun rental provider returned an invalid public IPv4 address")
-		}
-		eip, err := c.findEIP(ctx, item)
-		if err != nil {
-			return m, err
-		}
-		if eip.ID == "" {
-			return m, errors.New("ctyun rental EIP attachment is not visible yet")
-		}
-		m.EIPID, m.EIPResourceID = eip.ID, eip.ResourceID
-	}
-	for i := range m.Disks {
-		id := m.Disks[i].ID
-		var disk diskDetail
-		if err := c.call(ctx, "evs", "GetEbsInfo", &disk, "--regionID", c.cfg.RegionID, "--diskID", id); err != nil {
-			return m, fmt.Errorf("ctyun rental could not confirm volume attachment details: %w", err)
-		}
-		if disk.ID != id || (disk.InstanceID != "" && disk.InstanceID != m.ID) {
-			return m, errors.New("ctyun GetEbsInfo: unexpected disk identity or attachment")
-		}
-		m.Disks[i] = Disk{ID: id, ResourceID: disk.ResourceID, Packaged: disk.Packaged}
-	}
-	if m.IP != "" && (len(m.Disks) == 0 || m.ResourceID == "") {
-		return m, errors.New("ctyun rental volume or billing identity is not visible yet")
-	}
-	return m, nil
+	return c.inspectAttachments(ctx, m)
 }
 
-func (c *Client) findEIP(ctx context.Context, item instance) (eipDetail, error) {
+// Refresh attachments by known IDs and the original NIC binding if the
+// instance became invisible before its attachment inventory was saved.
+func (c *Client) RefreshAttachments(ctx context.Context, m Machine) (Machine, error) {
+	found, err := c.Find(ctx, m.Name)
+	if !errors.Is(err, ErrNotFound) {
+		return found, err
+	}
+	// Match exact attachment identities from the disk inventory because
+	// the provider's instance filter is fuzzy and its services converge separately.
+	m.Disks = slices.Clone(m.Disks)
+	var listErr error
+	for page := 1; page <= maxListPages; page++ {
+		var result struct {
+			Disks      []diskDetail `json:"diskList"`
+			TotalPages *int         `json:"totalPage"`
+			TotalCount *int         `json:"totalCount"`
+		}
+		listErr = c.call(ctx, "evs", "ListEbs", &result, "--regionID", c.cfg.RegionID, "--projectID", c.cfg.ProjectID,
+			"--queryKeys", "instanceID", "--queryContent", m.ID, "--pageSize", strconv.Itoa(listPageSize), "--pageNo", strconv.Itoa(page))
+		if listErr != nil {
+			break
+		}
+		for _, disk := range result.Disks {
+			if disk.ID == "" || disk.InstanceID != m.ID || disk.ProjectID != c.cfg.ProjectID ||
+				(disk.InstanceName != "" && disk.InstanceName != m.Name) ||
+				slices.ContainsFunc(m.Disks, func(known Disk) bool { return known.ID == disk.ID }) {
+				continue
+			}
+			m.Disks = append(m.Disks, Disk{ID: disk.ID, ResourceID: disk.ResourceID, Packaged: disk.Packaged, Type: disk.Type, SizeGB: disk.SizeGB, System: disk.System})
+		}
+		if pageComplete(page, len(result.Disks), result.TotalPages, result.TotalCount) {
+			break
+		}
+	}
+	m, err = c.inspectAttachments(ctx, m)
+	return m, errors.Join(listErr, err)
+}
+
+func (c *Client) inspectAttachments(ctx context.Context, m Machine) (Machine, error) {
+	var inventoryErr error
+	if m.IP != "" && m.EIPResourceID == "" {
+		address, err := netip.ParseAddr(m.IP)
+		if err != nil || !address.Is4() {
+			inventoryErr = errors.New("ctyun rental provider returned an invalid public IPv4 address")
+		} else {
+			eip, err := c.findEIP(ctx, m)
+			if err != nil {
+				inventoryErr = err
+			} else if eip.ID != "" {
+				m.EIPID, m.EIPResourceID = eip.ID, eip.ResourceID
+			} else {
+				inventoryErr = errors.New("ctyun rental EIP attachment is not visible yet")
+			}
+		}
+	}
+	m.Disks = slices.Clone(m.Disks)
+	for i, known := range m.Disks {
+		var disk diskDetail
+		err := c.call(ctx, "evs", "GetEbsInfo", &disk, "--regionID", c.cfg.RegionID, "--diskID", known.ID)
+		if err != nil {
+			inventoryErr = errors.Join(inventoryErr, err)
+			continue
+		}
+		if !c.matchesDisk(disk, known) || (disk.InstanceID != "" && disk.InstanceID != m.ID) {
+			inventoryErr = errors.Join(inventoryErr, errors.New("ctyun GetEbsInfo: unexpected disk identity or attachment"))
+			continue
+		}
+		m.Disks[i].ResourceID = firstNonempty(disk.ResourceID, known.ResourceID)
+		m.Disks[i].Packaged = disk.Packaged
+		m.Disks[i].Type = disk.Type
+		m.Disks[i].SizeGB = disk.SizeGB
+		m.Disks[i].System = disk.System
+	}
+	return m, inventoryErr
+}
+
+func (c *Client) findEIP(ctx context.Context, item Machine) (eipDetail, error) {
 	for page := 1; page <= maxListPages; page++ {
 		token, err := randomToken()
 		if err != nil {
@@ -275,11 +396,14 @@ func (c *Client) findEIP(ctx context.Context, item instance) (eipDetail, error) 
 			if eip.Address != item.IP || eip.ID == "" || (item.EIPID != "" && eip.ID != item.EIPID) {
 				continue
 			}
-			boundToInstance := eip.AssociationID == item.ID
-			for _, card := range item.NetworkCards {
-				boundToInstance = boundToInstance || (card.ID != "" && (card.ID == eip.AssociationID || card.ID == eip.PortID))
+			boundToInstance := eip.AssociationID == item.ID ||
+				(eip.AssociationID != "" && slices.Contains(item.NetworkCardIDs, eip.AssociationID)) ||
+				(eip.PortID != "" && slices.Contains(item.NetworkCardIDs, eip.PortID))
+			if !boundToInstance && item.EIPID == eip.ID && (eip.AssociationID != "" || eip.PortID != "") && len(item.NetworkCardIDs) == 0 {
+				// The instance returned this exact EIP ID but omitted its NIC list.
+				boundToInstance = true
 			}
-			if boundToInstance || item.EIPID == eip.ID {
+			if boundToInstance || (item.EIPID == eip.ID && eip.AssociationID == "" && eip.PortID == "") {
 				return eip, nil
 			}
 		}
@@ -290,18 +414,26 @@ func (c *Client) findEIP(ctx context.Context, item instance) (eipDetail, error) 
 	return eipDetail{}, errors.New("ctyun ListEipNew: pagination exceeded limit")
 }
 
+func (c *Client) matchesDisk(disk diskDetail, known Disk) bool {
+	return disk.ID == known.ID && (disk.ProjectID == "" || disk.ProjectID == c.cfg.ProjectID) &&
+		(known.ResourceID == "" || disk.ResourceID == "" || disk.ResourceID == known.ResourceID)
+}
+
 func (c *Client) Release(ctx context.Context, m Machine, token string) error {
 	if m.ID == "" || !rentalName.MatchString(m.Name) || !stableToken.MatchString(token) {
 		return errors.New("ctyun rental invalid release identity")
 	}
+	if !m.GoneAt.IsZero() {
+		return c.releaseDetached(ctx, m, token)
+	}
 	item, err := c.listInstance(ctx, "--instanceIDList", m.ID)
 	if errors.Is(err, ErrNotFound) {
-		return nil
+		return c.releaseDetached(ctx, m, token)
 	}
 	if err != nil {
 		return err
 	}
-	if item.Name != m.Name || (m.ResourceID != "" && item.ResourceID != m.ResourceID) {
+	if item.Name != m.Name || (item.ResourceID != "" && m.ResourceID != "" && item.ResourceID != m.ResourceID) {
 		return errors.New("ctyun rental exact release identity mismatch")
 	}
 	args := []string{"--regionID", c.cfg.RegionID, "--instanceID", m.ID}
@@ -319,6 +451,42 @@ func (c *Client) Release(ctx context.Context, m Machine, token string) error {
 	return errNeedsStop
 }
 
+func (c *Client) releaseDetached(ctx context.Context, m Machine, token string) error {
+	if m.EIPID != "" {
+		var eip eipDetail
+		err := c.call(ctx, "eip", "ShowEip", &eip, "--regionID", c.cfg.RegionID, "--eipID", m.EIPID)
+		if err != nil && !errors.Is(err, errAttachmentNotFound) {
+			return err
+		}
+		if err == nil && eip.ID == m.EIPID && (m.IP == "" || eip.Address == m.IP) && (eip.ResourceID == "" || m.EIPResourceID == "" || eip.ResourceID == m.EIPResourceID) && eip.AssociationID == "" && eip.PortID == "" {
+			if err := c.call(ctx, "eip", "DeleteEip", nil, "--regionID", c.cfg.RegionID, "--eipID", eip.ID, "--clientToken", attachmentToken(token, eip.ID)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, known := range m.Disks {
+		var disk diskDetail
+		err := c.call(ctx, "evs", "GetEbsInfo", &disk, "--regionID", c.cfg.RegionID, "--diskID", known.ID)
+		if errors.Is(err, errAttachmentNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if c.matchesDisk(disk, known) && disk.InstanceID == "" && len(disk.Attachments) == 0 && strings.EqualFold(disk.Status, "available") {
+			if err := c.call(ctx, "evs", "RefundEbs", nil, "--regionID", c.cfg.RegionID, "--diskID", disk.ID, "--clientToken", attachmentToken(token, disk.ID)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func attachmentToken(orderToken, resource string) string {
+	sum := sha256.Sum256([]byte(orderToken + ":" + resource))
+	return hex.EncodeToString(sum[:16])
+}
+
 func needsStop(details ...string) bool {
 	for _, detail := range details {
 		lower := strings.ToLower(detail)
@@ -331,43 +499,57 @@ func needsStop(details ...string) bool {
 	return false
 }
 
-func (c *Client) Gone(ctx context.Context, m Machine) (bool, error) {
+func (c *Client) Gone(ctx context.Context, m *Machine) (bool, error) {
 	if m.ID == "" || !rentalName.MatchString(m.Name) {
 		return false, errors.New("ctyun rental invalid gone-check identity")
 	}
-	item, err := c.listInstance(ctx, "--instanceIDList", m.ID)
-	if err == nil {
-		if item.Name != m.Name || (m.ResourceID != "" && item.ResourceID != m.ResourceID) {
-			return false, errors.New("ctyun rental exact gone-check identity mismatch")
+	if m.GoneAt.IsZero() {
+		item, err := c.listInstance(ctx, "--instanceIDList", m.ID)
+		if err == nil {
+			if item.Name != m.Name || (m.ResourceID != "" && item.ResourceID != m.ResourceID) {
+				return false, errors.New("ctyun rental exact gone-check identity mismatch")
+			}
+			return false, nil
 		}
-		return false, nil
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return false, err
+		if !errors.Is(err, ErrNotFound) {
+			return false, err
+		}
+		m.GoneAt = time.Now().UTC()
 	}
 	if m.EIPID == "" || len(m.Disks) == 0 {
 		return false, errors.New("ctyun rental attachment inventory is incomplete")
 	}
-	var eip eipDetail
-	err = c.call(ctx, "eip", "ShowEip", &eip, "--regionID", c.cfg.RegionID, "--eipID", m.EIPID)
-	if err == nil && eip.ID != m.EIPID {
-		return false, errors.New("ctyun ShowEip: unexpected EIP identity")
-	}
-	if !errors.Is(err, errAttachmentNotFound) {
-		return false, err
-	}
-	for _, disk := range m.Disks {
-		if disk.ID == "" {
-			return false, errors.New("ctyun rental disk identity is missing")
+	if m.EIPGoneAt.IsZero() {
+		var eip eipDetail
+		err := c.call(ctx, "eip", "ShowEip", &eip, "--regionID", c.cfg.RegionID, "--eipID", m.EIPID)
+		if err == nil && eip.ID != m.EIPID {
+			return false, errors.New("ctyun ShowEip: unexpected EIP identity")
 		}
-		var result diskDetail
-		err := c.call(ctx, "evs", "GetEbsInfo", &result, "--regionID", c.cfg.RegionID, "--diskID", disk.ID)
-		if err == nil && result.ID != disk.ID {
-			return false, errors.New("ctyun GetEbsInfo: unexpected disk identity")
-		}
-		if !errors.Is(err, errAttachmentNotFound) {
+		if errors.Is(err, errAttachmentNotFound) {
+			m.EIPGoneAt = time.Now().UTC()
+		} else if err != nil {
 			return false, err
 		}
 	}
-	return true, nil
+	allGone := !m.EIPGoneAt.IsZero()
+	for i := range m.Disks {
+		disk := &m.Disks[i]
+		if !disk.GoneAt.IsZero() {
+			continue
+		}
+		var result diskDetail
+		err := c.call(ctx, "evs", "GetEbsInfo", &result, "--regionID", c.cfg.RegionID, "--diskID", disk.ID)
+		if err == nil && !c.matchesDisk(result, *disk) {
+			return false, errors.New("ctyun GetEbsInfo: unexpected disk identity")
+		}
+		if !errors.Is(err, errAttachmentNotFound) {
+			if err != nil {
+				return false, err
+			}
+			allGone = false
+			continue
+		}
+		disk.GoneAt = time.Now().UTC()
+	}
+	return allGone, nil
 }
