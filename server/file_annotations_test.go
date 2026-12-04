@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,8 +84,8 @@ func TestFileBindingDurabilityAndRetry(t *testing.T) {
 	if botContext == nil || !strings.Contains(botContext["summary"].(string), "区域") {
 		t.Fatal("bot cannot read target")
 	}
-	modelText := f.fileHub.fileAnnotationModelText(7, 9, saved.TopicID, saved.Metadata)
-	if !strings.Contains(modelText, "/uploads/images/key.png") {
+	botRead := f.fileHub.historyMessageDataForRecipient(9, saved)
+	if !strings.Contains(normalizeContentText(botRead.Content), "/uploads/images/key.png") {
 		t.Fatal("plain text-only readers lost source reference")
 	}
 	if f.fileHub.fileAnnotationAgentContext(7, 7, saved.TopicID, saved.Metadata) != nil {
@@ -238,6 +239,77 @@ func TestFileAnnotationReplayRequiresCurrentSource(t *testing.T) {
 	human := f.fileHub.historyMessageDataForRecipient(7, saved)
 	if human.Metadata[fileAnnotationsMetadataKey] == nil || saved.Metadata[fileAnnotationsMetadataKey] == nil {
 		t.Fatal("read filtering mutated human history or persistence")
+	}
+}
+
+func TestFileAnnotationDeliversOriginalPDFToAgent(t *testing.T) {
+	t.Setenv("CATSCO_PUBLIC_BASE_URL", "https://files.example.test")
+	f := newFileBindingFixture(t, "p2p_7_9")
+	const key = "20261204_00000000000000000000000000000001.pdf"
+	const path = "/uploads/files/" + key
+	const originalURL = "https://files.example.test" + path
+	const originalBytes = "%PDF-1.4\nsynthetic original bytes\n%%EOF"
+	dir := filepath.Join(f.uploads.baseDir, "files")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, key), []byte(originalBytes), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.source.MsgType = "file"
+	f.source.ContentBlocks[0] = types.ContentBlock{Type: "file", Payload: map[string]interface{}{
+		"name": "report.pdf", "url": path, "file_key": key, "mime_type": "application/pdf", "size": len(originalBytes),
+	}}
+	ref, source := f.openFile(t)
+	target := fileTestRect()
+	target["page"] = 2
+	f.request(t, "POST", "/api/files/annotations", f.token, fileTestSubmit(ref, fileTestDocument(source, "pdf", target)), 200)
+	saved := f.db.durable[1]
+	// The screenshots remain ordinary evidence when the original is added.
+	saved.ContentBlocks = []types.ContentBlock{
+		{Type: "image", Payload: map[string]interface{}{"name": "file-full.jpg", "screenshot_role": "full"}},
+		{Type: "image", Payload: map[string]interface{}{"name": "file-crop.jpg", "screenshot_role": "crop"}},
+	}
+	payload := &normalizedMessagePayload{
+		DisplayType: "text", StoredType: "text", DisplayContent: decodeStoredContent(saved.Content),
+		ContentBlocks: saved.ContentBlocks, Metadata: saved.Metadata,
+	}
+	for route, read := range map[string]*MsgServerData{
+		"live":    f.fileHub.messageForRecipient(7, 9, saved.TopicID, 0, payload, saved.ID).Data,
+		"history": f.fileHub.historyMessageDataForRecipient(9, saved),
+	} {
+		t.Run(route, func(t *testing.T) {
+			files, images := 0, 0
+			for _, block := range read.ContentBlocks {
+				switch block.Type {
+				case "file":
+					files++
+					if block.Payload["url"] != originalURL || block.Payload["mime_type"] != "application/pdf" || block.Payload["file_key"] != key {
+						t.Fatalf("incorrect original attachment: %v", block.Payload)
+					}
+					response := httptest.NewRecorder()
+					f.uploads.HandleServeFile(response, httptest.NewRequest(http.MethodGet, block.Payload["url"].(string), nil))
+					if response.Code != http.StatusOK || response.Body.String() != originalBytes {
+						t.Fatalf("original attachment did not resolve to the original bytes: status=%d", response.Code)
+					}
+				case "image":
+					images++
+				}
+			}
+			content := normalizeContentText(read.Content)
+			if files != 1 || images != 2 || !strings.Contains(content, originalURL) ||
+				!strings.Contains(content, "read_file") || !strings.Contains(content, "page=2") {
+				t.Fatalf("lost original, evidence, or target: files=%d images=%d content=%s", files, images, content)
+			}
+		})
+	}
+	human := f.fileHub.historyMessageDataForRecipient(7, saved)
+	if len(human.ContentBlocks) != 2 || len(saved.ContentBlocks) != 2 || human.Metadata["file_annotations_context"] != nil {
+		t.Fatal("original attachment was added to the human or stored copy")
+	}
+	if fileAnnotationOriginalURL("https://unrelated.example.test"+path) != "" ||
+		fileAnnotationOriginalURL(path+"?download=1") != "" {
+		t.Fatal("unverified addresses can be fetched by the agent")
 	}
 }
 

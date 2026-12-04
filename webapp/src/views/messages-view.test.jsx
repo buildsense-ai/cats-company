@@ -11,7 +11,7 @@ function legacyAppsButton(container) {
   return [...menu.querySelectorAll('button')].find((button) => button.textContent === '旧版应用');
 }
 
-const { sourceJourney, artifactRefreshPreviewObserved, feedbackConfirm, feedbackNotify, screenshotRequest, useRealScreenshotHost, legacyCapabilityOwner } = vi.hoisted(() => ({
+const { sourceJourney, artifactRefreshPreviewObserved, feedbackConfirm, feedbackNotify, screenshotRequest, useRealScreenshotHost, legacyCapabilityOwner, fileAnnotationCardEdit, fileAnnotationCardRemove, fileAnnotationSend } = vi.hoisted(() => ({
   sourceJourney: { enabled: false },
   artifactRefreshPreviewObserved: vi.fn(),
   feedbackConfirm: vi.fn(async () => true),
@@ -19,6 +19,9 @@ const { sourceJourney, artifactRefreshPreviewObserved, feedbackConfirm, feedback
   screenshotRequest: vi.fn(),
   useRealScreenshotHost: { current: false },
   legacyCapabilityOwner: { current: null },
+  fileAnnotationCardEdit: vi.fn(),
+  fileAnnotationCardRemove: vi.fn(),
+  fileAnnotationSend: vi.fn(),
 }));
 
 vi.mock('../utils/gateway-annotation-drafts', async (importOriginal) => {
@@ -167,12 +170,14 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
     file,
     onBack,
     onClose,
+    onBeforeLeave,
     backgroundRef,
     onRemoteArtifactFrameChange,
     pendingRemoteArtifactFile,
     onRemoteArtifactRefreshReady,
     onRemoteArtifactRefreshFailed,
     onOpenRemoteArtifactFullscreen,
+    onFileAnnotationDraftSummaryChange,
     workspaceFullscreen,
     onToggleWorkspaceFullscreen,
   }) {
@@ -188,6 +193,16 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
         data-background-class={backgroundRef?.current?.className || ''}
       >
         {file?.name || 'preview'}
+        {file?.annotation_source && (
+          <button type="button" className="mock-add-file-annotation" onClick={() => onFileAnnotationDraftSummaryChange?.({
+            source: file.annotation_source,
+            entries: [{ id: 'first', body: '把这里的蓝色换浅一点' }, { id: 'second', body: '把标题往上移' }],
+            canSend: true,
+            onSend: fileAnnotationSend,
+            onEdit: fileAnnotationCardEdit,
+            onRemove: fileAnnotationCardRemove,
+          })}>add file annotation</button>
+        )}
         {onToggleWorkspaceFullscreen && (
           <button className="cc-workspace-fullscreen-action" type="button"
             aria-label={workspaceFullscreen ? '还原应用视图' : '全屏查看应用'}
@@ -225,7 +240,9 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
             open fullscreen
           </button>
         )}
-        <button type="button" className="mock-close-preview" onClick={onClose}>close</button>
+        <button type="button" className="mock-close-preview" onClick={async () => {
+          if (await onBeforeLeave?.() !== false) onClose?.();
+        }}>close</button>
       </aside>
     );
   },
@@ -5699,6 +5716,49 @@ describe('MessagesView composer draft isolation', () => {
     });
 
     expect(textarea.value).toBe('前@Saturday 后');
+  });
+
+  it('sends pending file annotation cards through the chat arrow and Enter while preserving the message draft', async () => {
+    fileAnnotationSend.mockClear();
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 30, from_uid: 2, content: 'diagram.png',
+      content_blocks: [{ type: 'file', payload: { name: 'diagram.png', url: '/uploads/files/diagram.png',
+        mime_type: 'image/png', annotation_source: { topic_id: 'p2p_1_2', message_id: 30, attachment_index: 0 } } }],
+      created_at: '2026-06-12T00:00:00Z',
+    }] });
+    await mountTopic(root, 'p2p_1_2');
+    await act(async () => Simulate.click(container.querySelector('.mock-open-preview')));
+    const input = container.querySelector('.v3-composer textarea');
+    await act(async () => Simulate.click(container.querySelector('.mock-add-file-annotation')));
+    const tray = container.querySelector('.v3-composer-context .v3-file-annotation-cards');
+    const cards = tray.querySelectorAll('.v3-file-annotation-card');
+    expect(cards).toHaveLength(2);
+    expect(cards[0].textContent).toContain('把这里的蓝色换浅一点');
+    expect(cards[1].textContent).toContain('把标题往上移');
+    expect(tray.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => {
+      cards[0].querySelector('[aria-label="编辑批注 1"]').click();
+      cards[1].querySelector('[aria-label="删除批注 2"]').click();
+    });
+    expect(fileAnnotationCardEdit).toHaveBeenLastCalledWith('first');
+    expect(fileAnnotationCardRemove).toHaveBeenLastCalledWith('second');
+    const send = container.querySelector('.v3-send[aria-label="发送 2 条批注"]');
+    expect(send.disabled).toBe(false);
+    expect(input.value).toBe('');
+    await act(async () => send.click());
+    expect(fileAnnotationSend).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      typeDraft(input, '普通消息草稿');
+      Simulate.keyDown(input, { key: 'Enter' });
+    });
+    expect(fileAnnotationSend).toHaveBeenCalledTimes(2);
+    expect(input.value).toBe('普通消息草稿');
+    feedbackConfirm.mockResolvedValueOnce(false);
+    await act(async () => Simulate.click(container.querySelector('.mock-close-preview')));
+    expect(feedbackConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: '放弃未发送的批注？' }));
+    expect(container.querySelectorAll('.v3-file-annotation-card')).toHaveLength(2);
+    await act(async () => Simulate.click(container.querySelector('.mock-close-preview')));
+    expect(container.querySelector('.v3-file-annotation-cards')).toBeNull();
   });
 
   it('keeps the mounted preview and live composer when expanding and sends from the context view', async () => {
@@ -12091,7 +12151,7 @@ describe('MessagesView gateway annotation flow', () => {
     // handshake succeeded on the first attempt, so no notice may appear and no
     // extra handshake may be posted.
     await act(async () => { vi.advanceTimersByTime(30_000); await flushPromises(); });
-    expect(notice()).not.toMatch(/未响应/);
+    expect(notice()).not.toContain('暂时无法批注');
     expect(connects()).toHaveLength(1);
     expect(container.querySelector('[aria-label="批注应用"]')).not.toBeNull();
   });
@@ -12120,11 +12180,17 @@ describe('MessagesView gateway annotation flow', () => {
     // slow frame would show a failure notice it would then have to retract.
     await act(async () => { vi.advanceTimersByTime(2_499); await flushPromises(); });
     expect(connects().length).toBeGreaterThan(1);
-    expect(notice()).not.toMatch(/未响应/);
+    expect(notice()).not.toContain('暂时无法批注');
 
     // Only after the last step is the runtime declared unresponsive.
     await act(async () => { vi.advanceTimersByTime(1_501); await flushPromises(); });
-    expect(notice()).toMatch(/未响应/);
+    expect(notice()).toContain('这个网页暂时无法批注，可刷新应用后再试。');
+    await act(async () => container.querySelector('[aria-label="关闭批注提示"]').click());
+    expect(notice()).toBe('');
+    const annotation = container.querySelector('[aria-label="批注应用"]');
+    await act(async () => annotation.click());
+    expect(annotation.getAttribute('aria-pressed')).toBe('false');
+    expect(notice()).toContain('这个网页暂时无法批注，可刷新应用后再试。');
   });
 
   test('new-task handoff waits for a bound SDK handshake before selecting and sends to the new topic', async () => {

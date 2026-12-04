@@ -15,6 +15,7 @@ import {
   Tag,
   Upload,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { Cloud, Copy, Download, ExternalLink, FileText, History, MoreHorizontal, Plus, RefreshCw, X } from './desktop-icons';
 import { api, resolveMediaURL } from '../api';
@@ -209,6 +210,40 @@ export default function CloudArtifactsPanel({
   // toolbar re-renders without touching the cross-origin iframe subtree.
   const [gatewayAnnotationMode, setGatewayAnnotationMode] = useState('off');
   const [gatewayAnnotationCapabilityNote, setGatewayAnnotationCapabilityNote] = useState('');
+  const [blockedAnnotation, setBlockedAnnotation] = useState(null);
+  const [annotationAccess, setAnnotationAccess] = useState(null);
+  const [annotationAccessSaving, setAnnotationAccessSaving] = useState(false);
+  const [annotationAccessError, setAnnotationAccessError] = useState('');
+  const annotationAccessRequest = useRef(0);
+  useEffect(() => {
+    const request = ++annotationAccessRequest.current;
+    setBlockedAnnotation(null);
+    setAnnotationAccess(null);
+    setAnnotationAccessError('');
+    setAnnotationAccessSaving(false);
+    if (!isGatewayPreviewOpen || !api.getArtifactAnnotationAccess) return;
+    api.getArtifactAnnotationAccess(gatewayPreview.id).then(access => {
+      if (annotationAccessRequest.current === request) setAnnotationAccess(access);
+    }).catch(() => {});
+    return () => { annotationAccessRequest.current += 1; };
+  }, [isGatewayPreviewOpen, gatewayPreview?.id, gatewayPreview?.bindingSignal]);
+
+  const changeAnnotationAccess = async (friend) => {
+    const request = annotationAccessRequest.current;
+    setAnnotationAccessSaving(true);
+    setAnnotationAccessError('');
+    try {
+      const result = await api.setArtifactAnnotationAccess(gatewayPreview.id, friend.uid, !friend.granted);
+      if (annotationAccessRequest.current !== request) return;
+      setAnnotationAccess(current => ({ ...current, friends: current.friends.map(item => (
+        item.uid === friend.uid ? { ...item, granted: result.granted === true } : item
+      )) }));
+    } catch {
+      if (annotationAccessRequest.current === request) setAnnotationAccessError('保存失败，请重试。');
+    } finally {
+      if (annotationAccessRequest.current === request) setAnnotationAccessSaving(false);
+    }
+  };
   const [annotationStarting, setAnnotationStarting] = useState(false);
   const annotationStartingRef = useRef(false);
   const modeSyncRef = useRef(null);
@@ -677,6 +712,22 @@ export default function CloudArtifactsPanel({
   // accepted state back through onGatewayAnnotationState, so neither the
   // cross-origin frame nor a double-click can drive toolbar state directly.
   const handleAnnotationModeSelect = useCallback(async () => {
+    if (gatewayAnnotationMode !== 'select' && api.getArtifactAnnotationAccess && gatewayPreview) {
+      const request = annotationAccessRequest.current;
+      setBlockedAnnotation(null);
+      try {
+        const access = await api.getArtifactAnnotationAccess(gatewayPreview.id);
+        if (annotationAccessRequest.current !== request) return;
+        setAnnotationAccess(current => current?.can_manage && access?.can_manage ? current : access);
+        if (!access?.allowed) {
+          setBlockedAnnotation('批注需要 Agent 所有者授权。');
+          return;
+        }
+      } catch {
+        if (annotationAccessRequest.current === request) setBlockedAnnotation('暂时无法确认批注权限，请重试。');
+        return;
+      }
+    }
     if (!topicId && onStartAnnotation && gatewayPreview) {
       if (annotationStartingRef.current) return;
       annotationStartingRef.current = true;
@@ -1094,7 +1145,7 @@ export default function CloudArtifactsPanel({
       : tab === 'active' ? (legacyReturnTab === 'files' ? '返回文件' : '返回应用列表') : '';
   const startAnnotationTask = !topicId && Boolean(onStartAnnotation);
   const annotationLabel = startAnnotationTask ? '新建任务并标注' : '批注应用';
-  const annotationToolbarNote = gatewayAnnotationCapabilityNote || (
+  const annotationToolbarNote = blockedAnnotation || (annotationAccess?.allowed !== false && gatewayAnnotationCapabilityNote) || (
     gatewayAnnotationMode === 'select' && !annotationCapture
       ? '点击元素或拖动画框，随后在选区旁写评论。Esc 退出。'
       : ''
@@ -1294,7 +1345,7 @@ export default function CloudArtifactsPanel({
             {isGatewayPreviewOpen && (topicId || startAnnotationTask) && (
               <button
                 type="button"
-                className={`v3-tool cloud-artifacts-annotation-toggle cloud-artifacts-mobile-action${gatewayAnnotationMode === 'select' ? ' is-active' : ''}`}
+                className={`v3-tool cloud-artifacts-annotation-toggle${gatewayAnnotationMode === 'select' ? ' is-active' : ''}`}
                 aria-label={annotationLabel}
                 aria-pressed={gatewayAnnotationMode === 'select'}
                 aria-busy={annotationStarting}
@@ -1305,7 +1356,34 @@ export default function CloudArtifactsPanel({
                 onClick={handleAnnotationModeSelect}
               >
                 <Pencil size={16} aria-hidden="true" />
+                {!startAnnotationTask && <span className="cloud-artifacts-annotation-label">批注</span>}
               </button>
+            )}
+            {isGatewayPreviewOpen && annotationAccess?.can_manage && (
+              <details className="cloud-artifacts-overflow cloud-artifacts-annotation-access" key={gatewayPreview.id}
+                onBlur={(event) => {
+                  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape' || !event.currentTarget.open) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  event.currentTarget.open = false;
+                  event.currentTarget.querySelector('summary')?.focus();
+                }}>
+                <summary className="v3-tool" aria-label="批注权限" title="批注权限"><Users size={16} aria-hidden="true" /></summary>
+                <div className="cloud-artifacts-overflow-popover cloud-artifacts-annotation-access-popover">
+                  <strong>允许通过批注修改</strong>
+                  {annotationAccess.friends?.length ? annotationAccess.friends.map(friend => (
+                    <label key={friend.uid}>
+                      <span>{friend.name || friend.uid}</span>
+                      <input type="checkbox" checked={friend.granted} disabled={annotationAccessSaving}
+                        onChange={() => changeAnnotationAccess(friend)} />
+                    </label>
+                  )) : <p>这个 Agent 还没有可授权的好友。</p>}
+                  {annotationAccessError && <p role="alert">{annotationAccessError}</p>}
+                </div>
+              </details>
             )}
             {isGatewayPreviewOpen && (
               <button type="button" className="v3-tool cloud-artifacts-desktop-action" onClick={handleRefresh}
@@ -1370,8 +1448,11 @@ export default function CloudArtifactsPanel({
           {isGatewayPreviewOpen && annotationToolbarNote && (
             <div className="cloud-artifacts-annotation-note">
               <span role="status">{annotationToolbarNote}</span>
-              {gatewayAnnotationCapabilityNote && (
-                <button type="button" aria-label="关闭批注提示" onClick={() => setGatewayAnnotationCapabilityNote('')}>
+              {(blockedAnnotation || gatewayAnnotationCapabilityNote) && (
+                <button type="button" aria-label="关闭批注提示" onClick={() => {
+                  setBlockedAnnotation(null);
+                  setGatewayAnnotationCapabilityNote('');
+                }}>
                   <X size={14} aria-hidden="true" />
                 </button>
               )}

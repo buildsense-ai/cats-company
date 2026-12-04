@@ -3456,7 +3456,7 @@ describe('ChatMessage rich file rendering', () => {
       const panel = container.querySelector('.v3-file-preview-panel');
       expect(panel.hasAttribute('role')).toBe(false);
       expect(panel.hasAttribute('aria-modal')).toBe(false);
-      expect(panel.querySelector('iframe.v3-file-preview-frame').getAttribute('src')).toBe('/uploads/files/desktop-report.pdf');
+      expect(panel.querySelector('iframe.v3-file-preview-frame').getAttribute('src')).toBe('/uploads/files/desktop-report.pdf#view=Fit');
       expect(
         panel.querySelector('a[aria-label="在新窗口打开"]').getAttribute('href'),
       ).toBe('/uploads/files/desktop-report.pdf');
@@ -4587,6 +4587,32 @@ describe('ChatMessage gateway annotation card', () => {
     expect(card.textContent).toContain('改成蓝色');
     expect(card.textContent).toContain('这句文案不对');
     expect(card.querySelector('button.v3-gateway-annotation-toggle')).toBeNull();
+  });
+
+  it('renders one file comment with compact evidence that opens the original screenshot', async () => {
+    const content = '对文件「report.pdf」做了 1 处批注：[1] 把这个标题放大';
+    const screenshot = { type: 'image', payload: { name: 'file-crop.jpg', url: '/uploads/images/crop.jpg', screenshot_role: 'crop' } };
+    await act(async () => root.render(<PreviewHarness message={{
+      id: 9, content, type: 'text',
+      content_blocks: [
+        { type: 'text', text: content },
+        { type: 'image', payload: { name: 'file-full.jpg', url: '/uploads/images/full.jpg', screenshot_role: 'full' } },
+        screenshot,
+      ],
+      metadata: { file_annotations: {
+        contract_version: 'catsco.file-annotations.v1',
+        source: { topic_id: 'p2p_7_9', message_id: 8, attachment_index: 0, name: 'report.pdf',
+          url: '/uploads/files/report.pdf', size: 123, type: 'file', version: 'a'.repeat(64) },
+        annotations: [{ id: 'a1', kind: 'pdf', body: '把这个标题放大',
+          target: { page: 2, rect: { x: .1, y: .2, width: .3, height: .4 } } }],
+      } },
+    }} />));
+    expect(container.textContent.match(/把这个标题放大/g)).toHaveLength(1);
+    expect(container.querySelector('.oc-rich-image')).toBeNull();
+    expect([...container.querySelectorAll('.v3-file-annotation-evidence button')].map(button => button.textContent))
+      .toEqual(['完整截图', '选区截图']);
+    await act(async () => container.querySelector('[aria-label="预览选区截图"]').click());
+    expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe(screenshot.payload.url);
   });
 
   it('collapses long annotation lists behind an expand toggle', async () => {

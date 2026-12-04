@@ -76,7 +76,7 @@ func TestArtifactAppMetadataPermissionsAndSharedRead(t *testing.T) {
 		uid     int64
 		allowed bool
 	}{
-		{"agent owner", 7, true}, {"creator", 8, true}, {"friend", 9, false}, {"publishing bot", 42, false}, {"stranger", 99, false},
+		{"agent owner", 7, true}, {"creator", 8, false}, {"friend", 9, false}, {"publishing bot", 42, false}, {"stranger", 99, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := newArtifactAppsGateway(t)

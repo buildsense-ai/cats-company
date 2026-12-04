@@ -893,6 +893,13 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 	if err := h.gatewayAnnotationsAppAuthorized(document.AgentUID, document.AppID); err != nil {
 		return nil, err
 	}
+	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, document.AgentUID, actorUID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, errArtifactAnnotationPermissionRequired
+	}
 	value, err := document.restamped()
 	if err != nil {
 		return nil, err
@@ -943,8 +950,7 @@ func (h *Hub) gatewayAnnotationAgentContext(actorUID int64, recipientUID int64, 
 	if err != nil || document == nil {
 		return nil
 	}
-	agentUID, ok := h.artifactAgentForTopic(actorUID, topicID)
-	if !ok || agentUID != recipientUID || agentUID != document.AgentUID {
+	if !h.gatewayAnnotationDeliveryAllowed(actorUID, recipientUID, topicID, document) {
 		return nil
 	}
 
@@ -1060,11 +1066,22 @@ func (h *Hub) gatewayAnnotationModelText(actorUID int64, recipientUID int64, top
 	if err != nil || document == nil {
 		return ""
 	}
-	agentUID, ok := h.artifactAgentForTopic(actorUID, topicID)
-	if !ok || agentUID != recipientUID || agentUID != document.AgentUID {
+	if !h.gatewayAnnotationDeliveryAllowed(actorUID, recipientUID, topicID, document) {
 		return ""
 	}
 	return gatewayAnnotationsModelText(document)
+}
+
+func (h *Hub) gatewayAnnotationDeliveryAllowed(actorUID, recipientUID int64, topicID string, document *gatewayAnnotationsDocument) bool {
+	if recipientUID != document.AgentUID {
+		return false
+	}
+	agentUID, ok := h.artifactAgentForTopic(actorUID, topicID)
+	if !ok || agentUID != recipientUID {
+		return false
+	}
+	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, agentUID, actorUID)
+	return err == nil && allowed
 }
 
 // gatewayAnnotationModelTextForPayload is the payload-shaped wrapper used by
@@ -1424,8 +1441,7 @@ func (h *Hub) gatewayAnnotationHistoryModelText(message *types.Message, recipien
 	if err != nil || document == nil {
 		return ""
 	}
-	agentUID, ok := h.artifactAgentForTopic(message.FromUID, message.TopicID)
-	if !ok || agentUID != recipientUID || agentUID != document.AgentUID {
+	if !h.gatewayAnnotationDeliveryAllowed(message.FromUID, recipientUID, message.TopicID, document) {
 		return ""
 	}
 	return gatewayAnnotationsModelText(document)

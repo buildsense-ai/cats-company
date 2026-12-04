@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Expand, Maximize2, Minimize2, Minus, Plus, Scan } from 'lucide-react';
+import { Expand, GripHorizontal, Maximize2, Minimize2, Minus, Plus, Scan } from 'lucide-react';
 import { imageFitScale, imagePointAt, imageScrollAt, imageViewGeometry } from '../utils/image-viewport';
 import '../styles/image-viewport.css';
 import LoadingState from './loading-state';
@@ -7,20 +7,68 @@ import LoadingState from './loading-state';
 const editable = target => target?.closest?.('input, textarea, select, [contenteditable="true"]');
 const midpoint = points => ({ x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 });
 const distance = points => Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+const TOOLBAR_INSET = 8;
+const DEFAULT_TOOLBAR_POSITION = { x: 0, y: 1 };
 
-export default function ImageViewport({ src, alt = '图片预览', annotation = false, wheelZoom = false,
+function toolbarAxis(offset, room) {
+  return Math.max(0, Math.min(1, (offset - TOOLBAR_INSET) / Math.max(1, room - TOOLBAR_INSET * 2)));
+}
+
+export default function ImageViewport({ src, alt = '图片预览', annotation = false, wheelZoom = false, compactToolbar = false,
   dark = false, imageClassName = '', annotationSurface = '', onError, onExpandedChange }) {
   const rootRef = useRef(null), scrollerRef = useRef(null), imgRef = useRef(null);
+  const toolbarDrag = useRef(null);
+  const [toolbarPosition, setToolbarPosition] = useState(DEFAULT_TOOLBAR_POSITION);
   const pointers = useRef(new Map()), gesture = useRef(null), space = useRef(false), hovering = useRef(false);
   const pendingAnchor = useRef(null), previousTap = useRef(null), state = useRef(null);
   const [image, setImage] = useState({ width: 0, height: 0 });
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [scale, setScale] = useState(1), [fit, setFit] = useState(true);
+  const [manualScale, setManualScale] = useState(1), [fit, setFit] = useState(true);
   const [failed, setFailed] = useState(false), [expanded, setExpanded] = useState(false), [panning, setPanning] = useState(false);
-  state.current = { image, viewport, scale, fit, annotation };
   const ready = image.width > 0 && image.height > 0 && !failed;
   const fitScale = imageFitScale(image, viewport);
+  const scale = fit ? fitScale : manualScale;
+  state.current = { image, viewport, scale, fit, annotation };
   const geometry = imageViewGeometry(image, viewport, scale);
+  const zoomLabel = ready ? `${Math.round(scale * 1000) / 10}%` : '—';
+
+  const moveToolbar = (toolbar, left, top) => {
+    const { width, height } = rootRef.current.getBoundingClientRect();
+    setToolbarPosition({
+      x: toolbarAxis(left, width - toolbar.offsetWidth),
+      y: toolbarAxis(top, height - toolbar.offsetHeight),
+    });
+  };
+  const startToolbarDrag = event => {
+    if (event.button !== 0 || toolbarDrag.current) return;
+    const button = event.target.closest('button');
+    if (button && !button.classList.contains('image-viewport-grip')) return;
+    const toolbar = event.currentTarget;
+    const rect = toolbar.getBoundingClientRect();
+    toolbarDrag.current = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top };
+    toolbar.setPointerCapture(event.pointerId);
+    event.preventDefault();
+    button?.focus({ preventScroll: true });
+  };
+  const moveToolbarDrag = event => {
+    const drag = toolbarDrag.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    const root = rootRef.current.getBoundingClientRect();
+    moveToolbar(event.currentTarget, event.clientX - root.left - drag.x, event.clientY - root.top - drag.y);
+  };
+  const endToolbarDrag = event => {
+    if (toolbarDrag.current?.id === event.pointerId) toolbarDrag.current = null;
+  };
+  const moveToolbarWithKeys = event => {
+    const step = event.shiftKey ? 32 : 8;
+    const offset = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
+    if (!offset) return;
+    event.preventDefault();
+    const toolbar = event.currentTarget.parentElement;
+    const rect = toolbar.getBoundingClientRect();
+    const root = rootRef.current.getBoundingClientRect();
+    moveToolbar(toolbar, rect.left - root.left + offset[0], rect.top - root.top + offset[1]);
+  };
 
   const changed = useCallback((reason) => {
     rootRef.current?.dispatchEvent(new CustomEvent('file-annotation-viewchange', {
@@ -39,12 +87,13 @@ export default function ImageViewport({ src, alt = '图片预览', annotation = 
       { left: node.scrollLeft, top: node.scrollTop }, focus);
     const next = Math.max(Math.min(0.05, imageFitScale(current.image, current.viewport)), Math.min(8, requested));
     pendingAnchor.current = { point, anchor: focus };
-    setFit(fitting); setScale(next); changed();
+    setFit(fitting); setManualScale(next); changed();
   }, [changed]);
   const reset = useCallback(() => zoomTo(imageFitScale(state.current.image, state.current.viewport), undefined, true), [zoomTo]);
 
   useEffect(() => {
-    setImage({ width: 0, height: 0 }); setFailed(false); setFit(true); setScale(1);
+    setImage({ width: 0, height: 0 }); setFailed(false); setFit(true); setManualScale(1);
+    setToolbarPosition(DEFAULT_TOOLBAR_POSITION); toolbarDrag.current = null;
     pointers.current.clear(); gesture.current = null; previousTap.current = null;
     const node = scrollerRef.current; if (node) { node.scrollLeft = 0; node.scrollTop = 0; }
     const img = imgRef.current;
@@ -69,9 +118,6 @@ export default function ImageViewport({ src, alt = '图片预览', annotation = 
     observer?.observe(node); window.addEventListener('resize', measure);
     return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
   }, [changed]);
-  useLayoutEffect(() => {
-    if (fit && ready) setScale(imageFitScale(image, viewport));
-  }, [fit, ready, image, viewport]);
   useLayoutEffect(() => {
     const node = scrollerRef.current, pending = pendingAnchor.current;
     if (pending && ready) {
@@ -146,7 +192,7 @@ export default function ImageViewport({ src, alt = '图片预览', annotation = 
       const points = [...pointers.current.values()].slice(0, 2), center = midpoint(points);
       const next = Math.max(Math.min(0.05, fitScale), Math.min(8, current.scale * distance(points) / current.distance));
       pendingAnchor.current = { point: current.point, anchor: center };
-      setFit(false); setScale(next); changed();
+      setFit(false); setManualScale(next); changed();
     } else if (current.type === 'pan') {
       const dx = point.x - current.start.x, dy = point.y - current.start.y;
       if (Math.abs(dx) + Math.abs(dy) < 3 && !current.moved) return;
@@ -179,16 +225,35 @@ export default function ImageViewport({ src, alt = '图片预览', annotation = 
 
   return <div ref={rootRef} className={`image-viewport${dark ? ' is-dark' : ''}${expanded ? ' is-expanded' : ''}`}
     onPointerEnter={() => { hovering.current = true; }} onPointerLeave={() => { hovering.current = false; }}>
-    <div className="image-viewport-toolbar" role="group" aria-label="图片缩放控件" data-image-view-control="">
+    <div className="image-viewport-toolbar" role="group" aria-label="图片缩放控件" data-image-view-control=""
+      data-draggable={compactToolbar || undefined}
+      style={compactToolbar ? {
+        left: `calc(${toolbarPosition.x * 100}% + ${(1 - 2 * toolbarPosition.x) * TOOLBAR_INSET}px)`,
+        top: `calc(${toolbarPosition.y * 100}% + ${(1 - 2 * toolbarPosition.y) * TOOLBAR_INSET}px)`,
+        transform: `translate(${-100 * toolbarPosition.x}%, ${-100 * toolbarPosition.y}%)`,
+      } : undefined}
+      onPointerDown={compactToolbar ? startToolbarDrag : undefined}
+      onPointerMove={compactToolbar ? moveToolbarDrag : undefined}
+      onPointerUp={compactToolbar ? endToolbarDrag : undefined}
+      onPointerCancel={compactToolbar ? endToolbarDrag : undefined}
+      onLostPointerCapture={compactToolbar ? endToolbarDrag : undefined}>
+      {compactToolbar && <button type="button" className="image-viewport-grip" aria-label="移动缩放工具栏"
+        title="拖动工具栏，或用方向键移动" onKeyDown={moveToolbarWithKeys}><GripHorizontal size={15} aria-hidden="true" /></button>}
       <button type="button" aria-label="缩小图片" title="缩小图片" disabled={!ready || scale <= Math.min(0.05, fitScale)} onClick={() => zoomTo(scale / 1.25)}><Minus size={17} /></button>
-      <output aria-live="polite" className="image-viewport-percentage">{ready ? `${Math.round(scale * 1000) / 10}%` : '—'}</output>
+      <output aria-live="polite" className="image-viewport-percentage" title={compactToolbar && fit && ready ? zoomLabel : undefined}>
+        {compactToolbar && fit && ready ? '适应窗口' : zoomLabel}
+      </output>
       <button type="button" aria-label="放大图片" title="放大图片" disabled={!ready || scale >= 8} onClick={() => zoomTo(scale * 1.25)}><Plus size={17} /></button>
-      <button type="button" aria-label="图片适应窗口" title="适应窗口" disabled={!ready} onClick={reset}><Scan size={17} /><span>适应</span></button>
-      <button type="button" aria-label="图片原尺寸" title="原尺寸（100%）" disabled={!ready} onClick={() => zoomTo(1)}><Maximize2 size={17} /><span>原尺寸</span></button>
-      <button type="button" aria-label={expanded ? '退出图片全屏' : '图片全屏'} title={expanded ? '退出全屏' : '全屏'} onClick={toggleExpanded}>{expanded ? <Minimize2 size={17} /> : <Expand size={17} />}</button>
+      <button type="button" aria-label="图片适应窗口" title="适应窗口" disabled={!ready || (compactToolbar && fit)} onClick={reset}>
+        <Scan size={17} />{!compactToolbar && <span>适应</span>}
+      </button>
+      {!compactToolbar && <>
+        <button type="button" aria-label="图片原尺寸" title="原尺寸（100%）" disabled={!ready} onClick={() => zoomTo(1)}><Maximize2 size={17} /><span>原尺寸</span></button>
+        <button type="button" aria-label={expanded ? '退出图片全屏' : '图片全屏'} title={expanded ? '退出全屏' : '全屏'} onClick={toggleExpanded}>{expanded ? <Minimize2 size={17} /> : <Expand size={17} />}</button>
+      </>}
     </div>
     <div ref={scrollerRef} data-loading-region="" className={`image-viewport-scroller${panning ? ' is-panning' : ''}${annotation ? ' is-annotating' : ''}`}
-      role="region" aria-label="图片查看区域" tabIndex={0}
+      data-fit={fit || undefined} role="region" aria-label="图片查看区域" tabIndex={0}
       onClick={event => event.stopPropagation()}
       onPointerDownCapture={down} onPointerMoveCapture={move} onPointerUpCapture={end} onPointerCancelCapture={end}
       onDoubleClick={event => { if (!annotation && event.pointerType !== 'touch') zoomTo(scale > fitScale * 1.1 ? fitScale : Math.max(1, fitScale * 2), anchorFor(event), scale > fitScale * 1.1); }}>
