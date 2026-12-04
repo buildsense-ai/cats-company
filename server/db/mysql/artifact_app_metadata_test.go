@@ -178,8 +178,16 @@ func TestMySQLArtifactAppMetadataPersistence(t *testing.T) {
 		}
 
 		// The startup CREATE TABLE is a no-op once the table exists, so the
-		// column drop is what makes it look like a pre-upgrade database.
-		for _, statement := range []string{`DROP TABLE IF EXISTS artifact_app_metadata`, createArtifactAppMetadataTable, `ALTER TABLE artifact_app_metadata DROP COLUMN owner_uid`} {
+		// column drop is what makes it look like a pre-upgrade database. The
+		// annotation grants table references it, and an instance that predates
+		// this change has neither table, so it goes first and the startup schema
+		// recreates both.
+		for _, statement := range []string{
+			`DROP TABLE IF EXISTS artifact_annotation_grants`,
+			`DROP TABLE IF EXISTS artifact_app_metadata`,
+			createArtifactAppMetadataTable,
+			`ALTER TABLE artifact_app_metadata DROP COLUMN owner_uid`,
+		} {
 			if _, err := db.db.Exec(statement); err != nil {
 				t.Fatalf("pre-upgrade artifact_app_metadata: %v", err)
 			}
