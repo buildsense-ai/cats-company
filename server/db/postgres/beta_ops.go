@@ -18,6 +18,7 @@ const (
 	betaOpsWindowDays     = 31
 	betaOpsWriteBatch     = 500
 	betaOpsRefreshBatch   = 20000
+	betaOpsFactBatch      = 500
 	betaOpsMaxPageSize    = 200
 	betaOpsRefreshTimeout = 15 * time.Second
 )
@@ -103,6 +104,16 @@ func (a *Adapter) RefreshBetaOps(ctx context.Context, start time.Time, days int)
 		AND updated_at > statement_timestamp() - CASE
 			WHEN (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date > end_day + 1
 			THEN INTERVAL '6 hours' ELSE INTERVAL '15 seconds' END
+		AND NOT EXISTS (
+			SELECT 1 FROM beta_ops_recoveries r WHERE r.event_at >= (start_day::timestamp AT TIME ZONE 'Asia/Shanghai')
+			AND r.event_at < ((end_day + 1)::timestamp AT TIME ZONE 'Asia/Shanghai') AND r.captured_at > updated_at
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM cloud_worker_lifecycles l WHERE l.state = 'deleted'
+			AND l.deleted_at >= (start_day::timestamp AT TIME ZONE 'Asia/Shanghai')
+			AND l.deleted_at < LEAST(((end_day + 1)::timestamp AT TIME ZONE 'Asia/Shanghai'), statement_timestamp())
+			AND NOT EXISTS (SELECT 1 FROM beta_ops_recoveries r WHERE r.lifecycle_id = l.id)
+		)
 	) AND NOT EXISTS (SELECT 1 FROM beta_ops_events WHERE NOT applied)`, startDay, endDay).Scan(&recent); err != nil {
 		return fmt.Errorf("check beta ops snapshot freshness: %w", err)
 	}
@@ -118,7 +129,13 @@ func (a *Adapter) RefreshBetaOps(ctx context.Context, start time.Time, days int)
 	if _, err := tx.ExecContext(ctx, upsertBetaOpsSnapshot, startDay, endDay); err != nil {
 		return fmt.Errorf("update beta ops snapshot: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, buildBetaOpsSnapshot, startDay, endDay); err != nil {
+	if _, err := tx.ExecContext(ctx, recordBetaOpsObservationSlot, startDay); err != nil {
+		return fmt.Errorf("record beta ops observation: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, backfillBetaOpsRecoveries, startDay, endDay, betaOpsFactBatch); err != nil {
+		return fmt.Errorf("backfill beta ops recoveries: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, buildBetaOpsSnapshot, startDay, endDay, betaOpsFactBatch); err != nil {
 		return fmt.Errorf("build beta ops snapshot: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -170,7 +187,7 @@ func (a *Adapter) ReadBetaOps(ctx context.Context, start time.Time, section stri
 		EndDay: start.AddDate(0, 0, betaOpsWindowDays-1).Format(time.DateOnly),
 		Coverage: map[string]string{
 			"invites": "pending", "chat": "pending", "pages": "pending", "payments": "pending",
-			"artifacts": "pending", "recovery": "pending", "machine_cost": "unavailable", "churn": "unavailable",
+			"artifacts": "pending", "recovery": "pending", "machine_cost": "unavailable", "churn": "pending",
 		},
 		Rows: []json.RawMessage{},
 	}
