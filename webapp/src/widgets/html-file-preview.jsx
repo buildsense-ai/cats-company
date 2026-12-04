@@ -14,7 +14,6 @@ export default function HTMLFilePreview({ html, annotationMode, annotatable }) {
     return { nonce, html: annotatable ? htmlPreviewDocument(html, nonce) : html };
   }, [html, annotatable]);
   const connect = useCallback(() => {
-    connectionRef.current?.dispose();
     if (annotatable && typeof MessageChannel === 'function') {
       connectionRef.current = connectHTMLPreview(frameRef.current, document.nonce, modeRef.current);
     }
@@ -23,14 +22,17 @@ export default function HTMLFilePreview({ html, annotationMode, annotatable }) {
     if (!annotatable) return undefined;
     const ready = event => { if (htmlPreviewReady(event, frameRef.current, document.nonce)) connect(); };
     window.addEventListener('message', ready);
-    return () => window.removeEventListener('message', ready);
+    return () => {
+      window.removeEventListener('message', ready);
+      connectionRef.current?.dispose();
+      connectionRef.current = null;
+    };
   }, [annotatable, connect, document]);
   useEffect(() => { setHTMLPreviewMode(frameRef.current, annotationMode); }, [annotationMode]);
-  useEffect(() => () => { connectionRef.current?.dispose(); }, [document]);
   return (
     <iframe ref={frameRef} className="v3-file-preview-frame" title="HTML Report Preview"
       sandbox={HTML_PREVIEW_SANDBOX} referrerPolicy="no-referrer" srcDoc={document.html}
       data-file-annotation-surface={annotatable ? 'html' : undefined}
-      onLoad={connect} />
+      onLoad={() => { if (!connectionRef.current) connect(); }} />
   );
 }

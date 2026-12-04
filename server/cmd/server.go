@@ -1145,6 +1145,8 @@ func main() {
 	mux.HandleFunc("/api/artifacts/", jwtAuthWithDB(cloudArtifactHandler.Handle))
 	mux.HandleFunc("POST /api/artifacts/launch", jwtAuthWithDB(artifactLaunchHandler.HandleLaunch))
 	mux.HandleFunc("POST /api/artifacts/annotations", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotations))
+	mux.HandleFunc("GET /api/artifacts/annotation-access", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotationAccess))
+	mux.HandleFunc("PUT /api/artifacts/annotation-access", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotationAccess))
 	mux.HandleFunc("DELETE /api/artifacts/open-bindings/{open_ref}", jwtAuthWithDB(artifactOpenBindingHandler.HandleRevoke))
 	mux.HandleFunc("POST /api/files/open-bindings", jwtAuthWithDB(fileOpenBindingHandler.HandleOpenBinding))
 	mux.HandleFunc("POST /api/files/annotations", jwtAuthWithDB(fileOpenBindingHandler.HandleAnnotations))

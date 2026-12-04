@@ -409,6 +409,15 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 		openBindingFailure(w, http.StatusForbidden, "artifact_open_binding_mismatch")
 		return
 	}
+	allowed, err := artifactAnnotationAllowed(r.Context(), h.hub.db, record.AppID, record.AgentUID, claims.UID)
+	if err != nil {
+		openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
+		return
+	}
+	if !allowed {
+		openBindingFailure(w, http.StatusForbidden, artifactAnnotationPermissionRequired)
+		return
+	}
 	value, err := document.restamped()
 	if err != nil {
 		openBindingFailure(w, http.StatusBadRequest, "artifact_annotations_invalid")
@@ -459,6 +468,10 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 		}
 		currentAgent, status, _ := h.topicAgent(currentClaims.UID, record.TopicID)
 		if status != 0 || currentAgent != record.AgentUID {
+			return nil, false
+		}
+		allowed, err := artifactAnnotationAllowed(r.Context(), h.hub.db, record.AppID, record.AgentUID, currentClaims.UID)
+		if err != nil || !allowed {
 			return nil, false
 		}
 		// A request can queue behind another bound DB save. Recheck auth expiry

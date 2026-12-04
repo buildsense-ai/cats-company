@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, MessageSquare, Minus, Smartphone, Users } from 'lucide-react';
+import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, MessageSquare, Minus, Pencil, Smartphone, Trash2, Users } from 'lucide-react';
 import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
 import { api, resolveMediaURL, wsSendMessage, wsSendTaskControl, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
 import t from '../i18n';
@@ -170,6 +170,7 @@ const PREVIEW_WIDTH_MIN = 360;
 const PREVIEW_WIDTH_DEFAULT = 640;
 const PREVIEW_WIDTH_MAX = 980;
 const CLOUD_ARTIFACTS_CHANGED_EVENT = 'cc:cloud-artifacts-changed';
+const GATEWAY_ANNOTATION_UNAVAILABLE = '这个网页暂时无法批注，可刷新应用后再试。';
 const ARTIFACT_REGISTRY_POLL_MS = 5000;
 const ARTIFACT_SNAPSHOT_TIMEOUT_MS = 2200;
 const DELIVERY_ARTIFACT_TYPES = new Set(['file', 'image', 'audio', 'voice']);
@@ -987,6 +988,9 @@ export default function MessagesView({
   const [commandActiveIndex, setCommandActiveIndex] = useState(0);
   const [replyTo, setReplyTo] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
+  const [fileAnnotationDraftSummary, setFileAnnotationDraftSummary] = useState(null);
+  const fileAnnotationDraftSummaryRef = useRef(null);
+  const fileAnnotationLeaveRef = useRef(null);
   const previewResolveTokenRef = useRef(0);
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [previewContextOpen, setPreviewContextOpen] = useState(false);
@@ -1925,6 +1929,7 @@ export default function MessagesView({
     const generation = ++gatewayAnnotationBindingGenerationRef.current;
     const host = gatewayAnnotationHostRef.current;
     host?.deactivate?.();
+    setGatewayAnnotationReady(null);
     gatewayWebMcpHostRef.current?.activate({
       frame: binding.frame,
       openBinding: binding.openBinding,
@@ -1939,12 +1944,8 @@ export default function MessagesView({
       // A ready that raced the last step means the channel works; reporting a
       // failure here would retract a working session the user can already use.
       if (host?.readyCapabilities?.().length) return;
-      setGatewayAnnotationReady((previous) => (previous === null
-        ? 'unavailable'
-        : previous));
-      setGatewayAnnotationCapabilityNote(
-        '应用标注 runtime 未响应（可能被 CSP 禁止），详细标注不可用，请重新打开或联系发布者',
-      );
+      setGatewayAnnotationReady('unavailable');
+      setGatewayAnnotationCapabilityNote(GATEWAY_ANNOTATION_UNAVAILABLE);
     };
 
     // A connect posted before the frame document installs its listener is
@@ -2092,6 +2093,10 @@ export default function MessagesView({
         setGatewayAnnotationCapabilityNote('会话绑定已失效，请回原会话重新打开应用');
         return;
       }
+      if (gatewayAnnotationReady === 'unavailable') {
+        gatewayAnnotationPanelStateRef.current?.setCapabilityNote(GATEWAY_ANNOTATION_UNAVAILABLE);
+        return;
+      }
       if (mode !== 'select' && gatewayAnnotationDrafts.some(row => row.open_binding?.open_ref !== binding.openBinding.open_ref)) {
         setGatewayAnnotationCapabilityNote('旧标注属于另一次打开，请清理后重新标注');
         return;
@@ -2109,8 +2114,8 @@ export default function MessagesView({
       setGatewayAnnotationCapabilityNote('批注正在发送，请稍候');
       return;
     }
-    if (mode !== 'off' && !gatewayAnnotationHostRef.current?.hasSession?.()) {
-      setGatewayAnnotationCapabilityNote('标注桥未连接，请等待应用加载完成后重试');
+    if (mode !== 'off' && !gatewayAnnotationHostRef.current?.readyCapabilities?.().length) {
+      gatewayAnnotationPanelStateRef.current?.setCapabilityNote('正在连接网页批注，请稍后再试。');
       return;
     }
     if (mode === 'select' && inlineAnnotationCaptureRef.current) {
@@ -2119,14 +2124,14 @@ export default function MessagesView({
     }
     const accepted = gatewayAnnotationHostRef.current?.setMode?.(mode) || false;
     if (!accepted) {
-      setGatewayAnnotationCapabilityNote('应用未连接标注桥，无法标注');
+      setGatewayAnnotationCapabilityNote(GATEWAY_ANNOTATION_UNAVAILABLE);
       return;
     }
     if (mode === 'select') { inlineAnnotationCaptureRef.current = null; setGatewayAnnotationCapture(null); }
     setGatewayAnnotationMode(mode);
     setGatewayAnnotationCapabilityNote('');
     gatewayAnnotationPanelStateRef.current?.setMode(mode);
-  }, [gatewayAnnotationDrafts]);
+  }, [gatewayAnnotationDrafts, gatewayAnnotationReady]);
 
   const cancelInlineAnnotation = useCallback(() => {
     inlineAnnotationCaptureRef.current = null;
@@ -2870,7 +2875,41 @@ export default function MessagesView({
     window.dispatchEvent(new Event('cc:data-changed'));
   }, [feedback, user.uid]);
 
+  const updateFileAnnotationDraftSummary = useCallback(summary => {
+    fileAnnotationDraftSummaryRef.current = summary;
+    setFileAnnotationDraftSummary(summary);
+  }, []);
+
+  const confirmLeaveFileAnnotations = useCallback(() => {
+    const summary = fileAnnotationDraftSummaryRef.current;
+    if (!summary) return true;
+    if (summary.sending) {
+      feedback.notify({ message: '正在发送批注，请等发送完成。' });
+      return false;
+    }
+    if (fileAnnotationLeaveRef.current) return false;
+    const requestTopic = activeTopicRef.current;
+    const previewToken = previewResolveTokenRef.current;
+    const approval = feedback.confirm({
+      title: '放弃未发送的批注？',
+      message: '离开文件预览会清除这次的批注草稿。',
+      confirmLabel: '放弃批注',
+      cancelLabel: '继续批注',
+      tone: 'danger',
+    });
+    fileAnnotationLeaveRef.current = approval;
+    return approval.then(confirmed => confirmed && activeTopicRef.current === requestTopic
+      && previewResolveTokenRef.current === previewToken).finally(() => {
+      if (fileAnnotationLeaveRef.current === approval) fileAnnotationLeaveRef.current = null;
+    });
+  }, [feedback]);
+
   const openFilePreview = useCallback(async (file) => {
+    const previousSource = fileAnnotationDraftSummaryRef.current?.source;
+    const nextSource = file?.annotation_source;
+    const sameSource = previousSource && nextSource && previousSource.topic_id === nextSource.topic_id
+      && previousSource.message_id === nextSource.message_id && previousSource.attachment_index === nextSource.attachment_index;
+    if (previousSource && !sameSource && !(await confirmLeaveFileAnnotations())) return;
     setCloudArtifactsAgentUID(0);
     setCloudArtifactsListOpen(false);
     setCloudArtifactsReturnOpen(false);
@@ -2885,8 +2924,9 @@ export default function MessagesView({
     // The thread can hold several attachments with the same name, and the one the user
     // clicked is often the earliest. Opening those bytes while the real newest version
     // sits further down reads as "my edit was lost", so jump to the last matching one.
-    const newer = latestNamedAttachment(latestMessagesRef.current, file);
-    let opened = file;
+    const preserveSelectedFile = file.start_annotation || sameSource;
+    const newer = preserveSelectedFile ? null : latestNamedAttachment(latestMessagesRef.current, file);
+    let opened = file.start_annotation ? { ...file, annotation_request: token } : file;
     if (newer) {
       const { messageId, ...latest } = newer;
       opened = {
@@ -2900,10 +2940,11 @@ export default function MessagesView({
       };
     }
     applyPreviewFileWithFocus(opened);
+    if (preserveSelectedFile) return;
     const resolved = await resolveLatestOfficeVersion(opened, api.getFileVersionBinding);
     if (previewResolveTokenRef.current !== token) return;
     applyPreviewFileWithFocus(resolved);
-  }, [applyPreviewFileWithFocus]);
+  }, [applyPreviewFileWithFocus, confirmLeaveFileAnnotations]);
 
   const closeSidePanel = useCallback(() => {
     previewResolveTokenRef.current += 1;
@@ -5233,9 +5274,21 @@ export default function MessagesView({
       }
     }
   }, [taskControlTarget, topic]);
-  const handleComposerSend = () => canQueueComposerDraft ? enqueueComposerDraft() : handleSend();
-  const composerSendDisabled = conversationFork.blocked || isSendingMessage || isUploadingAttachment
-    || (!input.trim() && pendingAttachments.length === 0);
+  const fileDrafts = fileAnnotationDraftSummary?.entries.length && !cloudArtifactsListOpen && !wikiMemoryOpen
+    && fileAnnotationDraftSummary?.source === previewFile?.annotation_source
+    ? fileAnnotationDraftSummary : null;
+  const composerBlocked = conversationFork.blocked || isSendingMessage || isUploadingAttachment;
+  const composerSendDisabled = composerBlocked || (!input.trim() && pendingAttachments.length === 0);
+  const fileAnnotationSendDisabled = composerBlocked || !fileDrafts?.canSend;
+  const handleComposerSend = () => {
+    if (fileDrafts) {
+      if (!fileAnnotationSendDisabled && !sendInFlightRef.current && activeTopicRef.current === topic) {
+        return fileDrafts.onSend();
+      }
+      return;
+    }
+    return canQueueComposerDraft ? enqueueComposerDraft() : handleSend();
+  };
 
   const handleRepeatMessage = useCallback(async (message, textToResend) => {
     if (conversationFork.blocked) throw new Error('新会话尚未就绪');
@@ -8486,7 +8539,11 @@ export default function MessagesView({
           </div>
         )}
         onSend={handleComposerSend}
-        sendLabel={canQueueComposerDraft ? '排队发送' : undefined}
+        sendLabel={!fileDrafts && canQueueComposerDraft ? '排队发送' : undefined}
+        sendAriaLabel={fileDrafts ? (fileDrafts.sending ? '正在发送批注'
+          : !fileDrafts.canSend ? '完成当前批注后发送' : `发送 ${fileDrafts.entries.length} 条批注`) : undefined}
+        sendPending={Boolean(fileDrafts?.sending)}
+        hasPendingContext={Boolean(fileDrafts)}
         queue={hasQueuedMessages && (
           <ComposerQueue
             items={composerQueue.items}
@@ -8504,9 +8561,9 @@ export default function MessagesView({
         agentReplyActive={Boolean(selectedAgent) && (
           isSendingMessage || awaitingAgentReply || peerTyping || activeBotWorking
         )}
-        sendDisabled={composerSendDisabled}
-        stop={canStopActiveBotWorking && !input.trim() && pendingAttachments.length === 0}
-        separateStop={canStopActiveBotWorking && Boolean(input.trim() || pendingAttachments.length)}
+        sendDisabled={fileDrafts ? fileAnnotationSendDisabled : composerSendDisabled}
+        stop={canStopActiveBotWorking && !fileDrafts && !input.trim() && pendingAttachments.length === 0}
+        separateStop={canStopActiveBotWorking && Boolean(fileDrafts || input.trim() || pendingAttachments.length)}
         stopDisabled={isStopRequested}
         stopPending={isStopRequested}
         onStop={handleStopGeneration}
@@ -8518,9 +8575,33 @@ export default function MessagesView({
           const hasAnnotationBar = Boolean(
             gatewayAnnotationDrafts.length > 0,
           );
-          if (!hasAnnotationBar && !replyTo) return null;
+          if (!hasAnnotationBar && !replyTo && !fileDrafts) return null;
           return (
           <>
+            {fileDrafts?.error && <p className="v3-file-annotation-send-error" role="alert">{fileDrafts.error}</p>}
+            {fileDrafts && (
+              <ul className="v3-file-annotation-cards" aria-label="待发送批注">
+                {fileDrafts.entries.map((draft, index) => (
+                  <li key={draft.id} className="v3-file-annotation-card" data-editing={fileDrafts.editingId === draft.id || undefined}>
+                    <div className="v3-file-annotation-card-header">
+                      {draft.thumbnail
+                        ? <img className="v3-file-annotation-card-thumbnail" src={draft.thumbnail} alt="" />
+                        : <span className="v3-file-annotation-card-thumbnail"><MessageSquare size={14} aria-hidden="true" /></span>}
+                      <span>批注 {index + 1}</span>
+                      <div className="v3-file-annotation-card-actions">
+                        <button type="button" aria-label={`编辑批注 ${index + 1}`} title="编辑批注"
+                          disabled={fileDrafts.sending || (fileDrafts.hasUnsavedComment && fileDrafts.editingId !== draft.id)}
+                          onClick={() => fileDrafts.onEdit(draft.id)}><Pencil size={14} aria-hidden="true" /></button>
+                        <button type="button" aria-label={`删除批注 ${index + 1}`} title="删除批注"
+                          disabled={fileDrafts.sending}
+                          onClick={() => fileDrafts.onRemove(draft.id)}><Trash2 size={14} aria-hidden="true" /></button>
+                      </div>
+                    </div>
+                    <p title={draft.body}>{draft.body}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
             {gatewayAnnotationCapabilityNote && (
               <div
                 className="v3-gateway-annotation-notice"
@@ -8871,6 +8952,9 @@ export default function MessagesView({
               allowWorkspaceFullscreen
               annotationApi={api}
               onFileAnnotationSent={handleFileAnnotationSent}
+              onFileAnnotationDraftSummaryChange={updateFileAnnotationDraftSummary}
+              fileAnnotationSendInChat={!previewExpanded || !previewComposerMinimized}
+              onBeforeLeave={confirmLeaveFileAnnotations}
               onOfficeSave={handleOfficeSave}
               onOfficeSync={handleOfficeSync}
             />

@@ -106,6 +106,15 @@ describe('FileAnnotationEditor', () => {
     return [...container.querySelectorAll('button')].find((item) => item.textContent.includes(text));
   }
 
+  function failScreenshotEncoding() {
+    const create = document.createElement.getMockImplementation();
+    document.createElement.mockImplementation(tag => {
+      const node = create(tag);
+      if (tag === 'canvas') node.toDataURL = () => 'data:,';
+      return node;
+    });
+  }
+
   async function startRegion() {
     // The editor refuses a new selection while a draft is queued: leave the
     // mode and re-enter it, exactly as a user would.
@@ -171,7 +180,6 @@ describe('FileAnnotationEditor', () => {
     dragRegion();
     await act(async () => { await Promise.resolve(); });
     expect(api.openFileAnnotationBinding).toHaveBeenCalledTimes(1);
-    expect(container.querySelectorAll('.file-annotation-screenshots img')).toHaveLength(2);
     await act(async () => { typeInto(container.querySelector('textarea'), '第一条'); });
     await act(async () => button('添加批注').click());
     expect(container.querySelector('.file-annotation-draft').textContent).toContain('第一条');
@@ -232,6 +240,24 @@ describe('FileAnnotationEditor', () => {
     expect(container.querySelectorAll('.file-annotation-draft')).toHaveLength(0);
   });
 
+  it('hides an open comment while redrawing and recalls it on pointer cancellation', async () => {
+    mount({ kind: 'image' });
+    const image = imageSurface();
+    await act(async () => button('框选区域').click());
+    dragRegion();
+    await act(async () => typeInto(container.querySelector('textarea'), '保留这条文字'));
+    await act(async () => image.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, pointerId: 12, clientX: 400, clientY: 350,
+    })));
+    expect(container.querySelector('textarea')).toBeNull();
+    await act(async () => window.dispatchEvent(new PointerEvent('pointermove', {
+      pointerId: 12, clientX: 500, clientY: 460,
+    })));
+    expect(container.querySelector('textarea')).toBeNull();
+    await act(async () => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 12 })));
+    expect(container.querySelector('textarea').value).toBe('保留这条文字');
+  });
+
   it('keeps the captured pair on an earlier draft when the later draft is text-only', async () => {
     const api = makeApi();
     mount({ api }); imageSurface();
@@ -239,8 +265,9 @@ describe('FileAnnotationEditor', () => {
     dragRegion(); await act(async () => { await Promise.resolve(); });
     await act(async () => typeInto(container.querySelector('textarea'), '带截图'));
     await act(async () => button('添加批注').click());
+    failScreenshotEncoding();
     dragRegion([400, 400], [520, 500]); await act(async () => { await Promise.resolve(); });
-    await act(async () => container.querySelector('.file-annotation-text-only input').click());
+    await act(async () => button('仅发送文字与定位').click());
     await act(async () => typeInto(container.querySelector('textarea'), '仅文字'));
     await act(async () => button('添加批注').click());
     await act(async () => button('发送 2 条批注').click());
@@ -267,6 +294,28 @@ describe('FileAnnotationEditor', () => {
     expect(retried.client_msg_id).toBe(original.client_msg_id);
     expect(retried.content_blocks).toEqual(original.content_blocks);
     expect(api.uploadImage).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['expired again', 'source changed'])('keeps the draft when refreshing an expired binding fails (%s)', async outcome => {
+    const invalid = Object.assign(new Error('绑定无效'), { data: { code: 'file_open_binding_invalid' } });
+    const api = makeApi();
+    api.sendFileAnnotations.mockRejectedValueOnce(invalid);
+    if (outcome === 'expired again') api.sendFileAnnotations.mockRejectedValueOnce(invalid);
+    mount({ api }); imageSurface();
+    await act(async () => button('框选区域').click());
+    dragRegion(); await act(async () => { await Promise.resolve(); });
+    await act(async () => typeInto(container.querySelector('textarea'), '保留草稿'));
+    await act(async () => button('添加批注').click());
+    api.openFileAnnotationBinding.mockResolvedValueOnce({
+      open_ref: 'fob_refreshed',
+      source: outcome === 'source changed' ? { ...BOUND_SOURCE, version: 'b'.repeat(64) } : BOUND_SOURCE,
+    });
+    await act(async () => button('发送 1 条批注').click());
+    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(outcome === 'expired again' ? 2 : 1);
+    expect(api.uploadImage).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.file-annotation-drafts').textContent).toContain('保留草稿');
+    expect(container.querySelector('[role="alert"]').textContent)
+      .toContain(outcome === 'expired again' ? '未发送的批注已保留' : '文件来源已变化');
   });
 
   it.each(['success', 'failure'])('preserves drafts added while a send is pending (%s)', async (outcome) => {
@@ -320,14 +369,13 @@ describe('FileAnnotationEditor', () => {
 
     dragRegion([400, 400], [520, 500]); await act(async () => { await Promise.resolve(); });
     await act(async () => typeInto(container.querySelector('textarea'), 'Still writing'));
-    const images = [...container.querySelectorAll('.file-annotation-screenshots img')].map(image => image.src);
-    expect(images).toHaveLength(2);
+    expect(button('添加批注').disabled).toBe(false);
     await act(async () => {
       if (outcome === 'success') resolveSend({ seq_id: 7 });
       else rejectSend(new Error('response lost'));
     });
     expect(container.querySelector('textarea')?.value).toBe('Still writing');
-    expect([...container.querySelectorAll('.file-annotation-screenshots img')].map(image => image.src)).toEqual(images);
+    expect(button('添加批注').disabled).toBe(false);
     expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
     await act(async () => button('添加批注').click());
     expect(container.querySelector('.file-annotation-drafts').textContent).toContain('Still writing');
@@ -349,18 +397,26 @@ describe('FileAnnotationEditor', () => {
     expect(container.querySelector('.file-annotation-mode.is-active')).toBeNull();
   });
 
-  it('sends text-only explicitly for image when the user opts out of screenshots', async () => {
+  it('sends text-only explicitly when image screenshot capture fails', async () => {
     const api = makeApi();
     mount({ kind: 'image', api });
     imageSurface();
+    failScreenshotEncoding();
     await act(async () => button('框选区域').click());
     dragRegion();
     await act(async () => { await Promise.resolve(); });
-    await act(async () => container.querySelector('.file-annotation-text-only input').click());
-    expect(container.querySelector('.file-annotation-screenshots')).toBeNull();
-    await act(async () => { typeInto(container.querySelector('textarea'), '仅文字'); });
+    expect(container.querySelector('.file-annotation-popover details')).toBeNull();
+    expect(container.querySelector('.file-annotation-popover-target')).toBeNull();
+    const input = container.querySelector('textarea');
+    await act(async () => typeInto(input, '字'.repeat(1800)));
+    expect(container.querySelector('.file-annotation-countdown').textContent).toContain('1800 / 2000');
+    expect(button('添加批注').disabled).toBe(true);
+    await act(async () => button('仅发送文字与定位').click());
+    await act(async () => typeInto(input, '仅文字'));
+    expect(container.querySelector('.file-annotation-countdown')).toBeNull();
     await act(async () => button('添加批注').click());
     expect(container.querySelectorAll('.file-annotation-draft')).toHaveLength(1);
+    expect(container.querySelector('.file-annotation-draft-thumbnail')).toBeNull();
     await act(async () => button('发送 1 条批注').click());
     await act(async () => { await Promise.resolve(); });
     const payload = api.sendFileAnnotations.mock.calls[0][0];
@@ -381,7 +437,7 @@ describe('FileAnnotationEditor', () => {
     dragRegion();
     await act(async () => { await Promise.resolve(); });
     expect(api.revokeFileAnnotationBinding).toHaveBeenCalledWith('fob_1');
-    expect(container.querySelector('.file-annotation-screenshots')).toBeNull();
+    expect(button('仅发送文字与定位')).toBeUndefined();
     expect(container.querySelector('.file-annotation-popover-error')?.textContent).toContain('文件来源验证失败');
     expect(container.querySelector('.file-annotation-popover-error')?.textContent).toContain('来源已变化');
   });
@@ -510,28 +566,27 @@ describe('FileAnnotationEditor', () => {
   it('waits for the first PDF canvas render after choosing whole-page mode', async () => {
     const api = makeApi();
     mount({ kind: 'pdf', api });
-    mountSurface('<div><canvas data-file-annotation-surface data-file-annotation-page="2" data-file-annotation-ready="false"></canvas></div>', 'pdf');
-    await act(async () => button('整页/整段').click());
+    mountSurface('<div data-file-annotation-pdf-active-page="2"><canvas data-file-annotation-surface="pdf" data-file-annotation-page="2" data-file-annotation-ready="false"></canvas></div>', 'pdf');
+    await act(async () => button('批注当前页').click());
     expect(container.querySelector('textarea')).toBeNull();
     expect(container.querySelector('.file-annotation-hint')?.textContent).toContain('正在加载');
     await act(async () => {
       contentRef.current.querySelector('canvas').dataset.fileAnnotationReady = 'true';
       await new Promise(resolve => setTimeout(resolve, 120));
     });
-    expect(container.querySelectorAll('.file-annotation-screenshots img')).toHaveLength(2);
     expect(api.openFileAnnotationBinding).toHaveBeenCalledTimes(1);
     expect(container.querySelector('.file-annotation-popover-target').textContent).toContain('第 2 页');
   });
 
   it('recaptures the active whole-page mode without resetting the PDF page', async () => {
     const api = makeApi(); mount({ kind: 'pdf', api });
-    const wrapper = mountSurface('<canvas data-file-annotation-surface="pdf" data-file-annotation-page="1" data-file-annotation-ready="true"></canvas>', 'pdf');
-    await act(async () => button('整页/整段').click());
+    const wrapper = mountSurface('<div data-file-annotation-pdf-active-page="1"><canvas data-file-annotation-surface="pdf" data-file-annotation-page="1" data-file-annotation-ready="true"></canvas><canvas data-file-annotation-surface="pdf" data-file-annotation-page="2" data-file-annotation-ready="true"></canvas></div>', 'pdf');
+    await act(async () => button('批注当前页').click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 120)); });
     await act(async () => typeInto(container.querySelector('textarea'), 'Page one'));
     await act(async () => button('添加批注').click());
-    await act(async () => { wrapper.querySelector('canvas').dataset.fileAnnotationPage = '2'; await Promise.resolve(); });
-    await act(async () => button('整页/整段').click());
+    await act(async () => { wrapper.querySelector('[data-file-annotation-pdf-active-page]').dataset.fileAnnotationPdfActivePage = '2'; });
+    await act(async () => button('批注当前页').click());
     expect(container.querySelector('.file-annotation-editor').dataset.mode).toBe('whole');
     expect(container.querySelector('.file-annotation-popover-target').textContent).toContain('第 2 页');
     await act(async () => typeInto(container.querySelector('textarea'), 'Page two'));
@@ -560,7 +615,7 @@ describe('FileAnnotationEditor', () => {
     await act(async () => typeInto(container.querySelector('textarea'), 'Writing while capture verifies'));
     encodedPixels = 'data:image/jpeg;base64,/9j/2Q==';
     await act(async () => { resolveBinding({ open_ref: 'fob_slow', source: BOUND_SOURCE }); });
-    expect(container.querySelector('.file-annotation-screenshots img').src).toBe(JPEG);
+    expect(button('添加批注').disabled).toBe(false);
     expect(container.querySelector('textarea').value).toBe('Writing while capture verifies');
     await act(async () => button('添加批注').click());
     await act(async () => button('发送 1 条批注').click());
@@ -579,7 +634,7 @@ describe('FileAnnotationEditor', () => {
     await act(async () => button('重试当前选区').click());
     expect(container.querySelector('.file-annotation-popover-error')).toBeNull();
     expect(container.querySelector('textarea').value).toBe('Keep my comment');
-    expect(container.querySelectorAll('.file-annotation-screenshots img')).toHaveLength(2);
+    expect(button('添加批注').disabled).toBe(false);
     expect(api.openFileAnnotationBinding).toHaveBeenCalledTimes(2);
   });
 
@@ -647,7 +702,7 @@ describe('FileAnnotationEditor', () => {
     await act(async () => button('添加批注').click());
     await act(async () => container.querySelector('[title="编辑批注"]').click());
     await act(async () => typeInto(container.querySelector('textarea'), '未保存的编辑'));
-    await act(async () => button('取消选区').click());
+    await act(async () => button('取消').click());
     expect(container.querySelector('.file-annotation-draft-label').textContent).toBe('原始评论');
     await act(async () => button('发送 1 条批注').click());
     expect(api.sendFileAnnotations.mock.calls[0][0].file_annotations.annotations[0].body).toBe('原始评论');
@@ -669,7 +724,6 @@ describe('FileAnnotationEditor', () => {
         image.dispatchEvent(new CustomEvent('file-annotation-viewchange', { bubbles: true, detail: { reason: 'resize' } }));
       });
       expect(container.querySelector('textarea').value).toBe('布局变化后保留');
-      expect(container.querySelectorAll('.file-annotation-screenshots img')).toHaveLength(2);
       expect(button('添加批注').disabled).toBe(false);
       await act(async () => image.dispatchEvent(new CustomEvent('file-annotation-viewchange', { bubbles: true, detail: { reason: 'view' } })));
       expect(container.querySelector('textarea')).toBeNull();

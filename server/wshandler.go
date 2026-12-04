@@ -2799,13 +2799,10 @@ func (h *Hub) broadcastToGroupWithMentions(groupID int64, msg *ServerMessage, ex
 				out.Data.ContentBlocks = memberBlocks
 			}
 		}
-		if out != nil && out.Data != nil {
-			if modelText := h.fileAnnotationModelText(senderUID, m.UserID, msg.Data.Topic, msg.Data.Metadata); modelText != "" {
-				if out == msg {
-					out = cloneDataMessageWithMetadata(msg, msg.Data.Metadata)
-				}
-				out.Data.Content, out.Data.ContentBlocks = withGatewayAnnotationAgentDelivery(out.Data.ContentBlocks, out.Data.Content, modelText, out.Data.Type, out.Data.MsgType)
-			}
+		if out != nil && out != msg && out.Data != nil {
+			out.Data.Content, out.Data.ContentBlocks = withFileAnnotationAgentDelivery(
+				out.Data.ContentBlocks, out.Data.Content, out.Data.Metadata, out.Data.Type, out.Data.MsgType,
+			)
 		}
 		if msg != nil && msg.artifactTaskRef != nil && msg.artifactTaskRef.AgentUID == m.UserID {
 			// Never deliver a task-shaped message to its target Agent after the

@@ -126,7 +126,7 @@ func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, caller, agentUID
 			apps[i].Title, apps[i].Description, apps[i].IconURL = item.Title, item.Description, item.IconURL
 			apps[i].CreatorUID = item.CreatorUID
 		}
-		apps[i].CanManage = caller != agentUID && (owner == caller || apps[i].CreatorUID == caller)
+		apps[i].CanManage = caller != agentUID && owner == caller
 		// Direct human publications are owned by the authenticated human.
 		if caller == agentUID && apps[i].CreatorUID == caller {
 			apps[i].CanManage = true

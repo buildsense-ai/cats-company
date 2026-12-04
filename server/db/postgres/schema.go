@@ -51,6 +51,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createMessageSearchDocument,
 		createMessageSearchGrams,
 		createArtifactAppMetadataTable,
+		createArtifactAnnotationGrantsTable,
 		createConversationTaskStatusesTable,
 		createConversationTaskStatusSourcesTable,
 		createConversationTaskRunsTable,

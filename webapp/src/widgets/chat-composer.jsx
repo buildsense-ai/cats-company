@@ -119,6 +119,9 @@ export default function ChatComposer({
   agentMenu,
   onSend,
   sendLabel,
+  sendAriaLabel,
+  sendPending = false,
+  hasPendingContext = false,
   sendDisabled = false,
   stop = false,
   separateStop = false,
@@ -173,7 +176,7 @@ export default function ChatComposer({
   const [voiceHoldCancel, setVoiceHoldCancel] = useState(false);
   const showAgentPicker = agentPickerVisible && (typeof onAgentToggle === 'function' || Boolean(agentMenu));
   const anyMenuOpen = attachmentOpen || (showAgentPicker && agentOpen);
-  const hasComposerContent = Boolean(String(value || '').trim() || attachments.length > 0);
+  const hasComposerContent = Boolean(String(value || '').trim() || attachments.length > 0 || hasPendingContext);
 
   const showVoiceDurationBoundaryNotice = (hasText) => {
     const notice = formatVoiceDurationBoundaryNotice(hasText);
@@ -926,13 +929,15 @@ export default function ChatComposer({
             className={`v3-send${stop ? ' stop' : ''}${stop && stopPending ? ' is-stopping' : ''}${sendLabel ? ' has-label' : ''}`}
             disabled={stop ? stopDisabled || stopPending : sendDisabled}
             onClick={stop ? onStop : onSend}
-            aria-label={stop ? (stopPending ? '正在停止' : '停止当前工作') : (sendLabel || '发送')}
-            title={stop ? (stopPending ? '正在停止' : '停止当前工作') : (sendLabel || '发送')}
-            aria-busy={stop && stopPending || undefined}
+            aria-label={stop ? (stopPending ? '正在停止' : '停止当前工作') : (sendAriaLabel || sendLabel || '发送')}
+            title={stop ? (stopPending ? '正在停止' : '停止当前工作') : (sendAriaLabel || sendLabel || '发送')}
+            aria-busy={(stop ? stopPending : sendPending) || undefined}
             type="button"
           >
             {stop ? (stopPending ? <LoaderCircle size={18} className="cc-stop-spinner" aria-hidden="true" />
-              : <Stop size={13} fill="currentColor" />) : (sendLabel || <ArrowUp size={18} />)}
+              : <Stop size={13} fill="currentColor" />)
+              : sendPending ? <LoaderCircle size={18} className="cc-stop-spinner" aria-hidden="true" />
+                : (sendLabel || <ArrowUp size={18} />)}
           </button>
         </div>
       </div>

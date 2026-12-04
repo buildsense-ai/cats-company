@@ -52,7 +52,23 @@ describe('MobilePdfPreview', () => {
     return { document, page, renderTasks };
   }
 
-  it('loads a document and supports accessible page navigation, zoom controls, and keyboard panning', async () => {
+  async function scrollToPage(number) {
+    const viewport = container.querySelector('.v3-mobile-pdf-viewport');
+    const pages = [...viewport.querySelectorAll('.v3-mobile-pdf-page')];
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 });
+    pages.forEach((page, index) => Object.defineProperties(page, {
+      offsetTop: { configurable: true, get: () => index * (parseFloat(pages[0].style.height) + 12) },
+      offsetHeight: { configurable: true, get: () => parseFloat(page.style.height) },
+    }));
+    await act(async () => {
+      viewport.scrollTop = pages[number - 1].offsetTop;
+      Simulate.scroll(viewport);
+      await flushAsync();
+    });
+    return viewport;
+  }
+
+  it('scrolls between pages and keeps the page and zoom when toggling annotation', async () => {
     const fixture = createPdfFixture();
     const loadDocument = vi.fn().mockResolvedValue(fixture.document);
 
@@ -85,13 +101,12 @@ describe('MobilePdfPreview', () => {
     expect(viewport.tabIndex).toBe(0);
     expect(viewport.getAttribute('aria-describedby')).toBeTruthy();
 
-    await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="下一页"]'));
-      await flushAsync();
-    });
+    expect(container.querySelector('button[aria-label="下一页"]')).toBeNull();
+    expect(container.querySelectorAll('.v3-mobile-pdf-page')).toHaveLength(3);
+    await scrollToPage(2);
     expect(container.querySelector('.v3-mobile-pdf-page-count').textContent).toBe('2 / 3');
     expect(fixture.document.getPage).toHaveBeenCalledWith(2);
-    expect(textLayer.getAttribute('aria-label')).toBe('PDF 第 2 页，共 3 页');
+    expect(container.querySelector('[aria-label="PDF 第 2 页，共 3 页"]')).not.toBeNull();
 
     await act(async () => {
       Simulate.click(container.querySelector('button[aria-label="放大"]'));
@@ -99,12 +114,44 @@ describe('MobilePdfPreview', () => {
     });
     expect(container.querySelector('.v3-mobile-pdf-zoom').textContent).toBe('125%');
 
+    const canvas = container.querySelector('[data-file-annotation-page="2"]');
+    const scrollPosition = viewport.scrollTop;
+    for (const annotationMode of [true, false]) {
+      await act(async () => {
+        root.render(<MobilePdfPreview url="/uploads/report.pdf" loadDocument={loadDocument} annotationMode={annotationMode} />);
+        await flushAsync();
+      });
+      expect(container.querySelector('[data-file-annotation-page="2"]')).toBe(canvas);
+      expect(viewport.scrollTop).toBe(scrollPosition);
+      expect(container.querySelector('.v3-mobile-pdf-page-count').textContent).toBe('2 / 3');
+      expect(container.querySelector('.v3-mobile-pdf-zoom').textContent).toBe('125%');
+    }
+    expect(loadDocument).toHaveBeenCalledTimes(1);
+
     await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="适合宽度"]'));
+      Simulate.click(container.querySelector('button[aria-label="适应窗口"]'));
       await flushAsync();
     });
     expect(container.querySelector('.v3-mobile-pdf-zoom').textContent).toBe('100%');
-    expect(container.querySelector('button[aria-label="适合宽度"]').disabled).toBe(true);
+    expect(container.querySelector('button[aria-label="适应窗口"]').disabled).toBe(true);
+  });
+
+  it('fits the whole page when preview height is the limiting dimension', async () => {
+    const fixture = createPdfFixture(1, { width: 600, height: 800 });
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024);
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(624);
+    try {
+      await act(async () => {
+        root.render(<MobilePdfPreview url="/uploads/report.pdf" loadDocument={() => Promise.resolve(fixture.document)} />);
+        await flushAsync();
+      });
+      const canvas = container.querySelector('canvas');
+      expect(canvas.style.width).toBe('450px');
+      expect(canvas.style.height).toBe('600px');
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+    }
   });
 
   it('keeps a normal page renderable at 300% in a tablet-width preview', async () => {
@@ -199,7 +246,7 @@ describe('MobilePdfPreview', () => {
     });
 
     expect(container.querySelector('.v3-mobile-pdf-zoom').textContent).toBe('100%');
-    expect(container.querySelector('canvas').style.transform).toBe('scale(1.5)');
+    expect(container.querySelector('.v3-mobile-pdf-pages').style.transform).toBe('scale(1.5)');
     expect(fixture.page.render).toHaveBeenCalledTimes(renderCountBeforePinch);
 
     await act(async () => {
@@ -221,7 +268,7 @@ describe('MobilePdfPreview', () => {
     });
 
     const viewport = container.querySelector('.v3-mobile-pdf-viewport');
-    const canvas = container.querySelector('canvas');
+    const pages = container.querySelector('.v3-mobile-pdf-pages');
     viewport.scrollLeft = 30;
     viewport.scrollTop = 40;
     await act(async () => {
@@ -229,14 +276,14 @@ describe('MobilePdfPreview', () => {
       Simulate.pointerDown(viewport, { pointerType: 'touch', pointerId: 2, clientX: 200, clientY: 100 });
       Simulate.pointerMove(viewport, { pointerType: 'touch', pointerId: 2, clientX: 240, clientY: 100 });
     });
-    expect(canvas.style.transform).toBe('scale(1.4)');
+    expect(pages.style.transform).toBe('scale(1.4)');
 
     await act(async () => {
       Simulate.lostPointerCapture(viewport, { pointerType: 'touch', pointerId: 1 });
       Simulate.pointerMove(viewport, { pointerType: 'touch', pointerId: 1, clientX: 10, clientY: 10 });
     });
 
-    expect(canvas.style.transform).toBe('');
+    expect(pages.style.transform).toBe('');
     expect(viewport.scrollLeft).toBe(30);
     expect(viewport.scrollTop).toBe(40);
   });
@@ -292,12 +339,10 @@ describe('MobilePdfPreview', () => {
     expect(firstFixture.document.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('clears the rendered page before awaiting a slow next page', async () => {
+  it('keeps the first page visible while nearby pages load', async () => {
     const fixture = createPdfFixture();
     const pendingPage = new Promise(() => {});
-    fixture.document.getPage
-      .mockResolvedValueOnce(fixture.page)
-      .mockReturnValueOnce(pendingPage);
+    fixture.document.getPage.mockImplementation(number => number === 1 ? Promise.resolve(fixture.page) : pendingPage);
 
     await act(async () => {
       root.render(
@@ -311,16 +356,27 @@ describe('MobilePdfPreview', () => {
     expect(canvas.width).toBeGreaterThan(0);
     expect(textLayer.textContent).toContain('Accessible PDF heading');
 
+    await scrollToPage(2);
+    expect(fixture.document.getPage).toHaveBeenCalledWith(2);
+    expect(canvas.dataset.fileAnnotationReady).toBe('true');
+    expect(textLayer.textContent).toContain('Accessible PDF heading');
+    expect(container.querySelector('[data-file-annotation-page="2"]').dataset.fileAnnotationReady).toBe('false');
+  });
+
+  it('keeps distant pages as placeholders until scrolling near them', async () => {
+    const fixture = createPdfFixture(40);
+    const loadDocument = () => Promise.resolve(fixture.document);
     await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="下一页"]'));
+      root.render(<MobilePdfPreview url="/uploads/report.pdf" loadDocument={loadDocument} />);
       await flushAsync();
     });
-
-    expect(fixture.document.getPage).toHaveBeenLastCalledWith(2);
-    expect(canvas.width).toBe(0);
-    expect(canvas.height).toBe(0);
-    expect(textLayer.textContent).toBe('');
-    expect(container.querySelector('[role="status"]')).not.toBeNull();
+    expect(container.querySelectorAll('.v3-mobile-pdf-page')).toHaveLength(40);
+    expect(fixture.document.getPage).not.toHaveBeenCalledWith(20);
+    await scrollToPage(20);
+    expect(container.querySelector('.v3-mobile-pdf-page-count').textContent).toBe('20 / 40');
+    expect(container.querySelector('[data-file-annotation-page="20"]').dataset.fileAnnotationReady).toBe('true');
+    expect(container.querySelector('[data-file-annotation-page="1"]')).toBeNull();
+    expect(fixture.document.getPage).not.toHaveBeenCalledWith(40);
   });
 
   it('falls back to the system reader for unsupported page geometry', async () => {
@@ -341,12 +397,13 @@ describe('MobilePdfPreview', () => {
     expect(container.querySelector('.v3-mobile-pdf-accessible-link').getAttribute('href')).toBe('/uploads/tall.pdf');
   });
 
-  it('keeps navigation available after a page render error', async () => {
+  it('lets the reader scroll past a page render error', async () => {
     const fixture = createPdfFixture();
-    fixture.page.render.mockImplementation(() => ({
+    const damagedPage = { ...fixture.page, render: () => ({
       promise: Promise.reject(new Error('damaged page')),
       cancel: vi.fn(),
-    }));
+    }) };
+    fixture.document.getPage.mockImplementation(async number => number === 1 ? damagedPage : fixture.page);
 
     await act(async () => {
       root.render(
@@ -356,7 +413,8 @@ describe('MobilePdfPreview', () => {
     });
 
     expect(container.querySelector('[role="alert"]').textContent).toContain('damaged page');
-    expect(container.querySelector('button[aria-label="下一页"]').disabled).toBe(false);
+    await scrollToPage(2);
+    expect(container.querySelector('[data-file-annotation-page="2"]').dataset.fileAnnotationReady).toBe('true');
   });
 
   it('shows a useful load error and destroys a loaded document on unmount', async () => {

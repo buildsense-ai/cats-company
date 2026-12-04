@@ -1,4 +1,32 @@
-/* Annotation tools stay below the preview, so writing never covers the media. */
+/* The file header hosts the tools and selections anchor the composer. */
+.v3-file-annotation-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.v3-file-annotation-evidence-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 3px 8px 3px 3px;
+  border: 1px solid var(--v3-border);
+  border-radius: 7px;
+  background: var(--cc-panel);
+  color: var(--v3-text-main);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.v3-file-annotation-evidence-button:hover { background: var(--cc-panel-raised); }
+.v3-file-annotation-evidence-button:focus-visible { outline: 2px solid var(--v3-primary); outline-offset: 2px; }
+.v3-file-annotation-evidence-button > img {
+  width: 34px;
+  height: 24px;
+  object-fit: cover;
+  border-radius: 4px;
+}
 @media (min-width: 1025px) { .v3-file-preview-panel { position: relative; } }
 .file-annotation-editor {
   flex: 0 0 auto; max-height: 54dvh; min-height: 0; overflow: auto;
@@ -7,7 +35,8 @@
   overscroll-behavior: contain; scrollbar-width: thin;
 }
 /* Reserve the HTML composer before selection so its iframe viewport stays fixed. */
-.file-annotation-editor[data-kind="html"]:not([data-mode="off"]) { height: 54dvh; }
+.file-annotation-editor:not([data-inline])[data-kind="html"]:not([data-mode="off"]) { height: 54dvh; }
+.file-annotation-editor[data-inline]:is([data-compact-send], :not(:has(.file-annotation-send-bar, .file-annotation-error))) { height: 0; border: 0; overflow: visible; }
 .file-annotation-empty { display: flex; min-height: 180px; padding: 20px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--cc-text-secondary, #626269); text-align: center; }
 .file-annotation-empty strong { color: var(--cc-text, #242426); font-size: 14px; }
 .file-annotation-empty p { margin: 0; line-height: 1.6; }
@@ -19,6 +48,20 @@
 .file-annotation-mode { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--cc-text-secondary, #626269); font: inherit; font-size: 12px; cursor: pointer; }
 .file-annotation-mode.is-active { background: var(--cc-panel, #fff); color: var(--cc-text, #242426); box-shadow: 0 1px 3px rgb(0 0 0 / 10%); }
 .file-annotation-mode:hover:not(:disabled) { color: var(--cc-text, #242426); }
+.v3-file-annotation-actions .file-annotation-toolbar { flex-wrap: nowrap; gap: 5px; padding: 0; }
+.v3-file-annotation-actions:empty { display: none; }
+.v3-file-annotation-actions .file-annotation-modes { gap: 5px; padding: 0; background: none; }
+.v3-file-annotation-actions .file-annotation-mode { gap: 5px; }
+.v3-file-annotation-actions .file-annotation-mode > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+.v3-file-annotation-actions .file-annotation-mode.is-active { color: var(--cc-accent, #29bc95); background: var(--cc-accent-soft, #dbf4ec); }
+@media (min-width: 1025px) {
+  .v3-file-annotation-actions .file-annotation-mode:is([data-selection="region"], [data-selection="saved-regions"]) { width: auto; padding-inline: 9px; }
+  .v3-file-annotation-actions .file-annotation-mode:is([data-selection="region"], [data-selection="saved-regions"]) > span { position: static; width: auto; height: auto; clip-path: none; }
+}
+.v3-file-annotation-actions .file-annotation-hint {
+  position: absolute; z-index: 8; inset: auto 12px; transform: translateY(42px);
+  padding: 6px 10px; border-radius: 7px; background: var(--cc-panel, #fff);
+}
 .file-annotation-hint { flex-basis: 100%; margin: 0; font-size: 12px; line-height: 1.6; color: var(--cc-text-secondary, #626269); }
 .file-annotation-hint.is-error, .file-annotation-editor .is-error, .file-annotation-popover-error, .file-annotation-error { color: var(--cc-danger-text, #b42318); }
 .file-annotation-error { margin: 8px 16px; line-height: 1.6; }
@@ -29,9 +72,32 @@
 .file-annotation-icon-button:hover:not(:disabled) { color: var(--cc-text, #242426); background: var(--cc-panel-raised, #f3f3f5); }
 [data-file-annotation-surface] { touch-action: manipulation; }
 [data-file-annotation-mode="region"] [data-file-annotation-surface], [data-file-annotation-mode="cells"] [data-file-annotation-surface] { cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; }
-.file-annotation-region-outline { position: absolute; z-index: 5; pointer-events: none; border: 2px solid var(--cc-accent, #29bc95); border-radius: 2px; background: rgb(41 188 149 / 8%); }
+:is(.file-annotation-region-outline, .file-annotation-drag-outline) { position: absolute; z-index: 5; pointer-events: none; border: 2px solid var(--cc-accent, #29bc95); border-radius: 2px; background: rgb(41 188 149 / 8%); }
+.v3-file-preview-panel:has(.file-annotation-editor[data-selecting]) .image-viewport-toolbar { visibility: hidden; }
+.file-annotation-saved-region {
+  box-sizing: border-box; padding: 0; border-width: 1px;
+  pointer-events: auto; cursor: pointer; background: transparent;
+}
+.file-annotation-saved-region:hover:not(:disabled), .file-annotation-saved-region[aria-pressed="true"] {
+  border-width: 2px; background: rgb(41 188 149 / 12%);
+}
+.file-annotation-editor[data-mode="region"] .file-annotation-saved-region { pointer-events: none; }
+.file-annotation-saved-region > span {
+  position: absolute; inset: 0 auto auto 0; min-width: 18px; padding: 1px 3px;
+  border-radius: 0 0 4px 0; color: #fff; background: #137964;
+  font-size: 11px; font-weight: 600; line-height: 16px; text-align: center;
+}
 .file-annotation-popover { box-sizing: border-box; padding: 0 16px 14px; background: var(--cc-panel, #fff); color: inherit; }
-.file-annotation-composer-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.file-annotation-editor[data-inline] .file-annotation-popover {
+  position: absolute; z-index: 8; inset: 8px auto auto 8px;
+  width: min(320px, calc(100% - 16px)); max-height: 65dvh; overflow: auto;
+  padding: 10px 12px; border: 1px solid var(--cc-border, #e5e5e8); border-radius: 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 24%); overscroll-behavior: contain;
+}
+.file-annotation-editor[data-inline] .file-annotation-popover textarea {
+  height: 68px; min-height: 62px; padding-block: 8px; line-height: 1.45;
+}
+.file-annotation-composer-heading { margin-bottom: 8px; }
 .file-annotation-popover-target { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-secondary, #626269); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .file-annotation-popover textarea { display: block; box-sizing: border-box; width: 100%; min-height: 84px; max-height: 180px; resize: vertical; padding: 11px 12px; border: 1px solid var(--cc-border, #e5e5e8); border-radius: 9px; background: var(--cc-panel-raised, #f8f8fa); color: inherit; font: inherit; font-size: 14px; line-height: 1.6; caret-color: var(--cc-accent, #29bc95); }
 .file-annotation-popover textarea::placeholder { color: var(--cc-text-secondary, #626269); }
@@ -40,22 +106,27 @@
 .file-annotation-popover-error { margin: 10px 0; font-size: 13px; line-height: 1.6; }
 .file-annotation-popover-error p { margin: 0 0 8px; }
 .file-annotation-retry { min-height: 32px; padding: 5px 10px; border: 1px solid var(--cc-border, #e5e5e8); border-radius: 7px; background: var(--cc-panel, #fff); color: var(--cc-text, #242426); font: inherit; cursor: pointer; }
-.file-annotation-screenshots { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
-.file-annotation-screenshots figure { margin: 0; min-width: 0; }
-.file-annotation-screenshots img { display: block; width: 100%; height: 80px; object-fit: contain; border-radius: 6px; background: var(--cc-panel-raised, #f3f3f5); }
-.file-annotation-screenshots figcaption { margin-top: 4px; color: var(--cc-text-secondary, #626269); font-size: 11px; }
-.file-annotation-screenshots p { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--cc-text-secondary, #626269); }
-.file-annotation-capture-pending { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
-.file-annotation-capture-pending > span { height: 60px; border-radius: 6px; background: var(--cc-panel-raised, #f3f3f5); }
-.file-annotation-capture-pending p { grid-column: 1 / -1; margin: 0; color: var(--cc-text-secondary, #626269); font-size: 12px; }
-.file-annotation-composer-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; color: var(--cc-text-secondary, #626269); font-size: 12px; font-variant-numeric: tabular-nums; }
-.file-annotation-text-only { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.file-annotation-text-only input { width: 15px; height: 15px; margin: 0; accent-color: var(--cc-accent, #29bc95); }
-.file-annotation-popover-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-.file-annotation-shortcut { margin-right: auto; color: var(--cc-text-secondary, #626269); font-size: 11px; }
+.file-annotation-recovery { display: flex; flex-wrap: wrap; gap: 6px; }
+.file-annotation-composer-tools {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start; gap: 6px; margin-top: 8px;
+}
+.file-annotation-capture-pending,
+.file-annotation-countdown {
+  color: var(--cc-text-secondary, #626269); font-size: 12px;
+}
+.file-annotation-capture-pending { padding: 8px 0; }
+.file-annotation-countdown { margin: 5px 0 0; text-align: right; font-variant-numeric: tabular-nums; }
+.file-annotation-countdown.is-error { color: var(--cc-danger-text, #b42318); }
+.file-annotation-popover-actions { grid-column: 2; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .file-annotation-popover-actions button, .file-annotation-send-bar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 7px 12px; border: 0; border-radius: 8px; color: inherit; background: var(--cc-panel-raised, #f3f3f5); font: inherit; cursor: pointer; }
 .file-annotation-popover-actions button:last-child, .file-annotation-send-bar button:last-child { background: var(--cc-action-bg, #242426); color: var(--cc-on-action, #fff); }
 .file-annotation-popover-actions button:hover:not(:disabled), .file-annotation-send-bar button:hover:not(:disabled) { filter: brightness(.94); }
+.file-annotation-popover-actions .file-annotation-cancel { background: transparent; color: var(--cc-text-secondary, #626269); }
+.file-annotation-popover-actions .file-annotation-cancel:hover { background: var(--cc-panel-raised, #f3f3f5); color: var(--cc-text, #242426); }
+@media (min-width: 1025px) {
+  .file-annotation-popover-actions .file-annotation-mobile-delete { display: none; }
+}
 .file-annotation-drafts { display: flex; flex-direction: column; max-height: 160px; overflow: auto; padding: 0 16px; }
 .file-annotation-draft { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--cc-border, #e5e5e8); }
 .file-annotation-draft-thumbnail { flex: 0 0 auto; width: 44px; height: 36px; border-radius: 5px; object-fit: cover; background: var(--cc-panel-raised, #f3f3f5); }
@@ -63,6 +134,15 @@
 .file-annotation-draft-content small { display: block; margin-bottom: 3px; color: var(--cc-text-secondary, #626269); font-size: 11px; font-variant-numeric: tabular-nums; }
 .file-annotation-draft-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .file-annotation-send-bar { display: flex; align-items: center; gap: 8px; padding: 12px 16px 6px; }
+.file-annotation-editor[data-compact-send] .file-annotation-send-bar {
+  position: absolute; z-index: 7; inset-inline-end: 18px; translate: 0 calc(-100% - 12px);
+  flex-wrap: wrap; justify-content: flex-end; padding: 0; max-width: calc(100% - 36px);
+}
+.file-annotation-editor[data-compact-send] .file-annotation-send-bar button { box-shadow: 0 2px 10px rgb(0 0 0 / 15%); }
+.file-annotation-editor[data-compact-send] .file-annotation-send-bar .file-annotation-error {
+  flex-basis: 100%; margin: 0; padding: 6px 10px; border-radius: 7px; background: var(--cc-panel, #fff);
+}
+.file-annotation-editor[data-compact-send] .file-annotation-send-bar .spacer { display: none; }
 .file-annotation-send-bar .spacer { flex: 1; }
 .file-annotation-send-bar .file-annotation-clear { color: var(--cc-text-secondary, #626269); background: transparent; padding-left: 0; }
 .file-annotation-destination { margin: 0; padding: 4px 16px 12px; color: var(--cc-text-secondary, #626269); font-size: 11px; }
@@ -82,7 +162,7 @@
 .file-annotation-video-help { margin-left: auto; font-size: 11px; }
 .file-annotation-video-error { padding: 8px 12px; margin: 0; color: var(--cc-danger-text, #b42318); background: var(--cc-panel, #fff); font-size: 13px; }
 @media (max-width: 1024px) {
-  .v3-file-preview-panel.is-file-annotating {
+  .v3-file-preview-panel:not(.is-pdf-preview):is(.is-file-annotating, :has(.file-annotation-editor[data-compact-send])) {
     height: calc(100dvh - max(20px, env(safe-area-inset-top)) - max(10px, env(safe-area-inset-bottom)));
     max-height: calc(100dvh - max(20px, env(safe-area-inset-top)) - max(10px, env(safe-area-inset-bottom)));
   }
@@ -92,17 +172,47 @@
   .file-annotation-toolbar { gap: 7px; padding: 10px 12px; }
   .file-annotation-popover { padding: 0 12px 12px; }
   .file-annotation-popover textarea { font-size: 16px; }
-  .file-annotation-shortcut, .file-annotation-video-help { display: none; }
+  .file-annotation-video-help { display: none; }
   .file-annotation-icon-button, .file-annotation-video-buttons button { width: 36px; height: 36px; }
   .file-annotation-drafts { padding: 0 12px; }
 }
 
 @media (max-height: 600px) {
   .file-annotation-editor { max-height: 42dvh; }
-  .file-annotation-screenshots img { height: 48px; }
 }
 
-/* The canvas reader also runs on desktop while PDF annotation is active. */
+.v3-file-preview-panel .v3-mobile-pdf-pages {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-width: 100%;
+  width: max-content;
+  padding: 12px;
+  transform-origin: center top;
+}
+.v3-file-preview-panel .v3-mobile-pdf-page {
+  position: relative;
+  flex: 0 0 auto;
+  background: #fff;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 18%);
+}
+.v3-file-preview-panel .v3-mobile-pdf-page .v3-mobile-pdf-canvas { margin: 0; box-shadow: none; }
+.v3-file-preview-panel .v3-mobile-pdf-page-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--v3-bg-main);
+  color: var(--cc-danger-text);
+  text-align: center;
+}
+.v3-file-preview-panel [data-file-annotation-mode] .v3-mobile-pdf-viewport { touch-action: pan-x pan-y; }
+
+/* Annotatable desktop PDFs use the same canvas reader before and during annotation. */
 @media (min-width: 768px) {
   .v3-file-preview-panel .v3-mobile-pdf-preview { display: flex; width: 100%; height: 100%; min-height: 0; flex-direction: column; background: var(--v3-bg-main); }
   .v3-file-preview-panel .v3-mobile-pdf-toolbar { display: flex; min-height: 48px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--v3-border); background: var(--v3-bg-sidebar); }
@@ -132,4 +242,11 @@
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+}
+.v3-file-annotation-actions .file-annotation-keyboard-target {
+  position: absolute; z-index: 9; right: 12px; transform: translateY(40px);
+  width: auto; height: auto; margin: 0; white-space: nowrap; background: var(--cc-panel, #fff);
+}
+.v3-file-annotation-actions .file-annotation-keyboard-target:not(:focus-visible) {
+  width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; padding: 0; border: 0;
 }

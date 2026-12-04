@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../api', () => ({ resolveMediaURL: value => value }));
 vi.mock('./avatar', () => ({ default: () => <span /> }));
 vi.mock('./mobile-pdf-preview', () => ({ default: () =>
-  <canvas width={800} height={600} data-file-annotation-surface="pdf"
-    data-file-annotation-page="1" data-file-annotation-ready="true" /> }));
+  <div data-file-annotation-pdf-active-page="2">
+    {[1, 2].map(page => <canvas key={page} width={800} height={600} data-file-annotation-surface="pdf"
+      data-file-annotation-page={page} data-file-annotation-ready="true" />)}
+  </div> }));
 vi.mock('../utils/file-preview-dom-screenshots', () => ({
   captureFilePreviewDOM: vi.fn(async () => {
     const canvas = document.createElement('canvas');
@@ -19,11 +21,12 @@ import ChatMessage, { FilePreviewPanel } from './chat-message';
 
 // Exercise the real message -> preview -> editor chain. In particular, do not
 // fabricate payload.type or replace SpreadsheetPreview with annotated fake DOM.
-function FileAnnotationFlow({ message, api }) {
+function FileAnnotationFlow({ message, api, onDraftSummaryChange, sendInChat = false }) {
   const [file, setFile] = useState(null);
   return <>
     <ChatMessage message={message} isSelf={false} onPreviewFile={setFile} />
-    <FilePreviewPanel file={file} annotationApi={api} onClose={() => setFile(null)} />
+    <FilePreviewPanel file={file} annotationApi={api} onClose={() => setFile(null)}
+      onFileAnnotationDraftSummaryChange={onDraftSummaryChange} fileAnnotationSendInChat={sendInChat} />
   </>;
 }
 
@@ -114,8 +117,10 @@ describe('file annotation production component flow', () => {
     };
     await act(async () => root.render(<FileAnnotationFlow message={message} api={api} />));
     await act(async () => container.querySelector('button[title="预览文件"]').click());
-    await act(async () => button('框选区域').click());
-    const canvas = container.querySelector('canvas[data-file-annotation-surface="pdf"]');
+    const annotation = container.querySelector('.v3-file-preview-header [aria-label="批注"]');
+    expect(annotation).not.toBeNull();
+    await act(async () => annotation.click());
+    const canvas = container.querySelector('canvas[data-file-annotation-page="2"]');
     canvas.getBoundingClientRect = () => ({ x: 100, y: 100, left: 100, top: 100, right: 900, bottom: 700, width: 800, height: 600 });
     await act(async () => {
       canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 200, clientY: 200 }));
@@ -124,11 +129,22 @@ describe('file annotation production component flow', () => {
     });
     expect(container.querySelector('.file-annotation-popover-error')).toBeNull();
     expect(api.openFileAnnotationBinding).toHaveBeenCalledWith({ topic_id: original.topic_id, message_id: 42, attachment_index: 1 });
-    expect(container.querySelectorAll('.file-annotation-screenshots img')).toHaveLength(2);
+    expect(container.querySelector('.file-annotation-popover details')).toBeNull();
     await submitComment('修改 PDF 的这一处');
     expect(api.uploadImage).toHaveBeenCalledTimes(2);
     expect(api.sendFileAnnotations.mock.calls[0][0].file_annotations.source).toEqual(source);
-    expect(api.sendFileAnnotations.mock.calls[0][0].file_annotations.annotations[0].target.page).toBe(1);
+    expect(api.sendFileAnnotations.mock.calls[0][0].file_annotations.annotations[0].target.page).toBe(2);
+  });
+
+  it('starts a region annotation from the HTML preview header without reloading the page', async () => {
+    await openFile({ name: 'report.html', mime: 'text/html', text: '<h1>报告</h1>' });
+    const frame = container.querySelector('iframe[title="HTML Report Preview"]');
+    expect(frame).not.toBeNull();
+    const annotation = container.querySelector('.v3-file-preview-header [aria-label="批注"]');
+    expect(annotation).not.toBeNull();
+    await act(async () => annotation.click());
+    expect(annotation.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('iframe[title="HTML Report Preview"]')).toBe(frame);
   });
 
   it.each([false, true])('captures a chat image whose stored payload omits its name (legacy=%s)', async legacy => {
@@ -147,23 +163,76 @@ describe('file annotation production component flow', () => {
     const message = { id: 42, topic_id: 'p2p_7_9', from_uid: 9, created_at: '2026-10-12T00:00:00Z',
       ...(legacy ? { msg_type: 'image', content: JSON.stringify({ type: 'image', payload }) }
         : { content: '', content_blocks: [{ type: 'image', payload }] }) };
-    await act(async () => root.render(<FileAnnotationFlow message={message} api={api} />));
+    const onDraftSummaryChange = vi.fn();
+    await act(async () => root.render(<FileAnnotationFlow message={message} api={api}
+      onDraftSummaryChange={onDraftSummaryChange} sendInChat />));
     await act(async () => container.querySelector('button[aria-label="批注图片"]').click());
     const img = container.querySelector('img[data-file-annotation-surface]');
     Object.defineProperties(img, { complete: { configurable: true, value: true },
       naturalWidth: { configurable: true, value: 800 }, naturalHeight: { configurable: true, value: 600 } });
     img.getBoundingClientRect = () => ({ x: 100, y: 100, left: 100, top: 100, right: 900, bottom: 700, width: 800, height: 600 });
-    await act(async () => button('框选区域').click());
+    expect(button('框选区域').getAttribute('aria-pressed')).toBe('true');
     await act(async () => {
       img.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 200, clientY: 200 }));
       window.dispatchEvent(new PointerEvent('pointermove', { clientX: 500, clientY: 400 }));
       window.dispatchEvent(new PointerEvent('pointerup', { clientX: 500, clientY: 400 }));
     });
     expect(container.querySelector('.file-annotation-popover-error')).toBeNull();
-    expect(container.querySelectorAll('.file-annotation-screenshots img')).toHaveLength(2);
-    await submitComment('Change this part of the image');
-    expect(api.revokeFileAnnotationBinding).not.toHaveBeenCalled();
+    expect(container.querySelector('.file-annotation-popover details')).toBeNull();
+    await act(async () => typeComment('Change this part of the image'));
+    await act(async () => button('添加批注').click());
+    expect(onDraftSummaryChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      entries: [expect.objectContaining({ body: 'Change this part of the image', thumbnail: expect.stringContaining('data:image/jpeg') })],
+    }));
+    expect(button('框选区域').getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('.file-annotation-drafts')).toBeNull();
+    expect(container.querySelector('.file-annotation-clear')).toBeNull();
+    const marker = container.querySelector('.file-annotation-saved-region');
+    expect(marker).not.toBeNull();
+    const summary = onDraftSummaryChange.mock.lastCall[0];
+    await act(async () => summary.onEdit(summary.entries[0].id));
+    expect(container.querySelector('textarea').value).toBe('Change this part of the image');
+    await act(async () => typeComment('Updated image comment'));
+    await act(async () => button('保存批注').click());
+    expect(onDraftSummaryChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      entries: [expect.objectContaining({ body: 'Updated image comment' })],
+    }));
+    await act(async () => button('框选区域').click());
+    await act(async () => {
+      img.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 600, clientY: 200 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 700, clientY: 300 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { clientX: 700, clientY: 300 }));
+    });
+    await act(async () => typeComment('Second comment'));
+    await act(async () => button('添加批注').click());
+    const twoCards = onDraftSummaryChange.mock.lastCall[0];
+    expect(twoCards.entries.map(entry => entry.body)).toEqual(['Updated image comment', 'Second comment']);
+    await act(async () => twoCards.onRemove(twoCards.entries[1].id));
+    expect(container.querySelectorAll('.file-annotation-saved-region')).toHaveLength(1);
+    expect(container.querySelector('.file-annotation-send-bar')).toBeNull();
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    await act(async () => root.render(<FileAnnotationFlow message={message} api={api}
+      onDraftSummaryChange={onDraftSummaryChange} sendInChat />));
+    expect(container.querySelector('.file-annotation-send-bar').textContent).toContain('发送 1 条批注');
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    await act(async () => root.render(<FileAnnotationFlow message={message} api={api}
+      onDraftSummaryChange={onDraftSummaryChange} sendInChat />));
+    const ready = onDraftSummaryChange.mock.lastCall[0];
+    expect(ready.canSend).toBe(true);
+    api.openFileAnnotationBinding.mockResolvedValueOnce({ open_ref: 'fob_image_refreshed', source });
+    api.sendFileAnnotations.mockRejectedValueOnce(Object.assign(new Error('绑定无效'), {
+      data: { code: 'file_open_binding_invalid' },
+    }));
+    await act(async () => { await ready.onSend(); });
+    expect(onDraftSummaryChange).toHaveBeenLastCalledWith(null);
+    expect(api.revokeFileAnnotationBinding).toHaveBeenCalledWith('fob_image');
+    expect(api.openFileAnnotationBinding).toHaveBeenCalledTimes(2);
     expect(api.sendFileAnnotations.mock.calls[0][0].file_annotations.source).toEqual(source);
+    expect(api.sendFileAnnotations.mock.calls[0][0].file_annotations.annotations[0].body).toBe('Updated image comment');
+    expect(api.sendFileAnnotations.mock.calls[1][0].client_msg_id).toBe(api.sendFileAnnotations.mock.calls[0][0].client_msg_id);
+    expect(api.sendFileAnnotations.mock.calls[1][0]).toEqual({
+      ...api.sendFileAnnotations.mock.calls[0][0], open_ref: 'fob_image_refreshed',
+    });
     expect(api.uploadImage).toHaveBeenCalledTimes(2);
   });
 

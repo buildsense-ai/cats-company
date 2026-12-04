@@ -1,13 +1,11 @@
-import React, { useState } from 'react';
+import React, { Children, useState } from 'react';
 import { Bookmark } from 'lucide-react';
-import { fileAnnotationTargetSummary, normalizeFileAnnotations } from '../utils/file-annotations';
+import { fileAnnotationTargetSummary } from '../utils/file-annotations';
 
-const labels = { image: '图片区域', video: '视频帧', pdf: 'PDF 页面', text: '文本', cells: '单元格' };
+const labels = { image: '图片区域', video: '视频帧', pdf: 'PDF 页面', html: '网页区域', text: '文本', code: '代码', cells: '单元格' };
 
-export default function FileAnnotationCard({ value }) {
+export default function FileAnnotationCard({ doc, children }) {
   const [expanded, setExpanded] = useState(false);
-  const doc = normalizeFileAnnotations(value);
-  if (!doc?.annotations?.length) return null;
   const visible = expanded ? doc.annotations : doc.annotations.slice(0, 3);
   return (
     <div className="v3-gateway-annotation-card" data-contract={doc.contract_version}>
@@ -24,6 +22,7 @@ export default function FileAnnotationCard({ value }) {
           <span className="v3-gateway-annotation-copy"><em>{fileAnnotationTargetSummary(annotation.kind, annotation.target)}</em><span>{annotation.body}</span></span>
         </li>)}
       </ul>
+      {Children.count(children) > 0 && <div className="v3-file-annotation-evidence">{children}</div>}
     </div>
   );
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
 )
 
@@ -25,10 +27,52 @@ import (
 // metadata/idempotency store interface, not an endpoint that only records JSON.
 type openBindingTestStore struct {
 	*gatewayAnnotationFakeStore
+	store.ArtifactAppMetadataStore
 	mu        sync.Mutex
 	durable   []*types.Message
 	clientIDs map[string]int64
 	replies   map[int64]int64
+	grants    map[string]map[int64]bool
+}
+
+func (s *openBindingTestStore) EnsureArtifactAppMetadata(context.Context, store.ArtifactAppMetadata) error {
+	return nil
+}
+
+func (s *openBindingTestStore) GetFriends(uid int64) ([]*types.User, error) {
+	var friends []*types.User
+	for id, user := range s.users {
+		if ok, _ := s.AreFriends(uid, id); ok {
+			friends = append(friends, user)
+		}
+	}
+	return friends, nil
+}
+
+func (s *openBindingTestStore) ListArtifactAnnotationGrants(_ context.Context, appID string, agentUID, ownerUID int64) (map[int64]bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	grants := make(map[int64]bool)
+	for uid, granted := range s.grants[fmt.Sprint(appID, "/", agentUID, "/", ownerUID)] {
+		if friends, _ := s.AreFriends(uid, agentUID); friends && granted {
+			grants[uid] = true
+		}
+	}
+	return grants, nil
+}
+
+func (s *openBindingTestStore) SetArtifactAnnotationGrant(_ context.Context, appID string, agentUID, ownerUID, friendUID int64, granted bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.grants == nil {
+		s.grants = make(map[string]map[int64]bool)
+	}
+	key := fmt.Sprint(appID, "/", agentUID, "/", ownerUID)
+	if s.grants[key] == nil {
+		s.grants[key] = make(map[int64]bool)
+	}
+	s.grants[key][friendUID] = granted
+	return nil
 }
 
 func (s *openBindingTestStore) CreateTopic(id, kind string, owner int64) error { return nil }
@@ -131,6 +175,8 @@ func newOpenBindingFixture(t *testing.T) *openBindingFixture {
 	auth := JWTAuthMiddlewareWithDB(f.db)
 	mux.HandleFunc("POST /api/artifacts/launch", auth(f.launch.HandleLaunch))
 	mux.HandleFunc("POST /api/artifacts/annotations", auth(f.bindings.HandleAnnotations))
+	mux.HandleFunc("GET /api/artifacts/annotation-access", auth(f.bindings.HandleAnnotationAccess))
+	mux.HandleFunc("PUT /api/artifacts/annotation-access", auth(f.bindings.HandleAnnotationAccess))
 	mux.HandleFunc("DELETE /api/artifacts/open-bindings/{open_ref}", auth(f.bindings.HandleRevoke))
 	mux.HandleFunc("GET /api/messages", AuthMiddlewareWithDB(f.db)(messages.HandleGetMessages))
 	mux.HandleFunc("POST /api/messages/send", auth(messages.HandleSendMessage))
@@ -218,6 +264,38 @@ func (f *openBindingFixture) open(t *testing.T, topic string) ArtifactOpenBindin
 func boundPayload(binding ArtifactOpenBinding, id string) map[string]interface{} {
 	return map[string]interface{}{"open_ref": binding.OpenRef, "client_msg_id": id, "content": "请调整这个按钮", "reply_to": 3,
 		"gateway_annotations": gatewayAnnotationRequest(binding.AppID, float64(binding.AgentUID), nil)}
+}
+
+func TestArtifactOpenBindingAnnotationAccess(t *testing.T) {
+	f := newOpenBindingFixture(t)
+	const access = "/api/artifacts/annotation-access?app=board"
+	const send = "/api/artifacts/annotations"
+	grant := map[string]interface{}{"friend_uid": 8, "granted": true}
+	f.request(t, "PUT", access, f.token, grant, http.StatusForbidden)
+	f.db.friendPairs = map[string]bool{friendKeyForAnnotations(8, 9): true}
+	if result := f.request(t, "GET", access, f.token, nil, 200); result["can_manage"] != true || len(result["friends"].([]interface{})) != 1 {
+		t.Fatalf("owner settings incomplete: %v", result)
+	}
+	if result := f.request(t, "GET", access, f.otherActor, nil, 200); result["allowed"] != false || result["friends"] != nil {
+		t.Fatalf("unapproved friend could manage access: %v", result)
+	}
+	f.request(t, "PUT", access, f.otherActor, grant, http.StatusForbidden)
+	launch := f.request(t, "POST", "/api/artifacts/launch", f.otherActor,
+		map[string]interface{}{"app": "board", "topic_id": "p2p_8_9"}, 200)
+	binding := ArtifactOpenBinding{OpenRef: launch["open_binding"].(map[string]interface{})["open_ref"].(string), AppID: "board", AgentUID: 9}
+	if result := f.request(t, "POST", send, f.otherActor, boundPayload(binding, "before"), 403); result["error"] != artifactAnnotationPermissionRequired {
+		t.Fatalf("unexpected access error: %v", result)
+	}
+	f.request(t, "PUT", access, f.token, grant, 200)
+	if result := f.request(t, "GET", access, f.otherActor, nil, 200); result["allowed"] != true {
+		t.Fatalf("grant did not unlock annotations: %v", result)
+	}
+	if allowed, _ := artifactAnnotationAllowed(context.Background(), f.db, "other", 9, 8); allowed {
+		t.Fatal("grant leaked to another application")
+	}
+	f.request(t, "POST", send, f.otherActor, boundPayload(binding, "granted"), 200)
+	f.request(t, "PUT", access, f.token, map[string]interface{}{"friend_uid": 8, "granted": false}, 200)
+	f.request(t, "POST", send, f.otherActor, boundPayload(binding, "revoked"), 403)
 }
 
 func TestArtifactOpenBindingHTTPOriginalTopicIsolationIdempotencyDelivery(t *testing.T) {
