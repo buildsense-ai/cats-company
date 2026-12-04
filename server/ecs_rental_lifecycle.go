@@ -23,6 +23,9 @@ const (
 	ecsBillInterval    = 5 * time.Minute
 	ecsTrafficInterval = time.Minute
 
+	ecsRecoveryReviewAfter   = 15 * time.Minute
+	ecsBillReviewAfter       = 24 * time.Hour
+	ecsReviewInterval        = 30 * time.Minute
 	ecsReleaseTrafficTimeout = 4 * time.Second
 )
 
@@ -92,15 +95,33 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 		return errors.New("ECS rental machine count mismatch")
 	}
 	var receipts []store.ComputeTaskReceipt
+	reviewIndex := -1
 	cutoff := rental.ConfirmedAt.Add(ecsProvisionTTL)
 	applyRentalDeadlines(rental, &doc, now, cutoff, &receipts)
-	// A single potentially slow provider operation per claim leaves time to
-	// save its result before the fencing lease expires.
+	// Bound the provider work so there is time to checkpoint the result before the lease expires.
 	if index := nextRentalMachine(doc, now); index >= 0 {
 		started := time.Now()
 		query, cancel := context.WithTimeout(ctx, ecsCloudTimeout)
-		h.advanceMachine(query, rental.UID, &doc.Machines[index], now)
-		cancel()
+		defer cancel()
+		m := &doc.Machines[index]
+		wasInReview := !m.ReviewSince.IsZero()
+		if m.State == "prepared" {
+			m.State, m.StartedAt, m.NextCheck = "creating", now, now.Add(ecsPollInterval)
+			m.CreateUncertain = true
+			intent, err := json.Marshal(m)
+			if err != nil {
+				return err
+			}
+			if err := h.store.SaveECSRentalCreateIntent(query, rental, index, intent); err != nil {
+				return err
+			}
+			h.createRentalMachine(query, rental.UID, m, now, true)
+		} else {
+			h.advanceMachine(query, rental.UID, m, now)
+		}
+		if !wasInReview && !m.ReviewSince.IsZero() {
+			reviewIndex = index
+		}
 		now = now.Add(time.Since(started))
 	}
 
@@ -186,6 +207,9 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 	if err := h.store.SaveECSRental(ctx, rental, next, receipts); err != nil {
 		return err
 	}
+	if reviewIndex >= 0 {
+		log.Printf("ECS rental review required: quote_id=%s machine_index=%d reason=%s", rental.ID, reviewIndex, doc.Machines[reviewIndex].ReviewReason)
+	}
 	if len(receipts) > 0 {
 		deliverer.Kick()
 	}
@@ -258,41 +282,24 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			return
 		}
 		m.State, m.NextCheck = "prepared", now
-	case "prepared":
-		m.State, m.StartedAt, m.NextCheck = "creating", now, now
 	case "creating":
-		if m.CreateUncertain {
-			found, err := h.cloud.Find(ctx, m.Name)
-			if mergeRentalDiscovery(m, found) {
-				m.State, m.NextCheck = "provisioning", now
-				return
-			}
-			if !errors.Is(err, ctyunrental.ErrNotFound) {
-				return
-			}
-		}
-		secret, err := h.machineSecret(uid, *m)
-		if err != nil {
-			m.Problem = "无法读取租机凭证。"
+		found, err := h.cloud.Find(ctx, m.Name)
+		if mergeRentalDiscovery(m, found) {
+			m.State, m.NextCheck = "provisioning", now
 			return
 		}
-		order, err := h.cloud.Create(ctx, m.Spec.Spec, m.Name, m.CreateToken, secret.Password, secret.HostPrivateKey)
-		switch {
-		case err == nil:
-			m.Order, m.State, m.NextCheck = order, "provisioning", now
-		case errors.Is(err, ctyunrental.ErrRejected) && !m.CreateUncertain:
-			m.State, m.Ciphertext, m.Billed = "done", "", true
-			m.Problem = "供应商拒绝开通，未交付、未收费。"
-		default:
-			m.CreateUncertain = true
-			m.Problem = "等待供应商确认开通结果。"
+		if errors.Is(err, ctyunrental.ErrNotFound) {
+			h.createRentalMachine(ctx, uid, m, now, false)
 		}
 	case "provisioning", "recovering":
-		found, err := h.cloud.Find(ctx, m.Name)
+		found, err := h.findRentalMachine(ctx, *m)
 		matched := mergeRentalDiscovery(m, found)
 		if m.State == "recovering" {
 			if m.Cloud.ID != "" && (m.Cloud.HasAttachmentInventory(1+len(m.Spec.DataDisks)) || now.Sub(m.StartedAt) >= ecsProvisionTTL+time.Minute) {
 				m.State, m.NextCheck = "releasing", now
+				m.ReviewSince, m.ReviewReason = time.Time{}, ""
+			} else if now.Sub(m.StartedAt) >= ecsRecoveryReviewAfter {
+				m.requireReview(now, "create_outcome_unconfirmed", "开通结果仍待复核，平台会继续查找并回收云资源。")
 			} else {
 				m.NextCheck = now.Add(time.Minute)
 			}
@@ -352,6 +359,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			}
 		}
 		m.State, m.NextCheck, m.Problem = "awaiting_bill", m.ReleasedAt, ""
+		m.ReviewSince, m.ReviewReason = time.Time{}, ""
 		if !m.Delivered {
 			m.State, m.Billed = "done", true
 		}
@@ -359,10 +367,56 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		m.NextCheck = now.Add(ecsBillInterval)
 		bill, err := h.cloud.Bills(ctx, m.Cloud, m.StartedAt, m.ReleasedAt, now)
 		if err != nil || !bill.Complete || bill.Units < 0 {
+			if now.Sub(m.ReleasedAt) >= ecsBillReviewAfter {
+				m.requireReview(now, "bill_overdue", "资源已回收，账单明细超过 24 小时仍未齐，平台会继续对账。")
+			}
 			return
 		}
 		m.ChargedUnits, m.Billed, m.State = min(bill.Units, m.MaxUnits), true, "done"
+		m.ReviewSince, m.ReviewReason, m.Problem = time.Time{}, "", ""
 	}
+}
+
+func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m *ecsRentalMachine, now time.Time, firstAttempt bool) {
+	secret, err := h.machineSecret(uid, *m)
+	if err != nil {
+		m.Problem = "无法读取租机凭证。"
+		return
+	}
+	order, err := h.cloud.Create(ctx, m.Spec.Spec, m.Name, m.CreateToken, secret.Password, secret.HostPrivateKey)
+	switch {
+	case err == nil:
+		m.Order, m.State, m.NextCheck = order, "provisioning", now
+	case errors.Is(err, ctyunrental.ErrRejected) && firstAttempt:
+		m.State, m.Ciphertext, m.Billed = "done", "", true
+		m.Problem = "供应商拒绝开通，未交付、未收费。"
+	case errors.Is(err, ctyunrental.ErrRejected):
+		// A replay can be rejected after the original request reached the provider.
+		m.State, m.NextCheck, m.Ciphertext = "recovering", now, ""
+		m.Problem = "开通请求被拒绝，正在核对是否有已开通的云资源。"
+	default:
+		m.Problem = "等待供应商确认开通结果。"
+	}
+}
+
+func (m *ecsRentalMachine) requireReview(now time.Time, reason, problem string) {
+	if m.ReviewSince.IsZero() {
+		m.ReviewSince = now
+	}
+	m.ReviewReason, m.Problem, m.NextCheck = reason, problem, now.Add(ecsReviewInterval)
+}
+
+func (h *ECSRentalHandler) findRentalMachine(ctx context.Context, m ecsRentalMachine) (ctyunrental.Machine, error) {
+	found, err := h.cloud.Find(ctx, m.Name)
+	if !errors.Is(err, ctyunrental.ErrNotFound) || m.Order.ID == "" {
+		return found, err
+	}
+	if lookup, ok := h.cloud.(interface {
+		FindByOrder(context.Context, string, ctyunrental.Order) (ctyunrental.Machine, error)
+	}); ok {
+		return lookup.FindByOrder(ctx, m.Name, m.Order)
+	}
+	return found, err
 }
 
 func (h *ECSRentalHandler) observeRentalTraffic(ctx context.Context, m *ecsRentalMachine, now time.Time) bool {

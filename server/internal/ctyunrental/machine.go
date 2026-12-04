@@ -290,6 +290,36 @@ func (c *Client) Find(ctx context.Context, name string) (Machine, error) {
 	if err != nil {
 		return Machine{}, err
 	}
+	return c.inspectInstance(ctx, item)
+}
+
+// FindByOrder verifies the provider's order-to-instance mapping against the
+// rental's exact name and scope before returning any resource for recovery.
+func (c *Client) FindByOrder(ctx context.Context, name string, order Order) (Machine, error) {
+	if !rentalName.MatchString(name) {
+		return Machine{}, errors.New("ctyun rental invalid stable instance name")
+	}
+	current, err := c.OrderStatus(ctx, order)
+	if err != nil {
+		return Machine{}, err
+	}
+	if len(current.InstanceIDs) == 0 {
+		return Machine{}, ErrNotFound
+	}
+	if len(current.InstanceIDs) != 1 || current.InstanceIDs[0] == "" {
+		return Machine{}, errors.New("ctyun rental order did not identify one instance")
+	}
+	item, err := c.listInstance(ctx, "--instanceIDList", current.InstanceIDs[0])
+	if err != nil {
+		return Machine{}, err
+	}
+	if item.Name != name || (current.ResourceID != "" && item.ResourceID != "" && current.ResourceID != item.ResourceID) {
+		return Machine{}, errors.New("ctyun rental order identified a different instance")
+	}
+	return c.inspectInstance(ctx, item)
+}
+
+func (c *Client) inspectInstance(ctx context.Context, item instance) (Machine, error) {
 	m := Machine{ID: item.ID, Name: item.Name, Status: item.State, IP: item.IP, ProjectID: c.cfg.ProjectID, ResourceID: item.ResourceID, EIPID: item.EIPID, CreatedAt: item.CreatedAt}
 	for _, card := range item.NetworkCards {
 		if card.ID != "" {

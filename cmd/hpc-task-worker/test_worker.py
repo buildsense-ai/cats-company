@@ -85,6 +85,7 @@ class Fixture:
         self.settle_status = None
         self.slurm_job = False
         self.slurm_state = "COMPLETED"
+        self.slurm_end = "2026-01-01T00:01:00"
         self.exit_code = "0:0"
         self.busy = False
         self.lose_ack = None
@@ -268,7 +269,10 @@ class Fixture:
         if name == "sacct":
             count = self.run["task"]["nodes"]
             nodes = ",".join(self.node_names)
-            return f"123|{JOB}|{QUEUE}|fixed|{self.slurm_state}|{self.exit_code}|4|{count * 2}|512Mn|{nodes}\n" if self.slurm_job else ""
+            if not self.slurm_job:
+                return ""
+            return (f"123|{JOB}|{QUEUE}|fixed|{self.slurm_state}|{self.exit_code}|4|{count * 2}|"
+                    f"512Mn|{nodes}|{self.slurm_end}\n")
         if name == "scontrol":
             assert argv[1:] == ["show", "hostnames", ",".join(self.node_names)]
             return "\n".join(self.node_names) + "\n"
@@ -345,9 +349,9 @@ class SlurmTest(unittest.TestCase):
         self.assertTrue(any("/usr/bin/awk" in str(item) for item in commands))
 
     def test_terminal_waits_for_missing_job_metadata(self):
-        placeholder = "123|allocation||fixed|PENDING|0:0|1|0|0|wn01\n"
-        completed = f"123|{JOB}|{QUEUE}|fixed|COMPLETED|0:0|1|1|64M|wn01\n"
-        completed_placeholder = "123|allocation||fixed|COMPLETED|0:0|1|1|0|wn01\n"
+        placeholder = "123|allocation||fixed|PENDING|0:0|1|0|0|wn01|Unknown\n"
+        completed = f"123|{JOB}|{QUEUE}|fixed|COMPLETED|0:0|1|1|64M|wn01|2026-01-01T00:01:00\n"
+        completed_placeholder = "123|allocation||fixed|COMPLETED|0:0|1|1|0|wn01|Unknown\n"
         outputs = iter(["", placeholder, completed_placeholder, completed, "wn01\n", placeholder + completed,
                         placeholder.replace("|fixed|", "|other|"), completed.replace(JOB, "other-job")])
         slurm = Slurm({"account": "fixed"}, lambda argv: next(outputs))
@@ -666,7 +670,7 @@ class WorkerTest(unittest.TestCase):
         f.slurm_job = True
         self.assertEqual(f.claimed().advance(), "next")
         self.assertEqual(f.run["progress"]["phase"], "slurm_done")
-        self.assertIn("slurm_done_at", f.run["progress"])
+        self.assertEqual(f.run["progress"]["slurm_done_at"], "2026-01-01T00:01:00Z")
 
     def test_unknown_provider_status_is_reported_with_its_value(self):
 
@@ -825,6 +829,33 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(f.run["progress"]["phase"], "released")
         self.assertEqual(recovered.advance(), "finish")
         self.assertEqual(f.mutations.count("delete-queue"), 1)
+
+    def test_recovery_retries_delete_when_worker_stopped_before_send(self):
+        f = Fixture()
+        task = f.advance_to("nodes_released")
+        transport = f.cloud.transport
+
+        def crash_before_send(method, *args):
+            if method == "POST":
+                raise SystemExit(70)
+            return transport(method, *args)
+
+        with patch.object(f.cloud, "transport", side_effect=crash_before_send):
+            with self.assertRaises(SystemExit):
+                task.advance()
+        progress = f.run["progress"]
+        self.assertEqual(progress["phase"], "delete_intent")
+        self.assertNotIn("queue_delete_operation", progress)
+        self.assertEqual(f.claimed().advance(), "wait")
+        self.assertIsNone(f.claimed().lease._owner())
+        self.assertNotIn("delete-queue", f.mutations)
+
+        progress = f.run["progress"]
+        progress["queue_delete_sent_at"] = "2026-01-01T00:00:00Z"
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.mutations.count("delete-queue"), 1)
+        self.assertEqual(f.advance_to("released").advance(), "finish")
+        self.assertFalse(f.queues)
 
     def test_delete_empty_accepts_queue_already_gone(self):
         f = Fixture()
@@ -988,6 +1019,45 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(f.run["progress"]["slurm_job_id"], "123")
         self.assertEqual(f.advance_to("released").advance(), "finish")
         self.assertEqual(f.mutations.count("sbatch"), 1)
+
+    def test_submit_intent_without_job_reclaims_nodes_after_grace(self):
+        f = Fixture()
+        task = f.advance_to("nodes_ready")
+        with patch.object(f.slurm, "submit", side_effect=SystemExit(70)):
+            with self.assertRaises(SystemExit):
+                task.advance()
+        self.assertEqual(f.run["progress"]["phase"], "submit_intent")
+        self.assertEqual(f.claimed().advance(), "wait")
+        f.run["progress"]["submit_intent_at"] = "2026-01-01T00:00:00Z"
+        f.busy = True
+        self.assertEqual(f.claimed().advance(), "wait")
+        self.assertNotIn("shrink", f.mutations)
+        f.busy = False
+        self.assertEqual(f.claimed().advance(), "next")
+        self.assertEqual(f.run["progress"]["slurm_state"], "NOT_SUBMITTED")
+        self.assertEqual(f.advance_to("released").advance(), "finish")
+        self.assertEqual(f.finished["slurm_state"], "NOT_SUBMITTED")
+        self.assertNotIn("sbatch", f.mutations)
+        self.assertEqual(f.mutations.count("shrink"), 1)
+        self.assertEqual(f.settles, [])
+        self.assertFalse(f.nodes or f.instances or f.volumes or f.queues)
+
+    def test_submit_recovery_adopts_late_job_before_shrink(self):
+        for phase in ("slurm_done", "shrink_intent"):
+            with self.subTest(phase=phase):
+                f = Fixture()
+                started = "2026-01-01T00:00:00Z"
+                f.advance_to("nodes_ready").move("submit_intent", submit_intent_at=started)
+                self.assertEqual(f.claimed().advance(), "next")
+                self.assertEqual(f.run["progress"]["slurm_state"], "NOT_SUBMITTED")
+                if phase == "shrink_intent":
+                    f.claimed().move(phase, lease_acquired_at=started)
+                f.slurm_job = True
+                self.assertEqual(f.claimed().advance(), "next")
+                self.assertEqual(f.run["progress"]["phase"], "slurm_running")
+                self.assertEqual(f.run["progress"]["slurm_job_id"], "123")
+                self.assertNotIn("shrink", f.mutations)
+                self.assertEqual(f.settles, [])
 
     def test_busy_node_disk_presence_and_failed_slurm(self):
         f = Fixture()

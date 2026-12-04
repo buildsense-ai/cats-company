@@ -1151,10 +1151,8 @@ func expireQueuedComputeTasks(expiry store.ComputeTaskQueueExpiryStore, timeout 
 
 // RunComputeTaskStallWatch finds active tasks nobody is advancing. A live worker
 // renews its lease and writes progress on every poll (four seconds), so a task
-// whose lease lapsed and whose progress went quiet is orphaned. Tasks that never
-// reached Slurm are put back in the queue for any worker to resume; tasks that
-// already reached Slurm are only reported, because requeueing them would let the
-// queue deadline cancel a job that is still computing.
+// whose lease lapsed and whose progress went quiet is orphaned. Tasks without
+// any external intent may be requeued. Lease takeover resumes the other tasks.
 func RunComputeTaskStallWatch(watch store.ComputeTaskStallStore, window, interval time.Duration) {
 	if watch == nil || window <= 0 {
 		return
@@ -1362,24 +1360,7 @@ func computeTaskSettlement(run *store.ComputeTaskRun, progress store.ComputeTask
 	if nodes > run.Spec.Nodes || len(progress.NodeNames) != nodes || len(progress.InstanceIDs) != nodes || len(progress.VolumeIDs) < nodes || progress.ShrinkOperation == "" {
 		return 0, false, false
 	}
-	success = progress.SlurmState == "COMPLETED" && progress.SlurmExitCode == "0:0" && progress.SlurmJobID != "" &&
-		nodes == run.Spec.Nodes && slices.Equal(sortedComputeNodes(progress.SlurmNodeList), sortedComputeNodes(progress.NodeNames)) &&
-		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed >= 0 && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
-	if !success && !computeTaskFailureRecorded(progress) {
-		return 0, false, false
-	}
-	// A job that never reached Slurm (for example a memory request the node
-	// cannot satisfy) produced nothing for the caller. Do not bill the node
-	// lifetime: the platform absorbs it instead of charging for a no-op.
-	if !success && progress.SlurmAllocatedCPUs == 0 && progress.SlurmElapsed == 0 && progress.SlurmJobID != "" {
-		return 0, false, true
-	}
-	seconds := int64(1 + (progress.ReleasedAt.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
-	if seconds > run.MaxNodeSeconds/int64(nodes) {
-		return run.MaxUnits, success, true
-	}
-	amount, valid = computeTaskCharge(run.Rate, nodes, seconds)
-	return min(amount, run.MaxUnits), success, valid
+	return computeTaskSlurmCharge(run, progress, nodes)
 }
 
 // computeTaskFailureRecorded decides whether an unsuccessful job carries enough
@@ -1399,16 +1380,14 @@ func computeTaskFailureRecorded(progress store.ComputeTaskProgress) bool {
 
 // computeTaskEarlySettlement prices a task as soon as its Slurm job ends, so the
 // caller can be settled and receipted without waiting for the provider to finish
-// reclaiming the nodes (which takes minutes). The node lifetime ends at the job's
-// end rather than at the later release, which is also the window the caller
-// actually used the nodes for.
+// reclaiming the nodes (which takes minutes).
 func computeTaskEarlySettlement(run *store.ComputeTaskRun, progress store.ComputeTaskProgress, now time.Time) (amount int64, success, valid bool) {
 	if run == nil || run.ConfirmedAt == nil || !reflect.DeepEqual(run.Progress, progress) {
 		return 0, false, false
 	}
-	if progress.Phase != "slurm_done" || progress.ProvisionStartedAt == nil ||
+	if progress.Phase != "slurm_done" || progress.SlurmState == "NOT_SUBMITTED" || progress.ProvisionStartedAt == nil ||
 		progress.ProvisionStartedAt.Before(*run.ConfirmedAt) || progress.ProvisionStartedAt.After(now) ||
-		progress.SlurmJobID == "" || progress.QueueID == "" || progress.ExpandOperation == "" {
+		progress.QueueID == "" || progress.ExpandOperation == "" {
 		return 0, false, false
 	}
 	nodes := len(progress.NodeIDs)
@@ -1416,28 +1395,41 @@ func computeTaskEarlySettlement(run *store.ComputeTaskRun, progress store.Comput
 		len(progress.InstanceIDs) != nodes || len(progress.VolumeIDs) < nodes {
 		return 0, false, false
 	}
+	if progress.SlurmDoneAt != nil && (progress.SlurmDoneAt.Before(progress.ProvisionStartedAt.Truncate(time.Second)) ||
+		progress.SlurmDoneAt.After(now.Add(5*time.Second))) {
+		return 0, false, false
+	}
+	return computeTaskSlurmCharge(run, progress, nodes)
+}
+
+func computeTaskSlurmCharge(run *store.ComputeTaskRun, progress store.ComputeTaskProgress, nodes int) (amount int64, success, valid bool) {
+	if progress.SlurmState == "NOT_SUBMITTED" {
+		return 0, false, progress.SlurmJobID == "" && progress.SlurmExitCode == "" &&
+			progress.SlurmElapsed == 0 && progress.SlurmAllocatedCPUs == 0 && len(progress.SlurmNodeList) == 0 &&
+			progress.SubmitIntentAt != nil && !progress.SubmitIntentAt.Before(*progress.ProvisionStartedAt) &&
+			progress.SlurmDoneAt != nil && !progress.SlurmDoneAt.Before(progress.SubmitIntentAt.Add(10*time.Minute)) &&
+			(progress.ReleasedAt == nil || !progress.SlurmDoneAt.After(*progress.ReleasedAt))
+	}
+	if progress.SlurmJobID == "" || progress.SlurmElapsed < 0 || progress.SlurmAllocatedCPUs < 0 {
+		return 0, false, false
+	}
 	success = progress.SlurmState == "COMPLETED" && progress.SlurmExitCode == "0:0" &&
 		nodes == run.Spec.Nodes && slices.Equal(sortedComputeNodes(progress.SlurmNodeList), sortedComputeNodes(progress.NodeNames)) &&
-		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed >= 0 && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
+		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
 	if !success && !computeTaskFailureRecorded(progress) {
 		return 0, false, false
 	}
-	// A job that never reached Slurm produced nothing for the caller: the
-	// platform absorbs the node lifetime instead of charging for a no-op.
 	if !success && progress.SlurmAllocatedCPUs == 0 && progress.SlurmElapsed == 0 {
 		return 0, false, true
 	}
-	// Price from the job's end, not from the request time: a retried settle must
-	// compute the exact same amount, otherwise every lost ack turns into a
-	// conflict and the task never reaches its teardown.
-	end := now
-	if progress.SlurmDoneAt != nil {
-		if progress.SlurmDoneAt.Before(*progress.ProvisionStartedAt) || progress.SlurmDoneAt.After(now.Add(5*time.Second)) {
-			return 0, false, false
-		}
-		end = *progress.SlurmDoneAt
+	// Worker progress historically omits zero elapsed seconds when stored. The
+	// accounting memory field distinguishes a recorded zero for an allocated job
+	// from a checkpoint that lacks accounting evidence.
+	if progress.SlurmElapsed == 0 && progress.SlurmRequestedMem == "" {
+		return 0, false, false
 	}
-	seconds := int64(1 + (end.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
+	// Use the scheduler's run time. Polling and teardown can both be delayed.
+	seconds := max(int64(1), progress.SlurmElapsed)
 	if seconds > run.MaxNodeSeconds/int64(nodes) {
 		return run.MaxUnits, success, true
 	}

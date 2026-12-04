@@ -40,7 +40,7 @@ func TestComputeWorkerRequiresSavedReleaseBeforeSettlement(t *testing.T) {
 		ComputeTaskQuote: store.ComputeTaskQuote{
 			Spec:     store.ComputeTaskSpec{Nodes: 2, LogicalCPUs: 2, MemoryMiB: 1024, WallSeconds: 60},
 			Rate:     store.ComputeTaskRate{UnitsPerNodePeriod: 30_000_000, PeriodSeconds: 3600, IncrementSeconds: 60},
-			MaxUnits: 5_000_000, MaxNodeSeconds: 600,
+			MaxUnits: 900_000, MaxNodeSeconds: 600,
 		},
 	}}
 	handler := &ComputeTaskHandler{store: st, workerToken: strings.Repeat("t", 32)}

@@ -39,7 +39,7 @@ ACTIVE = {
 }
 ACCOUNTING = (
     "JobIDRaw%64,JobName%96,Partition%32,Account%128,State%40,ExitCode%20,"
-    "ElapsedRaw%20,AllocCPUS%12,ReqMem%32,NodeList%256"
+    "ElapsedRaw%20,AllocCPUS%12,ReqMem%32,NodeList%256,End%32"
 )
 ENV_NAMES = ("PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "SLURM_CONF", "SLURM_CONF_SERVER", "LD_LIBRARY_PATH")
 
@@ -48,6 +48,7 @@ def run_command(argv, script=None):
     env = {key: os.environ[key] for key in ENV_NAMES if key in os.environ}
     env["LC_ALL"] = "C"
     env["TZ"] = "UTC"
+    env["SLURM_TIME_FORMAT"] = "%Y-%m-%dT%H:%M:%S"
     try:
         result = subprocess.run(
             argv, input=script or "", capture_output=True, text=True, encoding="utf-8",
@@ -229,7 +230,7 @@ class Slurm:
             "sacct", "--local", "--allocations", "--duplicates", "--noheader", "--parsable2", query,
             f"--starttime={start}", f"--format={ACCOUNTING}",
         ])
-        return rows(result, 10)
+        return rows(result, 11)
 
     def recover(self, queue, job_name, confirmed_at, call):
         out = call(self.run, ["squeue", "--all", "--noheader", f"--name={job_name}", "--format=%i|%j|%P|%a"])
@@ -251,7 +252,7 @@ class Slurm:
         if len(history) != 1:
             raise WorkerError("Slurm accounting does not uniquely identify the task job")
         record = history[0]
-        state, exit_code, elapsed, cpus, memory, hostlist = record[4:]
+        state, exit_code, elapsed, cpus, memory, hostlist, ended_at = record[4:]
         # slurmdbd can record a step before it receives the parent job metadata.
         if record[:4] == (job_id, "allocation", "", self.account) and memory == "0":
             return None
@@ -277,8 +278,17 @@ class Slurm:
                 raise WorkerError("successful Slurm job did not use the quoted allocation")
             if not self.memory_satisfies(memory, task):
                 raise WorkerError("successful Slurm job did not account for the requested memory")
-        return dict(slurm_state=state, slurm_exit_code=exit_code, slurm_elapsed_seconds=int(elapsed),
-                    slurm_allocated_cpus=int(cpus), slurm_requested_memory=memory, slurm_node_list=expanded)
+        result = dict(slurm_state=state, slurm_exit_code=exit_code, slurm_elapsed_seconds=int(elapsed),
+                      slurm_allocated_cpus=int(cpus), slurm_requested_memory=memory, slurm_node_list=expanded)
+        if ended_at not in ("", "Unknown", "None", "N/A"):
+            try:
+                ended = datetime.strptime(ended_at, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            except ValueError:
+                raise WorkerError("Slurm accounting reported an invalid end time") from None
+            if ended < timestamp(confirmed_at).replace(microsecond=0) or ended > datetime.now(timezone.utc) + timedelta(seconds=5):
+                raise WorkerError("Slurm accounting end time is outside the task window")
+            result["slurm_done_at"] = ended.isoformat().replace("+00:00", "Z")
+        return result
 
     @staticmethod
     def memory_satisfies(value, task):
