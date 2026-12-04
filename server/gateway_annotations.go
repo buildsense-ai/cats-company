@@ -6,11 +6,12 @@
 // structured value and as a server-composed, human-readable context block.
 //
 // The trust boundary mirrors artifact_apps.go: only the platform holds the
-// gateway control token, so app identity is resolved server-side against the
-// gateway's own registry (Agent == owning account). Client-sent agent_uid and
-// app_id claims are never trusted; agent_uid is cross-checked against the
-// topic's server-resolved Agent and app_id against the gateway app list. No
-// registry publish_version or legacy artifact registry record is involved.
+// gateway control token, so app ownership is resolved server-side against the
+// gateway's registry (owner_uid, else the platform's recorded owner, else the
+// first publisher's current owner). Client-sent agent_uid and app_id claims are
+// never trusted; agent_uid is cross-checked against the topic's server-resolved
+// Agent and app_id against the gateway app list. No registry publish_version or
+// legacy artifact registry record is involved.
 package server
 
 import (
@@ -75,8 +76,9 @@ const (
 // registered gateway application. The gateway, not the caller, is the only
 // place this can be answered from.
 type GatewayAnnotationsAppResolver interface {
-	// GatewayAppOwner returns the owning account id (as stored by the
-	// gateway, e.g. "usr7") of one registered application.
+	// GatewayAppOwner returns the owning account id of one registered
+	// application: the stored owner when the gateway entry records one,
+	// otherwise its first publisher (a legacy entry).
 	GatewayAppOwner(ctx context.Context, appID string) (owner string, found bool, err error)
 }
 
@@ -620,7 +622,7 @@ func metadataWithoutGatewayAnnotationContext(metadata map[string]interface{}) ma
 // gatewayAnnotationReplyMetadataKey carries an agent's point-back at an
 // element inside one of its gateway applications. It is validated at
 // ingestion exactly like app_open: the claim must come from the topic's own
-// Agent and may only name an application that Agent owns.
+// Agent and may only name an application owned by that Agent's owner.
 const gatewayAnnotationReplyMetadataKey = "gateway_annotation_reply"
 
 // GatewayAnnotationReplyContractV1 is the exact contract_version every
@@ -651,8 +653,8 @@ func metadataWithoutGatewayAnnotationReply(metadata map[string]interface{}) map[
 
 // normalizeGatewayAnnotationReply mirrors the client-side reply gate: strict
 // keys, bounded strings and unit-bounded rect evidence. Unlike message
-// annotations it must name an application the sender owns, which is enforced
-// by the caller, not by this shape check.
+// annotations it must name an application owned by the sender's owner, which
+// is enforced by the caller, not by this shape check.
 func normalizeGatewayAnnotationReply(value interface{}) (map[string]interface{}, error) {
 	canonical, err := canonicalGatewayAnnotationsJSON(value)
 	if err != nil {
@@ -796,7 +798,8 @@ func (h *Hub) gatewayAnnotationReplySenderIsTopicAgent(senderUID int64, topicID 
 
 // validateGatewayAnnotationReplyMetadata is the shared ingestion point for
 // the agent point-back key. Only the topic's own Agent may attach it, and
-// only for an application the gateway registry says it owns; anything else
+// only for an application the gateway registry puts under its owner; anything
+// else
 // is stripped while the surrounding message still goes through, so a forged
 // reply can never reach a viewer.
 func (h *Hub) validateGatewayAnnotationReplyMetadata(senderUID int64, topicID string, metadata map[string]interface{}) map[string]interface{} {
@@ -819,7 +822,9 @@ func (h *Hub) validateGatewayAnnotationReplyMetadata(senderUID int64, topicID st
 		return stripped
 	}
 	appID, _ := document["app_id"].(string)
-	if err := h.gatewayAnnotationsAppAuthorized(senderUID, appID); err != nil {
+	// The sender is both the actor and the conversation's Agent here: only the
+	// topic's own Agent may attach this key, and the check above enforced it.
+	if err := h.gatewayAnnotationsAppAuthorized(senderUID, senderUID, appID); err != nil {
 		return stripped
 	}
 	if stripped == nil {
@@ -890,7 +895,7 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 	if !ok || agentUID != document.AgentUID {
 		return nil, errors.New("gateway_annotations.agent_uid does not match the topic's Agent")
 	}
-	if err := h.gatewayAnnotationsAppAuthorized(document.AgentUID, document.AppID); err != nil {
+	if err := h.gatewayAnnotationsAppAuthorized(actorUID, document.AgentUID, document.AppID); err != nil {
 		return nil, err
 	}
 	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, document.AgentUID, actorUID)
@@ -912,11 +917,17 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 	return next, nil
 }
 
-// gatewayAnnotationsAppAuthorized answers whether appID belongs to the agent
-// or the acting account, per the gateway's own registry. The resolver is the
-// same trusted platform path artifact_apps.go uses, so the answer never comes
-// from the message itself.
-func (h *Hub) gatewayAnnotationsAppAuthorized(agentUID int64, appID string) error {
+// gatewayAnnotationsAppAuthorized answers whether appID may be referenced in
+// this conversation, per the gateway's own registry. It belongs there when the
+// application is owned by the conversation's Agent's owner — the Agent is the
+// one the annotation is addressed to — or by the person referencing it, because
+// the sidebar opens and annotates the viewer's own applications in every
+// conversation, friends' included (the open binding authorizes the same pair of
+// rules). The resolver is the same trusted platform path artifact_apps.go uses,
+// so the answer never comes from the message itself. A legacy entry answers with
+// the ownership recorded at publication, which is the same identity the read
+// paths compare (§8.5).
+func (h *Hub) gatewayAnnotationsAppAuthorized(actorUID, agentUID int64, appID string) error {
 	if h == nil || h.gatewayAnnotationAppResolver == nil {
 		return errors.New("gateway_annotations: gateway app registry is not available")
 	}
@@ -929,10 +940,25 @@ func (h *Hub) gatewayAnnotationsAppAuthorized(agentUID int64, appID string) erro
 	if !found {
 		return errors.New("gateway_annotations.app_id does not name a registered gateway application")
 	}
-	if owner == strconv.FormatInt(agentUID, 10) {
+	// The app belongs to a person, and so does the conversation's Agent: any of
+	// that person's bots may open it, not only the bot that published it (§9.4).
+	// The resolver answers with an owner, so a failed owner lookup is a fault to
+	// refuse on rather than a reason to fall back to comparing the agent alone.
+	agentOwner, err := artifactOwnerFor(h.db, agentUID)
+	if err != nil {
+		return errors.New("gateway_annotations: the conversation's Agent has no owner")
+	}
+	if owner == strconv.FormatInt(agentOwner, 10) {
 		return nil
 	}
-	return errors.New("gateway_annotations.app_id is not owned by this conversation's Agent")
+	// The viewer's own applications are the rest of what the panel offers in
+	// this conversation. An owner that cannot be resolved here is not a reason
+	// to refuse: the caller already passed the topic's write check, and the
+	// agent-owner rule above is the one that has to hold.
+	if actorOwner, err := artifactOwnerFor(h.db, actorUID); err == nil && owner == strconv.FormatInt(actorOwner, 10) {
+		return nil
+	}
+	return errors.New("gateway_annotations.app_id is not owned by this conversation's Agent or by its author")
 }
 
 // gatewayAnnotationAgentContext composes the fanout-only, agent-readable view

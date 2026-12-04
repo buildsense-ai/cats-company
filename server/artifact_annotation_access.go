@@ -16,8 +16,34 @@ const artifactAnnotationPermissionRequired = "artifact_annotation_permission_req
 
 var errArtifactAnnotationPermissionRequired = errors.New(artifactAnnotationPermissionRequired)
 
+// artifactAppOwnerRows is the read that recovers an application's recorded
+// owner. It is narrower than store.ArtifactAppMetadataStore because this path
+// only needs the owner of one id.
+type artifactAppOwnerRows interface {
+	ListArtifactAppMetadataByAppIDs(context.Context, []string) (map[string]store.ArtifactAppMetadata, error)
+}
+
+// artifactAnnotationOwner resolves the account that owns the application: the
+// person who published it, not the bot that hosts it. Ownership belongs to
+// people (§14.7), so the row's owner_uid is authoritative and the Agent's owner
+// is only the fallback for an entry that has no row. Grants are filed under this
+// value, which is what lets the owner of an application published through
+// somebody else's bot administer annotations on it (§9.3).
+func artifactAnnotationOwner(ctx context.Context, db store.Store, appID string, agentUID int64) (int64, error) {
+	if rows, ok := db.(artifactAppOwnerRows); ok {
+		items, err := rows.ListArtifactAppMetadataByAppIDs(ctx, []string{appID})
+		if err != nil {
+			return 0, err
+		}
+		if item, exists := items[strings.TrimSpace(appID)]; exists && item.OwnerUID > 0 {
+			return item.OwnerUID, nil
+		}
+	}
+	return db.GetBotOwner(agentUID)
+}
+
 func artifactAnnotationAllowed(ctx context.Context, db store.Store, appID string, agentUID, actorUID int64) (bool, error) {
-	ownerUID, err := db.GetBotOwner(agentUID)
+	ownerUID, err := artifactAnnotationOwner(ctx, db, appID, agentUID)
 	if err != nil || ownerUID <= 0 {
 		return false, err
 	}
@@ -74,7 +100,7 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotationAccess(w http.ResponseWrite
 		openBindingFailure(w, http.StatusNotFound, "artifact_app_not_found")
 		return
 	}
-	ownerUID, err := db.GetBotOwner(agentUID)
+	ownerUID, err := artifactAnnotationOwner(r.Context(), db, app.ID, agentUID)
 	if err != nil {
 		openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
 		return
@@ -150,8 +176,12 @@ func (h *ArtifactOpenBindingHandler) setAnnotationAccess(w http.ResponseWriter, 
 			return
 		}
 		metadata, ok := db.(store.ArtifactAppMetadataStore)
+		// The row is keyed by app id and belongs to the owner, so the reservation
+		// carries it: without it an existing row would look like somebody else's
+		// and the grant would answer 503 for every application that already has
+		// metadata (§14.7).
 		if !ok || metadata.EnsureArtifactAppMetadata(r.Context(), store.ArtifactAppMetadata{
-			AppID: app.ID, AgentUID: agentUID, Title: app.Title, Description: app.Description, IconURL: app.IconURL,
+			AppID: app.ID, AgentUID: agentUID, OwnerUID: ownerUID, Title: app.Title, Description: app.Description, IconURL: app.IconURL,
 		}) != nil {
 			openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
 			return

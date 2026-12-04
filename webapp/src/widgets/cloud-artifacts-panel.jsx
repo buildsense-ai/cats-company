@@ -405,7 +405,8 @@ export default function CloudArtifactsPanel({
   };
 
   const selectTab = (nextTab) => {
-    // 「文件」依赖 topicId；'gateway'（应用）是跨域公共只读清单，两者互不影响。
+    // 「文件」依赖 topicId；'gateway'（应用）是调用者自己（owner 维度）的应用
+    // 清单，两者互不影响。
     if (nextTab === 'files' && !topicId) return;
     if (tab === 'gateway' && nextTab !== 'gateway') {
       returnToGatewayList();
@@ -450,7 +451,15 @@ export default function CloudArtifactsPanel({
         return;
       }
       if (tab === 'gateway') {
-        const result = await api.listArtifactApps(agentUid);
+        // The production catalogue is owner-scoped, so the same list appears in
+        // every bot conversation; the Agent stays passed only because the
+        // development public fallback is narrowed by the publishing bot, which
+        // has no notion of the signed-in user.
+        //
+        // `names` labels each card with the Agent that published it and the
+        // person who asked for it: the catalogue belongs to the person, but the
+        // application does not therefore come from the conversation's Agent.
+        const result = await api.listArtifactApps(agentUid, { names: true });
         if (!isCurrentRequest()) return;
         if (retry) clearError();
         setGatewayApps(Array.isArray(result?.apps) ? result.apps : []);
@@ -882,7 +891,11 @@ export default function CloudArtifactsPanel({
   // URL. The viewer URL carries this conversation's topic and the application's
   // owner, so a recipient is either refused (they are not in that conversation)
   // or would join a session that is not theirs. The gateway address needs no
-  // identity at all, so the recipient sees the application as a guest.
+  // identity at all, so the recipient sees a public application as a guest.
+  //
+  // A private application is the exception: the gateway asks for its owner on
+  // every request, so the same link only opens for the person who copied it.
+  // Saying otherwise would be a promise the copy cannot keep.
   const copyGatewayShareURL = async (app) => {
     const shareURL = gatewayApplicationShareURL(app);
     if (!shareURL) {
@@ -892,7 +905,12 @@ export default function CloudArtifactsPanel({
     try {
       await navigator.clipboard.writeText(shareURL);
       setCopiedShareID(app?.id || '');
-      feedback.notify({ tone: 'success', message: '分享链接已复制，对方无需账号即可打开。' });
+      feedback.notify({
+        tone: 'success',
+        message: app?.visibility === 'private'
+          ? '分享链接已复制。这是私有应用，只有你自己能打开。'
+          : '分享链接已复制，对方无需账号即可打开。',
+      });
     } catch {
       feedback.notify({ tone: 'warning', message: '复制失败，请手动复制：' + shareURL });
     }
@@ -1116,7 +1134,9 @@ export default function CloudArtifactsPanel({
     : tab === 'files'
       ? '当前聊天还没有文件'
       : tab === 'gateway'
-        ? '当前 Agent 暂无已发布的应用'
+        // The catalogue belongs to the signed-in user rather than to the
+        // conversation's Agent, so an empty one is phrased that way.
+        ? '你还没有发布应用。'
         : '回收站是空的';
   const visibleCount = tab === 'files'
     ? files.length
@@ -1636,13 +1656,23 @@ export default function CloudArtifactsPanel({
             >
               {gatewayApps.map((app) => {
                 const updatedAt = formatUpdatedAt(app?.updated_at || '');
+                // The catalogue is the caller's, so which Agent published an
+                // application and who asked for it is not implied by the
+                // conversation. Say both, and name them to a screen reader too.
+                const publishedBy = String(app?.agent_name || '').trim();
+                const createdBy = String(app?.creator_name || '').trim();
+                const openLabel = [
+                  `打开应用 ${app?.title || app?.id || ''}`,
+                  publishedBy ? `由 ${publishedBy} 发布` : '',
+                  createdBy ? `创建人 ${createdBy}` : '',
+                ].filter(Boolean).join('，');
                 return (
                   <article className="cloud-artifact-item" key={app?.id || app?.url}>
                     <button
                       type="button"
                       className="cloud-artifact-main"
                       onClick={() => openGatewayApp(app, 'panel')}
-                      aria-label={'打开应用 ' + (app?.title || app?.id || '')}
+                      aria-label={openLabel}
                     >
                       <span className="cloud-artifact-kind-icon application" aria-hidden="true">
                         <Cloud size={22} />
@@ -1650,6 +1680,8 @@ export default function CloudArtifactsPanel({
                       <div className="cloud-artifact-copy">
                         <h4>{app?.title || app?.id}</h4>
                         <p>
+                          {publishedBy && <span>{publishedBy} 发布</span>}
+                          {createdBy && <span>创建人 {createdBy}</span>}
                           {app?.status && <span>{app.status}</span>}
                           {updatedAt && <span>{updatedAt}</span>}
                         </p>
@@ -1670,8 +1702,8 @@ export default function CloudArtifactsPanel({
                           ? '已复制 ' + (app?.title || app?.id || '') + ' 的分享链接'
                           : '复制 ' + (app?.title || app?.id || '') + ' 的分享链接'}
                         title={copiedShareID === app?.id
-                          ? '已复制（对方无需账号即可打开）'
-                          : '复制分享链接（对方无需账号即可打开）'}
+                          ? (app?.visibility === 'private' ? '已复制（只有你自己能打开）' : '已复制（对方无需账号即可打开）')
+                          : (app?.visibility === 'private' ? '复制分享链接（私有应用，只有你自己能打开）' : '复制分享链接（对方无需账号即可打开）')}
                         onClick={() => copyGatewayShareURL(app)}
                       >
                         {copiedShareID === app?.id

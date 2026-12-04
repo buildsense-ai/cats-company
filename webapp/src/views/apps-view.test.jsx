@@ -69,6 +69,23 @@ describe('AppsView', () => {
     expect(isNewApplication({ id: 'missing-url' })).toBe(false);
   });
 
+  test('shows an owner-scoped application once, under the Agent that published it', async () => {
+    // Ownership is per user, so every accessible Agent answers with that person's
+    // whole catalogue. The page still asks each Agent and groups by publisher, so
+    // each card has to appear exactly once: without the dedupe the same card
+    // showed up once per Agent, and a friend's group listed applications that
+    // bots the caller cannot see had published.
+    mocks.listArtifactApps.mockImplementation(async () => ({
+      apps: [
+        { id: 'shared-board', title: '共享看板', agent: '42', url: 'https://artifact.catsco.cc/shared-board/', updated_at: '2026-09-17T08:00:00Z' },
+        { id: 'friend-board', title: '好友看板', agent: '43', url: 'https://artifact.catsco.cc/friend-board/', updated_at: '2026-09-18T08:00:00Z' },
+      ],
+    }));
+    await act(async () => { root.render(<AppsView user={{ uid: 7 }} />); });
+    expect(titles().filter((title) => title === '共享看板')).toHaveLength(1);
+    expect(titles().filter((title) => title === '好友看板')).toHaveLength(1);
+  });
+
   test('delays the loading motion for slow initial loading and replaces it with real cards', async () => {
     vi.useFakeTimers();
     let finish;
@@ -223,9 +240,9 @@ describe('AppsView', () => {
     expect(container.querySelector('.cc-agent-card')).toBeNull();
     expect(titles()).toEqual(['好友应用', 'Saturday 演示应用']);
     expect(container.querySelector('[aria-label="选择 Agent"]').textContent).toBe('全部 Agent');
-    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42');
-    expect(mocks.listArtifactApps).toHaveBeenCalledWith('43');
-    expect(mocks.listArtifactApps).not.toHaveBeenCalledWith('99');
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42', { agentWindow: true });
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('43', { agentWindow: true });
+    expect(mocks.listArtifactApps.mock.calls.map(([uid]) => uid)).not.toContain('99');
     expect(container.querySelector('.cc-app-card-heading-copy > span').textContent).toBe('开发者');
   });
 
@@ -333,11 +350,29 @@ describe('AppsView', () => {
     });
     await act(async () => { Simulate.change(dialog.querySelector('input[type="file"]'), { target: { files: [new File(['image'], 'icon.png', { type: 'image/png' })], value: 'icon.png' } }); });
     await act(async () => { Simulate.submit(dialog.querySelector('form')); });
-    expect(mocks.updateArtifactApp).toHaveBeenCalledWith('saturday-demo', { title: '订单工作台', description: '共享订单', icon_url: '/uploads/icon.png' });
+    expect(mocks.updateArtifactApp).toHaveBeenCalledWith('saturday-demo', { title: '订单工作台', description: '共享订单', icon_url: '/uploads/icon.png', visibility: 'public' });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(titles()).toContain('订单工作台');
     expect(container.querySelector('.is-manageable .cc-app-card-avatar img').getAttribute('src')).toBe('/uploads/icon.png');
     expect(mocks.requestArtifactLaunch).not.toHaveBeenCalled();
+  });
+
+  test('lets the owner pick who can open the application and stops promising a shared link works', async () => {
+    mocks.updateArtifactApp.mockResolvedValue({
+      id: 'saturday-demo', title: 'Saturday 演示应用', visibility: 'private', can_manage: true,
+    });
+    const dialog = await openEditor();
+    const select = dialog.querySelector('select');
+    // An application published before visibility existed is public, which is how
+    // the gateway serves it.
+    expect(select.value).toBe('public');
+    await act(async () => { Simulate.change(select, { target: { value: 'private' } }); });
+    expect(dialog.textContent).toContain('只有你的账号能打开它');
+    await act(async () => { Simulate.submit(dialog.querySelector('form')); });
+    expect(mocks.updateArtifactApp).toHaveBeenCalledWith('saturday-demo', expect.objectContaining({ visibility: 'private' }));
+    // The saved card keeps the new audience, so its share label has to follow.
+    expect(container.querySelector('button[aria-label^="复制 Saturday 演示应用"]').getAttribute('title'))
+      .toContain('私有应用');
   });
 
   test('keeps edits after a failed save and permits retry without optimistic success', async () => {
@@ -350,6 +385,21 @@ describe('AppsView', () => {
     expect(titles()).toContain('Saturday 演示应用');
     await act(async () => { Simulate.submit(dialog.querySelector('form')); });
     expect(titles()).toContain('New name');
+  });
+
+  test('says a refused private switch left the application public and saved nothing', async () => {
+    const failure = new Error('artifact_visibility_not_applied');
+    failure.status = 502;
+    failure.data = { error: 'artifact_visibility_not_applied' };
+    mocks.updateArtifactApp.mockRejectedValueOnce(failure);
+    const dialog = await openEditor();
+    await act(async () => { Simulate.change(dialog.querySelector('select'), { target: { value: 'private' } }); });
+    await act(async () => { Simulate.submit(dialog.querySelector('form')); });
+    const alert = dialog.querySelector('[role="alert"]').textContent;
+    expect(alert).toContain('没有生效');
+    expect(alert).toContain('仍是公开的');
+    expect(alert).toContain('没有保存');
+    expect(titles()).toContain('Saturday 演示应用');
   });
 
   test('Escape closes the editor without saving and returns focus to its menu trigger', async () => {
@@ -368,7 +418,7 @@ describe('AppsView', () => {
 
     await selectAgent('中国传统文化分析顾问');
 
-    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42');
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42', { agentWindow: true });
     expect(titles()).toEqual(['Saturday 演示应用']);
 
     await act(async () => {

@@ -183,7 +183,9 @@ func (h *Hub) validateAppOpenMetadata(senderUID int64, topicID string, metadata 
 		return stripped
 	}
 	document.AgentUID = senderUID
-	if err := h.gatewayAnnotationsAppAuthorized(document.AgentUID, document.AppID); err != nil {
+	// The sender is both the actor and the conversation's Agent: only the
+	// topic's own Agent reaches this point.
+	if err := h.gatewayAnnotationsAppAuthorized(senderUID, document.AgentUID, document.AppID); err != nil {
 		return stripped
 	}
 	if stripped == nil {

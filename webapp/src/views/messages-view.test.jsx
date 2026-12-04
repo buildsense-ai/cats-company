@@ -1193,6 +1193,10 @@ describe('MessagesView composer draft isolation', () => {
         await act(async () => { wsHandler({ data: request }); await flushPromises(); });
         const frame = container.querySelector('iframe');
         expect(frame).not.toBeNull();
+        // The app_open names an application this conversation's Agent is asking
+        // to open, so the lookup asks that Agent's window rather than the
+        // caller's own catalogue.
+        expect(api.listArtifactApps).toHaveBeenCalledWith(440, { agentWindow: true });
         if (index === 0) {
           residentFrame = frame;
           residentSrc = frame.src;
@@ -11721,6 +11725,20 @@ describe('gateway applications in the artifact registry', () => {
     ]);
   });
 
+  it('addresses a merged application by the conversation agent, not the first publisher', () => {
+    // Ownership is per user, so the owner-scoped catalogue can return an
+    // application first published by another of the user's bots. The open
+    // binding follows the conversation's agent (§9.4); carrying the first
+    // publisher made the sidebar reject its own fresh binding as a mismatch and
+    // fall back to a guest view.
+    const [mapped] = gatewayAppsAsArtifacts([{
+      id: 'xiantu-ai',
+      agent: '365',
+      url: 'https://artifact.catsco.cc/xiantu-ai/',
+    }], 440);
+    expect(mapped.agent_uid).toBe(440);
+  });
+
   it('omits an owner or address list that the gateway did not supply', () => {
     // Absent is not the same as zero: inventing an owner would send the viewer to
     // an application under an account that does not own it.
@@ -11732,6 +11750,18 @@ describe('gateway applications in the artifact registry', () => {
   it('ignores an owner that is not a usable agent id', () => {
     const [mapped] = gatewayAppsAsArtifacts([{ id: 'bad-owner', agent: 'not-a-number', url: 'https://artifact.catsco.cc/bad-owner/' }]);
     expect(mapped).not.toHaveProperty('agent_uid');
+  });
+
+  it('carries the visibility the card needs to describe its share link', () => {
+    // The card's share action copies this address. Only the gateway knows whether
+    // a recipient can open it, so `private` has to travel with the card.
+    const [secret] = gatewayAppsAsArtifacts([{ id: 'secret', url: 'https://artifact.catsco.cc/secret/', visibility: 'private' }]);
+    expect(secret.visibility).toBe('private');
+    const [open] = gatewayAppsAsArtifacts([{ id: 'open', url: 'https://artifact.catsco.cc/open/', visibility: 'public' }]);
+    expect(open.visibility).toBe('public');
+    // An older gateway sends no field at all, which must not read as either one.
+    const [legacy] = gatewayAppsAsArtifacts([{ id: 'legacy', url: 'https://artifact.catsco.cc/legacy/' }]);
+    expect(legacy).not.toHaveProperty('visibility');
   });
 
   it('drops entries without a usable id or url instead of rendering a broken card', () => {
@@ -11781,6 +11811,21 @@ describe('gateway applications in the artifact registry', () => {
     );
     expect(merged).toHaveLength(1);
     expect(merged[0].kind).toBeUndefined();
+  });
+
+  it('lends the gateway visibility to a registry entry that owns the same address', () => {
+    // The registry half describes the same address and wins the dedupe, but it
+    // carries no visibility: only the gateway enforces it. Without this the card
+    // would fall back to "the recipient needs no account" for a private app.
+    const registry = [{ id: 'secret', url: 'https://artifact.catsco.cc/secret/' }];
+    const merged = mergeArtifactSources(
+      registry,
+      gatewayAppsAsArtifacts([{ id: 'secret', url: 'https://artifact.catsco.cc/secret/', visibility: 'private' }]),
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].visibility).toBe('private');
+    // Copy on write: the registry entry itself is not rewritten.
+    expect(registry[0].visibility).toBeUndefined();
   });
 
   it('keeps two entries when the same address is written with and without a trailing slash', () => {

@@ -15,7 +15,7 @@
 - 精确 canonical `p2p_<小UID>_<大UID>` 或 `grp_<ID>`；p2p 包含 actor，不接受反序别名、前导零或任意 hint。
 - 复用正常消息发布权限（群成员、mute、channel-managed group 隔离、p2p Agent owner/friend 权限）。
 - human actor、active bot，topic 唯一 Agent。群还重新检查实际 Agent membership；stale `Group.AgentIDs` 不能隐藏其他 bot。
-- gateway 全量 registry 的唯一 exact app ID、owner == Agent UID。
+- gateway 全量 registry 的唯一 exact app ID；app 的 owner 拥有该 topic 的 Agent，或 app 的 owner 就是查看者本人。
 - registry 主 URL 与全部 alternate URLs 必须是配置允许 origin 上的精确 `/<app>/`；拒绝 userinfo、query、fragment、编码 path 或别的 app/origin。
 
 冻结 API 未携带 `selected_agent`；因此多 bot 群 **fail closed**，不从 app owner 猜一个 Agent。
@@ -61,7 +61,7 @@ gateway 返回 app ID、launch path `/_launch/<code>`、唯一 `next=/<app>/` �
 
 示例 annotations 要替换为现有 v1 有效非空列表。body 最大 64 KiB，client_msg_id 必填且 ≤128 bytes，无控制字符；content 必须非空 string；reply_to 非负。annotation 继续执行现有 v1 16 KiB/20 条/target 规范。body 多余 `topic_id`/UID/metadata 不是 authority，不进入普通消息 envelope。
 
-每次重新验证：当前 JWT active human + exact fingerprint/actor + binding TTL/status + 原 topic 权限/唯一 active Agent + app owner/current URLs + annotation app/Agent claim 一致。旧 origin 不再被 registry 列出即失败。必须具备 metadata-aware message store，不能降级为只保存文字。
+每次重新验证：当前 JWT active human + exact fingerprint/actor + binding TTL/status + 原 topic 权限/唯一 active Agent + app owner（owner 拥有该 topic 的 Agent，或 owner 即查看者）/current URLs + annotation app/Agent claim 一致。旧 origin 不再被 registry 列出即失败。必须具备 metadata-aware message store，不能降级为只保存文字。
 
 之后调用普通 `MessageHandler.sendMessage`：相同 normalize、rate limit、message publish access、annotation 校验、`SaveMessageWithMetadata`、idempotency、live fanout 与 HTTP/WS history replay。响应与普通消息相同，包含 canonical `topic_id`、`seq_id`、`client_msg_id`、`duplicate`、metadata。群发送沿用正常结构化 mention，且移除 client block mentions，精确目标唯一 bound Agent。
 

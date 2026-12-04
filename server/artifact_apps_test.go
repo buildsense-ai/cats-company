@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
 )
 
@@ -48,6 +49,7 @@ func TestArtifactAppsListsAccessibleAgentWithoutGrantingMutationAccess(t *testin
 			handler := gateway.handler()
 			handler.SetStore(&agentTestStore{
 				users: map[int64]*types.User{
+					7:  {ID: 7},
 					42: {ID: 42, AccountType: types.AccountBot},
 					43: {ID: 43, AccountType: types.AccountBot},
 					44: {ID: 44, AccountType: types.AccountBot},
@@ -75,6 +77,11 @@ func TestArtifactAppsListsAccessibleAgentWithoutGrantingMutationAccess(t *testin
 			}
 			if len(payload.Apps) != 1 || payload.Apps[0].Agent != tc.agent {
 				t.Fatalf("wrong Agent apps: %+v", payload.Apps)
+			}
+			if tc.name == "owner" {
+				// Reading the caller's own list cannot "grant" what ownership
+				// already gives, so there is nothing to assert here.
+				return
 			}
 			denied := httptest.NewRecorder()
 			handler.HandleApps(denied, artifactAppsRequest(7, http.MethodDelete, "/api/artifacts/apps/"+payload.Apps[0].ID+"?agent="+tc.agent, ""))
@@ -135,7 +142,7 @@ func newArtifactAppsGateway(t *testing.T) *artifactAppsGateway {
 			_ = json.Unmarshal(raw, &forwarded)
 			id, _ := forwarded["id"].(string)
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			response := map[string]any{
 				"status":        "registered",
 				"id":            id,
 				"title":         forwarded["title"],
@@ -145,7 +152,15 @@ func newArtifactAppsGateway(t *testing.T) *artifactAppsGateway {
 				"urls":          []string{"https://artifact.catsco.cc/" + id + "/", "https://artifact.catsco.cn/" + id + "/"},
 				"transport_url": "wss://artifact.catsco.cc/_gateway/tunnel",
 				"updated_at":    "2026-09-20T00:00:00Z",
-			})
+			}
+			// The gateway echoes the ownership fields it stored (§14.2).
+			if owner, ok := forwarded["ownerUid"]; ok {
+				response["owner_uid"] = owner
+			}
+			if visibility, ok := forwarded["visibility"]; ok {
+				response["visibility"] = visibility
+			}
+			_ = json.NewEncoder(w).Encode(response)
 		case http.MethodDelete:
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "removed", "id": strings.TrimPrefix(r.URL.Path, artifactAppsGatewayPath+"/")})
 		default:
@@ -156,12 +171,48 @@ func newArtifactAppsGateway(t *testing.T) *artifactAppsGateway {
 	return gateway
 }
 
+// artifactAppsAccounts is the account model these tests share. Every route
+// derives an artifact's owner from it, so even a test that does not care about a
+// particular ownership graph needs an answer: 42/43/44 are bots owned by 7/8/9,
+// 365 and 441 are humans.
+func artifactAppsAccounts() *agentTestStore {
+	return &agentTestStore{
+		users: map[int64]*types.User{
+			7:   {ID: 7},
+			8:   {ID: 8},
+			9:   {ID: 9},
+			42:  {ID: 42, AccountType: types.AccountBot},
+			43:  {ID: 43, AccountType: types.AccountBot},
+			44:  {ID: 44, AccountType: types.AccountBot},
+			365: {ID: 365},
+			441: {ID: 441},
+		},
+		owners: map[int64]int64{42: 7, 43: 8, 44: 9},
+	}
+}
+
 func (g *artifactAppsGateway) handler() *ArtifactAppsHandler {
 	return &ArtifactAppsHandler{
 		gatewayURL: g.server.URL,
 		token:      "test-gateway-token-0123456789abcdef",
 		httpClient: g.server.Client(),
+		db:         artifactAppsAccounts(),
 	}
+}
+
+// artifactAppsCountingStore counts owner lookups so a test can prove a list
+// resolves each legacy publisher once instead of once per application.
+type artifactAppsCountingStore struct {
+	*agentTestStore
+	mu            sync.Mutex
+	botOwnerCalls map[int64]int
+}
+
+func (s *artifactAppsCountingStore) GetBotOwner(botUID int64) (int64, error) {
+	s.mu.Lock()
+	s.botOwnerCalls[botUID]++
+	s.mu.Unlock()
+	return s.agentTestStore.GetBotOwner(botUID)
 }
 
 func (g *artifactAppsGateway) setApps(apps ...artifactApp) {
@@ -283,23 +334,41 @@ func TestArtifactAppsRequireLoginThroughTheMiddleware(t *testing.T) {
 	}
 }
 
-// These routes also accept a bot API key, because the owner is taken from the
-// caller: a bot publishing with its own key lands under its own uid, which is the
-// only thing its sidebar queries. Nothing else in the suite covers that wiring,
-// so a later tidy-up could put the routes back behind login-only auth and the
-// failure would show up only as an application nobody can find.
-func TestArtifactAppsAcceptABotKeyAndOwnTheApplication(t *testing.T) {
+// artifactAppsBotKeyStore authenticates a bot by API key and resolves the owner
+// that key publishes for.
+type artifactAppsBotKeyStore struct {
+	*agentTestStore
+	botKeys map[string]int64
+}
+
+func (s *artifactAppsBotKeyStore) GetBotByAPIKey(apiKey string) (int64, error) {
+	return s.botKeys[apiKey], nil
+}
+
+// These routes also accept a bot API key. The application lands under the bot's
+// owner, not under the bot: that owner is what the bot's sidebar and the
+// platform's permission checks agree on, and it is why the second bot of the
+// same person can find the first one's artifact. Nothing else in the suite
+// covers that wiring, so a later tidy-up could put the routes back behind
+// login-only auth and the failure would show up only as an application nobody
+// can find.
+func TestArtifactAppsAcceptABotKeyAndPublishForItsOwner(t *testing.T) {
 	const (
-		botKey = "cc_16d_ownkey"
-		botUID = 365
+		botKey  = "cc_16d_ownkey"
+		botUID  = 365
+		ownerID = 12
 	)
 
 	gateway := newArtifactAppsGateway(t)
 	handler := gateway.handler()
-	db := botIdentityTestStore{
-		users:   map[int64]*types.User{botUID: {ID: botUID, Username: "bot-saturday", AccountType: types.AccountBot}},
+	db := &artifactAppsBotKeyStore{
+		agentTestStore: &agentTestStore{
+			users:  map[int64]*types.User{botUID: {ID: botUID, Username: "bot-saturday", AccountType: types.AccountBot}},
+			owners: map[int64]int64{botUID: ownerID},
+		},
 		botKeys: map[string]int64{botKey: botUID},
 	}
+	handler.SetStore(db)
 	mux := http.NewServeMux()
 	mux.HandleFunc(artifactAppsAPIPath, AuthMiddlewareWithDB(db)(handler.HandleApps))
 	mux.HandleFunc(artifactAppsAPIPath+"/", AuthMiddlewareWithDB(db)(handler.HandleApps))
@@ -332,6 +401,9 @@ func TestArtifactAppsAcceptABotKeyAndOwnTheApplication(t *testing.T) {
 	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
 	if forwarded["agent"] != fmt.Sprint(botUID) {
 		t.Errorf("forwarded agent = %v, want the calling bot's own uid %d", forwarded["agent"], botUID)
+	}
+	if forwarded["ownerUid"] != fmt.Sprint(ownerID) {
+		t.Errorf("forwarded ownerUid = %v, want the bot's owner %d", forwarded["ownerUid"], ownerID)
 	}
 }
 
@@ -373,9 +445,16 @@ func TestArtifactAppsRegisterForwardsTheSessionOwner(t *testing.T) {
 		t.Errorf("upstream authorization = %q", write.auth)
 	}
 	forwarded := artifactAppsForwarded(t, write)
-	// The owner is the session, never the body.
+	// Ownership is derived from the session, never the body.
 	if forwarded["agent"] != "441" {
 		t.Errorf("forwarded agent = %v, want the authenticated caller 441", forwarded["agent"])
+	}
+	if forwarded["ownerUid"] != "441" {
+		t.Errorf("forwarded ownerUid = %v, want the authenticated human 441", forwarded["ownerUid"])
+	}
+	// A new entry starts public; private is an explicit owner choice.
+	if forwarded["visibility"] != artifactAppVisibilityPublic {
+		t.Errorf("forwarded visibility = %v, want %q", forwarded["visibility"], artifactAppVisibilityPublic)
 	}
 	if forwarded["id"] != "saturday-board" || forwarded["title"] != "我的看板" {
 		t.Errorf("forwarded id/title = %v/%v", forwarded["id"], forwarded["title"])
@@ -386,7 +465,7 @@ func TestArtifactAppsRegisterForwardsTheSessionOwner(t *testing.T) {
 	if forwarded["localPort"] != float64(20000) {
 		t.Errorf("forwarded localPort = %v (%T), want 20000", forwarded["localPort"], forwarded["localPort"])
 	}
-	for _, field := range []string{`"url"`, `"urls"`, `"remote_port"`, `"transport_url"`, `"status"`} {
+	for _, field := range []string{`"url"`, `"urls"`, `"remote_port"`, `"transport_url"`, `"status"`, `"owner_uid":"441"`, `"visibility":"public"`} {
 		if !strings.Contains(recorder.Body.String(), field) {
 			t.Errorf("response is missing %s: %s", field, recorder.Body.String())
 		}
@@ -400,14 +479,15 @@ func TestArtifactAppsRegisterForwardsTheSessionOwner(t *testing.T) {
 	}
 }
 
-// A body that names an owner of its own must not be able to publish under that
-// account: the gateway routes the tunnel by `agent` and cannot verify it.
+// A body that names a publisher or an owner of its own must not be able to
+// publish under that account: the gateway routes the tunnel by `agent` and
+// cannot verify either field.
 func TestArtifactAppsRegisterIgnoresAnAgentInTheBody(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)
 	handler := gateway.handler()
 	recorder := httptest.NewRecorder()
 	handler.HandleApps(recorder, artifactAppsRequest(441, http.MethodPost, "/api/artifacts/apps",
-		`{"id":"saturday-board","title":"看板","publicKey":"ssh-ed25519 AAAA","agent":"365","localPort":20000}`))
+		`{"id":"saturday-board","title":"看板","publicKey":"ssh-ed25519 AAAA","agent":"365","ownerUid":"365","localPort":20000}`))
 
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
@@ -417,8 +497,11 @@ func TestArtifactAppsRegisterIgnoresAnAgentInTheBody(t *testing.T) {
 	if forwarded["agent"] != "441" {
 		t.Errorf("forwarded agent = %v, want the session's 441 rather than the body's 365", forwarded["agent"])
 	}
+	if forwarded["ownerUid"] != "441" {
+		t.Errorf("forwarded ownerUid = %v, want the session's 441 rather than the body's 365", forwarded["ownerUid"])
+	}
 	if strings.Contains(string(write.body), "365") {
-		t.Errorf("the body's agent leaked into the payload: %s", write.body)
+		t.Errorf("the body's identity leaked into the payload: %s", write.body)
 	}
 }
 
@@ -768,6 +851,7 @@ func TestArtifactAppsMapsAGatewayTimeout(t *testing.T) {
 		gatewayURL: gateway.server.URL,
 		token:      "test-gateway-token-0123456789abcdef",
 		httpClient: &http.Client{Timeout: 20 * time.Millisecond},
+		db:         artifactAppsAccounts(),
 	}
 	recorder := httptest.NewRecorder()
 	handler.HandleApps(recorder, artifactAppsRequest(441, http.MethodPost, "/api/artifacts/apps",
@@ -847,5 +931,508 @@ func TestArtifactAppsItemID(t *testing.T) {
 		if got, ok := artifactAppsItemID(path); ok {
 			t.Errorf("artifactAppsItemID(%q) = %q, want a refusal", path, got)
 		}
+	}
+}
+
+// §12.1 1: the same person's two bots share one namespace. The second bot can
+// list and update what the first one published, and the first one stays the
+// recorded publisher.
+func TestArtifactAppsSecondBotOfTheSameOwnerListsAndUpdates(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.users[43] = &types.User{ID: 43, AccountType: types.AccountBot}
+	db.owners[43] = 7
+	db.messages = []*types.Message{{ID: 12, TopicID: "p2p_7_42", FromUID: 7}}
+	handler.SetStore(db)
+
+	published := httptest.NewRecorder()
+	handler.HandleApps(published, artifactAppsRequest(42, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"首发","publicKey":"ssh-ed25519 AAAA","source_topic_id":"p2p_7_42","source_message_id":12}`))
+	if published.Code != http.StatusCreated {
+		t.Fatalf("publish status = %d, body = %s", published.Code, published.Body.String())
+	}
+	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
+	if forwarded["agent"] != "42" || forwarded["ownerUid"] != "7" || forwarded["visibility"] != artifactAppVisibilityPublic {
+		t.Fatalf("published identity = %v", forwarded)
+	}
+	if item := db.items["board"]; item.OwnerUID != 7 || item.AgentUID != 42 || item.CreatorUID != 7 {
+		t.Fatalf("metadata = %+v, want owner 7 / agent 42 / creator 7", item)
+	}
+
+	// The gateway now stores the entry as the platform described it.
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPublic, Title: "首发"})
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(43, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list status = %d, body = %s", listed.Code, listed.Body.String())
+	}
+	var payload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Apps) != 1 || payload.Apps[0].ID != "board" {
+		t.Fatalf("second bot's list = %+v, want the first bot's artifact", payload.Apps)
+	}
+	if payload.Apps[0].Agent != "42" || payload.Apps[0].OwnerUID != "7" {
+		t.Fatalf("listed identity = %+v", payload.Apps[0])
+	}
+
+	updated := httptest.NewRecorder()
+	handler.HandleApps(updated, artifactAppsRequest(43, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"第二版","publicKey":"ssh-ed25519 BBBB"}`))
+	if updated.Code != http.StatusCreated {
+		t.Fatalf("update status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+	forwarded = artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
+	if forwarded["agent"] != "42" {
+		t.Errorf("update rewrote the first publisher: %v", forwarded["agent"])
+	}
+	if forwarded["ownerUid"] != "7" {
+		t.Errorf("update ownerUid = %v, want 7", forwarded["ownerUid"])
+	}
+	if _, present := forwarded["visibility"]; present {
+		t.Errorf("update sent visibility again: %v", forwarded["visibility"])
+	}
+	if item := db.items["board"]; item.AgentUID != 42 || item.OwnerUID != 7 {
+		t.Errorf("update rewrote metadata provenance: %+v", item)
+	}
+}
+
+// §12.1 3: another person can neither see nor change the artifact.
+func TestArtifactAppsOtherOwnerCannotListUpdateOrDelete(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Title: "Owner's"})
+	handler := gateway.handler()
+	handler.SetStore(newAppMetadataTestStore())
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"apps":[]`) {
+		t.Fatalf("other owner's list = %d %s, want an empty list", listed.Code, listed.Body.String())
+	}
+
+	for _, testCase := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		want   int
+	}{
+		{"read", http.MethodGet, "/api/artifacts/apps/board", "", http.StatusNotFound},
+		{"delete", http.MethodDelete, "/api/artifacts/apps/board", "", http.StatusNotFound},
+		{"presentation", http.MethodPatch, "/api/artifacts/apps/board", `{"title":"stolen"}`, http.StatusNotFound},
+		{"register", http.MethodPost, "/api/artifacts/apps", `{"id":"board","title":"stolen","publicKey":"ssh-ed25519 AAAA"}`, http.StatusNotFound},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			handler.HandleApps(recorder, artifactAppsRequest(8, testCase.method, testCase.path, testCase.body))
+			if recorder.Code != testCase.want {
+				t.Fatalf("status = %d, want %d (body %s)", recorder.Code, testCase.want, recorder.Body.String())
+			}
+		})
+	}
+	for _, call := range gateway.recorded() {
+		if call.method != http.MethodGet {
+			t.Fatalf("another owner reached a gateway write: %+v", call)
+		}
+	}
+}
+
+// §12.1 8: a friend may query the list through an accessible Agent but gains no
+// management power.
+func TestArtifactAppsFriendCanListButNotManage(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Title: "Owner's"})
+	handler := gateway.handler()
+	handler.SetStore(newAppMetadataTestStore())
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps?agent=42", ""))
+	if listed.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", listed.Code, listed.Body.String())
+	}
+	var payload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Apps) != 1 || payload.Apps[0].CanManage {
+		t.Fatalf("friend list = %+v, want the artifact without management", payload.Apps)
+	}
+
+	patch := httptest.NewRecorder()
+	handler.HandleApps(patch, artifactAppsRequest(8, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"stolen"}`))
+	if patch.Code != http.StatusNotFound {
+		t.Fatalf("friend patch status = %d, want 404", patch.Code)
+	}
+	removal := httptest.NewRecorder()
+	handler.HandleApps(removal, artifactAppsRequest(8, http.MethodDelete, "/api/artifacts/apps/board", ""))
+	if removal.Code != http.StatusNotFound {
+		t.Fatalf("friend delete status = %d, want 404", removal.Code)
+	}
+}
+
+// §12.1 9: ownership is fixed at publication, so a bot changing hands does not
+// move the artifact.
+func TestArtifactAppsOwnershipFollowsThePublicationNotTheBot(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7", Title: "Owner's"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.owners[42] = 8 // the bot moved to another account
+	handler.SetStore(db)
+
+	original := httptest.NewRecorder()
+	handler.HandleApps(original, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps", ""))
+	if original.Code != http.StatusOK || !strings.Contains(original.Body.String(), `"id":"board"`) {
+		t.Fatalf("original owner lost the artifact: %d %s", original.Code, original.Body.String())
+	}
+
+	inherited := httptest.NewRecorder()
+	handler.HandleApps(inherited, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+	if inherited.Code != http.StatusOK || !strings.Contains(inherited.Body.String(), `"apps":[]`) {
+		t.Fatalf("new bot owner inherited the artifact: %d %s", inherited.Code, inherited.Body.String())
+	}
+
+	register := httptest.NewRecorder()
+	handler.HandleApps(register, artifactAppsRequest(8, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"stolen","publicKey":"ssh-ed25519 AAAA"}`))
+	if register.Code != http.StatusNotFound {
+		t.Fatalf("register status = %d, want 404", register.Code)
+	}
+}
+
+// §14.6's last resort: an entry without owner_uid and with no ownership on
+// record belongs to whoever owns its first publisher now, and the next
+// registration writes that owner down.
+func TestArtifactAppsLegacyEntryFallsBackToThePublishersCurrentOwner(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.owners[42] = 8
+	handler.SetStore(db)
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", listed.Code, listed.Body.String())
+	}
+	var payload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Apps) != 1 || payload.Apps[0].OwnerUID != "" {
+		t.Fatalf("legacy entry = %+v, want the entry under owner 8 with no recorded owner_uid", payload.Apps)
+	}
+	if payload.Apps[0].Visibility != artifactAppVisibilityPublic {
+		t.Fatalf("legacy entry visibility = %q, want public", payload.Apps[0].Visibility)
+	}
+	// The key stays in the JSON, empty, so a client can tell "not recorded" from
+	// "field not sent at all".
+	if !strings.Contains(listed.Body.String(), `"owner_uid":""`) {
+		t.Fatalf("legacy entry dropped the owner_uid key: %s", listed.Body.String())
+	}
+
+	updated := httptest.NewRecorder()
+	handler.HandleApps(updated, artifactAppsRequest(8, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"Legacy","publicKey":"ssh-ed25519 AAAA"}`))
+	if updated.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
+	if forwarded["ownerUid"] != "8" || forwarded["agent"] != "42" {
+		t.Fatalf("legacy upgrade identity = %v, want owner 8 / agent 42", forwarded)
+	}
+}
+
+// §9.1: ownership is fixed at publication. A legacy entry records no owner in
+// the gateway, so the ownership the platform recorded when it was published is
+// what it keeps — the bot moving to another account must not take it along, and
+// the new owner must be refused as a stranger rather than answered 503 for a row
+// it cannot claim.
+func TestArtifactAppsLegacyEntryKeepsTheOwnershipTheBackfillRecorded(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.owners[42] = 8 // the publishing bot has since moved to account 8
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 7, CreatorUID: 7, Title: "Legacy"}
+	handler.SetStore(db)
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"id":"board"`) {
+		t.Fatalf("the owner lost the artifact: %d %s", listed.Code, listed.Body.String())
+	}
+
+	inherited := httptest.NewRecorder()
+	handler.HandleApps(inherited, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+	if inherited.Code != http.StatusOK || strings.Contains(inherited.Body.String(), `"id":"board"`) {
+		t.Fatalf("the bot's new owner inherited the artifact: %d %s", inherited.Code, inherited.Body.String())
+	}
+
+	patch := httptest.NewRecorder()
+	handler.HandleApps(patch, artifactAppsRequest(8, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"stolen"}`))
+	if patch.Code != http.StatusNotFound {
+		t.Fatalf("patch status = %d, want 404: %s", patch.Code, patch.Body.String())
+	}
+
+	edit := httptest.NewRecorder()
+	handler.HandleApps(edit, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Renamed"}`))
+	if edit.Code != http.StatusOK {
+		t.Fatalf("owner edit status = %d, want 200: %s", edit.Code, edit.Body.String())
+	}
+}
+
+// §9.8: a recorded ownership outlives the bot that published the application, so
+// deleting the publisher does not make the artifact disappear: the owner's other
+// bots must still be able to manage it. This is the row a publication after this
+// change writes, and the row an operator correction can write; the backfill
+// cannot produce it for a bot that was already deleted, which is what the
+// rollout notes tell operators to review.
+func TestArtifactAppsLegacyEntrySurvivesThePublishersDeletion(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	delete(db.users, 42)
+	db.owners[45] = 7
+	db.users[45] = &types.User{ID: 45, AccountType: types.AccountBot}
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 7, CreatorUID: 7, Title: "Legacy"}
+	handler.SetStore(db)
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(45, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"id":"board"`) {
+		t.Fatalf("the owner's remaining bot cannot see the artifact: %d %s", listed.Code, listed.Body.String())
+	}
+
+	edit := httptest.NewRecorder()
+	handler.HandleApps(edit, artifactAppsRequest(45, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Renamed"}`))
+	if edit.Code != http.StatusOK {
+		t.Fatalf("edit status = %d, want 200: %s", edit.Code, edit.Body.String())
+	}
+}
+
+// The ownership record can be unreadable while the gateway list is fine. That is
+// a fault, not "you do not own it": a single-application route must say so
+// instead of answering 404 for an artifact that is still there.
+func TestArtifactAppsSingleAppRouteReportsAnUnreadableOwnershipRecord(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 7, Title: "Legacy"}
+	db.fail = true
+	handler.SetStore(db)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/artifacts/apps/board"},
+		{http.MethodDelete, "/api/artifacts/apps/board"},
+		{http.MethodGet, "/api/artifacts/apps"},
+	} {
+		response := httptest.NewRecorder()
+		handler.HandleApps(response, artifactAppsRequest(7, tc.method, tc.path, ""))
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s %s status = %d, want 503: %s", tc.method, tc.path, response.Code, response.Body.String())
+		}
+	}
+}
+
+// Two legacy shapes that only the recorded ownership can answer: a row the
+// backfill left at zero (the publisher still decides) and an entry whose
+// publisher was never recorded at all (a hosted-node app).
+func TestArtifactAppsLegacyEntryOwnershipEdgeShapes(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(
+		artifactApp{ID: "unbackfilled", Agent: "42", Title: "No owner recorded"},
+		artifactApp{ID: "without-publisher", Agent: "", Title: "No publisher recorded"},
+	)
+	handler := gateway.handler()
+	db := newAppMetadataTestStore()
+	db.owners[42] = 7
+	db.items["unbackfilled"] = store.ArtifactAppMetadata{AppID: "unbackfilled", AgentUID: 42, OwnerUID: 0, Title: "No owner recorded"}
+	db.items["without-publisher"] = store.ArtifactAppMetadata{AppID: "without-publisher", AgentUID: 0, OwnerUID: 7, Title: "No publisher recorded"}
+	handler.SetStore(db)
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", listed.Code, listed.Body.String())
+	}
+	var payload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Apps) != 2 {
+		t.Fatalf("apps = %+v, want both legacy shapes listed for their owner", payload.Apps)
+	}
+}
+
+// D5: a private artifact is the owner's alone. A friend who may query the
+// catalogue through an accessible Agent must not receive its title, description
+// or URL — the gateway refuses the page, but the metadata must not leak here.
+func TestArtifactAppsFriendListOmitsPrivateArtifacts(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(
+		artifactApp{ID: "shared", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPublic, Title: "Shared"},
+		artifactApp{ID: "secret", Agent: "42", OwnerUID: "7", Visibility: artifactAppVisibilityPrivate, Title: "Secret title"},
+		artifactApp{ID: "legacy", Agent: "42", Title: "Legacy title"},
+	)
+	handler := gateway.handler()
+	handler.SetStore(newAppMetadataTestStore())
+
+	// User 8 is a friend of bot 42, which user 7 owns.
+	friend := httptest.NewRecorder()
+	handler.HandleApps(friend, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps?agent=42", ""))
+	if friend.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", friend.Code, friend.Body.String())
+	}
+	var friendPayload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(friend.Body.Bytes(), &friendPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(friendPayload.Apps) != 2 || friendPayload.Apps[0].ID != "shared" || friendPayload.Apps[1].ID != "legacy" {
+		t.Fatalf("friend list = %+v, want the public and legacy entries only", friendPayload.Apps)
+	}
+	for _, app := range friendPayload.Apps {
+		if app.CanManage {
+			t.Fatalf("friend gained management of %q", app.ID)
+		}
+		// An entry without a visibility field is public, not hidden.
+		if app.Visibility != artifactAppVisibilityPublic {
+			t.Fatalf("%q visibility = %q, want public", app.ID, app.Visibility)
+		}
+	}
+	if body := friend.Body.String(); strings.Contains(body, "secret") || strings.Contains(body, "Secret title") {
+		t.Fatalf("private artifact leaked through the friend window: %s", body)
+	}
+
+	// The owner's own window, even when named through one of their bots, still
+	// carries the private entry.
+	owner := httptest.NewRecorder()
+	handler.HandleApps(owner, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps?agent=42", ""))
+	if owner.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", owner.Code, owner.Body.String())
+	}
+	var ownerPayload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(owner.Body.Bytes(), &ownerPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(ownerPayload.Apps) != 3 {
+		t.Fatalf("owner window = %+v, want all three entries", ownerPayload.Apps)
+	}
+	foundPrivate := false
+	for _, app := range ownerPayload.Apps {
+		if app.ID == "secret" {
+			foundPrivate = app.Visibility == artifactAppVisibilityPrivate
+		}
+	}
+	if !foundPrivate {
+		t.Fatalf("owner window lost the private entry: %s", owner.Body.String())
+	}
+
+	// The same holds for the default, no-agent list.
+	defaultList := httptest.NewRecorder()
+	handler.HandleApps(defaultList, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps", ""))
+	if !strings.Contains(defaultList.Body.String(), `"id":"secret"`) {
+		t.Fatalf("owner's default list lost the private entry: %s", defaultList.Body.String())
+	}
+}
+
+// §12.1 10 / §9.2: a bot whose owner cannot be read cannot publish. The lookup
+// error is not treated as "no owner", because a guessed owner cannot be undone.
+func TestArtifactAppsRejectsABotWhoseOwnerCannotBeRead(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	handler := gateway.handler()
+	db := artifactAppsAccounts()
+	delete(db.owners, 42)
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(42, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"看板","publicKey":"ssh-ed25519 AAAA"}`))
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "artifact_management_unavailable") {
+		t.Fatalf("status = %d, body = %s, want the fail-closed refusal", recorder.Code, recorder.Body.String())
+	}
+	if calls := gateway.recorded(); len(calls) != 0 {
+		t.Fatalf("an unowned bot reached the gateway: %+v", calls)
+	}
+}
+
+// §9.2's other half: an owner_id that is unset reads as 0, and that falls back
+// to the bot itself rather than failing a publication.
+func TestArtifactAppsBotWithoutAnOwnerPublishesAsItself(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	handler := gateway.handler()
+	db := artifactAppsAccounts()
+	db.owners[42] = 0
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(42, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"看板","publicKey":"ssh-ed25519 AAAA"}`))
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
+	if forwarded["ownerUid"] != "42" || forwarded["agent"] != "42" {
+		t.Fatalf("identity = %v, want the bot itself as owner", forwarded)
+	}
+}
+
+// A legacy entry costs a GetUser plus a GetBotOwner, and the sidebar reads the
+// list on every render. The list must resolve each distinct first publisher
+// once, not once per application.
+func TestArtifactAppsListResolvesEachLegacyPublisherOnce(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(
+		artifactApp{ID: "one", Agent: "42"},
+		artifactApp{ID: "two", Agent: "42"},
+		artifactApp{ID: "three", Agent: "42"},
+		artifactApp{ID: "other", Agent: "43"},
+	)
+	db := &artifactAppsCountingStore{agentTestStore: artifactAppsAccounts(), botOwnerCalls: map[int64]int{}}
+	handler := gateway.handler()
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps", ""))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if got := db.botOwnerCalls[42]; got != 1 {
+		t.Fatalf("GetBotOwner(42) calls = %d, want 1 for three applications", got)
+	}
+	// Another publisher's entries are filtered out, but deciding that still
+	// needs its owner once.
+	if got := db.botOwnerCalls[43]; got != 1 {
+		t.Fatalf("GetBotOwner(43) calls = %d, want 1", got)
+	}
+	var payload struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Apps) != 3 {
+		t.Fatalf("apps = %+v, want the three owned by 7", payload.Apps)
 	}
 }

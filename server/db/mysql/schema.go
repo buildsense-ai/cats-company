@@ -173,6 +173,12 @@ func (a *Adapter) CreateSchema() error {
 		migrateServiceRunLedgerAddBillingState,
 		migrateServiceRunLedgerBillingStateIndex,
 		migrateServiceRunLedgerSettleIndex,
+		// 000064：artifact 元数据归属从 agent 改为 owner。回填在启动路径也跑一遍，
+		// 因为 MySQL 不在这套编号迁移流程里（见 docs/DB_MIGRATIONS.md）。
+		// 顺序与编号迁移一致：列 -> 回填 -> 索引。
+		migrateArtifactAppMetadataAddOwnerUID,
+		migrateArtifactAppMetadataBackfillOwnerUID,
+		migrateArtifactAppMetadataOwnerIndex,
 	}
 	for _, m := range migrations {
 		if _, err := a.db.Exec(m); err != nil {

@@ -419,16 +419,17 @@ func TestGatewayAnnotationsTotalBytesRejectsSixteenKiBPlus(t *testing.T) {
 // account types, bot ownership/friendship and persisted message metadata.
 type gatewayAnnotationFakeStore struct {
 	store.Store
-	users         map[int64]*types.User
-	botOwners     map[int64]int64
-	friendPairs   map[string]bool
-	groupMembers  map[string]bool
-	groupMuted    map[string]bool
-	groups        map[int64]*types.Group
-	members       map[int64][]*types.GroupMember
-	topics        []string
-	storedHistory map[string][]*types.Message
-	saved         []gatewayAnnotationSavedMessage
+	users          map[int64]*types.User
+	botOwners      map[int64]int64
+	metadataOwners map[string]int64
+	friendPairs    map[string]bool
+	groupMembers   map[string]bool
+	groupMuted     map[string]bool
+	groups         map[int64]*types.Group
+	members        map[int64][]*types.GroupMember
+	topics         []string
+	storedHistory  map[string][]*types.Message
+	saved          []gatewayAnnotationSavedMessage
 }
 
 type gatewayAnnotationSavedMessage struct {
@@ -456,6 +457,19 @@ func (s *gatewayAnnotationFakeStore) GetBotOwner(botUID int64) (int64, error) {
 		return 0, errNotFoundForTest()
 	}
 	return owner, nil
+}
+
+// ListArtifactAppMetadataByAppIDs answers the ownership an application recorded
+// at publication. A fixture that records none keeps the Agent-owner fallback,
+// which is what the pre-ownership entries in these tests exercise.
+func (s *gatewayAnnotationFakeStore) ListArtifactAppMetadataByAppIDs(_ context.Context, ids []string) (map[string]store.ArtifactAppMetadata, error) {
+	result := make(map[string]store.ArtifactAppMetadata, len(ids))
+	for _, id := range ids {
+		if owner, ok := s.metadataOwners[id]; ok {
+			result[id] = store.ArtifactAppMetadata{AppID: id, OwnerUID: owner}
+		}
+	}
+	return result, nil
 }
 
 func (s *gatewayAnnotationFakeStore) AreFriends(uid1, uid2 int64) (bool, error) {
@@ -550,7 +564,9 @@ func TestValidateGatewayAnnotationsMetadataAuthorizesServerSideIdentity(t *testi
 		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
 		botOwners: map[int64]int64{9: 7},
 	}
-	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "9"}})
+	// The artifact belongs to the human, and the conversation's Agent is one of
+	// that human's bots: the match is by owner, not by the publishing agent.
+	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "7"}})
 
 	metadata := map[string]interface{}{
 		"gateway_annotations": gatewayAnnotationRequest("board", 9.0, nil),
@@ -589,6 +605,39 @@ func TestValidateGatewayAnnotationsMetadataAuthorizesServerSideIdentity(t *testi
 	hub.SetGatewayAnnotationsAppResolver(nil)
 	if _, err := hub.validateGatewayAnnotationsMetadata(7, "p2p_7_9", metadata); err == nil {
 		t.Fatal("expected missing registry to fail closed")
+	}
+}
+
+// A viewer's own application is what the sidebar offers in a friend's
+// conversation, and the open binding already authorizes it there. Submitting the
+// annotation has to follow the same rule, or the panel offers an action its own
+// server refuses.
+func TestValidateGatewayAnnotationsMetadataAllowsTheViewersOwnApplication(t *testing.T) {
+	storeData := &gatewayAnnotationFakeStore{
+		users:          map[int64]*types.User{7: gatewayAnnotationHuman(7), 8: gatewayAnnotationHuman(8), 9: gatewayAnnotationBot(9)},
+		botOwners:      map[int64]int64{9: 7},
+		metadataOwners: map[string]int64{"mine": 8},
+		friendPairs:    map[string]bool{friendKeyForAnnotations(8, 9): true},
+	}
+	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"mine": "8"}})
+
+	metadata := map[string]interface{}{
+		"gateway_annotations": gatewayAnnotationRequest("mine", 9.0, nil),
+	}
+	validated, err := hub.validateGatewayAnnotationsMetadata(8, "p2p_8_9", metadata)
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	value := validated["gateway_annotations"].(map[string]interface{})
+	if value["agent_uid"].(float64) != 9 || value["app_id"] != "mine" {
+		t.Fatalf("validated identity: %+v", value)
+	}
+
+	// The same page owned by a third person is still refused: opening the
+	// viewer's own application is the only addition.
+	hub.SetGatewayAnnotationsAppResolver(&staticAppResolver{apps: map[string]string{"mine": "10"}})
+	if _, err := hub.validateGatewayAnnotationsMetadata(8, "p2p_8_9", metadata); err == nil {
+		t.Fatal("expected a stranger's application to fail")
 	}
 }
 
@@ -679,7 +728,7 @@ func TestValidateGatewayAnnotationReplyMetadata(t *testing.T) {
 			{UserID: 7}, {UserID: 9, IsBot: true},
 		}},
 	}
-	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "9"}})
+	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "7"}})
 	reply := map[string]interface{}{gatewayAnnotationReplyMetadataKey: gatewayAnnotationReplyRequest("board", nil)}
 
 	// The owning agent's point-back survives, restamped to the canonical shape.
@@ -805,7 +854,7 @@ func TestValidateGatewayAnnotationsMetadataMultiBotGroupFailsClosed(t *testing.T
 // persisted metadata.
 func TestHTTPSendMessageCarriesValidatedAnnotations(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)
-	gateway.setApps(artifactApp{ID: "board", Agent: "9"})
+	gateway.setApps(artifactApp{ID: "board", Agent: "9", OwnerUID: "7"})
 	handler := gateway.handler()
 
 	storeData := &gatewayAnnotationFakeStore{
@@ -1105,7 +1154,7 @@ func TestWebSocketPubRejectsInvalidAnnotations(t *testing.T) {
 // readable context.
 func TestWebSocketPubDeliversValidatedAnnotations(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)
-	gateway.setApps(artifactApp{ID: "board", Agent: "9"})
+	gateway.setApps(artifactApp{ID: "board", Agent: "9", OwnerUID: "7"})
 
 	storeData := &gatewayAnnotationFakeStore{
 		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
@@ -1228,14 +1277,50 @@ func TestTransientPayloadsWithAnnotationsAreRejected(t *testing.T) {
 
 func TestArtifactAppsGatewayAppOwner(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)
-	gateway.setApps(artifactApp{ID: "board", Agent: "9"}, artifactApp{ID: "docs", Agent: "11"})
+	gateway.setApps(
+		artifactApp{ID: "owned", Agent: "9", OwnerUID: "7"},
+		artifactApp{ID: "legacy", Agent: "9"},
+	)
 	handler := gateway.handler()
 
-	if owner, found, err := handler.GatewayAppOwner(context.Background(), "board"); err != nil || !found || owner != "9" {
-		t.Fatalf("owner=(%q,%v,%v), want (9,true,nil)", owner, found, err)
+	if owner, found, err := handler.GatewayAppOwner(context.Background(), "owned"); err != nil || !found || owner != "7" {
+		t.Fatalf("owner=(%q,%v,%v), want (7,true,nil)", owner, found, err)
+	}
+	// A legacy entry has no owner of its own; the platform's recorded ownership
+	// answers, and with nothing recorded the first publisher's owner does.
+	if owner, found, err := handler.GatewayAppOwner(context.Background(), "legacy"); err != nil || !found || owner != "9" {
+		t.Fatalf("legacy owner=(%q,%v,%v), want (9,true,nil)", owner, found, err)
 	}
 	if _, found, _ := handler.GatewayAppOwner(context.Background(), "missing"); found {
 		t.Fatal("an unknown app must not resolve")
+	}
+}
+
+// §12.1 2 / §9.4: annotations from a conversation with the owner's second bot
+// are authorized for an app the first bot published. The publishing agent used
+// to be the comparison, which made that case impossible.
+func TestGatewayAnnotationsAuthorizeThroughTheOwnerNotThePublisher(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "7"})
+	handler := gateway.handler()
+	handler.SetStore(&agentTestStore{
+		users: map[int64]*types.User{
+			7:  {ID: 7},
+			9:  {ID: 9, AccountType: types.AccountBot},
+			42: {ID: 42, AccountType: types.AccountBot},
+		},
+		owners: map[int64]int64{9: 7, 42: 7},
+	})
+	storeData := &gatewayAnnotationFakeStore{
+		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
+		botOwners: map[int64]int64{9: 7},
+	}
+	hub := newAnnotationHub(t, storeData, handler)
+
+	if _, err := hub.validateGatewayAnnotationsMetadata(7, "p2p_7_9", map[string]interface{}{
+		"gateway_annotations": gatewayAnnotationRequest("board", 9.0, nil),
+	}); err != nil {
+		t.Fatalf("an app published by another bot of the owner was rejected: %v", err)
 	}
 }
 
@@ -1259,7 +1344,7 @@ func TestValidateGatewayAnnotationsMetadataStripsForgedAgentContext(t *testing.T
 		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
 		botOwners: map[int64]int64{9: 7},
 	}
-	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "9"}})
+	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "7"}})
 
 	// Forgery without the attachment: stripped, message continues normally.
 	forgedOnly := map[string]interface{}{
@@ -1325,7 +1410,7 @@ func TestHTTPIngestionStripsForgedAgentContext(t *testing.T) {
 		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
 		botOwners: map[int64]int64{9: 7},
 	}
-	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "9"}})
+	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "7"}})
 	messageHandler := NewMessageHandler(storeData, hub)
 
 	send := func(metadata map[string]interface{}) *httptest.ResponseRecorder {
@@ -1786,7 +1871,7 @@ func TestGroupBroadcastAgentTextBlocksPerMember(t *testing.T) {
 // text-block attachment never reaches the durable store.
 func TestPersistedGatewayAnnotationsKeepOriginalBlocks(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)
-	gateway.setApps(artifactApp{ID: "board", Agent: "9"})
+	gateway.setApps(artifactApp{ID: "board", Agent: "9", OwnerUID: "7"})
 	storeData := &gatewayAnnotationFakeStore{
 		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
 		botOwners: map[int64]int64{9: 7},
@@ -3331,7 +3416,7 @@ func TestR5MarkupCommentsTravelThroughActualHTTPAndWS(t *testing.T) {
 		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
 		botOwners: map[int64]int64{9: 7},
 	}
-	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "9"}})
+	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "7"}})
 
 	httpBody, _ := json.Marshal(SendMessageRequest{TopicID: "p2p_7_9", Content: json.RawMessage(`"看下markup"`), Metadata: map[string]interface{}{gatewayAnnotationsMetadataKey: value}})
 	request := httptest.NewRequest(http.MethodPost, "/api/messages/send", strings.NewReader(string(httpBody))).WithContext(withTestUID(7))

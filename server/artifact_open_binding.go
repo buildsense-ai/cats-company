@@ -247,7 +247,7 @@ func (h *ArtifactOpenBindingHandler) topicAgent(actorUID int64, topic string) (i
 	return agentUID, 0, ""
 }
 
-func (h *ArtifactOpenBindingHandler) authorizedApp(r *http.Request, appID string, agentUID int64) (artifactApp, int, string) {
+func (h *ArtifactOpenBindingHandler) authorizedApp(r *http.Request, appID string, agentUID, viewerUID int64) (artifactApp, int, string) {
 	if h.apps == nil || !h.apps.Enabled() {
 		return artifactApp{}, http.StatusServiceUnavailable, "artifact_gateway_unavailable"
 	}
@@ -255,7 +255,38 @@ func (h *ArtifactOpenBindingHandler) authorizedApp(r *http.Request, appID string
 	if err != nil {
 		return artifactApp{}, http.StatusBadGateway, "artifact_gateway_unavailable"
 	}
-	if !found || app.Agent != strconv.FormatInt(agentUID, 10) {
+	if !found {
+		return artifactApp{}, http.StatusForbidden, "artifact_app_not_authorized"
+	}
+	// Permission follows the person, not the first publisher: a conversation
+	// with any bot of the owner may open that owner's applications (§9.4).
+	// Comparing app.Agent with this conversation's agent is what made an app
+	// published through a second bot impossible to open from the first.
+	//
+	// The person asking may also be the owner themselves, whatever conversation
+	// the panel is showing: the sidebar lists the owner's applications in every
+	// conversation, friends' included, so requiring the conversation's Agent to
+	// belong to the owner would make the panel refuse to open what it just
+	// listed. The conversation only decides which Agent receives the annotations.
+	conversationOwner, err := h.apps.ownerFor(r.Context(), agentUID)
+	if err != nil {
+		return artifactApp{}, http.StatusServiceUnavailable, "artifact_open_binding_unavailable"
+	}
+	viewerOwner, err := h.apps.ownerFor(r.Context(), viewerUID)
+	if err != nil {
+		return artifactApp{}, http.StatusServiceUnavailable, "artifact_open_binding_unavailable"
+	}
+	appOwner, err := h.apps.appOwner(r.Context(), app)
+	if err != nil {
+		return artifactApp{}, http.StatusServiceUnavailable, "artifact_open_binding_unavailable"
+	}
+	if appOwner != conversationOwner && appOwner != viewerOwner {
+		return artifactApp{}, http.StatusForbidden, "artifact_app_not_authorized"
+	}
+	// Private means the owner alone (D5). The gateway refuses the page to everyone
+	// else, so a binding handed to them would only lead to its 403: answer the
+	// same refusal here instead of authorizing what the page will not serve.
+	if app.Visibility == artifactAppVisibilityPrivate && appOwner != viewerOwner {
 		return artifactApp{}, http.StatusForbidden, "artifact_app_not_authorized"
 	}
 	// All advertised URLs must be exact configured gateway app roots. A prefix
@@ -292,7 +323,7 @@ func (h *ArtifactOpenBindingHandler) prepareLaunch(r *http.Request, appID, topic
 	if status != 0 {
 		return artifactOpenBindingRecord{}, artifactApp{}, status, msg
 	}
-	app, status, msg := h.authorizedApp(r, appID, agentUID)
+	app, status, msg := h.authorizedApp(r, appID, agentUID, claims.UID)
 	if status != 0 {
 		return artifactOpenBindingRecord{}, artifactApp{}, status, msg
 	}
@@ -386,7 +417,7 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 		openBindingFailure(w, http.StatusForbidden, "artifact_open_binding_invalid")
 		return
 	}
-	app, status, msg := h.authorizedApp(r, record.AppID, record.AgentUID)
+	app, status, msg := h.authorizedApp(r, record.AppID, record.AgentUID, claims.UID)
 	if status != 0 {
 		openBindingFailure(w, status, msg)
 		return

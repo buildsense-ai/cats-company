@@ -626,6 +626,31 @@ describe('CloudArtifactsPanel', () => {
     expect(container.querySelector('.cloud-artifacts-body.is-loading [data-loading-kind="apps"]')).not.toBeNull();
     await act(async () => { resolveApps({ apps: [] }); });
     expect(container.querySelector('.cc-loading-state')).toBeNull();
+    // The catalogue belongs to the signed-in user, not to the conversation's
+    // Agent, so an empty one is phrased that way.
+    expect(container.textContent).toContain('你还没有发布应用。');
+  });
+
+  test('labels a catalogue entry with the Agent that published it and its creator', async () => {
+    api.listArtifactApps.mockResolvedValue({ apps: [{
+      id: 'saturday-demo',
+      title: 'Saturday',
+      url: 'https://artifact.catsco.cc/saturday-demo/',
+      agent_name: '设计助手',
+      creator_name: '成员甲',
+    }] });
+    await renderPanel({ initialTab: 'gateway' });
+    await flush();
+
+    const item = container.querySelector('.cloud-artifacts-list .cloud-artifact-item');
+    expect(item?.textContent).toContain('设计助手 发布');
+    expect(item?.textContent).toContain('创建人 成员甲');
+    // The labels are part of what the entry says, so a screen reader gets them
+    // even though the button's own label overrides its content.
+    expect(item?.querySelector('.cloud-artifact-main')?.getAttribute('aria-label'))
+      .toContain('由 设计助手 发布');
+    // Names cost a user read per distinct uid; only the label view asks.
+    expect(api.listArtifactApps).toHaveBeenCalledWith(440, { names: true });
   });
 
   test('loads conversation files without an Agent sender filter and opens the preview', async () => {
@@ -939,7 +964,7 @@ describe('CloudArtifactsPanel', () => {
     await flush();
     const frame = container.querySelector('.cloud-artifacts-gateway-frame');
     expect(frame).not.toBeNull();
-    expect(container.textContent).not.toContain('当前 Agent 暂无已发布的应用');
+    expect(container.textContent).not.toContain('你还没有发布应用。');
     expect(onWorkspacePreviewChange).toHaveBeenLastCalledWith(true);
     await act(async () => container.querySelector('[aria-label="全屏查看应用"]').click());
     expect(onToggleWorkspaceFullscreen).toHaveBeenCalledTimes(1);
@@ -1253,7 +1278,7 @@ describe('CloudArtifactsPanel', () => {
       await Promise.resolve();
     });
 
-    expect(api.listArtifactApps).toHaveBeenCalledWith(440);
+    expect(api.listArtifactApps).toHaveBeenCalledWith(440, { names: true });
     expect(container.textContent).toContain('Saturday 演示应用');
     expect(container.textContent).toContain('ready');
 
@@ -1531,11 +1556,11 @@ describe('CloudArtifactsPanel', () => {
     await act(async () => rejectList(new Error('artifact_gateway_unavailable')));
     expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(container.textContent.match(/应用清单暂时不可用/g)).toHaveLength(1);
-    expect(container.textContent).not.toContain('当前 Agent 暂无已发布的应用');
+    expect(container.textContent).not.toContain('你还没有发布应用。');
 
     await act(async () => container.querySelector('[role="alert"] button').click());
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector('.cloud-artifacts-status')?.textContent).toBe('当前 Agent 暂无已发布的应用');
+    expect(container.querySelector('.cloud-artifacts-status')?.textContent).toBe('你还没有发布应用。');
     expect(container.querySelectorAll('.cloud-artifacts-status')).toHaveLength(1);
     expect(container.querySelector('.cloud-artifacts-list')).toBeNull();
   });

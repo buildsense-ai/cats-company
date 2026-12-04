@@ -127,6 +127,10 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
   const title = appTitle(app);
   const iconURL = appIconURL(app) || String(agent?.avatar_url || '').trim();
   const updatedAt = formatUpdatedAt(app?.updated_at || app?.created_at);
+  // The share button copies the gateway address, which normally opens for any
+  // recipient. A private application asks for its owner on every request, so the
+  // same link only works for the person who copied it.
+  const privateApp = app?.visibility === 'private';
   return (
     <article className={`cc-app-card${app.can_manage === true ? ' is-manageable' : ''}`} key={id}>
       <button type="button" className="cc-app-card-button" onClick={() => onOpen(app)} disabled={openingID === String(app?.id || '')} aria-label={`打开应用 ${title}`}>
@@ -157,7 +161,9 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
           className="cc-app-card-external"
           onClick={() => onShare(app)}
           aria-label={shared ? `已复制 ${title} 的分享链接` : `复制 ${title} 的分享链接`}
-          title={shared ? '已复制（对方无需账号即可打开）' : '复制分享链接（对方无需账号即可打开）'}
+          title={shared
+            ? (privateApp ? '已复制（私有应用，只有你自己能打开）' : '已复制（对方无需账号即可打开）')
+            : (privateApp ? '复制分享链接（私有应用，只有你自己能打开）' : '复制分享链接（对方无需账号即可打开）')}
         >
           {shared ? <Check size={16} aria-hidden="true" /> : <Share2 size={16} aria-hidden="true" />}
         </button>
@@ -341,23 +347,34 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
       const failed = new Set();
       const replaceAgentApps = (agent, result) => {
         const uid = agentUID(agent);
-        const seen = new Set();
-        const nextApps = normalizeApps(result).filter(isNewApplication).flatMap((app) => {
-          const key = String(app?.id || app?.url || '');
-          if (!key || seen.has(key)) return [];
-          seen.add(key);
-          return [{ ...app, sourceAgent: agent }];
+        setApps((previous) => {
+          const others = previous.filter((app) => agentUID(app.sourceAgent) !== uid);
+          // This page groups cards by the Agent that published them, and asks each
+          // accessible Agent in turn. The catalogue is owner scoped, so every Agent
+          // of one person answers with that person's whole list: without this the
+          // same card would appear once per Agent. A card whose publisher is in the
+          // roster therefore belongs only to that publisher's own query, and the
+          // cards other Agents already claimed are skipped so nothing shows twice.
+          const claimed = new Set(others.map((app) => String(app?.id || app?.url || '')));
+          const nextApps = normalizeApps(result).filter(isNewApplication).flatMap((app) => {
+            const publisher = String(app?.agent ?? '');
+            if (publisher && accessibleUIDs.has(publisher) && publisher !== String(uid)) return [];
+            const key = String(app?.id || app?.url || '');
+            if (!key || claimed.has(key)) return [];
+            claimed.add(key);
+            return [{ ...app, sourceAgent: agent }];
+          });
+          return [...others, ...nextApps].sort((left, right) => appTimestamp(right) - appTimestamp(left)
+            || appTitle(left).localeCompare(appTitle(right), 'zh-CN'));
         });
-        setApps((previous) => [
-          ...previous.filter((app) => agentUID(app.sourceAgent) !== uid),
-          ...nextApps,
-        ].sort((left, right) => appTimestamp(right) - appTimestamp(left)
-          || appTitle(left).localeCompare(appTitle(right), 'zh-CN')));
       };
       const loadAgentApps = async (agent) => {
         const uid = agentUID(agent);
         try {
-          const response = await api.listArtifactApps(uid);
+          // This page groups cards by the Agent that published them and asks
+          // each accessible Agent in turn, friends included: it needs that
+          // person's catalogue, not the caller's.
+          const response = await api.listArtifactApps(uid, { agentWindow: true });
           if (requestID !== appsRequestRef.current) return;
           replaceAgentApps(agent, response);
         } catch (reason) {

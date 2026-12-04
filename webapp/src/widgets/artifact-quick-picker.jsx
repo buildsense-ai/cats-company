@@ -167,7 +167,7 @@ export default function ArtifactQuickPicker({ agentUid, topicId, onSelect, class
                   : content.loading ? <p role="status"><RefreshCw size={14} className="is-spinning" aria-hidden="true" />正在加载…</p>
                   : content.error ? <div className="cc-artifact-picker-error"><p role="alert">{content.error}</p><button type="button" onClick={() => setRetry(value => value + 1)}>重试</button></div>
                   : <>
-                    {content.items.length === 0 ? <p>{key === 'files' ? '当前会话还没有文件' : '这个 Agent 还没有共享应用'}</p>
+                    {content.items.length === 0 ? <p>{key === 'files' ? '当前会话还没有文件' : '你还没有共享应用'}</p>
                       : <div className="cc-artifact-picker-list">{content.items.map((item, index) => <button type="button" key={item.id || `${item.url}:${index}`}
                         className="cc-artifact-picker-item" disabled={!item.url || (key === 'gateway' && !item.id)}
                         onClick={() => choose(key, item)} title={item.title || item.name || item.id}>

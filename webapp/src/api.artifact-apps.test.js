@@ -19,7 +19,7 @@ describe('shared app list transport', () => {
     setToken('test-token');
     const result = await api.listArtifactApps(42);
     const [url, options] = fetchMock.mock.calls[0];
-    expect(url).toBe(development ? '/artifact-gateway/api/apps?agent=42' : '/api/artifacts/apps?agent=42');
+    expect(url).toBe(development ? '/artifact-gateway/api/apps?agent=42' : '/api/artifacts/apps');
     expect(result.apps[0].can_manage).toBe(!development);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     // The public catalog is bounded too: it is fetched while the artifact registry
@@ -38,8 +38,48 @@ describe('shared app list transport', () => {
     setToken('test-token');
     await expect(api.listArtifactApps(42)).resolves.toEqual({ apps: [{ id: 'demo' }] });
     const [url, options] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/artifacts/apps?agent=42');
+    expect(url).toBe('/api/artifacts/apps');
     expect(options.headers.Authorization).toBe('Bearer test-token');
+  });
+
+  test('the catalogue is owner-scoped unless the caller asks for one Agent window', async () => {
+    // Artifact ownership moved from the bot to the user, so the sidebar (and
+    // every other caller) must get the caller's own artifacts in any bot's
+    // conversation. Forwarding the conversation's agent would re-introduce the
+    // per-bot window this change removed.
+    //
+    // The Applications page, a message card and an app_open do need one person's
+    // window, because they name an application that person published. They ask
+    // for it explicitly rather than getting it by default.
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [{ id: 'demo' }] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const { api, setToken } = await import('./api');
+    setToken('test-token');
+    await expect(api.listArtifactApps(42)).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    await expect(api.listArtifactApps(43)).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    await expect(api.listArtifactApps()).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    await expect(api.listArtifactApps(44, { agentWindow: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    await expect(api.listArtifactApps('', { agentWindow: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/artifacts/apps',
+      '/api/artifacts/apps',
+      '/api/artifacts/apps',
+      '/api/artifacts/apps?agent=44',
+      '/api/artifacts/apps',
+    ]);
+  });
+
+  test('the label query joins the Agent window without breaking either', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [{ id: 'demo' }] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const { api, setToken } = await import('./api');
+    setToken('test-token');
+    await expect(api.listArtifactApps(44, { names: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    await expect(api.listArtifactApps(44, { agentWindow: true, names: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/artifacts/apps?names=1',
+      '/api/artifacts/apps?agent=44&names=1',
+    ]);
   });
 
   test('an older dev backend falls back to a read-only public catalog without forwarding credentials', async () => {
