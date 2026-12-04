@@ -45,6 +45,7 @@ type Catalog struct {
 	SystemDisks  []DiskLimit `json:"system_disks"`
 	DataDisks    []DiskLimit `json:"data_disks,omitempty"`
 	MaxDataDisks int         `json:"max_data_disks"`
+	RefreshedAt  time.Time   `json:"refreshed_at"`
 }
 
 type Spec struct {
@@ -112,7 +113,7 @@ func validLimits(limits []DiskLimit, minGB, maxGB int) bool {
 
 func catalogScope(cfg Config) string {
 	cfg.CatalogSnapshotPath = ""
-	sum := sha256.Sum256([]byte("v1:" + jsonArg(cfg)))
+	sum := sha256.Sum256([]byte("v2:" + jsonArg(cfg)))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -193,7 +194,11 @@ func (c *Client) refreshCatalog(ctx context.Context) (Catalog, error) {
 	if err := c.call(ctx, "ecs", "ListEcsFlavor", &result, "--regionID", c.cfg.RegionID, "--azName", c.cfg.AZName); err != nil {
 		return Catalog{}, err
 	}
-	catalog := Catalog{RegionID: c.cfg.RegionID, AZName: c.cfg.AZName, Images: c.cfg.Images,
+	images, err := c.refreshImages(ctx)
+	if err != nil {
+		return Catalog{}, err
+	}
+	catalog := Catalog{RegionID: c.cfg.RegionID, AZName: c.cfg.AZName, Images: images,
 		SystemDisks: c.cfg.SystemDisks, DataDisks: c.cfg.DataDisks, MaxDataDisks: c.cfg.MaxDataDisks}
 	for _, f := range result.Flavors {
 		if !f.Available || !slices.Contains(f.Zones, c.cfg.AZName) || f.ID == "" || f.Name == "" || f.VCPU < 1 || f.RAMGB < 1 {
@@ -206,7 +211,8 @@ func (c *Client) refreshCatalog(ctx context.Context) (Catalog, error) {
 		return Catalog{}, errors.New("ctyun rental has no available Foshan 7 stock")
 	}
 	sort.Slice(catalog.Flavors, func(i, j int) bool { return catalog.Flavors[i].Name < catalog.Flavors[j].Name })
-	snapshot := catalogSnapshot{Scope: catalogScope(c.cfg), RefreshedAt: time.Now().UTC(), Catalog: catalog}
+	catalog.RefreshedAt = time.Now().UTC()
+	snapshot := catalogSnapshot{Scope: catalogScope(c.cfg), RefreshedAt: catalog.RefreshedAt, Catalog: catalog}
 	if err := c.saveCatalog(snapshot); err != nil {
 		return Catalog{}, err
 	}
@@ -214,6 +220,63 @@ func (c *Client) refreshCatalog(ctx context.Context) (Catalog, error) {
 	c.catalog = snapshot
 	c.mu.Unlock()
 	return catalog, nil
+}
+
+func (c *Client) refreshImages(ctx context.Context) ([]Image, error) {
+	approved := make(map[string]Image, len(c.cfg.Images))
+	var images []Image
+	for _, image := range c.cfg.Images {
+		if image.Type == 1 {
+			approved[image.ID] = image
+		} else {
+			images = append(images, image)
+		}
+	}
+	const pageSize = 200
+	seen := 0
+	for page := 1; page <= maxListPages && len(approved) > 0; page++ {
+		var result struct {
+			Images []struct {
+				ID         string `json:"imageID"`
+				Name       string `json:"imageName"`
+				Status     string `json:"imageStatus"`
+				OS         string `json:"osType"`
+				Visibility int    `json:"imageVisibilityCode"`
+				DiskGB     int    `json:"diskSize"`
+			} `json:"images"`
+			TotalCount *int `json:"totalCount"`
+		}
+		err := c.call(ctx, "ims", "ListImage", &result, "--regionID", c.cfg.RegionID, "--imageVisibilityCode", "1", "--osTypeCode", "1",
+			"--pageNo", strconv.Itoa(page), "--pageSize", strconv.Itoa(pageSize))
+		if err != nil {
+			return nil, err
+		}
+		seen += len(result.Images)
+		if result.TotalCount == nil || seen > *result.TotalCount || (len(result.Images) == 0 && seen < *result.TotalCount) {
+			return nil, errors.New("ctyun ListImage: incomplete pagination")
+		}
+		for _, listed := range result.Images {
+			image, ok := approved[listed.ID]
+			if !ok || listed.Status != "active" || listed.OS != "linux" || listed.Visibility != 1 || listed.DiskGB < 0 || listed.DiskGB > 2048 {
+				continue
+			}
+			image.Name = firstNonempty(listed.Name, image.Name)
+			image.MinDiskGB = max(image.MinDiskGB, listed.DiskGB)
+			images = append(images, image)
+			delete(approved, image.ID)
+		}
+		if seen == *result.TotalCount {
+			break
+		}
+		if page == maxListPages && len(approved) > 0 {
+			return nil, errors.New("ctyun ListImage: pagination exceeded limit")
+		}
+	}
+	if len(images) == 0 {
+		return nil, errors.New("ctyun rental has no configured Linux image available")
+	}
+	sort.Slice(images, func(i, j int) bool { return images[i].ID < images[j].ID })
+	return images, nil
 }
 
 func (c *Client) validateSpec(ctx context.Context, spec Spec) (Flavor, Image, error) {
@@ -227,7 +290,11 @@ func (c *Client) validateSpec(ctx context.Context, spec Spec) (Flavor, Image, er
 			return flavor, image, errors.New("ctyun rental data disk outside allowed limits")
 		}
 	}
-	for _, candidate := range c.cfg.Images {
+	catalog, err := c.Catalog(ctx)
+	if err != nil {
+		return flavor, image, err
+	}
+	for _, candidate := range catalog.Images {
 		if candidate.ID == spec.ImageID {
 			image = candidate
 			break
@@ -235,10 +302,6 @@ func (c *Client) validateSpec(ctx context.Context, spec Spec) (Flavor, Image, er
 	}
 	if image.ID == "" || spec.SystemDiskGB < image.MinDiskGB {
 		return flavor, image, errors.New("ctyun rental image or system disk outside allowed limits")
-	}
-	catalog, err := c.Catalog(ctx)
-	if err != nil {
-		return flavor, image, err
 	}
 	for _, f := range catalog.Flavors {
 		if f.Name == spec.FlavorName && len(spec.DataDisks) <= f.MaxDataDisks {
