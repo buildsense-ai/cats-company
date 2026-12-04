@@ -51,7 +51,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createMessageSearchDocument,
 		createMessageSearchGrams,
 		createArtifactAppMetadataTable,
-		// 000090：列在这里补，回填和索引要等它读的表和列就绪，排在 bot_config 之后。
+		// 000091：列在这里补，回填和索引要等它读的表和列就绪，排在 bot_config 之后。
 		migrateArtifactAppMetadataAddOwnerUID,
 		createConversationTaskStatusesTable,
 		createConversationTaskStatusSourcesTable,
@@ -178,7 +178,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		migrateMessagesAddReplyTo,
 		migrateBotConfigAddAPIKey,
 		migrateBotConfigAddOwnerID,
-		// 000090 的数据部分：回填读 bot_config.owner_id，必须排在上面的建表和加列
+		// 000091 的数据部分：回填读 bot_config.owner_id，必须排在上面的建表和加列
 		// 之后，否则空库执行到这条会因为关系不存在而中断整个建表流程；索引最后建，
 		// 和编号迁移一样是 表 -> 列 -> 回填 -> 索引。
 		migrateArtifactAppMetadataBackfillOwnerUID,
