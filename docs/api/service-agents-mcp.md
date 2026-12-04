@@ -56,7 +56,7 @@
 
 `quote` 只需要作业形状：节点数、每节点逻辑 CPU、每节点内存和 `wall_seconds`。每节点计费上限就等于用户填写的作业时限，开机、提交、恢复和释放的时间由运营承担，不计入用户账单；调用方额外填写的上限字段不会生效。`wall_seconds` 只表示 Slurm 作业时限，排队和资源开通等待不计入用户资源时长。
 
-报价返回的 `max_node_seconds` 等于节点数乘以用户填写的作业时限。`max_units` 按该时长取整及发布费率计算，用于确认时预留额度。报价不会自动开通资源。任务结束时按资源实际被观察到的时间起点至资源回收时间结算，实际扣费不超过用户填写的作业时限，作业超出该时限会被 Slurm 终止并进入回收。
+报价返回的 `max_node_seconds` 等于节点数乘以用户填写的作业时限。`max_units` 按该时长取整及发布费率计算，用于确认时预留额度。报价不会自动开通资源。任务按 Slurm 计费记录中的运行秒数结算，实扣受报价上限约束。未启动的作业在资源回收后退回预占。作业超出时限会被 Slurm 终止并进入回收。
 
 旧报价数据可能没有 `max_resource_seconds_per_node`。worker 会从旧报价的 `max_node_seconds / nodes` 回退读取资源预算，旧任务继续按原报价语义结算。
 
@@ -116,7 +116,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 交付后的 `status` 逐台返回 `estimated_compute_units`，按正式报价和主机开通至回收的秒数估算。出向监控按公网 IP 提供分钟数据，平台仅纳入交付后完整分钟的样本，并核对公网 IP 仍绑定该租机的 EIP。通过核对后返回 `observed_egress_bytes`、供应商最新样本的时间戳 `egress_observed_through`、`estimated_egress_units` 和 `estimated_units`。出向估算沿用 1 GB = 10⁹ 字节。监控可能迟到或缺分钟。平台在退订前限时采集一次当时已有的样本，回收后保留最后一次已核对的观测。所有机器都有估算总额时，租约也返回 `estimated_units`。终态以资源账单实际结算的 `charged_units` 和 `released_units` 为准。
 
-回收后按天翼云 ECS、云盘和 EIP 实际应付明细结算。小时价是报价单位，账单的用量粒度由供应商按资源项决定。每台实扣受其报价上限约束，只有已交付机器参与结算，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
+回收后按天翼云 ECS、云盘和 EIP 实际应付明细结算。小时价是报价单位，账单的用量粒度由供应商按资源项决定。每台实扣受其报价上限约束，只有已交付机器参与结算，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。开通结果持续不明或回收 24 小时后账单仍未齐时，对应机器会在 `status` 返回 `review_since` 和 `review_reason`。平台继续自动查找待回收资源或对账。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
 
 WebSocket 使用 `compute_task_receipt`，ECS 事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。
 

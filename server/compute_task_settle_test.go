@@ -13,13 +13,13 @@ import (
 // decodable: the worker handler rejects unknown JSON fields, and a rejected save
 // leaves the task stuck between settlement and teardown.
 func TestComputeTaskProgressAcceptsSettledAt(t *testing.T) {
-	body := `{"phase":"slurm_done","settled_at":"2026-12-01T09:00:00Z"}`
+	body := `{"phase":"slurm_done","settled_at":"2026-12-01T09:00:00Z","submit_intent_at":"2026-12-01T08:45:00Z","queue_delete_sent_at":"2026-12-01T09:05:00Z"}`
 	var progress store.ComputeTaskProgress
 	if err := decodeComputeTaskJSON(strings.NewReader(body), 16<<10, &progress); err != nil {
 		t.Fatalf("worker progress with settled_at must decode: %v", err)
 	}
-	if progress.SettledAt == nil {
-		t.Fatal("settled_at must round-trip")
+	if progress.SettledAt == nil || progress.SubmitIntentAt == nil || progress.QueueDeleteSentAt == nil {
+		t.Fatal("worker timestamps must decode")
 	}
 }
 
@@ -45,16 +45,68 @@ func earlySettlementFixture() (*store.ComputeTaskRun, store.ComputeTaskProgress,
 	return run, progress, started
 }
 
-func TestComputeTaskEarlySettlementChargesTheJobWindow(t *testing.T) {
+func TestComputeTaskSettlementChargesElapsedDespiteDelayedObservationAndRelease(t *testing.T) {
 	run, progress, started := earlySettlementFixture()
-	amount, success, valid := computeTaskEarlySettlement(run, progress, started.Add(10*time.Minute))
-	if !valid || !success || amount != 166_667 {
-		t.Fatalf("early settlement = %d, %v, %v; want 166667, true, true", amount, success, valid)
+	observed := started.Add(15 * time.Minute)
+	progress.SlurmDoneAt = &observed
+	run.Progress = progress
+	amount, success, valid := computeTaskEarlySettlement(run, progress, observed)
+	if !valid || !success || amount != 150_000 {
+		t.Fatalf("early settlement = %d, %v, %v; want 150000, true, true", amount, success, valid)
 	}
-	// The quoted ceiling still caps the charge when the job runs long.
-	amount, _, valid = computeTaskEarlySettlement(run, progress, started.Add(time.Hour))
-	if !valid || amount != run.MaxUnits {
-		t.Fatalf("capped settlement = %d, %v; want %d", amount, valid, run.MaxUnits)
+	released := observed.Add(4 * time.Minute)
+	progress.Phase, progress.ShrinkOperation, progress.QueueDeleteOperation = "released", "shrink-1", "delete-1"
+	progress.ReleasedAt = &released
+	run.Progress = progress
+	if final, ok, valid := computeTaskSettlement(run, progress, released); !valid || !ok || final != amount {
+		t.Fatalf("released settlement = %d, %v, %v; want %d", final, ok, valid, amount)
+	}
+	progress.SlurmState, progress.SlurmExitCode, progress.SlurmElapsed = "TIMEOUT", "1:0", 1201
+	run.Progress = progress
+	if final, ok, valid := computeTaskSettlement(run, progress, released); !valid || ok || final != run.MaxUnits {
+		t.Fatalf("capped timeout = %d, %v, %v; want %d", final, ok, valid, run.MaxUnits)
+	}
+}
+
+func TestComputeTaskSettlementRequiresAccountingForZeroSecondAllocation(t *testing.T) {
+	run, progress, started := earlySettlementFixture()
+	progress.SlurmElapsed = 0
+	run.Progress = progress
+	if _, _, valid := computeTaskEarlySettlement(run, progress, started); valid {
+		t.Fatal("missing accounting must not be priced as a zero-second allocation")
+	}
+	progress.SlurmRequestedMem = "3400Mn"
+	run.Progress = progress
+	if amount, success, valid := computeTaskEarlySettlement(run, progress, started); !valid || !success || amount != 16_667 {
+		t.Fatalf("zero-second allocation = %d, %v, %v; want one billing increment", amount, success, valid)
+	}
+}
+
+func TestComputeTaskSettlementRefundsUnsubmittedJobAfterVerifiedRelease(t *testing.T) {
+	run, progress, started := earlySettlementFixture()
+	sent := started.Add(time.Minute)
+	absent := sent.Add(10 * time.Minute)
+	released := absent.Add(time.Minute)
+	progress.Phase, progress.SlurmState, progress.SlurmExitCode = "released", "NOT_SUBMITTED", ""
+	progress.SlurmJobID, progress.SlurmElapsed, progress.SlurmAllocatedCPUs, progress.SlurmNodeList = "", 0, 0, nil
+	progress.SubmitIntentAt, progress.SlurmDoneAt, progress.ReleasedAt = &sent, &absent, &released
+	progress.ShrinkOperation, progress.QueueDeleteOperation = "shrink-1", "delete-1"
+	run.Progress = progress
+	if amount, success, valid := computeTaskSettlement(run, progress, released); !valid || success || amount != 0 {
+		t.Fatalf("verified unsubmitted job must settle at zero: %d %v %v", amount, success, valid)
+	}
+	for _, adjust := range []func(*store.ComputeTaskProgress){
+		func(p *store.ComputeTaskProgress) { p.SubmitIntentAt = nil },
+		func(p *store.ComputeTaskProgress) { p.SlurmDoneAt = &sent },
+		func(p *store.ComputeTaskProgress) { p.SlurmJobID = "42" },
+		func(p *store.ComputeTaskProgress) { p.ShrinkOperation = "" },
+	} {
+		invalid := progress
+		adjust(&invalid)
+		run.Progress = invalid
+		if _, _, valid := computeTaskSettlement(run, invalid, released); valid {
+			t.Fatalf("accepted incomplete or conflicting evidence: %+v", invalid)
+		}
 	}
 }
 
@@ -128,8 +180,7 @@ func TestComputeTaskSettlementAcceptsAFailedJobWithoutAProseNote(t *testing.T) {
 }
 
 func TestComputeTaskEarlySettlementIsDeterministic(t *testing.T) {
-	// A retried settle (lost ack) must price the same window even though the
-	// request arrives minutes later: the amount comes from the job's end.
+	// The settlement must remain stable when a request is replayed minutes later.
 	run, progress, started := earlySettlementFixture()
 	done := started.Add(5 * time.Minute)
 	progress.SlurmDoneAt = &done

@@ -56,6 +56,39 @@ func TestCloudInitUsesSuppliedHostKey(t *testing.T) {
 	}
 }
 
+func TestFindByOrderRequiresExactInstanceIdentity(t *testing.T) {
+	const name = "cats-rent-0123456789abcdef0123456789abcdef-01"
+	for _, tc := range []struct {
+		name, project, resource string
+		want                    bool
+	}{
+		{name, "pilot", "bill", true},
+		{"cats-rent-other", "pilot", "bill", false},
+		{name, "other-project", "bill", false},
+		{name, "pilot", "different-bill", false},
+	} {
+		calls := 0
+		client := Client{cfg: Config{RegionID: "region", ProjectID: "pilot"}}
+		client.run = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+			calls++
+			var value any
+			switch {
+			case slices.Contains(args, "QueryEcsOrderUuid") && slices.Contains(args, "master-order"):
+				value = map[string]any{"instanceIDList": []string{"instance"}}
+			case slices.Contains(args, "ListEcsInstances") && slices.Contains(args, "--instanceIDList") && slices.Contains(args, "instance") && slices.Contains(args, "pilot"):
+				value = map[string]any{"results": []map[string]string{{"instanceID": "instance", "instanceName": tc.name, "projectID": tc.project, "resourceID": tc.resource}}, "totalCount": 1}
+			default:
+				t.Fatalf("unexpected lookup: %v", args)
+			}
+			return []byte(jsonArg(map[string]any{"statusCode": 800, "returnObj": value})), nil, nil
+		}
+		got, err := client.FindByOrder(t.Context(), name, Order{ID: "master-order", ResourceID: "bill"})
+		if calls != 2 || (err == nil) != tc.want || tc.want && got.ID != "instance" || !tc.want && got.ID != "" {
+			t.Fatalf("FindByOrder(%+v) = %+v, %v (%d calls)", tc, got, err, calls)
+		}
+	}
+}
+
 func TestBillRequiresEvidenceForEveryResourceAcrossCSTCycles(t *testing.T) {
 	machine := Machine{ID: "ecs", ResourceID: "ecs-billing", EIPID: "eip", EIPResourceID: "eip-billing", ProjectID: "pilot",
 		Disks: []Disk{{ID: "system", Packaged: true}, {ID: "data", ResourceID: "data-billing"}}}

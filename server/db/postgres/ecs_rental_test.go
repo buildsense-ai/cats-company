@@ -10,6 +10,53 @@ import (
 	"github.com/openchat/openchat/server/store"
 )
 
+func TestPostgresECSRentalCreateIntentRetainsAndFencesClaim(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	uid := createCreditTopupTestUser(t, db, "ecs-create-intent")
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 100, "topup:ecs-create-intent")
+	quote := store.ECSRental{ID: "ecs_create_intent", UID: uid, MaxUnits: store.ModelCreditUnitsPerCredit,
+		MachineCount: 2, CreatedAt: now, ExpiresAt: now.Add(time.Minute),
+		Document: json.RawMessage(`{"machines":[{"state":"prepared"},{"state":"prepared"}]}`)}
+	if err := db.CreateECSRentalQuote(ctx, quote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ConfirmECSRental(ctx, uid, quote.ID, quote.MaxUnits, now); err != nil {
+		t.Fatal(err)
+	}
+	rental, err := db.ClaimECSRental(ctx, now, time.Minute)
+	if err != nil || rental == nil {
+		t.Fatalf("claim = %+v, %v", rental, err)
+	}
+	intent := json.RawMessage(`{"state":"creating","create_uncertain":true}`)
+	if err := db.SaveECSRentalCreateIntent(ctx, *rental, 0, intent); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveECSRentalCreateIntent(ctx, *rental, 0, intent); !errors.Is(err, store.ErrComputeTaskConflict) {
+		t.Fatalf("replayed create intent = %v", err)
+	}
+	if other, err := db.ClaimECSRental(ctx, now, time.Minute); err != nil || other != nil {
+		t.Fatalf("checkpoint did not retain the claim: %+v, %v", other, err)
+	}
+	got, err := db.GetECSRental(ctx, uid, quote.ID)
+	if err != nil || got == nil {
+		t.Fatalf("read saved create intent: %+v, %v", got, err)
+	}
+	var document struct{ Machines []map[string]any }
+	if err := json.Unmarshal(got.Document, &document); err != nil || len(document.Machines) != 2 ||
+		document.Machines[0]["state"] != "creating" || document.Machines[1]["state"] != "prepared" {
+		t.Fatalf("expected only the chosen machine to be saved: %s, %v", got.Document, err)
+	}
+	second := 1
+	if _, err := db.RequestECSRentalRelease(ctx, uid, quote.ID, &second, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveECSRentalCreateIntent(ctx, *rental, second, intent); !errors.Is(err, store.ErrComputeTaskConflict) {
+		t.Fatalf("release must fence the pending create intent: %v", err)
+	}
+}
+
 func TestPostgresECSRentalReleaseFencesCheckpointAndSettlement(t *testing.T) {
 	db := newComputeTaskTestAdapter(t)
 	ctx := context.Background()

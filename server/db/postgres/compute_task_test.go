@@ -447,6 +447,88 @@ func TestPostgresComputeTaskExpiryAndLeaseFence(t *testing.T) {
 		t.Fatalf("a failed run must keep its zero charge: %#v %v", failed, err)
 	}
 }
+
+func TestPostgresComputeTaskStallRecoveryPreservesCloudIntent(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	confirmed := now.Add(-time.Hour)
+	cutoff := now.Add(-30 * time.Minute)
+	uid := createCreditTopupTestUser(t, db, "compute-stall-recovery")
+	unit := store.ModelCreditUnitsPerCredit
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 1000, "topup:stall-recovery")
+
+	cases := []struct {
+		state, progress string
+		admitted        int
+	}{
+		{store.ComputeTaskActive, `{"phase":"prepare","queue_name":"safe-queue"}`, 1},
+		{store.ComputeTaskActive, `{"phase":"expand_intent","queue_id":"queue-1"}`, 1},
+		{store.ComputeTaskQueued, `{"phase":"expand_sent","queue_id":"legacy-queue","expand_operation":"receipt"}`, 0},
+		{store.ComputeTaskQueued, `{}`, 0},
+	}
+	ids := make([]string, len(cases))
+	for i, tc := range cases {
+		id := fmt.Sprintf("hpc_%032x", i+1)
+		ids[i] = id
+		quote := testComputeTaskQuote(id, 60*unit)
+		if err := db.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
+			t.Fatal(err)
+		}
+		at := confirmed
+		if i == len(cases)-1 {
+			at = now
+		}
+		if _, err := db.ConfirmComputeTask(ctx, uid, id, quote.MaxUnits, at); err != nil {
+			t.Fatal(err)
+		}
+		lease := ""
+		var deadline *time.Time
+		if tc.state == store.ComputeTaskActive {
+			lease, deadline = id, &confirmed
+		}
+		if _, err := db.db.ExecContext(ctx, `UPDATE compute_tasks SET state = $2, progress = $3::jsonb,
+			admitted_nodes = $4, updated_at = $5, lease = $6, lease_expires_at = $7 WHERE quote_id = $1`,
+			id, tc.state, tc.progress, tc.admitted, confirmed, lease, deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []bool{true, false} {
+		if got, err := db.RequeueStalledComputeTask(ctx, ids[i], cutoff, now); err != nil || got != want {
+			t.Fatalf("requeue %s = %t, %v; want %t", ids[i], got, err, want)
+		}
+	}
+	for _, id := range ids[2:] {
+		if changed, err := db.expireQueuedComputeTask(ctx, id, cutoff, now); err != nil || changed {
+			t.Fatalf("locked expiry of %s = %t, %v", id, changed, err)
+		}
+	}
+	if count, err := db.ExpireQueuedComputeTasks(ctx, cutoff, 10); err != nil || count != 1 {
+		t.Fatalf("expire safe requeue = %d, %v; want one refund", count, err)
+	}
+	if count, err := db.ExpireQueuedComputeTasks(ctx, cutoff, 10); err != nil || count != 0 {
+		t.Fatalf("expire replay = %d, %v", count, err)
+	}
+	if got := computeTaskAccount(t, db, uid).PaidUnits; got != 820*unit {
+		t.Fatalf("paid balance = %d; want exactly one returned hold", got)
+	}
+
+	policy := store.ComputeTaskAdmissionPolicy{MaxTotalNodes: 1, MaxConcurrentTasks: 1, MaxUserTasks: 1}
+	for i, wantID := range []string{ids[2], ids[1]} {
+		lease := fmt.Sprintf("hpc_%032x", 101+i)
+		claimed, err := db.ClaimComputeTaskWithPolicy(ctx, lease, now, now.Add(time.Minute), policy)
+		if err != nil || claimed == nil || claimed.ID != wantID || claimed.Progress.QueueID == "" {
+			t.Fatalf("recovery claim %s = %+v, %v", wantID, claimed, err)
+		}
+		if i == 0 && claimed.Progress.ExpandOperation != "receipt" {
+			t.Fatal("recovery claim lost the expansion receipt")
+		}
+	}
+	if claimed, err := db.ClaimComputeTaskWithPolicy(ctx, "hpc_ffffffffffffffffffffffffffffffff", now, now.Add(time.Minute), policy); err != nil || claimed != nil {
+		t.Fatalf("ordinary claim exceeded capacity during recovery: %+v, %v", claimed, err)
+	}
+}
+
 func TestPostgresComputeTaskAdmissionLimits(t *testing.T) {
 	db := newComputeTaskTestAdapter(t)
 	ctx := context.Background()

@@ -189,6 +189,31 @@ func (a *Adapter) ClaimECSRental(ctx context.Context, now time.Time, lease time.
 	return r, nil
 }
 
+func (a *Adapter) SaveECSRentalCreateIntent(ctx context.Context, r store.ECSRental, index int, machine json.RawMessage) error {
+	if r.LeaseID == "" || index < 0 || index >= r.MachineCount || !json.Valid(machine) {
+		return store.ErrComputeTaskConflict
+	}
+	// Only persist this machine. Other phase changes (and their receipts) are
+	// committed together by SaveECSRental at the end of the worker pass.
+	result, err := a.db.ExecContext(ctx, `
+		UPDATE ecs_rentals
+		SET document = jsonb_set(document, ARRAY['machines', $3::int::text], $4::jsonb, false)
+		WHERE id = $1 AND lease_id = $2 AND lease_expires_at > clock_timestamp()
+		  AND release_mask = $5 AND (document #>> ARRAY['machines', $3::int::text, 'state']) = 'prepared'`,
+		r.ID, r.LeaseID, index, string(machine), int64(r.ReleaseMask))
+	if err != nil {
+		return fmt.Errorf("save ECS rental create intent: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("save ECS rental create intent: %w", err)
+	}
+	if updated != 1 {
+		return store.ErrComputeTaskConflict
+	}
+	return nil
+}
+
 func (a *Adapter) SaveECSRental(ctx context.Context, r store.ECSRental, next time.Time, receipts []store.ComputeTaskReceipt) error {
 	if r.LeaseID == "" || !validECSRentalDocument(r.Document) || r.ChargedUnits < 0 {
 		return store.ErrComputeTaskConflict
