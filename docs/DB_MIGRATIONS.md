@@ -55,7 +55,7 @@ export CATS_MIGRATION_DATABASE_URL='postgres://USER:PASSWORD@HOST:5432/DB?sslmod
 
 1. 添加一对唯一编号的 `up` / `down` 文件（沿用本仓库现有编号序列，如 `000019_agent_artifact_tags`）。
 2. 在 `CreateSchema()` 中添加对应的幂等 DDL，migration 文件中的 DDL 要与之一致。
-3. 把同一条回填语句加进启动路径，放在它读取的表和列之后。MySQL 没有 migration 通道（`scripts/db-migrate.sh` 只支持 PostgreSQL），启动路径是它唯一的执行点（先例：`artifact_app_metadata.owner_uid`，mysql `000064` / postgres `000091`）。
+3. 把同一条回填语句加进启动路径，放在它读取的表和列之后。MySQL 没有 migration 通道（`scripts/db-migrate.sh` 只支持 PostgreSQL），启动路径是它唯一的执行点（先例：`artifact_app_metadata.owner_uid`，mysql `000064` / postgres `000100`）。
 4. 加一条测试，按顺序断言这些语句都在启动列表里，并比对它与 migration 的语句（`server/db/postgres/artifact_app_metadata_test.go` 的 `...StartupOrder` 是现成写法；没有这一步，"语句一致"只是一句注释）。
 5. 生产执行前仍需备份，先记录 `version` / `dirty`，再执行 `up`。
 

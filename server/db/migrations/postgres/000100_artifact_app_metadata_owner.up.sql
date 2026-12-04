@@ -1,4 +1,6 @@
--- 000091_artifact_app_metadata_owner (up)
+-- 000100_artifact_app_metadata_owner (up)
+-- 编号说明：这条迁移从 000081 起被主线占用了四次（000088、000090、000091），
+-- 跳到 000100 留出余量；golang-migrate 只要求版本唯一，不要求连续。
 -- artifact 元数据归属从 bot（agent_uid）改成用户（owner_uid）：
 --   owner_uid = 用户账号，权限判定与元数据存取都按它；
 --   agent_uid = 首次发布者，只做溯源，之后不再改写（D2/§9.5）。
