@@ -35,36 +35,58 @@ CREATE TABLE IF NOT EXISTS user_referral_codes (
 const userReferralTrialDuration = 72 * time.Hour
 const userReferralTrialUnits = store.UserReferralTrialCredits * store.ModelCreditUnitsPerCredit
 
+// The V0 entitlement survives deletion of the original inviter and the end of the trial.
+// A fulfilled V1–V3 cash purchase restores sharing, including for existing unused codes.
+const userReferralInviterEligible = `u.state = 0 AND u.account_type = 'human' AND (
+	NOT EXISTS (
+		SELECT 1 FROM commercial_entitlements e JOIN commercial_plans p ON p.id = e.plan_id
+		WHERE e.uid = u.id AND p.slug = $2
+	) OR EXISTS (
+		SELECT 1 FROM commercial_orders o JOIN commercial_plans p ON p.id = o.plan_id
+		WHERE o.uid = u.id AND o.channel = 'alipay_page' AND o.kind = 'plan' AND o.amount_fen > 0
+		  AND o.status = 'fulfilled' AND o.fulfilled_at IS NOT NULL
+		  AND COALESCE(o.plan_tier_snapshot, p.plan_tier) BETWEEN 1 AND 3
+	)
+)`
+
 func (a *Adapter) GetUserReferrals(uid int64) (*store.UserReferralStatus, error) {
-	rows, err := a.db.Query(`SELECT code, redeemed_at IS NOT NULL, reward_units
-		FROM user_referral_codes WHERE inviter_uid = $1 ORDER BY slot`, uid)
+	rows, err := a.db.Query(`WITH owner AS MATERIALIZED (
+		SELECT u.id, (`+userReferralInviterEligible+`) AS can_invite FROM users u WHERE u.id = $1
+	)
+	SELECT owner.can_invite, incoming.trial_expires_at, incoming.onboarding_claimed_at IS NOT NULL,
+		outgoing.code, outgoing.redeemed_at IS NOT NULL, COALESCE(outgoing.reward_units, 0)
+	FROM owner
+	LEFT JOIN user_referral_codes incoming ON incoming.invitee_uid = owner.id
+	LEFT JOIN user_referral_codes outgoing ON owner.can_invite AND outgoing.inviter_uid = owner.id
+	ORDER BY outgoing.slot`, uid, store.UserReferralPlanSlug)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	status := &store.UserReferralStatus{Limit: store.UserReferralLimit, Codes: []store.UserReferralCode{}}
+	status := &store.UserReferralStatus{Codes: []store.UserReferralCode{}}
 	for rows.Next() {
+		var expiry sql.NullTime
+		var claimed bool
+		var value sql.NullString
 		var code store.UserReferralCode
 		var units int64
-		if err := rows.Scan(&code.Code, &code.Redeemed, &units); err != nil {
+		if err := rows.Scan(&status.CanInvite, &expiry, &claimed, &value, &code.Redeemed, &units); err != nil {
 			return nil, err
 		}
-		code.RewardCredits = float64(units) / float64(store.ModelCreditUnitsPerCredit)
-		status.Codes = append(status.Codes, code)
+		if expiry.Valid && status.Trial == nil {
+			status.Trial = &store.UserReferralTrial{ExpiresAt: expiry.Time, OnboardingClaimed: claimed}
+		}
+		if value.Valid {
+			code.Code = value.String
+			code.RewardCredits = float64(units) / float64(store.ModelCreditUnitsPerCredit)
+			status.Codes = append(status.Codes, code)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var trial store.UserReferralTrial
-	err = a.db.QueryRow(`SELECT c.trial_expires_at, c.onboarding_claimed_at IS NOT NULL,
-		c.onboarding_claimed_at IS NULL AND c.trial_expires_at > CURRENT_TIMESTAMP
-		AND BTRIM(u.display_name) <> ''
-		FROM user_referral_codes c JOIN users u ON u.id = c.invitee_uid
-		WHERE c.invitee_uid = $1`, uid).Scan(&trial.ExpiresAt, &trial.OnboardingClaimed, &trial.OnboardingEligible)
-	if err == nil {
-		status.Trial = &trial
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+	if status.CanInvite {
+		status.Limit = store.UserReferralLimit
 	}
 	return status, nil
 }
@@ -81,7 +103,8 @@ func (a *Adapter) CreateUserReferralCode(uid int64) error {
 	}
 	defer tx.Rollback()
 	var owner int64
-	err = tx.QueryRow(`SELECT id FROM users WHERE id = $1 AND state = 0 AND account_type = 'human' FOR UPDATE`, uid).Scan(&owner)
+	err = tx.QueryRow(`SELECT u.id FROM users u WHERE u.id = $1 AND `+userReferralInviterEligible+`
+		FOR UPDATE OF u`, uid, store.UserReferralPlanSlug).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.ErrUserReferralUnavailable
 	}
@@ -105,8 +128,8 @@ func (a *Adapter) UserReferralCodeExists(code string) (bool, error) {
 	var available bool
 	err := a.db.QueryRow(`SELECT EXISTS (
 		SELECT 1 FROM user_referral_codes c JOIN users u ON u.id = c.inviter_uid
-		WHERE c.code = $1 AND c.redeemed_at IS NULL AND u.state = 0 AND u.account_type = 'human'
-	)`, code).Scan(&available)
+		WHERE c.code = $1 AND c.redeemed_at IS NULL AND `+userReferralInviterEligible+`
+	)`, code, store.UserReferralPlanSlug).Scan(&available)
 	return available, err
 }
 
@@ -120,8 +143,8 @@ func (a *Adapter) CreateUserWithReferral(user *types.User, code string) (int64, 
 	var startsAt time.Time
 	err = tx.QueryRow(`SELECT CURRENT_TIMESTAMP
 		FROM user_referral_codes c JOIN users u ON u.id = c.inviter_uid
-		WHERE c.code = $1 AND c.redeemed_at IS NULL AND u.state = 0 AND u.account_type = 'human'
-		FOR UPDATE OF c`, code).Scan(&startsAt)
+		WHERE c.code = $1 AND c.redeemed_at IS NULL AND `+userReferralInviterEligible+`
+		FOR UPDATE OF c`, code, store.UserReferralPlanSlug).Scan(&startsAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, store.ErrUserReferralUnavailable
 	}
@@ -175,48 +198,6 @@ func ensureUserReferralTrialPlan(tx *sql.Tx) (int64, error) {
 	err = tx.QueryRow(`SELECT id FROM commercial_plans WHERE slug = $1 AND state = 0 AND archived_at IS NULL
 		AND price_fen = 0 AND sale_state = 'hidden' AND plan_tier = 0 AND duration_days = 3`, store.UserReferralPlanSlug).Scan(&id)
 	return id, err
-}
-
-func (a *Adapter) ClaimUserReferralOnboarding(uid int64) error {
-	ctx := context.Background()
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// Payment fulfillment takes the buyer's account lock before recording conversion.
-	if _, exists, err := readModelCreditAccountForUpdate(ctx, tx, uid); err != nil {
-		return err
-	} else if !exists {
-		return store.ErrUserReferralOnboarding
-	}
-	var claimed bool
-	var eligible bool
-	var now time.Time
-	err = tx.QueryRow(`SELECT c.onboarding_claimed_at IS NOT NULL,
-		c.trial_expires_at > CURRENT_TIMESTAMP AND BTRIM(u.display_name) <> '', CURRENT_TIMESTAMP
-		FROM user_referral_codes c JOIN users u ON u.id = c.invitee_uid
-		WHERE c.invitee_uid = $1 FOR UPDATE OF c`, uid).Scan(&claimed, &eligible, &now)
-	if errors.Is(err, sql.ErrNoRows) {
-		return store.ErrUserReferralOnboarding
-	}
-	if err != nil {
-		return err
-	}
-	if claimed {
-		return nil
-	}
-	if !eligible {
-		return store.ErrUserReferralOnboarding
-	}
-	key := fmt.Sprintf("%s:user-referral:onboarding:%d", store.ModelCreditEventGrant, uid)
-	if err := grantModelGiftCredit(ctx, tx, uid, key, store.UserReferralOnboardingCredits*store.ModelCreditUnitsPerCredit, now); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE user_referral_codes SET onboarding_claimed_at = $2 WHERE invitee_uid = $1`, uid, now); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func rewardUserReferral(tx *sql.Tx, order *types.CommercialOrder, tier int, now time.Time) error {

@@ -8,10 +8,9 @@ import (
 )
 
 const (
-	UserReferralLimit             = 5
-	UserReferralPlanSlug          = "catsco-v0-referral"
-	UserReferralTrialCredits      = 400
-	UserReferralOnboardingCredits = 400
+	UserReferralLimit        = 5
+	UserReferralPlanSlug     = "catsco-v0-referral"
+	UserReferralTrialCredits = 400
 )
 
 var (
@@ -33,9 +32,10 @@ type UserReferralTrial struct {
 }
 
 type UserReferralStatus struct {
-	Limit int                `json:"limit"`
-	Codes []UserReferralCode `json:"codes"`
-	Trial *UserReferralTrial `json:"trial,omitempty"`
+	CanInvite bool               `json:"can_invite"`
+	Limit     int                `json:"limit"`
+	Codes     []UserReferralCode `json:"codes"`
+	Trial     *UserReferralTrial `json:"trial,omitempty"`
 }
 
 type UserReferralStore interface {
@@ -43,5 +43,4 @@ type UserReferralStore interface {
 	CreateUserReferralCode(uid int64) error
 	UserReferralCodeExists(code string) (bool, error)
 	CreateUserWithReferral(user *types.User, code string) (int64, error)
-	ClaimUserReferralOnboarding(uid int64) error
 }

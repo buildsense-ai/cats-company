@@ -38,15 +38,17 @@ func (h *UserHandler) HandleUserReferrals(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "referral service unavailable"})
 		return
 	}
+	// Keep returning a conflict to clients that still offer the retired bonus.
+	if r.URL.Path == "/api/user-referrals/onboarding" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": store.ErrUserReferralOnboarding.Error()})
+		return
+	}
 	var err error
-	switch r.URL.Path {
-	case "/api/user-referrals/codes":
+	if r.URL.Path == "/api/user-referrals/codes" {
 		err = referrals.CreateUserReferralCode(uid)
-	case "/api/user-referrals/onboarding":
-		err = referrals.ClaimUserReferralOnboarding(uid)
 	}
 	switch {
-	case errors.Is(err, store.ErrUserReferralLimit), errors.Is(err, store.ErrUserReferralOnboarding):
+	case errors.Is(err, store.ErrUserReferralLimit):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	case errors.Is(err, store.ErrUserReferralUnavailable):

@@ -46,7 +46,7 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 		}
 	}
 	status, err := db.GetUserReferrals(inviter)
-	if err != nil || created != store.UserReferralLimit || len(status.Codes) != store.UserReferralLimit {
+	if err != nil || !status.CanInvite || created != store.UserReferralLimit || len(status.Codes) != store.UserReferralLimit {
 		t.Fatalf("create referrals: created=%d status=%+v err=%v", created, status, err)
 	}
 
@@ -89,7 +89,8 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 		t.Fatal("neither registration redeemed the code")
 	}
 	trial, err := db.GetUserReferrals(invitee)
-	if err != nil || trial.Trial == nil || trial.Trial.OnboardingEligible || trial.Trial.OnboardingClaimed {
+	if err != nil || trial.CanInvite || trial.Limit != 0 || len(trial.Codes) != 0 ||
+		trial.Trial == nil || trial.Trial.OnboardingEligible || trial.Trial.OnboardingClaimed {
 		t.Fatalf("new invitee trial: status=%+v err=%v", trial, err)
 	}
 	var start, expiry time.Time
@@ -119,11 +120,26 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 	if _, err := db.ClaimCommercialTrial(inviter, store.UserReferralPlanSlug); err == nil {
 		t.Fatal("referral trial could be claimed without a code")
 	}
-	if err := db.ClaimUserReferralOnboarding(invitee); !errors.Is(err, store.ErrUserReferralOnboarding) {
-		t.Fatalf("claim before completing profile: %v", err)
+	assertCannotInvite := func(uid int64) {
+		t.Helper()
+		status, err := db.GetUserReferrals(uid)
+		if err != nil || status.CanInvite || status.Limit != 0 || len(status.Codes) != 0 {
+			t.Fatalf("V0 account can see invitations: status=%+v err=%v", status, err)
+		}
+		if err := db.CreateUserReferralCode(uid); !errors.Is(err, store.ErrUserReferralUnavailable) {
+			t.Fatalf("V0 account can create invitations: %v", err)
+		}
 	}
-	if err := db.UpdateUserDisplayName(invitee, "Referral tester"); err != nil {
+	const legacyCode = "V0LEGACYCODE"
+	if _, err := db.db.Exec(`INSERT INTO user_referral_codes(code, inviter_uid, slot) VALUES ($1, $2, 1)`, legacyCode, invitee); err != nil {
 		t.Fatal(err)
+	}
+	assertCannotInvite(invitee)
+	if available, err := db.UserReferralCodeExists(legacyCode); err != nil || available {
+		t.Fatalf("V0 account's legacy code is available: %v, %v", available, err)
+	}
+	if _, err := db.CreateUserWithReferral(newUser("referral-blocked"), legacyCode); !errors.Is(err, store.ErrUserReferralUnavailable) {
+		t.Fatalf("V0 account's legacy code could be redeemed: %v", err)
 	}
 	// Commercial codes remain free to use these names. Their grants are
 	// independent of profile completion and referral conversion.
@@ -144,13 +160,8 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 	}
 	seedInviteGift(invitee, "REFERRAL-ONBOARDING")
 	seedInviteGift(inviter, fmt.Sprintf("REFERRAL-CONVERSION-%d", invitee))
-	for range 2 {
-		if err := db.ClaimUserReferralOnboarding(invitee); err != nil {
-			t.Fatal(err)
-		}
-	}
 	account := creditSubscriptionAccount(t, db, ctx, invitee)
-	if account.MonthlyUnits != userReferralTrialUnits || account.GiftUnits != existingGift+store.UserReferralOnboardingCredits*store.ModelCreditUnitsPerCredit {
+	if account.MonthlyUnits != userReferralTrialUnits || account.GiftUnits != existingGift {
 		t.Fatalf("invitee balance: %+v", account)
 	}
 
@@ -196,6 +207,19 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 	if account := creditSubscriptionAccount(t, db, ctx, inviter); account.GiftUnits != existingGift+paidUnits/10 {
 		t.Fatalf("first fulfilled purchase did not award the original plan tier: %+v", account)
 	}
+	if err := db.CreateUserReferralCode(invitee); err != nil {
+		t.Fatalf("converted account could not create an invitation: %v", err)
+	}
+	converted, err := db.GetUserReferrals(invitee)
+	if err != nil || !converted.CanInvite || converted.Limit != store.UserReferralLimit || len(converted.Codes) != 2 || converted.Codes[0].Code != legacyCode {
+		t.Fatalf("converted account lost invitations: status=%+v err=%v", converted, err)
+	}
+	if available, err := db.UserReferralCodeExists(legacyCode); err != nil || !available {
+		t.Fatalf("legacy code is unavailable after conversion: %v, %v", available, err)
+	}
+	if _, err := db.CreateUserWithReferral(newUser("referral-after-conversion"), legacyCode); err != nil {
+		t.Fatalf("redeem legacy code after conversion: %v", err)
+	}
 	if _, err := db.db.Exec(`UPDATE commercial_plans SET plan_tier = 1 WHERE id = $1`, planID); err != nil {
 		t.Fatal(err)
 	}
@@ -228,9 +252,6 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 	if _, err := db.db.Exec(`UPDATE user_referral_codes SET trial_expires_at = CURRENT_TIMESTAMP WHERE invitee_uid = $1`, expired); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ClaimUserReferralOnboarding(expired); !errors.Is(err, store.ErrUserReferralOnboarding) {
-		t.Fatalf("expired trial claim: %v", err)
-	}
 	if _, err := db.db.Exec(`UPDATE commercial_entitlements SET starts_at = CURRENT_TIMESTAMP - INTERVAL '73 hours',
 		expires_at = CURRENT_TIMESTAMP - INTERVAL '1 hour' WHERE uid = $1 AND plan_id =
 		(SELECT id FROM commercial_plans WHERE slug = $2)`, expired, store.UserReferralPlanSlug); err != nil {
@@ -239,7 +260,9 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 	if enabled, tier, units, err := db.GetModelCreditEligibility(ctx, expired); err != nil || !enabled || tier != 0 || units != 0 {
 		t.Fatalf("expired trial model eligibility: enabled=%v tier=%d units=%d err=%v", enabled, tier, units, err)
 	}
+	assertCannotInvite(expired)
 	createAndFulfillCommercialTestOrder(t, db, expired, planID, "REFERRALGRAY", "referral-gray-order", "referral-gray-event")
+	assertCannotInvite(expired)
 	status, err = db.GetUserReferrals(inviter)
 	if err != nil || status.Codes[1].RewardCredits != 0 {
 		t.Fatalf("test payment issued a conversion reward: %+v err=%v", status, err)
@@ -255,4 +278,10 @@ func TestPostgresUserReferralLifecycle(t *testing.T) {
 	if available, err := db.UserReferralCodeExists(deletedCode); err != nil || available {
 		t.Fatalf("deleted account's code was recycled: available=%v err=%v", available, err)
 	}
+
+	if _, err := db.db.Exec(`DELETE FROM users WHERE id = $1`, inviter); err != nil {
+		t.Fatal(err)
+	}
+	// The incoming code is gone, but the original V0 entitlement still blocks sharing.
+	assertCannotInvite(expired)
 }

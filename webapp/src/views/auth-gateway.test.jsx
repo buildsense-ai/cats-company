@@ -184,9 +184,8 @@ describe('AuthGateway login', () => {
     await renderPath(search ? '/' : '/register');
     const referralInput = () => container.querySelector('input[name="referralCode"]');
     expect(referralInput().value).toBe(search ? 'FRIEND+123' : '');
-    expect(container.textContent).toContain('3 天 DeepSeek Flash 试用');
-    expect(container.textContent).toContain('400 试用积分');
-    expect(container.textContent).toContain('再领取 400 积分');
+    expect(container.textContent).toContain('使用好友邀请码注册，可获得 3 天 DeepSeek Flash 试用，含 400 试用积分。');
+    expect(container.textContent).not.toContain('再领取 400 积分');
     if (search) expect(mocks.navigateBrowserPath).toHaveBeenCalledWith(`/register${search}`, { replace: true });
     if (edit !== undefined) {
       await act(async () => setInputValue('好友邀请码（可选）', edit));

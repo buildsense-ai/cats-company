@@ -8,7 +8,6 @@ vi.mock('../api', () => ({
     uploadFile: vi.fn(),
     getUserReferrals: vi.fn(),
     createUserReferralCode: vi.fn(),
-    claimUserReferralOnboarding: vi.fn(),
   },
 }));
 
@@ -171,8 +170,8 @@ describe('ProfileEditor settings', () => {
   it('creates one-time codes on desktop and shares only an unused code on the app origin', async () => {
     const used = { code: 'USED-123', redeemed: true, reward_credits: 1600 };
     const unused = { code: 'FRIEND+123', redeemed: false };
-    api.getUserReferrals.mockResolvedValueOnce({ limit: 2, codes: [used] });
-    api.createUserReferralCode.mockResolvedValueOnce({ limit: 2, codes: [used, unused] });
+    api.getUserReferrals.mockResolvedValueOnce({ can_invite: true, limit: 2, codes: [used] });
+    api.createUserReferralCode.mockResolvedValueOnce({ can_invite: true, limit: 2, codes: [used, unused] });
     const writeText = vi.fn().mockResolvedValueOnce().mockRejectedValueOnce(new Error('clipboard denied'));
     const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -187,7 +186,7 @@ describe('ProfileEditor settings', () => {
       const panel = referralSection.querySelector('#profile-referrals');
       const title = referralSection.querySelector(`#${entry.getAttribute('aria-labelledby')}`);
       expect(title.textContent).toBe('邀请好友');
-      expect(entry.textContent).toBe('分享一次性邀请码或注册链接。');
+      expect(entry.textContent).toBe('查看邀请资格和邀请码。');
       expect(panel.textContent).toBe('');
       await act(async () => entry.click());
       expect(entry.getAttribute('aria-expanded')).toBe('true');
@@ -217,14 +216,9 @@ describe('ProfileEditor settings', () => {
     }
   });
 
-  it('uses the mobile referrals pane and claims credits once the saved profile is eligible', async () => {
-    const trial = { expires_at: '2099-09-20T08:30:00Z', onboarding_claimed: false };
-    api.getUserReferrals
-      .mockResolvedValueOnce({ limit: 5, codes: [], trial: { ...trial, onboarding_eligible: false } })
-      .mockResolvedValueOnce({ limit: 5, codes: [], trial: { ...trial, onboarding_eligible: true } });
-    api.claimUserReferralOnboarding.mockResolvedValueOnce({
-      limit: 5, codes: [], trial: { ...trial, onboarding_claimed: true, onboarding_eligible: false },
-    });
+  it('keeps the mobile trial invite pane read-only before and after saving the profile', async () => {
+    const trial = { expires_at: '2099-09-20T08:30:00Z', onboarding_eligible: true };
+    api.getUserReferrals.mockResolvedValue({ can_invite: false, limit: 0, codes: [], trial });
     api.updateMe.mockResolvedValueOnce({ uid: 7, display_name: 'Bruce' });
     await renderEditor();
     const home = container.querySelector('.oc-profile-mobile-home');
@@ -232,7 +226,8 @@ describe('ProfileEditor settings', () => {
     await act(async () => findButton('邀请好友', home).click());
     expect(dialog.dataset.mobilePane).toBe('referrals');
     expect(container.querySelector('.oc-profile-mobile-page-header strong').textContent).toBe('邀请好友');
-    expect(container.textContent).toContain('保存个人资料后可领取 400 积分');
+    expect(container.textContent).toContain('购买 V1、V2 或 V3 套餐后可邀请好友。');
+    expect(findButton('生成邀请码')).toBeUndefined();
     expect(findButton('领取 400 积分')).toBeUndefined();
     await act(async () => container.querySelector('[aria-label="返回设置"]').click());
     expect(dialog.dataset.mobilePane).toBe('home');
@@ -241,31 +236,27 @@ describe('ProfileEditor settings', () => {
     expect(api.updateMe).toHaveBeenCalledOnce();
     await act(async () => container.querySelector('[aria-label="返回设置"]').click());
     await act(async () => findButton('邀请好友', home).click());
-    await act(async () => findButton('领取 400 积分').click());
-    expect(api.claimUserReferralOnboarding).toHaveBeenCalledOnce();
-    expect(container.querySelector('[role="status"]').textContent).toBe('已领取 400 积分。');
+    expect(container.textContent).toContain('购买 V1、V2 或 V3 套餐后可邀请好友。');
     expect(findButton('领取 400 积分')).toBeUndefined();
+    expect(findButton('生成邀请码')).toBeUndefined();
+    expect(findButton('复制链接')).toBeUndefined();
   });
 
-  it.each([
-    ['生成邀请码', 'createUserReferralCode', '已达到邀请码生成上限'],
-    ['领取 400 积分', 'claimUserReferralOnboarding', '当前无法领取邀请积分'],
-  ])('reports a conflict when attempting %s and reloads referral state', async (action, method, message) => {
-    const trial = { expires_at: '2099-09-20T08:30:00Z', onboarding_claimed: false, onboarding_eligible: true };
+  it('reports a code limit conflict and reloads referral state', async () => {
     api.getUserReferrals.mockRejectedValueOnce(new Error('网络暂不可用'))
-      .mockResolvedValueOnce({ limit: 1, codes: [], trial })
+      .mockResolvedValueOnce({ can_invite: true, limit: 1, codes: [] })
       .mockResolvedValueOnce({
+        can_invite: true,
         limit: 1,
         codes: [{ code: 'ALREADY-CREATED', redeemed: false }],
-        trial: { ...trial, onboarding_eligible: false },
       });
-    api[method].mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
+    api.createUserReferralCode.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
     await renderEditor();
     await act(async () => container.querySelector('.oc-referrals-entry button').click());
     expect(container.querySelector('[role="alert"]').textContent).toContain('网络暂不可用');
     await act(async () => findButton('重试').click());
-    await act(async () => findButton(action).click());
-    expect(container.querySelector('[role="alert"]').textContent).toContain(message);
+    await act(async () => findButton('生成邀请码').click());
+    expect(container.querySelector('[role="alert"]').textContent).toContain('已达到邀请码生成上限');
     expect(api.getUserReferrals).toHaveBeenCalledTimes(3);
     expect(findButton('生成邀请码').disabled).toBe(true);
     expect(findButton('领取 400 积分')).toBeUndefined();

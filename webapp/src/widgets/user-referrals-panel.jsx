@@ -11,7 +11,7 @@ export default function UserReferralsPanel() {
   const [referrals, setReferrals] = useState(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState('');
-  const [pending, setPending] = useState('');
+  const [creating, setCreating] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const [manualLinkCode, setManualLinkCode] = useState('');
 
@@ -31,28 +31,22 @@ export default function UserReferralsPanel() {
     setLoadAttempt((attempt) => attempt + 1);
   };
 
-  const update = async (action) => {
-    if (pending) return;
-    const creating = action === 'create';
-    setPending(action);
+  const createCode = async () => {
+    if (creating) return;
+    setCreating(true);
     setFeedback(null);
     try {
-      const state = await (creating ? api.createUserReferralCode() : api.claimUserReferralOnboarding());
-      setReferrals(state);
-      if (creating) {
-        setFeedback({ tone: 'success', message: t('referrals_created') });
-      } else {
-        window.dispatchEvent(new Event('cc:data-changed'));
-      }
+      setReferrals(await api.createUserReferralCode());
+      setFeedback({ tone: 'success', message: t('referrals_created') });
     } catch (error) {
-      if (error.status === 409) {
-        setFeedback({ tone: 'error', message: t(creating ? 'referrals_limit' : 'referrals_claim_unavailable') });
+      if (error.status === 409 || error.status === 403) {
+        setFeedback({ tone: 'error', message: t(error.status === 409 ? 'referrals_limit' : 'referrals_unavailable') });
         reload();
       } else {
         setFeedback({ tone: 'error', message: error.message || t('error_server') });
       }
     } finally {
-      setPending('');
+      setCreating(false);
     }
   };
 
@@ -67,14 +61,14 @@ export default function UserReferralsPanel() {
     }
   };
 
-  const { codes = [], limit, trial } = referrals || {};
+  const { codes = [], limit, trial, can_invite: canInvite } = referrals || {};
   const trialExpiry = Date.parse(trial?.expires_at);
   const trialExpired = trialExpiry <= Date.now();
 
   return (
     <div className="oc-referrals-panel">
-      <p className="oc-settings-secondary">{t('referrals_rewards')}</p>
-      {trial && (
+      {canInvite && <p className="oc-settings-secondary">{t('referrals_rewards')}</p>}
+      {!canInvite && trial && (
         <div className="oc-referrals-trial">
           <h4 className="oc-settings-section-title">{t('referrals_trial_title')}</h4>
           {Number.isFinite(trialExpiry) && (
@@ -82,19 +76,9 @@ export default function UserReferralsPanel() {
               {t(trialExpired ? 'referrals_trial_expired' : 'referrals_trial_expires', { date: trialDateFormat.format(trialExpiry) })}
             </p>
           )}
-          {trial.onboarding_claimed ? (
-            <p className="oc-settings-secondary" role="status">{t('referrals_claimed')}</p>
-          ) : trial.onboarding_eligible ? (
-            <button type="button" className="oc-btn oc-btn-primary" disabled={Boolean(pending)} onClick={() => update('claim')}>
-              {t(pending === 'claim' ? 'referrals_claiming' : 'referrals_claim')}
-            </button>
-          ) : (
-            <p className="oc-settings-secondary">
-              {t(trialExpired ? 'referrals_claim_unavailable' : 'referrals_claim_save_profile')}
-            </p>
-          )}
         </div>
       )}
+      {referrals && !canInvite && <p className="oc-settings-secondary">{t('referrals_unavailable')}</p>}
       {feedback && <InlineFeedback tone={feedback.tone}>{feedback.message}</InlineFeedback>}
       {loadError && (
         <div className="oc-referrals-actions">
@@ -103,17 +87,17 @@ export default function UserReferralsPanel() {
         </div>
       )}
       {!referrals && !loadError && <p className="oc-settings-secondary" role="status">{t('loading')}</p>}
-      {referrals && (
+      {canInvite && (
         <>
           <div className="oc-referrals-actions">
             <p className="oc-settings-secondary">{t('referrals_count', { count: codes.length, limit })}</p>
             <button
               type="button"
               className="oc-btn oc-btn-default"
-              disabled={Boolean(pending) || codes.length >= limit}
-              onClick={() => update('create')}
+              disabled={creating || codes.length >= limit}
+              onClick={createCode}
             >
-              {t(pending === 'create' ? 'referrals_creating' : 'referrals_create')}
+              {t(creating ? 'referrals_creating' : 'referrals_create')}
             </button>
           </div>
           {codes.length > 0 && (
