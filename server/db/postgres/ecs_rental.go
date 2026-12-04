@@ -1,0 +1,345 @@
+package postgres
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+
+	"github.com/openchat/openchat/server/store"
+)
+
+var _ store.ECSRentalStore = (*Adapter)(nil)
+
+var ecsRentalStoreID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+const ecsRentalColumns = `id, uid, notify_bot_uid, max_units, charged_units, release_mask,
+	machine_count, created_at, expires_at, confirmed_at, state, document, lease_id`
+
+func scanECSRental(row *sql.Row) (*store.ECSRental, error) {
+	var r store.ECSRental
+	var confirmed sql.NullTime
+	if err := row.Scan(&r.ID, &r.UID, &r.NotifyBotUID, &r.MaxUnits, &r.ChargedUnits, &r.ReleaseMask,
+		&r.MachineCount, &r.CreatedAt, &r.ExpiresAt, &confirmed, &r.State, &r.Document, &r.LeaseID); err != nil {
+		return nil, err
+	}
+	r.ConfirmedAt = confirmed.Time
+	return &r, nil
+}
+
+func validECSRentalDocument(raw json.RawMessage) bool {
+	document := bytes.TrimSpace(raw)
+	return len(document) > 0 && document[0] == '{' && json.Valid(document)
+}
+
+func ecsRentalHold(r *store.ECSRental) prepaidResourceHold {
+	return prepaidResourceHold{Label: "ECS rental", UID: r.UID, RequestID: "ecs-rental:" + r.ID, Units: r.MaxUnits}
+}
+
+func (a *Adapter) CreateECSRentalQuote(ctx context.Context, r store.ECSRental) error {
+	if !ecsRentalStoreID.MatchString(r.ID) || r.UID <= 0 || r.NotifyBotUID < 0 || r.MaxUnits <= 0 ||
+		r.MachineCount < 1 || r.MachineCount > store.ECSRentalMaxMachines || r.ExpiresAt.IsZero() ||
+		!validECSRentalDocument(r.Document) {
+		return store.ErrComputeTaskConflict
+	}
+	result, err := a.db.ExecContext(ctx, `
+		INSERT INTO ecs_rentals (id, uid, notify_bot_uid, max_units, machine_count, created_at, expires_at, state, document)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, clock_timestamp()), $7, 'quoted', $8::jsonb)
+		ON CONFLICT (id) DO NOTHING`,
+		r.ID, r.UID, r.NotifyBotUID, r.MaxUnits, r.MachineCount,
+		sql.NullTime{Time: r.CreatedAt, Valid: !r.CreatedAt.IsZero()}, r.ExpiresAt.UTC().Truncate(time.Microsecond), string(r.Document))
+	if err != nil {
+		return fmt.Errorf("create ECS rental quote: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("create ECS rental quote: %w", err)
+	}
+	if inserted == 0 {
+		return store.ErrComputeTaskConflict
+	}
+	return nil
+}
+
+func (a *Adapter) GetECSRental(ctx context.Context, uid int64, id string) (*store.ECSRental, error) {
+	r, err := scanECSRental(a.db.QueryRowContext(ctx, `SELECT `+ecsRentalColumns+` FROM ecs_rentals WHERE id = $1 AND uid = $2`, id, uid))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read ECS rental: %w", err)
+	}
+	r.LeaseID = ""
+	return r, nil
+}
+
+func lockOwnedECSRental(ctx context.Context, tx *sql.Tx, uid int64, id string) (*store.ECSRental, error) {
+	r, err := scanECSRental(tx.QueryRowContext(ctx, `SELECT `+ecsRentalColumns+` FROM ecs_rentals WHERE id = $1 AND uid = $2 FOR UPDATE`, id, uid))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrComputeTaskNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock ECS rental: %w", err)
+	}
+	r.LeaseID = ""
+	return r, nil
+}
+
+func (a *Adapter) ConfirmECSRental(ctx context.Context, uid int64, id string, maxUnits int64, now time.Time) (*store.ECSRental, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin ECS rental confirmation: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Match compute settlement's lock order: rental row before prepaid account.
+	r, err := lockOwnedECSRental(ctx, tx, uid, id)
+	if err != nil {
+		return nil, err
+	}
+	if r.MaxUnits != maxUnits {
+		return nil, store.ErrComputeTaskConflict
+	}
+	if r.State != store.ECSRentalQuoted {
+		return r, nil
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	if !now.Before(r.ExpiresAt) {
+		return nil, store.ErrComputeQuoteExpired
+	}
+	if err := reservePrepaidResourceCredits(ctx, tx, ecsRentalHold(r), now); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE ecs_rentals SET confirmed_at = $2, next_at = $2, state = 'provisioning' WHERE id = $1`, id, now); err != nil {
+		return nil, fmt.Errorf("confirm ECS rental: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit ECS rental confirmation: %w", err)
+	}
+	r.ConfirmedAt = now
+	r.State = store.ECSRentalProvisioning
+	return r, nil
+}
+
+func (a *Adapter) RequestECSRentalRelease(ctx context.Context, uid int64, id string, index *int, now time.Time) (*store.ECSRental, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin ECS rental release request: %w", err)
+	}
+	defer tx.Rollback()
+
+	r, err := lockOwnedECSRental(ctx, tx, uid, id)
+	if err != nil {
+		return nil, err
+	}
+	if r.State == store.ECSRentalQuoted {
+		return nil, store.ErrComputeTaskConflict
+	}
+	mask := (uint64(1) << r.MachineCount) - 1
+	if index != nil {
+		if *index < 0 || *index >= r.MachineCount {
+			return nil, store.ErrComputeTaskConflict
+		}
+		mask = uint64(1) << *index
+	}
+	if r.ReleaseMask&mask == mask || r.State == store.ECSRentalSettled || r.State == store.ECSRentalFailed {
+		return r, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE ecs_rentals SET release_mask = release_mask | $2, next_at = LEAST(next_at, $3)
+		WHERE id = $1`, id, int64(mask), now.UTC()); err != nil {
+		return nil, fmt.Errorf("request ECS rental release: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit ECS rental release request: %w", err)
+	}
+	r.ReleaseMask |= mask
+	return r, nil
+}
+
+func (a *Adapter) ClaimECSRental(ctx context.Context, now time.Time, lease time.Duration) (*store.ECSRental, error) {
+	if lease < time.Microsecond {
+		return nil, store.ErrComputeTaskConflict
+	}
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return nil, fmt.Errorf("generate ECS rental lease: %w", err)
+	}
+	r, err := scanECSRental(a.db.QueryRowContext(ctx, `
+		UPDATE ecs_rentals SET lease_id = $2, lease_expires_at = $3
+		WHERE id = (
+			SELECT id FROM ecs_rentals
+			WHERE next_at <= $1 AND (lease_expires_at IS NULL OR lease_expires_at <= $1)
+			ORDER BY next_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+		)
+		RETURNING `+ecsRentalColumns, now.UTC(), hex.EncodeToString(token[:]), now.Add(lease).UTC()))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("claim ECS rental: %w", err)
+	}
+	return r, nil
+}
+
+func (a *Adapter) SaveECSRental(ctx context.Context, r store.ECSRental, next time.Time, receipts []store.ComputeTaskReceipt) error {
+	if r.LeaseID == "" || !validECSRentalDocument(r.Document) || r.ChargedUnits < 0 {
+		return store.ErrComputeTaskConflict
+	}
+	var terminal bool
+	switch r.State {
+	case store.ECSRentalSettled, store.ECSRentalFailed:
+		terminal = true
+	case store.ECSRentalProvisioning, store.ECSRentalActive, store.ECSRentalReleasing, store.ECSRentalAwaitingBill:
+	default:
+		return store.ErrComputeTaskConflict
+	}
+
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin ECS rental checkpoint: %w", err)
+	}
+	defer tx.Rollback()
+
+	var current store.ECSRental
+	current.ID = r.ID
+	err = tx.QueryRowContext(ctx, `
+		SELECT uid, max_units, release_mask FROM ecs_rentals
+		WHERE id = $1 AND lease_id = $2 AND lease_expires_at > clock_timestamp()
+		FOR UPDATE`, r.ID, r.LeaseID).Scan(&current.UID, &current.MaxUnits, &current.ReleaseMask)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.ErrComputeTaskConflict
+	}
+	if err != nil {
+		return fmt.Errorf("lock ECS rental checkpoint: %w", err)
+	}
+	if current.ReleaseMask != r.ReleaseMask {
+		// The release path already moved next_at forward. Drop this claim so a
+		// fresh worker phase can read the new mask before saving or notifying.
+		if _, err := tx.ExecContext(ctx, `UPDATE ecs_rentals SET lease_id = '', lease_expires_at = NULL
+			WHERE id = $1 AND lease_id = $2`, r.ID, r.LeaseID); err != nil {
+			return fmt.Errorf("release stale ECS rental claim: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit stale ECS rental claim release: %w", err)
+		}
+		return store.ErrComputeTaskConflict
+	}
+
+	var charged int64
+	if terminal {
+		charged = min(r.ChargedUnits, current.MaxUnits)
+	}
+	var savedAt time.Time
+	err = tx.QueryRowContext(ctx, `
+		UPDATE ecs_rentals
+		SET state = $3, document = $4::jsonb, charged_units = $5,
+		    next_at = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7::timestamptz, clock_timestamp()) END,
+		    lease_id = '', lease_expires_at = NULL
+		WHERE id = $1 AND lease_id = $2 AND lease_expires_at > clock_timestamp() AND release_mask = $8
+		RETURNING clock_timestamp()`, r.ID, r.LeaseID, r.State, string(r.Document), charged, terminal,
+		sql.NullTime{Time: next, Valid: !next.IsZero()}, int64(current.ReleaseMask)).Scan(&savedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.ErrComputeTaskConflict
+	}
+	if err != nil {
+		return fmt.Errorf("save ECS rental checkpoint: %w", err)
+	}
+	if terminal {
+		if err := settlePrepaidResourceCredits(ctx, tx, ecsRentalHold(&current), charged, true, savedAt); err != nil {
+			return err
+		}
+	}
+	for _, receipt := range receipts {
+		if err := insertECSRentalReceipt(ctx, tx, r.ID, receipt, savedAt); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit ECS rental checkpoint: %w", err)
+	}
+	return nil
+}
+
+func insertECSRentalReceipt(ctx context.Context, tx *sql.Tx, rentalID string, receipt store.ComputeTaskReceipt, now time.Time) error {
+	if receipt.ReceiptID == "" || !json.Valid(receipt.Payload) {
+		return store.ErrComputeTaskConflict
+	}
+	if receipt.CreatedAt.IsZero() {
+		receipt.CreatedAt = now
+	}
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO ecs_rental_receipts (receipt_id, rental_id, status, payload_json, created_at)
+		VALUES ($1, $2, $3, $4::jsonb, $5) ON CONFLICT (receipt_id) DO NOTHING`,
+		receipt.ReceiptID, rentalID, receipt.Status, string(receipt.Payload), receipt.CreatedAt.UTC())
+	if err != nil {
+		return fmt.Errorf("enqueue ECS rental receipt: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("enqueue ECS rental receipt: %w", err)
+	}
+	if inserted != 0 {
+		return nil
+	}
+	var same bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM ecs_rental_receipts WHERE receipt_id = $1 AND rental_id = $2 AND status = $3 AND payload_json = $4::jsonb
+	)`, receipt.ReceiptID, rentalID, receipt.Status, string(receipt.Payload)).Scan(&same); err != nil {
+		return fmt.Errorf("check ECS rental receipt replay: %w", err)
+	}
+	if !same {
+		return store.ErrComputeTaskConflict
+	}
+	return nil
+}
+
+func (a *Adapter) ListUndeliveredECSRentalReceipts(ctx context.Context, limit int) ([]store.ComputeTaskReceipt, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := a.db.QueryContext(ctx, `
+		SELECT o.receipt_id, o.rental_id, r.uid, r.notify_bot_uid, o.status, o.payload_json, o.delivery_attempts, o.created_at
+		FROM ecs_rental_receipts o JOIN ecs_rentals r ON r.id = o.rental_id
+		WHERE o.delivered_at IS NULL ORDER BY o.created_at, o.receipt_id LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list undelivered ECS rental receipts: %w", err)
+	}
+	defer rows.Close()
+	var receipts []store.ComputeTaskReceipt
+	for rows.Next() {
+		var r store.ComputeTaskReceipt
+		if err := rows.Scan(&r.ReceiptID, &r.QuoteID, &r.CallerUID, &r.NotifyBotUID,
+			&r.Status, &r.Payload, &r.DeliveryAttempts, &r.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan ECS rental receipt: %w", err)
+		}
+		receipts = append(receipts, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate ECS rental receipts: %w", err)
+	}
+	return receipts, nil
+}
+
+func (a *Adapter) MarkECSRentalReceiptDelivered(ctx context.Context, receiptID string) error {
+	if _, err := a.db.ExecContext(ctx, `UPDATE ecs_rental_receipts SET delivered_at = clock_timestamp()
+		WHERE receipt_id = $1 AND delivered_at IS NULL`, receiptID); err != nil {
+		return fmt.Errorf("mark ECS rental receipt delivered: %w", err)
+	}
+	return nil
+}
+
+func (a *Adapter) TouchECSRentalReceiptDelivery(ctx context.Context, receiptID string) error {
+	if _, err := a.db.ExecContext(ctx, `UPDATE ecs_rental_receipts SET delivery_attempts = delivery_attempts + 1
+		WHERE receipt_id = $1 AND delivered_at IS NULL`, receiptID); err != nil {
+		return fmt.Errorf("touch ECS rental receipt delivery: %w", err)
+	}
+	return nil
+}

@@ -35,6 +35,7 @@ type ServiceAgentsMCPHandler struct {
 	friends             serviceAgentFriendReader // 好友判定源（friends 级可见性；可选）
 	computeSnapshotPath string
 	computeTasks        *ComputeTaskHandler
+	ecsRentals          *ECSRentalHandler
 	loops               *serviceAgentCallLoopGuard // 两跳回环（A→B→A）判定；进程内
 	syncWait            time.Duration              // 0=按 agent 定义阈值（封顶 maxServiceSyncWait）；测试可注入覆盖
 	http                *mcp.StreamableHTTPHandler
@@ -95,6 +96,10 @@ func (h *ServiceAgentsMCPHandler) SetComputeTasks(tasks *ComputeTaskHandler) {
 		// SetBotIdentity 里也会反向注入一次（两次都幂等）。
 		tasks.SetBotOwner(h.bots)
 	}
+}
+
+func (h *ServiceAgentsMCPHandler) SetECSRentals(rentals *ECSRentalHandler) {
+	h.ecsRentals = rentals
 }
 
 // ServiceAgentBotIdentity 是调用面校验 bot 身份所需的最小存储接口（主库实现）。
@@ -217,14 +222,12 @@ func (h *ServiceAgentsMCPHandler) buildServer(callerUID int64) *mcp.Server {
 	}
 	h.addRunStatusTool(srv, callerUID)
 	registered["catsco_run_status"] = struct{}{}
-	if h.computeSnapshotPath != "" || h.computeTasks != nil && h.computeTasks.allowed[callerUID] {
-		if h.computeTasks != nil && h.computeTasks.allowed[callerUID] {
-			h.computeTasks.addUnifiedTool(srv, callerUID, h.computeSnapshotPath)
-		} else {
-			// Preview-only accounts still get the same unified surface. The quote
-			// and status actions return the normal unavailable/not-found errors.
-			(&ComputeTaskHandler{}).addUnifiedTool(srv, callerUID, h.computeSnapshotPath)
+	if h.computeSnapshotPath != "" || h.computeTasks != nil && h.computeTasks.allowed[callerUID] || h.ecsRentals.allowed(callerUID) {
+		tasks := h.computeTasks
+		if tasks == nil || !tasks.allowed[callerUID] {
+			tasks = &ComputeTaskHandler{botOwner: h.bots}
 		}
+		tasks.addUnifiedTool(srv, callerUID, h.computeSnapshotPath, h.ecsRentals)
 		registered[computeToolName] = struct{}{}
 	}
 	// 自分享：只有「调用者本身就是 bot、且它的 owner 在内测白名单里」才挂。

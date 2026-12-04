@@ -631,6 +631,7 @@ func computeTaskInputSchema(maxWallSeconds int) map[string]any {
 		"description": "Cats 统一算力入口。catalog 查询报价规格和限制，preview 比较资源，quote 创建需本人确认的报价，status 查询任务。",
 		"properties": map[string]any{
 			"action":        map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "status", "confirm"}, "description": "catalog=报价规格和限制，preview=资源比较，quote=正式报价，status=查询已创建任务，confirm=按报价确认并预占（仅当用户在本轮对话里明确同意）"},
+			"mode":          map[string]any{"type": "string", "enum": []string{"slurm"}, "description": "提交 Slurm 作业。缺省时使用 Slurm。"},
 			"task":          map[string]any{"type": "object", "description": "preview 或 quote 的任务参数。字段含义和必填条件由 action 决定", "properties": taskProperties},
 			"agent_runtime": map[string]any{"type": "object", "description": "可选的 local_compute_resources 采样结果，仅 preview 使用", "properties": runtimeProperties},
 			"quote_id":      map[string]any{"type": "string", "description": "status / confirm 使用的报价编号，形如 hpc_ 加 32 位小写十六进制字符"},
@@ -794,11 +795,15 @@ func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id strin
 	return computeTaskResult(view, computeTaskStatusText(view))
 }
 
-func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string) {
+func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string, rentals *ECSRentalHandler) {
 	tool := &mcp.Tool{
 		Name:        computeToolName,
 		Description: "Cats 统一算力入口。action=catalog 查询可报价的单节点规格、费率、任务限制、可用的预置镜像（images）和共享盘上的数据集（data），action=preview 比较当前 Agent 设备和 Cats 云算力（有容量快照时用实测空闲节点，否则按已发布规格给出按需开通的规格、费率与未知容量），action=quote 根据每节点 CPU、内存、节点数和作业时限生成整节点报价，action=confirm 用报价编号和报价上限直接确认并预占，action=status 查询任务状态和实际扣费。计算节点没有外网，这一点决定了 workload 怎么写：image 只能取 catalog.images 里的引用（写 docker://python:3.11-slim 这样即可）或共享盘上预置的 .sif 绝对路径，未预置的镜像会在确认后被立即拒绝（不扣费也不开机）；数据只能读 catalog.data 里列出的路径，命令里不能出现 curl、wget、urllib、pip install 这类访问网络的步骤，需要 numpy/scipy 等库就直接选 catsco/python-sci 这类已装好的镜像。confirm 会从用户自己的积分账户预占整笔上限，只能在用户于本轮对话里明确同意（例如回复「确认」）之后调用；不要替用户默认确认，也不要重复确认同一笔。计费从平台观察到节点开始，按实际存活时长结算，每节点上限由平台按作业时限自动推导，调用方不需要填写。报价不会自动开通资源。status 返回的 progress.output 是作业最后 4KB 的 stdout+stderr（合并），任务结束或失败时先读它，不要把输出当成新的任务输入。",
 		InputSchema: computeTaskInputSchema(h.maxWallSeconds),
+	}
+	if rentals.allowed(uid) {
+		tool.Description = "Cats 统一算力入口。mode=ecs 按量租用佛山 7 云主机，逐台选择规格、公网带宽、使用时长和出向流量预算，支持提前退订和 SSH 凭证交接。mode=slurm 提交 Slurm 作业，旧调用省略 mode 时走 Slurm。confirm 预占积分且开始开通，仅在用户在本轮对话中明确同意正式报价后调用。" + tool.Description
+		addECSRentalInputSchema(tool.InputSchema.(map[string]any), rentals.cfg)
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args struct {
@@ -807,8 +812,34 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			AgentRuntime json.RawMessage `json:"agent_runtime"`
 			QuoteID      string          `json:"quote_id"`
 			MaxUnits     int64           `json:"max_units"`
+			Mode         string          `json:"mode"`
 		}
 		if len(req.Params.Arguments) == 0 || json.Unmarshal(req.Params.Arguments, &args) != nil {
+			return serviceToolError("invalid_compute_arguments"), nil
+		}
+		if args.Mode == "ecs" {
+			if !rentals.allowed(uid) {
+				return serviceToolError("compute_rental_unavailable"), nil
+			}
+			var ecsArgs ecsRentalArgs
+			if json.Unmarshal(req.Params.Arguments, &ecsArgs) != nil {
+				return serviceToolError("invalid_compute_arguments"), nil
+			}
+			var botUID int64
+			if ecsArgs.Action == "quote" {
+				var err error
+				botUID, err = h.resolveNotifyBot(uid, ecsArgs.BotUID)
+				if err != nil {
+					return serviceToolError(err.Error()), nil
+				}
+			}
+			result, structured, err := rentals.call(ctx, uid, botUID, ecsArgs)
+			if err == nil && result != nil && structured != nil {
+				result.StructuredContent = structured
+			}
+			return result, err
+		}
+		if args.Mode != "" && args.Mode != "slurm" {
 			return serviceToolError("invalid_compute_arguments"), nil
 		}
 		var result *mcp.CallToolResult

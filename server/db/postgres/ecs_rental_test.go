@@ -1,0 +1,175 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/openchat/openchat/server/store"
+)
+
+func TestPostgresECSRentalReleaseFencesCheckpointAndSettlement(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	unit := store.ModelCreditUnitsPerCredit
+	uid := createCreditTopupTestUser(t, db, "ecs-rental-buyer")
+	bot := createCreditTopupTestUser(t, db, "ecs-rental-notify")
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 100, "topup:ecs-rental")
+
+	quote := store.ECSRental{ID: "ecs_rental_test", UID: uid, NotifyBotUID: bot, MaxUnits: 30 * unit,
+		MachineCount: 32, CreatedAt: now, ExpiresAt: now.Add(time.Minute), Document: json.RawMessage(`{"phase":"planned"}`)}
+	if err := db.CreateECSRentalQuote(ctx, quote); err != nil {
+		t.Fatal(err)
+	}
+	for _, confirmedAt := range []time.Time{now, quote.ExpiresAt} {
+		rental, err := db.ConfirmECSRental(ctx, uid, quote.ID, quote.MaxUnits, confirmedAt)
+		if err != nil || rental == nil || rental.State != store.ECSRentalProvisioning || !rental.ConfirmedAt.Equal(now) {
+			t.Fatalf("confirm/replay = %+v, %v", rental, err)
+		}
+	}
+	assertBalance := func(want int64) {
+		t.Helper()
+		if got := computeTaskAccount(t, db, uid).PaidUnits; got != want*unit {
+			t.Fatalf("paid balance = %d, want %d", got, want*unit)
+		}
+	}
+	assertBalance(70)
+
+	claim := func(at time.Time) *store.ECSRental {
+		t.Helper()
+		rental, err := db.ClaimECSRental(ctx, at, time.Minute)
+		if err != nil || rental == nil || rental.ID != quote.ID || rental.LeaseID == "" {
+			t.Fatalf("claim = %+v, %v", rental, err)
+		}
+		return rental
+	}
+	armed := claim(now)
+	armed.Document = json.RawMessage(`{"phase":"armed","ciphertext":"opaque"}`)
+	due := now.Add(time.Second)
+	if err := db.SaveECSRental(ctx, *armed, due, nil); err != nil {
+		t.Fatal(err)
+	}
+	if rental, err := db.ClaimECSRental(ctx, now, time.Minute); err != nil || rental != nil {
+		t.Fatalf("claim before next phase = %+v, %v", rental, err)
+	}
+	stale := claim(due)
+	var doc map[string]string
+	if err := json.Unmarshal(stale.Document, &doc); err != nil || doc["phase"] != "armed" || doc["ciphertext"] != "opaque" || stale.LeaseID == armed.LeaseID {
+		t.Fatalf("checkpoint was not restored under a fresh lease: %v, %v", doc, err)
+	}
+	lastMachine := 31
+	mask := uint64(1) << lastMachine
+	if r, err := db.RequestECSRentalRelease(ctx, uid, quote.ID, &lastMachine, due); err != nil || r == nil || r.ReleaseMask != mask {
+		t.Fatalf("release during claim = %+v, %v", r, err)
+	}
+	stale.State = store.ECSRentalActive
+	stale.Document = json.RawMessage(`{"phase":"delivered"}`)
+	ready := store.ComputeTaskReceipt{ReceiptID: "ecs-test-ready", Status: "ready", Payload: json.RawMessage(`{}`)}
+	if err := db.SaveECSRental(ctx, *stale, due, []store.ComputeTaskReceipt{ready}); !errors.Is(err, store.ErrComputeTaskConflict) {
+		t.Fatalf("stale checkpoint returned %v", err)
+	}
+	if receipts, err := db.ListUndeliveredECSRentalReceipts(ctx, 10); err != nil || len(receipts) != 0 {
+		t.Fatalf("stale checkpoint exposed receipts: %+v, %v", receipts, err)
+	}
+
+	current := claim(due)
+	if current.State != store.ECSRentalProvisioning || current.ReleaseMask != mask || current.LeaseID == stale.LeaseID {
+		t.Fatalf("reclaimed rental = %+v", current)
+	}
+	current.State = store.ECSRentalFailed
+	failed := store.ComputeTaskReceipt{ReceiptID: "ecs-test-failed", CallerUID: bot, NotifyBotUID: uid,
+		QuoteID: "different-rental", Status: store.ECSRentalFailed, Payload: json.RawMessage(`{}`)}
+	invalid := store.ComputeTaskReceipt{ReceiptID: "ecs-test-invalid", Payload: json.RawMessage(`{`)}
+	if err := db.SaveECSRental(ctx, *current, time.Time{}, []store.ComputeTaskReceipt{failed, invalid}); !errors.Is(err, store.ErrComputeTaskConflict) {
+		t.Fatalf("terminal checkpoint with invalid receipt returned %v", err)
+	}
+	assertBalance(70)
+	if receipts, err := db.ListUndeliveredECSRentalReceipts(ctx, 10); err != nil || len(receipts) != 0 {
+		t.Fatalf("rolled-back transaction exposed receipts: %+v, %v", receipts, err)
+	}
+	cleanup := store.ComputeTaskReceipt{ReceiptID: "ecs-test-cleanup", Status: "reclaimed", Payload: json.RawMessage(`{}`)}
+	if err := db.SaveECSRental(ctx, *current, time.Time{}, []store.ComputeTaskReceipt{failed, cleanup}); err != nil {
+		t.Fatal(err)
+	}
+	assertBalance(100)
+	if r, err := db.GetECSRental(ctx, uid, quote.ID); err != nil || r == nil || r.State != store.ECSRentalFailed || r.ChargedUnits != 0 || r.ReleaseMask != mask {
+		t.Fatalf("terminal rental = %+v, %v", r, err)
+	}
+	receipts, err := db.ListUndeliveredECSRentalReceipts(ctx, 10)
+	if err != nil || len(receipts) != 2 {
+		t.Fatalf("terminal receipts = %+v, %v", receipts, err)
+	}
+	for _, receipt := range receipts {
+		if receipt.CallerUID != uid || receipt.NotifyBotUID != bot || receipt.QuoteID != quote.ID {
+			t.Fatalf("receipt was not bound to the rental: %+v", receipt)
+		}
+	}
+	if err := db.TouchECSRentalReceiptDelivery(ctx, failed.ReceiptID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkECSRentalReceiptDelivered(ctx, cleanup.ReceiptID); err != nil {
+		t.Fatal(err)
+	}
+	receipts, err = db.ListUndeliveredECSRentalReceipts(ctx, 10)
+	if err != nil || len(receipts) != 1 || receipts[0].ReceiptID != failed.ReceiptID || receipts[0].DeliveryAttempts != 1 {
+		t.Fatalf("pending receipt after delivery = %+v, %v", receipts, err)
+	}
+}
+
+func TestPostgresECSRentalSkipsLockedClaimsAndCapsSettlement(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	uid := createCreditTopupTestUser(t, db, "ecs-rental-cap-buyer")
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 100, "topup:ecs-rental-cap")
+	unit := store.ModelCreditUnitsPerCredit
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	past := now.Add(-time.Minute)
+	quote := store.ECSRental{UID: uid, MaxUnits: 30 * unit, MachineCount: 1, CreatedAt: past,
+		ExpiresAt: now.Add(time.Minute), Document: json.RawMessage(`{}`)}
+	for _, id := range []string{"ecs_locked", "ecs_runnable"} {
+		quote.ID = id
+		if err := db.CreateECSRentalQuote(ctx, quote); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ConfirmECSRental(ctx, uid, id, quote.MaxUnits, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM ecs_rentals WHERE id = 'ecs_locked' FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	expired, err := db.ClaimECSRental(ctx, past, time.Second)
+	if err != nil || expired == nil || expired.ID != quote.ID {
+		t.Fatalf("claim with locked first rental = %+v, %v", expired, err)
+	}
+	expired.State = store.ECSRentalSettled
+	expired.ChargedUnits = quote.MaxUnits + unit
+	if err := db.SaveECSRental(ctx, *expired, time.Time{}, nil); !errors.Is(err, store.ErrComputeTaskConflict) {
+		t.Fatalf("expired claim save returned %v", err)
+	}
+	current, err := db.ClaimECSRental(ctx, now, time.Minute)
+	if err != nil || current == nil || current.ID != quote.ID || current.LeaseID == expired.LeaseID {
+		t.Fatalf("claim after expiry = %+v, %v", current, err)
+	}
+	current.State = expired.State
+	current.ChargedUnits = expired.ChargedUnits
+	if err := db.SaveECSRental(ctx, *current, time.Time{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := db.GetECSRental(ctx, uid, quote.ID)
+	if err != nil || settled == nil || settled.State != store.ECSRentalSettled || settled.ChargedUnits != quote.MaxUnits {
+		t.Fatalf("capped settlement = %+v, %v", settled, err)
+	}
+	if got := computeTaskAccount(t, db, uid).PaidUnits; got != 40*unit {
+		t.Fatalf("balance after both reservations and capped settlement = %d, want %d", got, 40*unit)
+	}
+}

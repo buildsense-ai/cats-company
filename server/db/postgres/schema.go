@@ -278,6 +278,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		// 000088：回执要投给「发起报价的 bot」，而不是只投给调用者账号。
 		// 必须排在 083/085 之后（三张表都已存在）。
 		migrateComputeTaskNotifyBot,
+		createECSRentalTables,
 		createUsersIndexes,
 		createFriendsIndexes,
 		createTopicsIndexes,

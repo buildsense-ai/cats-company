@@ -41,6 +41,21 @@ RUN set -eux; \
     rm -f "$pkg"; \
     ctyun-cli version
 
+# The rental adapter needs the billing and monitoring commands added after
+# the Cloud Worker CLI version above.
+ARG CTYUN_RENTAL_CLI_VERSION=v0.3.0
+ARG CTYUN_RENTAL_CLI_SHA256=235427105cdf8699cf569a7583f2bdca6e5797caf86c4be72e8afdeb8a4c5b58
+RUN set -eu; \
+    scratch="$(mktemp -d)"; \
+    curl --fail --silent --show-error --location --retry 4 --retry-all-errors \
+      "https://huabei-2.zos.ctyun.cn/ctyun-cli/${CTYUN_RENTAL_CLI_VERSION}/ctyun-cli-${CTYUN_RENTAL_CLI_VERSION}-linux-amd64-setup.tar.gz" \
+      -o "$scratch/ctyun-cli.tar.gz"; \
+    test "$(sha256sum "$scratch/ctyun-cli.tar.gz" | awk '{print $1}')" = "${CTYUN_RENTAL_CLI_SHA256}"; \
+    tar -xzf "$scratch/ctyun-cli.tar.gz" -C "$scratch" ctyun-cli; \
+    install -m 0755 "$scratch/ctyun-cli" /usr/local/bin/ctyun-rental-cli; \
+    rm -rf "$scratch"; \
+    ctyun-rental-cli version
+
 WORKDIR /app
 COPY --from=builder /app/openchat-server .
 COPY --from=builder /app/tos-fetch /usr/local/bin/tos-fetch

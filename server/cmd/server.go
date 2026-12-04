@@ -1197,6 +1197,17 @@ func main() {
 				log.Printf("compute task stall watch disabled: store does not implement ComputeTaskStallStore")
 			}
 		}
+		rentalStore, _ := db.(store.ECSRentalStore)
+		ecsRentals, err := server.NewECSRentalHandlerFromEnv(rentalStore)
+		if err != nil {
+			log.Fatalf("configure ECS rental: %v", err)
+		}
+		if ecsRentals != nil {
+			rentalCtx, stopRentals := context.WithCancel(context.Background())
+			defer stopRentals()
+			serviceAgentsMCPHandler.SetECSRentals(ecsRentals)
+			go ecsRentals.Run(rentalCtx, hub)
+		}
 		// Cats 算力任务的终态回执投递（独立于 service_run_receipts：算力任务不走
 		// service_runs）。回执在 FinishComputeTask 的同一事务里入箱，这里周期扫描
 		// 兜底 + worker finish 成功后由同一个 deliverer 的 Kick 立即投递。
