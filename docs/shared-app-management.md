@@ -124,15 +124,18 @@ publisher's current owner is the only ownership the data supports. An applicatio
 published before the change therefore follows the bot that published it. Nothing
 in the platform changes `bot_config.owner_id` once the bot exists —
 `SaveBotConfigWithOwner` is its only writer and its `ON CONFLICT` branch updates
-the endpoint and the model only — so an application follows a different person in
-two cases: its publisher's `bot_config` row is gone, or an operator edited
-`owner_id` directly in the database. The deleted case is the one the deploy has to
-plan for: `DeleteBot` removes that row and leaves the bot's `users` row disabled,
-so the backfill keeps the application on the bot's own account, where no person
-can manage it, and the public URL keeps working because its gateway record carries
-no `ownerUid` for the gate to check.
+the endpoint and the model only — so a legacy application ends up on a bot account
+in two ways: its publisher's `bot_config` row is gone, or that row still exists
+with `owner_id` unset because `POST /api/admin/bots` created the bot through
+`SaveBotConfig`, which never writes the column. Both leave the application where no
+person manages it; a direct `UPDATE` of `owner_id` by an operator is the only way
+one follows a different person, and nothing recorded the value that replaced. The
+deleted case is the more visible one: `DeleteBot` removes the row and leaves the
+bot's `users` row disabled, so the backfill keeps the application on the bot's own
+uid, and the public URL keeps working because its gateway record carries no
+`ownerUid` for the gate to check.
 
-### Pre-rollout ownership check
+## Pre-rollout ownership check
 
 Run the first two queries against the database the migration will touch. They
 reproduce the backfill formula (`COALESCE(bot_config.owner_id, agent_uid)`)
@@ -170,13 +173,18 @@ WHERE creator_uid > 0 AND owner_uid <> creator_uid;
 ```
 
 The second query is the acceptance criterion: no rows, and no `bot_config.owner_id`
-edited by hand, means every application goes to the person who already owns its
-publishing bot, which is the migration behaving as designed. Rows it returns are
-applications no person will manage after the deploy, because they appear in no
-catalog while their public URL keeps serving; re-point each one with the `UPDATE`
-below and keep the list, or record that no human manages it and the URL is all that
-remains. A hand-edited `owner_id` cannot be reconstructed, because nothing recorded
-the value it replaced.
+edited by hand, means every application goes to the account that published it, the
+person themselves for a direct publication and otherwise the owner of its bot,
+which is the migration behaving as designed. Rows it returns are applications no
+person manages after the deploy: they leave every account's own catalog while a
+friend's `?agent=` window can still list the public ones, and their public URL keeps
+serving. Re-point each one with the `UPDATE` below and keep the list, or record
+that no human manages it and the URL is all that remains. A hand-edited `owner_id`
+cannot be reconstructed, because nothing recorded the value it replaced.
+
+Both queries read the derivation rather than the recorded value, so they describe
+the first deployment. On a database where `owner_uid` already exists, add
+`AND m.owner_uid = 0` to the second one to list the rows still unfilled.
 
 Re-point a row with `UPDATE artifact_app_metadata SET owner_uid = ... WHERE
 app_id = ...`. Permissions resolve the owner in three steps — the gateway's
@@ -186,6 +194,8 @@ published after this change: the registry's `ownerUid` answers first, and moving
 that entry means changing it in `gateway.json` as well. Changing
 `bot_config.owner_id` only affects entries where neither of the first two answers
 exists.
+
+## Frontend catalog
 
 The frontend reads the authenticated platform catalog in both development and
 production. For an older development backend returning 404/405/501 only, it can
@@ -199,6 +209,8 @@ support, set `VITE_ARTIFACT_APPS_CATALOG=public` in the ignored
 catalog for browsing and forces `can_manage=false`. It is not an error-based
 authentication fallback, and production ignores this setting. Remove it after
 deploying the management backend to test real permissions and shared editing.
+
+## Local validation
 
 Run focused server and UI tests, the production build and build verification.
 Database integration tests require `CATS_PG_TEST_DSN` or `CATS_MYSQL_TEST_DSN`.

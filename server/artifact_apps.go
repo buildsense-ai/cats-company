@@ -636,8 +636,8 @@ func (h *ArtifactAppsHandler) appOwner(ctx context.Context, app artifactApp) (in
 // platform recorded for its legacy entries, and the publisher fallback memo.
 // Keying the fallback by first publisher makes it cost one GetUser/GetBotOwner
 // pair per distinct publisher. Both maps are deliberately call-scoped: a cache
-// that survived the request would keep answering with a bot's former owner after
-// the bot changed hands.
+// that survived the request would keep answering with an owner an operator has
+// since corrected in the database.
 type appOwnerCache struct {
 	recorded   map[string]int64
 	publishers map[int64]int64
@@ -657,11 +657,11 @@ func (h *ArtifactAppsHandler) appOwnerFrom(ctx context.Context, app artifactApp,
 	}
 	// The gateway recorded no owner for this entry, but the platform did: the
 	// row was written when the app was published, or backfilled from the account
-	// that owned the publisher then. Reading it first is what keeps §9.1 — a bot
-	// changing hands does not carry its artifacts along — and what keeps a deleted
-	// bot's artifacts manageable by the rest of the owner's bots (§9.8). A
-	// deployment with no metadata store, or a row the backfill left unset, falls
-	// through to the publisher's current owner.
+	// that owned the publisher then. Reading it first is what keeps the recorded
+	// owner authoritative — a bot's applications do not move when the bot is
+	// re-pointed — and what keeps a deleted bot's artifacts manageable by the
+	// rest of the owner's bots (§9.8). A deployment with no metadata store, or a
+	// row the backfill left unset, falls through to the publisher's current owner.
 	if cache != nil {
 		if owner, ok := cache.recorded[app.ID]; ok {
 			return owner, nil

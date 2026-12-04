@@ -21,8 +21,8 @@ CREATE INDEX IF NOT EXISTS idx_artifact_app_metadata_owner
 
 -- 人工核对清单（只读，不在本迁移中自动改写）：
 -- 迁移不自行在 owner_uid 与 creator_uid 之间二选一。下面这条查询列出两者不一致
--- 的条目，供人工确认归属。典型来源：bot 换过所有者（owner 按当前 bot_config
--- 回填），或好友在别人的 bot 上触发发布（§9.3，owner=bot 所有者、creator=好友）。
+-- 的条目，供人工确认归属。典型来源：好友在别人的 bot 上触发发布（§9.3，
+-- owner=bot 所有者、creator=好友），或运维手工调整过 owner_uid。
 -- SELECT app_id, agent_uid, owner_uid, creator_uid
 -- FROM artifact_app_metadata
 -- WHERE owner_uid <> creator_uid;
