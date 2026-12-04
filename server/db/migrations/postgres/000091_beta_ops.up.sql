@@ -187,3 +187,24 @@ CREATE TABLE IF NOT EXISTS beta_ops_rows (
     PRIMARY KEY (start_day, section, sort_key)
 );
 CREATE INDEX IF NOT EXISTS idx_beta_ops_rows_filter ON beta_ops_rows(start_day, section, filter_key, sort_key);
+
+-- Planning allocation for one light shared-worker seat. The baseline is from
+-- Packing's 8C16G + disk model: CNY 287 / 20 seats per 30-day month.
+CREATE TABLE IF NOT EXISTS beta_ops_trial_seat_rates (
+    effective_day DATE PRIMARY KEY,
+    monthly_seat_fen INTEGER NOT NULL CHECK (monthly_seat_fen > 0)
+);
+INSERT INTO beta_ops_trial_seat_rates (effective_day, monthly_seat_fen)
+VALUES ('2026-10-21', 1435) ON CONFLICT (effective_day) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS beta_ops_trial_machine_allocations (
+    credit_id BIGINT PRIMARY KEY,
+    uid BIGINT NOT NULL,
+    grant_day DATE NOT NULL,
+    channel TEXT NOT NULL CHECK (channel IN ('admin', 'referral')),
+    rate_day DATE,
+    machine_milli_cny BIGINT,
+    CHECK ((rate_day IS NULL) = (machine_milli_cny IS NULL)),
+    CHECK (rate_day <= grant_day AND machine_milli_cny > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_beta_ops_trial_machine_day ON beta_ops_trial_machine_allocations(grant_day);

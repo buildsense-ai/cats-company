@@ -135,6 +135,9 @@ func (a *Adapter) RefreshBetaOps(ctx context.Context, start time.Time, days int)
 	if _, err := tx.ExecContext(ctx, backfillBetaOpsRecoveries, startDay, endDay, betaOpsFactBatch); err != nil {
 		return fmt.Errorf("backfill beta ops recoveries: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, captureBetaOpsTrialMachineAllocations, startDay, endDay); err != nil {
+		return fmt.Errorf("capture beta ops trial machine allocation: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, buildBetaOpsSnapshot, startDay, endDay, betaOpsFactBatch); err != nil {
 		return fmt.Errorf("build beta ops snapshot: %w", err)
 	}
@@ -188,6 +191,7 @@ func (a *Adapter) ReadBetaOps(ctx context.Context, start time.Time, section stri
 		Coverage: map[string]string{
 			"invites": "pending", "chat": "pending", "pages": "pending", "payments": "pending",
 			"artifacts": "pending", "recovery": "pending", "machine_cost": "unavailable", "churn": "pending",
+			"trial_machine_allocation": "pending",
 		},
 		Rows: []json.RawMessage{},
 	}

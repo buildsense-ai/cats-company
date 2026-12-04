@@ -42,6 +42,7 @@ SELECT $1::text::date, $2::text::date, transaction_timestamp(),
     'artifacts', 'partial',
     'recovery', 'partial',
     'machine_cost', 'unavailable',
+    'trial_machine_allocation', 'partial',
     'churn', 'partial'
 )
 FROM beta_ops_settings s
@@ -79,6 +80,31 @@ INSERT INTO beta_ops_recoveries (lifecycle_id, uid, worker_uid, event_at, contri
 SELECT id, owner_uid, worker_uid, deleted_at, beta_ops_contribution(owner_uid, deleted_at, FALSE)
 FROM batch ON CONFLICT (lifecycle_id) DO NOTHING;
 `
+// Book a whole trial at grant time. The worker credit is the native proof of
+// a shared light seat allocation, whether or not the user launches it.
+const captureBetaOpsTrialMachineAllocations = `
+WITH grants AS (
+    SELECT c.id, c.uid, (e.starts_at AT TIME ZONE 'Asia/Shanghai')::date AS grant_day,
+           CASE WHEN e.source_ref = 'user-referral:' || e.uid::text THEN 'referral' ELSE 'admin' END AS channel
+    FROM commercial_entitlements e
+    JOIN cloud_worker_credits c ON (c.entitlement_id, c.uid) = (e.id, e.uid)
+    JOIN users u ON u.id = c.uid AND u.account_type = 'human'
+    WHERE e.source = 'invite' AND e.starts_at >= ($1::text::date::timestamp AT TIME ZONE 'Asia/Shanghai')
+      AND e.starts_at < LEAST((($2::text::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai'), transaction_timestamp())
+      AND c.deployment_profile = 'packed_shared' AND c.runtime_plan = 'light'
+      AND c.expires_at = e.starts_at + INTERVAL '72 hours'
+      AND NOT EXISTS (SELECT 1 FROM beta_ops_trial_machine_allocations a WHERE a.credit_id = c.id)
+)
+INSERT INTO beta_ops_trial_machine_allocations (credit_id, uid, grant_day, channel, rate_day, machine_milli_cny)
+SELECT g.id, g.uid, g.grant_day, g.channel, rate.effective_day,
+       rate.monthly_seat_fen::bigint * 10 * 72 / (30 * 24)
+FROM grants g LEFT JOIN LATERAL (
+    SELECT effective_day, monthly_seat_fen FROM beta_ops_trial_seat_rates
+    WHERE effective_day <= g.grant_day ORDER BY effective_day DESC LIMIT 1
+) rate ON TRUE
+ON CONFLICT (credit_id) DO NOTHING;
+`
+
 
 // starts_at is the actual redemption clock on the native admin-invite path.
 // created_at defaults to the transaction start, before the account lock waits.
@@ -336,19 +362,29 @@ covered_days AS MATERIALIZED (
     UNION SELECT code_id FROM code_totals
     UNION SELECT code_id FROM code_daily
     UNION SELECT code_id FROM code_weekly
+), trial_costs AS (
+    SELECT a.grant_day, a.uid, CASE WHEN grouping(a.channel) = 1 THEN 'all' ELSE a.channel END AS channel,
+        count(*) AS grants,
+        CASE WHEN count(*) = count(a.machine_milli_cny) THEN sum(a.machine_milli_cny) END AS machine_milli_cny
+    FROM params p JOIN beta_ops_trial_machine_allocations a ON a.grant_day BETWEEN p.start_day AND p.end_day
+    GROUP BY GROUPING SETS ((a.channel), (a.grant_day, a.channel), (a.grant_day), (a.uid))
 ), rows(section, sort_key, filter_key, data) AS (
     SELECT 'overview', '0:' || c.channel, '', jsonb_build_object(
         'kind', 'channel', 'channel', c.channel, 'registered', COALESCE(s.registered, 0),
-        'activated', COALESCE(s.activated, 0), 'effective', COALESCE(s.effective, 0), 'first_paid', COALESCE(s.first_paid, 0))
+        'activated', COALESCE(s.activated, 0), 'effective', COALESCE(s.effective, 0), 'first_paid', COALESCE(s.first_paid, 0),
+        'trial_grants', COALESCE(t.grants, 0), 'trial_machine_milli_cny', CASE WHEN t.grants IS NULL THEN 0 ELSE t.machine_milli_cny END)
     FROM channels c LEFT JOIN cohort s USING (channel)
+    LEFT JOIN trial_costs t ON t.channel = c.channel AND t.grant_day IS NULL
     UNION ALL
     SELECT 'overview', '1:' || to_char(cal.day, 'YYYY-MM-DD') || ':' || c.channel, '', jsonb_build_object(
         'kind', 'day', 'day', to_char(cal.day, 'YYYY-MM-DD'), 'channel', c.channel,
         'dau', COALESCE(d.dau, 0), 'wau', COALESCE(w.wau, 0), 'apps_pv', COALESCE(d.apps_pv, 0),
-        'apps_uv', COALESCE(d.apps_uv, 0), 'skills_pv', COALESCE(d.skills_pv, 0), 'skills_uv', COALESCE(d.skills_uv, 0))
+        'apps_uv', COALESCE(d.apps_uv, 0), 'skills_pv', COALESCE(d.skills_pv, 0), 'skills_uv', COALESCE(d.skills_uv, 0),
+        'trial_grants', COALESCE(t.grants, 0), 'trial_machine_milli_cny', CASE WHEN t.grants IS NULL THEN 0 ELSE t.machine_milli_cny END)
     FROM calendar cal CROSS JOIN (SELECT channel FROM channels UNION ALL SELECT 'all') c
     LEFT JOIN daily d ON d.day = cal.day AND d.channel = c.channel
     LEFT JOIN weekly w ON w.day = cal.day AND w.channel = c.channel
+    LEFT JOIN trial_costs t ON t.grant_day = cal.day AND t.channel = c.channel
     UNION ALL
     SELECT 'invites', c.channel || ':' || c.code_id, '', jsonb_build_object(
         'code_id', c.code_id, 'code_label', '••••-' || left(c.code_id, 8), 'channel', c.channel,
@@ -380,8 +416,10 @@ covered_days AS MATERIALIZED (
         'inviter_uid', u.inviter_uid, 'parent_inviter_uid', u.parent_inviter_uid, 'invite_depth', u.invite_depth,
         'registered_at', u.registered_at, 'activated_at', u.activated_at, 'trial_expires_at', u.trial_expires_at,
         'paid_fen', v.paid_fen, 'invites', v.invites, 'artifacts', v.artifacts,
-        'first_chat_at', u.first_chat_at, 'first_paid_at', v.first_paid_at)
+        'first_chat_at', u.first_chat_at, 'first_paid_at', v.first_paid_at,
+        'trial_grants', COALESCE(t.grants, 0), 'trial_machine_milli_cny', CASE WHEN t.grants IS NULL THEN 0 ELSE t.machine_milli_cny END)
     FROM report_users u CROSS JOIN params p JOIN user_value v ON v.uid = u.uid AND v.cutoff = p.as_of
+    LEFT JOIN trial_costs t ON t.uid = u.uid
     UNION ALL
     SELECT 'recovery', to_char(r.event_at, 'YYYY-MM-DD HH24:MI:SS.US') || ':recovery:' || lpad(r.lifecycle_id::text, 19, '0'),
         r.uid::text, jsonb_build_object('uid', r.uid, 'worker_uid', r.worker_uid, 'event_kind', 'recovery',

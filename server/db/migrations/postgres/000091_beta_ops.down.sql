@@ -11,6 +11,8 @@ DROP INDEX IF EXISTS idx_beta_ops_invite_redemption;
 DROP TABLE IF EXISTS beta_ops_inactive;
 DROP TABLE IF EXISTS beta_ops_recoveries;
 DROP TABLE IF EXISTS beta_ops_observation_slots;
+DROP TABLE IF EXISTS beta_ops_trial_machine_allocations;
+DROP TABLE IF EXISTS beta_ops_trial_seat_rates;
 DROP TABLE IF EXISTS beta_ops_rows;
 DROP TABLE IF EXISTS beta_ops_snapshots;
 DROP TABLE IF EXISTS beta_ops_activity;
