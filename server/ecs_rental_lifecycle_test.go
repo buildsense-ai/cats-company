@@ -26,9 +26,13 @@ func (s *ecsLifecycleStore) SaveECSRental(_ context.Context, r store.ECSRental, 
 
 type ecsLifecycleCloud struct {
 	ecsCloud
-	resourceGone bool
-	bill         ctyunrental.Bill
-	releases     int
+	resourceGone  bool
+	bill          ctyunrental.Bill
+	releases      int
+	traffic       ctyunrental.TrafficUsage
+	trafficErr    error
+	trafficCalls  int
+	trafficExpiry time.Time
 }
 
 func (c *ecsLifecycleCloud) Gone(context.Context, *ctyunrental.Machine) (bool, error) {
@@ -38,6 +42,12 @@ func (c *ecsLifecycleCloud) Gone(context.Context, *ctyunrental.Machine) (bool, e
 func (c *ecsLifecycleCloud) Release(context.Context, ctyunrental.Machine, string) error {
 	c.releases++
 	return nil
+}
+
+func (c *ecsLifecycleCloud) Traffic(ctx context.Context, _ ctyunrental.Machine, _, _ time.Time) (ctyunrental.TrafficUsage, error) {
+	c.trafficCalls++
+	c.trafficExpiry, _ = ctx.Deadline()
+	return c.traffic, c.trafficErr
 }
 
 func (c *ecsLifecycleCloud) Bills(context.Context, ctyunrental.Machine, time.Time, time.Time, time.Time) (ctyunrental.Bill, error) {
@@ -79,10 +89,18 @@ func TestECSRentalWaitsForCompleteBillAndCapsCharge(t *testing.T) {
 	if len(st.receipts) != 2 || st.receipts[1].Status != "expiring" {
 		t.Fatal("due time did not create an expiring receipt")
 	}
+	cloud.traffic = ctyunrental.TrafficUsage{Bytes: 69_171_842, Through: now.Truncate(time.Minute)}
 	st.current.ReleaseMask = 1
 	doc = advance(now.Add(time.Second))
-	if cloud.releases != 1 || doc.Machines[0].Ciphertext != "" || st.current.State != store.ECSRentalReleasing {
-		t.Fatal("single-machine release did not revoke credentials and request unsubscribe")
+	if cloud.releases != 0 || cloud.trafficCalls != 1 || doc.Machines[0].Ciphertext != "" || st.current.State != store.ECSRentalReleasing {
+		t.Fatal("release must revoke credentials and save the final observation before unsubscribing")
+	}
+	if m := doc.Machines[0]; !m.ReleaseTrafficChecked || m.LastTrafficBytes != cloud.traffic.Bytes || !m.TrafficThrough.Equal(cloud.traffic.Through) {
+		t.Fatalf("final traffic was not persisted: %+v", m)
+	}
+	advance(st.next)
+	if cloud.releases != 1 || cloud.trafficCalls != 1 {
+		t.Fatal("release must proceed without querying traffic again")
 	}
 	cloud.resourceGone = true
 	advance(st.next)
@@ -104,6 +122,27 @@ func TestECSRentalWaitsForCompleteBillAndCapsCharge(t *testing.T) {
 			t.Fatal("receipt is duplicated, misdirected or contains credentials")
 		}
 		ids[receipt.ReceiptID] = true
+	}
+}
+
+func TestECSRentalReleaseProceedsWhenTrafficQueryTimesOut(t *testing.T) {
+	now := time.Now().UTC()
+	sampleTime := now.Truncate(time.Minute).Add(-time.Minute)
+	cloud := &ecsLifecycleCloud{trafficErr: context.DeadlineExceeded}
+	h := &ECSRentalHandler{cloud: cloud}
+	m := ecsRentalMachine{
+		State: "releasing", Delivered: true, StartedAt: now.Add(-3 * time.Minute),
+		Cloud:            ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}},
+		LastTrafficBytes: 1680, TrafficThrough: sampleTime,
+	}
+	ctx := context.Background()
+	h.advanceMachine(ctx, 38, &m, now)
+	if cloud.trafficExpiry.IsZero() || time.Until(cloud.trafficExpiry) > ecsReleaseTrafficTimeout || !m.NextCheck.Equal(now) {
+		t.Fatal("final sampling must have a short timeout and schedule release immediately")
+	}
+	h.advanceMachine(ctx, 38, &m, m.NextCheck)
+	if cloud.releases != 1 || cloud.trafficCalls != 1 || m.LastTrafficBytes != 1680 || !m.TrafficThrough.Equal(sampleTime) {
+		t.Fatal("a failed final sample must preserve the prior observation and allow release")
 	}
 }
 

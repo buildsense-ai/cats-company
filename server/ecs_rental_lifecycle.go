@@ -22,6 +22,8 @@ const (
 	ecsCloudTimeout    = 40 * time.Second
 	ecsBillInterval    = 5 * time.Minute
 	ecsTrafficInterval = time.Minute
+
+	ecsReleaseTrafficTimeout = 4 * time.Second
 )
 
 // Run keeps confirmed rentals moving independently of MCP clients. Work is
@@ -305,12 +307,8 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 	case "ready":
 		m.NextCheck = now.Add(ecsTrafficInterval)
-		usage, err := h.cloud.Traffic(ctx, m.Cloud, m.StartedAt, now)
-		if err != nil {
+		if !h.observeRentalTraffic(ctx, m, now) {
 			return
-		}
-		if usage.Bytes >= m.LastTrafficBytes && !usage.Through.Before(m.TrafficThrough) {
-			m.LastTrafficBytes, m.TrafficThrough = usage.Bytes, usage.Through
 		}
 		if m.LastTrafficBytes >= m.Spec.EgressBudgetGB*1_000_000_000 {
 			m.State, m.NextCheck, m.Ciphertext = "releasing", now, ""
@@ -327,6 +325,16 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			m.CleanupNext = false
 			m.Problem = "正在退订已确认的云资源，并核对附件清单。"
 			_ = h.cloud.Release(ctx, m.Cloud, m.ReleaseToken)
+			return
+		}
+		if m.Delivered && !m.ReleaseTrafficChecked && m.Cloud.ReleaseRequestedAt.IsZero() &&
+			m.Cloud.GoneAt.IsZero() && m.Cloud.EIPGoneAt.IsZero() {
+			// Save the latest available sample before the next step can remove the EIP.
+			query, cancel := context.WithTimeout(ctx, ecsReleaseTrafficTimeout)
+			h.observeRentalTraffic(query, m, now)
+			cancel()
+			m.ReleaseTrafficChecked = true
+			m.NextCheck = now
 			return
 		}
 		if !h.releaseRentalMachine(ctx, m) {
@@ -355,6 +363,17 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 		m.ChargedUnits, m.Billed, m.State = min(bill.Units, m.MaxUnits), true, "done"
 	}
+}
+
+func (h *ECSRentalHandler) observeRentalTraffic(ctx context.Context, m *ecsRentalMachine, now time.Time) bool {
+	usage, err := h.cloud.Traffic(ctx, m.Cloud, m.StartedAt, now)
+	if err != nil {
+		return false
+	}
+	if usage.Bytes >= m.LastTrafficBytes && !usage.Through.Before(m.TrafficThrough) {
+		m.LastTrafficBytes, m.TrafficThrough = usage.Bytes, usage.Through
+	}
+	return true
 }
 
 func (h *ECSRentalHandler) releaseRentalMachine(ctx context.Context, m *ecsRentalMachine) bool {

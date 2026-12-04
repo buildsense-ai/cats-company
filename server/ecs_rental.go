@@ -157,6 +157,8 @@ type ecsRentalMachine struct {
 	Billed           bool                 `json:"billed,omitempty"`
 	ChargedUnits     int64                `json:"charged_units,omitempty"`
 	Problem          string               `json:"problem,omitempty"`
+
+	ReleaseTrafficChecked bool `json:"release_traffic_checked,omitempty"`
 }
 
 type ecsRentalDocument struct {
