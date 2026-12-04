@@ -177,7 +177,10 @@ func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, viewerOwner, own
 			apps[i].CreatorUID = item.CreatorUID
 		}
 		// Only the owner may manage an artifact; which bot published it and who
-		// asked for it no longer grant anything.
+		// asked for it no longer grant anything. A bot calling with its own
+		// credentials resolves to its owner, so it is treated as the owner —
+		// the same rule DELETE already follows, and the reason the base branch's
+		// "caller is the agent" exception no longer has a meaning to exclude.
 		apps[i].CanManage = viewerOwner == ownerUID
 	}
 	return nil

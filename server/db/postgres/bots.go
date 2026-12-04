@@ -353,7 +353,6 @@ func (a *Adapter) GetBotOwner(botUID int64) (int64, error) {
 	}
 	return ownerID, nil
 }
-
 // DeleteBot removes a bot's config, disables the user account, and removes all friend relationships.
 func (a *Adapter) DeleteBot(botUID int64) error {
 	tx, err := a.db.Begin()

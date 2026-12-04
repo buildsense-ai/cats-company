@@ -1199,6 +1199,7 @@ export default function SkillHubView({
   viewStateRef,
   embedded = false,
   agentPickerContainer = null,
+  tourStep, onTourStep, onTourFinish,
 }) {
   const feedback = useFeedback();
   // Keep browsing context in the owning workspace, never Agent authority or a
@@ -2898,6 +2899,7 @@ export default function SkillHubView({
   }, []);
 
   return <MarketplaceProvider key={user?.uid || ''} browseStateRef={browseStateRef}><SkillHubContent
+    tourStep={tourStep} onTourStep={onTourStep} onTourFinish={onTourFinish}
     browseStateRef={browseStateRef}
     embedded={embedded}
     agentPickerContainer={agentPickerContainer}

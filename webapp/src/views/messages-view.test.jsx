@@ -11,7 +11,7 @@ function legacyAppsButton(container) {
   return [...menu.querySelectorAll('button')].find((button) => button.textContent === '旧版应用');
 }
 
-const { sourceJourney, artifactRefreshPreviewObserved, feedbackConfirm, feedbackNotify, screenshotRequest, useRealScreenshotHost, legacyCapabilityOwner } = vi.hoisted(() => ({
+const { sourceJourney, artifactRefreshPreviewObserved, feedbackConfirm, feedbackNotify, screenshotRequest, useRealScreenshotHost, legacyCapabilityOwner, fileAnnotationCardEdit, fileAnnotationCardRemove, fileAnnotationSend } = vi.hoisted(() => ({
   sourceJourney: { enabled: false },
   artifactRefreshPreviewObserved: vi.fn(),
   feedbackConfirm: vi.fn(async () => true),
@@ -19,6 +19,9 @@ const { sourceJourney, artifactRefreshPreviewObserved, feedbackConfirm, feedback
   screenshotRequest: vi.fn(),
   useRealScreenshotHost: { current: false },
   legacyCapabilityOwner: { current: null },
+  fileAnnotationCardEdit: vi.fn(),
+  fileAnnotationCardRemove: vi.fn(),
+  fileAnnotationSend: vi.fn(),
 }));
 
 vi.mock('../utils/gateway-annotation-drafts', async (importOriginal) => {
@@ -167,12 +170,14 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
     file,
     onBack,
     onClose,
+    onBeforeLeave,
     backgroundRef,
     onRemoteArtifactFrameChange,
     pendingRemoteArtifactFile,
     onRemoteArtifactRefreshReady,
     onRemoteArtifactRefreshFailed,
     onOpenRemoteArtifactFullscreen,
+    onFileAnnotationDraftSummaryChange,
     workspaceFullscreen,
     onToggleWorkspaceFullscreen,
   }) {
@@ -188,6 +193,16 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
         data-background-class={backgroundRef?.current?.className || ''}
       >
         {file?.name || 'preview'}
+        {file?.annotation_source && (
+          <button type="button" className="mock-add-file-annotation" onClick={() => onFileAnnotationDraftSummaryChange?.({
+            source: file.annotation_source,
+            entries: [{ id: 'first', body: '把这里的蓝色换浅一点' }, { id: 'second', body: '把标题往上移' }],
+            canSend: true,
+            onSend: fileAnnotationSend,
+            onEdit: fileAnnotationCardEdit,
+            onRemove: fileAnnotationCardRemove,
+          })}>add file annotation</button>
+        )}
         {onToggleWorkspaceFullscreen && (
           <button className="cc-workspace-fullscreen-action" type="button"
             aria-label={workspaceFullscreen ? '还原应用视图' : '全屏查看应用'}
@@ -225,7 +240,9 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
             open fullscreen
           </button>
         )}
-        <button type="button" className="mock-close-preview" onClick={onClose}>close</button>
+        <button type="button" className="mock-close-preview" onClick={async () => {
+          if (await onBeforeLeave?.() !== false) onClose?.();
+        }}>close</button>
       </aside>
     );
   },
@@ -4762,6 +4779,23 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('[data-message-content="一二三四"]')).toBeNull();
   });
 
+  it('scopes reply preview removal to the Agent and keeps final messages', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    const frame = { topic: 'p2p_1_2', from: 'usr2', type: 'stream_delta', role: 'assistant', content: '预览片段', metadata: { control: 'reply_preview', stream_id: 'agent-reply' } };
+    await act(async () => wsHandler({ data: frame }));
+    expect(container.querySelector('[data-message-content="预览片段"]')).not.toBeNull();
+    const cancel = { ...frame, type: 'stream_cancel', content: '' };
+    await act(async () => wsHandler({ data: { ...cancel, from: 'usr3' } }));
+    expect(container.querySelector('[data-message-content="预览片段"]')).not.toBeNull();
+    await act(async () => wsHandler({ data: cancel }));
+    expect(container.querySelector('[data-message-content="预览片段"]')).toBeNull();
+    await act(async () => wsHandler({ data: { ...frame, type: 'text', seq: 761, content: '最终回复' } }));
+    await act(async () => wsHandler({ data: frame }));
+    await nextAnimationFrame();
+    expect(container.querySelector('[data-message-content="最终回复"]')).not.toBeNull();
+    expect(container.querySelector('[data-message-content="预览片段"]')).toBeNull();
+  });
+
   it('reuses the pending liquid reply component through stream updates and the persisted final', async () => {
     document.documentElement.dataset.theme = 'liquid';
     api.getAgents.mockResolvedValueOnce({ agents: [{ uid: 2, is_bot: true, topic_id: 'p2p_1_2', display_name: '达芬奇' }] });
@@ -5070,6 +5104,8 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
       wsHandler({ info: { topic: 'grp_81', what: 'kp', from: 'usr42' } });
     });
+    expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
+    expect(container.querySelector('.v3-peer-typing')).toBeNull();
     await publishTaskStatus('grp_81', 42);
 
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
@@ -5189,6 +5225,169 @@ describe('MessagesView composer draft isolation', () => {
 
     await act(async () => wsHandler({ info: { topic: 'p2p_1_2', what: 'no-kp', from: 'usr2' } }));
     expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
+  });
+
+  it('restores active task stop and queue controls from conversation summaries outside the liquid theme', async () => {
+    const previousTheme = document.documentElement.dataset.theme;
+    const previousLiquidVariant = document.documentElement.dataset.liquidVariant;
+    document.documentElement.dataset.theme = 'light';
+    delete document.documentElement.dataset.liquidVariant;
+    try {
+      api.getGroupInfo.mockResolvedValueOnce({
+        group: { id: 84, name: 'Solo Agent Task', has_bot: true, is_agent_task: true },
+        members: [
+          { user_id: 1, display_name: 'Me', is_bot: false },
+          { user_id: 42, display_name: 'Saturday', is_bot: true },
+        ],
+      });
+      api.getMessages.mockResolvedValueOnce({
+        messages: [
+          { id: 72, from_uid: 1, type: 'text', content: '执行长任务', created_at: '2026-07-17T04:10:00Z' },
+          { id: 73, from_uid: 42, type: 'tool_use', content: '处理中', created_at: '2026-07-17T04:10:01Z' },
+        ],
+      });
+      api.getConversations.mockResolvedValueOnce({
+        conversations: [{
+          id: 'grp_84',
+          task_status: {
+            topic_id: 'grp_84',
+            source_uid: 42,
+            run_id: 'solo-reopen-run',
+            state: 'running',
+            updated_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          },
+        }],
+      });
+
+      await mountTopic(root, 'grp_84', { isGroup: true, groupId: 84 });
+      await act(async () => {
+        await flushPromises();
+        wsHandler({ info: { topic: 'grp_84', what: 'kp', from: 'usr42' } });
+      });
+
+      expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
+      expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('可点击红色按钮停止');
+      expect(container.querySelector('.v3-live-input-status')?.textContent).not.toContain('正在回复其他成员');
+      const textarea = container.querySelector('textarea.v3-composer-input');
+      await act(async () => typeDraft(textarea, '补充下一步'));
+      expect(container.querySelector('.v3-send[aria-label="排队发送"]')).not.toBeNull();
+    } finally {
+      if (previousTheme) document.documentElement.dataset.theme = previousTheme;
+      else delete document.documentElement.dataset.theme;
+      if (previousLiquidVariant) document.documentElement.dataset.liquidVariant = previousLiquidVariant;
+      else delete document.documentElement.dataset.liquidVariant;
+    }
+  });
+
+  it('restores active task controls after websocket reconnect outside the liquid theme', async () => {
+    const previousTheme = document.documentElement.dataset.theme;
+    const previousLiquidVariant = document.documentElement.dataset.liquidVariant;
+    document.documentElement.dataset.theme = 'light';
+    delete document.documentElement.dataset.liquidVariant;
+    try {
+      api.getGroupInfo.mockResolvedValueOnce({
+        group: { id: 85, name: 'Solo Agent Task', has_bot: true, is_agent_task: true },
+        members: [
+          { user_id: 1, display_name: 'Me', is_bot: false },
+          { user_id: 42, display_name: 'Saturday', is_bot: true },
+        ],
+      });
+      api.getMessages.mockResolvedValueOnce({
+        messages: [
+          { id: 74, from_uid: 1, type: 'text', content: '执行长任务', created_at: '2026-07-17T04:15:00Z' },
+          { id: 75, from_uid: 42, type: 'thinking', content: '处理中', created_at: '2026-07-17T04:15:01Z' },
+        ],
+      });
+      api.getConversations
+        .mockResolvedValueOnce({ conversations: [] })
+        .mockResolvedValueOnce({
+          conversations: [{
+            id: 'grp_85',
+            task_status: {
+              topic_id: 'grp_85',
+              source_uid: 42,
+              run_id: 'reconnect-run',
+              state: 'running',
+              updated_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+            },
+          }],
+        });
+
+      await mountTopic(root, 'grp_85', { isGroup: true, groupId: 85 });
+      await act(async () => {
+        await flushPromises();
+        wsHandler({ info: { topic: 'grp_85', what: 'kp', from: 'usr42' } });
+      });
+      expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
+      expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
+
+      await act(async () => {
+        wsHandler({ _type: 'ws_close' });
+        wsHandler({ _type: 'ws_open' });
+        await flushPromises();
+      });
+
+      expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
+      expect(container.querySelector('.v3-live-input-status')?.textContent).toContain('可点击红色按钮停止');
+    } finally {
+      if (previousTheme) document.documentElement.dataset.theme = previousTheme;
+      else delete document.documentElement.dataset.theme;
+      if (previousLiquidVariant) document.documentElement.dataset.liquidVariant = previousLiquidVariant;
+      else delete document.documentElement.dataset.liquidVariant;
+    }
+  });
+
+  it('does not claim the agent is replying to another member in a solo group task when task status is unavailable', async () => {
+    api.getGroupInfo.mockResolvedValueOnce({
+      group: { id: 86, name: 'Solo Agent Task', has_bot: true, is_agent_task: true },
+      members: [
+        { user_id: 1, display_name: 'Me', is_bot: false },
+        { user_id: 42, display_name: 'Saturday', is_bot: true },
+      ],
+    });
+    api.getMessages.mockResolvedValueOnce({
+      messages: [
+        { id: 76, from_uid: 1, type: 'text', content: '执行长任务', created_at: '2026-07-17T04:20:00Z' },
+        { id: 77, from_uid: 42, type: 'thinking', content: '正在处理', created_at: '2026-07-17T04:20:01Z' },
+      ],
+    });
+
+    await mountTopic(root, 'grp_86', { isGroup: true, groupId: 86 });
+    await act(async () => {
+      await flushPromises();
+      wsHandler({ info: { topic: 'grp_86', what: 'kp', from: 'usr42' } });
+    });
+
+    expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
+    expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
+  });
+
+  it('does not claim the agent is replying to another member for the requesting user in a multi-member group when task status is unavailable', async () => {
+    api.getGroupInfo.mockResolvedValueOnce({
+      group: { id: 87, name: 'Agent Room', has_bot: true },
+      members: [
+        { user_id: 1, display_name: 'Me', is_bot: false },
+        { user_id: 7, display_name: 'Alice', is_bot: false },
+        { user_id: 42, display_name: 'Saturday', is_bot: true },
+      ],
+    });
+    api.getMessages.mockResolvedValueOnce({
+      messages: [
+        { id: 78, from_uid: 1, type: 'text', content: '@Saturday 帮我分析', created_at: '2026-07-17T04:25:00Z' },
+        { id: 79, from_uid: 42, type: 'thinking', content: '正在分析', created_at: '2026-07-17T04:25:01Z' },
+      ],
+    });
+
+    await mountTopic(root, 'grp_87', { isGroup: true, groupId: 87 });
+    await act(async () => {
+      await flushPromises();
+      wsHandler({ info: { topic: 'grp_87', what: 'kp', from: 'usr42' } });
+    });
+
+    expect(container.querySelector('button[aria-label="停止当前工作"]')).toBeNull();
+    expect(container.querySelector('.v3-live-input-status')?.textContent).toBe('CatsCo 正在处理。');
   });
 
   it('lists all bots plus the all-bots option from the current group after typing @', async () => {
@@ -5521,6 +5720,49 @@ describe('MessagesView composer draft isolation', () => {
     });
 
     expect(textarea.value).toBe('前@Saturday 后');
+  });
+
+  it('sends pending file annotation cards through the chat arrow and Enter while preserving the message draft', async () => {
+    fileAnnotationSend.mockClear();
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 30, from_uid: 2, content: 'diagram.png',
+      content_blocks: [{ type: 'file', payload: { name: 'diagram.png', url: '/uploads/files/diagram.png',
+        mime_type: 'image/png', annotation_source: { topic_id: 'p2p_1_2', message_id: 30, attachment_index: 0 } } }],
+      created_at: '2026-06-12T00:00:00Z',
+    }] });
+    await mountTopic(root, 'p2p_1_2');
+    await act(async () => Simulate.click(container.querySelector('.mock-open-preview')));
+    const input = container.querySelector('.v3-composer textarea');
+    await act(async () => Simulate.click(container.querySelector('.mock-add-file-annotation')));
+    const tray = container.querySelector('.v3-composer-context .v3-file-annotation-cards');
+    const cards = tray.querySelectorAll('.v3-file-annotation-card');
+    expect(cards).toHaveLength(2);
+    expect(cards[0].textContent).toContain('把这里的蓝色换浅一点');
+    expect(cards[1].textContent).toContain('把标题往上移');
+    expect(tray.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => {
+      cards[0].querySelector('[aria-label="编辑批注 1"]').click();
+      cards[1].querySelector('[aria-label="删除批注 2"]').click();
+    });
+    expect(fileAnnotationCardEdit).toHaveBeenLastCalledWith('first');
+    expect(fileAnnotationCardRemove).toHaveBeenLastCalledWith('second');
+    const send = container.querySelector('.v3-send[aria-label="发送 2 条批注"]');
+    expect(send.disabled).toBe(false);
+    expect(input.value).toBe('');
+    await act(async () => send.click());
+    expect(fileAnnotationSend).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      typeDraft(input, '普通消息草稿');
+      Simulate.keyDown(input, { key: 'Enter' });
+    });
+    expect(fileAnnotationSend).toHaveBeenCalledTimes(2);
+    expect(input.value).toBe('普通消息草稿');
+    feedbackConfirm.mockResolvedValueOnce(false);
+    await act(async () => Simulate.click(container.querySelector('.mock-close-preview')));
+    expect(feedbackConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: '放弃未发送的批注？' }));
+    expect(container.querySelectorAll('.v3-file-annotation-card')).toHaveLength(2);
+    await act(async () => Simulate.click(container.querySelector('.mock-close-preview')));
+    expect(container.querySelector('.v3-file-annotation-cards')).toBeNull();
   });
 
   it('keeps the mounted preview and live composer when expanding and sends from the context view', async () => {
@@ -11954,7 +12196,7 @@ describe('MessagesView gateway annotation flow', () => {
     // handshake succeeded on the first attempt, so no notice may appear and no
     // extra handshake may be posted.
     await act(async () => { vi.advanceTimersByTime(30_000); await flushPromises(); });
-    expect(notice()).not.toMatch(/未响应/);
+    expect(notice()).not.toContain('暂时无法批注');
     expect(connects()).toHaveLength(1);
     expect(container.querySelector('[aria-label="批注应用"]')).not.toBeNull();
   });
@@ -11983,11 +12225,17 @@ describe('MessagesView gateway annotation flow', () => {
     // slow frame would show a failure notice it would then have to retract.
     await act(async () => { vi.advanceTimersByTime(2_499); await flushPromises(); });
     expect(connects().length).toBeGreaterThan(1);
-    expect(notice()).not.toMatch(/未响应/);
+    expect(notice()).not.toContain('暂时无法批注');
 
     // Only after the last step is the runtime declared unresponsive.
     await act(async () => { vi.advanceTimersByTime(1_501); await flushPromises(); });
-    expect(notice()).toMatch(/未响应/);
+    expect(notice()).toContain('这个网页暂时无法批注，可刷新应用后再试。');
+    await act(async () => container.querySelector('[aria-label="关闭批注提示"]').click());
+    expect(notice()).toBe('');
+    const annotation = container.querySelector('[aria-label="批注应用"]');
+    await act(async () => annotation.click());
+    expect(annotation.getAttribute('aria-pressed')).toBe('false');
+    expect(notice()).toContain('这个网页暂时无法批注，可刷新应用后再试。');
   });
 
   test('new-task handoff waits for a bound SDK handshake before selecting and sends to the new topic', async () => {

@@ -3,9 +3,10 @@ import { createPortal } from 'react-dom';
 import { ChevronRight, Layers3, Ticket, X } from 'lucide-react';
 import { api } from '../api';
 import { describePlanInviteError } from '../utils/plan-invite';
-import { writeStorageValue } from '../utils/storage-access';
+import { readStorageValue, writeStorageValue } from '../utils/storage-access';
 import {
   WORKSPACE_ONBOARDING_DISMISSED_VALUE,
+  WORKSPACE_ONBOARDING_INVITE_REDEEMED,
   workspaceOnboardingStorageKey,
 } from '../utils/workspace-onboarding';
 import './workspace-onboarding-card.css';
@@ -149,6 +150,7 @@ export default function WorkspaceOnboardingCard({
   const [helpKind, setHelpKind] = useState(null);
   const dialogRef = useRef(null);
   const headingRef = useRef(null);
+  const inviteRedeemed = readStorageValue(workspaceOnboardingStorageKey(userId)) === WORKSPACE_ONBOARDING_INVITE_REDEEMED;
 
   useEffect(() => {
     setVisible(initiallyVisible);
@@ -194,10 +196,10 @@ export default function WorkspaceOnboardingCard({
         <button type="button" className="cc-workspace-onboarding-close" aria-label="稍后设置助手" onClick={dismiss}><X size={20} aria-hidden="true" /></button>
         <header className="cc-workspace-onboarding-heading">
           <p className="cc-workspace-onboarding-greeting">欢迎来到 <span className="cc-workspace-onboarding-brand">CatsCo</span></p>
-          <h1 id="workspace-onboarding-title" ref={headingRef} tabIndex={-1} data-cc-focus-group="true">开始使用你的助手</h1>
-          <p id="workspace-onboarding-description">兑换或选购套餐，开始使用你的云端助手。</p>
+          <h1 id="workspace-onboarding-title" ref={headingRef} tabIndex={-1} data-cc-focus-group="true">{inviteRedeemed ? '套餐邀请码已兑换' : '开始使用你的助手'}</h1>
+          <p id="workspace-onboarding-description">{inviteRedeemed ? '套餐权益已加入当前账号。接下来看看怎么使用你的助手。' : '兑换或选购套餐，开始使用你的云端助手。'}</p>
         </header>
-        <div className="cc-workspace-onboarding-methods">
+        {!inviteRedeemed && <div className="cc-workspace-onboarding-methods">
           <section className="cc-workspace-onboarding-method" aria-labelledby="workspace-plan-invite-title">
             <div className="cc-workspace-onboarding-method-heading"><Ticket size={20} strokeWidth={1.8} aria-hidden="true" /><h2 id="workspace-plan-invite-title">已有邀请码</h2></div>
             <p>兑换邀请码，将套餐权益加入当前账号。</p>
@@ -214,13 +216,15 @@ export default function WorkspaceOnboardingCard({
               <button type="button" className="cc-workspace-onboarding-action" aria-haspopup="dialog" onClick={openPlans}>查看套餐<ChevronRight size={14} aria-hidden="true" /></button>
             </div>
           </section>
-        </div>
+        </div>}
         <footer className="cc-workspace-onboarding-footer">
-          <button type="button" className="cc-workspace-onboarding-start" onClick={dismiss}>稍后再说</button>
+          <button type="button" className={inviteRedeemed ? 'cc-workspace-onboarding-action' : 'cc-workspace-onboarding-start'} onClick={dismiss}>{inviteRedeemed ? '继续' : '稍后再说'}</button>
         </footer>
       </dialog>
       {helpKind && <OnboardingHelpDialog kind={helpKind} onClose={() => setHelpKind(null)} />}
-      {inviteOpen && <PlanInviteDialog onPersist={markExperienced} onComplete={dismiss} onClose={() => setInviteOpen(false)} />}
+      {inviteOpen && <PlanInviteDialog
+        onPersist={() => writeStorageValue(workspaceOnboardingStorageKey(userId), WORKSPACE_ONBOARDING_INVITE_REDEEMED)}
+        onComplete={dismiss} onClose={() => setInviteOpen(false)} />}
     </>, document.body,
   );
 }

@@ -613,22 +613,25 @@
         gap: 4px;
       }
     }
+    body:not([data-embedded]) .portal-only,
+    body[data-embedded] .ssh-only { display: none; }
   </style>
 </head>
-<body>
+<body data-admin-base="/local/account-admin">
   <main>
     <header>
       <div>
         <h1>CatsCo 账号管理</h1>
-        <p>本页面只用于 SSH 隧道后的本机管理，不走公网入口。</p>
+        <p class="ssh-only">通过 SSH 隧道访问账号管理。</p>
+        <p class="portal-only"><a href="/api/admin/relay/local/usage-admin">返回 Relay 用户与额度</a></p>
       </div>
-      <div class="badge">仅限本机隧道</div>
+      <div class="badge ssh-only">仅限本机隧道</div>
     </header>
 
     <nav class="admin-nav" aria-label="后台模块">
       <button type="button" class="active" data-admin-tab="accounts" aria-pressed="true">账号管理</button>
       <button type="button" data-admin-tab="services" aria-pressed="false">服务令牌</button>
-      <button type="button" data-admin-tab="access" aria-pressed="false">访问方式</button>
+      <button class="ssh-only" type="button" data-admin-tab="access" aria-pressed="false">访问方式</button>
     </nav>
 
     <section class="admin-view active" data-admin-view="accounts">
@@ -708,6 +711,8 @@ http://127.0.0.1:26061/local/account-admin</code>
   </main>
 
   <script>
+    const adminBase = document.body.dataset.adminBase;
+    const writeHeaders = { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Cats-Account-Admin-Write': '1' };
     const searchForm = document.querySelector('#search-form');
     const userQueryInput = document.querySelector('#user-query');
     const searchButton = document.querySelector('#search-button');
@@ -940,7 +945,7 @@ http://127.0.0.1:26061/local/account-admin</code>
         });
         if (currentUserQuery) params.set('q', currentUserQuery);
         if (currentAccountType !== 'all') params.set('account_type', currentAccountType);
-        const resp = await fetch(`/local/account-admin/users/list?${params.toString()}`, {
+        const resp = await fetch(`${adminBase}/users/list?${params.toString()}`, {
           headers: { Accept: 'application/json' },
         });
         const payload = await resp.json().catch(() => ({}));
@@ -972,9 +977,9 @@ http://127.0.0.1:26061/local/account-admin</code>
       pendingUserStateUIDs.add(uid);
       setUserStateButtons(uid, true);
       try {
-        const resp = await fetch('/local/account-admin/users/state', {
+        const resp = await fetch(`${adminBase}/users/state`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          headers: writeHeaders,
           body: JSON.stringify({ uid: Number(uid), state: Number(state) }),
         });
         const payload = await resp.json().catch(() => ({}));
@@ -1054,7 +1059,7 @@ http://127.0.0.1:26061/local/account-admin</code>
       if (!target || lookupPending) return;
       lookupPending = true;
       try {
-        const resp = await fetch(`/local/account-admin/users?uid=${encodeURIComponent(target)}`, {
+        const resp = await fetch(`${adminBase}/users?uid=${encodeURIComponent(target)}`, {
           headers: { Accept: 'application/json' },
         });
         const payload = await resp.json().catch(() => ({}));
@@ -1130,7 +1135,7 @@ http://127.0.0.1:26061/local/account-admin</code>
 
     async function loadServices() {
       try {
-        const resp = await fetch('/local/account-admin/services', { headers: { Accept: 'application/json' } });
+        const resp = await fetch(`${adminBase}/services`, { headers: { Accept: 'application/json' } });
         const payload = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           showServiceError(payload.error || `服务列表加载失败：HTTP ${resp.status}`);
@@ -1155,9 +1160,9 @@ http://127.0.0.1:26061/local/account-admin</code>
       }
       serviceButton.disabled = true;
       try {
-        const resp = await fetch('/local/account-admin/services', {
+        const resp = await fetch(`${adminBase}/services`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          headers: writeHeaders,
           body: JSON.stringify({ slug, name, scopes }),
         });
         const payload = await resp.json().catch(() => ({}));
@@ -1180,9 +1185,9 @@ http://127.0.0.1:26061/local/account-admin</code>
       clearServiceError();
       target.disabled = true;
       try {
-        const resp = await fetch('/local/account-admin/services/revoke', {
+        const resp = await fetch(`${adminBase}/services/revoke`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          headers: writeHeaders,
           body: JSON.stringify({ id: Number(target.dataset.revoke) }),
         });
         const payload = await resp.json().catch(() => ({}));

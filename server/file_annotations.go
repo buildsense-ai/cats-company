@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -812,19 +813,51 @@ func (h *Hub) fileAnnotationAgentContext(actorUID int64, recipientUID int64, top
 	}
 }
 
-// fileAnnotationModelText is consumed by both live and history readers, which
-// may ignore metadata. It only augments eligible bot recipients' read copies.
-func (h *Hub) fileAnnotationModelText(actorUID, recipientUID int64, topicID string, metadata map[string]interface{}) string {
-	context := h.fileAnnotationAgentContext(actorUID, recipientUID, topicID, metadata)
-	if context == nil {
-		return ""
-	}
+// withFileAnnotationAgentDelivery consumes metadata already verified for this
+// recipient. Live clients can use the file block and text-only history readers
+// can fetch the same original by address.
+func withFileAnnotationAgentDelivery(blocks []types.ContentBlock, content interface{}, metadata map[string]interface{}, displayType, storedType string) (interface{}, []types.ContentBlock) {
+	context, _ := metadata[fileAnnotationsMetadataKey+"_context"].(map[string]interface{})
+	source, _ := context["source"].(map[string]interface{})
 	summary, _ := context["summary"].(string)
-	document, _ := normalizeFileAnnotations(metadata[fileAnnotationsMetadataKey])
-	if document == nil {
+	if source == nil || summary == "" {
+		return content, blocks
+	}
+	rawURL, _ := source["url"].(string)
+	modelText := "[文件批注上下文]\n文件引用：" + rawURL + "\n" + summary
+	if originalURL := fileAnnotationOriginalURL(rawURL); originalURL != "" {
+		payload := map[string]interface{}{"url": originalURL}
+		for _, key := range []string{"name", "file_key", "mime_type", "size", "width", "height"} {
+			if value, ok := source[key]; ok {
+				payload[key] = value
+			}
+		}
+		agentBlocks := make([]types.ContentBlock, 0, len(blocks)+1)
+		agentBlocks = append(agentBlocks, blocks...)
+		blocks = append(agentBlocks, types.ContentBlock{Type: "file", Payload: payload})
+		modelText = "[文件批注上下文]\n原文件地址：" + originalURL +
+			"\n如需查看或修改文件，请用 read_file 读取原文件。附带的截图用于定位批注。\n" + summary
+	}
+	return withGatewayAnnotationAgentDelivery(blocks, content, modelText, displayType, storedType)
+}
+
+// Promote only first-party uploads to agent attachments, since ordinary file
+// blocks can be fetched automatically by the recipient.
+func fileAnnotationOriginalURL(rawURL string) string {
+	resource, err := url.Parse(rawURL)
+	if err != nil || resource.User != nil || resource.ForceQuery || resource.RawQuery != "" || resource.Fragment != "" {
 		return ""
 	}
-	return "[文件批注上下文]\n文件引用：" + document.Source.URL + "\n" + summary
+	parts := strings.Split(resource.Path, "/")
+	if len(parts) != 4 || parts[0] != "" || parts[1] != "uploads" ||
+		(parts[2] != "files" && parts[2] != "images") || !uploadFileNamePattern.MatchString(parts[3]) {
+		return ""
+	}
+	absolute, err := requestAbsoluteURL(resource.Path)
+	if err != nil || (resource.Host != "" || resource.Scheme != "") && absolute != rawURL {
+		return ""
+	}
+	return absolute
 }
 
 // fileAnnotationsMetadataForRecipient reconstructs verified bot context on

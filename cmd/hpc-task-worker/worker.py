@@ -19,6 +19,7 @@ FAILED_CLOUD = {"failed", "cancel", "console_failed"}
 POLL_SECONDS = 4
 CLAIM_SLICE_SECONDS = 30
 RECOVERY_GRACE_SECONDS = 10 * 60
+NOT_SUBMITTED = "NOT_SUBMITTED"
 # A provider expand job can stay pending while the nodes it created are already registered.
 # After this grace period the worker adopts the observed nodes instead of waiting forever.
 EXPAND_ADOPT_SECONDS = 3 * 60
@@ -26,6 +27,10 @@ EXPAND_ADOPT_SECONDS = 3 * 60
 # grace the worker adopts the visible queue instead of waiting for the receipt.
 QUEUE_ADOPT_SECONDS = 8
 MAX_SLURM_WALL_SECONDS = (1 << 31) - 1 - 120
+# Per-task node ceiling when the worker config does not say otherwise. The API
+# quotes at most 8 nodes, so the worker accepts the same number instead of the
+# pilot's literal 2; operators can lower it with `max_nodes` in the config.
+DEFAULT_MAX_NODES = 8
 # A platform deploy restarts the API for a minute or two; the worker's writes are
 # idempotent, so it waits the window out instead of losing the operation receipt.
 CATS_RETRY_DELAYS = (1, 2, 4, 8, 15, 30, 30, 30, 30, 30)
@@ -234,7 +239,7 @@ def resource_budget_seconds(run):
 
 
 class Task:
-    def __init__(self, cats, cloud, slurm, run):
+    def __init__(self, cats, cloud, slurm, run, max_nodes=DEFAULT_MAX_NODES):
         if not isinstance(run, dict) or not all(
             isinstance(run.get(key), str) and TOKEN.fullmatch(run[key]) for key in ("quote_id", "lease")
         ):
@@ -242,7 +247,17 @@ class Task:
         if run.get("state") != "active" or not isinstance(run.get("progress"), dict):
             raise WorkerError("invalid Cats claim state or progress")
         self.cats, self.cloud, self.slurm, self.run = cats, cloud, slurm, run
+        # Node ceiling per task. It used to be the literal 2 of the pilot; the
+        # provider expands every node of a task in one order, so the only real
+        # limits are the cluster's capacity and this guard. Operators raise it in
+        # the worker config (`max_nodes`), never per task.
+        self.max_nodes = max(1, int(max_nodes))
         self.progress = dict(run["progress"])
+        # The reason a task is about to be rejected. delete_empty() captures it
+        # before the delete-queue request overwrites progress.problem with its
+        # EOP trace, so the caller reads why capacity never arrived instead of a
+        # generic "provider rejected" that may not even be true.
+        self.release_problem = ""
         hex_id = TOKEN.fullmatch(run["quote_id"])[1]
         self.queue = "ct" + hex_id[:13]
         self.job = "cats-hpc-" + hex_id
@@ -406,7 +421,7 @@ class Task:
             "nodes", "logical_cpus", "memory_mib", "wall_seconds",
         )):
             raise WorkerError("invalid pilot allocation")
-        if spec["nodes"] > 2 or spec["wall_seconds"] > MAX_SLURM_WALL_SECONDS or spec["wall_seconds"] % 60:
+        if spec["nodes"] > self.max_nodes or spec["wall_seconds"] > MAX_SLURM_WALL_SECONDS or spec["wall_seconds"] % 60:
             raise WorkerError("allocation is outside the supported node count or Slurm time range")
         workload = spec.get("workload")
         if workload is not None:
@@ -519,11 +534,25 @@ class Task:
         return self.retry_shrink()
 
     def recover_delete_intent(self):
-        if not self.recovery_mature():
+        if self.queue_record() is None:
+            if not self.absence(with_resources=bool(self.progress.get("shrink_operation"))):
+                self.lease.release()
+                return "wait"
+            return self.move("delete_intent", queue_delete_operation=self.recovered_operation("delete-queue"))
+        sent_at = self.progress.get("queue_delete_sent_at")
+        if not sent_at:
+            self.progress["queue_delete_sent_at"] = now()
+            self.save()
+            self.lease.release()
             return "wait"
-        if self.queue_record() is not None or not self.absence(with_resources=bool(self.progress.get("shrink_operation"))):
+        if (datetime.now(timezone.utc) - timestamp(sent_at)).total_seconds() < RECOVERY_GRACE_SECONDS:
+            self.lease.release()
             return "wait"
-        return self.move("delete_intent", queue_delete_operation=self.recovered_operation("delete-queue"))
+        # An exact, empty task queue can be deleted again after an unconfirmed request.
+        outcome = self.delete_empty()
+        if outcome == "wait" and self.progress.get("phase") == "delete_intent":
+            self.lease.release()
+        return outcome
 
     def queue_record(self, bound=False):
         queues = self.cloud.pages("list_queues", {}, self.check)
@@ -558,7 +587,10 @@ class Task:
 
         def save_intent():
             # Refresh the lease after acquiring the cloud lock and before sending the mutation.
-            self.move(phase, problem=trace, **(intent or {}))
+            fields = dict(intent or {})
+            if action == "delete_queue":
+                fields["queue_delete_sent_at"] = now()
+            self.move(phase, problem=trace, **fields)
 
         try:
             result = self.cloud.outcome(action, direct, request_id, before_send=save_intent, **context)
@@ -764,9 +796,9 @@ class Task:
             return "wait"
         if self.slurm.recover(self.queue, self.job, self.confirmed, self.check):
             raise WorkerError("Slurm job name existed before submission intent")
-        self.move("submit_intent")
+        self.move("submit_intent", submit_intent_at=now())
         try:
-            job_id = self.slurm.submit(self.queue, names, self.job, self.spec, direct)
+            job_id = self.slurm.submit(self.queue, names, self.job, self.spec, self.check)
         except WorkerError as exc:
             self.move("reconcile", retry_phase="submit_intent", problem=f"submit_intent: {exc}; Slurm submission unconfirmed")
             return "reconcile"
@@ -774,22 +806,44 @@ class Task:
 
     def recover_submit(self):
         job_id = self.slurm.recover(self.queue, self.job, self.confirmed, self.check)
-        if job_id is None:
-            raise WorkerError("Slurm submission unconfirmed by squeue and sacct")
-        return self.move("slurm_running", slurm_job_id=job_id)
+        if job_id is not None:
+            return self.move("slurm_running", slurm_job_id=job_id)
+        submitted_at = self.progress.get("submit_intent_at")
+        if not submitted_at:
+            # Older workers did not record when they entered the submission window.
+            self.progress["submit_intent_at"] = now()
+            self.save()
+            return "wait"
+        if (datetime.now(timezone.utc) - timestamp(submitted_at)).total_seconds() < RECOVERY_GRACE_SECONDS:
+            return "wait"
+        self.verify_ownership()
+        if self.slurm.busy(self.queue, self.progress["node_names"], self.check):
+            return "wait"
+        job_id = self.slurm.recover(self.queue, self.job, self.confirmed, self.check)
+        if job_id is not None:
+            return self.move("slurm_running", slurm_job_id=job_id)
+        # Never submit again after losing the acknowledgement. Reclaim idle resources.
+        return self.move("slurm_done", slurm_done_at=now(), slurm_state=NOT_SUBMITTED,
+                         problem="Slurm found no submitted job after the recovery window")
 
     def slurm_terminal(self):
         result = self.slurm.terminal(self.queue, self.progress["node_names"], self.job, self.progress["slurm_job_id"],
                                      self.confirmed, self.spec, self.check)
         if result is None:
             return "wait"
-        return self.move("slurm_done", slurm_done_at=now(), **result)
+        # The caller cannot reach the node, and the platform had no way to show
+        # what the job printed. Hand back the tail while the run is still ours.
+        output = self.slurm.output_tail(self.spec, self.job, self.progress["slurm_job_id"])
+        if output:
+            result["output"] = output
+        result.setdefault("slurm_done_at", now())
+        return self.move("slurm_done", **result)
 
     def settle_then_shrink(self):
         # The provider's shrink takes minutes (the node stays "destroying"); the
         # caller should not wait for it to learn the result. Settle and receipt
         # as soon as the job ends, then keep tearing down under the same lease.
-        if not self.progress.get("settled_at"):
+        if not self.progress.get("settled_at") and self.progress.get("slurm_state") != NOT_SUBMITTED:
             try:
                 self.cats.update("settle", self.run, self.progress)
             except FinishRejected as exc:
@@ -809,9 +863,14 @@ class Task:
             raise WorkerError("ECS system disks no longer match persisted ownership")
         if self.slurm.busy(self.queue, self.progress["node_names"], self.check):
             return "wait"
+        if self.progress.get("slurm_state") == NOT_SUBMITTED:
+            job_id = self.slurm.recover(self.queue, self.job, self.confirmed, self.check)
+            if job_id is not None:
+                return self.move("slurm_running", slurm_job_id=job_id, slurm_done_at=None, slurm_state="")
+        intent = {"shrink_operation": None} if self.progress.get("shrink_operation") else None
         return self.request("shrink_intent", "shrink", "shrink_operation", {
             "queueUUID": self.progress["queue_id"], "nodeUUIDList": self.progress["node_ids"],
-        }, rejected="slurm_done", resend="slurm_done")
+        }, intent=intent, rejected="slurm_done", resend="slurm_done")
 
     def absence(self, with_resources):
         node_ids = set(self.progress.get("node_ids", ()))
@@ -833,14 +892,7 @@ class Task:
     def retry_shrink(self):
         if self.absence(with_resources=True):
             return self.move("nodes_released")
-        self.verify_ownership()
-        if self.disks() != self.progress.get("volume_ids"):
-            raise WorkerError("ECS system disks no longer match persisted ownership")
-        if self.slurm.busy(self.queue, self.progress["node_names"], self.check):
-            return "wait"
-        return self.request("shrink_intent", "shrink", "shrink_operation", {
-            "queueUUID": self.progress["queue_id"], "nodeUUIDList": self.progress["node_ids"],
-        }, intent={"shrink_operation": None}, rejected="slurm_done", resend="slurm_done")
+        return self.shrink()
 
     def shrunk(self):
         operation = self.progress.get("shrink_operation", "")
@@ -881,6 +933,11 @@ class Task:
     def delete_empty(self):
         queue = self.queue_record()
         with_resources = bool(self.progress.get("shrink_operation"))
+        # Keep the reason this task lost its capacity: the delete-queue request
+        # below replaces progress.problem with its own EOP trace, and the caller
+        # should not then be told a generic "provider rejected" story.
+        if self.progress.get("problem") and not self.progress["problem"].startswith("EOP request ID"):
+            self.release_problem = self.progress["problem"]
         if queue is None:
             if not self.absence(with_resources=with_resources):
                 return "wait"
@@ -911,12 +968,16 @@ class Task:
         if self.queue_record() is not None or not self.absence(with_resources):
             return "wait"
         if not with_resources:
-            return self.move("rejected", released_at=now(), problem="provider explicitly rejected capacity expansion")
+            problem = self.release_problem or "capacity expansion did not provision a node"
+            return self.move("rejected", released_at=now(), problem=problem)
         state = self.progress.get("slurm_state")
         code = self.progress.get("slurm_exit_code")
-        if not isinstance(state, str) or not isinstance(code, str):
+        if state == NOT_SUBMITTED:
+            problem = "Slurm found no submitted job after the recovery window"
+        elif isinstance(state, str) and isinstance(code, str):
+            problem = "" if (state, code) == ("COMPLETED", "0:0") else f"Slurm ended in {state} with exit code {code}"
+        else:
             raise WorkerError("released task is missing Slurm terminal evidence")
-        problem = "" if (state, code) == ("COMPLETED", "0:0") else f"Slurm ended in {state} with exit code {code}"
         if not problem and self.progress.get("slurm_elapsed_seconds", 0) > self.spec["wall_seconds"]:
             problem = "Slurm elapsed time exceeded the quoted wall limit"
         return self.move("released", released_at=now(), problem=problem)
@@ -935,12 +996,12 @@ def preflight(cloud, slurm):
     slurm.preflight()
 
 
-def loop(cats, cloud, slurm, once=False):
+def loop(cats, cloud, slurm, once=False, max_nodes=DEFAULT_MAX_NODES):
     while True:
         try:
             run = cats.claim()
             if run is not None:
-                task = Task(cats, cloud, slurm, run)
+                task = Task(cats, cloud, slurm, run, max_nodes=max_nodes)
                 deadline = time.monotonic() + CLAIM_SLICE_SECONDS
                 while time.monotonic() < deadline:
                     result = task.advance()
@@ -976,7 +1037,8 @@ def main():
         slurm = Slurm(config["slurm"])
         preflight(cloud, slurm)
         if not args.preflight:
-            loop(cats, cloud, slurm, args.once)
+            max_nodes = int(config.get("max_nodes", DEFAULT_MAX_NODES))
+            loop(cats, cloud, slurm, args.once, max_nodes=max_nodes)
     except (KeyError, ValueError, TypeError, OSError, WorkerError, LeaseError) as exc:
         LOG.error("%s", exc)
         return 1

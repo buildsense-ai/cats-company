@@ -363,12 +363,15 @@ func commercialInviteCreditGrantKey(uid int64, code string) string {
 }
 
 func grantCommercialInviteModelCredit(ctx context.Context, tx *sql.Tx, uid int64, code string, units int64, now time.Time) error {
+	return grantModelGiftCredit(ctx, tx, uid, commercialInviteCreditGrantKey(uid, code), units, now)
+}
+
+func grantModelGiftCredit(ctx context.Context, tx *sql.Tx, uid int64, key string, units int64, now time.Time) error {
 	if units <= 0 {
 		return nil
 	}
-	key := commercialInviteCreditGrantKey(uid, code)
 	if uid <= 0 || len(key) > store.ModelCreditEventKeyMaxLen {
-		return fmt.Errorf("invalid invite model credit grant: %w", store.ErrModelCreditInvalid)
+		return fmt.Errorf("invalid model gift credit grant: %w", store.ErrModelCreditInvalid)
 	}
 	account, err := lockModelCreditAccount(ctx, tx, uid)
 	if err != nil {
@@ -379,7 +382,7 @@ func grantCommercialInviteModelCredit(ctx context.Context, tx *sql.Tx, uid int64
 	case err == nil:
 		if booked.uid != uid || booked.bucket != store.ModelCreditBucketGift ||
 			booked.eventType != store.ModelCreditEventGrant || booked.units != units {
-			return fmt.Errorf("invite model credit grant %s conflicts with the booked event: %w", key, store.ErrModelCreditConflict)
+			return fmt.Errorf("model gift credit grant %s conflicts with the booked event: %w", key, store.ErrModelCreditConflict)
 		}
 		return nil
 	case errors.Is(err, sql.ErrNoRows):
@@ -388,7 +391,7 @@ func grantCommercialInviteModelCredit(ctx context.Context, tx *sql.Tx, uid int64
 	}
 	gift, ok := store.ModelCreditAddUnits(account.GiftUnits, units)
 	if !ok {
-		return fmt.Errorf("invite model credit grant overflows the gift bucket: %w", store.ErrModelCreditInvalid)
+		return fmt.Errorf("model gift credit grant overflows the gift bucket: %w", store.ErrModelCreditInvalid)
 	}
 	account.GiftUnits = gift
 	if err := saveModelCreditAccount(ctx, tx, account, now); err != nil {

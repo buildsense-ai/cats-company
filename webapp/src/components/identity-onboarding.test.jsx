@@ -42,7 +42,7 @@ describe('IdentityOnboarding', () => {
     const input = container.querySelector('#catsco-display-name');
 
     await act(async () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
-    expect(container.textContent).toContain('请输入一个名字');
+    expect(container.textContent).toContain('请输入账号昵称');
 
     await act(async () => {
       setInputValue(input, 'Alex');
@@ -65,7 +65,7 @@ describe('IdentityOnboarding', () => {
 
   test('shows the clarified onboarding copy and character counter', async () => {
     await act(async () => root.render(<IdentityOnboarding onComplete={vi.fn()} />));
-    expect(container.querySelector('h1')?.textContent).toBe('怎么称呼你？');
+    expect(container.querySelector('h1')?.textContent).toBe('设置账号昵称');
     expect(container.querySelector('.cc-identity-onboarding__counter')?.textContent).toBe('0/32');
     expect(container.querySelector('button')?.textContent).toContain('继续');
   });

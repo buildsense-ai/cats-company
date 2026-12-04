@@ -1,0 +1,394 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openchat/openchat/server/internal/ctyunrental"
+	"github.com/openchat/openchat/server/store"
+)
+
+type ecsLifecycleStore struct {
+	store.ECSRentalStore
+	current  store.ECSRental
+	next     time.Time
+	receipts []store.ComputeTaskReceipt
+}
+
+func (s *ecsLifecycleStore) SaveECSRental(_ context.Context, r store.ECSRental, next time.Time, receipts []store.ComputeTaskReceipt) error {
+	s.current, s.next = r, next
+	s.receipts = append(s.receipts, receipts...)
+	return nil
+}
+
+type ecsLifecycleCloud struct {
+	ecsCloud
+	resourceGone  bool
+	bill          ctyunrental.Bill
+	releases      int
+	traffic       ctyunrental.TrafficUsage
+	trafficErr    error
+	trafficCalls  int
+	trafficExpiry time.Time
+	trafficFrom   time.Time
+}
+
+func (c *ecsLifecycleCloud) Gone(context.Context, *ctyunrental.Machine) (bool, error) {
+	return c.resourceGone, nil
+}
+
+func (c *ecsLifecycleCloud) Release(context.Context, ctyunrental.Machine, string) error {
+	c.releases++
+	return nil
+}
+
+func (c *ecsLifecycleCloud) Traffic(ctx context.Context, _ ctyunrental.Machine, from, _ time.Time) (ctyunrental.TrafficUsage, error) {
+	c.trafficFrom = from
+	c.trafficCalls++
+	c.trafficExpiry, _ = ctx.Deadline()
+	return c.traffic, c.trafficErr
+}
+
+func (c *ecsLifecycleCloud) Bills(context.Context, ctyunrental.Machine, time.Time, time.Time, time.Time) (ctyunrental.Bill, error) {
+	return c.bill, nil
+}
+
+type ecsRejectingCreateStore struct {
+	ecsLifecycleStore
+	intent ecsRentalMachine
+}
+
+func (s *ecsRejectingCreateStore) SaveECSRentalCreateIntent(_ context.Context, _ store.ECSRental, _ int, machine json.RawMessage) error {
+	return json.Unmarshal(machine, &s.intent)
+}
+
+type ecsRejectingCreateCloud struct {
+	ecsCloud
+	onCreate func()
+}
+
+func (c *ecsRejectingCreateCloud) Create(context.Context, ctyunrental.Spec, string, string, string, string) (ctyunrental.Order, error) {
+	c.onCreate()
+	return ctyunrental.Order{}, ctyunrental.ErrRejected
+}
+
+func (c *ecsRejectingCreateCloud) Find(context.Context, string) (ctyunrental.Machine, error) {
+	return ctyunrental.Machine{}, ctyunrental.ErrNotFound
+}
+
+func TestECSRentalCreateRejectionRefundsOnlyKnownFirstRequest(t *testing.T) {
+	t.Setenv(botModelEncryptionKeyEnv, strings.Repeat("ab", 32))
+	codec, err := newBotModelSecretCodecFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"prepared", "creating"} {
+		t.Run(phase, func(t *testing.T) {
+			now := time.Now().UTC()
+			st := &ecsRejectingCreateStore{ecsLifecycleStore: ecsLifecycleStore{current: store.ECSRental{
+				ID: "ecs_test", UID: 38, State: store.ECSRentalProvisioning, ConfirmedAt: now, MachineCount: 1,
+			}}}
+			calls := 0
+			cloud := &ecsRejectingCreateCloud{onCreate: func() {
+				calls++
+				if phase == "prepared" && (st.intent.State != "creating" || !st.intent.CreateUncertain || !st.intent.StartedAt.Equal(now)) {
+					t.Fatal("first provider call ran before the create intent was persisted")
+				}
+			}}
+			h := &ECSRentalHandler{store: st, cloud: cloud, codec: codec}
+			m := ecsRentalMachine{Name: "test-machine", State: phase, StartedAt: now}
+			if err := h.prepareMachine(st.current.UID, &m); err != nil {
+				t.Fatal(err)
+			}
+			writeRentalTestDocument(t, &st.ecsLifecycleStore, ecsRentalDocument{Machines: []ecsRentalMachine{m}})
+			if err := h.advanceRental(t.Context(), st.current, now, nil); err != nil {
+				t.Fatal(err)
+			}
+			want := store.ECSRentalFailed
+			if phase == "creating" {
+				want = store.ECSRentalReleasing
+			}
+			if calls != 1 || st.current.State != want || st.current.ChargedUnits != 0 {
+				t.Fatalf("create rejection = state %s, amount %d, calls %d; want %s", st.current.State, st.current.ChargedUnits, calls, want)
+			}
+		})
+	}
+}
+
+func TestECSRentalWaitsForCompleteBillAndCapsCharge(t *testing.T) {
+	now := time.Now().UTC()
+	st := &ecsLifecycleStore{current: store.ECSRental{
+		ID: "ecs_" + strings.Repeat("a", 32), UID: 38, NotifyBotUID: 982,
+		State: store.ECSRentalProvisioning, MachineCount: 2, MaxUnits: 21_000_000, ConfirmedAt: now,
+	}}
+	cloud := &ecsLifecycleCloud{}
+	h := &ECSRentalHandler{store: st, cloud: cloud}
+	writeRentalTestDocument(t, st, ecsRentalDocument{AllowPartial: true, GraceSeconds: 30, Machines: []ecsRentalMachine{
+		{Name: "cats-rent-test-1", State: "verified", Spec: ecsRentalMachineSpec{DurationSeconds: 60}, Ciphertext: "test-secret", MaxUnits: 12_000_000, Cloud: ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}}},
+		{Name: "cats-rent-test-2", State: "done", Billed: true, MaxUnits: 9_000_000},
+	}})
+	advance := func(at time.Time) ecsRentalDocument {
+		t.Helper()
+		if err := h.advanceRental(context.Background(), st.current, at, nil); err != nil {
+			t.Fatal(err)
+		}
+		var updated ecsRentalDocument
+		if err := json.Unmarshal(st.current.Document, &updated); err != nil {
+			t.Fatal(err)
+		}
+		return updated
+	}
+
+	doc := advance(now)
+	if st.current.State != store.ECSRentalActive || len(st.receipts) != 1 || !doc.Machines[0].Delivered || doc.Machines[1].Delivered {
+		t.Fatal("expected only the verified machine to be delivered")
+	}
+	now = doc.Machines[0].DueAt
+	doc.Machines[0].NextCheck = now.Add(time.Minute)
+	writeRentalTestDocument(t, st, doc)
+	advance(now)
+	if len(st.receipts) != 2 || st.receipts[1].Status != "expiring" {
+		t.Fatal("due time did not create an expiring receipt")
+	}
+	cloud.traffic = ctyunrental.TrafficUsage{Bytes: 69_171_842, Through: now.Truncate(time.Minute)}
+	st.current.ReleaseMask = 1
+	doc = advance(now.Add(time.Second))
+	if cloud.releases != 0 || cloud.trafficCalls != 1 || doc.Machines[0].Ciphertext != "" || st.current.State != store.ECSRentalReleasing {
+		t.Fatal("release must revoke credentials and save the final observation before unsubscribing")
+	}
+	if m := doc.Machines[0]; !m.ReleaseTrafficChecked || !m.TrafficVerified || !cloud.trafficFrom.Equal(m.ReadyAt) || m.LastTrafficBytes != cloud.traffic.Bytes || !m.TrafficThrough.Equal(cloud.traffic.Through) {
+		t.Fatalf("final traffic was not persisted: %+v", m)
+	}
+	advance(st.next)
+	if cloud.releases != 1 || cloud.trafficCalls != 1 {
+		t.Fatal("release must proceed without querying traffic again")
+	}
+	cloud.resourceGone = true
+	advance(st.next)
+	if st.current.State != store.ECSRentalAwaitingBill {
+		t.Fatal("verified deletion should move to awaiting bill")
+	}
+	advance(st.next)
+	if st.current.State != store.ECSRentalAwaitingBill || st.current.ChargedUnits != 0 || len(st.receipts) != 2 {
+		t.Fatal("incomplete bill must leave the hold pending")
+	}
+	cloud.bill = ctyunrental.Bill{Complete: true, Units: 15_000_000}
+	advance(st.next)
+	if st.current.State != store.ECSRentalSettled || st.current.ChargedUnits != 12_000_000 || len(st.receipts) != 3 {
+		t.Fatal("terminal settlement did not apply the delivered machine's approved cap")
+	}
+	ids := map[string]bool{}
+	for _, receipt := range st.receipts {
+		if ids[receipt.ReceiptID] || receipt.NotifyBotUID != 982 || strings.Contains(string(receipt.Payload), "test-secret") {
+			t.Fatal("receipt is duplicated, misdirected or contains credentials")
+		}
+		ids[receipt.ReceiptID] = true
+	}
+}
+
+func TestECSRentalReleaseProceedsWhenTrafficQueryTimesOut(t *testing.T) {
+	now := time.Now().UTC()
+	sampleTime := now.Truncate(time.Minute).Add(-time.Minute)
+	cloud := &ecsLifecycleCloud{trafficErr: context.DeadlineExceeded}
+	h := &ECSRentalHandler{cloud: cloud}
+	m := ecsRentalMachine{
+		State: "releasing", Delivered: true, StartedAt: now.Add(-4 * time.Minute), ReadyAt: now.Add(-3 * time.Minute),
+		Cloud:            ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}},
+		LastTrafficBytes: 1680, TrafficThrough: sampleTime, TrafficVerified: true,
+	}
+	ctx := context.Background()
+	h.advanceMachine(ctx, 38, &m, now)
+	if cloud.trafficExpiry.IsZero() || time.Until(cloud.trafficExpiry) > ecsReleaseTrafficTimeout || !m.NextCheck.Equal(now) {
+		t.Fatal("final sampling must have a short timeout and schedule release immediately")
+	}
+	h.advanceMachine(ctx, 38, &m, m.NextCheck)
+	if cloud.releases != 1 || cloud.trafficCalls != 1 || m.LastTrafficBytes != 1680 || !m.TrafficThrough.Equal(sampleTime) {
+		t.Fatal("a failed final sample must preserve the prior observation and allow release")
+	}
+}
+
+func TestECSRentalReplacesLegacyTrafficBeforeEnforcingBudget(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	cloud := &ecsLifecycleCloud{traffic: ctyunrental.TrafficUsage{Bytes: 16, Through: now}}
+	h := &ECSRentalHandler{cloud: cloud}
+	m := ecsRentalMachine{State: "ready", Delivered: true, StartedAt: now.Add(-5 * time.Minute), ReadyAt: now.Add(-3 * time.Minute),
+		Spec: ecsRentalMachineSpec{EgressBudgetGB: 1}, LastTrafficBytes: 2_000_000_000, TrafficThrough: now.Add(-time.Minute)}
+	h.advanceMachine(t.Context(), 38, &m, now)
+	if m.State != "ready" || !m.TrafficVerified || m.LastTrafficBytes != 16 || !cloud.trafficFrom.Equal(m.ReadyAt) {
+		t.Fatalf("old IP-only estimate influenced the verified rental budget: %+v", m)
+	}
+	cloud.traffic = ctyunrental.TrafficUsage{Bytes: 1_000_000_000, Through: now.Add(time.Minute)}
+	h.advanceMachine(t.Context(), 38, &m, now.Add(time.Minute))
+	if m.State != "releasing" {
+		t.Fatalf("verified traffic reaching the budget did not start reclamation: %+v", m)
+	}
+}
+
+func TestECSRentalFullOrderFailureDoesNotDeliverOrCharge(t *testing.T) {
+	now := time.Now().UTC()
+	st := &ecsLifecycleStore{current: store.ECSRental{
+		ID: "ecs_" + strings.Repeat("b", 32), UID: 38, State: store.ECSRentalProvisioning,
+		MachineCount: 2, MaxUnits: 20_000_000, ConfirmedAt: now,
+	}}
+	writeRentalTestDocument(t, st, ecsRentalDocument{Machines: []ecsRentalMachine{
+		{State: "verified", Ciphertext: "test-secret", MaxUnits: 10_000_000, Cloud: ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}}},
+		{State: "done", Billed: true, MaxUnits: 10_000_000},
+	}})
+	h := &ECSRentalHandler{store: st, cloud: &ecsLifecycleCloud{resourceGone: true}}
+	if err := h.advanceRental(context.Background(), st.current, now, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st.current.State != store.ECSRentalFailed || st.current.ChargedUnits != 0 || len(st.receipts) != 1 || st.receipts[0].Status != "failed" {
+		t.Fatal("full order failure did not clean up with zero charge and one terminal receipt")
+	}
+	if strings.Contains(string(st.current.Document), "test-secret") {
+		t.Fatal("recovered machine's credential was retained")
+	}
+}
+
+func writeRentalTestDocument(t *testing.T, st *ecsLifecycleStore, doc ecsRentalDocument) {
+	t.Helper()
+	var err error
+	st.current.Document, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestECSRentalMergesPartialAttachmentDiscovery(t *testing.T) {
+	m := ecsRentalMachine{Name: "rental", Spec: ecsRentalMachineSpec{Spec: ctyunrental.Spec{SystemDiskType: "SAS", SystemDiskGB: 40, DataDisks: []ctyunrental.DiskSpec{{Type: "SSD", SizeGB: 20}}}}}
+	first := ctyunrental.Machine{ID: "vm", Name: m.Name, ResourceID: "compute", IP: "192.0.2.1", EIPID: "eip", EIPResourceID: "network", Disks: []ctyunrental.Disk{{ID: "system", Packaged: true, System: true, Type: "SAS", SizeGB: 40}}}
+	if !mergeRentalDiscovery(&m, first) || rentalAttachmentInventory(m) {
+		t.Fatal("incomplete inventory was accepted or could not be recorded")
+	}
+	second := ctyunrental.Machine{ID: "vm", Name: m.Name, Disks: []ctyunrental.Disk{{ID: "data", ResourceID: "volume", Type: "SSD", SizeGB: 20}}}
+	if !mergeRentalDiscovery(&m, second) || !rentalAttachmentInventory(m) || m.Cloud.IP != first.IP {
+		t.Fatalf("partial discovery lost evidence: %+v", m.Cloud)
+	}
+	second.Disks[0].ResourceID = "another-volume"
+	if mergeRentalDiscovery(&m, second) || m.Cloud.Disks[1].ResourceID != "volume" {
+		t.Fatal("conflicting billing identity replaced an established attachment")
+	}
+}
+
+func TestECSRentalAllAccountsRequiresAnAuthenticatedUID(t *testing.T) {
+	public := &ECSRentalHandler{cfg: ecsRentalConfig{AllAccounts: true}}
+	pilot := &ECSRentalHandler{cfg: ecsRentalConfig{Accounts: []int64{38}}}
+	if !public.allowed(38) || !public.allowed(39) || public.allowed(0) || public.allowed(-1) {
+		t.Fatal("all-account mode must allow authenticated users only")
+	}
+	if !pilot.allowed(38) || pilot.allowed(39) || (&ECSRentalHandler{}).allowed(38) || (*ECSRentalHandler)(nil).allowed(38) {
+		t.Fatal("allowlist and disabled deployments must retain their existing behavior")
+	}
+}
+
+func TestECSRentalViewEstimatesOnlyObservedTraffic(t *testing.T) {
+	created := time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
+	released := created.Add(2 * time.Minute)
+	lease := store.ECSRental{State: store.ECSRentalAwaitingBill, MaxUnits: 45_955_000}
+	doc := ecsRentalDocument{Machines: []ecsRentalMachine{{
+		Cloud: ctyunrental.Machine{CreatedAt: created}, StartedAt: created.Add(-time.Minute), ReleasedAt: released,
+		Delivered: true, MaxUnits: lease.MaxUnits, LastTrafficBytes: 128, TrafficThrough: released,
+		Price: ctyunrental.Price{HourlyUnits: 36_200_000, TrafficUnitsPerGB: 36_000_000},
+	}}}
+	view := rentalView(lease, doc, released.Add(time.Hour))
+	machine := view["machines"].([]map[string]any)[0]
+	if machine["estimated_compute_units"] != int64(1_206_667) || machine["observed_egress_bytes"] != nil || view["estimated_units"] != nil || machine["estimated_egress_units"] != nil {
+		t.Fatalf("legacy view must freeze compute after release and omit unverified traffic: %+v", view)
+	}
+	doc.Machines[0].LastTrafficBytes = 0
+	doc.Machines[0].TrafficThrough = released.Add(-time.Minute)
+	doc.Machines[0].TrafficVerified = true
+	view = rentalView(lease, doc, released.Add(time.Hour))
+	machine = view["machines"].([]map[string]any)[0]
+	if machine["observed_egress_bytes"] != int64(0) || machine["estimated_egress_units"] != int64(0) || view["estimated_units"] != int64(1_206_667) || machine["egress_observed_through"] != doc.Machines[0].TrafficThrough {
+		t.Fatalf("a sampled zero must be distinguishable from missing traffic: %+v", view)
+	}
+	doc.Machines[0].LastTrafficBytes = 207_461_294
+	view = rentalView(lease, doc, released.Add(time.Hour))
+	if view["estimated_units"] != int64(8_675_274) || view["charged_units"] != nil {
+		t.Fatalf("expected monitoring estimate and no actual charge: %+v", view)
+	}
+	lease.State, lease.ChargedUnits = store.ECSRentalSettled, 5_000_000
+	view = rentalView(lease, doc, released.Add(time.Hour))
+	if view["estimated_units"] != nil || view["charged_units"] != int64(5_000_000) || view["released_units"] != int64(40_955_000) {
+		t.Fatalf("expected settlement to show the actual charge and refund: %+v", view)
+	}
+}
+
+type ecsOrderRecoveryCloud struct {
+	ecsLifecycleCloud
+	fromOrder ctyunrental.Machine
+	lookups   int
+}
+
+func (c *ecsOrderRecoveryCloud) Find(context.Context, string) (ctyunrental.Machine, error) {
+	return ctyunrental.Machine{}, ctyunrental.ErrNotFound
+}
+
+func (c *ecsOrderRecoveryCloud) FindByOrder(_ context.Context, _ string, order ctyunrental.Order) (ctyunrental.Machine, error) {
+	c.lookups++
+	if order.ID != "order-1" || c.fromOrder.ID == "" {
+		return ctyunrental.Machine{}, ctyunrental.ErrNotFound
+	}
+	return c.fromOrder, nil
+}
+
+func TestECSRentalReviewContinuesDiscoveryAndReleasesLateInstance(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	started := now.Add(-ecsRecoveryReviewAfter)
+	st := &ecsLifecycleStore{current: store.ECSRental{ID: "ecs_review", UID: 38, State: "releasing", MachineCount: 1, ConfirmedAt: started}}
+	writeRentalTestDocument(t, st, ecsRentalDocument{Machines: []ecsRentalMachine{{
+		Name: "cats-rental-review", State: "recovering", StartedAt: started,
+		Order: ctyunrental.Order{ID: "order-1"},
+	}}})
+	cloud := &ecsOrderRecoveryCloud{ecsLifecycleCloud: ecsLifecycleCloud{resourceGone: true}}
+	h := &ECSRentalHandler{store: st, cloud: cloud}
+	step := func(at time.Time) ecsRentalDocument {
+		t.Helper()
+		if err := h.advanceRental(t.Context(), st.current, at, nil); err != nil {
+			t.Fatal(err)
+		}
+		var doc ecsRentalDocument
+		if err := json.Unmarshal(st.current.Document, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	doc := step(now)
+	if got := doc.Machines[0]; got.ReviewReason != "create_outcome_unconfirmed" || !got.ReviewSince.Equal(now) || !st.next.Equal(now.Add(ecsReviewInterval)) || got.Billed {
+		t.Fatalf("missing persisted review: %+v", got)
+	}
+	doc = step(st.next)
+	if got := rentalView(st.current, doc, now)["machines"].([]map[string]any)[0]; got["review_reason"] != "create_outcome_unconfirmed" || got["review_since"] != now {
+		t.Fatalf("missing review in status after retry: %+v", got)
+	}
+	cloud.fromOrder = ctyunrental.Machine{ID: "vm-1", Name: doc.Machines[0].Name, EIPID: "eip-1", Disks: []ctyunrental.Disk{{ID: "disk-1"}}}
+	doc = step(st.next)
+	if got := doc.Machines[0]; got.State != "releasing" || got.Cloud.ID != "vm-1" || !got.ReviewSince.IsZero() || cloud.lookups != 3 {
+		t.Fatalf("late resource was not recovered by order: %+v", got)
+	}
+	step(st.next)
+	if st.current.State != "failed" || st.current.ChargedUnits != 0 || len(st.receipts) != 1 {
+		t.Fatalf("undelivered instance did not settle after safe release: %+v", st.current)
+	}
+}
+
+func TestECSRentalOverdueBillRemainsUnsettledUntilComplete(t *testing.T) {
+	now := time.Now().UTC()
+	cloud := &ecsLifecycleCloud{}
+	h := &ECSRentalHandler{cloud: cloud}
+	m := ecsRentalMachine{State: "awaiting_bill", Delivered: true, ReleasedAt: now.Add(-ecsBillReviewAfter), MaxUnits: 100}
+	h.advanceMachine(t.Context(), 38, &m, now)
+	if !m.ReviewSince.Equal(now) || m.ReviewReason != "bill_overdue" || m.State != "awaiting_bill" || m.Billed || !m.NextCheck.Equal(now.Add(ecsReviewInterval)) {
+		t.Fatalf("missing overdue bill review: %+v", m)
+	}
+	cloud.bill = ctyunrental.Bill{Complete: true, Units: 150}
+	h.advanceMachine(t.Context(), 38, &m, m.NextCheck)
+	if m.State != "done" || !m.Billed || m.ChargedUnits != 100 || !m.ReviewSince.IsZero() || m.ReviewReason != "" {
+		t.Fatalf("complete bill did not resolve review: %+v", m)
+	}
+}

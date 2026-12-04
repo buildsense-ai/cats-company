@@ -9,8 +9,12 @@ import (
 
 // CreateUser inserts a new user into the database.
 func (a *Adapter) CreateUser(u *types.User) (int64, error) {
+	return insertUser(a.db, u)
+}
+
+func insertUser(db interface{ QueryRow(string, ...any) *sql.Row }, u *types.User) (int64, error) {
 	var id int64
-	err := a.db.QueryRow(
+	err := db.QueryRow(
 		`INSERT INTO users (username, email, phone, display_name, avatar_url, account_type, pass_hash, state)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 RETURNING id`,

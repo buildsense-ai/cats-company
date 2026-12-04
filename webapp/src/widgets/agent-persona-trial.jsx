@@ -64,7 +64,7 @@ export default function AgentPersonaTrial({ uid, saved, draft, disabled, hidden 
       placeholder="比如：周末想约朋友见面，哪天还没定，帮我写一句邀约。"
       onChange={event => setQuestion(event.target.value)} /></label>
     <div className="cc-persona-heading">
-      <small>{tooLong ? '设定超过试答长度上限（64 KB）。' : <>GLM 5.3 Flash 纯文本试答，按模型用量计费。{saved !== draft && (resume ? '继续时只生成草稿答复。' : '将分别生成两次。')}</>}</small>
+      <small>{tooLong ? '设定超过试答长度上限（64 KB）。' : import.meta.env.DEV && import.meta.env.MODE === 'first-visit' ? '本地示例试答，不消耗额度。' : <>GLM 5.3 Flash 纯文本试答，按模型用量计费。{saved !== draft && (resume ? '继续时只生成草稿答复。' : '将分别生成两次。')}</>}</small>
       {busy ? <button type="button" onClick={stop}>停止试答</button>
         : <button type="button" disabled={disabled || tooLong || !question.trim()} onClick={run}>{resume ? '继续试答草稿' : error ? '重新试答' : '开始试答'}</button>}
     </div>

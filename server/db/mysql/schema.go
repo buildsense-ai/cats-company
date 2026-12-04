@@ -26,6 +26,7 @@ func (a *Adapter) CreateSchema() error {
 		createFileMediaSessionsTable,
 		createFileVersionBindingsTable,
 		createArtifactAppMetadataTable,
+		createArtifactAnnotationGrantsTable,
 		createConversationTaskStatusesTable,
 		createConversationTaskStatusSourcesTable,
 		createConversationTaskRunsTable,

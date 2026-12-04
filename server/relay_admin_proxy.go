@@ -373,6 +373,11 @@ func relayAdminSanitizedQuery(rawQuery string) string {
 // relayAdminRewriteBody rewrites absolute /local/ references to the proxy
 // prefix so iframe fetches and links keep going through the guarded proxy.
 func relayAdminRewriteBody(body []byte) []byte {
+	// The standalone Relay page links to the SSH tunnel in a new tab. Inside
+	// the sandboxed Cats panel, open the guarded same-origin route in this frame.
+	body = bytes.ReplaceAll(body,
+		[]byte(`href="http://127.0.0.1:26061/local/account-admin" target="_blank" rel="noreferrer"`),
+		[]byte(`href="`+AccountAdminPortalPath+`"`))
 	return bytes.ReplaceAll(body, []byte(`/local/`), []byte(relayAdminRewritePrefix+`/local/`))
 }
 
@@ -386,7 +391,7 @@ var relayAdminAllowedPrefixes = []string{
 
 var relayAdminUserKeyPath = regexp.MustCompile(`^/local/users/[0-9]+/key/(state|limits|usage-reset)/?$`)
 var relayAdminUserKeyLimitsPath = regexp.MustCompile(`^/local/users/([0-9]+)/key/limits/?$`)
-var relayAdminCommercialOpsPath = regexp.MustCompile(`^/local/commercial-ops(?:/api/(?:overview|records|plans|invites|grants|actions|adjustments|baseline-repair|cloud-worker-credits|cloud-worker-provision|cloud-workers(?:/(?:import|billing))?|users|orders|order-refunds|relay-dry-run|relay-sync|auto-renew))?/?$`)
+var relayAdminCommercialOpsPath = regexp.MustCompile(`^/local/commercial-ops(?:/api/(?:overview|beta-ops|records|plans|invites|grants|actions|adjustments|baseline-repair|cloud-worker-credits|cloud-worker-provision|cloud-workers(?:/(?:import|billing))?|users|orders|order-refunds|relay-dry-run|relay-sync|auto-renew))?/?$`)
 var relayAdminCommercialOpsWritePath = regexp.MustCompile(`^/local/commercial-ops/api/(?:plans|invites|grants|actions|adjustments|baseline-repair|cloud-worker-credits|cloud-worker-provision|cloud-workers/(?:import|billing)|order-refunds|relay-sync|auto-renew)/?$`)
 
 // Keep this aligned with Relay's explicit capacity endpoints, not its entire

@@ -1,0 +1,591 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/openchat/openchat/server/internal/ctyunrental"
+	"github.com/openchat/openchat/server/store"
+	"golang.org/x/crypto/ssh"
+)
+
+const (
+	ecsLeaseDuration   = 75 * time.Second
+	ecsCloudTimeout    = 40 * time.Second
+	ecsBillInterval    = 5 * time.Minute
+	ecsTrafficInterval = time.Minute
+
+	ecsRecoveryReviewAfter   = 15 * time.Minute
+	ecsBillReviewAfter       = 24 * time.Hour
+	ecsReviewInterval        = 30 * time.Minute
+	ecsReleaseTrafficTimeout = 4 * time.Second
+)
+
+// Run keeps confirmed rentals moving independently of MCP clients. Work is
+// claimed and committed in small steps so a restart can resume any rental.
+func (h *ECSRentalHandler) Run(ctx context.Context, pusher computeTaskReceiptPusher) {
+	if h == nil {
+		return
+	}
+	deliverer := NewComputeTaskReceiptDeliverer(ecsReceiptStore{h.store}, pusher)
+	go deliverer.Start(5 * time.Second)
+	defer deliverer.Stop()
+	go h.refreshCatalog(ctx)
+	for i := 0; i < 3; i++ {
+		go h.runRentalWorker(ctx, deliverer)
+	}
+	<-ctx.Done()
+}
+
+func (h *ECSRentalHandler) refreshCatalog(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		query, cancel := context.WithTimeout(ctx, ecsCloudTimeout)
+		_, err := h.cloud.Catalog(query)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			log.Print("ECS rental catalog refresh unavailable")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (h *ECSRentalHandler) runRentalWorker(ctx context.Context, deliverer *ComputeTaskReceiptDeliverer) {
+	wait := time.NewTicker(time.Second)
+	defer wait.Stop()
+	for ctx.Err() == nil {
+		now := time.Now().UTC()
+		rental, err := h.store.ClaimECSRental(ctx, now, ecsLeaseDuration)
+		if err == nil && rental != nil {
+			err = h.advanceRental(ctx, *rental, now, deliverer)
+			if err == nil || errors.Is(err, store.ErrComputeTaskConflict) {
+				continue
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Print("ECS rental lifecycle step unavailable")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-wait.C:
+		}
+	}
+}
+
+func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRental, now time.Time, deliverer *ComputeTaskReceiptDeliverer) error {
+	var doc ecsRentalDocument
+	if err := json.Unmarshal(rental.Document, &doc); err != nil {
+		return err
+	}
+	if len(doc.Machines) != rental.MachineCount || len(doc.Machines) == 0 {
+		return errors.New("ECS rental machine count mismatch")
+	}
+	var receipts []store.ComputeTaskReceipt
+	reviewIndex := -1
+	cutoff := rental.ConfirmedAt.Add(ecsProvisionTTL)
+	applyRentalDeadlines(rental, &doc, now, cutoff, &receipts)
+	// Bound the provider work so there is time to checkpoint the result before the lease expires.
+	if index := nextRentalMachine(doc, now); index >= 0 {
+		started := time.Now()
+		query, cancel := context.WithTimeout(ctx, ecsCloudTimeout)
+		defer cancel()
+		m := &doc.Machines[index]
+		wasInReview := !m.ReviewSince.IsZero()
+		if m.State == "prepared" {
+			m.State, m.StartedAt, m.NextCheck = "creating", now, now.Add(ecsPollInterval)
+			m.CreateUncertain = true
+			intent, err := json.Marshal(m)
+			if err != nil {
+				return err
+			}
+			if err := h.store.SaveECSRentalCreateIntent(query, rental, index, intent); err != nil {
+				return err
+			}
+			h.createRentalMachine(query, rental.UID, m, now, true)
+		} else {
+			h.advanceMachine(query, rental.UID, m, now)
+		}
+		if !wasInReview && !m.ReviewSince.IsZero() {
+			reviewIndex = index
+		}
+		now = now.Add(time.Since(started))
+	}
+
+	if !doc.Abort && now.Before(cutoff) {
+		canDeliver := true
+		if !doc.AllowPartial {
+			for _, m := range doc.Machines {
+				canDeliver = canDeliver && m.State == "verified"
+			}
+		}
+		if canDeliver {
+			for i := range doc.Machines {
+				if doc.Machines[i].State == "verified" {
+					deliverRentalMachine(rental, &doc, i, now, &receipts)
+				}
+			}
+		}
+	}
+	applyRentalDeadlines(rental, &doc, now, cutoff, &receipts)
+
+	var next time.Time
+	var charged int64
+	var provisioning, active, releasing, waiting, delivered bool
+	for _, m := range doc.Machines {
+		delivered = delivered || m.Delivered
+		charged += m.ChargedUnits
+		due := m.NextCheck
+		switch m.State {
+		case "planned", "prepared", "creating", "provisioning", "verified":
+			provisioning = true
+			if m.State == "verified" || cutoff.Before(due) {
+				due = cutoff
+			}
+		case "ready":
+			active = true
+			deadline := m.HardDeadline
+			if !m.Reminded && m.DueAt.Before(deadline) {
+				deadline = m.DueAt
+			}
+			if due.IsZero() || deadline.Before(due) {
+				due = deadline
+			}
+		case "releasing", "recovering":
+			releasing = true
+		case "awaiting_bill":
+			waiting = true
+		case "done":
+			continue
+		default:
+			return errors.New("unknown ECS rental machine state")
+		}
+		if due.IsZero() {
+			due = now
+		}
+		if next.IsZero() || due.Before(next) {
+			next = due
+		}
+	}
+	switch {
+	case provisioning:
+		rental.State = "provisioning"
+	case active:
+		rental.State = "active"
+	case releasing:
+		rental.State = "releasing"
+	case waiting:
+		rental.State = "awaiting_bill"
+	default:
+		rental.State = "failed"
+		message := "ECS 未交付。资源已回收，预占积分已退回。"
+		if delivered {
+			rental.State = "settled"
+			message = fmt.Sprintf("ECS 已回收并完成结算，实扣 %s 积分。", computeCreditText(charged))
+		}
+		rental.ChargedUnits = charged
+		receipts = append(receipts, rentalReceipt(rental, rental.State, nil, now, message))
+	}
+	var err error
+	rental.Document, err = json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if err := h.store.SaveECSRental(ctx, rental, next, receipts); err != nil {
+		return err
+	}
+	if reviewIndex >= 0 {
+		log.Printf("ECS rental review required: quote_id=%s machine_index=%d reason=%s", rental.ID, reviewIndex, doc.Machines[reviewIndex].ReviewReason)
+	}
+	if len(receipts) > 0 {
+		deliverer.Kick()
+	}
+	return nil
+}
+
+func applyRentalDeadlines(rental store.ECSRental, doc *ecsRentalDocument, now, cutoff time.Time, receipts *[]store.ComputeTaskReceipt) {
+	if !doc.AllowPartial {
+		for i, m := range doc.Machines {
+			if !m.Delivered && (m.State == "done" || rental.ReleaseMask&(1<<i) != 0 || !now.Before(cutoff)) {
+				doc.Abort = true
+			}
+		}
+	}
+	for i := range doc.Machines {
+		m := &doc.Machines[i]
+		stop := doc.Abort || rental.ReleaseMask&(1<<i) != 0 || !m.Delivered && !now.Before(cutoff)
+		if m.State == "ready" && !m.Reminded && !now.Before(m.DueAt) && !stop {
+			m.Reminded = true
+			message := fmt.Sprintf("ECS 第 %d 台已到预计用完时间，最晚于 %s 回收。", i+1, m.HardDeadline.Format(time.RFC3339))
+			*receipts = append(*receipts, rentalReceipt(rental, "expiring", &i, now, message))
+		}
+		if !stop && (m.State != "ready" || now.Before(m.HardDeadline)) {
+			continue
+		}
+		switch m.State {
+		case "planned", "prepared":
+			m.State, m.Ciphertext, m.Billed = "done", "", true
+		case "creating", "provisioning":
+			m.State, m.NextCheck, m.Ciphertext = "recovering", now, ""
+			m.Problem = "已停止交付，正在核对开通结果和云资源。"
+		case "verified", "ready":
+			m.State, m.NextCheck, m.Ciphertext = "releasing", now, ""
+		}
+	}
+}
+
+func nextRentalMachine(doc ecsRentalDocument, now time.Time) int {
+	index, priority := -1, 4
+	var earliest time.Time
+	for i, m := range doc.Machines {
+		if m.NextCheck.After(now) {
+			continue
+		}
+		p := 1
+		switch m.State {
+		case "releasing", "recovering":
+			p = 0
+		case "planned", "prepared", "creating", "provisioning":
+		case "ready":
+			p = 2
+		case "awaiting_bill":
+			p = 3
+		default:
+			continue
+		}
+		if p < priority || p == priority && m.NextCheck.Before(earliest) {
+			index, priority, earliest = i, p, m.NextCheck
+		}
+	}
+	return index
+}
+
+func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecsRentalMachine, now time.Time) {
+	m.NextCheck = now.Add(ecsPollInterval)
+	switch m.State {
+	case "planned":
+		if h.prepareMachine(uid, m) != nil {
+			m.Problem = "无法初始化租机凭证。"
+			return
+		}
+		m.State, m.NextCheck = "prepared", now
+	case "creating":
+		found, err := h.cloud.Find(ctx, m.Name)
+		if mergeRentalDiscovery(m, found) {
+			m.State, m.NextCheck = "provisioning", now
+			return
+		}
+		if errors.Is(err, ctyunrental.ErrNotFound) {
+			h.createRentalMachine(ctx, uid, m, now, false)
+		}
+	case "provisioning", "recovering":
+		found, err := h.findRentalMachine(ctx, *m)
+		matched := mergeRentalDiscovery(m, found)
+		if m.State == "recovering" {
+			if m.Cloud.ID != "" && (m.Cloud.HasAttachmentInventory(1+len(m.Spec.DataDisks)) || now.Sub(m.StartedAt) >= ecsProvisionTTL+time.Minute) {
+				m.State, m.NextCheck = "releasing", now
+				m.ReviewSince, m.ReviewReason = time.Time{}, ""
+			} else if now.Sub(m.StartedAt) >= ecsRecoveryReviewAfter {
+				m.requireReview(now, "create_outcome_unconfirmed", "开通结果仍待复核，平台会继续查找并回收云资源。")
+			} else {
+				m.NextCheck = now.Add(time.Minute)
+			}
+			return
+		}
+		if err != nil || !matched || found.IP == "" || !rentalAttachmentInventory(*m) {
+			return
+		}
+		secret, err := h.machineSecret(uid, *m)
+		if err == nil && h.sshReady(ctx, m.Cloud.IP, secret.Password, m.HostKey) == nil {
+			m.State, m.Problem = "verified", ""
+		}
+	case "ready":
+		m.NextCheck = now.Add(ecsTrafficInterval)
+		if !h.observeRentalTraffic(ctx, m, now) {
+			return
+		}
+		if m.LastTrafficBytes >= m.Spec.EgressBudgetGB*1_000_000_000 {
+			m.State, m.NextCheck, m.Ciphertext = "releasing", now, ""
+			m.Problem = "供应商监控显示出向流量达到预估预算，开始回收。"
+		}
+	case "releasing":
+		if !m.Cloud.HasAttachmentInventory(1 + len(m.Spec.DataDisks)) {
+			if recovery, ok := h.cloud.(ecsAttachmentRecovery); ok && !m.CleanupNext {
+				found, _ := recovery.RefreshAttachments(ctx, m.Cloud)
+				mergeRentalDiscovery(m, found)
+				m.CleanupNext = true
+				return
+			}
+			m.CleanupNext = false
+			m.Problem = "正在退订已确认的云资源，并核对附件清单。"
+			_ = h.cloud.Release(ctx, m.Cloud, m.ReleaseToken)
+			return
+		}
+		if m.Delivered && !m.ReleaseTrafficChecked && m.Cloud.ReleaseRequestedAt.IsZero() &&
+			m.Cloud.GoneAt.IsZero() && m.Cloud.EIPGoneAt.IsZero() {
+			// Save the latest available sample before the next step can remove the EIP.
+			query, cancel := context.WithTimeout(ctx, ecsReleaseTrafficTimeout)
+			h.observeRentalTraffic(query, m, now)
+			cancel()
+			m.ReleaseTrafficChecked = true
+			m.NextCheck = now
+			return
+		}
+		if !h.releaseRentalMachine(ctx, m) {
+			return
+		}
+		m.ReleasedAt = now
+		for _, observed := range []time.Time{m.Cloud.GoneAt, m.Cloud.EIPGoneAt} {
+			if observed.After(m.ReleasedAt) {
+				m.ReleasedAt = observed
+			}
+		}
+		for _, disk := range m.Cloud.Disks {
+			if disk.GoneAt.After(m.ReleasedAt) {
+				m.ReleasedAt = disk.GoneAt
+			}
+		}
+		m.State, m.NextCheck, m.Problem = "awaiting_bill", m.ReleasedAt, ""
+		m.ReviewSince, m.ReviewReason = time.Time{}, ""
+		if !m.Delivered {
+			m.State, m.Billed = "done", true
+		}
+	case "awaiting_bill":
+		m.NextCheck = now.Add(ecsBillInterval)
+		bill, err := h.cloud.Bills(ctx, m.Cloud, m.StartedAt, m.ReleasedAt, now)
+		if err != nil || !bill.Complete || bill.Units < 0 {
+			if now.Sub(m.ReleasedAt) >= ecsBillReviewAfter {
+				m.requireReview(now, "bill_overdue", "资源已回收，账单明细超过 24 小时仍未齐，平台会继续对账。")
+			}
+			return
+		}
+		m.ChargedUnits, m.Billed, m.State = min(bill.Units, m.MaxUnits), true, "done"
+		m.ReviewSince, m.ReviewReason, m.Problem = time.Time{}, "", ""
+	}
+}
+
+func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m *ecsRentalMachine, now time.Time, firstAttempt bool) {
+	secret, err := h.machineSecret(uid, *m)
+	if err != nil {
+		m.Problem = "无法读取租机凭证。"
+		return
+	}
+	order, err := h.cloud.Create(ctx, m.Spec.Spec, m.Name, m.CreateToken, secret.Password, secret.HostPrivateKey)
+	switch {
+	case err == nil:
+		m.Order, m.State, m.NextCheck = order, "provisioning", now
+	case errors.Is(err, ctyunrental.ErrRejected) && firstAttempt:
+		m.State, m.Ciphertext, m.Billed = "done", "", true
+		m.Problem = "供应商拒绝开通，未交付、未收费。"
+	case errors.Is(err, ctyunrental.ErrRejected):
+		// A replay can be rejected after the original request reached the provider.
+		m.State, m.NextCheck, m.Ciphertext = "recovering", now, ""
+		m.Problem = "开通请求被拒绝，正在核对是否有已开通的云资源。"
+	default:
+		m.Problem = "等待供应商确认开通结果。"
+	}
+}
+
+func (m *ecsRentalMachine) requireReview(now time.Time, reason, problem string) {
+	if m.ReviewSince.IsZero() {
+		m.ReviewSince = now
+	}
+	m.ReviewReason, m.Problem, m.NextCheck = reason, problem, now.Add(ecsReviewInterval)
+}
+
+func (h *ECSRentalHandler) findRentalMachine(ctx context.Context, m ecsRentalMachine) (ctyunrental.Machine, error) {
+	found, err := h.cloud.Find(ctx, m.Name)
+	if !errors.Is(err, ctyunrental.ErrNotFound) || m.Order.ID == "" {
+		return found, err
+	}
+	if lookup, ok := h.cloud.(interface {
+		FindByOrder(context.Context, string, ctyunrental.Order) (ctyunrental.Machine, error)
+	}); ok {
+		return lookup.FindByOrder(ctx, m.Name, m.Order)
+	}
+	return found, err
+}
+
+func (h *ECSRentalHandler) observeRentalTraffic(ctx context.Context, m *ecsRentalMachine, now time.Time) bool {
+	if m.ReadyAt.IsZero() {
+		return false
+	}
+	usage, err := h.cloud.Traffic(ctx, m.Cloud, m.ReadyAt, now)
+	if err != nil || usage.Through.IsZero() {
+		return false
+	}
+	// The first verified sample replaces any estimate from the old IP-only window.
+	if !m.TrafficVerified || (usage.Bytes >= m.LastTrafficBytes && !usage.Through.Before(m.TrafficThrough)) {
+		m.LastTrafficBytes, m.TrafficThrough, m.TrafficVerified = usage.Bytes, usage.Through, true
+	}
+	return true
+}
+
+func (h *ECSRentalHandler) releaseRentalMachine(ctx context.Context, m *ecsRentalMachine) bool {
+	gone, err := h.cloud.Gone(ctx, &m.Cloud)
+	if err != nil || gone {
+		return gone && err == nil
+	}
+	requestedAt := time.Now().UTC()
+	if err := h.cloud.Release(ctx, m.Cloud, m.ReleaseToken); err != nil {
+		m.Problem = "等待供应商完成退订，平台会继续重试。"
+	} else if m.Cloud.GoneAt.IsZero() && m.Cloud.ReleaseRequestedAt.IsZero() {
+		m.Cloud.ReleaseRequestedAt = requestedAt
+	}
+	return false
+}
+
+func rentalAttachmentInventory(m ecsRentalMachine) bool {
+	return m.Cloud.MatchesDisks(m.Spec.Spec)
+}
+
+// Keep observations already verified for this instance across partial and
+// eventually consistent snapshots. Conflicting identities stop delivery.
+func mergeRentalDiscovery(m *ecsRentalMachine, found ctyunrental.Machine) bool {
+	if found.ID == "" || found.Name != m.Name ||
+		(m.Order.ResourceID != "" && found.ResourceID != "" && m.Order.ResourceID != found.ResourceID) {
+		return false
+	}
+	known := m.Cloud
+	if known.ID == "" {
+		m.Cloud = found
+		return true
+	}
+	if known.ID != found.ID || known.Name != found.Name {
+		return false
+	}
+	merge := func(old *string, next string) bool {
+		if next == "" || next == *old {
+			return true
+		}
+		if *old != "" {
+			return false
+		}
+		*old = next
+		return true
+	}
+	if !merge(&known.ProjectID, found.ProjectID) || !merge(&known.ResourceID, found.ResourceID) ||
+		!merge(&known.EIPID, found.EIPID) || !merge(&known.EIPResourceID, found.EIPResourceID) || !merge(&known.IP, found.IP) {
+		return false
+	}
+	known.Disks = slices.Clone(known.Disks)
+	for _, disk := range found.Disks {
+		i := slices.IndexFunc(known.Disks, func(old ctyunrental.Disk) bool { return old.ID == disk.ID })
+		if i < 0 {
+			known.Disks = append(known.Disks, disk)
+			continue
+		}
+		if !merge(&known.Disks[i].ResourceID, disk.ResourceID) {
+			return false
+		}
+		known.Disks[i].Packaged = known.Disks[i].Packaged || disk.Packaged
+		if !merge(&known.Disks[i].Type, disk.Type) || (known.Disks[i].SizeGB != 0 && disk.SizeGB != 0 && known.Disks[i].SizeGB != disk.SizeGB) {
+			return false
+		}
+		if disk.SizeGB != 0 {
+			known.Disks[i].SizeGB = disk.SizeGB
+		}
+		known.Disks[i].System = known.Disks[i].System || disk.System
+	}
+	if known.CreatedAt.IsZero() {
+		known.CreatedAt = found.CreatedAt
+	}
+	if found.Status != "" {
+		known.Status = found.Status
+	}
+	known.NetworkCardIDs = slices.Clone(known.NetworkCardIDs)
+	for _, id := range found.NetworkCardIDs {
+		if !slices.Contains(known.NetworkCardIDs, id) {
+			known.NetworkCardIDs = append(known.NetworkCardIDs, id)
+		}
+	}
+	m.Cloud = known
+	return true
+}
+
+func deliverRentalMachine(rental store.ECSRental, doc *ecsRentalDocument, index int, now time.Time, receipts *[]store.ComputeTaskReceipt) {
+	m := &doc.Machines[index]
+	m.State, m.Delivered, m.ReadyAt = "ready", true, now
+	m.DueAt = now.Add(time.Duration(m.Spec.DurationSeconds) * time.Second)
+	m.HardDeadline = m.DueAt.Add(time.Duration(doc.GraceSeconds) * time.Second)
+	m.NextCheck = now.Add(ecsPollInterval)
+	message := fmt.Sprintf("ECS 第 %d 台已就绪，最晚回收时间 %s。可通过 credentials 读取 SSH 凭证。", index+1, m.HardDeadline.Format(time.RFC3339))
+	*receipts = append(*receipts, rentalReceipt(rental, "ready", &index, now, message))
+}
+
+func rentalReceipt(r store.ECSRental, event string, index *int, now time.Time, message string) store.ComputeTaskReceipt {
+	id := "ecr_" + strings.TrimPrefix(r.ID, "ecs_") + "_" + event
+	if index != nil {
+		id += fmt.Sprintf("_%d", *index)
+	}
+	progress, _ := json.Marshal(store.ComputeTaskProgress{Output: message})
+	msg := MsgComputeTaskReceipt{
+		ContractVersion: store.ComputeTaskReceiptContract,
+		ReceiptID:       id, QuoteID: r.ID, Status: event, State: r.State, Kind: "ecs", Event: event, MachineIndex: index,
+		ChargedUnits: r.ChargedUnits, Progress: progress,
+		CreatedAt: now.UTC().Format(time.RFC3339),
+	}
+	payload, _ := json.Marshal(msg)
+	return store.ComputeTaskReceipt{ReceiptID: id, QuoteID: r.ID, CallerUID: r.UID, NotifyBotUID: r.NotifyBotUID, Status: event, Payload: payload, CreatedAt: now}
+}
+
+type ecsReceiptStore struct{ store.ECSRentalStore }
+
+func (s ecsReceiptStore) ListUndeliveredComputeTaskReceipts(ctx context.Context, limit int) ([]store.ComputeTaskReceipt, error) {
+	return s.ListUndeliveredECSRentalReceipts(ctx, limit)
+}
+
+func (s ecsReceiptStore) MarkComputeTaskReceiptDelivered(ctx context.Context, id string) error {
+	return s.MarkECSRentalReceiptDelivered(ctx, id)
+}
+
+func (s ecsReceiptStore) TouchComputeTaskReceiptDelivery(ctx context.Context, id string) error {
+	return s.TouchECSRentalReceiptDelivery(ctx, id)
+}
+
+func probeRentalSSH(ctx context.Context, ip, password, fingerprint string) error {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
+		return errors.New("ECS public IPv4 address is invalid")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	endpoint := net.JoinHostPort(ip, "22")
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", endpoint)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	config := &ssh.ClientConfig{
+		User: "root", Auth: []ssh.AuthMethod{ssh.Password(password)}, HostKeyAlgorithms: []string{ssh.KeyAlgoED25519},
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			if fingerprint == "" || ssh.FingerprintSHA256(key) != fingerprint {
+				return errors.New("ECS SSH host key mismatch")
+			}
+			return nil
+		},
+	}
+	client, _, _, err := ssh.NewClientConn(conn, endpoint, config)
+	if err != nil {
+		return err
+	}
+	return client.Close()
+}

@@ -457,8 +457,14 @@ jobs:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: |
           test -n "$CATS_PG_TEST_DSN"
-          go test -race ./server/db/postgres -run '^Test(PostgresModelCredit|PostgresCommercialSummary|PostgresCommercialTrialDatabaseClock|ModelCreditEligibility|PostgresCreditSubscriptionPaymentGrantsMonthlyOnly|PostgresInviteSnapshot|PostgresInviteTerm)' -parallel=1 -count=1 -v
-          go test -race ./server ./server/cmd ./server/store -run 'Test.*ModelCredit|^TestDeviceAuthorization' -count=1
+          go test -race ./server/db/postgres -run '^Test(PostgresModelCredit|PostgresCommercialSummary|PostgresCommercialTrialDatabaseClock|ModelCreditEligibility|PostgresCreditSubscriptionPaymentGrantsMonthlyOnly|PostgresInviteSnapshot|PostgresInviteTerm|PostgresUserReferral)' -parallel=1 -count=1 -v
+          go test -race ./server ./server/cmd ./server/store -run 'Test.*ModelCredit|^TestDeviceAuthorization|^TestUserReferralHTTPAgainstPostgres$' -count=1
+
+      - name: Test PostgreSQL beta operations reporting contracts
+        if: matrix.part == 'store'
+        env:
+          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
+        run: go test ./server/db/postgres -run '^TestBetaOps' -count=1 -v
 
       - name: Test message search and conversation task run durability
         if: matrix.part == 'durability'

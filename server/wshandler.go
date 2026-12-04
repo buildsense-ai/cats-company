@@ -37,6 +37,7 @@ const (
 
 // Hub maintains the set of active clients and broadcasts messages.
 type Hub struct {
+	betaOps                    *BetaOps
 	mu                         sync.RWMutex
 	clients                    map[int64]map[*Client]struct{}
 	clientsByConn              map[string]*Client
@@ -1117,8 +1118,16 @@ func ServeWS(hub *Hub, w http.ResponseWriter, r *http.Request) {
 		}
 		uid, displayName, wikiAgentUID = claims.ViewerUID, usr.DisplayName, claims.AgentUID
 	} else {
-		// Try JWT token first
+		// Native clients send their session token in the Authorization header.
+		// Browser WebSocket clients retain the query parameter for compatibility.
 		tokenStr = r.URL.Query().Get("token")
+		if authorization := r.Header.Get("Authorization"); strings.HasPrefix(authorization, "Bearer ") {
+			tokenStr = strings.TrimPrefix(authorization, "Bearer ")
+			if tokenStr == "" {
+				http.Error(w, "invalid token", http.StatusUnauthorized)
+				return
+			}
+		}
 		connectorTokenStr := extractDeviceConnectorToken(r)
 		apiKeyStr := r.Header.Get("X-API-Key")
 		if apiKeyStr == "" {
@@ -1525,6 +1534,9 @@ func (h *Hub) handleHi(client *Client, displayName string, msg *MsgClientHi) {
 		return
 	}
 	features := []string{"client_msg_id", "device_rpc", "thin_tool_rpc", "device_grant_renewal.v1", "remote_shell_timeout.v1", "artifact_webmcp.v1"}
+	if client.accountType == types.AccountBot && client.deviceConnector == nil {
+		features = append(features, "reply_preview.v1")
+	}
 	params := map[string]interface{}{
 		"ver":   "0.1.0",
 		"build": "catscompany",
@@ -1798,6 +1810,8 @@ func (h *Hub) handlePub(client *Client, msg *MsgClientPub) {
 		}
 	}
 
+	h.betaOps.recordChat(uid, payload, result)
+
 	// Confirm to sender only after an Artifact task turn has reached the Agent queue.
 	h.SendToClient(client, &ServerMessage{
 		Ctrl: &MsgServerCtrl{
@@ -1846,6 +1860,11 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 		})
 		return
 	}
+	replyPreview := firstMetadataString(msg.Metadata, "control") == "reply_preview"
+	if replyPreview && client.accountType != types.AccountBot {
+		h.SendToClient(client, &ServerMessage{Ctrl: &MsgServerCtrl{ID: msg.ID, Topic: topic, Code: 403, Text: "reply preview requires an Agent"}})
+		return
+	}
 	if streamType == "stream_delta" {
 		switch control := firstMetadataString(msg.Metadata, "control"); control {
 		case "stop_task", "followup_task", "task_control_result":
@@ -1889,6 +1908,11 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 		}
 
 		if streamType == "stream_cancel" {
+			if replyPreview {
+				h.SendToClient(client, streamDeltaAck(msg.ID, topic, streamID))
+				h.fanoutStreamEvent(uid, topic, streamType, "", msg.Metadata, client)
+				return
+			}
 			targetBotUID, members, code, text := h.authorizeGroupStreamCancel(groupID, uid, msg.Metadata)
 			if code != 0 {
 				h.SendToClient(client, &ServerMessage{
@@ -1990,6 +2014,13 @@ func (h *Hub) fanoutStreamEvent(uid int64, topicID string, streamType string, co
 	if peerUID == 0 {
 		return
 	}
+	if firstMetadataString(streamMetadata, "control") == "reply_preview" {
+		peer, err := h.db.GetUser(peerUID)
+		if err == nil && peer != nil && peer.AccountType == types.AccountHuman {
+			h.SendToUser(peerUID, dataMsg)
+		}
+		return
+	}
 	h.SendToUserExcept(uid, dataMsg, exclude)
 	h.SendToUser(peerUID, dataMsg)
 }
@@ -2067,6 +2098,8 @@ func (h *Hub) handleGroupPub(client *Client, msg *MsgClientPub, topic string, pa
 		}
 	}
 
+	h.betaOps.recordChat(uid, payload, result)
+
 	// Confirm to sender only after an Artifact task turn has reached the Agent queue.
 	h.SendToClient(client, &ServerMessage{
 		Ctrl: &MsgServerCtrl{
@@ -2109,13 +2142,18 @@ func messageRequestFromPub(msg *MsgClientPub) *SendMessageRequest {
 // broadcastToGroup sends a message to all online members of a group.
 // If excludeUID > 0, that user is skipped.
 func (h *Hub) broadcastToGroup(groupID int64, msg *ServerMessage, excludeUID int64) {
+	replyPreview := msg.Data != nil && (msg.Data.Type == "stream_delta" || msg.Data.Type == "stream_cancel") &&
+		firstMetadataString(msg.Data.Metadata, "control") == "reply_preview"
+	if replyPreview && h.isChannelManagedGroup(groupID) {
+		return
+	}
 	members, err := h.db.GetGroupMembers(groupID)
 	if err != nil {
 		log.Printf("broadcastToGroup: failed to get members for group %d: %v", groupID, err)
 		return
 	}
 	for _, m := range members {
-		if m.UserID == excludeUID {
+		if m.UserID == excludeUID || (replyPreview && m.IsBot) {
 			continue
 		}
 		if h.isChannelManagedGroup(groupID) {
@@ -2761,13 +2799,10 @@ func (h *Hub) broadcastToGroupWithMentions(groupID int64, msg *ServerMessage, ex
 				out.Data.ContentBlocks = memberBlocks
 			}
 		}
-		if out != nil && out.Data != nil {
-			if modelText := h.fileAnnotationModelText(senderUID, m.UserID, msg.Data.Topic, msg.Data.Metadata); modelText != "" {
-				if out == msg {
-					out = cloneDataMessageWithMetadata(msg, msg.Data.Metadata)
-				}
-				out.Data.Content, out.Data.ContentBlocks = withGatewayAnnotationAgentDelivery(out.Data.ContentBlocks, out.Data.Content, modelText, out.Data.Type, out.Data.MsgType)
-			}
+		if out != nil && out != msg && out.Data != nil {
+			out.Data.Content, out.Data.ContentBlocks = withFileAnnotationAgentDelivery(
+				out.Data.ContentBlocks, out.Data.Content, out.Data.Metadata, out.Data.Type, out.Data.MsgType,
+			)
 		}
 		if msg != nil && msg.artifactTaskRef != nil && msg.artifactTaskRef.AgentUID == m.UserID {
 			// Never deliver a task-shaped message to its target Agent after the

@@ -125,7 +125,7 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 			}
 			continue
 		}
-		if d.pusher != nil && d.pusher.PushComputeTaskReceipt(receipt.CallerUID, &msg) > 0 {
+		if d.pusher != nil && d.deliver(receipt, &msg) {
 			if err := d.store.MarkComputeTaskReceiptDelivered(ctx, receipt.ReceiptID); err != nil {
 				return delivered, err
 			}
@@ -138,6 +138,28 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 		}
 	}
 	return delivered, nil
+}
+
+// deliver pushes one receipt to the bot that asked for the quote, falling back
+// to the caller account, and reports whether it landed. The bot goes first
+// because it is the process that has to report the result in the conversation;
+// the caller is only the person, whose web client may well be closed (two
+// production receipts sat at 77 and 92 delivery attempts for that reason).
+//
+// There is deliberately no fan-out to the account's other bots: a bot that never
+// quoted would take the receipt, mark it delivered, and leave the originator in
+// the dark. Clients that cannot report bot_uid (1.7.0 and earlier) get the caller
+// copy only; the agent starts speaking as soon as it runs a client that reports.
+func (d *ComputeTaskReceiptDeliverer) deliver(receipt store.ComputeTaskReceipt, msg *MsgComputeTaskReceipt) bool {
+	for _, uid := range []int64{receipt.NotifyBotUID, receipt.CallerUID} {
+		if uid <= 0 {
+			continue
+		}
+		if d.pusher.PushComputeTaskReceipt(uid, msg) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // PushComputeTaskReceipt 把回执推给调用方账号的在线连接（走本地 hub 路由）。

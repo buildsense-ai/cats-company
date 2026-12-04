@@ -53,7 +53,9 @@ describe('opaque HTML preview bridge', () => {
     expect(f.frame.dataset.fileAnnotationReady).toBe('false');
     f.send({ type: 'state', viewport: VIEW });
     expect(htmlPreviewTarget(f.frame, RECT)).toEqual({ rect: RECT, viewport: VIEW });
-    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed).not.toHaveBeenCalled();
+    f.send({ type: 'state', viewport: VIEW });
+    expect(changed).not.toHaveBeenCalled();
     f.send({ type: 'pointer', event: 'pointerdown', x: 100, y: 100 });
     expect(pointer).not.toHaveBeenCalled();
     setHTMLPreviewMode(f.frame, true);
@@ -62,12 +64,13 @@ describe('opaque HTML preview bridge', () => {
     expect(pointer).toHaveBeenCalledTimes(1);
     const target = htmlPreviewTarget(f.frame, RECT);
     f.send({ type: 'state', viewport: { ...VIEW, scroll_y: 400, revision: 1 } });
-    expect(changed).toHaveBeenCalledTimes(2);
+    expect(changed).toHaveBeenCalledTimes(1);
     expect(captureHTMLPreview(f.frame, target)).rejects.toMatchObject({ code: 'stale' });
     const previous = connection;
     connection = connectHTMLPreview(f.frame, 'new-nonce');
     expect(f.port.close).toHaveBeenCalled();
     expect(f.frame.dataset.fileAnnotationReady).toBe('false');
+    expect(changed).toHaveBeenCalledTimes(2);
     previous.dispose();
     f.frame.remove();
   });
@@ -79,6 +82,7 @@ describe('opaque HTML preview bridge', () => {
     content.querySelector('textarea').value = 'draft';
     content.querySelector('.scroll-area').scrollTop = 120;
     const messages = new Map();
+    let resized;
     class Port {
       constructor() { this.sent = []; this.close = vi.fn(); }
       start() {}
@@ -86,8 +90,11 @@ describe('opaque HTML preview bridge', () => {
     }
     class Observer { observe() {} }
     const script = new DOMParser().parseFromString(htmlPreviewDocument('<p>test</p>', 'nonce'), 'text/html').querySelector('script').textContent;
+    class ResizeObserverMock extends Observer {
+      constructor(callback) { super(); resized = callback; }
+    }
     new Function('MessagePort', 'addEventListener', 'MutationObserver', 'ResizeObserver', script)(Port,
-      (type, callback) => messages.set(type, callback), Observer, Observer);
+      (type, callback) => messages.set(type, callback), Observer, ResizeObserverMock);
     const handshake = port => messages.get('message')({ source: window.parent, origin: location.origin,
       data: { contract: 'catsco.html-file-preview.v1', nonce: 'nonce' }, ports: [port], stopImmediatePropagation() {} });
     try {
@@ -95,6 +102,9 @@ describe('opaque HTML preview bridge', () => {
       const replacement = new Port(); handshake(replacement);
       expect(old.close).toHaveBeenCalled();
       const viewport = replacement.sent[0].viewport;
+      resized();
+      messages.get('resize')();
+      expect(replacement.sent).toHaveLength(1);
       await replacement.onmessage({ data: { type: 'capture', id: 'one', viewport } });
       const result = replacement.sent.find(data => data.id === 'one');
       expect(result.error).toBeUndefined();

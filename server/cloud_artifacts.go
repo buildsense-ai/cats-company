@@ -39,6 +39,7 @@ func validArtifactID(value string) bool {
 
 // CloudArtifactHandler proxies the public index and the protected artifact-management service.
 type CloudArtifactHandler struct {
+	betaOps           *BetaOps
 	indexURL          string
 	managementURL     string
 	managementToken   string
@@ -937,6 +938,7 @@ func (h *CloudArtifactHandler) handlePublish(
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	h.betaOps.recordPublish(viewerUID, agentUID, operation.Artifact.ID)
 	writeJSON(w, http.StatusCreated, operation)
 }
 

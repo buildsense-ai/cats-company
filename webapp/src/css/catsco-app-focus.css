@@ -55,13 +55,15 @@
   }
   .cc-app-focus .v3-composer-box { width: 100%; }
   .cc-app-focus.cc-app-composer-active .v3-composer,
+  .cc-app-focus .v3-composer:has(.cc-app-dock-tip),
   .cc-app-focus.cc-app-composer-minimized .v3-composer {
     border: 1px solid var(--cc-border);
     border-radius: 20px;
     background: var(--cc-panel);
     box-shadow: 0 6px 22px rgb(0 0 0 / 16%);
   }
-  .cc-app-focus.cc-app-composer-active .v3-composer-box { border: 0; border-radius: 0 0 20px 20px; box-shadow: none; }
+  .cc-app-focus.cc-app-composer-active .v3-composer-box,
+  .cc-app-focus .v3-composer:has(.cc-app-dock-tip) .v3-composer-box { border: 0; border-radius: 0 0 20px 20px; box-shadow: none; }
   .cc-app-focus .v3-composer-hint:not(.is-error):not(.is-notice):not(.is-warning):not([role="status"]) { display: none; }
   .cc-app-focus .cc-app-composer-toolbar {
     display: none;
@@ -77,6 +79,7 @@
     user-select: none;
   }
   .cc-app-focus.cc-app-composer-active .cc-app-composer-toolbar,
+  .cc-app-focus .cc-app-composer-toolbar:has(.cc-app-dock-tip),
   .cc-app-focus.cc-app-composer-minimized .cc-app-composer-toolbar { display: flex; }
   .cc-app-focus .cc-app-composer-toolbar:focus-visible { outline: 1px solid var(--cc-focus-border); outline-offset: 2px; }
   .cc-app-focus.cc-app-dock-dragging .v3-composer * { cursor: grabbing; user-select: none; }
@@ -106,6 +109,7 @@
     font-size: 12px;
     color: var(--cc-text-secondary);
   }
+  .cc-app-dock-tip { display: flex; align-items: center; gap: 9px; }
   .cc-app-focus .cc-app-composer-toolbar button:focus-visible { outline: 1px solid var(--cc-focus-border); outline-offset: 1px; }
   .cc-app-focus .cc-app-composer-toolbar button:hover { background: var(--cc-hover); color: var(--cc-text); }
   .cc-app-focus.cc-app-composer-minimized > .v3-chat-column { width: 42px; }

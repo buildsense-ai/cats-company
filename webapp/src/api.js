@@ -486,6 +486,8 @@ async function uploadRawFile(path, file, { authToken = '' } = {}) {
 export const api = {
   ...authApi,
   getMe: () => request('GET', '/api/me'),
+  getUserReferrals: ({ signal } = {}) => request('GET', '/api/user-referrals', undefined, { signal }),
+  createUserReferralCode: () => request('POST', '/api/user-referrals/codes'),
   getWikiMemoryAvailability: ({ signal } = {}) => request('GET', '/api/memories/availability', undefined, { signal }),
   getWikiInjection: (agentUid, eventId, signal) => request(
     'GET', `/api/agents/${encodeURIComponent(agentUid)}/wiki-injections/${encodeURIComponent(eventId)}`,
@@ -1239,6 +1241,12 @@ export const api = {
   },
   updateArtifactApp: (id, metadata) =>
     request('PATCH', `/api/artifacts/apps/${encodeURIComponent(id)}`, metadata),
+  getArtifactAnnotationAccess: (id) =>
+    request('GET', `/api/artifacts/annotation-access?app=${encodeURIComponent(id)}`),
+  setArtifactAnnotationAccess: (id, friendUID, granted) =>
+    request('PUT', `/api/artifacts/annotation-access?app=${encodeURIComponent(id)}`, {
+      friend_uid: friendUID, granted,
+    }),
   // Ask the platform for a one-time Artifact code. Opening the returned
   // launch_url makes the gateway set its session cookie on the way in, so the
   // application can recognise the viewer (and the conversation it came from).
@@ -1265,6 +1273,9 @@ export const api = {
     try {
       return await request('POST', '/api/artifacts/annotations', payload);
     } catch (error) {
+      if ((error?.data?.code || error?.data?.error) === 'artifact_annotation_permission_required') {
+        error.message = '批注需要 Agent 所有者授权。';
+      }
       if (['artifact_open_binding_invalid', 'artifact_open_binding_mismatch'].includes(error?.data?.code)
         || ['artifact_open_binding_invalid', 'artifact_open_binding_mismatch'].includes(error?.data?.error)) {
         error.message = '应用会话绑定无效、已过期或权限已变化，请在原会话重新打开应用并重新标注';

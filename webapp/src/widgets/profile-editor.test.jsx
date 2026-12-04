@@ -6,13 +6,15 @@ vi.mock('../api', () => ({
   api: {
     updateMe: vi.fn(),
     uploadFile: vi.fn(),
+    getUserReferrals: vi.fn(),
+    createUserReferralCode: vi.fn(),
   },
 }));
 
 import ProfileEditor from './profile-editor';
 import { api } from '../api';
 
-describe('ProfileEditor appearance settings', () => {
+describe('ProfileEditor settings', () => {
   let container;
   let root;
 
@@ -44,6 +46,9 @@ describe('ProfileEditor appearance settings', () => {
       );
     });
   }
+
+  const findButton = (text, scope = container) => [...scope.querySelectorAll('button')]
+    .find((button) => button.textContent === text);
 
   it('starts at the heading and keeps both Tab directions inside the dialog', async () => {
     await renderEditor();
@@ -162,6 +167,101 @@ describe('ProfileEditor appearance settings', () => {
     expect(onOpenFeedback).toHaveBeenCalledTimes(1);
   });
 
+  it('creates one-time codes on desktop and shares only an unused code on the app origin', async () => {
+    const used = { code: 'USED-123', redeemed: true, reward_credits: 1600 };
+    const unused = { code: 'FRIEND+123', redeemed: false };
+    api.getUserReferrals.mockResolvedValueOnce({ can_invite: true, limit: 2, codes: [used] });
+    api.createUserReferralCode.mockResolvedValueOnce({ can_invite: true, limit: 2, codes: [used, unused] });
+    const writeText = vi.fn().mockResolvedValueOnce().mockRejectedValueOnce(new Error('clipboard denied'));
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      await renderEditor({ onOpenRelay: vi.fn() });
+      expect(api.getUserReferrals).not.toHaveBeenCalled();
+      const accountSection = container.querySelector('.oc-profile-account-section');
+      const referralSection = container.querySelector('.oc-profile-mobile-pane-referrals');
+      expect(referralSection.parentElement).toBe(accountSection.parentElement);
+      expect(accountSection.textContent).toContain('开发者工具');
+      const entry = referralSection.querySelector('button[aria-controls="profile-referrals"]');
+      const panel = referralSection.querySelector('#profile-referrals');
+      const title = referralSection.querySelector(`#${entry.getAttribute('aria-labelledby')}`);
+      expect(title.textContent).toBe('邀请好友');
+      expect(entry.textContent).toBe('查看邀请资格和邀请码。');
+      expect(panel.textContent).toBe('');
+      await act(async () => entry.click());
+      expect(entry.getAttribute('aria-expanded')).toBe('true');
+      expect(panel.textContent).toContain('已生成 1 / 2 个邀请码');
+      const create = findButton('生成邀请码');
+      await act(async () => create.click());
+      expect(api.createUserReferralCode).toHaveBeenCalledOnce();
+      expect(create.disabled).toBe(true);
+      const [usedRow, unusedRow] = container.querySelectorAll('.oc-referrals-codes li');
+      expect(usedRow.textContent).toContain('已使用 · 已获得 1,600 积分');
+      expect(unusedRow.querySelector('code').textContent).toBe('FRIEND+123');
+      expect(findButton('复制链接', usedRow).disabled).toBe(true);
+      const copy = findButton('复制链接', unusedRow);
+      await act(async () => copy.click());
+      const expectedLink = `${window.location.origin}/?referral=FRIEND%2B123`;
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(expectedLink);
+      expect(container.querySelector('[role="status"]').textContent).toContain('邀请链接已复制');
+      await act(async () => copy.click());
+      expect(unusedRow.querySelector('input[readonly]').value).toBe(expectedLink);
+      expect(container.querySelector('[role="alert"]').textContent).toContain('请手动复制链接');
+      await act(async () => entry.click());
+      expect(entry.getAttribute('aria-expanded')).toBe('false');
+      expect(panel.textContent).toBe('');
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else delete navigator.clipboard;
+    }
+  });
+
+  it('keeps the mobile trial invite pane read-only before and after saving the profile', async () => {
+    const trial = { expires_at: '2099-09-20T08:30:00Z', onboarding_eligible: true };
+    api.getUserReferrals.mockResolvedValue({ can_invite: false, limit: 0, codes: [], trial });
+    api.updateMe.mockResolvedValueOnce({ uid: 7, display_name: 'Bruce' });
+    await renderEditor();
+    const home = container.querySelector('.oc-profile-mobile-home');
+    const dialog = container.querySelector('[role="dialog"]');
+    await act(async () => findButton('邀请好友', home).click());
+    expect(dialog.dataset.mobilePane).toBe('referrals');
+    expect(container.querySelector('.oc-profile-mobile-page-header strong').textContent).toBe('邀请好友');
+    expect(container.textContent).toContain('购买 V1、V2 或 V3 套餐后可邀请好友。');
+    expect(findButton('生成邀请码')).toBeUndefined();
+    expect(findButton('领取 400 积分')).toBeUndefined();
+    await act(async () => container.querySelector('[aria-label="返回设置"]').click());
+    expect(dialog.dataset.mobilePane).toBe('home');
+    await act(async () => findButton('个人资料', home).click());
+    await act(async () => findButton('保存资料').click());
+    expect(api.updateMe).toHaveBeenCalledOnce();
+    await act(async () => container.querySelector('[aria-label="返回设置"]').click());
+    await act(async () => findButton('邀请好友', home).click());
+    expect(container.textContent).toContain('购买 V1、V2 或 V3 套餐后可邀请好友。');
+    expect(findButton('领取 400 积分')).toBeUndefined();
+    expect(findButton('生成邀请码')).toBeUndefined();
+    expect(findButton('复制链接')).toBeUndefined();
+  });
+
+  it('reports a code limit conflict and reloads referral state', async () => {
+    api.getUserReferrals.mockRejectedValueOnce(new Error('网络暂不可用'))
+      .mockResolvedValueOnce({ can_invite: true, limit: 1, codes: [] })
+      .mockResolvedValueOnce({
+        can_invite: true,
+        limit: 1,
+        codes: [{ code: 'ALREADY-CREATED', redeemed: false }],
+      });
+    api.createUserReferralCode.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
+    await renderEditor();
+    await act(async () => container.querySelector('.oc-referrals-entry button').click());
+    expect(container.querySelector('[role="alert"]').textContent).toContain('网络暂不可用');
+    await act(async () => findButton('重试').click());
+    await act(async () => findButton('生成邀请码').click());
+    expect(container.querySelector('[role="alert"]').textContent).toContain('已达到邀请码生成上限');
+    expect(api.getUserReferrals).toHaveBeenCalledTimes(3);
+    expect(findButton('生成邀请码').disabled).toBe(true);
+    expect(findButton('领取 400 积分')).toBeUndefined();
+  });
+
   it('opens the onboarding guide from mobile settings and closes settings first', async () => {
     const onOpenOnboardingGuide = vi.fn();
     const onClose = vi.fn();
@@ -172,6 +272,20 @@ describe('ProfileEditor appearance settings', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenOnboardingGuide).toHaveBeenCalledTimes(1);
     expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(onOpenOnboardingGuide.mock.invocationCallOrder[0]);
+  });
+
+  it('opens the feature guide separately below the onboarding guide', async () => {
+    const onOpenOnboardingGuide = vi.fn();
+    const onOpenFeatureGuide = vi.fn();
+    const onClose = vi.fn();
+    await renderEditor({ onOpenOnboardingGuide, onOpenFeatureGuide, onClose });
+    const featureGuide = [...container.querySelectorAll('.oc-profile-mobile-home button')]
+      .find(button => button.textContent === '功能引导');
+    expect(featureGuide.previousElementSibling.textContent).toBe('新手指引');
+    await act(async () => Simulate.click(featureGuide));
+    expect(onOpenOnboardingGuide).not.toHaveBeenCalled();
+    expect(onOpenFeatureGuide).toHaveBeenCalledTimes(1);
+    expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(onOpenFeatureGuide.mock.invocationCallOrder[0]);
   });
 
   it('opens password verification instead of selecting a locked liquid theme', async () => {

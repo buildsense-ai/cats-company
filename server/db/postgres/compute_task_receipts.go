@@ -23,9 +23,13 @@ var _ store.ComputeTaskReceiptStore = (*Adapter)(nil)
 func insertComputeTaskReceiptTx(ctx context.Context, tx *sql.Tx, quoteID string, uid int64, state string, chargedUnits int64, progress store.ComputeTaskProgress, now time.Time) error {
 	receiptID := store.ComputeTaskReceiptIDForQuote(quoteID)
 	payload := store.BuildComputeTaskReceiptPayload(receiptID, quoteID, state, state, chargedUnits, progress, now)
+	// notify_bot_uid 从任务行取：报价时定下、确认时复制过来。缺行时退回 0
+	// （账号级调用），投递器就只推 caller_uid，与旧行为一致。
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO compute_task_receipts (receipt_id, quote_id, caller_uid, status, payload_json, created_at)
-		VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+		INSERT INTO compute_task_receipts (receipt_id, quote_id, caller_uid, notify_bot_uid, status, payload_json, created_at)
+		VALUES ($1::varchar, $2::varchar, $3::bigint,
+		        COALESCE((SELECT notify_bot_uid FROM compute_tasks WHERE quote_id = $2::varchar), 0),
+		        $4::varchar, $5::jsonb, $6::timestamptz)
 		ON CONFLICT DO NOTHING`,
 		receiptID, quoteID, uid, state, string(payload), now); err != nil {
 		return fmt.Errorf("insert compute task receipt: %w", err)
@@ -38,7 +42,7 @@ func (a *Adapter) ListUndeliveredComputeTaskReceipts(ctx context.Context, limit 
 		limit = 50
 	}
 	rows, err := a.db.QueryContext(ctx, `
-		SELECT receipt_id, quote_id, caller_uid, status, payload_json, delivery_attempts, created_at
+		SELECT receipt_id, quote_id, caller_uid, notify_bot_uid, status, payload_json, delivery_attempts, created_at
 		FROM compute_task_receipts
 		WHERE delivered_at IS NULL
 		ORDER BY created_at, receipt_id
@@ -54,7 +58,7 @@ func (a *Adapter) ListUndeliveredComputeTaskReceipts(ctx context.Context, limit 
 			payload []byte
 		)
 		if err := rows.Scan(&receipt.ReceiptID, &receipt.QuoteID, &receipt.CallerUID,
-			&receipt.Status, &payload, &receipt.DeliveryAttempts, &receipt.CreatedAt); err != nil {
+			&receipt.NotifyBotUID, &receipt.Status, &payload, &receipt.DeliveryAttempts, &receipt.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan compute task receipt: %w", err)
 		}
 		receipt.Payload = append(json.RawMessage(nil), payload...)

@@ -5114,10 +5114,50 @@ html[data-theme='liquid'][data-liquid-variant='green'] .v3-composer-notices {
   border-radius: 27px 27px 0 0;
 }
 
-.v3-composer-context:has(.oc-reply-bar) {
+.v3-composer-context:has(.oc-reply-bar, .v3-file-annotation-cards) {
   border-bottom: 0;
   background: transparent;
   padding: 7px 8px 0;
+}
+
+.v3-file-annotation-cards {
+  --annotation-card-gap: 6px;
+  --annotation-card-quarter: calc((100% - 3 * var(--annotation-card-gap)) / 4);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(154px, var(--annotation-card-quarter))), 1fr));
+  gap: var(--annotation-card-gap); max-height: 160px; margin: 0; padding: 1px 3px 4px; overflow: auto;
+  list-style: none; scrollbar-width: thin; overscroll-behavior: contain;
+}
+.v3-file-annotation-card {
+  min-width: 0; padding: 7px 8px; border: 1px solid var(--cc-border); border-radius: 10px;
+  background: color-mix(in srgb, var(--cc-text) 3%, var(--cc-panel));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 16%);
+  color: var(--cc-text); font-size: 13px;
+}
+.v3-file-annotation-card[data-editing] { background: color-mix(in srgb, var(--cc-panel) 88%, white); }
+.v3-file-annotation-card-header { display: flex; align-items: center; gap: 6px; color: var(--cc-text-secondary); font-size: 12px; }
+.v3-file-annotation-card-header > span:not(.v3-file-annotation-card-thumbnail) {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.v3-file-annotation-card-thumbnail {
+  display: inline-grid; place-items: center; width: 30px; height: 24px; flex: 0 0 auto;
+  border-radius: 4px; object-fit: cover; background: var(--cc-hover);
+}
+.v3-file-annotation-card-actions { display: flex; flex: 0 0 auto; gap: 2px; margin-inline-start: auto; }
+.v3-file-annotation-card-actions button {
+  display: grid; place-items: center; width: 28px; height: 30px; padding: 0; border: 0; border-radius: 5px;
+  background: transparent; color: inherit; cursor: pointer;
+}
+.v3-file-annotation-card-actions button:hover:not(:disabled) { background: var(--cc-hover); color: var(--cc-text); }
+.v3-file-annotation-card-actions button:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: -2px; }
+.v3-file-annotation-card-actions button:disabled { opacity: .45; cursor: default; }
+.v3-file-annotation-card p {
+  display: -webkit-box; margin: 4px 0 0; overflow: hidden; overflow-wrap: anywhere;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: pre-wrap;
+}
+.v3-file-annotation-cards + .oc-reply-bar { margin-top: 4px !important; }
+.v3-file-annotation-send-error {
+  margin: 0 2px 5px; color: var(--cc-danger-text, #b42318); font-size: 12px; overflow-wrap: anywhere;
 }
 
 .oc-reply-bar {

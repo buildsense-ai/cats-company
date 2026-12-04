@@ -51,6 +51,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createMessageSearchDocument,
 		createMessageSearchGrams,
 		createArtifactAppMetadataTable,
+		createArtifactAnnotationGrantsTable,
 		// 000100：列在这里补，回填和索引要等它读的表和列就绪，排在 bot_config 之后。
 		migrateArtifactAppMetadataAddOwnerUID,
 		createConversationTaskStatusesTable,
@@ -275,10 +276,17 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		migrateComputeTaskAdmission,
 		// 000087：作业结束即结算、回收在后台继续所需的三列。
 		migrateComputeTaskSettle,
+		createUserReferralCodesTable,
+		addCommercialOrderTierSnapshot,
+		createBetaOpsSchema,
 		// Cats 算力任务终态回执收件箱（migration 000085）：quote_id 唯一引用
 		// compute_tasks，一个任务至多一份回执。必须排在 083 之后（外键指向
 		// compute_tasks）；与 service_run_receipts 是两条独立链路。
 		createComputeTaskReceiptsTable,
+		// 000088：回执要投给「发起报价的 bot」，而不是只投给调用者账号。
+		// 必须排在 083/085 之后（三张表都已存在）。
+		migrateComputeTaskNotifyBot,
+		createECSRentalTables,
 		createUsersIndexes,
 		createFriendsIndexes,
 		createTopicsIndexes,
@@ -1599,6 +1607,8 @@ INSERT INTO commercial_quota_ledger(uid, model, amount_cny, entry_type, source_t
 SELECT uid, model, amount_cny, 'grant', 'free', id, 'Free GLM-5.3-Flash migration'
 FROM inserted;
 `
+
+const addCommercialOrderTierSnapshot = `ALTER TABLE commercial_orders ADD COLUMN IF NOT EXISTS plan_tier_snapshot INTEGER;`
 
 const createCommercialOrdersTable = `
 CREATE TABLE IF NOT EXISTS commercial_orders (

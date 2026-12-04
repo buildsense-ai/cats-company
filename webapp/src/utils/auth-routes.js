@@ -4,6 +4,8 @@ const AUTH_PATHS = Object.freeze({
   reset: '/reset-password',
 });
 
+export const REFERRAL_QUERY_PARAM = 'referral';
+
 export const NAME_ONBOARDING_PATH = '/onboarding/name';
 
 const AUTHENTICATION_PATHNAMES = new Set(Object.values(AUTH_PATHS));
@@ -46,6 +48,16 @@ export function authModeForPathname(pathname) {
     .find(([, path]) => path === normalized)?.[0] || 'login';
 }
 
+export function referralCodeFromSearch(search) {
+  return new URLSearchParams(search).get(REFERRAL_QUERY_PARAM)?.trim() || '';
+}
+
+export function authModeForLocation({ pathname, search }) {
+  return normalizedPathname(pathname) === '/' && referralCodeFromSearch(search)
+    ? 'register'
+    : authModeForPathname(pathname);
+}
+
 export function isAuthenticationPathname(pathname) {
   return AUTHENTICATION_PATHNAMES.has(normalizedPathname(pathname));
 }
@@ -82,10 +94,14 @@ export function nameOnboardingPathForNext(nextPath = '') {
     : `${NAME_ONBOARDING_PATH}?next=${encodeURIComponent(next)}`;
 }
 
-export function authPathForMode(mode, nextPath = '') {
+export function authPathForMode(mode, nextPath = '', referralCode = '') {
   const path = AUTH_PATHS[mode] || AUTH_PATHS.login;
   const next = safePostAuthenticationPath(nextPath);
-  return next === '/' ? path : `${path}?next=${encodeURIComponent(next)}`;
+  const params = new URLSearchParams();
+  if (next !== '/') params.set('next', next);
+  if (referralCode) params.set(REFERRAL_QUERY_PARAM, referralCode);
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
 }
 
 export function relativePathFromLocation({
@@ -116,6 +132,13 @@ export function authenticationRedirectPath({
     return isAuthenticationPathname(pathname)
       ? postAuthenticationPathFromSearch(search)
       : '';
+  }
+  if (authModeForLocation(location) === 'register' && !isAuthenticationPathname(pathname)) {
+    const params = new URLSearchParams(search);
+    const referral = referralCodeFromSearch(search);
+    params.delete(REFERRAL_QUERY_PARAM);
+    const query = params.toString();
+    return authPathForMode('register', `/${query ? `?${query}` : ''}${hash}`, referral);
   }
   return isAuthenticationPathname(pathname)
     ? ''

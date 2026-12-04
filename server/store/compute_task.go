@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type ComputeTaskAdmissionPolicy struct {
@@ -81,7 +82,7 @@ type ComputeTaskWorkload struct {
 
 // ComputeTaskSpec contains the minimum per-node allocation and the workload to run.
 type ComputeTaskSpec struct {
-	Nodes                     int                  `json:"nodes" jsonschema:"quote 时的节点数，支持 1 至 2 个节点"`
+	Nodes                     int                  `json:"nodes" jsonschema:"quote 时的节点数，实际上限见 catalog 的 max_nodes_per_task"`
 	LogicalCPUs               int                  `json:"logical_cpus" jsonschema:"每节点最低逻辑 CPU 数，必须为正数"`
 	MemoryMiB                 int                  `json:"memory_mib" jsonschema:"每节点最低内存 MiB，必须为正数"`
 	WallSeconds               int                  `json:"wall_seconds" jsonschema:"按实际任务填写的 Slurm 作业最长运行秒数，必须为正数且是整分钟"`
@@ -106,6 +107,10 @@ type ComputeTaskQuote struct {
 	MaxUnits       int64           `json:"max_units"`
 	MaxNodeSeconds int64           `json:"max_node_seconds"`
 	ExpiresAt      time.Time       `json:"expires_at"`
+	// NotifyBotUID is the bot that asked for this quote. The receipt goes there
+	// first: the caller account is the person, but the bot is the process that
+	// has to carry on the conversation.
+	NotifyBotUID int64 `json:"-"`
 }
 
 // ComputeTaskProgress is written only by the platform worker.
@@ -118,7 +123,9 @@ type ComputeTaskProgress struct {
 	MasterOrderID        string   `json:"master_order_id,omitempty"`
 	InstanceIDs          []string `json:"instance_ids,omitempty"`
 	// ExpandSentAt lets the worker adopt nodes when a provider expand job stays pending.
-	ExpandSentAt *time.Time `json:"expand_sent_at,omitempty"`
+	ExpandSentAt      *time.Time `json:"expand_sent_at,omitempty"`
+	SubmitIntentAt    *time.Time `json:"submit_intent_at,omitempty"`
+	QueueDeleteSentAt *time.Time `json:"queue_delete_sent_at,omitempty"`
 	// LeaseAcquiredAt is when the task first held the cluster mutation lease. The
 	// recovery grace starts here, so waiting for the lease never counts as a
 	// stalled provider operation.
@@ -142,8 +149,7 @@ type ComputeTaskProgress struct {
 	SlurmRequestedMem  string     `json:"slurm_requested_memory,omitempty"`
 	ShrinkOperation    string     `json:"shrink_operation,omitempty"`
 	ReleasedAt         *time.Time `json:"released_at,omitempty"`
-	// SlurmDoneAt is when the worker saw the job end. Pricing uses this instead
-	// of the request time, so a retried settle always prices the same window.
+	// SlurmDoneAt carries the scheduler end time when available.
 	SlurmDoneAt *time.Time `json:"slurm_done_at,omitempty"`
 	// PhaseSince is when the task entered its current phase. The worker uses it
 	// as a watchdog: a phase that overruns its budget escalates instead of
@@ -158,6 +164,55 @@ type ComputeTaskProgress struct {
 	// to, so the task could never be retried (nor release its nodes) again.
 	RetryPhase string `json:"retry_phase,omitempty"`
 	Problem    string `json:"problem,omitempty"`
+	// Output is the tail of what the job printed (stdout+stderr merged). The
+	// caller cannot reach the compute node, so this is the only way to read a
+	// result or a traceback from the conversation.
+	Output string `json:"output,omitempty"`
+}
+
+// Free-form progress fields end up verbatim in a model context: the completion
+// receipt carries `progress` into the prompt, and every status read returns it.
+// An unbounded blob is therefore a silent cost and latency bug — one worker
+// sending a megabyte turns every later read into a megabyte of context. The
+// worker already sends only the tail of the job log (~4 KiB); these limits are
+// the floor it cannot cross from the platform side.
+const (
+	ComputeTaskOutputLimit  = 8 << 10
+	ComputeTaskProblemLimit = 1 << 10
+)
+
+// Normalized returns a copy whose free-form fields respect the limits above and
+// never end in the middle of a multi-byte rune.
+//
+// Output keeps its tail: it is the end of the job log, which is the part that
+// explains a failure. Problem keeps its head: it is written as
+// "{phase}: {error}", so the phase label has to survive.
+func (p ComputeTaskProgress) Normalized() ComputeTaskProgress {
+	p.Output = truncateKeepingTail(p.Output, ComputeTaskOutputLimit)
+	p.Problem = truncateKeepingHead(p.Problem, ComputeTaskProblemLimit)
+	return p
+}
+
+func truncateKeepingTail(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	start := len(s) - limit
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return "…" + s[start:]
+}
+
+func truncateKeepingHead(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
 }
 
 type ComputeTaskRun struct {
@@ -202,9 +257,12 @@ const ComputeTaskReceiptContract = "catsco.compute-task-receipt.v1"
 // 写入，投递器按 caller_uid 推给调用方在线连接（至少一次 + 离线留存 + receipt_id 幂等）。
 // 它与 service_run_receipts 是两条独立链路：算力任务不走 service_runs。
 type ComputeTaskReceipt struct {
-	ReceiptID        string
-	QuoteID          string
-	CallerUID        int64
+	ReceiptID string
+	QuoteID   string
+	CallerUID int64
+	// NotifyBotUID is delivered before CallerUID: the bot is the process that
+	// reports the result in the conversation, the account is only the person.
+	NotifyBotUID     int64
 	Status           string
 	Payload          json.RawMessage
 	DeliveryAttempts int

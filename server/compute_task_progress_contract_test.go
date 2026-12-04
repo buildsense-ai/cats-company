@@ -42,7 +42,8 @@ func TestComputeTaskProgressAcceptsEveryWorkerField(t *testing.T) {
 		"slurm_done_at": "2026-12-02T07:10:00Z",
 		"shrink_operation": "job-shrink",
 		"released_at": "2026-12-02T07:20:00Z",
-		"settled_at": "2026-12-02T07:15:00Z"
+		"settled_at": "2026-12-02T07:15:00Z",
+		"output": "hostname\nwn01\nnproc\n2"
 	}`
 	var progress store.ComputeTaskProgress
 	if err := decodeComputeTaskJSON(strings.NewReader(body), 8<<10, &progress); err != nil {
@@ -50,6 +51,9 @@ func TestComputeTaskProgressAcceptsEveryWorkerField(t *testing.T) {
 	}
 	if progress.ClusterBusySince == nil {
 		t.Fatal("cluster_busy_since was dropped")
+	}
+	if progress.Output != "hostname\nwn01\nnproc\n2" {
+		t.Fatalf("job output was dropped: %q", progress.Output)
 	}
 	if progress.Phase != "expand_intent" || progress.RetryPhase != "expand_intent" || progress.SlurmJobID != "42" {
 		t.Fatalf("progress lost fields: %+v", progress)

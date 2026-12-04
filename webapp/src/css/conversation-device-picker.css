@@ -13,13 +13,17 @@
 .cc-device-option:has(input:checked) strong { font-weight: 600; }
 .cc-device-option:last-child { border-bottom: 0; }
 .cc-device-option small, .cc-device-note { color: var(--cc-text-secondary, #666); }
+.cc-guide-device-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .cc-device-option input { flex: none; }
 .cc-device-error { color: #b34236; }
 .cc-device-selection { min-width: 0; color: var(--cc-text); }
 .cc-device-selection-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; color: var(--cc-text-secondary); font-size: 13px; }
-.cc-device-selection-heading > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cc-device-selection-heading > span { min-width: 0; overflow-wrap: anywhere; }
+.cc-device-intro { display: flex; align-items: center; gap: 14px; margin: 4px 0 14px; }
+.cc-device-intro-icon { display: grid; place-items: center; flex: 0 0 60px; color: var(--cc-text-secondary); }
+.cc-device-intro .cc-device-intro-bubble { position: relative; z-index: auto; width: fit-content; min-width: 0; --cc-guide-arrow: 50%; }
 .cc-device-selection button { border: 0; border-radius: 6px; background: var(--cc-secondary-action-bg, var(--cc-hover)); color: var(--cc-text); padding: 8px 12px; font: inherit; font-size: 13px; cursor: pointer; }
-.cc-device-selection button:hover:not(:disabled) { background: var(--cc-hover); }
+.cc-device-selection button:where(:not(.cc-guide-bubble button)):hover:not(:disabled) { background: var(--cc-hover); }
 .cc-device-selection button:disabled { opacity: .5; cursor: default; }
 :is(.cc-device-selection-heading, .cc-group-device-heading) > .cc-device-refresh {
   display: grid;

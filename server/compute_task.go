@@ -31,7 +31,12 @@ const (
 	computeTaskQuoteTool  = "catsco_compute_task_quote"
 	computeTaskStatusTool = "catsco_compute_task_status"
 	computeTaskQuoteTTL   = 5 * time.Minute
-	computeTaskMaxNodes   = 2
+	// computeTaskMaxNodes is the hard ceiling per task. Capacity policy
+	// (CATSCOMPANY_COMPUTE_MAX_USER_NODES / MAX_TOTAL_NODES) can only lower it:
+	// the provider bills per node and one task that asks for more nodes than the
+	// cluster has ever expanded needs a longer provisioning window, so the guard
+	// lives in code while the fleet-level caps stay in the deployment env.
+	computeTaskMaxNodes = 8
 	// Bound the Slurm time conversion, including the two-minute deadline offset.
 	computeTaskMaxSlurmWallSeconds = 1<<31 - 1 - 120
 	computeTaskRoute               = "/api/compute/tasks/"
@@ -93,6 +98,42 @@ type ComputeTaskHandler struct {
 	images []string
 	// receiptKicker 可选：装配处注入与投递器同一个实例，finish 成功即时投递。
 	receiptKicker computeTaskReceiptKicker
+	// botOwner 可选：判断 bot_uid 是否属于调用方账号。未注入时带 bot_uid 的调用
+	// 被拒绝（宁可报错，也不要把回执投给一个不属于这份报价的 bot）。
+	botOwner computeTaskBotOwner
+}
+
+// computeTaskBotOwner 报告某个 bot 的归属账号（*ServiceAgentBotIdentity 实现）。
+type computeTaskBotOwner interface {
+	GetBotOwner(botUID int64) (int64, error)
+}
+
+// SetBotOwner 注入 bot 归属来源：报价时据此校验 bot_uid，并把它记成回执目标。
+func (h *ComputeTaskHandler) SetBotOwner(owner computeTaskBotOwner) {
+	if h == nil {
+		return
+	}
+	h.botOwner = owner
+}
+
+// resolveNotifyBot 校验 bot_uid 并返回回执目标。bot_uid=0 表示账号级调用（不注入
+// bot 身份的旧客户端），沿用「只投 caller」的旧行为；非 0 时必须是调用方自己名下的
+// bot，否则拒绝——回执不能落到别人的会话里。
+func (h *ComputeTaskHandler) resolveNotifyBot(callerUID, botUID int64) (int64, error) {
+	if botUID <= 0 {
+		return 0, nil
+	}
+	if h == nil || h.botOwner == nil {
+		return 0, errors.New("bot_identity_unavailable")
+	}
+	owner, err := h.botOwner.GetBotOwner(botUID)
+	if err != nil {
+		return 0, err
+	}
+	if owner != callerUID {
+		return 0, errors.New("bot_not_owned_by_caller")
+	}
+	return botUID, nil
 }
 
 // currentCatalog returns one consistent snapshot of the published files.
@@ -451,15 +492,41 @@ func validComputeTaskWorkload(w *store.ComputeTaskWorkload) bool {
 	return w.WorkDir == "" || computeTaskWorkDirPattern.MatchString(w.WorkDir)
 }
 
-func (h *ComputeTaskHandler) acceptsAllocation(spec store.ComputeTaskSpec) bool {
+// allocationProblem explains why a spec cannot be quoted, in the words the caller
+// needs in order to fix it. An empty string means the spec is acceptable.
+//
+// This used to be a bare bool and the tool answered with the code
+// "invalid_compute_task" and nothing else: the model had the user's request, got a
+// code back, and could only guess which of nodes / CPUs / memory / wall_seconds was
+// out of range. The code prefix stays the same, so clients that split on "code: "
+// keep working.
+func (h *ComputeTaskHandler) allocationProblem(spec store.ComputeTaskSpec) string {
 	if _, ok := computeTaskBillingCeiling(spec.WallSeconds, spec.Nodes); !ok {
-		return false
+		return fmt.Sprintf(
+			"wall_seconds 必须是 60 的整数倍且不小于 60（收到 %d），节点数至少 1（收到 %d）",
+			spec.WallSeconds, spec.Nodes,
+		)
 	}
 	if !validComputeTaskWorkload(spec.Workload) {
-		return false
+		return "workload.command 不能为空且不超过 8192 字节；image 必须是 catalog.images 里的引用（如 docker://python:3.11-slim）或共享盘上预置的 .sif 绝对路径；workdir 必须是绝对路径"
 	}
-	return spec.Nodes <= h.maxNodesPerTask() && spec.LogicalCPUs > 0 && spec.MemoryMiB > 0 &&
-		(h.maxWallSeconds == 0 || spec.WallSeconds <= h.maxWallSeconds)
+	if max := h.maxNodesPerTask(); spec.Nodes > max {
+		return fmt.Sprintf(
+			"单任务节点数上限是 %d（收到 %d），可用 catalog 查 max_nodes_per_task",
+			max, spec.Nodes,
+		)
+	}
+	if spec.LogicalCPUs <= 0 || spec.MemoryMiB <= 0 {
+		return fmt.Sprintf("每节点 logical_cpus 和 memory_mib 都必须大于 0（收到 %d / %d）", spec.LogicalCPUs, spec.MemoryMiB)
+	}
+	if h.maxWallSeconds != 0 && spec.WallSeconds > h.maxWallSeconds {
+		return fmt.Sprintf("作业时限上限是 %d 秒（收到 %d 秒）", h.maxWallSeconds, spec.WallSeconds)
+	}
+	return ""
+}
+
+func (h *ComputeTaskHandler) acceptsAllocation(spec store.ComputeTaskSpec) bool {
+	return h.allocationProblem(spec) == ""
 }
 
 func computeTaskCharge(rate store.ComputeTaskRate, nodes int, seconds int64) (int64, bool) {
@@ -564,10 +631,12 @@ func computeTaskInputSchema(maxWallSeconds int) map[string]any {
 		"description": "Cats 统一算力入口。catalog 查询报价规格和限制，preview 比较资源，quote 创建需本人确认的报价，status 查询任务。",
 		"properties": map[string]any{
 			"action":        map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "status", "confirm"}, "description": "catalog=报价规格和限制，preview=资源比较，quote=正式报价，status=查询已创建任务，confirm=按报价确认并预占（仅当用户在本轮对话里明确同意）"},
+			"mode":          map[string]any{"type": "string", "enum": []string{"slurm"}, "description": "提交 Slurm 作业。缺省时使用 Slurm。"},
 			"task":          map[string]any{"type": "object", "description": "preview 或 quote 的任务参数。字段含义和必填条件由 action 决定", "properties": taskProperties},
 			"agent_runtime": map[string]any{"type": "object", "description": "可选的 local_compute_resources 采样结果，仅 preview 使用", "properties": runtimeProperties},
 			"quote_id":      map[string]any{"type": "string", "description": "status / confirm 使用的报价编号，形如 hpc_ 加 32 位小写十六进制字符"},
 			"max_units":     map[string]any{"type": "integer", "minimum": 1, "description": "confirm 时回传 quote 结果里的 max_units，用来证明调用方确实看过这笔上限"},
+			"bot_uid":       map[string]any{"type": "integer", "minimum": 1, "description": "引用本对话的 bot 身份（客户端自动带）；平台据此把任务结束回执投给这个 bot，让它自己把结果说给用户，缺省则只投给调用账号"},
 		},
 		"required":             []string{"action"},
 		"additionalProperties": false,
@@ -629,12 +698,12 @@ func (h *ComputeTaskHandler) taskCatalog(now time.Time) (*mcp.CallToolResult, an
 	return computeTaskResult(result, text)
 }
 
-func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
+func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid, notifyBotUID int64, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
 	if h == nil || h.store == nil {
 		return serviceToolError("compute_task_unavailable"), nil, nil
 	}
-	if !h.acceptsAllocation(spec) {
-		return serviceToolError("invalid_compute_task"), nil, nil
+	if problem := h.allocationProblem(spec); problem != "" {
+		return serviceToolError("invalid_compute_task: " + problem), nil, nil
 	}
 	skus, _, _ := h.currentCatalog()
 	quote, ok := chooseComputeTaskQuote(spec, skus, time.Now().UTC())
@@ -646,6 +715,7 @@ func (h *ComputeTaskHandler) createQuote(ctx context.Context, uid int64, spec st
 		return serviceToolError("compute_quote_unavailable"), nil, nil
 	}
 	quote.ID = id
+	quote.NotifyBotUID = notifyBotUID
 	if err := h.store.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
 		return serviceToolError("compute_quote_unavailable"), nil, nil
 	}
@@ -701,7 +771,7 @@ func (h *ComputeTaskHandler) confirmQuote(ctx context.Context, uid int64, quoteI
 	case errors.Is(err, store.ErrComputeQuoteExpired):
 		return serviceToolError("compute_quote_expired"), nil, nil
 	case errors.Is(err, store.ErrComputeTaskConflict):
-		return serviceToolError("compute_quote_mismatch"), nil, nil
+		return serviceToolError("compute_quote_mismatch: 报价状态与本次确认不一致（max_units 必须与 quote 返回的上限完全一致，且该报价未被确认或过期）"), nil, nil
 	case errors.Is(err, store.ErrModelCreditInsufficient):
 		return serviceToolError("compute_credit_insufficient"), nil, nil
 	case err != nil:
@@ -725,11 +795,15 @@ func (h *ComputeTaskHandler) taskStatus(ctx context.Context, uid int64, id strin
 	return computeTaskResult(view, computeTaskStatusText(view))
 }
 
-func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string) {
+func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshotPath string, rentals *ECSRentalHandler) {
 	tool := &mcp.Tool{
 		Name:        computeToolName,
-		Description: "Cats 统一算力入口。action=catalog 查询可报价的单节点规格、费率、任务限制、可用的预置镜像（images）和共享盘上的数据集（data），action=preview 比较当前 Agent 设备和 Cats 云算力（有容量快照时用实测空闲节点，否则按已发布规格给出按需开通的规格、费率与未知容量），action=quote 根据每节点 CPU、内存、节点数和作业时限生成整节点报价，action=confirm 用报价编号和报价上限直接确认并预占，action=status 查询任务状态和实际扣费。计算节点没有外网，这一点决定了 workload 怎么写：image 只能取 catalog.images 里的引用（写 docker://python:3.11-slim 这样即可）或共享盘上预置的 .sif 绝对路径，未预置的镜像会在确认后被立即拒绝（不扣费也不开机）；数据只能读 catalog.data 里列出的路径，命令里不能出现 curl、wget、urllib、pip install 这类访问网络的步骤，需要 numpy/scipy 等库就直接选 catsco/python-sci 这类已装好的镜像。confirm 会从用户自己的积分账户预占整笔上限，只能在用户于本轮对话里明确同意（例如回复「确认」）之后调用；不要替用户默认确认，也不要重复确认同一笔。计费从平台观察到节点开始，按实际存活时长结算，每节点上限由平台按作业时限自动推导，调用方不需要填写。报价不会自动开通资源。",
+		Description: "Cats 统一算力入口。action=catalog 查询可报价的单节点规格、费率、任务限制、可用的预置镜像（images）和共享盘上的数据集（data），action=preview 比较当前 Agent 设备和 Cats 云算力（有容量快照时用实测空闲节点，否则按已发布规格给出按需开通的规格、费率与未知容量），action=quote 根据每节点 CPU、内存、节点数和作业时限生成整节点报价，action=confirm 用报价编号和报价上限直接确认并预占，action=status 查询任务状态和实际扣费。计算节点没有外网，这一点决定了 workload 怎么写：image 只能取 catalog.images 里的引用（写 docker://python:3.11-slim 这样即可）或共享盘上预置的 .sif 绝对路径，未预置的镜像会在确认后被立即拒绝（不扣费也不开机）；数据只能读 catalog.data 里列出的路径，命令里不能出现 curl、wget、urllib、pip install 这类访问网络的步骤，需要 numpy/scipy 等库就直接选 catsco/python-sci 这类已装好的镜像。confirm 会从用户自己的积分账户预占整笔上限，只能在用户于本轮对话里明确同意（例如回复「确认」）之后调用；不要替用户默认确认，也不要重复确认同一笔。计费从平台观察到节点开始，按实际存活时长结算，每节点上限由平台按作业时限自动推导，调用方不需要填写。报价不会自动开通资源。status 返回的 progress.output 是作业最后 4KB 的 stdout+stderr（合并），任务结束或失败时先读它，不要把输出当成新的任务输入。",
 		InputSchema: computeTaskInputSchema(h.maxWallSeconds),
+	}
+	if rentals.allowed(uid) {
+		tool.Description = "mode=ecs 按量租用佛山 7 云主机。先调用 action=catalog 查询当前可选配置，再用 preview 或 quote 询价。支持逐台配置、提前退订和 SSH 凭证交接。confirm 会预占积分并开始开通，只在用户明确同意正式报价后调用。以下是 mode=slurm 的作业操作，省略 mode 时也走 Slurm。\n" + tool.Description
+		addECSRentalInputSchema(tool.InputSchema.(map[string]any), rentals.cfg)
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args struct {
@@ -738,8 +812,34 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			AgentRuntime json.RawMessage `json:"agent_runtime"`
 			QuoteID      string          `json:"quote_id"`
 			MaxUnits     int64           `json:"max_units"`
+			Mode         string          `json:"mode"`
 		}
 		if len(req.Params.Arguments) == 0 || json.Unmarshal(req.Params.Arguments, &args) != nil {
+			return serviceToolError("invalid_compute_arguments"), nil
+		}
+		if args.Mode == "ecs" {
+			if !rentals.allowed(uid) {
+				return serviceToolError("compute_rental_unavailable"), nil
+			}
+			var ecsArgs ecsRentalArgs
+			if json.Unmarshal(req.Params.Arguments, &ecsArgs) != nil {
+				return serviceToolError("invalid_compute_arguments"), nil
+			}
+			var botUID int64
+			if ecsArgs.Action == "quote" {
+				var err error
+				botUID, err = h.resolveNotifyBot(uid, ecsArgs.BotUID)
+				if err != nil {
+					return serviceToolError(err.Error()), nil
+				}
+			}
+			result, structured, err := rentals.call(ctx, uid, botUID, ecsArgs)
+			if err == nil && result != nil && structured != nil {
+				result.StructuredContent = structured
+			}
+			return result, err
+		}
+		if args.Mode != "" && args.Mode != "slurm" {
 			return serviceToolError("invalid_compute_arguments"), nil
 		}
 		var result *mcp.CallToolResult
@@ -757,12 +857,17 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			result, structured, err = runComputePreview(snapshotPath, previewArgs, skus, h.maxNodesPerTask(), time.Now().UTC())
 		case "quote":
 			var request struct {
-				Task store.ComputeTaskSpec `json:"task"`
+				Task   store.ComputeTaskSpec `json:"task"`
+				BotUID int64                 `json:"bot_uid"`
 			}
 			if decodeErr := json.Unmarshal(req.Params.Arguments, &request); decodeErr != nil {
 				return serviceToolError("invalid_compute_task"), nil
 			}
-			result, structured, err = h.createQuote(ctx, uid, request.Task)
+			notifyBotUID, resolveErr := h.resolveNotifyBot(uid, request.BotUID)
+			if resolveErr != nil {
+				return serviceToolError(resolveErr.Error()), nil
+			}
+			result, structured, err = h.createQuote(ctx, uid, notifyBotUID, request.Task)
 		case "status":
 			result, structured, err = h.taskStatus(ctx, uid, strings.TrimSpace(args.QuoteID))
 		case "confirm":
@@ -782,7 +887,7 @@ func (h *ComputeTaskHandler) addTools(srv *mcp.Server, uid int64) {
 		Name:        computeTaskQuoteTool,
 		Description: "为 Cats 托管 Slurm CPU 作业报价。按实际任务填写整分钟作业时限、节点数、每节点 CPU 和内存；平台据此推导每节点计费上限并在确认时预留额度。当前可报价规格和限制可通过 catsco_compute 的 catalog 查询。",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, spec store.ComputeTaskSpec) (*mcp.CallToolResult, any, error) {
-		return h.createQuote(ctx, uid, spec)
+		return h.createQuote(ctx, uid, 0, spec)
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: computeTaskStatusTool, Description: "用 quote_id 查本账号的 Cats 算力任务、云操作号、Slurm 作业号、回收与实际扣费。",
@@ -895,8 +1000,14 @@ func computeTaskStatusText(view computeTaskStatusView) string {
 	if view.ChargedUnits != nil {
 		text += "，扣 " + computeCreditDisplay(*view.ChargedUnits) + " 积分"
 	}
-	if problem := strings.TrimSpace(progress.Problem); problem != "" && !strings.HasPrefix(problem, "EOP request ID") {
-		text += "，原因：" + problem
+	// A completed task can still carry a teardown note (the shrink waits for the
+	// provider to finish another job). That is not a reason the caller should
+	// read: the job succeeded and the charge is already settled. Only a failed
+	// task explains itself.
+	if view.State == store.ComputeTaskFailed {
+		if problem := strings.TrimSpace(progress.Problem); problem != "" && !strings.HasPrefix(problem, "EOP request ID") {
+			text += "，原因：" + problem
+		}
 	}
 	return text
 }
@@ -1040,10 +1151,8 @@ func expireQueuedComputeTasks(expiry store.ComputeTaskQueueExpiryStore, timeout 
 
 // RunComputeTaskStallWatch finds active tasks nobody is advancing. A live worker
 // renews its lease and writes progress on every poll (four seconds), so a task
-// whose lease lapsed and whose progress went quiet is orphaned. Tasks that never
-// reached Slurm are put back in the queue for any worker to resume; tasks that
-// already reached Slurm are only reported, because requeueing them would let the
-// queue deadline cancel a job that is still computing.
+// whose lease lapsed and whose progress went quiet is orphaned. Tasks without
+// any external intent may be requeued. Lease takeover resumes the other tasks.
 func RunComputeTaskStallWatch(watch store.ComputeTaskStallStore, window, interval time.Duration) {
 	if watch == nil || window <= 0 {
 		return
@@ -1251,24 +1360,7 @@ func computeTaskSettlement(run *store.ComputeTaskRun, progress store.ComputeTask
 	if nodes > run.Spec.Nodes || len(progress.NodeNames) != nodes || len(progress.InstanceIDs) != nodes || len(progress.VolumeIDs) < nodes || progress.ShrinkOperation == "" {
 		return 0, false, false
 	}
-	success = progress.SlurmState == "COMPLETED" && progress.SlurmExitCode == "0:0" && progress.SlurmJobID != "" &&
-		nodes == run.Spec.Nodes && slices.Equal(sortedComputeNodes(progress.SlurmNodeList), sortedComputeNodes(progress.NodeNames)) &&
-		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed >= 0 && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
-	if !success && !computeTaskFailureRecorded(progress) {
-		return 0, false, false
-	}
-	// A job that never reached Slurm (for example a memory request the node
-	// cannot satisfy) produced nothing for the caller. Do not bill the node
-	// lifetime: the platform absorbs it instead of charging for a no-op.
-	if !success && progress.SlurmAllocatedCPUs == 0 && progress.SlurmElapsed == 0 && progress.SlurmJobID != "" {
-		return 0, false, true
-	}
-	seconds := int64(1 + (progress.ReleasedAt.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
-	if seconds > run.MaxNodeSeconds/int64(nodes) {
-		return run.MaxUnits, success, true
-	}
-	amount, valid = computeTaskCharge(run.Rate, nodes, seconds)
-	return min(amount, run.MaxUnits), success, valid
+	return computeTaskSlurmCharge(run, progress, nodes)
 }
 
 // computeTaskFailureRecorded decides whether an unsuccessful job carries enough
@@ -1288,16 +1380,14 @@ func computeTaskFailureRecorded(progress store.ComputeTaskProgress) bool {
 
 // computeTaskEarlySettlement prices a task as soon as its Slurm job ends, so the
 // caller can be settled and receipted without waiting for the provider to finish
-// reclaiming the nodes (which takes minutes). The node lifetime ends at the job's
-// end rather than at the later release, which is also the window the caller
-// actually used the nodes for.
+// reclaiming the nodes (which takes minutes).
 func computeTaskEarlySettlement(run *store.ComputeTaskRun, progress store.ComputeTaskProgress, now time.Time) (amount int64, success, valid bool) {
 	if run == nil || run.ConfirmedAt == nil || !reflect.DeepEqual(run.Progress, progress) {
 		return 0, false, false
 	}
-	if progress.Phase != "slurm_done" || progress.ProvisionStartedAt == nil ||
+	if progress.Phase != "slurm_done" || progress.SlurmState == "NOT_SUBMITTED" || progress.ProvisionStartedAt == nil ||
 		progress.ProvisionStartedAt.Before(*run.ConfirmedAt) || progress.ProvisionStartedAt.After(now) ||
-		progress.SlurmJobID == "" || progress.QueueID == "" || progress.ExpandOperation == "" {
+		progress.QueueID == "" || progress.ExpandOperation == "" {
 		return 0, false, false
 	}
 	nodes := len(progress.NodeIDs)
@@ -1305,28 +1395,41 @@ func computeTaskEarlySettlement(run *store.ComputeTaskRun, progress store.Comput
 		len(progress.InstanceIDs) != nodes || len(progress.VolumeIDs) < nodes {
 		return 0, false, false
 	}
+	if progress.SlurmDoneAt != nil && (progress.SlurmDoneAt.Before(progress.ProvisionStartedAt.Truncate(time.Second)) ||
+		progress.SlurmDoneAt.After(now.Add(5*time.Second))) {
+		return 0, false, false
+	}
+	return computeTaskSlurmCharge(run, progress, nodes)
+}
+
+func computeTaskSlurmCharge(run *store.ComputeTaskRun, progress store.ComputeTaskProgress, nodes int) (amount int64, success, valid bool) {
+	if progress.SlurmState == "NOT_SUBMITTED" {
+		return 0, false, progress.SlurmJobID == "" && progress.SlurmExitCode == "" &&
+			progress.SlurmElapsed == 0 && progress.SlurmAllocatedCPUs == 0 && len(progress.SlurmNodeList) == 0 &&
+			progress.SubmitIntentAt != nil && !progress.SubmitIntentAt.Before(*progress.ProvisionStartedAt) &&
+			progress.SlurmDoneAt != nil && !progress.SlurmDoneAt.Before(progress.SubmitIntentAt.Add(10*time.Minute)) &&
+			(progress.ReleasedAt == nil || !progress.SlurmDoneAt.After(*progress.ReleasedAt))
+	}
+	if progress.SlurmJobID == "" || progress.SlurmElapsed < 0 || progress.SlurmAllocatedCPUs < 0 {
+		return 0, false, false
+	}
 	success = progress.SlurmState == "COMPLETED" && progress.SlurmExitCode == "0:0" &&
 		nodes == run.Spec.Nodes && slices.Equal(sortedComputeNodes(progress.SlurmNodeList), sortedComputeNodes(progress.NodeNames)) &&
-		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed >= 0 && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
+		progress.SlurmAllocatedCPUs >= nodes*run.Spec.LogicalCPUs && progress.SlurmElapsed <= int64(run.Spec.WallSeconds)
 	if !success && !computeTaskFailureRecorded(progress) {
 		return 0, false, false
 	}
-	// A job that never reached Slurm produced nothing for the caller: the
-	// platform absorbs the node lifetime instead of charging for a no-op.
 	if !success && progress.SlurmAllocatedCPUs == 0 && progress.SlurmElapsed == 0 {
 		return 0, false, true
 	}
-	// Price from the job's end, not from the request time: a retried settle must
-	// compute the exact same amount, otherwise every lost ack turns into a
-	// conflict and the task never reaches its teardown.
-	end := now
-	if progress.SlurmDoneAt != nil {
-		if progress.SlurmDoneAt.Before(*progress.ProvisionStartedAt) || progress.SlurmDoneAt.After(now.Add(5*time.Second)) {
-			return 0, false, false
-		}
-		end = *progress.SlurmDoneAt
+	// Worker progress historically omits zero elapsed seconds when stored. The
+	// accounting memory field distinguishes a recorded zero for an allocated job
+	// from a checkpoint that lacks accounting evidence.
+	if progress.SlurmElapsed == 0 && progress.SlurmRequestedMem == "" {
+		return 0, false, false
 	}
-	seconds := int64(1 + (end.Sub(*progress.ProvisionStartedAt)-1)/time.Second)
+	// Use the scheduler's run time. Polling and teardown can both be delayed.
+	seconds := max(int64(1), progress.SlurmElapsed)
 	if seconds > run.MaxNodeSeconds/int64(nodes) {
 		return run.MaxUnits, success, true
 	}

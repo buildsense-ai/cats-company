@@ -106,6 +106,7 @@ type UserHandler struct {
 	relayRegistrationTimeout time.Duration
 	skillHubProfileSync      func(context.Context, string) error
 	skillHubProfileSyncSlots chan struct{}
+	referralWorkerEnsure     func(int64)
 }
 
 // SetSkillHubProfileSync keeps SkillHub's cached publisher display name aligned
@@ -194,6 +195,7 @@ type RegisterRequest struct {
 	Phone         string `json:"phone,omitempty"`
 	Code          string `json:"code,omitempty"`
 	BotInviteCode string `json:"bot_invite_code,omitempty"`
+	ReferralCode  string `json:"referral_code,omitempty"`
 }
 
 // SendCodeRequest is the JSON body for sending verification code.
@@ -423,6 +425,33 @@ func (h *UserHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "verification code required"})
 		return
 	}
+	referralCode := strings.ToUpper(strings.TrimSpace(req.ReferralCode))
+	var referrals store.UserReferralStore
+	if referralCode != "" {
+		if strings.TrimSpace(req.BotInviteCode) != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "only one invite code can be used"})
+			return
+		}
+		var ok bool
+		referrals, ok = h.db.(store.UserReferralStore)
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "referral service unavailable"})
+			return
+		}
+		if len(referralCode) != 24 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrUserReferralUnavailable.Error()})
+			return
+		}
+		valid, lookupErr := referrals.UserReferralCodeExists(referralCode)
+		if lookupErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "database error"})
+			return
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrUserReferralUnavailable.Error()})
+			return
+		}
+	}
 	if inviteCode := strings.ToUpper(strings.TrimSpace(req.BotInviteCode)); inviteCode != "" {
 		if invites, ok := h.db.(store.BotInviteStore); ok {
 			valid, err := invites.BotInviteCodeExists(inviteCode)
@@ -466,7 +495,9 @@ func (h *UserHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var uid int64
-	if inviteCode := strings.TrimSpace(req.BotInviteCode); inviteCode != "" {
+	if referrals != nil {
+		uid, err = referrals.CreateUserWithReferral(user, referralCode)
+	} else if inviteCode := strings.TrimSpace(req.BotInviteCode); inviteCode != "" {
 		invites, ok := h.db.(store.BotInviteStore)
 		if !ok {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "bot invite service unavailable"})
@@ -481,12 +512,23 @@ func (h *UserHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or unavailable bot invite code"})
 			return
 		}
+		if referrals != nil {
+			if errors.Is(err, store.ErrUserReferralUnavailable) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrUserReferralUnavailable.Error()})
+			} else {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "could not register with referral code"})
+			}
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "email already exists"})
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
 	h.provisionRegisteredUserRelayKey(uid, username)
+	if referrals != nil && h.referralWorkerEnsure != nil {
+		go h.referralWorkerEnsure(uid)
+	}
 }
 
 func (h *UserHandler) provisionRegisteredUserRelayKey(uid int64, username string) {

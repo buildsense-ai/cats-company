@@ -5,6 +5,7 @@ import Avatar from './avatar';
 import PasswordResetForm from './password-reset-form';
 import NotificationSettings from './notification-settings';
 import AgentSettingsMenu from './agent-settings-menu';
+import UserReferralsPanel from './user-referrals-panel';
 import { IMAGE_UPLOAD_ACCEPT, validateImageUpload } from '../utils/upload-rules';
 import { setShowThinkingPreference, useShowThinkingPreference } from '../utils/show-thinking-preference';
 import useDialogBehavior from '../utils/use-dialog-behavior';
@@ -12,6 +13,7 @@ import {
   ArrowLeft,
   BellRing,
   BookOpen,
+  Compass,
   BrainCircuit,
   Check,
   ChevronRight,
@@ -29,6 +31,7 @@ import {
   ShieldCheck,
   Sun,
   UserRound,
+  UserRoundPlus,
   X,
 } from 'lucide-react';
 
@@ -63,6 +66,7 @@ export default function ProfileEditor({
   onOpenDownload,
   onOpenDesktopConnect,
   onOpenOnboardingGuide,
+  onOpenFeatureGuide,
   onOpenAgentManager,
   onAddAssistant,
   onLogout,
@@ -84,6 +88,8 @@ export default function ProfileEditor({
   const [liquidPasswordLoading, setLiquidPasswordLoading] = useState(false);
   const [liquidPasswordError, setLiquidPasswordError] = useState('');
   const [mobilePane, setMobilePane] = useState('home');
+  const [showReferrals, setShowReferrals] = useState(false);
+  const referralsOpen = showReferrals || mobilePane === 'referrals';
   const resetEmail = user?.email || (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user?.username || '') ? user.username : '');
   const userUID = user?.uid || user?.id || '';
   const currentThemeLabel = THEME_OPTIONS.find(({ id }) => id === theme)?.label || '浅色';
@@ -227,7 +233,7 @@ export default function ProfileEditor({
               <ArrowLeft size={24} aria-hidden="true" />
             </button>
           )}
-          <strong>{MOBILE_PANE_LABELS[mobilePane]}</strong>
+          <strong>{mobilePane === 'referrals' ? t('referrals_title') : MOBILE_PANE_LABELS[mobilePane]}</strong>
         </div>
         <div className="oc-profile-editor-scroll">
           <div className="oc-profile-mobile-home">
@@ -251,6 +257,11 @@ export default function ProfileEditor({
                     <ChevronRight size={21} aria-hidden="true" />
                   </button>
                 )}
+                <button type="button" onClick={() => setMobilePane('referrals')}>
+                  <span className="oc-profile-mobile-home-icon" aria-hidden="true"><UserRoundPlus size={24} /></span>
+                  <span>{t('referrals_title')}</span>
+                  <ChevronRight size={21} aria-hidden="true" />
+                </button>
               </div>
             </section>
 
@@ -284,7 +295,7 @@ export default function ProfileEditor({
               </div>
             </section>
 
-            {(onOpenDesktopConnect || onOpenDownload || onOpenFeedback || onOpenOnboardingGuide) && (
+            {(onOpenDesktopConnect || onOpenDownload || onOpenFeedback || onOpenOnboardingGuide || onOpenFeatureGuide) && (
               <section className="oc-profile-mobile-home-section" aria-labelledby="mobile-settings-support-title">
                 <h4 id="mobile-settings-support-title">连接与支持</h4>
                 <div className="oc-profile-mobile-home-card">
@@ -292,6 +303,13 @@ export default function ProfileEditor({
                     <button type="button" onClick={() => openMobileDestination(onOpenOnboardingGuide)}>
                       <span className="oc-profile-mobile-home-icon" aria-hidden="true"><BookOpen size={24} /></span>
                       <span>新手指引</span>
+                      <ChevronRight size={21} aria-hidden="true" />
+                    </button>
+                  )}
+                  {onOpenFeatureGuide && (
+                    <button type="button" onClick={() => openMobileDestination(onOpenFeatureGuide)}>
+                      <span className="oc-profile-mobile-home-icon" aria-hidden="true"><Compass size={24} /></span>
+                      <span>功能引导</span>
                       <ChevronRight size={21} aria-hidden="true" />
                     </button>
                   )}
@@ -496,6 +514,31 @@ export default function ProfileEditor({
               )}
             </div>
           </div>
+          <section className="oc-settings-section oc-profile-mobile-pane oc-profile-mobile-pane-referrals">
+            <div className="oc-referrals-entry">
+              <div id="profile-referrals-title" className="oc-settings-section-title">{t('referrals_title')}</div>
+              <button
+                type="button"
+                className="oc-settings-list-item oc-settings-list-button"
+                aria-expanded={referralsOpen}
+                aria-controls="profile-referrals"
+                aria-labelledby="profile-referrals-title"
+                aria-describedby="profile-referrals-description"
+                onClick={() => {
+                  setMobilePane('home');
+                  setShowReferrals(!referralsOpen);
+                }}
+              >
+                <span id="profile-referrals-description" className="oc-settings-list-text oc-settings-secondary">
+                  {t('referrals_summary')}
+                </span>
+                <ChevronRight size={16} aria-hidden="true" style={{ rotate: referralsOpen ? '-90deg' : '90deg' }} />
+              </button>
+            </div>
+            <div id="profile-referrals">
+              {referralsOpen && <UserReferralsPanel />}
+            </div>
+          </section>
           <div className="oc-profile-behavior-section oc-profile-mobile-pane oc-profile-mobile-pane-behavior">
             <div className="oc-settings-section-title oc-profile-mobile-section-title">AI 行为</div>
             <p className="oc-settings-secondary">显示偏好即时生效，并保存在当前浏览器。</p>

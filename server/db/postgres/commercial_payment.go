@@ -91,6 +91,7 @@ func scanCommercialOrder(scanner interface {
 		&order.CreatedAt,
 		&order.UpdatedAt,
 		&order.PlanModelCreditUnits,
+		&order.PlanTierSnapshot,
 	); err != nil {
 		return nil, err
 	}
@@ -106,7 +107,7 @@ func scanCommercialOrder(scanner interface {
 const commercialOrderColumns = `id, order_no, uid, COALESCE(plan_id, 0), kind, plan_slug, plan_name, plan_description,
 	plan_duration_days, plan_monthly_budget_cny, plan_model_budgets, amount_fen, currency, channel,
 	status, provider_trade_no, checkout_url, client_request_id, expires_at, paid_at, fulfilled_at,
-	closed_at, refund_request_no, refunded_at, last_error, created_at, updated_at, plan_model_credit_units`
+	closed_at, refund_request_no, refunded_at, last_error, created_at, updated_at, plan_model_credit_units, plan_tier_snapshot`
 
 func (a *Adapter) CreateCommercialOrder(order *types.CommercialOrder) (*types.CommercialOrder, error) {
 	if order == nil || order.UID <= 0 || order.PlanID <= 0 || strings.TrimSpace(order.OrderNo) == "" || strings.TrimSpace(order.ClientRequestID) == "" {
@@ -234,8 +235,8 @@ func (a *Adapter) CreateCommercialOrder(order *types.CommercialOrder) (*types.Co
 		INSERT INTO commercial_orders(
 			order_no, uid, plan_id, plan_slug, plan_name, plan_description, plan_duration_days,
 			plan_monthly_budget_cny, plan_model_budgets, amount_fen, currency, channel, status,
-			client_request_id, expires_at, plan_model_credit_units
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, 'created', $13, $14, $15)
+			client_request_id, expires_at, plan_model_credit_units, plan_tier_snapshot
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, 'created', $13, $14, $15, $16)
 		RETURNING `+commercialOrderColumns,
 		order.OrderNo,
 		order.UID,
@@ -252,6 +253,7 @@ func (a *Adapter) CreateCommercialOrder(order *types.CommercialOrder) (*types.Co
 		strings.TrimSpace(order.ClientRequestID),
 		expiresAt,
 		plan.ModelCreditUnits,
+		plan.PlanTier,
 	))
 	if err != nil {
 		return nil, fmt.Errorf("create commercial order: %w", err)
@@ -733,9 +735,10 @@ func (a *Adapter) FulfillCommercialOrder(orderNo string, confirmation *types.Com
 		}
 		entitlementAnchor = anchor
 	}
-	if _, err := tx.Exec(`
+	var entitlementID int64
+	if err := tx.QueryRow(`
 		INSERT INTO commercial_entitlements(uid, plan_id, source, source_ref, state, starts_at, expires_at, period_anchor_at)
-		VALUES ($1, $2, 'order', $3, 'active', $4, $5, $6)`, order.UID, order.PlanID, order.OrderNo, periodStartsAt, expiresAt, entitlementAnchor); err != nil {
+		VALUES ($1, $2, 'order', $3, 'active', $4, $5, $6) RETURNING id`, order.UID, order.PlanID, order.OrderNo, periodStartsAt, expiresAt, entitlementAnchor).Scan(&entitlementID); err != nil {
 		return nil, false, fmt.Errorf("create order entitlement: %w", err)
 	}
 	budgets := order.PlanModelBudgets
@@ -784,6 +787,18 @@ func (a *Adapter) FulfillCommercialOrder(orderNo string, confirmation *types.Com
 		if err != nil {
 			return nil, false, err
 		}
+		// The purchased package owns the credential from here on. Preserve a
+		// V0 queue entry or reservation so payment cannot start a second create.
+		runtimePlan, err := planCloudWorkerRuntimePlan(tx, order.PlanID)
+		if err != nil {
+			return nil, false, err
+		}
+		retainData := order.PlanModelCreditUnits > 0
+		if profile == types.CloudWorkerPackedShared {
+			if err := promoteUserReferralCloudWorker(tx, order.UID, entitlementID, order.OrderNo, expiresAt, retention, runtimePlan, retainData); err != nil {
+				return nil, false, err
+			}
+		}
 		// A renewal must not mint a second provisioning credit while the buyer
 		// still owns something it can extend or spend: an existing instance (any
 		// lifecycle that has not been destroyed yet keeps the single machine the
@@ -797,13 +812,6 @@ func (a *Adapter) FulfillCommercialOrder(orderNo string, confirmation *types.Com
 			return nil, false, err
 		}
 		if !survives {
-			// The slot size travels with the credit, not with the create call: a
-			// credit can outlive the plan row it came from (a retired package is
-			// archived while paid credits stay spendable).
-			runtimePlan, err := planCloudWorkerRuntimePlan(tx, order.PlanID)
-			if err != nil {
-				return nil, false, err
-			}
 			// A shared worker bought by a package follows that package: the term is
 			// not a separate product an operator has to remember to set, and a
 			// contract that outlives the package is exactly the drift this column
@@ -819,7 +827,6 @@ func (a *Adapter) FulfillCommercialOrder(orderNo string, confirmation *types.Com
 			// credit provisions keeps its files and history after the window ends
 			// (approved credit rules 2026-11-09, P1-2). A legacy budget package
 			// snapshots 0 and keeps its historical cleanup schedule.
-			retainData := order.PlanModelCreditUnits > 0
 			if err := grantCloudWorkerCredit(tx, order.UID, "order:"+order.OrderNo, expiresAt, profile, retention, runtimePlan, expiryMode, retainData); err != nil {
 				return nil, false, err
 			}
@@ -839,6 +846,9 @@ func (a *Adapter) FulfillCommercialOrder(orderNo string, confirmation *types.Com
 	// window cannot outlive it.
 	if err := settleSharedCloudWorkerFollowPlanTerms(tx, order.UID, paidAt); err != nil {
 		return nil, false, err
+	}
+	if err := rewardUserReferral(tx, order, orderTier, paidAt); err != nil {
+		return nil, false, fmt.Errorf("reward user referral: %w", err)
 	}
 	fulfilled, err := scanCommercialOrder(tx.QueryRow(`
 		UPDATE commercial_orders
@@ -877,7 +887,7 @@ func cloudWorkerSurvivesRenewal(tx *sql.Tx, uid int64, profile string) (bool, er
                    OR ($2 <> 'packed_shared' AND NOT (`+cloudWorkerSharedProfileFilter+`)))
         ) OR EXISTS (
             SELECT 1 FROM cloud_worker_credits
-            WHERE uid = $1 AND state IN ('available', 'reserved')
+            WHERE uid = $1 AND state IN ('available', 'queued', 'reserved')
               AND source_ref NOT LIKE 'ops:%'
               AND (($2 = 'packed_shared' AND deployment_profile = 'packed_shared')
                    OR ($2 <> 'packed_shared' AND deployment_profile <> 'packed_shared'))
@@ -938,6 +948,11 @@ func (a *Adapter) BeginCommercialOrderRefund(orderNo, refundRequestNo string, st
 	case "refunded":
 		return order, false, nil
 	case "fulfilled":
+		if order.Kind != types.CommercialOrderKindCreditTopup {
+			if err := lockCommercialOfficialPlanTier(tx, order.UID); err != nil {
+				return order, false, err
+			}
+		}
 		if _, err := freezeCommercialOrderRefundHold(ctx, tx, order, refundRequestNo, now); err != nil {
 			return order, false, err
 		}
@@ -1038,6 +1053,13 @@ func (a *Adapter) CompleteCommercialOrderRefund(orderNo string, confirmation *ty
 	}
 	if strings.TrimSpace(order.ProviderTradeNo) != "" && strings.TrimSpace(order.ProviderTradeNo) != strings.TrimSpace(confirmation.ProviderTradeNo) {
 		return nil, false, fmt.Errorf("commercial refund trade mismatch")
+	}
+	// Match fulfillment and invite redemption: serialize package changes
+	// before locking the buyer's model credit account or entitlement rows.
+	if order.Kind != types.CommercialOrderKindCreditTopup {
+		if err := lockCommercialOfficialPlanTier(tx, order.UID); err != nil {
+			return nil, false, err
+		}
 	}
 	// The hold is read before anything is written: a 'refunding' order without
 	// one has an unknown provider outcome, so no local refund event may be
@@ -1152,8 +1174,8 @@ func (a *Adapter) CompleteCommercialOrderRefund(orderNo string, confirmation *ty
 	}
 	if _, err := tx.Exec(`
 		UPDATE cloud_worker_credits
-		SET state = 'revoked', reservation_ref = '', reserved_at = NULL
-		WHERE uid = $1 AND source_ref = $2 AND state IN ('available','reserved','consumed')`, order.UID, "order:"+order.OrderNo); err != nil {
+		SET state = 'revoked', reservation_ref = '', reserved_at = NULL, queued_at = NULL
+		WHERE uid = $1 AND source_ref = $2 AND state IN ('available','queued','reserved','consumed')`, order.UID, "order:"+order.OrderNo); err != nil {
 		return nil, false, fmt.Errorf("revoke refunded cloud worker credit: %w", err)
 	}
 	// A top-up refund is a credit reversal, nothing more: it must not reschedule
@@ -1183,7 +1205,8 @@ func (a *Adapter) CompleteCommercialOrderRefund(orderNo string, confirmation *ty
 		if _, err := tx.Exec(`
 		UPDATE cloud_worker_lifecycles l
 		SET package_expires_at = $2::timestamptz,
-		    delete_after = $2::timestamptz + (GREATEST(NULLIF(l.retention_days, 0), $3::int) * INTERVAL '1 day'),
+		    delete_after = CASE WHEN l.retain_data THEN NULL
+		      ELSE $2::timestamptz + (GREATEST(NULLIF(l.retention_days, 0), $3::int) * INTERVAL '1 day') END,
 		    conversion_pending = false,
 		    -- The remaining package window is what the worker now follows, so the
 		    -- provider has to be told before another sweep may destroy it.
@@ -1202,14 +1225,10 @@ func (a *Adapter) CompleteCommercialOrderRefund(orderNo string, confirmation *ty
 			order.UID, rollbackUntil, commercialRefundMinRetentionDays); err != nil {
 			return nil, false, fmt.Errorf("roll back cloud worker lifecycles after refund: %w", err)
 		}
-	}
-	// The refunded entitlement is already revoked at this point, so this settles
-	// follow_plan workers on what the buyer really still holds: the surviving
-	// package's window, a perpetual one (no deadline), or — when nothing is left —
-	// expiry now plus a pending sync, so the worker is paused and collected
-	// instead of staying open-ended on an entitlement that no longer exists.
-	if err := settleSharedCloudWorkerFollowPlanTerms(tx, order.UID, refundedAt); err != nil {
-		return nil, false, err
+		// Recompute follow-plan workers from the machine package that survived the refund.
+		if err := settleSharedCloudWorkerFollowPlanTerms(tx, order.UID, refundedAt); err != nil {
+			return nil, false, err
+		}
 	}
 	refunded, err := scanCommercialOrder(tx.QueryRow(`
 		UPDATE commercial_orders

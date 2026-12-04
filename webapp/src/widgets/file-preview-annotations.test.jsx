@@ -73,7 +73,7 @@ describe('file preview source and annotation integration', () => {
     const button = container.querySelector('[aria-label="批注图片 diagram.png"]');
     expect(button).not.toBeNull();
     await act(async () => button.click());
-    expect(onPreviewFile).toHaveBeenCalledWith(expect.objectContaining({ type: 'image', annotation_source: {
+    expect(onPreviewFile).toHaveBeenCalledWith(expect.objectContaining({ type: 'image', start_annotation: true, annotation_source: {
       topic_id: 'p2p_7_9', message_id: 42, attachment_index: 0,
     } }));
   });
@@ -82,7 +82,7 @@ describe('file preview source and annotation integration', () => {
     await act(async () => root.render(<ChatMessage message={message()} isSelf={false} onPreviewFile={onPreviewFile} />));
     expect(container.querySelector('[aria-label="预览视频 demo.mp4"]')).not.toBeNull();
     await act(async () => container.querySelector('[aria-label="批注视频 demo.mp4"]').click());
-    expect(onPreviewFile).toHaveBeenCalledWith(expect.objectContaining({ type: 'file', annotation_source: {
+    expect(onPreviewFile).toHaveBeenCalledWith(expect.objectContaining({ type: 'file', start_annotation: true, annotation_source: {
       topic_id: 'p2p_7_9', message_id: 42, attachment_index: 1,
     } }));
   });
@@ -101,14 +101,16 @@ describe('file preview source and annotation integration', () => {
     expect(previewFileDescriptor({ name: 'types.ts', url: '/uploads/files/types.ts' }).canPreview).toBe(true);
     expect(previewFileDescriptor({ name: 'schema.yaml', url: '/uploads/files/schema.yaml' }).canPreview).toBe(true);
   });
-  it('switches a desktop PDF to the annotatable canvas reader', async () => {
+  it('keeps the desktop PDF reader mounted when toggling annotation', async () => {
     const source = { topic_id: 'p2p_7_9', message_id: 42, attachment_index: 0 };
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     await act(async () => root.render(<FilePreviewPanel file={{ name: 'report.pdf', url: '/uploads/files/report.pdf', annotation_source: source }} annotationApi={{}} />));
-    expect(container.querySelector('iframe[title="PDF Preview"]')).not.toBeNull();
-    await act(async () => container.querySelector('[data-testid="file-editor"]').click());
     expect(container.querySelector('iframe[title="PDF Preview"]')).toBeNull();
-    expect(container.querySelector('[data-testid="pdf-reader"]').dataset.mode).toBe('true');
+    const reader = container.querySelector('[data-testid="pdf-reader"]');
+    expect(reader.dataset.mode).toBe('false');
+    await act(async () => container.querySelector('[data-testid="file-editor"]').click());
+    expect(reader.dataset.mode).toBe('true');
+    expect(container.querySelector('[data-testid="pdf-reader"]')).toBe(reader);
   });
   it('keeps the rendered HTML iframe and its sandbox when annotation starts', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, headers: { get: () => null },
