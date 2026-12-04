@@ -28,7 +28,7 @@
 
 ## 统一算力入口
 
-`catsco_compute` 通过 `action` 查询报价目录、比较资源、创建正式报价、确认预占和查询任务。当前托管执行使用固定 Slurm CPU 验收作业。
+`catsco_compute` 提供 `mode: "slurm"` 提交 Slurm 作业和 `mode: "ecs"` 按量租用佛山 7 云主机。省略 `mode` 时按 Slurm 处理。以下 Slurm 操作继续兼容现有客户端。
 
 `action=confirm` 是唯一的确认入口：`{action:"confirm", quote_id, max_units}` 会按报价上限预占用户积分并把任务交给 worker 排队。`max_units` 必须与 `quote` 返回的 `max_units` 完全一致（证明调用方看过这笔价格），否则返回 `compute_quote_mismatch`。预占走调用者自己的积分账户；工具描述要求模型**只在用户于本轮对话里明确同意后**调用，不得代替用户默认确认或重复确认同一笔。
 
@@ -84,6 +84,29 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 换算沿用云机器账本，1 元 = 100 积分，1 积分 = 1,000,000 账本单位。每分片或每节点的预计计费时长先向上取整到 `billing_increment_s`，再用 `ceil(节点周期价格的账本单位 × 取整后秒数 × 分片数或节点数 ÷ rate_period_s)` 计算。这里计的是按任务分配的节点时间。供应商账单仍按资源实际生命周期核对。冷启动、盘、传输、闲置与固定费用只有纳入发布费率或相应计费时长才会进入这次试算。
 
 例如，试算费率为 300000 微元／节点／3600 秒，粒度为 60 秒时，两个节点各计费 1800 秒，预计 30 积分。该数值仅用于演示换算。
+
+## 佛山 7 ECS 租机
+
+开通权限的账号可以用 `mode: "ecs"` 调用以下操作。
+
+| `action` | 参数与结果 |
+| --- | --- |
+| `catalog` | 查询可报价规格、镜像、系统盘和数据盘，以及机器数和租期限制 |
+| `preview` | 用 `rental` 试算最高预占积分 |
+| `quote` | 用 `rental` 创建有效期 5 分钟的 `ecs_…` 报价，返回 `max_units` |
+| `confirm` | 用户明确同意后提交原 `quote_id` 和 `max_units`，预占积分并开始开通 |
+| `status` | 用 `quote_id` 查询逐台开通、交付、回收和结算状态 |
+| `credentials` | 用 `quote_id` 读取交付中的公网 IPv4、SSH 主机指纹、`root` 和逐台随机密码，可指定零基 `machine_index` |
+| `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
+
+`rental.machines` 逐台填写 `flavor`、`image_id`、`disk_type`、`disk_gib`、`bandwidth_mbps`、`duration_seconds`、`egress_budget_gb`，并可提供 `data_disks`，每项含 `type` 和 `gib`。`rental.allow_partial` 缺省为 `false`，整单就绪后交付。设为 `true` 时逐台交付，只向用户结算已交付的机器。
+
+预计使用时长从交付开始计算，`due_at` 到点提醒，`hard_deadline` 是最晚开始回收的时间。公网峰值由 `bandwidth_mbps` 控制，出向监控有采样延迟。回收后如供应商账单仍不齐全，状态为 `awaiting_bill`。实扣积分经供应商账单换算后受报价上限约束，未用预占原路退回。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
+
+WebSocket 使用 `compute_task_receipt`，ECS 事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。
+
+设置 `CATSCOMPANY_ECS_RENTAL_CONFIG_FILE` 启用。JSON 外层配置 `accounts`、`max_machines`、`max_duration_seconds`、`grace_seconds` 和 `cloud`。`cloud` 配置佛山 7 的 `project_id`、`vpc_id`、`subnet_id`、`security_group_ids`、`images`、`system_disks`，可选 `data_disks`、`max_data_disks`、`cli_path` 和 `cli_config_path`。将 `catalog_snapshot_path` 指向持久可写目录，例如 `/var/lib/catsco-worker/ecs-rental-catalog.json`。启动时需要现有的 `CATSCO_MODEL_CONFIG_ENCRYPTION_KEY`。暂停新单可清空 `accounts` 并保留后台回收配置，等存量租约完成后再移除该配置。
+
 
 ## Slurm 文件直传试点
 

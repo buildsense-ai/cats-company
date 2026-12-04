@@ -308,6 +308,9 @@ type MsgComputeTaskReceipt struct {
 	QuoteID         string          `json:"quote_id"`
 	Status          string          `json:"status"`
 	State           string          `json:"state"`
+	Kind            string          `json:"kind,omitempty"`
+	Event           string          `json:"event,omitempty"`
+	MachineIndex    *int            `json:"machine_index,omitempty"`
 	ChargedUnits    int64           `json:"charged_units"`
 	Progress        json.RawMessage `json:"progress,omitempty"`
 	CreatedAt       string          `json:"created_at,omitempty"`
