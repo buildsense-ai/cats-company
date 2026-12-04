@@ -538,7 +538,7 @@ func (r *staticAppResolver) GatewayAppOwner(ctx context.Context, appID string) (
 	return owner, true, nil
 }
 
-func newAnnotationHub(t *testing.T, storeData *gatewayAnnotationFakeStore, resolver GatewayAnnotationsAppResolver) *Hub {
+func newAnnotationHub(t *testing.T, storeData store.Store, resolver GatewayAnnotationsAppResolver) *Hub {
 	t.Helper()
 	hub := NewHub(storeData, nil)
 	hub.SetGatewayAnnotationsAppResolver(resolver)
@@ -990,17 +990,24 @@ func TestFanoutDeliversReadableAnnotationsToAgentOnly(t *testing.T) {
 }
 
 // TestGroupBroadcastDeliversAgentContext covers the group path, where
-// per-recipient metadata is rebuilt inside the broadcaster.
+// per-recipient metadata is rebuilt and the sender's grant is rechecked.
 func TestGroupBroadcastDeliversAgentContext(t *testing.T) {
-	storeData := &gatewayAnnotationFakeStore{
-		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
-		botOwners: map[int64]int64{9: 7},
+	t.Run("owner", func(t *testing.T) { testGroupBroadcastDeliversAgentContext(t, 7) })
+	t.Run("friend grant and revocation", func(t *testing.T) { testGroupBroadcastDeliversAgentContext(t, 8) })
+}
+
+func testGroupBroadcastDeliversAgentContext(t *testing.T, ownerUID int64) {
+	t.Helper()
+	storeData := &openBindingTestStore{gatewayAnnotationFakeStore: &gatewayAnnotationFakeStore{
+		users:       map[int64]*types.User{7: gatewayAnnotationHuman(7), 8: gatewayAnnotationHuman(8), 9: gatewayAnnotationBot(9)},
+		botOwners:   map[int64]int64{9: ownerUID},
+		friendPairs: map[string]bool{friendKeyForAnnotations(7, 9): true},
 		groupMembers: map[string]bool{
 			groupMemberKeyForAnnotations(5, 7): true, groupMemberKeyForAnnotations(5, 9): true,
 		},
 		members: map[int64][]*types.GroupMember{5: {{UserID: 7}, {UserID: 9, IsBot: true}}},
 		groups:  map[int64]*types.Group{5: {ID: 5, AgentIDs: []int64{9}}},
-	}
+	}}
 	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "9"}})
 	value, err := (&gatewayAnnotationsDocument{
 		AgentUID: 9, AppID: "board",
@@ -1011,31 +1018,45 @@ func TestGroupBroadcastDeliversAgentContext(t *testing.T) {
 		t.Fatalf("restamp: %v", err)
 	}
 	payload := gatewayAnnotationFanoutPayload(map[string]interface{}{"gateway_annotations": value})
-	dataMsg := hub.messageForRecipient(7, 0, "grp_5", 0, payload, 21)
-	dataMsg.Data.Mentions = []string{formatUID(9)}
-
 	botClient := &Client{uid: 9, send: make(chan []byte, 4), accountType: types.AccountBot}
 	hub.addClient(botClient)
 
-	// broadcastToGroupWithMentions reports artifact task delivery, not the
-	// annotation turn; the observable outcome is the agent's own message.
-	hub.broadcastToGroupWithMentions(5, dataMsg, 7, []string{formatUID(9)}, 7, false)
-	select {
-	case raw := <-botClient.send:
-		var received ServerMessage
-		if err := json.Unmarshal(raw, &received); err != nil {
-			t.Fatalf("unmarshal: %v", err)
+	checkDelivery := func(sequence int64, allowed bool) {
+		t.Helper()
+		dataMsg := hub.messageForRecipient(7, 0, "grp_5", 0, payload, sequence)
+		dataMsg.Data.Mentions = []string{formatUID(9)}
+		hub.broadcastToGroupWithMentions(5, dataMsg, 7, dataMsg.Data.Mentions, 7, false)
+		select {
+		case raw := <-botClient.send:
+			var received ServerMessage
+			if err := json.Unmarshal(raw, &received); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			annotation, ok := received.Data.Metadata[gatewayAnnotationsAgentContextKey].(map[string]interface{})
+			textHasAnnotation := strings.Contains(xiaoBaEquivalentUserInput(received.Data), "这句话有歧义")
+			if ok != allowed || textHasAnnotation != allowed {
+				t.Fatalf("agent annotation delivery, allowed=%t: context=%t text=%t", allowed, ok, textHasAnnotation)
+			}
+			if allowed && (annotation["app_id"] != "board" || annotation["agent_uid"] != "usr9") {
+				t.Fatalf("context identity: %+v", annotation)
+			}
+		default:
+			t.Fatal("the agent member did not receive the group message")
 		}
-		context, ok := received.Data.Metadata["catsco_gateway_annotation_context"].(map[string]interface{})
-		if !ok {
-			t.Fatalf("agent context missing: %+v", received.Data.Metadata)
-		}
-		if context["app_id"] != "board" || context["agent_uid"] != "usr9" {
-			t.Fatalf("context identity: %+v", context)
-		}
-	default:
-		t.Fatal("the agent member did not receive the annotated message")
 	}
+	if ownerUID == 7 {
+		checkDelivery(21, true)
+		return
+	}
+	checkDelivery(21, false)
+	if err := storeData.SetArtifactAnnotationGrant(context.Background(), "board", 9, ownerUID, 7, true); err != nil {
+		t.Fatal(err)
+	}
+	checkDelivery(22, true)
+	if err := storeData.SetArtifactAnnotationGrant(context.Background(), "board", 9, ownerUID, 7, false); err != nil {
+		t.Fatal(err)
+	}
+	checkDelivery(23, false)
 }
 
 // TestWebSocketPubRejectsInvalidAnnotations exercises the WS ingress path
