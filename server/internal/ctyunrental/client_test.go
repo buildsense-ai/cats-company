@@ -236,18 +236,75 @@ func TestRentalCatalogRefreshesApprovedPublicImages(t *testing.T) {
 	}
 }
 
-func TestRentalTrafficUsesMinuteEndAndKeepsZeroSamples(t *testing.T) {
+func TestRentalTrafficIsolatesReusedIP(t *testing.T) {
 	from := time.Unix(1796361421, 0).UTC()
-	through := time.Unix(1796361540, 0).UTC()
-	const response = `{"statusCode":800,"returnObj":{"itemList":[{"itemName":"egress_throughput","itemUnit":"Byte","dimensions":[{"name":"instance","value":"192.0.2.1"}],"itemData":[{"timestamp":1796361420,"value":9000},{"timestamp":1796361480,"value":16},{"timestamp":1796361480,"value":16},{"timestamp":1796361540000,"value":0}]}]}}`
-	c := Client{cfg: Config{ProjectID: "test"}, run: func(_ context.Context, args ...string) ([]byte, []byte, error) {
-		if !slices.Contains(args, "QueryMonitorHistoryMetricData") || !slices.Contains(args, "1796361420") {
-			t.Fatalf("unexpected traffic query: %q", args)
+	through := time.Unix(1796361600, 0).UTC()
+	const response = `{"statusCode":800,"returnObj":{"itemList":[{"itemName":"egress_throughput","itemUnit":"Byte","dimensions":[{"name":"instance","value":"192.0.2.1"}],"itemData":[{"timestamp":1796361420,"value":9000},{"timestamp":1796361480,"value":7000},{"timestamp":1796361540,"value":16},{"timestamp":1796361540,"value":16},{"timestamp":1796361600000,"value":0},{"timestamp":1796361660,"value":8000}]}]}}`
+	machine := Machine{ID: "vm", IP: "192.0.2.1", EIPID: "eip-1", EIPResourceID: "resource-1", NetworkCardIDs: []string{"nic-1"}}
+	for _, tc := range []struct {
+		name string
+		eip  string
+		ok   bool
+	}{
+		{"original NIC", `{"ID":"eip-1","resourceID":"resource-1","eipAddress":"192.0.2.1","portID":"nic-1"}`, true},
+		{"same address new EIP", `{"ID":"eip-2","resourceID":"resource-2","eipAddress":"192.0.2.1","associationID":"vm-2"}`, false},
+		{"same EIP different VM", `{"ID":"eip-1","resourceID":"resource-1","eipAddress":"192.0.2.1","associationID":"vm-2"}`, false},
+		{"detached EIP", `{"ID":"eip-1","resourceID":"resource-1","eipAddress":"192.0.2.1"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			c := Client{cfg: Config{ProjectID: "test"}, run: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+				calls = append(calls, args[1])
+				switch args[1] {
+				case "QueryMonitorHistoryMetricData":
+					if !slices.Contains(args, "1796361480") {
+						t.Fatalf("query included the partial delivery minute: %v", args)
+					}
+					return []byte(response), nil, nil
+				case "ShowEip":
+					if !slices.Contains(args, machine.EIPID) {
+						t.Fatalf("query did not use the original EIP ID: %v", args)
+					}
+					return []byte(`{"statusCode":800,"returnObj":` + tc.eip + `}`), nil, nil
+				default:
+					t.Fatalf("unexpected provider call: %s", args[1])
+					return nil, nil, nil
+				}
+			}}
+			early, err := c.Traffic(t.Context(), machine, from, through.Add(-2*time.Minute))
+			if err != nil || early != (TrafficUsage{}) || len(calls) != 0 {
+				t.Fatalf("an incomplete minute triggered monitoring: %+v, %v, %v", early, err, calls)
+			}
+			usage, err := c.Traffic(t.Context(), machine, from, through)
+			if !slices.Equal(calls, []string{"QueryMonitorHistoryMetricData", "ShowEip"}) {
+				t.Fatalf("samples must be checked against the binding after reading: %v", calls)
+			}
+			if tc.ok {
+				if err != nil || usage.Bytes != 16 || !usage.Through.Equal(through) {
+					t.Fatalf("expected one full-minute sample and a later zero: %+v, %v", usage, err)
+				}
+			} else if err == nil || usage != (TrafficUsage{}) {
+				t.Fatalf("accepted samples for a changed or unverified EIP: %+v, %v", usage, err)
+			}
+		})
+	}
+}
+
+func TestRentalReleaseNeverDeletesReplacementEIP(t *testing.T) {
+	m := Machine{ID: "vm-1", Name: "cats-rent-0123456789abcdef0123456789abcdef-01", IP: "192.0.2.1", EIPID: "eip-old", EIPResourceID: "resource-old", GoneAt: time.Now()}
+	for _, eip := range []string{
+		`{"ID":"eip-new","resourceID":"resource-new","eipAddress":"192.0.2.1"}`,
+		`{"ID":"eip-old","resourceID":"resource-new","eipAddress":"192.0.2.1"}`,
+		`{"ID":"eip-old","resourceID":"resource-old","eipAddress":"192.0.2.1","associationID":"vm-new"}`,
+	} {
+		client := Client{run: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+			if args[1] != "ShowEip" || !slices.Contains(args, m.EIPID) {
+				t.Fatalf("old cleanup tried to mutate a reused address: %v", args)
+			}
+			return []byte(`{"statusCode":800,"returnObj":` + eip + `}`), nil, nil
+		}}
+		if err := client.Release(t.Context(), m, "release-token"); err != nil {
+			t.Fatal(err)
 		}
-		return []byte(response), nil, nil
-	}}
-	usage, err := c.Traffic(context.Background(), Machine{IP: "192.0.2.1"}, from, through)
-	if err != nil || usage.Bytes != 16 || !usage.Through.Equal(through) {
-		t.Fatalf("expected one chargeable sample and the latest zero sample's timestamp, got %+v, %v", usage, err)
 	}
 }
