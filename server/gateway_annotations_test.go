@@ -993,7 +993,8 @@ func TestFanoutDeliversReadableAnnotationsToAgentOnly(t *testing.T) {
 // per-recipient metadata is rebuilt inside the broadcaster.
 func TestGroupBroadcastDeliversAgentContext(t *testing.T) {
 	storeData := &gatewayAnnotationFakeStore{
-		users: map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
+		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9)},
+		botOwners: map[int64]int64{9: 7},
 		groupMembers: map[string]bool{
 			groupMemberKeyForAnnotations(5, 7): true, groupMemberKeyForAnnotations(5, 9): true,
 		},
@@ -1704,7 +1705,8 @@ func TestP2PFanoutAgentAnnotationsDoNotMutateSharedState(t *testing.T) {
 // template blocks survive the fan-out without pollution.
 func TestGroupBroadcastAgentTextBlocksPerMember(t *testing.T) {
 	storeData := &gatewayAnnotationFakeStore{
-		users: map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9), 8: gatewayAnnotationHuman(8)},
+		users:     map[int64]*types.User{7: gatewayAnnotationHuman(7), 9: gatewayAnnotationBot(9), 8: gatewayAnnotationHuman(8)},
+		botOwners: map[int64]int64{9: 7},
 		groupMembers: map[string]bool{
 			groupMemberKeyForAnnotations(5, 7): true, groupMemberKeyForAnnotations(5, 8): true, groupMemberKeyForAnnotations(5, 9): true,
 		},
