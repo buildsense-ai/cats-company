@@ -113,37 +113,70 @@ still writes `owner_uid = 0` is reconciled: such a row is unattributed, and the 
 publication or edit from the owner claims it instead of answering 503. The
 migration's `down` drops the column and its filled values, though, and re-running
 `up` recomputes them from the current `bot_config`, which may differ from the first
-derivation; export the column before rolling back. Before relying on ownership,
-review the rows the backfill derived for legacy gateway entries: an entry whose
-recorded `owner_uid` differs from the first publisher's current owner no longer
-appears in that publisher's catalog, and an entry owned by a bot account that was
-deleted before the backfill — `DeleteBot` removes its `bot_config` row, so the
-backfill falls back to the bot's own uid, which stays in `users` disabled —
-appears in no human's catalog. Such entries keep serving their public URL, because
-their gateway record carries no `ownerUid` for the gate to check.
+derivation; export the column before rolling back. An entry whose recorded
+`owner_uid` differs from the first publisher's current owner no longer appears in
+that publisher's catalog, because the recorded row answers before the publisher
+fallback.
 
 The backfill has no ownership history to consult: before this change the platform
 recorded no per-entry owner, and a legacy gateway entry carries none, so the
 publisher's current owner is the only ownership the data supports. An application
-published before the change therefore follows its bot. If the bot changed hands in
-`bot_config`, the new owner manages it and the former owner loses it; leaving such
-rows unowned instead hides them from every catalog. A bot deleted before the
-backfill leaves its applications owned by its own disabled account, so no human
-manages them until an operator re-attributes them. Review both cases before the
-deploy:
+published before the change therefore follows the bot that published it. Nothing
+in the platform changes `bot_config.owner_id` once the bot exists —
+`SaveBotConfigWithOwner` is its only writer and its `ON CONFLICT` branch updates
+the endpoint and the model only — so an application follows a different person in
+two cases: its publisher's `bot_config` row is gone, or an operator edited
+`owner_id` directly in the database. The deleted case is the one the deploy has to
+plan for: `DeleteBot` removes that row and leaves the bot's `users` row disabled,
+so the backfill keeps the application on the bot's own account, where no person
+can manage it, and the public URL keeps working because its gateway record carries
+no `ownerUid` for the gate to check.
+
+### Pre-rollout ownership check
+
+Run the first two queries against the database the migration will touch. They
+reproduce the backfill formula (`COALESCE(bot_config.owner_id, agent_uid)`)
+without writing anything, so the affected rows are known before the deploy rather
+than discovered in a support request afterwards. PostgreSQL and MySQL 8 accept the
+same statements.
 
 ```sql
--- owner and author disagree (a friend published through somebody's bot, or the
--- bot changed hands before the backfill)
+-- prospective owner distribution: how many applications each derivation lands
+-- on, and what kind of account that owner is
+SELECT COALESCE(c.owner_id, m.agent_uid) AS derived_owner, u.account_type, count(*) AS apps
+FROM artifact_app_metadata m
+LEFT JOIN bot_config c ON c.user_id = m.agent_uid
+LEFT JOIN users u ON u.id = COALESCE(c.owner_id, m.agent_uid)
+GROUP BY 1, 2 ORDER BY apps DESC;
+
+-- the rows this deploy has to decide about: the derivation lands on something
+-- that is not an active human account (missing row, bot or service account,
+-- disabled user)
+SELECT m.app_id, m.agent_uid, COALESCE(c.owner_id, m.agent_uid) AS derived_owner,
+       u.account_type, u.state
+FROM artifact_app_metadata m
+LEFT JOIN bot_config c ON c.user_id = m.agent_uid
+LEFT JOIN users u ON u.id = COALESCE(c.owner_id, m.agent_uid)
+WHERE u.id IS NULL OR u.account_type <> 'human' OR u.state <> 0;
+```
+
+After the migration, check the owner it recorded against the author:
+
+```sql
+-- owner and author disagree: a friend published through somebody's bot, or an
+-- operator re-pointed the row
 SELECT app_id, agent_uid, owner_uid, creator_uid FROM artifact_app_metadata
 WHERE creator_uid > 0 AND owner_uid <> creator_uid;
--- the recorded owner is not a usable human account: a deleted bot keeps a
--- disabled users row, and a row the backfill never resolved stays at 0
-SELECT m.app_id, m.owner_uid, u.account_type, u.state
-FROM artifact_app_metadata m
-LEFT JOIN users u ON u.id = m.owner_uid
-WHERE m.owner_uid = 0 OR u.id IS NULL OR u.state <> 0;
 ```
+
+The second query is the acceptance criterion: no rows, and no `bot_config.owner_id`
+edited by hand, means every application goes to the person who already owns its
+publishing bot, which is the migration behaving as designed. Rows it returns are
+applications no person will manage after the deploy, because they appear in no
+catalog while their public URL keeps serving; re-point each one with the `UPDATE`
+below and keep the list, or record that no human manages it and the URL is all that
+remains. A hand-edited `owner_id` cannot be reconstructed, because nothing recorded
+the value it replaced.
 
 Re-point a row with `UPDATE artifact_app_metadata SET owner_uid = ... WHERE
 app_id = ...`. Permissions resolve the owner in three steps — the gateway's
