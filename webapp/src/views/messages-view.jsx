@@ -4353,10 +4353,6 @@ export default function MessagesView({
       && Array.from(groupMemberUIDs).some(
         (uid) => uid !== currentUserUID && groupBotUIDs.has(uid),
       );
-    const hasOtherHumanMember = isGroup
-      && Array.from(groupMemberUIDs).some(
-        (uid) => uid !== currentUserUID && !groupBotUIDs.has(uid),
-      );
 
     messages.forEach((message, index) => {
       if (sameUID(message.from_uid, user.uid)) return;
@@ -4381,7 +4377,6 @@ export default function MessagesView({
       responderUid: active ? parseUid(messages[lastWorkingIndex]?.from_uid) : 0,
       runId: active ? messages[lastWorkingIndex]?.metadata?.run_id : undefined,
       exclusiveToCurrentUser,
-      hasOtherHumanMember,
     };
   }, [availableAgents, isGroup, liquidConversation, members, messages, user.uid]);
   const responderTyping = peerTyping && typingPeerUid === workingState.responderUid;
@@ -4409,8 +4404,10 @@ export default function MessagesView({
   const canStopActiveBotWorking = Boolean(taskControlTarget) || isStopRequested;
   const workingForOtherMember = isGroup
     && !workingState.exclusiveToCurrentUser
-    && workingState.initiatorUid !== parseUid(user.uid)
-    && (workingState.initiatorUid > 0 || workingState.hasOtherHumanMember);
+    && activeConversationTask
+    && (!workingState.runId || workingState.runId === activeConversationTask.run_id)
+    && !sameUID(workingState.initiatorUid, user.uid)
+    && members.some((member) => sameUID(member.user_id, workingState.initiatorUid));
   const canQueueComposerDraft = Boolean(taskControlTarget && input.trim() && !replyTo
     && !input.trimStart().startsWith('/') && !showMentionPicker
     && !readComposerMentionDraft(composerDraftStoreRef.current, topic).length
