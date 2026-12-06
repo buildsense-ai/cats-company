@@ -1,0 +1,8 @@
+# Public copy rules enforced by tests/site-contracts and tests/brand-enforcement.
+# These exact strings are the machine-readable source of truth; tests scan rendered copy for them.
+Agent
+Runtime
+RPC
+LLM
+tokens
+compute units
