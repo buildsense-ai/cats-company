@@ -89,6 +89,21 @@ test('forms keep explicit labels and prototype honesty', async () => {
   assert.match(contact, /没有被发送/)
 })
 
+test('pricing FAQ never asserts undocumented plan-switching credit mechanics as fact', async () => {
+  // Recurring failure mode from the 2026-12 agent-text ablation eval: 9/9 agents
+  // invented switching mechanics when asked about plan changes. The documented
+  // rules cover carryover/freeze/renewal only; anything about switching must be hedged.
+  const pricing = await read('src/components/PricingPage.tsx')
+  const switchingAnswers = [...pricing.matchAll(/question:\s*'[^']*换套餐[^']*',[\s\S]{0,600}?answer:\s*'([^']*)'/g)].map((m) => m[1])
+  const invented = /保留在原账户|按照新套餐的规则继续|不影响你已拥有|自动结转|直接转入新套餐/
+  const hedge = /暂未明确|以工作台|购买确认页为准|待确认|尚未公布|客服确认/
+  for (const answer of switchingAnswers) {
+    if (invented.test(answer)) {
+      assert.ok(hedge.test(answer), `plan-switching answer asserts undocumented mechanics without hedging: ${answer.slice(0, 80)}`)
+    }
+  }
+})
+
 test('navigation uses links for navigation and controls expose state', async () => {
   const header = await read('src/components/Header.tsx')
   assert.match(header, /<a\b/)
