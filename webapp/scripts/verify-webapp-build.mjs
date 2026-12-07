@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import postcss from 'postcss';
 
 const BUILD_ROOT = new URL('../build/', import.meta.url);
 const assetsRoot = new URL('./assets/', BUILD_ROOT);
@@ -54,4 +55,20 @@ if (!assetNames.some((name) => /^pdf-.+\.js$/.test(name))) {
   fail('PDF chunk is missing from the production build');
 }
 
-console.log('Webapp build split and precache checks passed.');
+const dotSelector = '.cc-agent-reply-dots>span';
+const animationTime = /(?:^|\s)(\d*\.?\d+)m?s(?=\s|$)/;
+const hasReplyAnimation = assetNames.filter(name => name.endsWith('.css')).some(name => {
+  const stylesheet = readFileSync(new URL(name, assetsRoot), 'utf8');
+  if (!stylesheet.includes('cc-agent-reply-dots')) return false;
+  let hasDuration = false;
+  postcss.parse(stylesheet).walkRules(rule => {
+    if (!rule.selectors.some(selector => selector.replace(/\s+/g, '') === dotSelector)) return;
+    rule.walkDecls(/^animation(?:-duration)?$/, declaration => {
+      if (Number(animationTime.exec(declaration.value)?.[1]) > 0) hasDuration = true;
+    });
+  });
+  return hasDuration;
+});
+if (!hasReplyAnimation) fail('assistant thinking dots lost their animation duration during CSS optimization');
+
+console.log('Webapp build split, precache and reply animation checks passed.');
