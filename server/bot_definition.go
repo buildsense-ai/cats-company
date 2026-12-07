@@ -642,13 +642,11 @@ func (h *BotDefinitionHandler) definitionResponse(
 }
 
 func catalogRuntimeDescriptorForModel(modelID string) *botModelRuntimeDescriptor {
-	normalized := strings.ToLower(strings.TrimSpace(resolveLegacyCatalogModelID(modelID)))
-	for _, model := range botModelCatalog {
-		if strings.ToLower(strings.TrimSpace(model.ID)) == normalized {
-			return catalogRuntimeDescriptor(model)
-		}
+	model, ok := findBotModelCatalogItem(modelID)
+	if !ok {
+		return nil
 	}
-	return nil
+	return catalogRuntimeDescriptor(model)
 }
 
 // Historical local handoffs can exist as an empty canonical model with a
