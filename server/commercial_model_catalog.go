@@ -141,8 +141,13 @@ func (c *CommercialModelCatalog) Models(ctx context.Context) ([]string, string, 
 
 // GPT62SolEnabled requires a live Relay classification, not a disk fallback.
 func (c *CommercialModelCatalog) GPT62SolEnabled(ctx context.Context) bool {
+	return c.RestrictedLegacyModelEnabled(ctx, types.GPT62Sol)
+}
+
+// RestrictedLegacyModelEnabled uses the authoritative Relay classification.
+func (c *CommercialModelCatalog) RestrictedLegacyModelEnabled(ctx context.Context, model string) bool {
 	models, internal, known, source, err := c.Catalog(ctx)
-	return err == nil && source != "snapshot" && types.GPT62SolInternalOnly(models, internal, known)
+	return err == nil && source != "snapshot" && types.RestrictedLegacyModelInternalOnly(model, models, internal, known)
 }
 
 // Catalog is Models plus the internal-only list, and reports whether the relay

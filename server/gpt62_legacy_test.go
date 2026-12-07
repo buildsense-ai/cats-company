@@ -27,7 +27,7 @@ func TestGPT62LegacyQuotaRequiresOwnActivePackage(t *testing.T) {
 	for _, slug := range []string{"catsco-personal", "catsco-pro", "catsco-internal-all-models-50k", "catsco-free", "catsco-trial-custom", "catsco-pro-v2", "CATSCO-PRO"} {
 		t.Run(slug, func(t *testing.T) {
 			want := slug == "catsco-personal" || slug == "catsco-pro" || slug == "catsco-internal-all-models-50k"
-			if got := gpt62LegacyQuota(gpt62TestSummary(slug, now), now) > 0; got != want {
+			if got := restrictedLegacyQuota(gpt62TestSummary(slug, now), types.GPT62Sol, now) > 0; got != want {
 				t.Fatalf("allowed=%v want=%v", got, want)
 			}
 		})
@@ -47,7 +47,7 @@ func TestGPT62LegacyQuotaRequiresOwnActivePackage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			summary := gpt62TestSummary("catsco-pro", now)
 			change(summary)
-			if amount := gpt62LegacyQuota(summary, now); amount != 0 {
+			if amount := restrictedLegacyQuota(summary, types.GPT62Sol, now); amount != 0 {
 				t.Fatalf("unexpected quota %v", amount)
 			}
 		})
@@ -128,7 +128,7 @@ func TestGPT62SelectorRuntimeAndRelayPeerFailClosed(t *testing.T) {
 		if models.models[43].ModelID != types.GPT62Sol || defs.records[43].Definition.Model.ModelID != types.GPT62Sol {
 			t.Fatal("saved selection was changed")
 		}
-		syncSummary := commercialRelaySummaryWithGPT62(context.Background(), catalog, quota.summary)
+		syncSummary := commercialRelaySummaryWithRestrictedModels(context.Background(), catalog, quota.summary)
 		if (syncSummary.TotalsByModel[types.GPT62Sol] > 0) != allowed || commercialRelaySharedLimit(syncSummary) != 11000 {
 			t.Fatalf("sync input mismatch: %+v", syncSummary)
 		}
@@ -167,16 +167,70 @@ func TestGPT62RelayScopeUsesExplicitQuotaAndClearsAfterRemoval(t *testing.T) {
 	catalog := newTestCatalog(t, live)
 	user := &commercialRelayUsageUser{}
 	user.Limits.ModelLimits = []commercialRelayModelLimit{{Model: types.GPT62Sol, Provider: "openai", AllowedModels: []string{types.GPT62Sol}}}
-	allowed := commercialRelaySummaryWithGPT62(context.Background(), catalog, summary)
+	allowed := commercialRelaySummaryWithRestrictedModels(context.Background(), catalog, summary)
 	updates, managed := commercialRelaySharedManagedPlan(7, allowed, user, nil)
 	scopes := commercialRelayModelScopes(allowed, user, managed)
 	if len(updates) != 1 || updates[0].MaxLimit != 11000 || len(scopes) != 1 || len(scopes[0].AllowedModels) != 1 {
 		t.Fatalf("updates=%+v scopes=%+v", updates, scopes)
 	}
 	user.Limits.ModelScopes = scopes
-	denied := commercialRelaySummaryWithGPT62(context.Background(), nil, summary)
+	denied := commercialRelaySummaryWithRestrictedModels(context.Background(), nil, summary)
 	scopes = commercialRelayModelScopes(denied, user, managed)
 	if len(scopes) != 1 || len(scopes[0].AllowedModels) != 0 || len(scopes[0].ManagedModels) != 1 {
 		t.Fatalf("did not remove GPT-6.2 access: %+v", scopes)
+	}
+}
+
+func TestMiniMaxM4SelectorAndRelayEligibility(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	t.Setenv("CATSCO_RELAY_CREDIT_PEER_SECRET", secret)
+	model := types.MiniMaxM4
+	live, _ := catalogTestServerWithInternal(t, []string{"MiniMax-M3"}, []string{model}, http.StatusOK)
+	catalog := newTestCatalog(t, live)
+	now := time.Now()
+	for _, slug := range []string{"catsco-personal", "catsco-pro", "catsco-internal-all-models-50k", "catsco-pro-v2", "catsco-free", "expired", "wildcard"} {
+		t.Run(slug, func(t *testing.T) {
+			plan := slug
+			if slug == "expired" || slug == "wildcard" {
+				plan = "catsco-pro"
+			}
+			summary := gpt62TestSummary(plan, now)
+			delete(summary.TotalsByModel, types.GPT62Sol)
+			summary.TotalsByModel[model] = 5500
+			summary.Plans[0].ModelBudgets = map[string]float64{model: 5500}
+			summary.Grants[0].Model = model
+			if slug == "expired" {
+				summary.Entitlements[0].ExpiresAt = &now
+			}
+			if slug == "wildcard" {
+				summary.Grants[0].Model = "*"
+			}
+			allowed := types.GPT62SolLegacyPlan(slug)
+			quota := &creditAwareQuotaStore{enabled: true, summary: summary}
+			bot := NewBotModelConfigHandler(nil, nil)
+			bot.SetCommercialQuotaSource(quota, false, nil)
+			bot.SetCommercialModelCatalog(catalog)
+			items, _ := bot.catalogWithUsageForCurrent(context.Background(), 7, 43, false, model)
+			visible := false
+			for _, item := range items {
+				if item.ID == model {
+					visible = item.Available && item.Provider == "anthropic" && item.BillingMode == "legacy"
+				}
+			}
+			if visible != allowed {
+				t.Fatalf("selector allowed=%v want=%v", visible, allowed)
+			}
+			peer := NewModelCreditEligibilityHandler(quota)
+			peer.SetCommercialModelCatalog(catalog)
+			rec := httptest.NewRecorder()
+			peer.ServeHTTP(rec, eligibilityRequest(http.MethodPost, `{"uid":7}`, "Bearer "+secret))
+			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"MiniMax-M4"`) != allowed || !strings.Contains(rec.Body.String(), `"allowed":false`) {
+				t.Fatalf("peer response: %d %s", rec.Code, rec.Body)
+			}
+			syncSummary := commercialRelaySummaryWithRestrictedModels(context.Background(), catalog, summary)
+			if (syncSummary.TotalsByModel[model] > 0) != allowed || commercialRelaySharedLimit(syncSummary) != 11000 {
+				t.Fatalf("sync summary: %+v", syncSummary)
+			}
+		})
 	}
 }
