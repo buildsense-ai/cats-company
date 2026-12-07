@@ -109,6 +109,8 @@ func TestBetaOpsReportsAndRefreshRollback(t *testing.T) {
 	insertOrder("cash-older", 2, plan, "plan", "alipay_page", "fulfilled", 70, at(0, 22), at(0, 23), nil)
 	insertOrder("cash-beta", 2, plan, "plan", "alipay_page", "refunded", 120, at(3, 23), at(4, 0), at(5, 0))
 	insertOrder("cash-first", 4, nil, "credit_topup", "alipay_page", "fulfilled", 200, at(3, 4), at(3, 5), nil)
+	insertOrder("cash-referral-repeat", 4, nil, "credit_topup", "alipay_page", "fulfilled", 50, at(3, 6), at(3, 7), nil)
+	insertOrder("cash-before-first-binding", 6, plan, "plan", "alipay_page", "refunded", 90, at(5, 0), at(5, 0), at(6, 0))
 	insertOrder("cash-test", 4, plan, "plan", "test", "fulfilled", 999, at(1, 0), at(1, 0), nil)
 	insertOrder("cash-unfulfilled", 3, plan, "plan", "alipay_page", "paid", 999, at(3, 0), nil, nil)
 	insertOrder("cash-after-recovery", 2, plan, "plan", "alipay_page", "fulfilled", 230, at(5, 0), at(5, 1), nil)
@@ -142,9 +144,11 @@ func TestBetaOpsReportsAndRefreshRollback(t *testing.T) {
 		t.Fatalf("overview metadata: version=%d updated=%v coverage=%v rows=%d", overview.Version, overview.UpdatedAt, overview.Coverage, len(overview.Rows))
 	}
 	assertBetaOpsRow(t, overview, map[string]any{"kind": "channel", "channel": "admin"},
-		map[string]any{"registered": float64(1), "activated": float64(1), "effective": float64(1), "first_paid": float64(0)})
+		map[string]any{"registered": float64(1), "activated": float64(1), "effective": float64(1), "first_paid": float64(0),
+			"paid_fen": float64(350), "refund_fen": float64(120)})
 	assertBetaOpsRow(t, overview, map[string]any{"kind": "channel", "channel": "referral"},
-		map[string]any{"registered": float64(2), "activated": float64(3), "effective": float64(1), "first_paid": float64(1)})
+		map[string]any{"registered": float64(2), "activated": float64(3), "effective": float64(1), "first_paid": float64(1),
+			"paid_fen": float64(250), "refund_fen": float64(0)})
 	assertBetaOpsRow(t, overview, map[string]any{"day": day(3), "channel": "all"},
 		map[string]any{"dau": float64(3), "wau": float64(1), "apps_pv": float64(2), "apps_uv": float64(1), "skills_pv": float64(1)})
 	page, _ := readBetaOpsTestReport(t, db, start, "overview", 0, 1, "")
@@ -157,7 +161,8 @@ func TestBetaOpsReportsAndRefreshRollback(t *testing.T) {
 	}
 
 	invites, invitedRaw := readBetaOpsTestReport(t, db, start, "invites", 0, 200, "")
-	adminCode := assertBetaOpsRow(t, invites, map[string]any{"channel": "admin"}, map[string]any{"redemptions": float64(1), "issuer_uid": nil})
+	adminCode := assertBetaOpsRow(t, invites, map[string]any{"channel": "admin"},
+		map[string]any{"redemptions": float64(1), "issuer_uid": nil, "first_activated_at": "2025-01-31T17:00:00+00:00"})
 	codeID, ok := adminCode["code_id"].(string)
 	if !ok || len(codeID) != 32 || !strings.HasPrefix(adminCode["code_label"].(string), "••••-") {
 		t.Fatalf("bad opaque code ID or label: %+v", adminCode)
@@ -174,11 +179,11 @@ func TestBetaOpsReportsAndRefreshRollback(t *testing.T) {
 
 	orders, _ := readBetaOpsTestReport(t, db, start, "orders", 0, 100, "")
 	assertBetaOpsRow(t, orders, map[string]any{"day": day(3), "kind": "day"},
-		map[string]any{"paid_fen": float64(320), "payers": float64(2), "first_payers": float64(1), "repeat_payers": float64(1), "plan_id": nil})
+		map[string]any{"paid_fen": float64(370), "payers": float64(2), "first_payers": float64(1), "repeat_payers": float64(2), "plan_id": nil})
 	assertBetaOpsRow(t, orders, map[string]any{"day": day(3), "kind": "plan", "plan_id": nil},
-		map[string]any{"paid_fen": float64(200), "first_payers": float64(1)})
+		map[string]any{"paid_fen": float64(250), "first_payers": float64(1), "repeat_payers": float64(1)})
 	assertBetaOpsRow(t, orders, map[string]any{"day": day(5), "kind": "day"},
-		map[string]any{"paid_fen": float64(230), "refund_fen": float64(120), "repeat_payers": float64(1)})
+		map[string]any{"paid_fen": float64(320), "refund_fen": float64(120), "repeat_payers": float64(1)})
 	users, _ := readBetaOpsTestReport(t, db, start, "users", 0, 10, "2")
 	assertBetaOpsRow(t, users, map[string]any{"uid": float64(2)},
 		map[string]any{"channel": "admin", "code_label": adminCode["code_label"], "paid_fen": float64(420), "invites": float64(1), "artifacts": float64(2)})
@@ -194,7 +199,7 @@ func TestBetaOpsReportsAndRefreshRollback(t *testing.T) {
 	if !first.SupportsFilters || len(first.Rows) != 2 || first.NextOffset == nil || *first.NextOffset != 2 {
 		t.Fatalf("filtered first page: %+v", first)
 	}
-	assertBetaOpsRow(t, first, map[string]any{"day": day(3), "kind": "day"}, map[string]any{"paid_fen": float64(320)})
+	assertBetaOpsRow(t, first, map[string]any{"day": day(3), "kind": "day"}, map[string]any{"paid_fen": float64(370)})
 	last, _ := readFilteredBetaOpsTestReport(t, db, start, "orders", *first.NextOffset, 2, criteria)
 	if len(last.Rows) != 1 || last.NextOffset != nil {
 		t.Fatalf("filtered last page: %+v", last)
