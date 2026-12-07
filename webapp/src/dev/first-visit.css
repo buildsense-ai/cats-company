@@ -66,8 +66,8 @@
   }
 }
 @media (max-width: 768px) {
-  .cc-tour-loupe[data-stop="library"] { z-index: 91; }
-  .cc-tour-caption[data-stop="library"] { z-index: 92; }
+  .cc-tour-loupe:is([data-stop="library"], [data-stop="personal-home"]) { z-index: 91; }
+  .cc-tour-caption:is([data-stop="library"], [data-stop="personal-home"]) { z-index: 92; }
   .cc-empty-task .cc-empty-task-heading-content { flex-direction: column; align-items: center; gap: 10px; }
   .cc-empty-task .cc-empty-task-heading h1 {
     display: block; max-width: calc(100vw - 48px); overflow-wrap: anywhere;

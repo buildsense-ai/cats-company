@@ -31,6 +31,7 @@ import { previewFileDescriptor } from './chat-message';
 import PwaDownloadLink from './pwa-download-link';
 import LoadingState from './loading-state';
 import SlidingSegments from './sliding-segments';
+import { artifactReviewURL } from './artifact-annotation-permissions';
 
 const CLOUD_ARTIFACTS_CHANGED_EVENT = 'cc:cloud-artifacts-changed';
 const FILTER_POPOVER_GAP = 8;
@@ -234,16 +235,21 @@ export default function CloudArtifactsPanel({
     return () => { annotationAccessRequest.current += 1; };
   }, [isGatewayPreviewOpen, gatewayPreview?.id, gatewayPreview?.bindingSignal]);
 
-  const changeAnnotationAccess = async (friend) => {
+  const changeAnnotationAccess = async (change) => {
     const request = annotationAccessRequest.current;
+    const mode = typeof change === 'string' ? change : null;
     setAnnotationAccessSaving(true);
     setAnnotationAccessError('');
     try {
-      const result = await api.setArtifactAnnotationAccess(gatewayPreview.id, friend.uid, !friend.granted);
+      const result = mode
+        ? await api.setArtifactAnnotationMode(gatewayPreview.id, mode)
+        : await api.setArtifactAnnotationAccess(gatewayPreview.id, change.uid, !change.granted);
       if (annotationAccessRequest.current !== request) return;
-      setAnnotationAccess(current => ({ ...current, friends: current.friends.map(item => (
-        item.uid === friend.uid ? { ...item, granted: result.granted === true } : item
-      )) }));
+      setAnnotationAccess(current => mode
+        ? { ...current, mode: result.mode }
+        : { ...current, friends: current.friends.map(item => (
+          item.uid === change.uid ? { ...item, granted: result.granted === true } : item
+        )) });
     } catch {
       if (annotationAccessRequest.current === request) setAnnotationAccessError('保存失败，请重试。');
     } finally {
@@ -726,7 +732,7 @@ export default function CloudArtifactsPanel({
         if (annotationAccessRequest.current !== request) return;
         setAnnotationAccess(current => current?.can_manage && access?.can_manage ? current : access);
         if (!access?.allowed) {
-          setBlockedAnnotation('批注需要 Agent 所有者授权。');
+          setBlockedAnnotation('批注需要应用授权。');
           return;
         }
       } catch {
@@ -1387,13 +1393,25 @@ export default function CloudArtifactsPanel({
                 <summary className="v3-tool" aria-label="批注权限" title="批注权限"><Users size={16} aria-hidden="true" /></summary>
                 <div className="cloud-artifacts-overflow-popover cloud-artifacts-annotation-access-popover">
                   <strong>允许通过批注修改</strong>
-                  {annotationAccess.friends?.length ? annotationAccess.friends.map(friend => (
+                  {annotationAccess.mode && <>
+                    <div className="cloud-artifacts-annotation-mode" role="group" aria-label="批注方式">
+                      {[['approval', '需要审批'], ['open', '无需审批']].map(([mode, label]) => (
+                        <button type="button" className="oc-btn oc-btn-default" key={mode}
+                          disabled={annotationAccessSaving} aria-pressed={annotationAccess.mode === mode}
+                          onClick={() => { if (annotationAccess.mode !== mode) void changeAnnotationAccess(mode); }}>{label}</button>
+                      ))}
+                    </div>
+                    {annotationAccess.mode === 'open' && <p>登录并打开这个应用的人都可以批注并请助手修改。</p>}
+                    <a className="cloud-artifacts-annotation-review-link" href={artifactReviewURL(gatewayPreview.id)}
+                      target="_blank" rel="noopener noreferrer">打开批注页面</a>
+                  </>}
+                  {annotationAccess.mode !== 'open' && (annotationAccess.friends?.length ? annotationAccess.friends.map(friend => (
                     <label key={friend.uid}>
                       <span>{friend.name || friend.uid}</span>
                       <input type="checkbox" checked={friend.granted} disabled={annotationAccessSaving}
                         onChange={() => changeAnnotationAccess(friend)} />
                     </label>
-                  )) : <p>这个 Agent 还没有可授权的好友。</p>}
+                  )) : <p>这个 Agent 还没有可授权的好友。</p>)}
                   {annotationAccessError && <p role="alert">{annotationAccessError}</p>}
                 </div>
               </details>
@@ -1461,6 +1479,8 @@ export default function CloudArtifactsPanel({
           {isGatewayPreviewOpen && annotationToolbarNote && (
             <div className="cloud-artifacts-annotation-note">
               <span role="status">{annotationToolbarNote}</span>
+              {blockedAnnotation && annotationAccess?.allowed === false && <a href={artifactReviewURL(gatewayPreview.id)}
+                target="_blank" rel="noopener noreferrer">申请批注</a>}
               {(blockedAnnotation || gatewayAnnotationCapabilityNote) && (
                 <button type="button" aria-label="关闭批注提示" onClick={() => {
                   setBlockedAnnotation(null);

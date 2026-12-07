@@ -17,12 +17,28 @@ const artifactAnnotationPermissionRequired = "artifact_annotation_permission_req
 var errArtifactAnnotationPermissionRequired = errors.New(artifactAnnotationPermissionRequired)
 
 func artifactAnnotationAllowed(ctx context.Context, db store.Store, appID string, agentUID, actorUID int64) (bool, error) {
-	ownerUID, err := db.GetBotOwner(agentUID)
-	if err != nil || ownerUID <= 0 {
-		return false, err
+	status, err := annotationAccessStatus(ctx, db, actorUID, agentUID, appID)
+	return status == "owner" || status == "approved", err
+}
+
+func artifactAnnotationManager(ctx context.Context, db store.Store, appID string, agentUID, ownerUID, actorUID int64) (bool, error) {
+	if actorUID <= 0 {
+		return false, nil
 	}
 	if ownerUID == actorUID {
 		return true, nil
+	}
+	metadata, ok := db.(store.ArtifactAppMetadataStore)
+	if !ok {
+		return false, nil
+	}
+	items, err := metadata.ListArtifactAppMetadata(ctx, agentUID)
+	return items[appID].CreatorUID == actorUID, err
+}
+
+func artifactAnnotationFriendAllowed(ctx context.Context, db store.Store, appID string, agentUID, ownerUID, actorUID int64) (bool, error) {
+	if ownerUID <= 0 {
+		return false, nil
 	}
 	friends, err := db.AreFriends(actorUID, agentUID)
 	if err != nil || !friends {
@@ -79,7 +95,11 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotationAccess(w http.ResponseWrite
 		openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
 		return
 	}
-	canManage := ownerUID > 0 && claims.UID == ownerUID
+	canManage, err := artifactAnnotationManager(r.Context(), db, app.ID, agentUID, ownerUID, claims.UID)
+	if err != nil {
+		openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
+		return
+	}
 	if r.Method == http.MethodGet && !canManage {
 		allowed, err := artifactAnnotationAllowed(r.Context(), db, app.ID, agentUID, claims.UID)
 		if err != nil {
@@ -123,21 +143,47 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotationAccess(w http.ResponseWrite
 		}
 		result = append(result, artifactAnnotationFriend{UID: friend.ID, Name: name, Granted: list[friend.ID]})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"allowed": true, "can_manage": true, "friends": result})
+	mode := store.ArtifactAnnotationModeApproval
+	if access, ok := db.(store.ArtifactAnnotationAccessStore); ok {
+		mode, err = access.GetArtifactAnnotationMode(r.Context(), app.ID, agentUID)
+		if err != nil {
+			openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"allowed": true, "can_manage": true, "friends": result, "mode": mode})
 }
 
 func (h *ArtifactOpenBindingHandler) setAnnotationAccess(w http.ResponseWriter, r *http.Request,
 	grants store.ArtifactAnnotationGrantStore, app artifactApp, agentUID, ownerUID int64) {
 	var input struct {
-		FriendUID int64 `json:"friend_uid"`
-		Granted   *bool `json:"granted"`
+		FriendUID int64  `json:"friend_uid"`
+		Granted   *bool  `json:"granted"`
+		Mode      string `json:"mode"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if json.NewDecoder(r.Body).Decode(&input) != nil || input.FriendUID <= 0 || input.FriendUID == ownerUID || input.Granted == nil {
+	if json.NewDecoder(r.Body).Decode(&input) != nil {
 		openBindingFailure(w, http.StatusBadRequest, "artifact_request_invalid")
 		return
 	}
 	db := h.hub.db
+	if input.Mode != "" {
+		if input.FriendUID != 0 || input.Granted != nil || (input.Mode != store.ArtifactAnnotationModeApproval && input.Mode != store.ArtifactAnnotationModeOpen) {
+			openBindingFailure(w, http.StatusBadRequest, "artifact_request_invalid")
+			return
+		}
+		access, ok := db.(store.ArtifactAnnotationAccessStore)
+		if !ok || access.SetArtifactAnnotationMode(r.Context(), app.ID, agentUID, input.Mode) != nil {
+			openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"mode": input.Mode})
+		return
+	}
+	if input.FriendUID <= 0 || input.FriendUID == ownerUID || input.Granted == nil {
+		openBindingFailure(w, http.StatusBadRequest, "artifact_request_invalid")
+		return
+	}
 	if *input.Granted {
 		friend, err := db.GetUser(input.FriendUID)
 		if err != nil || friend == nil || friend.AccountType != types.AccountHuman || friend.State != 0 {

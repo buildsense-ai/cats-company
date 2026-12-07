@@ -37,7 +37,7 @@ readable_topics AS (
   JOIN ` + "`groups`" + ` g ON g.id = gm.group_id
   JOIN topics t ON t.type = 'group' AND t.id = CONCAT('grp_', gm.group_id)
   WHERE gm.user_id IS NOT NULL
-    AND (viewer.account_type <> 'human' OR COALESCE(g.group_kind, 'standard') <> 'channel_managed')
+    AND (viewer.account_type <> 'human' OR COALESCE(g.group_kind, 'standard') NOT IN ('channel_managed', 'artifact_review'))
   UNION ALL
   SELECT t.id, COALESCE(NULLIF(ct.title, ''), NULLIF(peer.display_name, ''), peer.username, t.name, '')
   FROM search_params search

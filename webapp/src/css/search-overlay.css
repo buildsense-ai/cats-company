@@ -332,6 +332,49 @@
   background-color: color-mix(in srgb, var(--cc-text) 7%, transparent);
 }
 
+.v3-timeline .cc-message-anchor.cc-message-workbench-hit { position: relative; content-visibility: visible; }
+.cc-message-workbench-hit::before {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-start: -9px;
+  width: 2px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--cc-text-secondary);
+  opacity: .75;
+  pointer-events: none;
+  content: '';
+}
+.cc-message-workbench-hit:has(> .v3-message.is-self)::before { inset-inline: auto -9px; }
+
+.cc-workbench-history-latest {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  padding: 4px max(20px, calc((100% - 760px) / 2)) 0;
+  background: var(--cc-main-bg);
+}
+.cc-workbench-history-latest .v3-history-retry {
+  background: var(--cc-panel);
+  color: var(--cc-text-secondary);
+  border-radius: 8px;
+}
+.cc-workbench-history-latest .v3-history-retry:hover {
+  color: var(--cc-text);
+  border-color: var(--cc-border-strong);
+  background: var(--cc-hover);
+}
+.cc-workbench-history-latest .v3-history-retry:disabled { opacity: .55; cursor: default; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .cc-message-workbench-hit::before { animation: cc-message-locate 1.8s ease both; }
+  @keyframes cc-message-locate {
+    0%, 100% { opacity: 0; }
+    12%, 58% { opacity: .75; }
+  }
+}
+
 .v3-message-content ::highlight(cc-quoted-text) {
   color: color-mix(in srgb, #080808 var(--cc-quote-emphasis, 100%), currentColor);
 }

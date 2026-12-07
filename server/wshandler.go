@@ -1663,7 +1663,7 @@ func (h *Hub) handleHi(client *Client, displayName string, msg *MsgClientHi) {
 	})
 }
 
-func (h *Hub) validateMessagePublish(uid int64, accountType types.AccountType, topic string, applyRateLimit bool) (int, string) {
+func (h *Hub) validateMessagePublish(uid int64, accountType types.AccountType, topic string, applyRateLimit bool, annotationReview ...bool) (int, string) {
 	if h == nil {
 		return 0, ""
 	}
@@ -1681,7 +1681,7 @@ func (h *Hub) validateMessagePublish(uid int64, accountType types.AccountType, t
 		if groupID == 0 {
 			return http.StatusBadRequest, "invalid group topic"
 		}
-		if h.isChannelManagedGroup(groupID) && accountType == types.AccountHuman {
+		if h.isChannelManagedGroup(groupID) && accountType == types.AccountHuman && !(len(annotationReview) > 0 && annotationReview[0]) {
 			return http.StatusNotFound, "group not found"
 		}
 		isMember, err := h.db.IsGroupMember(groupID, uid)

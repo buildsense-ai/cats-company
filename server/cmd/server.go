@@ -1117,10 +1117,18 @@ func main() {
 	mux.HandleFunc("/api/projects/topic", authWithDB(projectHandler.HandleProjectTopic))
 	mux.HandleFunc("/api/artifacts", jwtAuthWithDB(cloudArtifactHandler.Handle))
 	mux.HandleFunc("/api/artifacts/", jwtAuthWithDB(cloudArtifactHandler.Handle))
+	if workbenches, ok := db.(store.PersonalWorkbenchStore); ok {
+		workbench := server.NewPersonalWorkbenchHandler(workbenches)
+		mux.HandleFunc("POST /api/artifacts/personal-workbench/open", ownerAuthWithDB(workbench.Open))
+		mux.HandleFunc("PUT /api/artifacts/personal-workbench/{app_id}", ownerAuthWithDB(workbench.Save))
+	}
 	mux.HandleFunc("POST /api/artifacts/launch", jwtAuthWithDB(artifactLaunchHandler.HandleLaunch))
 	mux.HandleFunc("POST /api/artifacts/annotations", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotations))
 	mux.HandleFunc("GET /api/artifacts/annotation-access", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotationAccess))
 	mux.HandleFunc("PUT /api/artifacts/annotation-access", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotationAccess))
+	mux.HandleFunc("GET /api/artifacts/annotation-access/{app}", jwtAuthWithDB(artifactOpenBindingHandler.HandleArtifactReviewAccess))
+	mux.HandleFunc("POST /api/artifacts/annotation-access/{app}", jwtAuthWithDB(artifactOpenBindingHandler.HandleArtifactReviewAccess))
+	mux.HandleFunc("GET /api/artifacts/annotation-access/{app}/{section}", jwtAuthWithDB(artifactOpenBindingHandler.HandleArtifactReviewAccess))
 	mux.HandleFunc("DELETE /api/artifacts/open-bindings/{open_ref}", jwtAuthWithDB(artifactOpenBindingHandler.HandleRevoke))
 	mux.HandleFunc("POST /api/files/open-bindings", jwtAuthWithDB(fileOpenBindingHandler.HandleOpenBinding))
 	mux.HandleFunc("POST /api/files/annotations", jwtAuthWithDB(fileOpenBindingHandler.HandleAnnotations))

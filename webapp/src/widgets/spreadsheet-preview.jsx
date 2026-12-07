@@ -201,12 +201,29 @@ function parseCsvBuffer(buffer) {
   }];
 }
 
-async function parseSpreadsheetBuffer(buffer, kind) {
+async function readWorkbookPreview(buffer, sheetLimit) {
+  const { readXlsxPreview } = await import('../office/xlsx-preview');
+  return readXlsxPreview(buffer, { rows: SPREADSHEET_PREVIEW_MAX_ROWS, columns: SPREADSHEET_PREVIEW_MAX_COLUMNS, sheetLimit });
+}
+
+async function parseSpreadsheetBuffer(buffer, kind, sheetLimit) {
   if (kind === 'csv') return parseCsvBuffer(buffer);
+  if (sheetLimit === 1) return readWorkbookPreview(buffer, sheetLimit);
   const module = await import('read-excel-file/browser');
   const readExcelFile = module.default || module.readSheet;
   if (!readExcelFile) throw new Error('缺少 Excel 解析器');
-  return readExcelFile(buffer);
+  try {
+    return await readExcelFile(buffer);
+  } catch (error) {
+    // Some reader versions return a synchronous result where their internal
+    // workbook parser expects a Promise. Use the shared OOXML package reader then.
+    if (!(error instanceof TypeError) || !String(error.message).includes('readFiles(...).then')) throw error;
+    return readWorkbookPreview(buffer, sheetLimit);
+  }
+}
+
+export async function readSpreadsheetSheets(buffer, kind, sheetLimit) {
+  return normalizeWorkbook(await parseSpreadsheetBuffer(buffer, kind, sheetLimit));
 }
 
 function SpreadsheetPreviewComponent({ buffer, kind }) {
@@ -230,9 +247,8 @@ function SpreadsheetPreviewComponent({ buffer, kind }) {
     const load = async () => {
       setLoading(true);
       try {
-        const rawSheets = await parseSpreadsheetBuffer(buffer, kind);
+        const normalized = await readSpreadsheetSheets(buffer, kind);
         if (cancelled) return;
-        const normalized = normalizeWorkbook(rawSheets);
         if (normalized.length === 0) {
           setError('没有可预览的表格内容。');
         } else {

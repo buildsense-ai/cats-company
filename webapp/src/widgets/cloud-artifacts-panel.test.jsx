@@ -2056,11 +2056,12 @@ test('gateway annotation toolbar reports user intent to the host and renders hos
   expect(container.textContent).toContain('应用未加载标注 SDK 或未响应');
 });
 
-test('the application owner grants and revokes annotation access per friend', async () => {
+test('the application manager can grant friends access and switch the current app to open annotation', async () => {
   api.getArtifactAnnotationAccess = vi.fn(async () => ({
-    allowed: true, can_manage: true, friends: [{ uid: 8, name: '成员甲', granted: false }],
+    allowed: true, can_manage: true, mode: 'approval', friends: [{ uid: 8, name: '成员甲', granted: false }],
   }));
   api.setArtifactAnnotationAccess = vi.fn(async (_app, _uid, granted) => ({ granted }));
+  api.setArtifactAnnotationMode = vi.fn(async (_app, mode) => ({ mode }));
   try {
     await renderPanel({ initialTab: 'gateway', initialApp: promoGatewayApp });
     const settings = container.querySelector('[aria-label="批注权限"]');
@@ -2074,9 +2075,18 @@ test('the application owner grants and revokes annotation access per friend', as
     await act(async () => access.click());
     expect(api.setArtifactAnnotationAccess).toHaveBeenLastCalledWith(promoGatewayApp.id, 8, false);
     expect(access.checked).toBe(false);
+    const [approval, open] = container.querySelectorAll('.cloud-artifacts-annotation-mode button');
+    await act(async () => open.click());
+    expect(api.setArtifactAnnotationMode).toHaveBeenLastCalledWith(promoGatewayApp.id, 'open');
+    expect(open.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('.cloud-artifacts-annotation-access input')).toBeNull();
+    await act(async () => approval.click());
+    expect(api.setArtifactAnnotationMode).toHaveBeenLastCalledWith(promoGatewayApp.id, 'approval');
+    expect(container.querySelector('.cloud-artifacts-annotation-access input')).not.toBeNull();
   } finally {
     delete api.getArtifactAnnotationAccess;
     delete api.setArtifactAnnotationAccess;
+    delete api.setArtifactAnnotationMode;
   }
 });
 
@@ -2090,7 +2100,7 @@ test('an unapproved friend sees the owner authorization requirement and cannot e
     expect(annotation.getAttribute('aria-pressed')).toBe('false');
     expect(annotationModeRequests).toEqual([]);
     expect(container.querySelector('[aria-label="批注权限"]')).toBeNull();
-    expect(container.textContent).toContain('批注需要 Agent 所有者授权。');
+    expect(container.textContent).toContain('批注需要应用授权。');
   } finally {
     delete api.getArtifactAnnotationAccess;
   }

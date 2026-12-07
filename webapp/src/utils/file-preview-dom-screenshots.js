@@ -8,7 +8,7 @@ function failure(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-function loadRenderer() {
+export function loadRenderer() {
   if (rendererPromise) return rendererPromise;
   rendererPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script');

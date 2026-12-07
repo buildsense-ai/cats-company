@@ -81,17 +81,18 @@ type artifactAppRequest struct {
 // the tunnel transport are assigned by the gateway, so nothing here is echoed
 // back from a request.
 type artifactApp struct {
-	CreatorUID  int64    `json:"creator_uid,omitempty"`
-	Description string   `json:"description"`
-	IconURL     string   `json:"icon_url"`
-	CanManage   bool     `json:"can_manage"`
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	Agent       string   `json:"agent"`
-	RemotePort  int      `json:"remote_port"`
-	URL         string   `json:"url"`
-	URLs        []string `json:"urls,omitempty"`
-	UpdatedAt   string   `json:"updated_at,omitempty"`
+	CanManageAnnotations bool     `json:"can_manage_annotations,omitempty"`
+	CreatorUID           int64    `json:"creator_uid,omitempty"`
+	Description          string   `json:"description"`
+	IconURL              string   `json:"icon_url"`
+	CanManage            bool     `json:"can_manage"`
+	ID                   string   `json:"id"`
+	Title                string   `json:"title"`
+	Agent                string   `json:"agent"`
+	RemotePort           int      `json:"remote_port"`
+	URL                  string   `json:"url"`
+	URLs                 []string `json:"urls,omitempty"`
+	UpdatedAt            string   `json:"updated_at,omitempty"`
 }
 
 // artifactAppRegistration is the gateway's answer to a publish. `status` is
@@ -389,6 +390,12 @@ func (h *ArtifactAppsHandler) handleDelete(w http.ResponseWriter, r *http.Reques
 	if err := json.Unmarshal(responseBody, &removed); err != nil {
 		writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_gateway_unavailable"})
 		return
+	}
+	if access, ok := h.db.(store.ArtifactAnnotationAccessStore); ok {
+		if err := access.DeleteArtifactAnnotationAccess(r.Context(), id, uid); err != nil {
+			writeArtifactAppsFailure(w, appMetadataFailure())
+			return
+		}
 	}
 	if metadata, ok := h.db.(store.ArtifactAppMetadataStore); ok {
 		if err := metadata.DeleteArtifactAppMetadata(r.Context(), uid, id); err != nil {

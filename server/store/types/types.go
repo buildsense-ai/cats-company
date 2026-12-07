@@ -1494,7 +1494,12 @@ const (
 	GroupKindStandard       = "standard"
 	GroupKindAgentTask      = "agent_task"
 	GroupKindChannelManaged = "channel_managed"
+	GroupKindArtifactReview = "artifact_review"
 )
+
+func IsManagedGroupKind(kind string) bool {
+	return kind == GroupKindChannelManaged || kind == GroupKindArtifactReview
+}
 
 // GroupMember represents a member of a group.
 type GroupMember struct {

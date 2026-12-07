@@ -4,7 +4,6 @@ import SlidingSegments from '../widgets/sliding-segments';
 import ToolbarSearch from '../widgets/toolbar-search';
 import LibraryFilter, { LibraryFilterSelect } from '../widgets/library-filter';
 import {
-  ArrowLeft,
   Check,
   Pencil,
   Share2,
@@ -15,6 +14,8 @@ import { gatewayApplicationShareURL } from '../artifact-preview-coordinator';
 import CustomSelect from '../widgets/custom-select';
 import { useDetachSessionConfirm } from '../widgets/detach-session-confirm';
 import AppMetadataEditor from '../widgets/app-metadata-editor';
+import ArtifactAnnotationPermissions from '../widgets/artifact-annotation-permissions';
+import ArtifactReviewViewer from './artifact-review-viewer';
 import LoadingState from '../widgets/loading-state';
 import '../css/apps-view.css';
 import '../css/skillhub-view.css';
@@ -128,7 +129,7 @@ function readFavorites(uid) {
   }
 }
 
-function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindow, onShare, shared, onEdit, favorite, onToggleFavorite }) {
+function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindow, onShare, shared, onEdit, onPermissions, favorite, onToggleFavorite }) {
   const id = String(app?.id || app?.url || appTitle(app));
   const title = appTitle(app);
   const iconURL = appIconURL(app) || String(agent?.avatar_url || '').trim();
@@ -168,7 +169,7 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
           {shared ? <Check size={16} aria-hidden="true" /> : <Share2 size={16} aria-hidden="true" />}
         </button>
       </div>
-      {app.can_manage === true && (
+      {(app.can_manage === true || app.can_manage_annotations === true) && (
         <details className="cc-app-card-menu" onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={(event) => {
@@ -179,12 +180,18 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
         }}>
           <summary aria-label={`管理应用 ${title}`} title="管理应用"><MoreHorizontal size={18} aria-hidden="true" /></summary>
           <div className="cc-app-card-menu-items">
-            <button type="button" onClick={(event) => {
+            {app.can_manage === true && <button type="button" onClick={(event) => {
               const menu = event.currentTarget.closest('details');
               menu.open = false;
               menu.querySelector('summary').focus();
               onEdit(app);
-            }}><Pencil size={15} aria-hidden="true" />编辑信息</button>
+            }}><Pencil size={15} aria-hidden="true" />编辑信息</button>}
+            {app.can_manage_annotations === true && <button type="button" onClick={(event) => {
+              const menu = event.currentTarget.closest('details');
+              menu.open = false;
+              menu.querySelector('summary').focus();
+              onPermissions(app);
+            }}><Pencil size={15} aria-hidden="true" />批注权限</button>}
           </div>
         </details>
       )}
@@ -239,6 +246,11 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
   const [loadingAgentCount, setLoadingAgentCount] = useState(0);
   const [error, setError] = useState('');
   const [selectedApp, setSelectedApp] = useState(null);
+  const [permissionApp, setPermissionApp] = useState(null);
+  const [reviewAppId, setReviewAppId] = useState(() => {
+    const id = new URLSearchParams(window.location.search).get('app_review') || '';
+    return /^[a-z][a-z0-9_-]{0,47}$/.test(id) ? id : '';
+  });
   const [openingID, setOpeningID] = useState('');
   const [launchFailure, setLaunchFailure] = useState(null);
   const [manageableOnly, setManageableOnly] = useState(() => Boolean(cachedView?.manageableOnly));
@@ -480,6 +492,12 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
     setOpeningID('');
     setLaunchFailure(null);
     setSelectedApp(null);
+    if (reviewAppId) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('app_review');
+      window.history.replaceState(window.history.state, '', url);
+      setReviewAppId('');
+    }
   };
 
   const launchNotice = launchFailure && (
@@ -494,27 +512,13 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
     </div>
   );
 
-  const pageTitle = useMemo(() => selectedApp
-    ? appTitle(selectedApp)
-    : selectedAgent ? `${agentTitle(selectedAgent)}的应用` : '应用', [selectedAgent, selectedApp]);
+  const pageTitle = selectedAgent ? `${agentTitle(selectedAgent)}的应用` : '应用';
 
-  if (selectedApp) {
-    return (
-      <section className="cc-apps-page cc-apps-viewer-page" aria-label="应用预览">
-        <div className="cc-apps-viewer-header">
-          <button type="button" className="cc-apps-back-button" onClick={returnToList} aria-label="返回应用列表">
-            <ArrowLeft size={17} aria-hidden="true" /><span>返回应用</span>
-          </button>
-          <div className="cc-apps-viewer-title" title={pageTitle}>{pageTitle}</div>
-          <button type="button" className="cc-apps-viewer-external" disabled={Boolean(openingID)} onClick={() => openApp(selectedApp, 'window')}>
-            <ExternalLink size={16} aria-hidden="true" /><span>新页面打开</span>
-          </button>
-        </div>
-        {launchNotice}
-        <iframe className="cc-apps-viewer-frame" src={selectedApp.viewerURL} title={pageTitle} sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads" referrerPolicy="no-referrer" />
-        {detachDialog}
-      </section>
-    );
+  if (selectedApp || reviewAppId) {
+    const app = selectedApp || { id: reviewAppId };
+    return <ArtifactReviewViewer key={app.id} app={app} dedicated={Boolean(reviewAppId)} onBack={returnToList}
+      onOpenWindow={selectedApp && !openingID ? () => openApp(selectedApp, 'window') : undefined}
+      footer={<>{launchNotice}{detachDialog}</>} />;
   }
 
   const agentFilter = (
@@ -601,7 +605,7 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
       {launchNotice}
       {visibleApps.length > 0 && (
         <div className="cc-apps-grid cc-apps-results">
-          {visibleApps.map((app) => <AppCard key={appKey(app)} app={app} agent={app.sourceAgent} openingID={openingID} showOpeningStatus={!launchFailure} onOpen={openApp} onOpenWindow={(nextApp) => openApp(nextApp, 'window')} onShare={shareApp} shared={sharedAppKey === appKey(app)} onEdit={setEditingApp} favorite={favoriteKeys.includes(appKey(app))} onToggleFavorite={toggleFavorite} />)}
+          {visibleApps.map((app) => <AppCard key={appKey(app)} app={app} agent={app.sourceAgent} openingID={openingID} showOpeningStatus={!launchFailure} onOpen={openApp} onOpenWindow={(nextApp) => openApp(nextApp, 'window')} onShare={shareApp} shared={sharedAppKey === appKey(app)} onEdit={setEditingApp} onPermissions={setPermissionApp} favorite={favoriteKeys.includes(appKey(app))} onToggleFavorite={toggleFavorite} />)}
         </div>
       )}
       {editingApp && <AppMetadataEditor key={`${user?.uid}:${editingApp.id}`} app={editingApp} onClose={() => setEditingApp(null)} onSaved={(updated) => {
@@ -612,6 +616,7 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
           ? { ...app, ...updated, sourceAgent: app.sourceAgent } : app));
         setEditingApp(null);
       }} />}
+      {permissionApp && <ArtifactAnnotationPermissions key={permissionApp.id} app={permissionApp} onClose={() => setPermissionApp(null)} />}
       {detachDialog}
     </section>
   );

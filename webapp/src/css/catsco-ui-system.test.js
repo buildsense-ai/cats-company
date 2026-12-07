@@ -1597,8 +1597,9 @@ describe('CatsCo shell styling', () => {
 
   it('keeps collapsed sidebar tools transparent until an interaction state is active', () => {
     const newChatRule = ruleFor('.cc-compact-new-chat');
-    const skillHubRule = ruleFor('.v3-sidebar.collapsed .cc-sidebar-skillhub-entry');
-    const activeSkillHubRule = ruleFor('.v3-sidebar.collapsed .cc-sidebar-skillhub-entry:is(:active, .active)');
+    const sidebarEntry = '.v3-sidebar.collapsed :is(.cc-sidebar-skillhub-entry, .cc-sidebar-personal-home-entry)';
+    const skillHubRule = ruleFor(sidebarEntry);
+    const activeSkillHubRule = ruleFor(`${sidebarEntry}:is(:active, .active)`);
     const expandedHistoryRule = ruleFor('.cc-compact-history-trigger[aria-expanded="true"]');
     const historyPanelRule = ruleFor('.cc-compact-history-panel');
     const historyItemRule = ruleFor('.cc-compact-history-item');

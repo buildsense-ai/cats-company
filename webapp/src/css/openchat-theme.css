@@ -1376,6 +1376,24 @@ body {
   margin-bottom: 8px;
 }
 
+.cloud-artifacts-annotation-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cloud-artifacts-annotation-mode .oc-btn[aria-pressed='true'] {
+  background: var(--cc-selected);
+  color: var(--cc-text);
+  font-weight: 600;
+}
+
+.cloud-artifacts-annotation-review-link {
+  display: inline-block;
+  margin-block: 8px 4px;
+  font-size: 12px;
+}
+
 .cloud-artifacts-annotation-access-popover label {
   display: flex;
   align-items: center;
