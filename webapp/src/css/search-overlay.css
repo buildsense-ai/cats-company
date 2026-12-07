@@ -327,12 +327,7 @@
   touch-action: manipulation;
 }
 
-.cc-message-anchor {
-  border-radius: 14px;
-  transition: background-color 0.35s ease;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 72px;
-}
+.cc-message-anchor { border-radius: 14px; transition: background-color 0.35s ease; }
 .cc-message-search-hit {
   background-color: color-mix(in srgb, var(--cc-text) 7%, transparent);
 }

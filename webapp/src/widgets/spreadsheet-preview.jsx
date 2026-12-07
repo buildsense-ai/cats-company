@@ -56,7 +56,7 @@ function normalizeWorkbook(rawSheets) {
   return sheets.map(normalizeSheet).filter((sheet) => sheet.totalRows > 0 || sheet.totalColumns > 0);
 }
 
-function parseCsv(text) {
+export function parseCsv(text) {
   const rows = [];
   let row = [];
   let rowHasContent = false;
@@ -70,9 +70,9 @@ function parseCsv(text) {
   let quotedChunks = null;
 
   const finishCell = (endIndex) => {
-    const keepRow = rows.length < SPREADSHEET_PREVIEW_MAX_ROWS;
-    const keepCell = keepRow && currentCellCount < SPREADSHEET_PREVIEW_MAX_COLUMNS;
-    if (currentCellCount >= SPREADSHEET_PREVIEW_MAX_COLUMNS) {
+    const keepCol = currentCellCount < SPREADSHEET_PREVIEW_MAX_COLUMNS;
+    const keepCell = rows.length < SPREADSHEET_PREVIEW_MAX_ROWS && keepCol;
+    if (!keepCol) {
       truncatedColumns = true;
     }
     if (quotedChunks !== null) {
@@ -81,13 +81,13 @@ function parseCsv(text) {
       }
       const value = quotedChunks.join('');
       quotedChunks = null;
-      if (!rowHasContent && value.trim() !== '') {
+      if (keepCol && !rowHasContent && value.trim() !== '') {
         rowHasContent = true;
       }
       if (keepCell) {
         row.push(value);
       }
-    } else if (keepCell || !rowHasContent) {
+    } else if (keepCell || (keepCol && !rowHasContent)) {
       const value = text.slice(fieldStart, endIndex);
       if (!rowHasContent && value.trim() !== '') {
         rowHasContent = true;
@@ -146,6 +146,14 @@ function parseCsv(text) {
       fieldStart = index + 1;
     } else if (code === 44 /* , */) {
       finishCell(index);
+    } else if (code === 13 /* \r */) {
+      if (index + 1 >= len || text.charCodeAt(index + 1) !== 10) {
+        if (quotedChunks === null) quotedChunks = [];
+        if (index > fieldStart) {
+          quotedChunks.push(text.slice(fieldStart, index));
+        }
+        fieldStart = index + 1;
+      }
     } else if (code === 10 /* \n */) {
       finishCell(index > fieldStart && text.charCodeAt(index - 1) === 13 ? index - 1 : index);
       fieldStart = index + 1;

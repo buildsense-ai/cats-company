@@ -128,9 +128,10 @@ type presenceEvent struct {
 
 // streamPubAuthCacheTTL bounds how long an already-authorized (topic, stream_id)
 // pair skips repeated DB authorization/membership lookups on stream_delta frames.
-// Trade-off: a newly muted or removed member can continue emitting stream_delta
-// frames on an in-flight stream for up to streamPubAuthCacheTTL (5s);
-// stream_cancel and final persisted pub messages always re-check authorization immediately.
+// Trade-off: for up to streamPubAuthCacheTTL (5s) on an in-flight stream, a newly
+// muted or removed member can continue emitting stream_delta frames, and a newly
+// joined group member can miss cached group stream_delta fanout; stream_cancel
+// and final persisted pub messages always re-check authorization and membership immediately.
 const (
 	streamPubAuthCacheTTL        = 5 * time.Second
 	streamPubAuthCacheMaxEntries = 64

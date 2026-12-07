@@ -13,12 +13,12 @@ import (
 
 type streamPerfTestStore struct {
 	store.Store
-	members             map[int64][]*types.GroupMember
-	users               map[int64]*types.User
-	isGroupMemberCalls  atomic.Int32
-	isMemberMutedCalls  atomic.Int32
-	getUsersByIDsCalls  atomic.Int32
-	getUserCalls        atomic.Int32
+	members            map[int64][]*types.GroupMember
+	users              map[int64]*types.User
+	isGroupMemberCalls atomic.Int32
+	isMemberMutedCalls atomic.Int32
+	getUsersByIDsCalls atomic.Int32
+	getUserCalls       atomic.Int32
 }
 
 func (s *streamPerfTestStore) IsChannelManagedGroup(int64) (bool, error) {

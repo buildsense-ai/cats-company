@@ -121,6 +121,9 @@ export function markdownPreviewDocument(text) {
 
 const NEEDS_DOM_SANITIZE_PATTERN = /<(?:a|h[1-6]|img|iframe|svg|math|script|style|object|embed|form|input|button|textarea|select|details|summary)\b|\s(?:on[a-z]+|style|href|src|xlink:href)\s*=/i;
 
+// Internal helper — callers MUST pass HTML produced by marked.parse(escapeHtml(text)),
+// never raw untrusted HTML. The fast-path pattern relies on user HTML having already
+// been escaped before markdown rendering.
 function sanitizeHtml(html) {
   const raw = String(html || '');
   // Fast path: marked.parse(escapeHtml(text)) output that contains no links,
