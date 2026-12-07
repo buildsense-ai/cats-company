@@ -7,7 +7,9 @@ const TEXT_TABLE_SEPARATOR_PATTERN = /(?:\t+| {2,}|\u3000+)/g;
 const TEXT_TABLE_ALIGNMENT_PATTERN = /(?:\t+| {2,}|\u3000+)/;
 
 export function hasMarkdownTable(text) {
-  const lines = String(text || '').split(/\r?\n/);
+  const value = String(text || '');
+  if (!value.includes('|') || !value.includes('-')) return false;
+  const lines = value.split(/\r?\n/);
   for (let i = 0; i < lines.length - 1; i += 1) {
     const header = lines[i].trim();
     const separator = lines[i + 1].trim();
@@ -28,7 +30,9 @@ export function hasRenderableTable(text) {
 }
 
 export function hasPlainTextTableLikeBlock(text) {
-  const lines = String(text || '').split(/\r?\n/);
+  const value = String(text || '');
+  if (!value.includes('\n')) return false;
+  const lines = value.split(/\r?\n/);
   let inFence = false;
   let block = [];
 
@@ -115,13 +119,21 @@ export function markdownPreviewDocument(text) {
 </html>`;
 }
 
+const NEEDS_DOM_SANITIZE_PATTERN = /<(?:a|h[1-6]|img|iframe|svg|math|script|style|object|embed|form|input|button|textarea|select|details|summary)\b|\s(?:on[a-z]+|style|href|src|xlink:href)\s*=/i;
+
 function sanitizeHtml(html) {
+  const raw = String(html || '');
+  // Fast path: marked.parse(escapeHtml(text)) output that contains no links,
+  // headings, media/interactive tags, or dangerous attributes needs no DOM round-trip.
+  if (!NEEDS_DOM_SANITIZE_PATTERN.test(raw)) {
+    return raw;
+  }
   if (typeof document === 'undefined') {
-    return fallbackSanitizeHtml(html);
+    return fallbackSanitizeHtml(raw);
   }
 
   const template = document.createElement('template');
-  template.innerHTML = html;
+  template.innerHTML = raw;
   const nodes = template.content.querySelectorAll('*');
 
   nodes.forEach((node) => {

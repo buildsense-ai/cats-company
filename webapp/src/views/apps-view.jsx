@@ -19,10 +19,16 @@ import LoadingState from '../widgets/loading-state';
 import '../css/apps-view.css';
 import '../css/skillhub-view.css';
 
+const APPS_UPDATED_AT_FORMATTER = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+  ? new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' })
+  : null;
+
 function formatUpdatedAt(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' }).format(date);
+  return APPS_UPDATED_AT_FORMATTER
+    ? APPS_UPDATED_AT_FORMATTER.format(date)
+    : date.toLocaleDateString();
 }
 
 function agentUID(agent) {

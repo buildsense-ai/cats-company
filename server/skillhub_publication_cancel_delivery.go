@@ -10,7 +10,6 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,7 +29,7 @@ type PublicationCancellationConfig struct {
 }
 
 func (c PublicationCancellationConfig) valid() bool {
-	return c.Scope.Validate() == nil && regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(c.PeerSecret)
+	return c.Scope.Validate() == nil && publicationPeerSecretPattern.MatchString(c.PeerSecret)
 }
 
 // Explicit construction only: no environment activation, Hub registration, or

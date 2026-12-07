@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Expand, GripHorizontal, Maximize2, Minimize2, Minus, Plus, Scan } from 'lucide-react';
 import { imageFitScale, imagePointAt, imageScrollAt, imageViewGeometry } from '../utils/image-viewport';
 import '../styles/image-viewport.css';
@@ -14,7 +14,7 @@ function toolbarAxis(offset, room) {
   return Math.max(0, Math.min(1, (offset - TOOLBAR_INSET) / Math.max(1, room - TOOLBAR_INSET * 2)));
 }
 
-export default function ImageViewport({ src, alt = '图片预览', annotation = false, wheelZoom = false, compactToolbar = false,
+function ImageViewportComponent({ src, alt = '图片预览', annotation = false, wheelZoom = false, compactToolbar = false,
   dark = false, imageClassName = '', annotationSurface = '', onError, onExpandedChange }) {
   const rootRef = useRef(null), scrollerRef = useRef(null), imgRef = useRef(null);
   const toolbarDrag = useRef(null);
@@ -270,3 +270,6 @@ export default function ImageViewport({ src, alt = '图片预览', annotation = 
     </div>
   </div>;
 }
+
+const ImageViewport = memo(ImageViewportComponent);
+export default ImageViewport;
