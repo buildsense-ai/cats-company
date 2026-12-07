@@ -87,7 +87,7 @@ func (row billRow) matches(resource billingResource) bool {
 	return false
 }
 
-func (c *Client) Bills(ctx context.Context, m Machine, from, to, now time.Time) (Bill, error) {
+func (c *Client) Bills(ctx context.Context, m Machine, from, ready, to, now time.Time) (Bill, error) {
 	if from.IsZero() || !to.After(from) || now.Before(to) {
 		return Bill{}, errors.New("ctyun rental invalid billing window")
 	}
@@ -101,6 +101,9 @@ func (c *Client) Bills(ctx context.Context, m Machine, from, to, now time.Time) 
 	}
 	if m.CreatedAt.After(from) {
 		from = m.CreatedAt
+	}
+	if m.CreatedAt.IsZero() || m.CreatedAt.Before(from) {
+		ready = time.Time{}
 	}
 	if !to.After(from) {
 		return Bill{}, nil
@@ -117,10 +120,13 @@ func (c *Client) Bills(ctx context.Context, m Machine, from, to, now time.Time) 
 		if !end.After(start) {
 			return Bill{}, nil
 		}
-		// The last hour of a month can appear in the next billing cycle.
-		lastCycleCutoff := end.Add(-time.Nanosecond).Truncate(time.Hour).Add(time.Hour)
+		// Consumption can be split between its own cycle and the following
+		// cycle, including mid-month usage. Read both before settling.
+		lastUsage := end.Add(-time.Nanosecond)
+		nextCycle := time.Date(lastUsage.Year(), lastUsage.Month()+1, 1, 0, 0, 0, 0, billingZone)
+		amounts := make(map[usageInterval]*big.Rat)
 		var intervals []usageInterval
-		for month := firstCycle; !month.After(lastCycleCutoff); month = month.AddDate(0, 1, 0) {
+		for month := firstCycle; !month.After(nextCycle); month = month.AddDate(0, 1, 0) {
 			cycle := month.Format("200601")
 			rows, cached := projectRows[cycle]
 			if resource.identifier != "" || !cached {
@@ -133,14 +139,25 @@ func (c *Client) Bills(ctx context.Context, m Machine, from, to, now time.Time) 
 					projectRows[cycle] = rows
 				}
 			}
-			subtotal, usage, err := sumBillRows(rows, resource, cycle, start, end, now)
+			buckets, err := billAmounts(rows, resource, cycle, start, end)
 			if err != nil {
 				return Bill{}, err
 			}
-			intervals = append(intervals, usage...)
-			total.Add(total, subtotal)
+			if err := checkBillCycleOverlap(amounts, buckets); err != nil {
+				return Bill{}, err
+			}
+			for interval, amount := range buckets {
+				if _, counted := amounts[interval]; counted {
+					continue
+				}
+				amounts[interval] = amount
+				total.Add(total, amount)
+				if !interval.end.After(now) {
+					intervals = append(intervals, interval)
+				}
+			}
 		}
-		complete = complete && coversUsage(intervals, start, end, m.ReleaseRequestedAt, now)
+		complete = complete && coversUsage(intervals, start, ready, end, m.ReleaseRequestedAt, now)
 	}
 	if total.Sign() < 0 {
 		return Bill{}, errors.New("ctyun rental bill has a negative total")
@@ -158,8 +175,20 @@ type usageInterval struct {
 	exactEnd bool
 }
 
-func coversUsage(intervals []usageInterval, from, to, releaseRequestedAt, now time.Time) bool {
+func coversUsage(intervals []usageInterval, from, ready, to, releaseRequestedAt, now time.Time) bool {
 	sort.Slice(intervals, func(i, j int) bool { return intervals[i].start.Before(intervals[j].start) })
+	if len(intervals) != 0 {
+		first := intervals[0]
+		hour := from.Truncate(time.Hour)
+		// A resource can be visible briefly before its first billed second.
+		// Only use the provider's exact start after the creation hour closed
+		// and when it precedes the observed delivery.
+		gap := first.start.Sub(from)
+		if first.exactEnd && gap > 0 && gap <= 30*time.Second && !first.start.After(ready) && !ready.After(to) &&
+			first.start.Before(hour.Add(time.Hour)) && !now.Before(hour.Add(time.Hour)) {
+			from = first.start
+		}
+	}
 	exactEnd := false
 	for _, interval := range intervals {
 		if interval.start.After(from) {
@@ -209,30 +238,47 @@ func (c *Client) billRows(ctx context.Context, projectID, resourceID, cycle stri
 	return nil, errors.New("ctyun QueryUsageDetailBill: pagination exceeded limit")
 }
 
-func sumBillRows(rows []billRow, resource billingResource, cycle string, from, to, now time.Time) (*big.Rat, []usageInterval, error) {
-	total := new(big.Rat)
-	var intervals []usageInterval
+func billAmounts(rows []billRow, resource billingResource, cycle string, from, to time.Time) (map[usageInterval]*big.Rat, error) {
+	amounts := make(map[usageInterval]*big.Rat)
 	for _, row := range rows {
 		if !row.matches(resource) || (row.Cycle != "" && row.Cycle != cycle) {
 			continue
 		}
 		interval, ok := row.usageInterval()
 		if !ok {
-			return nil, nil, errors.New("ctyun QueryUsageDetailBill: invalid consumption interval")
+			return nil, errors.New("ctyun QueryUsageDetailBill: invalid consumption interval")
 		}
 		if !interval.start.Before(to) || !interval.end.After(from) {
 			continue
 		}
 		amount, ok := decimal(row.Payable)
 		if !ok {
-			return nil, nil, errors.New("ctyun QueryUsageDetailBill: invalid payable amount")
+			return nil, errors.New("ctyun QueryUsageDetailBill: invalid payable amount")
 		}
-		total.Add(total, amount)
-		if !interval.end.After(now) {
-			intervals = append(intervals, interval)
+		interval.start, interval.end = interval.start.UTC(), interval.end.UTC()
+		if subtotal := amounts[interval]; subtotal != nil {
+			subtotal.Add(subtotal, amount)
+		} else {
+			amounts[interval] = amount
 		}
 	}
-	return total, intervals, nil
+	return amounts, nil
+}
+
+// A bill interval can be visible in both cycles during rollover. Only combine
+// disjoint intervals or exact copies of the same resource's subtotal.
+func checkBillCycleOverlap(previous, next map[usageInterval]*big.Rat) error {
+	for candidate, amount := range next {
+		if subtotal := previous[candidate]; subtotal != nil && amount.Cmp(subtotal) == 0 {
+			continue
+		}
+		for interval := range previous {
+			if candidate.start.Before(interval.end) && interval.start.Before(candidate.end) {
+				return errors.New("ctyun QueryUsageDetailBill: conflicting usage across billing cycles")
+			}
+		}
+	}
+	return nil
 }
 
 func (row billRow) usageInterval() (usageInterval, bool) {

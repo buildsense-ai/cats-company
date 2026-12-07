@@ -365,7 +365,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 	case "awaiting_bill":
 		m.NextCheck = now.Add(ecsBillInterval)
-		bill, err := h.cloud.Bills(ctx, m.Cloud, m.StartedAt, m.ReleasedAt, now)
+		bill, err := h.cloud.Bills(ctx, m.Cloud, m.StartedAt, m.ReadyAt, m.ReleasedAt, now)
 		if err != nil || !bill.Complete || bill.Units < 0 {
 			if now.Sub(m.ReleasedAt) >= ecsBillReviewAfter {
 				m.requireReview(now, "bill_overdue", "资源已回收，账单明细超过 24 小时仍未齐，平台会继续对账。")
