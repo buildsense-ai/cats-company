@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,6 +46,10 @@ type BetaOps struct {
 	store      BetaOpsStore
 	start, end time.Time
 	events     chan store.BetaOpsEvent
+	shutdown   chan context.Context
+	writerDone chan struct{}
+	enqueueMu  sync.RWMutex
+	stopping   bool
 	dropped    atomic.Uint64
 }
 
@@ -63,7 +68,11 @@ func StartBetaOps(ctx context.Context, db any, startDay string) *BetaOps {
 		log.Print("beta ops disabled: storage adapter does not support it")
 		return nil
 	}
-	b := &BetaOps{store: backend, start: start, end: start.AddDate(0, 0, betaOpsDays), events: make(chan store.BetaOpsEvent, betaOpsQueueSize)}
+	b := &BetaOps{
+		store: backend, start: start, end: start.AddDate(0, 0, betaOpsDays),
+		events:   make(chan store.BetaOpsEvent, betaOpsQueueSize),
+		shutdown: make(chan context.Context, 1), writerDone: make(chan struct{}),
+	}
 	go b.writeEvents(ctx)
 	go b.refresh(ctx)
 	return b
@@ -80,6 +89,11 @@ func (b *BetaOps) Attach(hub *Hub, artifacts *CloudArtifactHandler) {
 }
 
 func (b *BetaOps) enqueue(event store.BetaOpsEvent) bool {
+	b.enqueueMu.RLock()
+	defer b.enqueueMu.RUnlock()
+	if b.stopping {
+		return false
+	}
 	select {
 	case b.events <- event:
 		return true
@@ -125,7 +139,55 @@ func (b *BetaOps) recordServerEvent(event store.BetaOpsEvent) {
 	}
 }
 
+// Shutdown stops accepting events and gives the writer a short deadline to
+// persist previously accepted events before the database connection closes.
+func (b *BetaOps) Shutdown(ctx context.Context) {
+	if b == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	b.enqueueMu.Lock()
+	if !b.stopping {
+		b.stopping = true
+		b.shutdown <- ctx
+	}
+	b.enqueueMu.Unlock()
+	select {
+	case <-b.writerDone:
+	case <-ctx.Done():
+		log.Print("beta ops: timed out waiting for the event writer during shutdown")
+	}
+}
+
+func (b *BetaOps) takeEvents(batch []store.BetaOpsEvent) []store.BetaOpsEvent {
+	for len(batch) < cap(batch) {
+		select {
+		case event := <-b.events:
+			batch = append(batch, event)
+		default:
+			return batch
+		}
+	}
+	return batch
+}
+
+func (b *BetaOps) flushEvents(ctx context.Context, batch []store.BetaOpsEvent) {
+	for {
+		batch = b.takeEvents(batch)
+		if len(batch) == 0 {
+			return
+		}
+		if err := b.store.RecordBetaOpsEvents(ctx, batch); err != nil {
+			log.Printf("beta ops: shutdown flush failed with %d unconfirmed events", len(batch)+len(b.events))
+			return
+		}
+		batch = batch[:0]
+	}
+}
+
 func (b *BetaOps) writeEvents(ctx context.Context) {
+	defer close(b.writerDone)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	batch := make([]store.BetaOpsEvent, 0, betaOpsBatchSize)
@@ -134,35 +196,30 @@ func (b *BetaOps) writeEvents(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case shutdownCtx := <-b.shutdown:
+			b.flushEvents(shutdownCtx, batch)
+			return
 		case <-ticker.C:
-		drain:
-			for len(batch) < cap(batch) {
-				select {
-				case event := <-b.events:
-					batch = append(batch, event)
-				default:
-					break drain
-				}
-			}
-			if n := b.dropped.Swap(0); n > 0 {
-				log.Printf("beta ops: event queue full, dropped %d server events", n)
-			}
-			if len(batch) == 0 {
-				continue
-			}
-			writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			err := b.store.RecordBetaOpsEvents(writeCtx, batch)
-			cancel()
-			if err == nil {
-				failures = 0
-				clear(batch)
-				batch = batch[:0]
-				continue
-			}
-			failures++
-			if failures == 1 || failures%60 == 0 {
-				log.Printf("beta ops: event batch write failed (%d consecutive attempts)", failures)
-			}
+		}
+		batch = b.takeEvents(batch)
+		if n := b.dropped.Swap(0); n > 0 {
+			log.Printf("beta ops: event queue full, dropped %d server events", n)
+		}
+		if len(batch) == 0 {
+			continue
+		}
+		writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := b.store.RecordBetaOpsEvents(writeCtx, batch)
+		cancel()
+		if err == nil {
+			failures = 0
+			clear(batch)
+			batch = batch[:0]
+			continue
+		}
+		failures++
+		if failures == 1 || failures%60 == 0 {
+			log.Printf("beta ops: event batch write failed (%d consecutive attempts)", failures)
 		}
 	}
 }
