@@ -29,7 +29,7 @@ export function saveRelayAdminWidth(width) {
   writeStorageValue(RELAY_ADMIN_WIDTH_STORAGE_KEY, String(Math.round(width)));
 }
 
-export default function RelayAdminPanel({ onClose }) {
+export default function RelayAdminPanel({ onClose, path = '/local/usage-admin' }) {
   const [width, setWidth] = useState(() => loadRelayAdminWidth());
   const [reloadKey, setReloadKey] = useState(0);
   const widthRef = useRef(width);
@@ -121,7 +121,7 @@ export default function RelayAdminPanel({ onClose }) {
       <iframe
         key={reloadKey}
         title="模型用量管理"
-        src={api.relayAdminProxyURL('/local/usage-admin')}
+        src={api.relayAdminProxyURL(path)}
         sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
       />
     </aside>

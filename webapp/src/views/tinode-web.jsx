@@ -391,6 +391,24 @@ export default function TinodeWeb({ location = window.location } = {}) {
   return <TinodeWebApp location={location} />;
 }
 
+function relayReportPathFromLocation(pathname, search) {
+  if (pathname !== '/') return null;
+  const params = new URLSearchParams(search);
+  if (params.get('relay_report') !== '1') return null;
+  const view = params.get('beta_view');
+  if (view !== 'overview' && view !== 'orders') return null;
+
+  const query = new URLSearchParams({ beta_view: view });
+  const filters = view === 'overview'
+    ? ['from_day', 'to_day', 'channel', 'metric']
+    : ['from_day', 'to_day', 'kind'];
+  for (const filter of filters) {
+    const value = params.get(filter);
+    if (value) query.set(filter, value);
+  }
+  return `/local/pricing-analytics?${query}`;
+}
+
 function TinodeWebApp({ location }) {
   const feedback = useFeedback();
   const { pathname = '/', search = '', hash = '' } = location;
@@ -405,6 +423,7 @@ function TinodeWebApp({ location }) {
   const channelAccountLink = pathname === '/channel-account-link';
   const requestedOpen = new URLSearchParams(search).get('open') || '';
   const downloadLinkKey = requestedOpen === 'download' ? `${pathname}?${search}#${hash}` : '';
+  const relayReportPath = relayReportPathFromLocation(pathname, search);
   const [user, setUser] = useState(() => getInitialUser());
   const [wikiMemoryViewer, setWikiMemoryViewer] = useState(null);
   const viewerUid = user?.uid;
@@ -622,8 +641,12 @@ function TinodeWebApp({ location }) {
   const [showRelayModal, setShowRelayModal] = useState(false);
   const [openRelayPlanChooser, setOpenRelayPlanChooser] = useState(false);
   const [relayLinkHandled, setRelayLinkHandled] = useState(false);
-  const [relayAdminAllowed, setRelayAdminAllowed] = useState(false);
-  const [relayAdminOpen, setRelayAdminOpen] = useState(false);
+  const relayAdminRevision = viewerUid && getToken() ? getAuthRevision() : null;
+  const [relayAdminAccess, setRelayAdminAccess] = useState(null);
+  const relayAdminAllowed = relayAdminRevision !== null
+    && relayAdminAccess?.uid === viewerUid && relayAdminAccess?.revision === relayAdminRevision;
+  const [relayAdminPath, setRelayAdminPath] = useState(null);
+  const handledRelayReportPath = useRef(null);
   const [serviceAgentsAllowed, setServiceAgentsAllowed] = useState(false);
   const [serviceAgentsOpen, setServiceAgentsOpen] = useState(false);
   const recoveredProfileRef = useRef(null);
@@ -697,13 +720,29 @@ function TinodeWebApp({ location }) {
   }, [hash, pathname, search, user]);
 
   useEffect(() => {
+    if (relayAdminRevision === null) return undefined;
+    const token = getToken();
     let cancelled = false;
-    if (!user) return undefined;
+    // The access response issues the scoped cookie the iframe needs.
     api.getRelayAdminAccess()
-      .then((res) => { if (!cancelled) setRelayAdminAllowed(Boolean(res?.allowed)); })
+      .then((res) => {
+        if (!cancelled && isCurrentAuthSession(token, relayAdminRevision)) {
+          setRelayAdminAccess(res?.allowed === true ? { uid: viewerUid, revision: relayAdminRevision } : null);
+        }
+      })
       .catch(() => { /* non-whitelisted users just see no button */ });
     return () => { cancelled = true; };
-  }, [user?.uid]);
+  }, [relayAdminRevision, viewerUid]);
+
+  useEffect(() => {
+    if (!relayAdminAllowed || !relayReportPath) {
+      handledRelayReportPath.current = null;
+      return;
+    }
+    if (handledRelayReportPath.current === relayReportPath) return;
+    handledRelayReportPath.current = relayReportPath;
+    setRelayAdminPath(relayReportPath);
+  }, [relayAdminAllowed, relayReportPath]);
 
   // Agent 工具内测门（2026-10-16）：仅白名单 uid 可见入口（服务端静默判定）。
   useEffect(() => {
@@ -1202,6 +1241,7 @@ function TinodeWebApp({ location }) {
     setCloudArtifactsRequest(null);
     setStandaloneCloudArtifactsRequest(null);
     setStandaloneCloudArtifactsTab('active');
+    setRelayAdminPath(null);
     setShowWorkspaceOnboardingReplay(false);
     setWorkspaceOnboardingDismissedInSession(false);
     composerDraftStoreRef.current?.clearPersisted?.();
@@ -2000,7 +2040,7 @@ function TinodeWebApp({ location }) {
       onNewTask={() => setNewTaskRequest((request) => request + 1)}
       onRenameTitle={activeTopic ? handleRenameActiveTopic : undefined}
       relayAdminAllowed={relayAdminAllowed}
-      onOpenRelayAdmin={() => setRelayAdminOpen(true)}
+      onOpenRelayAdmin={() => setRelayAdminPath((path) => path ?? '/local/usage-admin')}
       onOpenServiceAgents={serviceAgentsAllowed ? () => setServiceAgentsOpen(true) : undefined}
       conversationActions={conversationActions}
     />
@@ -2350,9 +2390,9 @@ function TinodeWebApp({ location }) {
               </div>
             )}
           </div>
-          {relayAdminAllowed && relayAdminOpen && (
+          {relayAdminAllowed && relayAdminPath && (
             <Suspense fallback={<SecondaryViewLoading label="用量管理" />}>
-              <RelayAdminPanel onClose={() => setRelayAdminOpen(false)} />
+              <RelayAdminPanel path={relayAdminPath} onClose={() => setRelayAdminPath(null)} />
             </Suspense>
           )}
           {serviceAgentsAllowed && serviceAgentsOpen && (
