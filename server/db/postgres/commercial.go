@@ -535,8 +535,8 @@ func (a *Adapter) GrantCommercialQuota(grant *types.CommercialQuotaGrant) (*type
 		return nil, fmt.Errorf("commercial quota grant is nil")
 	}
 	model := strings.TrimSpace(grant.Model)
-	if restricted := types.RestrictedLegacyModel(model); restricted != "" {
-		return nil, fmt.Errorf("%s quota must come from an eligible legacy package", restricted)
+	if types.IsGPT62Sol(model) {
+		return nil, fmt.Errorf("%s quota must come from an eligible legacy package", types.GPT62Sol)
 	}
 	if model == "" {
 		model = "*"
@@ -755,7 +755,7 @@ func (a *Adapter) redeemCommercialInvite(uid int64, code string, clock func() ti
 		RETURNING id`, uid, planID, code, startsAt, entitlementExpires, inviteMonthlyUnits).Scan(&entitlementID); err != nil {
 		return nil, fmt.Errorf("create commercial entitlement: %w", err)
 	}
-	modelBudgets := a.restrictedLegacyGrantBudgets(decodeModelBudgets(budgetsRaw), planSlug, activeLegacyPlan && inviteCreditUnits == 0)
+	modelBudgets := a.gpt62GrantBudgets(decodeModelBudgets(budgetsRaw), planSlug, activeLegacyPlan && inviteCreditUnits == 0)
 	if monthlyBudget > 0 {
 		modelBudgets["*"] = monthlyBudget
 	}

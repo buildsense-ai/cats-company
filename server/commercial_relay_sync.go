@@ -745,7 +745,12 @@ func commercialRelaySummaryWithRestrictedModels(ctx context.Context, catalog *Co
 	if summary == nil {
 		return nil
 	}
-	var hasRestricted bool
+	now := time.Now()
+	m4Quota := restrictedLegacyQuota(summary, types.MiniMaxM4, now)
+	if m4Quota > 0 && !catalog.RestrictedLegacyModelEnabled(ctx, types.MiniMaxM4) {
+		m4Quota = 0
+	}
+	hasRestricted := m4Quota > 0
 	for model := range summary.TotalsByModel {
 		hasRestricted = hasRestricted || types.RestrictedLegacyModel(model) != ""
 	}
@@ -755,15 +760,17 @@ func commercialRelaySummaryWithRestrictedModels(ctx context.Context, catalog *Co
 	filtered := *summary
 	filtered.TotalCNY = commercialRelaySharedLimit(summary)
 	filtered.TotalsByModel = make(map[string]float64, len(summary.TotalsByModel))
-	now := time.Now()
 	for model, amount := range summary.TotalsByModel {
 		if target := types.RestrictedLegacyModel(model); target == "" {
 			filtered.TotalsByModel[model] = amount
-		} else if model == target {
+		} else if model == types.GPT62Sol && model == target {
 			if quota := restrictedLegacyQuota(summary, target, now); quota > 0 && catalog.RestrictedLegacyModelEnabled(ctx, target) {
 				filtered.TotalsByModel[target] = quota
 			}
 		}
+	}
+	if m4Quota > 0 {
+		filtered.TotalsByModel[types.MiniMaxM4] = m4Quota
 	}
 	return &filtered
 }

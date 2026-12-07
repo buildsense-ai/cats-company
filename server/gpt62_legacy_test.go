@@ -184,33 +184,55 @@ func TestGPT62RelayScopeUsesExplicitQuotaAndClearsAfterRemoval(t *testing.T) {
 func TestMiniMaxM4SelectorAndRelayEligibility(t *testing.T) {
 	const secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	t.Setenv("CATSCO_RELAY_CREDIT_PEER_SECRET", secret)
+	t.Setenv("CATSCO_ADMIN_UID_WHITELIST", "7,8")
+	t.Setenv("CATSCO_MINIMAX_M4_PILOT_UID", "7")
 	model := types.MiniMaxM4
 	live, _ := catalogTestServerWithInternal(t, []string{"MiniMax-M3"}, []string{model}, http.StatusOK)
 	catalog := newTestCatalog(t, live)
 	now := time.Now()
-	for _, slug := range []string{"catsco-personal", "catsco-pro", "catsco-internal-all-models-50k", "catsco-pro-v2", "catsco-free", "expired", "wildcard"} {
-		t.Run(slug, func(t *testing.T) {
-			plan := slug
-			if slug == "expired" || slug == "wildcard" {
-				plan = "catsco-pro"
+	for _, scenario := range []struct {
+		name, plan string
+		uid        int64
+		allowed    bool
+	}{
+		{"admin old 399", "catsco-personal", 7, true},
+		{"admin old 799", "catsco-pro", 7, true},
+		{"admin internal", "catsco-internal-all-models-50k", 7, true},
+		{"another admin", "catsco-pro", 8, false},
+		{"ordinary member", "catsco-pro", 9, false},
+		{"new plan", "catsco-pro-v2", 7, false},
+		{"free", "catsco-free", 7, false},
+		{"expired", "catsco-pro", 7, false},
+		{"wildcard", "catsco-pro", 7, false},
+		{"pilot disabled", "catsco-pro", 7, false},
+		{"pilot not admin", "catsco-pro", 9, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			if scenario.name == "pilot disabled" {
+				t.Setenv("CATSCO_MINIMAX_M4_PILOT_UID", "")
 			}
-			summary := gpt62TestSummary(plan, now)
+			if scenario.name == "pilot not admin" {
+				t.Setenv("CATSCO_MINIMAX_M4_PILOT_UID", "9")
+			}
+			const m3 = "MiniMax-M3"
+			summary := gpt62TestSummary(scenario.plan, now)
+			summary.UID = scenario.uid
 			delete(summary.TotalsByModel, types.GPT62Sol)
-			summary.TotalsByModel[model] = 5500
-			summary.Plans[0].ModelBudgets = map[string]float64{model: 5500}
-			summary.Grants[0].Model = model
-			if slug == "expired" {
+			summary.TotalsByModel[m3] = 5500
+			summary.Plans[0].ModelBudgets = map[string]float64{m3: 5500}
+			summary.Grants[0].Model = m3
+			if scenario.name == "expired" {
 				summary.Entitlements[0].ExpiresAt = &now
 			}
-			if slug == "wildcard" {
+			if scenario.name == "wildcard" {
 				summary.Grants[0].Model = "*"
 			}
-			allowed := types.GPT62SolLegacyPlan(slug)
+			allowed := scenario.allowed
 			quota := &creditAwareQuotaStore{enabled: true, summary: summary}
 			bot := NewBotModelConfigHandler(nil, nil)
 			bot.SetCommercialQuotaSource(quota, false, nil)
 			bot.SetCommercialModelCatalog(catalog)
-			items, _ := bot.catalogWithUsageForCurrent(context.Background(), 7, 43, false, model)
+			items, _ := bot.catalogWithUsageForCurrent(context.Background(), scenario.uid, 43, false, model)
 			visible := false
 			for _, item := range items {
 				if item.ID == model {
@@ -223,13 +245,17 @@ func TestMiniMaxM4SelectorAndRelayEligibility(t *testing.T) {
 			peer := NewModelCreditEligibilityHandler(quota)
 			peer.SetCommercialModelCatalog(catalog)
 			rec := httptest.NewRecorder()
-			peer.ServeHTTP(rec, eligibilityRequest(http.MethodPost, `{"uid":7}`, "Bearer "+secret))
+			request, _ := json.Marshal(map[string]int64{"uid": scenario.uid})
+			peer.ServeHTTP(rec, eligibilityRequest(http.MethodPost, string(request), "Bearer "+secret))
 			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"MiniMax-M4"`) != allowed || !strings.Contains(rec.Body.String(), `"allowed":false`) {
 				t.Fatalf("peer response: %d %s", rec.Code, rec.Body)
 			}
 			syncSummary := commercialRelaySummaryWithRestrictedModels(context.Background(), catalog, summary)
 			if (syncSummary.TotalsByModel[model] > 0) != allowed || commercialRelaySharedLimit(syncSummary) != 11000 {
 				t.Fatalf("sync summary: %+v", syncSummary)
+			}
+			if syncSummary.TotalsByModel[m3] != 5500 || summary.TotalsByModel[model] != 0 {
+				t.Fatal("pilot changed the stored quota")
 			}
 		})
 	}

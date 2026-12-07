@@ -603,7 +603,7 @@ func revokeCommercialPackageState(tx *sql.Tx, uid int64, operationID, note strin
 
 func (a *Adapter) createOperatorPlanGrants(tx *sql.Tx, uid int64, plan *types.CommercialPlan, operationID, note string, startsAt time.Time, expiresAt *time.Time) error {
 	budgets := make(map[string]float64, len(plan.ModelBudgets)+1)
-	for model, amount := range a.restrictedLegacyGrantBudgets(plan.ModelBudgets, plan.Slug, plan.State == 0 && plan.ModelCreditUnits == 0) {
+	for model, amount := range a.gpt62GrantBudgets(plan.ModelBudgets, plan.Slug, plan.State == 0 && plan.ModelCreditUnits == 0) {
 		if model = strings.TrimSpace(model); model != "" && amount > 0 {
 			budgets[model] = amount
 		}

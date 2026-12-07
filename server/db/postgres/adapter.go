@@ -42,7 +42,6 @@ type Adapter struct {
 	messageSearchIndexReady     atomic.Bool
 	messageSearchGramIndexReady atomic.Bool
 	gpt62CatalogEnabled         func() bool
-	miniMaxM4CatalogEnabled     func() bool
 }
 
 var _ store.Store = (*Adapter)(nil)

@@ -1,6 +1,9 @@
 package server
 
 import (
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/openchat/openchat/server/store/types"
@@ -80,7 +83,18 @@ func readLegacyModelSummary(source interface{}, uid int64) (*types.CommercialSum
 // restrictedLegacyQuota verifies a live package and its explicit model grant.
 func restrictedLegacyQuota(summary *types.CommercialSummary, model string, now time.Time) float64 {
 	model = types.RestrictedLegacyModel(model)
-	if model == "" || summary == nil || summary.TotalsByModel[model] <= 0 {
+	if model == "" || summary == nil {
+		return 0
+	}
+	if model == types.MiniMaxM4 {
+		uid, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("CATSCO_MINIMAX_M4_PILOT_UID")), 10, 64)
+		if err != nil || uid <= 0 || summary.UID != uid || !relayAdminConfigFromEnv().allows(uid) {
+			return 0
+		}
+		// The pilot uses the qualifying package's existing shared quota.
+		model = "MiniMax-M3"
+	}
+	if summary.TotalsByModel[model] <= 0 {
 		return 0
 	}
 	plans := make(map[int64]string)

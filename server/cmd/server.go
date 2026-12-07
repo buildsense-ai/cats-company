@@ -734,11 +734,6 @@ func main() {
 	if issuer, ok := db.(interface{ SetGPT62CatalogGate(func() bool) }); ok {
 		issuer.SetGPT62CatalogGate(func() bool { return modelCatalog.GPT62SolEnabled(context.Background()) })
 	}
-	if issuer, ok := db.(interface{ SetMiniMaxM4CatalogGate(func() bool) }); ok {
-		issuer.SetMiniMaxM4CatalogGate(func() bool {
-			return modelCatalog.RestrictedLegacyModelEnabled(context.Background(), types.MiniMaxM4)
-		})
-	}
 	betaOps := server.StartBetaOps(commercialServiceCtx, db, envString("CATSCO_BETA_OPS_START"))
 	betaOps.Attach(hub, cloudArtifactHandler)
 	if creditExpiryLedger, ok := db.(server.ModelCreditExpiryReleaser); ok {
