@@ -485,7 +485,7 @@ async function uploadRawFile(path, file, { authToken = '' } = {}) {
 
 export const api = {
   ...authApi,
-  getMe: () => request('GET', '/api/me'),
+  getMe: options => request('GET', '/api/me', undefined, options),
   getUserReferrals: ({ signal } = {}) => request('GET', '/api/user-referrals', undefined, { signal }),
   createUserReferralCode: () => request('POST', '/api/user-referrals/codes'),
   getWikiMemoryAvailability: ({ signal } = {}) => request('GET', '/api/memories/availability', undefined, { signal }),
@@ -691,7 +691,7 @@ export const api = {
       undefined,
       { timeoutMs: 10_000, ...options },
     ),
-  getConversations: () => request('GET', '/api/conversations'),
+  getConversations: (options) => request('GET', '/api/conversations', undefined, options),
   forkConversation: (payload, options = {}) => request('POST', '/api/conversations/fork', payload, options),
   getConversationFork: ({ requestId, topicId }, options = {}) => request(
     'GET',
@@ -1146,7 +1146,7 @@ export const api = {
       throw error;
     }
   },
-  getFileVersionBinding: async (source) => {
+  getFileVersionBinding: async (source, options = {}) => {
     const topicID = String(source?.topic_id || '').trim();
     const messageID = Number(source?.source_message_id || 0);
     const attachmentIndex = Number(source?.source_attachment_index ?? -1);
@@ -1156,7 +1156,7 @@ export const api = {
       source_attachment_index: String(attachmentIndex),
     });
     try {
-      return await request('GET', `/api/files/version-bindings?${query.toString()}`);
+      return await request('GET', `/api/files/version-bindings?${query.toString()}`, undefined, options);
     } catch (error) {
       if (error?.status === 404) return null;
       throw error;
@@ -1178,6 +1178,8 @@ export const api = {
       undefined,
       options,
     ),
+  openPersonalWorkbench: (initial, options) => request('POST', '/api/artifacts/personal-workbench/open', { initial }, options),
+  savePersonalWorkbench: (id, change) => request('PUT', `/api/artifacts/personal-workbench/${encodeURIComponent(id)}`, change, { timeoutMs: 12000 }),
   // The application catalogue is owner-scoped: without an agent window the
   // platform answers with the caller's whole list, the same in every
   // conversation, which is what the sidebar wants.
@@ -1247,17 +1249,20 @@ export const api = {
     request('PUT', `/api/artifacts/annotation-access?app=${encodeURIComponent(id)}`, {
       friend_uid: friendUID, granted,
     }),
+  setArtifactAnnotationMode: (id, mode) =>
+    request('PUT', `/api/artifacts/annotation-access?app=${encodeURIComponent(id)}`, { mode }),
   // Ask the platform for a one-time Artifact code. Opening the returned
   // launch_url makes the gateway set its session cookie on the way in, so the
   // application can recognise the viewer (and the conversation it came from).
   // Without it the application can only ever see a guest: the platform's login
   // state lives in storage on the platform origin and is unreadable from the
   // application's origin. Callers fall back to the plain URL when this fails.
-  requestArtifactLaunch: async ({ app, topic_id }) => {
+  requestArtifactLaunch: async ({ app, topic_id, annotation_review }) => {
     const token = getToken();
     const revision = getAuthRevision();
     const payload = { app };
     if (topic_id) payload.topic_id = topic_id;
+    if (annotation_review) payload.annotation_review = true;
     const launch = await request('POST', '/api/artifacts/launch', payload, { timeoutMs: ARTIFACT_LAUNCH_TIMEOUT_MS });
     const binding = normalizeArtifactOpenBinding(launch?.open_binding);
     if (binding) {
@@ -1269,6 +1274,14 @@ export const api = {
     }
     return launch;
   },
+  getArtifactReviewAccess: (id, options) =>
+    request('GET', `/api/artifacts/annotation-access/${encodeURIComponent(id)}`, undefined, options),
+  getArtifactAnnotationMembers: (id, options) =>
+    request('GET', `/api/artifacts/annotation-access/${encodeURIComponent(id)}/members`, undefined, options),
+  getArtifactAnnotationConversation: (id, options) =>
+    request('GET', `/api/artifacts/annotation-access/${encodeURIComponent(id)}/conversation`, undefined, options),
+  changeArtifactAnnotationAccess: (id, body) =>
+    request('POST', `/api/artifacts/annotation-access/${encodeURIComponent(id)}`, body),
   sendArtifactAnnotations: async (payload) => {
     try {
       return await request('POST', '/api/artifacts/annotations', payload);
@@ -1280,6 +1293,7 @@ export const api = {
         || ['artifact_open_binding_invalid', 'artifact_open_binding_mismatch'].includes(error?.data?.error)) {
         error.message = '应用会话绑定无效、已过期或权限已变化，请在原会话重新打开应用并重新标注';
       }
+      if (error?.data?.code === 'artifact_annotation_approval_required') error.message = '当前批注权限已失效。';
       throw error;
     }
   },
@@ -1324,12 +1338,12 @@ export const api = {
   uploadImage: (file) => api.uploadFile(file, 'image'),
   publishCloudArtifact: (agentUid, artifact) =>
     request('POST', `/api/agents/${encodeURIComponent(agentUid)}/artifacts`, artifact),
-  getTopicFiles: (topicId, { beforeId = 0, beforeCreatedAt = '', limit = 40 } = {}) => {
+  getTopicFiles: (topicId, { beforeId = 0, beforeCreatedAt = '', limit = 40, signal, timeoutMs } = {}) => {
     const params = new URLSearchParams();
     params.set('limit', String(limit));
     if (beforeId > 0) params.set('before_id', String(beforeId));
     if (beforeCreatedAt) params.set('before_created_at', String(beforeCreatedAt));
-    return request('GET', `/api/topics/${encodeURIComponent(topicId)}/files?${params.toString()}`);
+    return request('GET', `/api/topics/${encodeURIComponent(topicId)}/files?${params.toString()}`, undefined, { signal, timeoutMs });
   },
   getAgentFiles: (agentUid, { topicId, beforeId = 0, beforeCreatedAt = '', limit = 40 } = {}) => {
     const params = new URLSearchParams();

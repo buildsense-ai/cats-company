@@ -69,12 +69,13 @@ recorded creator has none.
 { "title": "订单工作台", "description": "团队订单跟进", "icon_url": "/uploads/example.png", "visibility": "private" }
 ```
 
-`visibility` is `public` or `private`; omit it to keep the current value. Only the
-application's owner may edit these fields; the recorded creator, friendship and a
-bot credential that resolves to a different owner do not grant this permission. A
-caller who is not the owner gets `404 artifact_app_not_found`, the same answer as
-an unknown id, so ids cannot be probed. Editing does not grant tunnel rotation, app
-deletion or ownership transfer.
+`visibility` is `public` or `private`; omit it to keep the current value. The
+application's owner edits these fields from their own session: friendship and the
+recorded creator grant nothing here, and a credential that is the publishing Agent
+itself is answered `403 artifact_app_forbidden` because it is the Agent, not the
+person behind it. Any other caller gets `404 artifact_app_not_found`, the same
+answer as an unknown id, so ids cannot be probed. Editing does not grant tunnel
+rotation, app deletion or ownership transfer.
 
 Other viewers receive the same presentation on their next catalog load; already
 open pages are not pushed live updates. Uploading new HTML or registering again

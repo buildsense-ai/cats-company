@@ -112,14 +112,16 @@ func TestBillRequiresEvidenceForEveryResourceAcrossCSTCycles(t *testing.T) {
 			if cycle == "202611" && page == "1" {
 				interval, count = "2026-11-30 22:00:00 - 2026-11-30 22:59:59", 1
 			} else if cycle == "202612" && page == "1" {
-				interval, count = "2026-11-30 23:00:00 - 2026-11-30 23:59:59", 2
+				interval, count = "2026-11-30 23:00:00 - 2026-11-30 23:59:59", 3
 			} else if cycle == "202612" && page == "2" {
-				interval, count = "2026-12-01 00:00:00 - 2026-12-01 00:59:59", 2
+				interval, count = "2026-12-01 00:00:00 - 2026-12-01 00:59:59", 3
+			} else if cycle == "202701" && page == "1" {
+				count = 0
 			} else {
 				t.Fatal("unexpected billing cycle or page")
 			}
 			rows := []map[string]string{}
-			if resource == missing {
+			if resource == missing || count == 0 {
 				count = 0
 			} else {
 				amount := "0.01"
@@ -130,11 +132,19 @@ func TestBillRequiresEvidenceForEveryResourceAcrossCSTCycles(t *testing.T) {
 				if resource == "system" {
 					rows[0]["resourceId"], rows[0]["realResourceId"] = "system-billing", "system"
 				}
+				if cycle == "202612" && page == "1" {
+					duplicate := make(map[string]string, len(rows[0]))
+					for key, value := range rows[0] {
+						duplicate[key] = value
+					}
+					duplicate["consumeDate"] = "2026-11-30 22:00:00 - 2026-11-30 22:59:59"
+					rows = append(rows, duplicate)
+				}
 			}
 			result := map[string]any{"statusCode": 800, "returnObj": map[string]any{"result": rows, "totalCount": count}}
 			return []byte(jsonArg(result)), nil, nil
 		}
-		bill, err := client.Bills(t.Context(), machine, from, to, now)
+		bill, err := client.Bills(t.Context(), machine, from, time.Time{}, to, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +171,7 @@ func TestBillUsesEachResourcesConfirmedReleaseTime(t *testing.T) {
 			result := map[string]any{"statusCode": 800, "returnObj": map[string]any{"result": rows, "totalCount": len(rows)}}
 			return []byte(jsonArg(result)), nil, nil
 		}}
-		bill, err := client.Bills(t.Context(), machine, hour.Add(-time.Minute), hour.Add(time.Minute), hour.Add(2*time.Hour))
+		bill, err := client.Bills(t.Context(), machine, hour.Add(-time.Minute), time.Time{}, hour.Add(time.Minute), hour.Add(2*time.Hour))
 		if err != nil || bill.Complete != nextHourBilled {
 			t.Fatalf("next hour billed=%t: bill=%+v error=%v", nextHourBilled, bill, err)
 		}
@@ -186,8 +196,141 @@ func TestSecondBasedBillEndDoesNotRequireAnotherHourAfterRelease(t *testing.T) {
 		dateSpan := start.Format(time.DateTime) + " - " + tc.end.Format(time.DateTime)
 		row := billRow{ConsumeDate: json.RawMessage(jsonArg(dateSpan)), UsageType: "秒", UsageDuration: json.RawMessage(jsonArg(int(tc.end.Sub(start) / time.Second)))}
 		interval, ok := row.usageInterval()
-		if !ok || !interval.end.Equal(tc.end) || coversUsage([]usageInterval{interval}, start, gone, requested, tc.now) != tc.complete {
+		if !ok || !interval.end.Equal(tc.end) || coversUsage([]usageInterval{interval}, start, time.Time{}, gone, requested, tc.now) != tc.complete {
 			t.Fatalf("unexpected coverage for %+v: %+v", tc, interval)
+		}
+	}
+}
+
+func TestBillFoshanUsagePostedInFollowingCycle(t *testing.T) {
+	hour := time.Date(2026, 12, 4, 16, 0, 0, 0, billingZone)
+	created := time.Date(2026, 12, 4, 16, 33, 28, 0, billingZone)
+	ready := time.Date(2026, 12, 4, 16, 34, 16, 0, billingZone)
+	requested := time.Date(2026, 12, 4, 16, 37, 24, 0, billingZone)
+	released := time.Date(2026, 12, 4, 16, 37, 58, 0, billingZone)
+	machine := Machine{ID: "vm", ResourceID: "ecs", EIPID: "ip", EIPResourceID: "eip", ProjectID: "pilot",
+		CreatedAt: created, ReleaseRequestedAt: requested, GoneAt: released.Add(-2 * time.Second), EIPGoneAt: released.Add(-time.Second),
+		Disks: []Disk{{ID: "system", Packaged: true, GoneAt: released.Add(-time.Second)}, {ID: "data", GoneAt: released}}}
+	secondRow := func(resource, realResource, amount string) map[string]string {
+		return map[string]string{"resourceId": resource, "realResourceId": realResource, "masterResourceId": "ecs",
+			"billingCycleId": "202701", "consumeDate": "2026-12-04 16:33:52 - 2026-12-04 16:37:33",
+			"usageType": "秒", "usageDuration": "221", "payableAmount": amount}
+	}
+	client := Client{cfg: Config{ProjectID: "pilot"}}
+	client.run = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		var rows []map[string]string
+		cycle := args[slices.Index(args, "--billingCycleId")+1]
+		switch cycle {
+		case "202612":
+		case "202701":
+			switch {
+			case !slices.Contains(args, "--resourceId"):
+				rows = append(rows, secondRow("system-billing", "system", "0.000675"), secondRow("data-billing", "data", "0.000169"))
+			case slices.Contains(args, "ecs"):
+				rows = append(rows, secondRow("ecs", "ecs", "0.014181"))
+			case slices.Contains(args, "eip"):
+				rows = append(rows, map[string]string{"resourceId": "eip", "billingCycleId": "202701", "masterResourceId": "ecs",
+					"consumeDate": "2026-12-04 16:00:00 - 2026-12-04 16:59:59", "payableAmount": "0.000001"})
+			default:
+				t.Fatal("unexpected resource filter")
+			}
+		default:
+			t.Fatalf("unexpected billing cycle %s", cycle)
+		}
+		result := map[string]any{"statusCode": 800, "returnObj": map[string]any{"result": rows, "totalCount": len(rows)}}
+		return []byte(jsonArg(result)), nil, nil
+	}
+	for _, tc := range []struct {
+		name     string
+		ready    time.Time
+		now      time.Time
+		complete bool
+	}{
+		{"closed creation and release hour", ready, hour.Add(time.Hour), true},
+		{"creation hour still open", ready, released.Add(time.Second), false},
+		{"billing starts after delivery", created.Add(time.Second), hour.Add(time.Hour), false},
+		{"legacy rental without readiness evidence", time.Time{}, hour.Add(time.Hour), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bill, err := client.Bills(t.Context(), machine, created.Add(-14*time.Second), tc.ready, released, tc.now)
+			if err != nil || bill.Complete != tc.complete || bill.Units != 1_502_600 {
+				t.Fatalf("Bills = %+v, %v, want complete=%t and 1502600 units", bill, err, tc.complete)
+			}
+		})
+	}
+}
+
+func TestBillCombinesMidMonthUsageAcrossCycles(t *testing.T) {
+	const (
+		early = "2026-12-04 16:00:10 - 2026-12-04 16:00:20"
+		late  = "2026-12-04 16:00:20 - 2026-12-04 16:00:40"
+		whole = "2026-12-04 16:00:10 - 2026-12-04 16:00:40"
+	)
+	type charge struct{ span, seconds, amount string }
+	for _, tc := range []struct {
+		name               string
+		current, following []charge
+		wantUnits          int64
+	}{
+		{"split before and after first billed second", []charge{{late, "20", "0.02"}}, []charge{{early, "10", "0.01"}}, 9_000_000},
+		{"duplicate overlapping line items", []charge{{whole, "30", "0.03"}, {late, "20", "0.02"}}, []charge{{late, "20", "0.02"}}, 15_000_000},
+		{"different amounts for the same interval", []charge{{whole, "30", "0.03"}}, []charge{{whole, "30", "0.04"}}, 0},
+		{"ambiguous overlapping intervals", []charge{{whole, "30", "0.03"}}, []charge{{late, "20", "0.02"}}, 0},
+		{"empty following cycle", []charge{{whole, "30", "0.03"}}, nil, 9_000_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			from := time.Date(2026, 12, 4, 16, 0, 10, 0, billingZone)
+			ready, to := from.Add(15*time.Second), from.Add(30*time.Second)
+			machine := Machine{ID: "vm", ResourceID: "ecs", EIPID: "ip", EIPResourceID: "eip",
+				CreatedAt: from, Disks: []Disk{{ID: "disk", ResourceID: "evs"}}}
+			client := Client{run: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+				id := args[slices.Index(args, "--resourceId")+1]
+				cycle := args[slices.Index(args, "--billingCycleId")+1]
+				charges := tc.current
+				switch cycle {
+				case "202612":
+				case "202701":
+					charges = tc.following
+				default:
+					t.Fatalf("unexpected billing cycle %s", cycle)
+				}
+				rows := make([]map[string]string, 0, len(charges))
+				for _, item := range charges {
+					rows = append(rows, map[string]string{"resourceId": id, "billingCycleId": cycle,
+						"consumeDate": item.span, "usageType": "秒", "usageDuration": item.seconds, "payableAmount": item.amount})
+				}
+				result := map[string]any{"statusCode": 800, "returnObj": map[string]any{"result": rows, "totalCount": len(rows)}}
+				return []byte(jsonArg(result)), nil, nil
+			}}
+			got, err := client.Bills(t.Context(), machine, from, ready, to, from.Add(time.Hour))
+			if tc.wantUnits == 0 {
+				if err == nil || !strings.Contains(err.Error(), "conflicting usage") || got.Complete {
+					t.Fatalf("expected billing conflict, got %+v, %v", got, err)
+				}
+				return
+			}
+			if err != nil || !got.Complete || got.Units != tc.wantUnits {
+				t.Fatalf("Bills = %+v, %v, want complete and %d units", got, err, tc.wantUnits)
+			}
+		})
+	}
+}
+
+func TestBillCreationGapRequiresClosedHourAndBoundedDelay(t *testing.T) {
+	hour := time.Date(2026, 12, 4, 16, 0, 0, 0, billingZone)
+	from, ready, to := hour.Add(time.Minute), hour.Add(2*time.Minute), hour.Add(3*time.Minute)
+	for _, tc := range []struct {
+		gap      time.Duration
+		now      time.Time
+		complete bool
+	}{
+		{30 * time.Second, hour.Add(time.Hour), true},
+		{31 * time.Second, hour.Add(time.Hour), false},
+		{30 * time.Second, to.Add(time.Second), false},
+	} {
+		intervals := []usageInterval{{start: from.Add(tc.gap), end: to, exactEnd: true}}
+		if got := coversUsage(intervals, from, ready, to, time.Time{}, tc.now); got != tc.complete {
+			t.Fatalf("creation gap=%v now=%v: got %v, want %v", tc.gap, tc.now, got, tc.complete)
 		}
 	}
 }

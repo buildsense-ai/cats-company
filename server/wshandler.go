@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -125,6 +126,28 @@ type presenceEvent struct {
 	what string
 }
 
+// streamPubAuthCacheTTL bounds how long an already-authorized (topic, stream_id)
+// pair skips repeated DB authorization/membership lookups on stream_delta frames.
+// Trade-off: for up to streamPubAuthCacheTTL (5s) on an in-flight stream, a newly
+// muted or removed member can continue emitting stream_delta frames, and a newly
+// joined group member can miss cached group stream_delta fanout; stream_cancel
+// and final persisted pub messages always re-check authorization and membership immediately.
+const (
+	streamPubAuthCacheTTL        = 5 * time.Second
+	streamPubAuthCacheMaxEntries = 64
+)
+
+type streamPubCacheKey struct {
+	topic    string
+	streamID string
+}
+
+type clientStreamPubCacheEntry struct {
+	expiresAt      time.Time
+	channelManaged bool
+	groupMembers   []*types.GroupMember
+}
+
 // Client represents a single WebSocket connection.
 type Client struct {
 	hub                       *Hub
@@ -150,9 +173,75 @@ type Client struct {
 	messagingAttention        messagingClientAttention
 	messagingAttentionMu      sync.RWMutex
 	attentionSyncMu           sync.Mutex
+	lastRouteTouchUnix        atomic.Int64
+	streamPubCacheMu          sync.Mutex
+	streamPubCache            map[streamPubCacheKey]clientStreamPubCacheEntry
 	send                      chan []byte
 	sendMu                    sync.RWMutex
 	sendClosed                bool
+}
+
+func (c *Client) getStreamPubCache(topic, streamID string, now time.Time) (clientStreamPubCacheEntry, bool) {
+	if c == nil {
+		return clientStreamPubCacheEntry{}, false
+	}
+	key := streamPubCacheKey{topic: topic, streamID: streamID}
+	c.streamPubCacheMu.Lock()
+	defer c.streamPubCacheMu.Unlock()
+	if len(c.streamPubCache) == 0 {
+		return clientStreamPubCacheEntry{}, false
+	}
+	entry, ok := c.streamPubCache[key]
+	if !ok {
+		return clientStreamPubCacheEntry{}, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(c.streamPubCache, key)
+		return clientStreamPubCacheEntry{}, false
+	}
+	return entry, true
+}
+
+func (c *Client) setStreamPubCache(topic, streamID string, entry clientStreamPubCacheEntry, now time.Time) {
+	if c == nil {
+		return
+	}
+	key := streamPubCacheKey{topic: topic, streamID: streamID}
+	c.streamPubCacheMu.Lock()
+	defer c.streamPubCacheMu.Unlock()
+	if c.streamPubCache == nil {
+		c.streamPubCache = make(map[streamPubCacheKey]clientStreamPubCacheEntry, 4)
+	}
+	if _, exists := c.streamPubCache[key]; !exists && len(c.streamPubCache) >= streamPubAuthCacheMaxEntries {
+		for k, v := range c.streamPubCache {
+			if !now.Before(v.expiresAt) {
+				delete(c.streamPubCache, k)
+			}
+		}
+		if len(c.streamPubCache) >= streamPubAuthCacheMaxEntries {
+			var oldestKey streamPubCacheKey
+			var oldestExpiry time.Time
+			first := true
+			for k, v := range c.streamPubCache {
+				if first || v.expiresAt.Before(oldestExpiry) {
+					oldestKey = k
+					oldestExpiry = v.expiresAt
+					first = false
+				}
+			}
+			delete(c.streamPubCache, oldestKey)
+		}
+	}
+	c.streamPubCache[key] = entry
+}
+
+func (c *Client) deleteStreamPubCache(topic, streamID string) {
+	if c == nil {
+		return
+	}
+	c.streamPubCacheMu.Lock()
+	delete(c.streamPubCache, streamPubCacheKey{topic: topic, streamID: streamID})
+	c.streamPubCacheMu.Unlock()
 }
 
 func (c *Client) setRuntimeCapabilities(values []string) {
@@ -1061,8 +1150,16 @@ func (h *Hub) broadcastPresence(uid int64, what string) {
 			}
 		}
 	}
+	if len(recipients) == 0 {
+		return
+	}
+	data, marshalErr := json.Marshal(msg)
+	if marshalErr != nil {
+		log.Printf("presence: failed to marshal message for uid=%d: %v", uid, marshalErr)
+		return
+	}
 	for id := range recipients {
-		h.SendToUser(id, msg)
+		h.sendRawToUser(id, data)
 	}
 }
 
@@ -1566,7 +1663,7 @@ func (h *Hub) handleHi(client *Client, displayName string, msg *MsgClientHi) {
 	})
 }
 
-func (h *Hub) validateMessagePublish(uid int64, accountType types.AccountType, topic string, applyRateLimit bool) (int, string) {
+func (h *Hub) validateMessagePublish(uid int64, accountType types.AccountType, topic string, applyRateLimit bool, annotationReview ...bool) (int, string) {
 	if h == nil {
 		return 0, ""
 	}
@@ -1584,7 +1681,7 @@ func (h *Hub) validateMessagePublish(uid int64, accountType types.AccountType, t
 		if groupID == 0 {
 			return http.StatusBadRequest, "invalid group topic"
 		}
-		if h.isChannelManagedGroup(groupID) && accountType == types.AccountHuman {
+		if h.isChannelManagedGroup(groupID) && accountType == types.AccountHuman && !(len(annotationReview) > 0 && annotationReview[0]) {
 			return http.StatusNotFound, "group not found"
 		}
 		isMember, err := h.db.IsGroupMember(groupID, uid)
@@ -1884,7 +1981,18 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 			})
 			return
 		}
-		if h.isChannelManagedGroup(groupID) && client.accountType == types.AccountHuman {
+		if streamType == "stream_delta" {
+			if cached, hit := client.getStreamPubCache(topic, streamID, time.Now()); hit {
+				h.SendToClient(client, streamDeltaAck(msg.ID, topic, streamID))
+				if delta != "" {
+					h.fanoutGroupStreamEventWithMembers(uid, topic, streamType, delta, msg.Metadata, cached.groupMembers, cached.channelManaged)
+				}
+				return
+			}
+		}
+
+		channelManaged := h.isChannelManagedGroup(groupID)
+		if channelManaged && client.accountType == types.AccountHuman {
 			h.SendToClient(client, &ServerMessage{
 				Ctrl: &MsgServerCtrl{ID: msg.ID, Code: 404, Text: "group not found"},
 			})
@@ -1908,6 +2016,7 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 		}
 
 		if streamType == "stream_cancel" {
+			client.deleteStreamPubCache(topic, streamID)
 			if replyPreview {
 				h.SendToClient(client, streamDeltaAck(msg.ID, topic, streamID))
 				h.fanoutStreamEvent(uid, topic, streamType, "", msg.Metadata, client)
@@ -1926,9 +2035,23 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 			return
 		}
 
+		members, membersErr := h.db.GetGroupMembers(groupID)
+		if membersErr == nil {
+			now := time.Now()
+			client.setStreamPubCache(topic, streamID, clientStreamPubCacheEntry{
+				expiresAt:      now.Add(streamPubAuthCacheTTL),
+				channelManaged: channelManaged,
+				groupMembers:   members,
+			}, now)
+		}
+
 		h.SendToClient(client, streamDeltaAck(msg.ID, topic, streamID))
 		if delta != "" {
-			h.fanoutStreamEvent(uid, topic, streamType, delta, msg.Metadata, client)
+			if membersErr == nil {
+				h.fanoutGroupStreamEventWithMembers(uid, topic, streamType, delta, msg.Metadata, members, channelManaged)
+			} else {
+				h.fanoutStreamEvent(uid, topic, streamType, delta, msg.Metadata, client)
+			}
 		}
 		return
 	}
@@ -1940,6 +2063,15 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 		})
 		return
 	}
+	if streamType == "stream_delta" {
+		if _, hit := client.getStreamPubCache(topic, streamID, time.Now()); hit {
+			h.SendToClient(client, streamDeltaAck(msg.ID, topic, streamID))
+			if delta != "" {
+				h.fanoutStreamEvent(uid, topic, streamType, delta, msg.Metadata, client)
+			}
+			return
+		}
+	}
 	if code, text := h.validateMessagePublish(uid, client.accountType, topic, false); code != 0 {
 		h.SendToClient(client, &ServerMessage{
 			Ctrl: &MsgServerCtrl{ID: msg.ID, Code: code, Text: text},
@@ -1948,6 +2080,14 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 	}
 
 	h.db.CreateTopic(topic, "p2p", uid)
+	if streamType == "stream_cancel" {
+		client.deleteStreamPubCache(topic, streamID)
+	} else {
+		now := time.Now()
+		client.setStreamPubCache(topic, streamID, clientStreamPubCacheEntry{
+			expiresAt: now.Add(streamPubAuthCacheTTL),
+		}, now)
+	}
 	h.SendToClient(client, streamDeltaAck(msg.ID, topic, streamID))
 	if delta != "" || streamType == "stream_cancel" {
 		h.fanoutStreamEvent(uid, topic, streamType, delta, msg.Metadata, client)
@@ -1968,10 +2108,7 @@ func streamDeltaAck(id, topic, streamID string) *ServerMessage {
 	}
 }
 
-func (h *Hub) fanoutStreamEvent(uid int64, topicID string, streamType string, content string, metadata map[string]interface{}, exclude *Client) {
-	if h == nil {
-		return
-	}
+func buildStreamEventMessage(uid int64, topicID string, streamType string, content string, metadata map[string]interface{}) *ServerMessage {
 	if streamType == "" {
 		streamType = "stream_delta"
 	}
@@ -1987,7 +2124,7 @@ func (h *Hub) fanoutStreamEvent(uid int64, topicID string, streamType string, co
 	}
 	streamMetadata["stream_event"] = strings.TrimPrefix(streamType, "stream_")
 
-	dataMsg := &ServerMessage{
+	return &ServerMessage{
 		Data: &MsgServerData{
 			Topic:    topicID,
 			From:     formatUID(uid),
@@ -2000,6 +2137,22 @@ func (h *Hub) fanoutStreamEvent(uid int64, topicID string, streamType string, co
 			Role:     "assistant",
 		},
 	}
+}
+
+func (h *Hub) fanoutGroupStreamEventWithMembers(uid int64, topicID string, streamType string, content string, metadata map[string]interface{}, members []*types.GroupMember, channelManaged bool) {
+	if h == nil || len(members) == 0 {
+		return
+	}
+	dataMsg := buildStreamEventMessage(uid, topicID, streamType, content, metadata)
+	h.broadcastToGroupWithMembers(members, channelManaged, dataMsg, uid)
+}
+
+func (h *Hub) fanoutStreamEvent(uid int64, topicID string, streamType string, content string, metadata map[string]interface{}, exclude *Client) {
+	if h == nil {
+		return
+	}
+	dataMsg := buildStreamEventMessage(uid, topicID, streamType, content, metadata)
+	streamMetadata := dataMsg.Data.Metadata
 
 	if isGroupTopic(topicID) {
 		groupID := extractGroupID(topicID)
@@ -2142,9 +2295,10 @@ func messageRequestFromPub(msg *MsgClientPub) *SendMessageRequest {
 // broadcastToGroup sends a message to all online members of a group.
 // If excludeUID > 0, that user is skipped.
 func (h *Hub) broadcastToGroup(groupID int64, msg *ServerMessage, excludeUID int64) {
-	replyPreview := msg.Data != nil && (msg.Data.Type == "stream_delta" || msg.Data.Type == "stream_cancel") &&
+	channelManaged := h.isChannelManagedGroup(groupID)
+	replyPreview := msg != nil && msg.Data != nil && (msg.Data.Type == "stream_delta" || msg.Data.Type == "stream_cancel") &&
 		firstMetadataString(msg.Data.Metadata, "control") == "reply_preview"
-	if replyPreview && h.isChannelManagedGroup(groupID) {
+	if replyPreview && channelManaged {
 		return
 	}
 	members, err := h.db.GetGroupMembers(groupID)
@@ -2152,17 +2306,39 @@ func (h *Hub) broadcastToGroup(groupID int64, msg *ServerMessage, excludeUID int
 		log.Printf("broadcastToGroup: failed to get members for group %d: %v", groupID, err)
 		return
 	}
+	h.broadcastToGroupWithMembers(members, channelManaged, msg, excludeUID)
+}
+
+func (h *Hub) broadcastToGroupWithMembers(members []*types.GroupMember, channelManaged bool, msg *ServerMessage, excludeUID int64) {
+	if len(members) == 0 || msg == nil {
+		return
+	}
+	replyPreview := msg.Data != nil && (msg.Data.Type == "stream_delta" || msg.Data.Type == "stream_cancel") &&
+		firstMetadataString(msg.Data.Metadata, "control") == "reply_preview"
+	if replyPreview && channelManaged {
+		return
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		log.Printf("broadcastToGroup: marshal error: %v", err)
+		return
+	}
 	for _, m := range members {
-		if m.UserID == excludeUID || (replyPreview && m.IsBot) {
+		if m == nil || m.UserID == excludeUID || (replyPreview && m.IsBot) {
 			continue
 		}
-		if h.isChannelManagedGroup(groupID) {
-			isBot, err := h.db.IsUserBot(m.UserID)
-			if err != nil || !isBot {
+		if channelManaged {
+			isBot := m.IsBot
+			if !isBot {
+				if client := h.getClient(m.UserID); client != nil {
+					isBot = client.accountType == types.AccountBot
+				}
+			}
+			if !isBot {
 				continue
 			}
 		}
-		h.SendToUser(m.UserID, msg)
+		h.sendRawToUser(m.UserID, data)
 	}
 }
 
@@ -2692,6 +2868,53 @@ func pushNotificationExcerpt(value string) string {
 // a single bot always activates it, an explicit mention wins immediately, and
 // otherwise a multi-bot group asks the activation judge. When judging is
 // unavailable the group is told, rather than guessing on the bots' behalf.
+// batchLoadUsers loads distinct user records in a single batch query when the
+// store supports GetUsersByIDs, preserving exact AccountType (human/bot/service),
+// and falls back to deduplicated GetUser calls otherwise.
+func (h *Hub) batchLoadUsers(uids []int64) map[int64]*types.User {
+	users := make(map[int64]*types.User, len(uids))
+	if h == nil || h.db == nil || len(uids) == 0 {
+		return users
+	}
+	seen := make(map[int64]struct{}, len(uids))
+	unique := make([]int64, 0, len(uids))
+	for _, uid := range uids {
+		if uid <= 0 {
+			continue
+		}
+		if _, ok := seen[uid]; ok {
+			continue
+		}
+		seen[uid] = struct{}{}
+		unique = append(unique, uid)
+	}
+	if len(unique) == 0 {
+		return users
+	}
+	if batchStore, ok := h.db.(usersByIDsStore); ok {
+		if loaded, err := batchStore.GetUsersByIDs(unique); err == nil && len(loaded) > 0 {
+			for uid, u := range loaded {
+				if u != nil {
+					users[uid] = u
+				}
+			}
+		}
+	}
+	if len(users) < len(unique) {
+		for _, uid := range unique {
+			if _, ok := users[uid]; ok {
+				continue
+			}
+			if u, err := h.db.GetUser(uid); err == nil && u != nil {
+				users[uid] = u
+			}
+		}
+	}
+	return users
+}
+
+// broadcastToGroupWithMentions delivers a group message to every member with
+// per-recipient activation, metadata, and delivery rules.
 func (h *Hub) broadcastToGroupWithMentions(groupID int64, msg *ServerMessage, excludeUID int64, mentions []string, senderUID int64, trustedChannelTrigger bool) bool {
 	members, err := h.db.GetGroupMembers(groupID)
 	if err != nil {
@@ -2713,6 +2936,21 @@ func (h *Hub) broadcastToGroupWithMentions(groupID int64, msg *ServerMessage, ex
 	senderPublishesTaskStatus := h.isTaskStatusPublisher(senderUID)
 
 	decision := h.resolveGroupActivation(groupID, members, msg, mentions, senderUID, senderIsBot, trustedChannelTrigger)
+	// Batch-load real user records once for the entire group fanout so every
+	// AccountType (human, bot, service) is preserved without 2N GetUser queries.
+	var identityUsers map[int64]*types.User
+	normalizedContentText := ""
+	if msg != nil && msg.Data != nil && senderUID > 0 {
+		normalizedContentText = normalizeContentText(msg.Data.Content)
+		uids := make([]int64, 0, len(members)+1)
+		uids = append(uids, senderUID)
+		for _, member := range members {
+			if member != nil && member.UserID > 0 {
+				uids = append(uids, member.UserID)
+			}
+		}
+		identityUsers = h.batchLoadUsers(uids)
+	}
 	for _, m := range members {
 		if m.UserID == excludeUID {
 			continue
@@ -2741,9 +2979,15 @@ func (h *Hub) broadcastToGroupWithMentions(groupID int64, msg *ServerMessage, ex
 			explicitTargetsEnabled := xiaobaRuntimeV2EnabledForClient(h.getClient(m.UserID))
 			metadata := withCatscoIdentityMetadata(
 				msg.Data.Metadata,
-				h.buildCatscoIdentityMetadata(senderUID, m.UserID, msg.Data.Topic, int64(msg.Data.SeqID), normalizeContentText(msg.Data.Content), catscoIdentityMetadataOptions{SourceMetadata: msg.Data.Metadata, ExplicitTargetsEnabled: &explicitTargetsEnabled}),
+				h.buildCatscoIdentityMetadata(senderUID, m.UserID, msg.Data.Topic, int64(msg.Data.SeqID), normalizedContentText, catscoIdentityMetadataOptions{
+					SourceMetadata:         msg.Data.Metadata,
+					ExplicitTargetsEnabled: &explicitTargetsEnabled,
+					IdentityUsers:          identityUsers,
+				}),
 			)
-			metadata = withXiaobaRuntimeMetadata(metadata, h.buildXiaobaRuntimeMetadataWithExplicitTargets(senderUID, m.UserID, msg.Data.Topic, explicitTargetsEnabled, msg.Data.Metadata))
+			if isBot {
+				metadata = withXiaobaRuntimeMetadata(metadata, h.buildXiaobaRuntimeMetadataWithExplicitTargets(senderUID, m.UserID, msg.Data.Topic, explicitTargetsEnabled, msg.Data.Metadata))
+			}
 			metadata = withGatewayAnnotationAgentContext(
 				metadata,
 				h.gatewayAnnotationAgentContext(senderUID, m.UserID, msg.Data.Topic, msg.Data.Metadata),
@@ -2766,10 +3010,12 @@ func (h *Hub) broadcastToGroupWithMentions(groupID int64, msg *ServerMessage, ex
 				validatedTaskDelivery,
 				m.UserID,
 			)
-			metadata = withSkillConnectorMetadata(
-				metadata,
-				h.buildShimoSkillConnectorMetadata(senderUID, m.UserID, msg.Data.Topic, int64(msg.Data.SeqID)),
-			)
+			if isBot {
+				metadata = withSkillConnectorMetadata(
+					metadata,
+					h.buildShimoSkillConnectorMetadata(senderUID, m.UserID, msg.Data.Topic, int64(msg.Data.SeqID)),
+				)
+			}
 			out = cloneDataMessageWithMetadata(
 				msg,
 				metadata,
@@ -3152,6 +3398,13 @@ func (h *Hub) recentActivationTurns(topicID string) []GroupActivationTurn {
 		log.Printf("recentActivationTurns: failed to load messages for %s: %v", topicID, err)
 		return nil
 	}
+	uids := make([]int64, 0, len(messages))
+	for _, message := range messages {
+		if message != nil && message.FromUID > 0 {
+			uids = append(uids, message.FromUID)
+		}
+	}
+	speakerUsers := h.batchLoadUsers(uids)
 	turns := make([]GroupActivationTurn, 0, len(messages))
 	for _, message := range messages {
 		if message == nil {
@@ -3165,9 +3418,22 @@ func (h *Hub) recentActivationTurns(topicID string) []GroupActivationTurn {
 		if text == "" {
 			continue
 		}
+		speakerName := formatUID(message.FromUID)
+		speakerIsBot := false
+		if u := speakerUsers[message.FromUID]; u != nil {
+			if name := strings.TrimSpace(u.DisplayName); name != "" {
+				speakerName = name
+			} else if name := strings.TrimSpace(u.Username); name != "" {
+				speakerName = name
+			}
+			speakerIsBot = u.AccountType == types.AccountBot
+		} else {
+			speakerName = h.activationSpeakerName(message.FromUID)
+			speakerIsBot = h.isBotUser(message.FromUID)
+		}
 		turns = append(turns, GroupActivationTurn{
-			Speaker: h.activationSpeakerName(message.FromUID),
-			IsBot:   h.isBotUser(message.FromUID),
+			Speaker: speakerName,
+			IsBot:   speakerIsBot,
 			Text:    text,
 		})
 	}

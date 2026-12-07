@@ -11,6 +11,44 @@ import (
 	"github.com/openchat/openchat/server/store"
 )
 
+type ecsCatalogTestCloud struct {
+	ecsCloud
+	catalog ctyunrental.Catalog
+}
+
+func (c ecsCatalogTestCloud) Catalog(context.Context) (ctyunrental.Catalog, error) {
+	return c.catalog, nil
+}
+
+func TestECSRentalCatalogReturnsPublicSelectionOptions(t *testing.T) {
+	cloud := ecsCatalogTestCloud{catalog: ctyunrental.Catalog{
+		RegionID: "internal-region", AZName: "internal-zone",
+		Flavors:      []ctyunrental.Flavor{{Name: "s7.large.2", VCPU: 2, RAMGB: 4}},
+		Images:       []ctyunrental.Image{{ID: "public-image", Name: "Ubuntu 22.04"}},
+		SystemDisks:  []ctyunrental.DiskLimit{{Type: "SAS", MinGB: 40, MaxGB: 100}},
+		DataDisks:    []ctyunrental.DiskLimit{{Type: "SSD", MinGB: 40, MaxGB: 100}},
+		MaxDataDisks: 1, RefreshedAt: time.Now().UTC(),
+	}}
+	handler := ECSRentalHandler{cloud: cloud, cfg: ecsRentalConfig{AllAccounts: true, MaxMachines: 32}}
+	result, data, err := handler.call(context.Background(), 7, 0, ecsRentalArgs{Action: "catalog"})
+	if err != nil || result == nil || result.IsError {
+		t.Fatalf("catalog result = %+v, err=%v", result, err)
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, field := range []string{`"flavors"`, `"images"`, `"system_disks"`, `"data_disks"`, `"max_data_disks":1`, `"refreshed_at"`, `"max_machines":32`, "s7.large.2", "public-image"} {
+		if !strings.Contains(text, field) {
+			t.Errorf("catalog missing %s: %s", field, text)
+		}
+	}
+	if strings.Contains(text, "internal-") || strings.Contains(text, `"region_id"`) || strings.Contains(text, `"az_name"`) {
+		t.Fatalf("catalog exposed cloud location: %s", text)
+	}
+}
+
 type ecsLifecycleStore struct {
 	store.ECSRentalStore
 	current  store.ECSRental
@@ -52,7 +90,7 @@ func (c *ecsLifecycleCloud) Traffic(ctx context.Context, _ ctyunrental.Machine, 
 	return c.traffic, c.trafficErr
 }
 
-func (c *ecsLifecycleCloud) Bills(context.Context, ctyunrental.Machine, time.Time, time.Time, time.Time) (ctyunrental.Bill, error) {
+func (c *ecsLifecycleCloud) Bills(context.Context, ctyunrental.Machine, time.Time, time.Time, time.Time, time.Time) (ctyunrental.Bill, error) {
 	return c.bill, nil
 }
 

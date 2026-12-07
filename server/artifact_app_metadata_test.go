@@ -111,15 +111,18 @@ func TestArtifactAppMetadataPermissionsAndSharedRead(t *testing.T) {
 		name    string
 		uid     int64
 		allowed bool
+		want    int
 	}{
 		// Management is the owner's alone. A friend, a creator who is not the
-		// owner, and a stranger all lose the old agent/creator grants (§5 #5).
-		{"owner", 7, true},
-		{"creator", 8, false},
-		{"friend", 9, false},
-		// A bot acts for its owner, so the publishing bot reaches the same owner.
-		{"publishing bot", 42, true},
-		{"stranger", 99, false},
+		// owner, and a stranger all lose the old agent/creator grants (§5 #5),
+		// and hear nothing about the artifact they cannot manage.
+		{"owner", 7, true, http.StatusOK},
+		{"creator", 8, false, http.StatusNotFound},
+		{"friend", 9, false, http.StatusNotFound},
+		// The publishing Agent is not the person behind the artifact, so its own
+		// token manages nothing: the owner edits through their own session.
+		{"publishing bot", 42, false, http.StatusForbidden},
+		{"stranger", 99, false, http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := newArtifactAppsGateway(t)
@@ -130,10 +133,7 @@ func TestArtifactAppMetadataPermissionsAndSharedRead(t *testing.T) {
 			handler.SetStore(db)
 			response := httptest.NewRecorder()
 			handler.HandleApps(response, artifactAppsRequest(tc.uid, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Shared title","description":"Shared description","icon_url":"/uploads/app.png","creator_uid":99,"agent":"99","publicKey":"stolen"}`))
-			want := http.StatusNotFound
-			if tc.allowed {
-				want = http.StatusOK
-			}
+			want := tc.want
 			if response.Code != want {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 			}

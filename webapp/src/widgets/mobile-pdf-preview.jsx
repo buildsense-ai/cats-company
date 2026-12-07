@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import pdfWorkerURL from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import LoadingState from './loading-state';
@@ -63,7 +63,7 @@ function pageTextFromContent(textContent) {
     .trim();
 }
 
-async function loadPdfJs() {
+export async function loadPdfJs() {
   if (!pdfJsPromise) {
     pdfJsPromise = import('pdfjs-dist/legacy/build/pdf.mjs').then((pdfjs) => {
       pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerURL;
@@ -200,7 +200,7 @@ function pdfPageAt(pages, offset) {
 const DEFAULT_PDF_PAGE = { width: 612, height: 792 };
 const INITIAL_PAGE_RANGE = { first: 1, active: 1, last: 1 };
 
-export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocument, annotationMode = false }) {
+function MobilePdfPreviewComponent({ url, loadDocument = defaultLoadDocument, annotationMode = false }) {
   const pagesRef = useRef(null);
   const viewportRef = useRef(null);
   const pointersRef = useRef(new Map());
@@ -520,3 +520,6 @@ export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocume
     </section>
   );
 }
+
+const MobilePdfPreview = memo(MobilePdfPreviewComponent);
+export default MobilePdfPreview;

@@ -120,7 +120,7 @@ import {
   postAuthenticationPathFromSearch,
 } from '../utils/auth-routes';
 import { COMPUTE_CONFIRM_PATH } from './compute-confirm-retired';
-import { ArrowLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, Users } from 'lucide-react';
+import { ArrowLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, UserRound, Users } from 'lucide-react';
 import { AppsGrid, Laptop, MoreHorizontal, Package, Plus, Search, Settings, SidebarClose, SidebarOpen } from '../widgets/desktop-icons';
 import './workspace-styles';
 import CloudArtifactsPreview from '../dev/cloud-artifacts-preview';
@@ -135,6 +135,8 @@ const MobileUploadView = lazy(() => import('./mobile-upload-view'));
 const ComputeConfirmRetired = lazy(() => import('./compute-confirm-retired'));
 const SkillHubView = lazy(() => import('./skillhub-view'));
 const AppsView = lazy(() => import('./apps-view'));
+const loadPersonalWorkbench = () => import('./personal-workbench-app');
+const PersonalWorkbenchApp = lazy(loadPersonalWorkbench);
 const GroupSettings = lazy(() => import('../widgets/group-settings'));
 const WorkflowRichMediaDemo = lazy(() => import('./workflow-rich-media-demo'));
 const WorkspaceOnboardingCard = lazy(() => import('../widgets/workspace-onboarding-card'));
@@ -389,6 +391,24 @@ export default function TinodeWeb({ location = window.location } = {}) {
   return <TinodeWebApp location={location} />;
 }
 
+function relayReportPathFromLocation(pathname, search) {
+  if (pathname !== '/') return null;
+  const params = new URLSearchParams(search);
+  if (params.get('relay_report') !== '1') return null;
+  const view = params.get('beta_view');
+  if (view !== 'overview' && view !== 'orders') return null;
+
+  const query = new URLSearchParams({ beta_view: view });
+  const filters = view === 'overview'
+    ? ['from_day', 'to_day', 'channel', 'metric']
+    : ['from_day', 'to_day', 'kind'];
+  for (const filter of filters) {
+    const value = params.get(filter);
+    if (value) query.set(filter, value);
+  }
+  return `/local/pricing-analytics?${query}`;
+}
+
 function TinodeWebApp({ location }) {
   const feedback = useFeedback();
   const { pathname = '/', search = '', hash = '' } = location;
@@ -403,6 +423,7 @@ function TinodeWebApp({ location }) {
   const channelAccountLink = pathname === '/channel-account-link';
   const requestedOpen = new URLSearchParams(search).get('open') || '';
   const downloadLinkKey = requestedOpen === 'download' ? `${pathname}?${search}#${hash}` : '';
+  const relayReportPath = relayReportPathFromLocation(pathname, search);
   const [user, setUser] = useState(() => getInitialUser());
   const [wikiMemoryViewer, setWikiMemoryViewer] = useState(null);
   const viewerUid = user?.uid;
@@ -422,7 +443,12 @@ function TinodeWebApp({ location }) {
   const [sessionRestoreError, setSessionRestoreError] = useState('');
   const [sessionRestoreAttempt, setSessionRestoreAttempt] = useState(0);
   const [activeTab, setActiveTab] = useState(TABS.CHATS);
-  const [activeView, setActiveView] = useState('chats');
+  const [activeView, setActiveView] = useState(() => {
+    const params = new URLSearchParams(search);
+    if (/^[a-z][a-z0-9_-]{0,47}$/.test(params.get('app_review') || '')) return 'apps';
+    return import.meta.env.DEV && import.meta.env.MODE === 'first-visit'
+      && params.get('personal_home_preview') === '1' ? 'personal-home' : 'chats';
+  });
   const libraryOpen = activeView === 'apps' || activeView === 'skillhub';
   const betaLibrarySurface = libraryOpen ? (activeView === 'apps' ? 'apps' : 'skills') : null;
   useBetaOpsPage(betaLibrarySurface, viewerUid);
@@ -615,13 +641,16 @@ function TinodeWebApp({ location }) {
   const [showRelayModal, setShowRelayModal] = useState(false);
   const [openRelayPlanChooser, setOpenRelayPlanChooser] = useState(false);
   const [relayLinkHandled, setRelayLinkHandled] = useState(false);
-  const [relayAdminAllowed, setRelayAdminAllowed] = useState(false);
-  const [relayAdminOpen, setRelayAdminOpen] = useState(false);
+  const relayAdminRevision = viewerUid && getToken() ? getAuthRevision() : null;
+  const [relayAdminAccess, setRelayAdminAccess] = useState(null);
+  const relayAdminAllowed = relayAdminRevision !== null
+    && relayAdminAccess?.uid === viewerUid && relayAdminAccess?.revision === relayAdminRevision;
+  const [relayAdminPath, setRelayAdminPath] = useState(null);
+  const handledRelayReportPath = useRef(null);
   const [serviceAgentsAllowed, setServiceAgentsAllowed] = useState(false);
   const [serviceAgentsOpen, setServiceAgentsOpen] = useState(false);
   const recoveredProfileRef = useRef(null);
-  const showAutomaticWorkspaceOnboarding = activeView !== 'skillhub'
-    && activeView !== 'apps'
+  const showAutomaticWorkspaceOnboarding = activeView === 'chats'
     && !downloadLinkPending
     && !showDesktopConnectModal
     && !showRelayModal
@@ -691,13 +720,29 @@ function TinodeWebApp({ location }) {
   }, [hash, pathname, search, user]);
 
   useEffect(() => {
+    if (relayAdminRevision === null) return undefined;
+    const token = getToken();
     let cancelled = false;
-    if (!user) return undefined;
+    // The access response issues the scoped cookie the iframe needs.
     api.getRelayAdminAccess()
-      .then((res) => { if (!cancelled) setRelayAdminAllowed(Boolean(res?.allowed)); })
+      .then((res) => {
+        if (!cancelled && isCurrentAuthSession(token, relayAdminRevision)) {
+          setRelayAdminAccess(res?.allowed === true ? { uid: viewerUid, revision: relayAdminRevision } : null);
+        }
+      })
       .catch(() => { /* non-whitelisted users just see no button */ });
     return () => { cancelled = true; };
-  }, [user?.uid]);
+  }, [relayAdminRevision, viewerUid]);
+
+  useEffect(() => {
+    if (!relayAdminAllowed || !relayReportPath) {
+      handledRelayReportPath.current = null;
+      return;
+    }
+    if (handledRelayReportPath.current === relayReportPath) return;
+    handledRelayReportPath.current = relayReportPath;
+    setRelayAdminPath(relayReportPath);
+  }, [relayAdminAllowed, relayReportPath]);
 
   // Agent 工具内测门（2026-10-16）：仅白名单 uid 可见入口（服务端静默判定）。
   useEffect(() => {
@@ -728,11 +773,20 @@ function TinodeWebApp({ location }) {
   const [isSidebarResizing, setIsSidebarResizing] = useState(false);
   const [manuallyOpenedSidebar, setMobileSidebarOpen] = useState(false);
   const [libraryGuideTarget, setLibraryGuideTarget] = useState(null);
+  const [personalHomeGuideTarget, setPersonalHomeGuideTarget] = useState(null);
   const [deviceGuideTarget, setDeviceGuideTarget] = useState(null);
   const [guideEntry, setGuideEntry] = useState(null);
-  const revealLibraryDrawer = guideEntry === 'library' && sidebarViewportWidth <= 768;
-  const mobileSidebarOpen = manuallyOpenedSidebar || revealLibraryDrawer;
-  const appSidebarCollapsed = savedSidebarCollapsed && !revealLibraryDrawer;
+  const [guidedPersonalHome, setGuidedPersonalHome] = useState(false);
+  const openPersonalHome = () => {
+    setGuidedPersonalHome(guideEntry === 'personal-home');
+    setShowProfilePopover(false);
+    setShowProfileEditor(false);
+    setMobileSidebarOpen(false);
+    setActiveView('personal-home');
+  };
+  const revealGuideDrawer = (guideEntry === 'library' || guideEntry === 'personal-home') && sidebarViewportWidth <= 768;
+  const mobileSidebarOpen = manuallyOpenedSidebar || revealGuideDrawer;
+  const appSidebarCollapsed = savedSidebarCollapsed && !revealGuideDrawer;
   const [newTaskRequest, setNewTaskRequest] = useState(0);
   const [theme, setTheme] = useState(() => (
     DEV_THEME_PREVIEW || normalizeTheme(readStorageValue(THEME_STORAGE_KEY))
@@ -1187,6 +1241,7 @@ function TinodeWebApp({ location }) {
     setCloudArtifactsRequest(null);
     setStandaloneCloudArtifactsRequest(null);
     setStandaloneCloudArtifactsTab('active');
+    setRelayAdminPath(null);
     setShowWorkspaceOnboardingReplay(false);
     setWorkspaceOnboardingDismissedInSession(false);
     composerDraftStoreRef.current?.clearPersisted?.();
@@ -1591,12 +1646,23 @@ function TinodeWebApp({ location }) {
     });
   }, []);
 
-  const activateResolvedTopic = useCallback((nextTopic) => {
+  const initialAgentReplyRef = useRef(null);
+  const activateResolvedTopic = useCallback((nextTopic, initialReply) => {
     if (!nextTopic?.topicId) return;
+    initialAgentReplyRef.current = initialReply?.agentUid && initialReply?.messageId
+      ? { ...initialReply, topicId: nextTopic.topicId } : null;
     setTaskDraft(null);
     setEmptyTaskSelectedAgent(null);
     setActiveTopic(nextTopic);
   }, [setActiveTopic]);
+  const takeInitialAgentReply = useCallback((topicId) => {
+    const reply = initialAgentReplyRef.current;
+    // Both development mount effects can read the same handoff before it expires.
+    if (reply) queueMicrotask(() => {
+      if (initialAgentReplyRef.current === reply) initialAgentReplyRef.current = null;
+    });
+    return reply?.topicId === topicId ? reply : null;
+  }, []);
 
   const startPublicationRepair = useCallback(async ({ agent, entryRequestId, isCurrent }) => {
     const created = await createPublicationRepairTopic({ agent, entryRequestId, userUid: user?.uid, isCurrent });
@@ -1906,6 +1972,17 @@ function TinodeWebApp({ location }) {
     setMobileSidebarOpen(false);
   }, [setActiveTopic]);
 
+  const openPersonalHomeTopic = (topic, location) => {
+    activateResolvedTopic(topic);
+    setActiveView('chats');
+    setMessageLocationRequest(location ? {
+      topicId: topic.topicId,
+      messageId: location.messageId,
+      requestId: ++messageLocationSequenceRef.current,
+      origin: 'personal-home',
+    } : null);
+  };
+
   if ((channelDeviceLink || channelAccountLink) && user) {
     const params = new URLSearchParams(window.location.search);
     return (
@@ -1963,7 +2040,7 @@ function TinodeWebApp({ location }) {
       onNewTask={() => setNewTaskRequest((request) => request + 1)}
       onRenameTitle={activeTopic ? handleRenameActiveTopic : undefined}
       relayAdminAllowed={relayAdminAllowed}
-      onOpenRelayAdmin={() => setRelayAdminOpen(true)}
+      onOpenRelayAdmin={() => setRelayAdminPath((path) => path ?? '/local/usage-admin')}
       onOpenServiceAgents={serviceAgentsAllowed ? () => setServiceAgentsOpen(true) : undefined}
       conversationActions={conversationActions}
     />
@@ -2049,7 +2126,7 @@ function TinodeWebApp({ location }) {
             user={user}
             onlineUsers={onlineUsers}
             compact={appSidebarCollapsed}
-            additionalSidebarTools={(
+            additionalSidebarTools={<>
               <LibrarySidebarButton
                 buttonRef={setLibraryGuideTarget}
                 active={libraryOpen}
@@ -2065,7 +2142,16 @@ function TinodeWebApp({ location }) {
                   else setMobileSidebarOpen(false);
                 }}
               />
-            )}
+              <button type="button" ref={setPersonalHomeGuideTarget}
+                className={`cc-sidebar-primary cc-sidebar-personal-home-entry${activeView === 'personal-home' ? ' active' : ''}`}
+                aria-label="个人工作台" aria-current={activeView === 'personal-home' ? 'page' : undefined}
+                title="个人工作台" onPointerEnter={event => {
+                  if (event.pointerType !== 'touch') void loadPersonalWorkbench().catch(() => {});
+                }} onFocus={() => void loadPersonalWorkbench().catch(() => {})} onClick={openPersonalHome}>
+                <UserRound size={17} aria-hidden="true" />
+                <span>个人工作台</span>
+              </button>
+            </>}
             onManageGroup={openCollaborationManagement}
           />
         </div>
@@ -2150,7 +2236,16 @@ function TinodeWebApp({ location }) {
         <div className="v3-main-body">
           {/* A view owns its loading handoff; navigation must retire that region. */}
           <div key={libraryOpen ? 'library' : activeView} data-loading-region="" className="v3-main-content">
-            {libraryOpen ? (
+            {activeView === 'personal-home' ? (
+              <Suspense fallback={<SecondaryViewLoading label="正在打开工作台" kind="apps" />}>
+                <PersonalWorkbenchApp key={user.uid} user={user}
+                  guidedVisit={guidedPersonalHome}
+                  onResolveAgent={resolveAgentTopic}
+                  onOpenTopic={openPersonalHomeTopic}
+                  onOpenProfile={() => setShowProfileEditor(true)}
+                  onAddAssistant={() => window.dispatchEvent(new Event('cc:open-add-assistant'))} />
+              </Suspense>
+            ) : libraryOpen ? (
               <section className="cc-library-workspace" aria-labelledby="cc-library-title" onClickCapture={(event) => {
                 const tab = event.target.closest?.('[role="tab"]')?.id;
                 const surface = tab === 'cc-library-apps-tab' ? 'apps' : tab === 'cc-library-skills-tab' ? 'skills' : betaLibrarySurface;
@@ -2234,6 +2329,7 @@ function TinodeWebApp({ location }) {
                 onOpenDesktopConnect={() => openDesktopModal('connect')}
                 onResolveAgentTopic={resolveAgentTopic}
                 onActivateTopic={activateResolvedTopic}
+                takeInitialAgentReply={takeInitialAgentReply}
                 cloudArtifactsRequest={cloudArtifactsRequest}
                 onCloudArtifactsRequestConsumed={consumeCloudArtifactsRequest}
                 messageLocationRequest={messageLocationRequest}
@@ -2251,6 +2347,7 @@ function TinodeWebApp({ location }) {
                     allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
                       && !showDesktopConnectModal && !showRelayModal && !showProfileEditor}
                     libraryGuideTarget={libraryGuideTarget}
+                    personalHomeGuideTarget={personalHomeGuideTarget}
                     deviceGuideTarget={deviceGuideTarget}
                     setGuideEntry={setGuideEntry}
                     user={user}
@@ -2293,9 +2390,9 @@ function TinodeWebApp({ location }) {
               </div>
             )}
           </div>
-          {relayAdminAllowed && relayAdminOpen && (
+          {relayAdminAllowed && relayAdminPath && (
             <Suspense fallback={<SecondaryViewLoading label="用量管理" />}>
-              <RelayAdminPanel onClose={() => setRelayAdminOpen(false)} />
+              <RelayAdminPanel path={relayAdminPath} onClose={() => setRelayAdminPath(null)} />
             </Suspense>
           )}
           {serviceAgentsAllowed && serviceAgentsOpen && (
@@ -2648,6 +2745,7 @@ function NoActiveTask({
   user,
   allowFirstVisitHint,
   libraryGuideTarget,
+  personalHomeGuideTarget,
   deviceGuideTarget,
   setGuideEntry,
   initialAgent,
@@ -2679,6 +2777,7 @@ function NoActiveTask({
         {guideProgress && (initialAgent?.relation === 'owner' || initialAgent?.is_owner || guideProgress.startsWith('manual:')) &&
           <Suspense fallback={null}><FirstVisitSettings key={user.uid} agent={initialAgent} userId={user.uid}
             allowHint={allowFirstVisitHint} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry}
+            personalHomeGuideTarget={personalHomeGuideTarget}
             onUseExample={prompt => {
               if (readComposerInputDraft(composerDraftStore, draftKey)) return;
               writeComposerInputDraft(composerDraftStore, draftKey, prompt);

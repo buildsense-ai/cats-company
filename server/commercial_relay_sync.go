@@ -648,7 +648,7 @@ func (s *CommercialRelaySyncer) SyncUID(ctx context.Context, uid int64) ([]comme
 			}
 		}
 	}
-	summary = commercialRelaySummaryWithGPT62(ctx, s.modelCatalog, summary)
+	summary = commercialRelaySummaryWithRestrictedModels(ctx, s.modelCatalog, summary)
 	trialChanged := relayUser.Limits.FreeTerraTrial != nil && relayUser.Limits.FreeTerraTrial.Enabled != trialEnabled
 	s.logMissingRelayModels(uid, commercialRelayMissingRequiredModels(summary, relayUser, managed))
 	updates, nextManaged := commercialRelayManagedPlan(uid, summary, relayUser, managed)
@@ -741,27 +741,29 @@ func (s *CommercialRelaySyncer) SyncUID(ctx context.Context, uid int64) ([]comme
 }
 
 // Adjust the model-specific sync input, not the shared pool or its usage window.
-func commercialRelaySummaryWithGPT62(ctx context.Context, catalog *CommercialModelCatalog, summary *types.CommercialSummary) *types.CommercialSummary {
+func commercialRelaySummaryWithRestrictedModels(ctx context.Context, catalog *CommercialModelCatalog, summary *types.CommercialSummary) *types.CommercialSummary {
 	if summary == nil {
 		return nil
 	}
-	var hasGPT62 bool
+	var hasRestricted bool
 	for model := range summary.TotalsByModel {
-		hasGPT62 = hasGPT62 || types.IsGPT62Sol(model)
+		hasRestricted = hasRestricted || types.RestrictedLegacyModel(model) != ""
 	}
-	if !hasGPT62 {
+	if !hasRestricted {
 		return summary
 	}
 	filtered := *summary
 	filtered.TotalCNY = commercialRelaySharedLimit(summary)
 	filtered.TotalsByModel = make(map[string]float64, len(summary.TotalsByModel))
+	now := time.Now()
 	for model, amount := range summary.TotalsByModel {
-		if !types.IsGPT62Sol(model) {
+		if target := types.RestrictedLegacyModel(model); target == "" {
 			filtered.TotalsByModel[model] = amount
+		} else if model == target {
+			if quota := restrictedLegacyQuota(summary, target, now); quota > 0 && catalog.RestrictedLegacyModelEnabled(ctx, target) {
+				filtered.TotalsByModel[target] = quota
+			}
 		}
-	}
-	if amount := gpt62LegacyQuota(summary, time.Now()); amount > 0 && gpt62CatalogEnabled(ctx, catalog) {
-		filtered.TotalsByModel[types.GPT62Sol] = amount
 	}
 	return &filtered
 }
@@ -1113,7 +1115,7 @@ func commercialRelayBaseline(relayUser *commercialRelayUsageUser) (string, map[s
 	if relayUser != nil {
 		for _, limit := range relayUser.Limits.ModelLimits {
 			model := strings.TrimSpace(limit.Model)
-			if model == "" || model == "*" || types.IsGPT62Sol(model) || limit.Budget.MaxLimit <= commercialRelayBlockedLimit {
+			if model == "" || model == "*" || types.RestrictedLegacyModel(model) != "" || limit.Budget.MaxLimit <= commercialRelayBlockedLimit {
 				continue
 			}
 			if hasScopes && !allowed[normalizeRelayModelName(model)] {

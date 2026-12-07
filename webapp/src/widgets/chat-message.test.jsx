@@ -2124,28 +2124,38 @@ describe('ChatMessage rich file rendering', () => {
     },
   );
 
-  it('keeps one liquid reply surface from waiting through streaming and final delivery', async () => {
+  it('shows thinking under the assistant name, then keeps one liquid surface for the reply', async () => {
     const advance = controlReplyFrames();
     document.documentElement.dataset.theme = 'liquid';
     const render = (message, replyPending) => root.render(<ChatMessage message={message} replyPending={replyPending}
       isSelf={false} senderIsBot senderName="CatsCo" onRegenerate={() => {}} />);
     await act(async () => render({ id: 'waiting', content: '' }, 'waiting'));
-    const surface = container.querySelector('.v3-message-text');
-    expect(surface.querySelectorAll('.cc-working-dots i')).toHaveLength(3);
-    expect(container.querySelector('.v3-message-footer')).toBeNull();
+    const identity = container.querySelector('.cc-execution-identity-labels');
+    expect(identity.querySelector('.v3-msg-name').textContent).toBe('CatsCo');
+    const status = identity.querySelector('.v3-working-status[role="status"]');
+    expect(status.textContent).toBe('正在思考');
+    expect(status.querySelectorAll('.cc-agent-reply-dots > span')).toHaveLength(5);
+    expect(container.querySelector('.v3-message-content')?.getAttribute('aria-hidden')).toBe('true');
+    expect(container.querySelector('.v3-message-actions')).toBeNull();
     await act(async () => render({ id: 'stream:1', content: '公司已填好。', _streaming: true }));
-    expect(container.querySelector('.v3-message-text')).toBe(surface);
-    expect(container.querySelector('.cc-working-dots')).toBeNull();
+    const surface = container.querySelector('.v3-message-text');
+    expect(container.querySelector('.cc-execution-identity-labels')).toBe(identity);
+    expect(container.querySelector('.v3-working-status')).toBe(status);
+    expect(status.getAttribute('aria-hidden')).toBe('true');
+    expect(container.querySelector('.cc-agent-reply-dots')).toBeNull();
     expect(container.querySelector('.oc-streaming-cursor')).toBeNull();
     expect(surface.textContent).toBe('');
     await act(async () => render({ id: 'stream:1', content: '公司已填好。手机号留空。', _streaming: true }));
     expect(container.querySelector('.v3-message-text')).toBe(surface);
     expect(surface.textContent).toBe('');
-    expect(container.querySelector('.v3-message-footer')).toBeNull();
+    expect(container.querySelector('.v3-message-actions')).toBeNull();
     await act(async () => render({ id: 44, content: '公司已填好。手机号留空。' }));
     expect(container.querySelector('.v3-message-text')).toBe(surface);
+    expect(container.querySelector('.cc-execution-identity-labels')).toBe(identity);
+    expect(container.querySelector('.v3-working-status')).toBe(status);
+    expect(status.textContent).toBe('已完成');
     expect(surface.textContent).toBe('');
-    expect(container.querySelector('.v3-message-footer')).toBeNull();
+    expect(container.querySelector('.v3-message-actions')).toBeNull();
     await advance(25);
     expect(surface.textContent).toBe('公司已填好。手机号留空。');
     expect(container.querySelector('.cc-reply-new-text')).toBeNull();
@@ -2169,14 +2179,30 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelector('.oc-markdown').textContent).toBe('**先核对资料**，手机号留空。');
   });
 
-  it('retains the streaming cursor and actions outside liquid light', async () => {
+  it('keeps the Agent avatar static and defers its actions outside liquid light during streaming', async () => {
     document.documentElement.dataset.theme = 'liquid';
     document.documentElement.dataset.liquidVariant = 'green';
     await act(async () => root.render(<ChatMessage message={{ id: 46, content: '正在回复', _streaming: true }}
       isSelf={false} senderIsBot senderName="CatsCo" />));
-    expect(container.querySelector('.oc-streaming-cursor')).not.toBeNull();
-    expect(container.querySelector('.v3-message-footer')).not.toBeNull();
+    expect(container.querySelector('.oc-streaming-cursor')).toBeNull();
+    expect(container.querySelector('.v3-message-actions')).toBeNull();
+    expect(container.querySelector('.v3-message').classList.contains('is-working')).toBe(false);
     expect(container.querySelector('.cc-reply-new-text')).toBeNull();
+  });
+
+  it('keeps the live header in place when the final reply adds a quote and a file', async () => {
+    const render = (message, replyPending) => root.render(<ChatMessage message={message} replyPending={replyPending}
+      replyArriving={!replyPending} isSelf={false} senderIsBot senderName="CatsCo" />);
+    await act(async () => render({ id: 'waiting', content: '' }, 'waiting'));
+    const identity = container.querySelector('.cc-execution-identity');
+    await act(async () => render({ id: 46, content: '', reply_to: 30, content_blocks: [
+      { type: 'file', payload: { name: '报告.pdf', url: '/uploads/files/report.pdf' } },
+    ] }));
+    expect(container.querySelector('.cc-execution-identity')).toBe(identity);
+    expect(identity.querySelector('.v3-working-status').textContent).toBe('已完成');
+    const quote = container.querySelector('.v3-inline-reply');
+    expect(quote.previousElementSibling.contains(identity)).toBe(true);
+    expect(container.querySelector('.v3-message-content').textContent).toContain('报告.pdf');
   });
 
   it('does not show a second typing indicator beside a streaming process bubble', async () => {

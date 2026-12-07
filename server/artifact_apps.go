@@ -93,13 +93,14 @@ type artifactAppRequest struct {
 // existed leaves them empty — a legacy entry whose owner the platform recorded
 // separately, and which the gateway serves as public.
 type artifactApp struct {
-	CreatorUID  int64  `json:"creator_uid,omitempty"`
-	Description string `json:"description"`
-	IconURL     string `json:"icon_url"`
-	CanManage   bool   `json:"can_manage"`
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Agent       string `json:"agent"`
+	CanManageAnnotations bool   `json:"can_manage_annotations,omitempty"`
+	CreatorUID           int64  `json:"creator_uid,omitempty"`
+	Description          string `json:"description"`
+	IconURL              string `json:"icon_url"`
+	CanManage            bool   `json:"can_manage"`
+	ID                   string `json:"id"`
+	Title                string `json:"title"`
+	Agent                string `json:"agent"`
 	// AgentName and CreatorName are the label under the title: the Agent that
 	// published the application and the person who asked for it. They are
 	// resolved only when the caller asks (`names=1`), because the same list backs
@@ -326,7 +327,7 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	decorated := []artifactApp{registration.artifactApp}
-	if failure := h.decorateApps(r.Context(), owner, owner, decorated); failure != nil {
+	if failure := h.decorateApps(r.Context(), uid, owner, decorated); failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
@@ -414,7 +415,7 @@ func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request)
 		}
 		apps = visible
 	}
-	if failure := h.decorateApps(r.Context(), owner, targetOwner, apps); failure != nil {
+	if failure := h.decorateApps(r.Context(), uid, targetOwner, apps); failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
@@ -445,7 +446,7 @@ func (h *ArtifactAppsHandler) handleGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	apps := []artifactApp{app}
-	if failure := h.decorateApps(r.Context(), owner, owner, apps); failure != nil {
+	if failure := h.decorateApps(r.Context(), uid, owner, apps); failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
@@ -470,7 +471,8 @@ func (h *ArtifactAppsHandler) handleDelete(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if _, failure := h.ownedApp(r.Context(), owner, id); failure != nil {
+	app, failure := h.ownedApp(r.Context(), owner, id)
+	if failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
@@ -490,6 +492,15 @@ func (h *ArtifactAppsHandler) handleDelete(w http.ResponseWriter, r *http.Reques
 	if err := json.Unmarshal(responseBody, &removed); err != nil {
 		writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_gateway_unavailable"})
 		return
+	}
+	if access, ok := h.db.(store.ArtifactAnnotationAccessStore); ok {
+		// The rows belong to the Agent that published the application, which is
+		// not necessarily the caller: the owner deletes through their own session.
+		publisher, _ := strconv.ParseInt(strings.TrimSpace(app.Agent), 10, 64)
+		if err := access.DeleteArtifactAnnotationAccess(r.Context(), id, publisher); err != nil {
+			writeArtifactAppsFailure(w, appMetadataFailure())
+			return
+		}
 	}
 	if metadata, ok := h.db.(store.ArtifactAppMetadataStore); ok {
 		if err := metadata.DeleteArtifactAppMetadata(r.Context(), owner, id); err != nil {

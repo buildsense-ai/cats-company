@@ -4,6 +4,7 @@ import { Simulate } from 'react-dom/test-utils';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  getArtifactAnnotationAccess: vi.fn(),
   getMyBots: vi.fn(),
   listArtifactApps: vi.fn(),
   requestArtifactLaunch: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../api', () => ({
   api: mocks,
+  getAuthRevision: () => 1,
 }));
 
 import AppsView, { isNewApplication } from './apps-view';
@@ -51,6 +53,7 @@ describe('AppsView', () => {
     mocks.requestArtifactLaunch.mockResolvedValue({
       launch_url: 'https://artifact.catsco.cc/_launch/saturday-demo?code=one-time',
     });
+    mocks.getArtifactAnnotationAccess.mockResolvedValue({ status: 'none' });
   });
 
   afterEach(() => {

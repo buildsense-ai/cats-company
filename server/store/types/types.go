@@ -450,8 +450,22 @@ type CommercialSummary struct {
 	TokenQuotaDuration string `json:"token_quota_duration,omitempty"`
 }
 
-// GPT62Sol is reserved for the explicitly supported legacy packages.
-const GPT62Sol = "gpt-6.2-sol"
+const (
+	GPT62Sol  = "gpt-6.2-sol"
+	MiniMaxM4 = "MiniMax-M4"
+)
+
+// RestrictedLegacyModel identifies models limited to the three older plans.
+func RestrictedLegacyModel(model string) string {
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case GPT62Sol:
+		return GPT62Sol
+	case "minimax-m4":
+		return MiniMaxM4
+	default:
+		return ""
+	}
+}
 
 func IsGPT62Sol(model string) bool {
 	return strings.EqualFold(strings.TrimSpace(model), GPT62Sol)
@@ -467,16 +481,20 @@ func GPT62SolLegacyPlan(slug string) bool {
 }
 
 func GPT62SolInternalOnly(sellable, internal []string, known bool) bool {
-	if !known {
+	return RestrictedLegacyModelInternalOnly(GPT62Sol, sellable, internal, known)
+}
+
+func RestrictedLegacyModelInternalOnly(target string, sellable, internal []string, known bool) bool {
+	if target = RestrictedLegacyModel(target); !known || target == "" {
 		return false
 	}
 	for _, model := range sellable {
-		if IsGPT62Sol(model) {
+		if RestrictedLegacyModel(model) == target {
 			return false
 		}
 	}
 	for _, model := range internal {
-		if model == GPT62Sol {
+		if model == target {
 			return true
 		}
 	}
@@ -1476,7 +1494,12 @@ const (
 	GroupKindStandard       = "standard"
 	GroupKindAgentTask      = "agent_task"
 	GroupKindChannelManaged = "channel_managed"
+	GroupKindArtifactReview = "artifact_review"
 )
+
+func IsManagedGroupKind(kind string) bool {
+	return kind == GroupKindChannelManaged || kind == GroupKindArtifactReview
+}
 
 // GroupMember represents a member of a group.
 type GroupMember struct {

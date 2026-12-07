@@ -361,7 +361,7 @@ func (h *BotDefinitionHandler) HandleRuntimeDefinition(w http.ResponseWriter, r 
 		return
 	}
 	if record != nil && record.Exists {
-		if model, ok := botDefinitionModelForResponse(record); ok && strings.EqualFold(strings.TrimSpace(model.Kind), botModelKindCatalog) && types.IsGPT62Sol(model.ModelID) && h.modelConfig.writeGPT62RuntimeDenial(w, r, ownerUID) {
+		if model, ok := botDefinitionModelForResponse(record); ok && strings.EqualFold(strings.TrimSpace(model.Kind), botModelKindCatalog) && types.RestrictedLegacyModel(model.ModelID) != "" && h.modelConfig.writeRestrictedModelRuntimeDenial(w, r, ownerUID, model.ModelID) {
 			return
 		}
 	}
@@ -642,13 +642,11 @@ func (h *BotDefinitionHandler) definitionResponse(
 }
 
 func catalogRuntimeDescriptorForModel(modelID string) *botModelRuntimeDescriptor {
-	normalized := strings.ToLower(strings.TrimSpace(resolveLegacyCatalogModelID(modelID)))
-	for _, model := range botModelCatalog {
-		if strings.ToLower(strings.TrimSpace(model.ID)) == normalized {
-			return catalogRuntimeDescriptor(model)
-		}
+	model, ok := findBotModelCatalogItem(modelID)
+	if !ok {
+		return nil
 	}
-	return nil
+	return catalogRuntimeDescriptor(model)
 }
 
 // Historical local handoffs can exist as an empty canonical model with a

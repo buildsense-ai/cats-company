@@ -18,6 +18,7 @@ export default function CustomSelect({
   className = '',
   density = 'default',
   disabled = false,
+  iconOnly = false,
   listboxAriaLabel,
   menuClassName = '',
   menuMinWidth = 0,
@@ -201,8 +202,9 @@ export default function CustomSelect({
     const maxHeight = Math.min(MAX_OPTIONS_HEIGHT, availableHeight);
     const renderedHeight = Math.min(list.scrollHeight || estimatedHeight, maxHeight);
     const width = Math.min(Math.max(triggerRect.width, menuMinWidth), viewportWidth - (VIEWPORT_GUTTER * 2));
+    const anchorLeft = iconOnly ? triggerRect.right - width : triggerRect.left;
     const left = Math.min(
-      Math.max(triggerRect.left, VIEWPORT_GUTTER),
+      Math.max(anchorLeft, VIEWPORT_GUTTER),
       viewportWidth - VIEWPORT_GUTTER - width,
     );
     const top = opensAbove
@@ -221,7 +223,7 @@ export default function CustomSelect({
       visibility: 'visible',
       width,
     });
-  }, [density, menuMinWidth, open, options.length, placement]);
+  }, [density, iconOnly, menuMinWidth, open, options.length, placement]);
 
   useLayoutEffect(() => {
     if (!open) return undefined;
@@ -320,7 +322,7 @@ export default function CustomSelect({
         onClick={() => open ? closeList() : openList()}
         onKeyDown={handleTriggerKeyDown}
       >
-        <span>{selectedOption?.label}</span>
+        {!iconOnly && <span>{selectedOption?.label}</span>}
         <ChevronDown className="v3-custom-model-select-chevron" size={16} aria-hidden="true" />
       </button>
       {optionList}

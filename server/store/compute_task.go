@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -86,7 +87,7 @@ type ComputeTaskSpec struct {
 	LogicalCPUs               int                  `json:"logical_cpus" jsonschema:"每节点最低逻辑 CPU 数，必须为正数"`
 	MemoryMiB                 int                  `json:"memory_mib" jsonschema:"每节点最低内存 MiB，必须为正数"`
 	WallSeconds               int                  `json:"wall_seconds" jsonschema:"按实际任务填写的 Slurm 作业最长运行秒数，必须为正数且是整分钟"`
-	MaxResourceSecondsPerNode int                  `json:"max_resource_seconds_per_node" jsonschema:"平台按 wall_seconds 自动推导的每节点计费上限，从实际观察到节点资源开始计算"`
+	MaxResourceSecondsPerNode int                  `json:"max_resource_seconds_per_node" jsonschema:"平台按 wall_seconds 自动推导的每节点计费秒数上限，按作业实际运行秒数结算"`
 	Workload                  *ComputeTaskWorkload `json:"workload,omitempty" jsonschema:"可选；缺省时执行内置 CPU 验收作业"`
 }
 
@@ -193,6 +194,48 @@ func (p ComputeTaskProgress) Normalized() ComputeTaskProgress {
 	return p
 }
 
+// PublicView selects caller-facing job progress for status and delivery.
+func (p ComputeTaskProgress) PublicView() ComputeTaskProgress {
+	problem := p.publicProblem()
+	return ComputeTaskProgress{
+		Phase: p.Phase, SlurmJobID: p.SlurmJobID, SlurmState: p.SlurmState,
+		SlurmExitCode: p.SlurmExitCode, SlurmElapsed: p.SlurmElapsed,
+		SlurmAllocatedCPUs: p.SlurmAllocatedCPUs, SlurmRequestedMem: p.SlurmRequestedMem,
+		SlurmDoneAt: p.SlurmDoneAt, ReleasedAt: p.ReleasedAt, SettledAt: p.SettledAt,
+		Problem: problem, Output: p.Output,
+	}
+}
+
+var publicSlurmExitProblem = regexp.MustCompile(`^Slurm ended in [A-Z_]+ with exit code [0-9]+:[0-9]+$`)
+
+func (p ComputeTaskProgress) publicProblem() string {
+	if p.Phase == "reconcile" {
+		return "正在核对作业或资源回收状态。"
+	}
+	switch p.Problem {
+	case "":
+		return ""
+	case "queue timeout: capacity did not free before the queue deadline":
+		return "排队超时，未能在截止前分配节点。"
+	case "Slurm found no submitted job after the recovery window":
+		return "已核实作业未提交。"
+	case "Slurm elapsed time exceeded the quoted wall limit":
+		return "作业运行时间超过报价时限。"
+	case "provider explicitly rejected queue creation", "expansion was unconfirmed and the task queue stayed empty", "capacity expansion did not provision a node":
+		return "未能为作业分配所需的节点。"
+	case "排队超时，未能在截止前分配节点。", "已核实作业未提交。", "作业运行时间超过报价时限。",
+		"未能为作业分配所需的节点。", "正在等待可用的集群资源。", "作业或资源操作遇到问题，请查看作业状态和输出。":
+		return p.Problem
+	}
+	if publicSlurmExitProblem.MatchString(p.Problem) {
+		return p.Problem
+	}
+	if strings.HasPrefix(p.Problem, "waiting for the cluster to finish another job:") {
+		return "正在等待可用的集群资源。"
+	}
+	return "作业或资源操作遇到问题，请查看作业状态和输出。"
+}
+
 func truncateKeepingTail(s string, limit int) string {
 	if len(s) <= limit {
 		return s
@@ -293,7 +336,7 @@ func BuildComputeTaskReceiptPayload(receiptID, quoteID, status, state string, ch
 		Status:          status,
 		State:           state,
 		ChargedUnits:    chargedUnits,
-		Progress:        progress,
+		Progress:        progress.PublicView(),
 		CreatedAt:       createdAt.UTC().Format(time.RFC3339),
 	}
 	encoded, err := json.Marshal(payload)

@@ -41,8 +41,9 @@ type ArtifactLaunchHandler struct {
 }
 
 type artifactLaunchRequest struct {
-	App     string `json:"app"`
-	TopicID string `json:"topic_id"`
+	App              string `json:"app"`
+	TopicID          string `json:"topic_id"`
+	AnnotationReview bool   `json:"annotation_review"`
 }
 
 // ArtifactLaunchResult is what the browser receives. It carries the one-time
@@ -147,6 +148,10 @@ func (h *ArtifactLaunchHandler) HandleLaunch(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	topic := strings.TrimSpace(request.TopicID)
+	if request.AnnotationReview && topic != "" {
+		openBindingFailure(w, http.StatusBadRequest, "artifact_topic_invalid")
+		return
+	}
 	if len(topic) > artifactLaunchMaxTopicLen || strings.ContainsAny(topic, "\r\n\x00") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "artifact_topic_invalid"})
 		return
@@ -154,14 +159,19 @@ func (h *ArtifactLaunchHandler) HandleLaunch(w http.ResponseWriter, r *http.Requ
 
 	var bindingRecord artifactOpenBindingRecord
 	var registeredApp artifactApp
-	if topic != "" {
+	if topic != "" || request.AnnotationReview {
 		if h.openBindings == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_open_binding_unavailable"})
 			return
 		}
 		var status int
 		var code string
-		bindingRecord, registeredApp, status, code = h.openBindings.prepareLaunch(r, app, topic)
+		if request.AnnotationReview {
+			bindingRecord, registeredApp, status, code = h.openBindings.prepareReviewLaunch(r, app)
+			topic = bindingRecord.TopicID
+		} else {
+			bindingRecord, registeredApp, status, code = h.openBindings.prepareLaunch(r, app, topic)
+		}
 		if code != "" {
 			openBindingFailure(w, status, code)
 			return

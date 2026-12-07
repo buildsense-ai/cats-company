@@ -95,7 +95,7 @@ function draftIsEmpty(draft) {
     && Object.keys(draft.zorders || {}).length === 0;
 }
 
-async function resolveMediaUrls(model) {
+export async function resolveMediaUrls(model) {
   const urls = {};
   for (const slide of model.slides) {
     const rels = await readRelationships(model.pkg, slide.part);
@@ -141,7 +141,7 @@ function cascadeBox(model, count) {
 }
 
 export default function OfficePreview({
-  file, url, family = 'pptx', onSave, onSync, latestVersion,
+  file, url, family = 'pptx', onSave, onSync, latestVersion, previewBuffer,
 }) {
   const [status, setStatus] = useState('loading');
   const [model, setModel] = useState(null);
@@ -273,9 +273,12 @@ export default function OfficePreview({
 
     const load = async () => {
       try {
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) throw new Error(`下载失败 HTTP ${response.status}`);
-        const buffer = await response.arrayBuffer();
+        let buffer = previewBuffer;
+        if (!buffer) {
+          const response = await fetch(url, { signal: controller.signal });
+          if (!response.ok) throw new Error(`下载失败 HTTP ${response.status}`);
+          buffer = await response.arrayBuffer();
+        }
         if (cancelled) return;
         const parsed = await parsePptx(buffer);
         if (cancelled) return;
@@ -302,7 +305,7 @@ export default function OfficePreview({
       cancelled = true;
       controller.abort();
     };
-  }, [url, family, file?.size, resetDraft]);
+  }, [url, family, file?.size, resetDraft, previewBuffer]);
 
   // Blob URLs are the classic side-panel leak. Revoke on unmount.
   useEffect(() => () => revokeAll(imageUrlsRef.current), []);

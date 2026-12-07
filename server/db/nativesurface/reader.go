@@ -47,7 +47,7 @@ func (r Reader) User(ctx context.Context, uid int64) (*types.User, error) {
 
 func (r Reader) GroupAccess(ctx context.Context, gid, uid int64) (bool, bool, error) {
 	var managed bool
-	err := r.DB.QueryRowContext(ctx, r.query(`SELECT group_kind = 'channel_managed' FROM "groups" WHERE id = ?`), gid).Scan(&managed)
+	err := r.DB.QueryRowContext(ctx, r.query(`SELECT group_kind IN ('channel_managed', 'artifact_review') FROM "groups" WHERE id = ?`), gid).Scan(&managed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}

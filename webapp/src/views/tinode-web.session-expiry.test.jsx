@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   sessionRevision: 1,
   wsMessage: null,
   connectWS: vi.fn(),
+  getRelayAdminAccess: vi.fn(),
   disconnectWS: vi.fn(),
   getMe: vi.fn(),
   setToken: vi.fn(),
@@ -14,8 +15,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../api', () => {
   const api = {
-    getRelayAdminAccess: vi.fn().mockResolvedValue({ allowed: false }),
+    getRelayAdminAccess: mocks.getRelayAdminAccess,
     getServiceAgentsCatalogAccess: vi.fn().mockResolvedValue({ allowed: false }),
+    relayAdminProxyURL: (path) => `/api/admin/relay${path}`,
     getRelayUsage: vi.fn().mockResolvedValue({ summary: null }),
     getRelayConfig: vi.fn().mockResolvedValue({}),
     getMe: mocks.getMe,
@@ -49,6 +51,7 @@ vi.mock('../components/feedback-system', () => ({
 
 vi.mock('../components/auth-flow-background', () => ({ default: () => null }));
 vi.mock('./agent-entry-bind-view', () => ({ default: () => <div data-testid="agent-entry" /> }));
+vi.mock('./sidepanel-view', () => ({ default: () => null }));
 vi.mock('../utils/push-operation', () => ({ enqueuePushOperation: vi.fn(() => Promise.resolve()) }));
 vi.mock('../utils/push-tab-coordination', () => ({ pushTabCoordinator: {} }));
 vi.mock('../utils/push-session-cleanup', () => ({ cleanupPushForSession: vi.fn() }));
@@ -72,6 +75,7 @@ beforeEach(() => {
   mocks.token = 'session-token';
   mocks.sessionRevision = 1;
   mocks.wsMessage = null;
+  mocks.getRelayAdminAccess.mockReset().mockResolvedValue({ allowed: false });
   mocks.getMe.mockResolvedValue({ uid: 1, username: 'cats' });
   mocks.getMe.mockClear();
   mocks.connectWS.mockImplementation((onMessage) => {
@@ -232,4 +236,66 @@ test('clears a missing-profile session when the account no longer exists', async
   await vi.waitFor(() => {
     expect(mocks.setToken).toHaveBeenCalledWith(null);
   });
+});
+
+test('waits for Relay access, switches reports, and preserves manual opening after dismissal', async () => {
+  let allowRelayAccess;
+  mocks.getRelayAdminAccess.mockImplementation(() => new Promise((resolve) => {
+    allowRelayAccess = resolve;
+  }));
+  const dates = 'from_day=2026-11-29&to_day=2026-12-01';
+  const overview = `?relay_report=1&beta_view=overview&${dates}&channel=api%2Bweb&metric=credits&kind=ignored&next=ignored`;
+  const orders = `?relay_report=1&beta_view=orders&${dates}&kind=charge&channel=ignored&metric=ignored`;
+  const render = (search) => act(async () => {
+    root.render(<TinodeWeb location={{ pathname: '/', search, hash: '' }} />);
+  });
+  const iframe = () => container.querySelector('iframe[title="模型用量管理"]');
+  const manualButton = () => container.querySelector('button[aria-label="模型用量"]');
+
+  await render(overview);
+  expect(mocks.getRelayAdminAccess).toHaveBeenCalledTimes(1);
+  expect(iframe()).toBeNull();
+  expect(manualButton()).toBeNull();
+
+  await act(async () => {
+    allowRelayAccess({ allowed: true });
+    await import('./relay-admin-panel');
+  });
+  await vi.waitFor(() => expect(iframe()?.getAttribute('src')).toBe(
+    `/api/admin/relay/local/pricing-analytics?beta_view=overview&${dates}&channel=api%2Bweb&metric=credits`,
+  ));
+
+  await render(orders);
+  const ordersSrc = `/api/admin/relay/local/pricing-analytics?beta_view=orders&${dates}&kind=charge`;
+  expect(iframe()?.getAttribute('src')).toBe(ordersSrc);
+  await act(async () => container.querySelector('button[aria-label="重新载入模型用量管理"]').click());
+  expect(iframe()?.getAttribute('src')).toBe(ordersSrc);
+
+  await act(async () => container.querySelector('button[aria-label="关闭模型用量管理"]').click());
+  await render(`${orders}&unrelated=changed`);
+  expect(iframe()).toBeNull();
+  await act(async () => manualButton().click());
+  expect(iframe()?.getAttribute('src')).toBe('/api/admin/relay/local/usage-admin');
+  expect(mocks.getRelayAdminAccess).toHaveBeenCalledTimes(1);
+});
+
+test.each([false, new Error('access request failed')])('leaves Relay hidden when access returns %s', async (result) => {
+  if (result instanceof Error) mocks.getRelayAdminAccess.mockRejectedValue(result);
+  await act(async () => {
+    root.render(<TinodeWeb location={{ pathname: '/', search: '?relay_report=1&beta_view=orders' }} />);
+  });
+  expect(mocks.getRelayAdminAccess).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('iframe[title="模型用量管理"]')).toBeNull();
+  expect(container.querySelector('button[aria-label="模型用量"]')).toBeNull();
+});
+
+test.each([
+  ['/', '?beta_view=orders'],
+  ['/', '?relay_report=1&beta_view=other'],
+  ['/settings', '?relay_report=1&beta_view=orders'],
+])('does not auto-open Relay for %s%s', async (pathname, search) => {
+  mocks.getRelayAdminAccess.mockResolvedValue({ allowed: true });
+  await act(async () => root.render(<TinodeWeb location={{ pathname, search }} />));
+  expect(container.querySelector('button[aria-label="模型用量"]')).toBeTruthy();
+  expect(container.querySelector('iframe[title="模型用量管理"]')).toBeNull();
 });

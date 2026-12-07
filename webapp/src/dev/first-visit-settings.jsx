@@ -17,22 +17,24 @@ const tourSteps = {
   welcome: { next: 'settings' },
   settings: { title: '你可以在这里设置我的回复方式。', next: 'library' },
   library: { title: '从这里给我添加能力。', next: 'device' },
-  device: { title: '连接本机后，我也能帮你整理桌面。', next: 'input' },
+  device: { title: '连接本机后，我也能帮你整理桌面。', next: 'personal-home' },
+  'personal-home': { title: '你可以在工作台找到会话里的图片、文件和你创建的应用。', next: 'input' },
   input: { title: '想让我帮你做什么？' },
 };
 
-export function MagnifierTour({ agentName, trigger, settingsPending, libraryTrigger, deviceTrigger, step, onStep, onDismiss, onUseExample }) {
+export function MagnifierTour({ agentName, trigger, settingsPending, libraryTrigger, deviceTrigger, homeTrigger, step, onStep, onDismiss, onUseExample }) {
   const card = useRef(null);
   const lastStep = useRef(step);
   const transition = useRef(null);
   const [geometry, setGeometry] = useState(null);
-  const { next } = tourSteps[step];
+  const next = step === 'device' && !homeTrigger ? 'input' : tourSteps[step].next;
   const welcomeTitle = agentName ? `欢迎来到 CatsCo，我是${agentName}！` : '欢迎来到 CatsCo！';
   const title = step === 'welcome' ? welcomeTitle : tourSteps[step].title;
   const action = {
     settings: { label: '去设置', target: trigger },
     library: { label: '逛能力库', target: libraryTrigger },
     device: { label: '查看设备', target: deviceTrigger },
+    'personal-home': { label: '打开工作台', target: homeTrigger },
   }[step];
 
   useLayoutEffect(() => {
@@ -48,7 +50,9 @@ export function MagnifierTour({ agentName, trigger, settingsPending, libraryTrig
       const targets = {
         welcome: workspace.querySelector('.cc-new-task-agent-option.is-selected .cc-new-task-agent-option-name') || heading,
         settings: trigger, library: libraryTrigger?.querySelector('svg') || libraryTrigger,
-        device: deviceTrigger?.querySelector('svg') || deviceTrigger, input,
+        device: deviceTrigger?.querySelector('svg') || deviceTrigger,
+        'personal-home': homeTrigger?.querySelector('svg') || homeTrigger,
+        input,
       };
       const target = targets[step];
       if (!target) return;
@@ -86,8 +90,9 @@ export function MagnifierTour({ agentName, trigger, settingsPending, libraryTrig
       }
       const lens = centeredLoupe(cx, cy, textWidth);
       const keepVisible = [];
-      if (step === 'library' && libraryTrigger) {
-        const row = libraryTrigger.getBoundingClientRect();
+      const sidebarButton = step === 'library' ? libraryTrigger : step === 'personal-home' ? homeTrigger : null;
+      if (sidebarButton) {
+        const row = sidebarButton.getBoundingClientRect();
         const offset = cx - (targetRect.left + targetRect.width / 2);
         keepVisible.push({ top: row.top, bottom: row.bottom, left: row.left + offset, right: row.right + offset });
       }
@@ -112,7 +117,7 @@ export function MagnifierTour({ agentName, trigger, settingsPending, libraryTrig
     }
     const track = () => measure();
     const observer = new ResizeObserver(track);
-    [workspace, composer, heading, input, trigger, libraryTrigger, deviceTrigger, card.current].filter(Boolean).forEach(el => observer.observe(el));
+    [workspace, composer, heading, input, trigger, libraryTrigger, deviceTrigger, homeTrigger, card.current].filter(Boolean).forEach(el => observer.observe(el));
     window.addEventListener('scroll', track, true);
     window.addEventListener('resize', track);
     return () => {
@@ -122,7 +127,7 @@ export function MagnifierTour({ agentName, trigger, settingsPending, libraryTrig
       window.removeEventListener('scroll', track, true);
       window.removeEventListener('resize', track);
     };
-  }, [agentName, trigger, libraryTrigger, deviceTrigger, step, onDismiss]);
+  }, [agentName, trigger, libraryTrigger, deviceTrigger, homeTrigger, step, onDismiss]);
 
   function advanceGuide() {
     if (transition.current) return;
@@ -176,7 +181,7 @@ export function MagnifierTour({ agentName, trigger, settingsPending, libraryTrig
   </>, document.body);
 }
 
-function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, disabled, editorOpen, error, onClick, onUseExample, libraryGuideTarget, deviceGuideTarget, setGuideEntry }) {
+function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, disabled, editorOpen, error, onClick, onUseExample, libraryGuideTarget, personalHomeGuideTarget, deviceGuideTarget, setGuideEntry }) {
   const triggerRef = useRef(null);
   const entryRef = useRef(null);
   const storageKey = firstVisitTourStorageKey(userId);
@@ -200,7 +205,7 @@ function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, di
   };
 
   useLayoutEffect(() => {
-    if (!eligible || !present || !['library', 'device'].includes(step)) return;
+    if (!eligible || !present || !['library', 'device', 'personal-home'].includes(step)) return;
     setGuideEntry(step);
     return () => setGuideEntry(null);
   }, [eligible, present, step, setGuideEntry]);
@@ -222,6 +227,7 @@ function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, di
     }
     const interact = e => {
       if (step === 'library' && libraryGuideTarget?.contains(e.target)) return;
+      if (step === 'personal-home' && personalHomeGuideTarget?.contains(e.target)) return;
       if (step === 'device' && deviceGuideTarget?.contains(e.target)) return;
       if (!e.target.closest?.('.cc-tour-caption,.cc-first-visit-settings,dialog,[aria-modal="true"],[role="menu"],[role="menuitem"]')) pause();
     };
@@ -241,7 +247,7 @@ function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, di
       document.removeEventListener('keydown', keydown);
       composer.removeEventListener('input', pause);
     };
-  }, [eligible, manual, pause, step, libraryGuideTarget, deviceGuideTarget]);
+  }, [eligible, manual, pause, step, libraryGuideTarget, personalHomeGuideTarget, deviceGuideTarget]);
 
   useEffect(() => {
     if (!eligible || present) return;
@@ -260,15 +266,15 @@ function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, di
     </button>}
     {paused && allowHint && !editorOpen && !firstTaskStarted &&
       <button type="button" className="cc-first-visit-trigger" onClick={() => advance('manual:' + step)}>继续引导</button>}
-    {eligible && present && libraryGuideTarget && deviceGuideTarget && <MagnifierTour agentName={agentName} trigger={triggerRef.current || entryRef.current} settingsPending={disabled} libraryTrigger={libraryGuideTarget} deviceTrigger={deviceGuideTarget}
+    {eligible && present && libraryGuideTarget && personalHomeGuideTarget && deviceGuideTarget && <MagnifierTour agentName={agentName} trigger={triggerRef.current || entryRef.current} settingsPending={disabled} libraryTrigger={libraryGuideTarget} deviceTrigger={deviceGuideTarget} homeTrigger={personalHomeGuideTarget}
       step={step} onStep={changeStep} onDismiss={dismiss} onUseExample={onUseExample} />}
   </div>;
 }
 
-export default function FirstVisitSettings({ userId, agent, allowHint, onUseExample, libraryGuideTarget, deviceGuideTarget, setGuideEntry }) {
+export default function FirstVisitSettings({ userId, agent, allowHint, onUseExample, libraryGuideTarget, personalHomeGuideTarget, deviceGuideTarget, setGuideEntry }) {
   const renderEntry = props => (
     <ReplySettingsEntry {...props} userId={userId} agentName={agent ? taskAgentName(agent) : ''} allowHint={allowHint} firstTaskStarted={agent?.first_task_started}
-      onUseExample={onUseExample} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry} />
+      onUseExample={onUseExample} libraryGuideTarget={libraryGuideTarget} personalHomeGuideTarget={personalHomeGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry} />
   );
   return agent?.relation === 'owner' || agent?.is_owner
     ? <AgentSystemPromptCard agent={agent} renderEntry={renderEntry} />

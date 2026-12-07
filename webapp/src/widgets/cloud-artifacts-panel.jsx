@@ -1,5 +1,5 @@
 import { startAppHandoff, HANDOFF_LABELS, claimHandoffRequest } from '../utils/app-handoff';
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import './gateway-annotation-popover.css';
 import { createPortal } from 'react-dom';
 import {
@@ -31,6 +31,7 @@ import { previewFileDescriptor } from './chat-message';
 import PwaDownloadLink from './pwa-download-link';
 import LoadingState from './loading-state';
 import SlidingSegments from './sliding-segments';
+import { artifactReviewURL } from './artifact-annotation-permissions';
 
 const CLOUD_ARTIFACTS_CHANGED_EVENT = 'cc:cloud-artifacts-changed';
 const FILTER_POPOVER_GAP = 8;
@@ -44,15 +45,21 @@ function notifyArtifactsChanged(agentUid) {
   }));
 }
 
+const ARTIFACT_UPDATED_AT_FORMATTER = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+  ? new Intl.DateTimeFormat('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  : null;
+
 function formatUpdatedAt(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
+  return ARTIFACT_UPDATED_AT_FORMATTER
+    ? ARTIFACT_UPDATED_AT_FORMATTER.format(date)
+    : date.toLocaleString();
 }
 
 function artifactMeta(artifact) {
@@ -228,16 +235,21 @@ export default function CloudArtifactsPanel({
     return () => { annotationAccessRequest.current += 1; };
   }, [isGatewayPreviewOpen, gatewayPreview?.id, gatewayPreview?.bindingSignal]);
 
-  const changeAnnotationAccess = async (friend) => {
+  const changeAnnotationAccess = async (change) => {
     const request = annotationAccessRequest.current;
+    const mode = typeof change === 'string' ? change : null;
     setAnnotationAccessSaving(true);
     setAnnotationAccessError('');
     try {
-      const result = await api.setArtifactAnnotationAccess(gatewayPreview.id, friend.uid, !friend.granted);
+      const result = mode
+        ? await api.setArtifactAnnotationMode(gatewayPreview.id, mode)
+        : await api.setArtifactAnnotationAccess(gatewayPreview.id, change.uid, !change.granted);
       if (annotationAccessRequest.current !== request) return;
-      setAnnotationAccess(current => ({ ...current, friends: current.friends.map(item => (
-        item.uid === friend.uid ? { ...item, granted: result.granted === true } : item
-      )) }));
+      setAnnotationAccess(current => mode
+        ? { ...current, mode: result.mode }
+        : { ...current, friends: current.friends.map(item => (
+          item.uid === change.uid ? { ...item, granted: result.granted === true } : item
+        )) });
     } catch {
       if (annotationAccessRequest.current === request) setAnnotationAccessError('保存失败，请重试。');
     } finally {
@@ -729,7 +741,7 @@ export default function CloudArtifactsPanel({
         if (annotationAccessRequest.current !== request) return;
         setAnnotationAccess(current => current?.can_manage && access?.can_manage ? current : access);
         if (!access?.allowed) {
-          setBlockedAnnotation('批注需要 Agent 所有者授权。');
+          setBlockedAnnotation('批注需要应用授权。');
           return;
         }
       } catch {
@@ -1086,45 +1098,50 @@ export default function CloudArtifactsPanel({
     }
   };
 
-  const canFilterArtifactsByTask = Boolean(topicId) && (artifacts.length === 0 || artifacts.some(
+  const canFilterArtifactsByTask = useMemo(() => Boolean(topicId) && (artifacts.length === 0 || artifacts.some(
     (artifact) => String(artifact?.source_topic_id || '').trim(),
-  ));
+  )), [artifacts, topicId]);
   const effectiveArtifactScope = topicId && canFilterArtifactsByTask ? artifactScope : 'all';
-  const scopedArtifacts = tab === 'active' && effectiveArtifactScope === 'current'
-    ? artifacts.filter((artifact) => {
-        const sourceTopicID = String(artifact?.source_topic_id || '').trim();
-        return !sourceTopicID || sourceTopicID === String(topicId || '').trim();
-      })
-    : artifacts;
-  const matchingArtifacts = selectedTags.length === 0
-    ? scopedArtifacts
-    : scopedArtifacts
-      .map((artifact) => ({
-        artifact,
-        matchCount: selectedTags.filter((tag) => artifactTagList(artifact).includes(tag)).length,
-      }))
-      .filter(({ matchCount }) => matchCount > 0);
-  const visibleArtifacts = selectedTags.length === 0
-    ? scopedArtifacts
-    : matchingArtifacts.map(({ artifact }) => artifact);
-  const artifactGroups = selectedTags.length > 1
-    ? [
-        {
-          key: 'full-match',
-          label: '全部匹配',
-          items: matchingArtifacts
-            .filter(({ matchCount }) => matchCount === selectedTags.length)
-            .map(({ artifact }) => artifact),
-        },
-        {
-          key: 'partial-match',
-          label: '部分匹配',
-          items: matchingArtifacts
-            .filter(({ matchCount }) => matchCount < selectedTags.length)
-            .map(({ artifact }) => artifact),
-        },
-      ].filter((group) => group.items.length > 0)
-    : [{ key: 'results', label: '', items: visibleArtifacts }];
+  const scopedArtifacts = useMemo(() => (
+    tab === 'active' && effectiveArtifactScope === 'current'
+      ? artifacts.filter((artifact) => {
+          const sourceTopicID = String(artifact?.source_topic_id || '').trim();
+          return !sourceTopicID || sourceTopicID === String(topicId || '').trim();
+        })
+      : artifacts
+  ), [artifacts, effectiveArtifactScope, tab, topicId]);
+  const { visibleArtifacts, artifactGroups } = useMemo(() => {
+    const matching = selectedTags.length === 0
+      ? scopedArtifacts
+      : scopedArtifacts
+        .map((artifact) => ({
+          artifact,
+          matchCount: selectedTags.filter((tag) => artifactTagList(artifact).includes(tag)).length,
+        }))
+        .filter(({ matchCount }) => matchCount > 0);
+    const visible = selectedTags.length === 0
+      ? scopedArtifacts
+      : matching.map(({ artifact }) => artifact);
+    const groups = selectedTags.length > 1
+      ? [
+          {
+            key: 'full-match',
+            label: '全部匹配',
+            items: matching
+              .filter(({ matchCount }) => matchCount === selectedTags.length)
+              .map(({ artifact }) => artifact),
+          },
+          {
+            key: 'partial-match',
+            label: '部分匹配',
+            items: matching
+              .filter(({ matchCount }) => matchCount < selectedTags.length)
+              .map(({ artifact }) => artifact),
+          },
+        ].filter((group) => group.items.length > 0)
+      : [{ key: 'results', label: '', items: visible }];
+    return { visibleArtifacts: visible, artifactGroups: groups };
+  }, [scopedArtifacts, selectedTags]);
   const emptyText = tab === 'active'
     ? selectedTags.length > 0 && scopedArtifacts.length > 0
       ? '没有匹配所选标签的成果'
@@ -1145,12 +1162,14 @@ export default function CloudArtifactsPanel({
       : visibleArtifacts.length;
   const artifactTabSelected = tab === 'active' || tab === 'deleted';
   const isOwner = viewerRelation === 'owner';
-  const uploaderCount = isOwner && tab === 'active' && !loading && !error
-    ? new Set(artifacts
-      .filter(item => item.creator_type === 'user' || item.uploader_uid || item.uploader_name)
-      .map(item => String(item.uploader_uid || item.creator_uid || item.uploader_name || item.creator_name || ''))
-      .filter(Boolean)).size
-    : null;
+  const uploaderCount = useMemo(() => (
+    isOwner && tab === 'active' && !loading && !error
+      ? new Set(artifacts
+        .filter(item => item.creator_type === 'user' || item.uploader_uid || item.uploader_name)
+        .map(item => String(item.uploader_uid || item.creator_uid || item.uploader_name || item.creator_name || ''))
+        .filter(Boolean)).size
+      : null
+  ), [artifacts, error, isOwner, loading, tab]);
   const canManageTags = viewerRelation === 'owner' || viewerRelation === 'friend';
   const hasAgent = Number(agentUid || 0) > 0;
   const gatewayTitle = gatewayPreview?.title || gatewayPreview?.id || '';
@@ -1394,13 +1413,25 @@ export default function CloudArtifactsPanel({
                 <summary className="v3-tool" aria-label="批注权限" title="批注权限"><Users size={16} aria-hidden="true" /></summary>
                 <div className="cloud-artifacts-overflow-popover cloud-artifacts-annotation-access-popover">
                   <strong>允许通过批注修改</strong>
-                  {annotationAccess.friends?.length ? annotationAccess.friends.map(friend => (
+                  {annotationAccess.mode && <>
+                    <div className="cloud-artifacts-annotation-mode" role="group" aria-label="批注方式">
+                      {[['approval', '需要审批'], ['open', '无需审批']].map(([mode, label]) => (
+                        <button type="button" className="oc-btn oc-btn-default" key={mode}
+                          disabled={annotationAccessSaving} aria-pressed={annotationAccess.mode === mode}
+                          onClick={() => { if (annotationAccess.mode !== mode) void changeAnnotationAccess(mode); }}>{label}</button>
+                      ))}
+                    </div>
+                    {annotationAccess.mode === 'open' && <p>登录并打开这个应用的人都可以批注并请助手修改。</p>}
+                    <a className="cloud-artifacts-annotation-review-link" href={artifactReviewURL(gatewayPreview.id)}
+                      target="_blank" rel="noopener noreferrer">打开批注页面</a>
+                  </>}
+                  {annotationAccess.mode !== 'open' && (annotationAccess.friends?.length ? annotationAccess.friends.map(friend => (
                     <label key={friend.uid}>
                       <span>{friend.name || friend.uid}</span>
                       <input type="checkbox" checked={friend.granted} disabled={annotationAccessSaving}
                         onChange={() => changeAnnotationAccess(friend)} />
                     </label>
-                  )) : <p>这个 Agent 还没有可授权的好友。</p>}
+                  )) : <p>这个 Agent 还没有可授权的好友。</p>)}
                   {annotationAccessError && <p role="alert">{annotationAccessError}</p>}
                 </div>
               </details>
@@ -1468,6 +1499,8 @@ export default function CloudArtifactsPanel({
           {isGatewayPreviewOpen && annotationToolbarNote && (
             <div className="cloud-artifacts-annotation-note">
               <span role="status">{annotationToolbarNote}</span>
+              {blockedAnnotation && annotationAccess?.allowed === false && <a href={artifactReviewURL(gatewayPreview.id)}
+                target="_blank" rel="noopener noreferrer">申请批注</a>}
               {(blockedAnnotation || gatewayAnnotationCapabilityNote) && (
                 <button type="button" aria-label="关闭批注提示" onClick={() => {
                   setBlockedAnnotation(null);

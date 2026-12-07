@@ -80,6 +80,7 @@ INSERT INTO beta_ops_recoveries (lifecycle_id, uid, worker_uid, event_at, contri
 SELECT id, owner_uid, worker_uid, deleted_at, beta_ops_contribution(owner_uid, deleted_at, FALSE)
 FROM batch ON CONFLICT (lifecycle_id) DO NOTHING;
 `
+
 // Book a whole trial at grant time. The worker credit is the native proof of
 // a shared light seat allocation, whether or not the user launches it.
 const captureBetaOpsTrialMachineAllocations = `
@@ -104,7 +105,6 @@ FROM grants g LEFT JOIN LATERAL (
 ) rate ON TRUE
 ON CONFLICT (credit_id) DO NOTHING;
 `
-
 
 // starts_at is the actual redemption clock on the native admin-invite path.
 // created_at defaults to the transaction start, before the account lock waits.
@@ -181,13 +181,13 @@ activity AS (
 ), recovery AS (
     SELECT r.* FROM params p JOIN beta_ops_recoveries r ON r.event_at >= p.start_at AND r.event_at < p.as_of
 ), cash_window AS (
-    SELECT o.id, o.uid, o.plan_id, (o.paid_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
+    SELECT o.id, o.uid, o.plan_id, o.paid_at, (o.paid_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
            o.amount_fen AS paid_fen, 0::bigint AS refund_fen
     FROM params p JOIN commercial_orders o ON o.paid_at >= p.start_at AND o.paid_at < p.as_of
     WHERE o.channel = 'alipay_page' AND o.currency = 'CNY' AND o.amount_fen > 0
       AND o.fulfilled_at IS NOT NULL AND o.status IN ('fulfilled', 'refunding', 'refunded')
     UNION ALL
-    SELECT o.id, o.uid, o.plan_id, (o.refunded_at AT TIME ZONE 'Asia/Shanghai')::date,
+    SELECT o.id, o.uid, o.plan_id, o.paid_at, (o.refunded_at AT TIME ZONE 'Asia/Shanghai')::date,
            0::bigint, o.amount_fen
     FROM params p JOIN commercial_orders o ON o.refunded_at >= p.start_at AND o.refunded_at < p.as_of
     WHERE o.channel = 'alipay_page' AND o.currency = 'CNY' AND o.amount_fen > 0 AND o.status = 'refunded'
@@ -343,23 +343,30 @@ covered_days AS MATERIALIZED (
     FROM report_users u CROSS JOIN params p JOIN user_value v ON v.uid = u.uid AND v.cutoff = p.as_of
     WHERE u.activated_at >= p.start_at OR u.registered_at >= p.start_at
     GROUP BY u.channel
+), channel_cash AS (
+    SELECT a.channel, sum(w.paid_fen) AS paid_fen, sum(w.refund_fen) AS refund_fen
+    FROM cash_window w JOIN attribution a ON a.uid = w.uid AND a.activated_at <= w.paid_at
+    GROUP BY a.channel
 ), daily_orders AS (
     SELECT w.day, w.plan_id, CASE WHEN grouping(w.plan_id) = 1 THEN 'day' ELSE 'plan' END AS kind,
            sum(w.paid_fen) AS paid_fen, sum(w.refund_fen) AS refund_fen,
            count(DISTINCT w.uid) FILTER (WHERE w.paid_fen > 0) AS payers,
+           count(DISTINCT w.uid) FILTER (WHERE w.paid_fen > 0 AND w.id <> fp.id) AS repeat_payers,
            count(DISTINCT w.uid) FILTER (WHERE w.paid_fen > 0 AND w.id = fp.id) AS first_payers
     FROM cash_window w LEFT JOIN first_paid fp ON fp.uid = w.uid
     GROUP BY GROUPING SETS ((w.day), (w.day, w.plan_id))
 ), orders AS (
-    SELECT cal.day, NULL::bigint AS plan_id, 'day' AS kind, paid_fen, refund_fen, payers, first_payers
+    SELECT cal.day, NULL::bigint AS plan_id, 'day' AS kind, paid_fen, refund_fen, payers, first_payers, repeat_payers
     FROM calendar cal LEFT JOIN daily_orders d ON d.day = cal.day AND d.kind = 'day'
     UNION ALL
-    SELECT day, plan_id, kind, paid_fen, refund_fen, payers, first_payers FROM daily_orders WHERE kind = 'plan'
+    SELECT day, plan_id, kind, paid_fen, refund_fen, payers, first_payers, repeat_payers FROM daily_orders WHERE kind = 'plan'
 ), code_totals AS (
-    SELECT code_id, count(*) AS redemptions FROM window_redemptions GROUP BY code_id
+    SELECT code_id, count(*) FILTER (WHERE activated_at >= p.start_at) AS redemptions,
+           min(activated_at) AS first_activated_at
+    FROM redemptions CROSS JOIN params p GROUP BY code_id
 ), code_in_window AS (
     SELECT c.code_id FROM codes c CROSS JOIN params p WHERE c.created_at >= p.start_at AND c.created_at < p.as_of
-    UNION SELECT code_id FROM code_totals
+    UNION SELECT code_id FROM code_totals WHERE redemptions > 0
     UNION SELECT code_id FROM code_daily
     UNION SELECT code_id FROM code_weekly
 ), trial_costs AS (
@@ -372,8 +379,10 @@ covered_days AS MATERIALIZED (
     SELECT 'overview', '0:' || c.channel, '', jsonb_build_object(
         'kind', 'channel', 'channel', c.channel, 'registered', COALESCE(s.registered, 0),
         'activated', COALESCE(s.activated, 0), 'effective', COALESCE(s.effective, 0), 'first_paid', COALESCE(s.first_paid, 0),
+        'paid_fen', COALESCE(m.paid_fen, 0), 'refund_fen', COALESCE(m.refund_fen, 0),
         'trial_grants', COALESCE(t.grants, 0), 'trial_machine_milli_cny', CASE WHEN t.grants IS NULL THEN 0 ELSE t.machine_milli_cny END)
     FROM channels c LEFT JOIN cohort s USING (channel)
+    LEFT JOIN channel_cash m USING (channel)
     LEFT JOIN trial_costs t ON t.channel = c.channel AND t.grant_day IS NULL
     UNION ALL
     SELECT 'overview', '1:' || to_char(cal.day, 'YYYY-MM-DD') || ':' || c.channel, '', jsonb_build_object(
@@ -388,7 +397,8 @@ covered_days AS MATERIALIZED (
     UNION ALL
     SELECT 'invites', c.channel || ':' || c.code_id, '', jsonb_build_object(
         'code_id', c.code_id, 'code_label', '••••-' || left(c.code_id, 8), 'channel', c.channel,
-        'issuer_uid', c.issuer_uid, 'created_at', c.created_at, 'redemptions', COALESCE(t.redemptions, 0))
+        'issuer_uid', c.issuer_uid, 'created_at', c.created_at, 'first_activated_at', t.first_activated_at,
+        'redemptions', COALESCE(t.redemptions, 0))
     FROM code_in_window i JOIN codes c USING (code_id) LEFT JOIN code_totals t USING (code_id)
     UNION ALL
     SELECT 'redemptions', '0:' || to_char(r.activated_at, 'YYYY-MM-DD HH24:MI:SS.US') || ':' || r.uid || ':' || r.code_id || ':' || COALESCE(r.redemption_id::text, ''),
@@ -408,7 +418,7 @@ covered_days AS MATERIALIZED (
     SELECT 'orders', to_char(day, 'YYYY-MM-DD') || ':' || kind || ':' || COALESCE(lpad(plan_id::text, 19, '0'), ''),
         '', jsonb_build_object('kind', kind, 'day', to_char(day, 'YYYY-MM-DD'), 'plan_id', plan_id,
         'paid_fen', COALESCE(paid_fen, 0), 'refund_fen', COALESCE(refund_fen, 0), 'payers', COALESCE(payers, 0),
-        'first_payers', COALESCE(first_payers, 0), 'repeat_payers', COALESCE(payers - first_payers, 0))
+        'first_payers', COALESCE(first_payers, 0), 'repeat_payers', COALESCE(repeat_payers, 0))
     FROM orders
     UNION ALL
     SELECT 'users', lpad(u.uid::text, 19, '0'), u.uid::text, jsonb_build_object(

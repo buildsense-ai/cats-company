@@ -148,13 +148,14 @@ func (h *ArtifactAppsHandler) reserveMetadata(ctx context.Context, item store.Ar
 }
 
 // decorateApps merges the platform's presentation and permissions into the
-// gateway's records. viewerOwner is the caller's effective owner, ownerUID the
-// owner the listed applications belong to: they are equal for the caller's own
-// artifacts and differ when an accessible Agent is queried.
-func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, viewerOwner, ownerUID int64, apps []artifactApp) *artifactAppsFailure {
+// gateway's records. caller is the authenticated uid, ownerUID the owner the
+// listed applications belong to: they are equal for a person's own catalogue and
+// differ when an accessible Agent is queried.
+func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, caller, ownerUID int64, apps []artifactApp) *artifactAppsFailure {
 	// Permission and provenance are platform facts, never trusted gateway fields.
 	for i := range apps {
 		apps[i].CanManage = false
+		apps[i].CanManageAnnotations = false
 		apps[i].CreatorUID = 0
 		// A legacy gateway entry records no owner. Say so instead of filling one
 		// in: it is listed under the owner derived from its first publisher, but
@@ -171,17 +172,40 @@ func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, viewerOwner, own
 	if err != nil {
 		return appMetadataFailure()
 	}
+	// A publishing Agent and its owner are read once per catalogue, not once per
+	// entry: an owner usually has a handful of Agents and a full list of theirs.
+	publishers := make(map[int64]bool, len(apps))
+	publishedByBot := func(agentUID int64) bool {
+		if bot, seen := publishers[agentUID]; seen {
+			return bot
+		}
+		bot := false
+		if user, err := h.db.GetUser(agentUID); err == nil && user != nil {
+			bot = user.AccountType == types.AccountBot
+		}
+		publishers[agentUID] = bot
+		return bot
+	}
 	for i := range apps {
 		if item, exists := items[apps[i].ID]; exists {
 			apps[i].Title, apps[i].Description, apps[i].IconURL = item.Title, item.Description, item.IconURL
 			apps[i].CreatorUID = item.CreatorUID
 		}
-		// Only the owner may manage an artifact; which bot published it and who
-		// asked for it no longer grant anything. A bot calling with its own
-		// credentials resolves to its owner, so it is treated as the owner —
-		// the same rule DELETE already follows, and the reason the base branch's
-		// "caller is the agent" exception no longer has a meaning to exclude.
-		apps[i].CanManage = viewerOwner == ownerUID
+		agentUID, _ := strconv.ParseInt(strings.TrimSpace(apps[i].Agent), 10, 64)
+		// The person behind the artifact manages it, and so does the person who
+		// asked for it. A caller acting as the publishing Agent itself is that
+		// Agent, not the account behind it, so its own token grants nothing.
+		publishingAgent := caller == agentUID
+		owning := !publishingAgent && caller == ownerUID
+		asked := !publishingAgent && apps[i].CreatorUID == caller
+		apps[i].CanManage = owning
+		// Direct human publications are owned by the authenticated human.
+		if publishingAgent && apps[i].CreatorUID == caller {
+			apps[i].CanManage = true
+		}
+		// Annotation settings only exist for an application published by a bot:
+		// the review conversation is held with that Agent.
+		apps[i].CanManageAnnotations = (owning || asked) && agentUID > 0 && publishedByBot(agentUID)
 	}
 	return nil
 }
@@ -269,8 +293,15 @@ func (h *ArtifactAppsHandler) handleMetadataUpdate(w http.ResponseWriter, r *htt
 		return
 	}
 	apps := []artifactApp{app}
-	if failure := h.decorateApps(r.Context(), owner, appOwner, apps); failure != nil {
+	if failure := h.decorateApps(r.Context(), uid, appOwner, apps); failure != nil {
 		writeArtifactAppsFailure(w, failure)
+		return
+	}
+	// The account behind the artifact edits it; the Agent that published it does
+	// not, even with its own credentials. A person who published directly is the
+	// account and stays free to edit.
+	if !apps[0].CanManage {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "artifact_app_forbidden"})
 		return
 	}
 	body, ok := readArtifactAppsBody(w, r)

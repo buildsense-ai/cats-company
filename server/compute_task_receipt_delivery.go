@@ -125,6 +125,15 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 			}
 			continue
 		}
+		if msg.Kind != "ecs" && len(msg.Progress) != 0 {
+			// Receipts saved before public projection can still be pending delivery.
+			var progress store.ComputeTaskProgress
+			if err := json.Unmarshal(msg.Progress, &progress); err != nil {
+				msg.Progress = nil
+			} else {
+				msg.Progress, _ = json.Marshal(progress.PublicView())
+			}
+		}
 		if d.pusher != nil && d.deliver(receipt, &msg) {
 			if err := d.store.MarkComputeTaskReceiptDelivered(ctx, receipt.ReceiptID); err != nil {
 				return delivered, err

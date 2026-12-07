@@ -229,19 +229,47 @@ func TestHandleGetMessagesAroundAllowsReadableTopic(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if db.aroundCalls != 1 || db.aroundTopicID != "grp_80" || db.aroundID != 31 || db.aroundLimit != defaultMessageAroundLimit {
+	if db.aroundCalls != 1 || db.aroundTopicID != "grp_80" || db.aroundID != 31 || db.aroundLimit != defaultMessageAroundLimit+2 {
 		t.Fatalf("unexpected around call: calls=%d topic=%q id=%d limit=%d", db.aroundCalls, db.aroundTopicID, db.aroundID, db.aroundLimit)
 	}
 	var body struct {
 		Messages []map[string]interface{} `json:"messages"`
 		AroundID int64                    `json:"around_id"`
 		TopicID  string                   `json:"topic_id"`
+		HasNewer bool                     `json:"has_newer"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if body.AroundID != 31 || body.TopicID != "grp_80" || len(body.Messages) != 1 {
+	if body.AroundID != 31 || body.TopicID != "grp_80" || len(body.Messages) != 1 || body.HasNewer {
 		t.Fatalf("unexpected response: %#v", body)
+	}
+}
+
+func TestHandleGetMessagesAroundReportsMessagesOutsideWindow(t *testing.T) {
+	db := &messageAroundTestStore{identityMessageStore: &identityMessageStore{
+		users:        map[int64]*types.User{7: {ID: 7, AccountType: types.AccountHuman}},
+		groupMembers: []*types.GroupMember{{GroupID: 80, UserID: 7}},
+	}}
+	for id := int64(29); id <= 33; id++ {
+		db.aroundMessages = append(db.aroundMessages, &types.Message{ID: id, TopicID: "grp_80", FromUID: 7, Content: "message", MsgType: "text"})
+	}
+	handler := NewMessageHandler(db, NewHub(db, nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/messages?topic_id=grp_80&around_id=31&limit=3", nil)
+	req = req.WithContext(context.WithValue(req.Context(), uidKey, int64(7)))
+	rec := httptest.NewRecorder()
+	handler.HandleGetMessages(rec, req)
+	var body struct {
+		Messages     []map[string]interface{} `json:"messages"`
+		HasMore      bool                     `json:"has_more"`
+		HasNewer     bool                     `json:"has_newer"`
+		NextBeforeID int64                    `json:"next_before_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || !body.HasMore || !body.HasNewer || body.NextBeforeID != 30 || len(body.Messages) != 3 {
+		t.Fatalf("unexpected response: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -12,15 +12,27 @@ import (
 )
 
 const (
-	writeWait      = 10 * time.Second
-	pongWait       = 60 * time.Second
-	pingPeriod     = (pongWait * 9) / 10
-	maxMessageSize = 65536
+	writeWait               = 10 * time.Second
+	pongWait                = 60 * time.Second
+	pingPeriod              = (pongWait * 9) / 10
+	maxMessageSize          = 65536
+	runtimeRouteTouchWindow = 10 * time.Second
 )
 
 // SendToUser sends a server message to a specific user if online.
 func (h *Hub) SendToUser(uid int64, msg *ServerMessage) {
 	h.SendToUserExcept(uid, msg, nil)
+}
+
+// sendRawToUser delivers pre-marshaled JSON bytes to all messaging connections of a user.
+func (h *Hub) sendRawToUser(uid int64, data []byte) {
+	clients := h.getClients(uid)
+	for _, client := range clients {
+		if client.deviceConnector != nil {
+			continue
+		}
+		h.sendRawToClient(client, data)
+	}
 }
 
 // SendToUserExcept sends a server message to all of a user's connections except one.
@@ -186,8 +198,22 @@ func (c *Client) ReadPump(handler func(client *Client, msg *ClientMessage)) {
 			continue
 		}
 
-		c.touchRuntimeRoute()
+		c.touchRuntimeRouteThrottled()
 		handler(c, &msg)
+	}
+}
+
+func (c *Client) touchRuntimeRouteThrottled() {
+	if c == nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	prev := c.lastRouteTouchUnix.Load()
+	if prev > 0 && now-prev < int64(runtimeRouteTouchWindow) {
+		return
+	}
+	if c.lastRouteTouchUnix.CompareAndSwap(prev, now) {
+		c.touchRuntimeRoute()
 	}
 }
 

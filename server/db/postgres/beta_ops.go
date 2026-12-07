@@ -148,18 +148,19 @@ func (a *Adapter) RefreshBetaOps(ctx context.Context, start time.Time, days int)
 }
 
 type betaOpsReport struct {
-	Version    int               `json:"version"`
-	Section    string            `json:"section"`
-	StartDay   string            `json:"start_day"`
-	EndDay     string            `json:"end_day"`
-	UpdatedAt  *time.Time        `json:"updated_at"`
-	Coverage   map[string]string `json:"coverage"`
-	Rows       []json.RawMessage `json:"rows"`
-	NextOffset *int              `json:"next_offset,omitempty"`
+	Version         int               `json:"version"`
+	SupportsFilters bool              `json:"supports_filters"`
+	Section         string            `json:"section"`
+	StartDay        string            `json:"start_day"`
+	EndDay          string            `json:"end_day"`
+	UpdatedAt       *time.Time        `json:"updated_at"`
+	Coverage        map[string]string `json:"coverage"`
+	Rows            []json.RawMessage `json:"rows"`
+	NextOffset      *int              `json:"next_offset,omitempty"`
 }
 
 // ReadBetaOps pages over the last committed snapshot using its indexed section and filter keys.
-func (a *Adapter) ReadBetaOps(ctx context.Context, start time.Time, section string, offset, limit int, filter string) (json.RawMessage, error) {
+func (a *Adapter) ReadBetaOps(ctx context.Context, start time.Time, section string, offset, limit int, filters store.BetaOpsReportFilters) (json.RawMessage, error) {
 	switch section {
 	case "overview", "invites", "orders", "redemptions", "users", "recovery":
 	default:
@@ -168,6 +169,7 @@ func (a *Adapter) ReadBetaOps(ctx context.Context, start time.Time, section stri
 	if start.IsZero() || offset < 0 || limit < 1 || limit > betaOpsMaxPageSize || offset > int(^uint(0)>>1)-limit {
 		return nil, fmt.Errorf("invalid beta ops pagination or start")
 	}
+	filter := filters.Key
 	if filter != "" {
 		switch section {
 		case "users", "recovery":
@@ -186,7 +188,7 @@ func (a *Adapter) ReadBetaOps(ctx context.Context, start time.Time, section stri
 	}
 	start = betaOpsDay(start)
 	report := betaOpsReport{
-		Version: 1, Section: section, StartDay: start.Format(time.DateOnly),
+		Version: 1, SupportsFilters: true, Section: section, StartDay: start.Format(time.DateOnly),
 		EndDay: start.AddDate(0, 0, betaOpsWindowDays-1).Format(time.DateOnly),
 		Coverage: map[string]string{
 			"invites": "pending", "chat": "pending", "pages": "pending", "payments": "pending",
@@ -203,12 +205,18 @@ func (a *Adapter) ReadBetaOps(ctx context.Context, start time.Time, section stri
 		COALESCE((SELECT jsonb_agg(page.data ORDER BY page.sort_key) FROM (
 			SELECT r.data, r.sort_key FROM beta_ops_rows r
 			WHERE r.start_day = s.start_day AND r.section = $2 AND ` + predicate + `
+			AND ($6::text = '' OR r.data->>'channel' = $6)
+			AND ($7::text = '' OR r.data->>'kind' = $7)
+			AND ($8::text = '' OR COALESCE(NULLIF(r.data->>'event_kind', ''), CASE WHEN r.data->>'recovered_at' IS NOT NULL THEN 'recovery' END) = $8)
+			AND ($9::text = '' OR r.data->>'day' >= $9)
+			AND ($10::text = '' OR r.data->>'day' <= $10)
 			ORDER BY r.sort_key LIMIT $4 OFFSET $5
 		) page), '[]'::jsonb)
 		FROM beta_ops_snapshots s WHERE s.start_day = $1::text::date`
 	var updated time.Time
 	var coverage, rows []byte
-	err := a.db.QueryRowContext(ctx, query, report.StartDay, section, filter, limit+1, offset).Scan(&report.EndDay, &updated, &coverage, &rows)
+	err := a.db.QueryRowContext(ctx, query, report.StartDay, section, filter, limit+1, offset,
+		filters.Channel, filters.Kind, filters.Event, filters.FromDay, filters.ToDay).Scan(&report.EndDay, &updated, &coverage, &rows)
 	if err == sql.ErrNoRows {
 		return json.Marshal(report)
 	}

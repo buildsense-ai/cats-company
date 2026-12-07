@@ -101,7 +101,7 @@ func (a *Adapter) GetGroup(groupID int64) (*types.Group, error) {
 
 func (a *Adapter) IsChannelManagedGroup(groupID int64) (bool, error) {
 	var managed bool
-	err := a.db.QueryRow("SELECT group_kind = 'channel_managed' FROM `groups` WHERE id = ?", groupID).Scan(&managed)
+	err := a.db.QueryRow("SELECT group_kind IN ('channel_managed', 'artifact_review') FROM `groups` WHERE id = ?", groupID).Scan(&managed)
 	if err != nil {
 		return false, fmt.Errorf("is channel managed group: %w", err)
 	}

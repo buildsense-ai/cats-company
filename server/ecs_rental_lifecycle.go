@@ -191,10 +191,10 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 		rental.State = "awaiting_bill"
 	default:
 		rental.State = "failed"
-		message := "ECS 未交付。资源已回收，预占积分已退回。"
+		message := "云主机未交付。资源已回收，预占积分已退回。"
 		if delivered {
 			rental.State = "settled"
-			message = fmt.Sprintf("ECS 已回收并完成结算，实扣 %s 积分。", computeCreditText(charged))
+			message = fmt.Sprintf("云主机已回收并完成结算，实扣 %s 积分。", computeCreditText(charged))
 		}
 		rental.ChargedUnits = charged
 		receipts = append(receipts, rentalReceipt(rental, rental.State, nil, now, message))
@@ -229,7 +229,7 @@ func applyRentalDeadlines(rental store.ECSRental, doc *ecsRentalDocument, now, c
 		stop := doc.Abort || rental.ReleaseMask&(1<<i) != 0 || !m.Delivered && !now.Before(cutoff)
 		if m.State == "ready" && !m.Reminded && !now.Before(m.DueAt) && !stop {
 			m.Reminded = true
-			message := fmt.Sprintf("ECS 第 %d 台已到预计用完时间，最晚于 %s 回收。", i+1, m.HardDeadline.Format(time.RFC3339))
+			message := fmt.Sprintf("第 %d 台云主机已到预计用完时间，最晚于 %s 回收。", i+1, m.HardDeadline.Format(time.RFC3339))
 			*receipts = append(*receipts, rentalReceipt(rental, "expiring", &i, now, message))
 		}
 		if !stop && (m.State != "ready" || now.Before(m.HardDeadline)) {
@@ -365,7 +365,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 	case "awaiting_bill":
 		m.NextCheck = now.Add(ecsBillInterval)
-		bill, err := h.cloud.Bills(ctx, m.Cloud, m.StartedAt, m.ReleasedAt, now)
+		bill, err := h.cloud.Bills(ctx, m.Cloud, m.StartedAt, m.ReadyAt, m.ReleasedAt, now)
 		if err != nil || !bill.Complete || bill.Units < 0 {
 			if now.Sub(m.ReleasedAt) >= ecsBillReviewAfter {
 				m.requireReview(now, "bill_overdue", "资源已回收，账单明细超过 24 小时仍未齐，平台会继续对账。")
@@ -389,13 +389,13 @@ func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m
 		m.Order, m.State, m.NextCheck = order, "provisioning", now
 	case errors.Is(err, ctyunrental.ErrRejected) && firstAttempt:
 		m.State, m.Ciphertext, m.Billed = "done", "", true
-		m.Problem = "供应商拒绝开通，未交付、未收费。"
+		m.Problem = "云主机开通失败，未交付、未收费。"
 	case errors.Is(err, ctyunrental.ErrRejected):
 		// A replay can be rejected after the original request reached the provider.
 		m.State, m.NextCheck, m.Ciphertext = "recovering", now, ""
 		m.Problem = "开通请求被拒绝，正在核对是否有已开通的云资源。"
 	default:
-		m.Problem = "等待供应商确认开通结果。"
+		m.Problem = "正在核对云主机开通结果。"
 	}
 }
 
@@ -441,7 +441,7 @@ func (h *ECSRentalHandler) releaseRentalMachine(ctx context.Context, m *ecsRenta
 	}
 	requestedAt := time.Now().UTC()
 	if err := h.cloud.Release(ctx, m.Cloud, m.ReleaseToken); err != nil {
-		m.Problem = "等待供应商完成退订，平台会继续重试。"
+		m.Problem = "云主机正在退订，平台会继续核对回收状态。"
 	} else if m.Cloud.GoneAt.IsZero() && m.Cloud.ReleaseRequestedAt.IsZero() {
 		m.Cloud.ReleaseRequestedAt = requestedAt
 	}
@@ -522,7 +522,7 @@ func deliverRentalMachine(rental store.ECSRental, doc *ecsRentalDocument, index 
 	m.DueAt = now.Add(time.Duration(m.Spec.DurationSeconds) * time.Second)
 	m.HardDeadline = m.DueAt.Add(time.Duration(doc.GraceSeconds) * time.Second)
 	m.NextCheck = now.Add(ecsPollInterval)
-	message := fmt.Sprintf("ECS 第 %d 台已就绪，最晚回收时间 %s。可通过 credentials 读取 SSH 凭证。", index+1, m.HardDeadline.Format(time.RFC3339))
+	message := fmt.Sprintf("第 %d 台云主机已就绪，最晚回收时间 %s。可通过 credentials 读取 SSH 凭证。", index+1, m.HardDeadline.Format(time.RFC3339))
 	*receipts = append(*receipts, rentalReceipt(rental, "ready", &index, now, message))
 }
 

@@ -872,7 +872,7 @@ func (h *AccountAdminHandler) buildCommercialRelayDryRun(ctx context.Context, st
 	if trialEnabled {
 		summary = commercialSummaryWithTerraTrial(summary)
 	}
-	summary = commercialRelaySummaryWithGPT62(ctx, h.modelCatalog, summary)
+	summary = commercialRelaySummaryWithRestrictedModels(ctx, h.modelCatalog, summary)
 	dryRun := compareCommercialRelayBudgets(uid, summary, relayUser)
 	dryRun.Summary = originalSummary
 	dryRun.ProposedFreeTerraTrial = trialEnabled
@@ -1272,12 +1272,13 @@ func (h *AccountAdminHandler) commercialPlanForSave(store CommercialStore, slug 
 // is an operator action, not a request-path operation.
 func (h *AccountAdminHandler) validateOfficialPaidPlanSave(slug string, budgets map[string]float64, existingPlan *types.CommercialPlan) error {
 	for model := range budgets {
-		if !types.IsGPT62Sol(model) {
+		target := types.RestrictedLegacyModel(model)
+		if target == "" {
 			continue
 		}
-		if model != types.GPT62Sol || !types.GPT62SolLegacyPlan(slug) || existingPlan == nil ||
-			existingPlan.ModelBudgets[model] <= 0 || !gpt62CatalogEnabled(context.Background(), h.modelCatalog) {
-			return fmt.Errorf("%s is managed by the legacy plan reconcile", types.GPT62Sol)
+		if model != target || !types.GPT62SolLegacyPlan(slug) || existingPlan == nil ||
+			existingPlan.ModelBudgets[model] <= 0 || !h.modelCatalog.RestrictedLegacyModelEnabled(context.Background(), target) {
+			return fmt.Errorf("%s is managed by the legacy plan reconcile", target)
 		}
 	}
 	if !IsCommercialOfficialPaidPlanSlug(slug) {
@@ -1290,8 +1291,10 @@ func (h *AccountAdminHandler) validateOfficialPaidPlanSave(slug string, budgets 
 	if err != nil {
 		return fmt.Errorf("relay model catalog is unavailable: %w", err)
 	}
-	if budgets[types.GPT62Sol] > 0 {
-		catalog = append(catalog, types.GPT62Sol)
+	for model, amount := range budgets {
+		if amount > 0 && types.RestrictedLegacyModel(model) != "" {
+			catalog = append(catalog, model)
+		}
 	}
 	var currentTotal *float64
 	if existingPlan != nil {

@@ -28,7 +28,7 @@
 
 ## 统一算力入口
 
-`catsco_compute` 提供 `mode: "slurm"` 提交 Slurm 作业和 `mode: "ecs"` 按量租用佛山 7 云主机。省略 `mode` 时按 Slurm 处理。以下 Slurm 操作继续兼容现有客户端。
+`catsco_compute` 提供 `mode: "slurm"` 提交 Slurm 作业和 `mode: "ecs"` 租用按量云主机。省略 `mode` 时按 Slurm 处理。
 
 `action=confirm` 是唯一的确认入口：`{action:"confirm", quote_id, max_units}` 会按报价上限预占用户积分并把任务交给 worker 排队。`max_units` 必须与 `quote` 返回的 `max_units` 完全一致（证明调用方看过这笔价格），否则返回 `compute_quote_mismatch`。预占走调用者自己的积分账户；工具描述要求模型**只在用户于本轮对话里明确同意后**调用，不得代替用户默认确认或重复确认同一笔。
 
@@ -42,7 +42,7 @@
 | `preview` | 比较当前 Agent 设备和 Cats 托管 Slurm，只读返回容量、适配性、费率和预览估算 | `task`，可选 `agent_runtime` |
 | `quote` | 创建正式报价（用户本人确认后才会预占积分） | `task.nodes`、`logical_cpus`、`memory_mib`、`wall_seconds`；可选 `bot_uid` |
 | `confirm` | 在对话里确认报价：按上限预占积分并把任务交给 worker 排队 | `quote_id`、`max_units`（必须等于报价返回的上限） |
-| `status` | 查询已创建任务的状态、云操作号、Slurm 作业号、资源回收和实际扣费 | `quote_id` |
+| `status` | 查询作业状态、Slurm 作业号、输出末尾、资源回收和实际扣费 | `quote_id` |
 
 本机资源采样可以由 XiaoBa 的 `local_compute_resources` 提供。它属于本机采样能力，不再作为算力执行入口展示。采样结果放入 `agent_runtime`，并标明来源为 `agent_reported`。没有采样结果时，预览保留未知状态。
 
@@ -81,13 +81,13 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 采集文件可附带同一规格的 `pricing` 对象，字段为 `cny_micros_per_node_period`（一个节点在一个计价周期内的人民币金额，单位为百万分之一元）、`rate_period_s`、`billing_increment_s` 和 RFC 3339 `valid_until`。它是平台发布给用户的费率，应由已核实的成本口径和运营定价生成。费率未发布、无有效周期或格式异常时云端仍显示待报价；`valid_until` 过期不拒绝报价，只在结果的 `rate.review_overdue` 上标记，并按上次核定的价格试算。节点采样异常时不会试算。Agent 不提供或覆盖费率。
 
-换算沿用云机器账本，1 元 = 100 积分，1 积分 = 1,000,000 账本单位。每分片或每节点的预计计费时长先向上取整到 `billing_increment_s`，再用 `ceil(节点周期价格的账本单位 × 取整后秒数 × 分片数或节点数 ÷ rate_period_s)` 计算。这里计的是按任务分配的节点时间。供应商账单仍按资源实际生命周期核对。冷启动、盘、传输、闲置与固定费用只有纳入发布费率或相应计费时长才会进入这次试算。
+1 元 = 100 积分，1 积分 = 1,000,000 账本单位。试算时，每分片或每节点的预计作业运行秒数先向上取整到 `billing_increment_s`，再用 `ceil(节点周期价格的账本单位 × 取整后秒数 × 分片数或节点数 ÷ rate_period_s)` 计算。正式结算使用 Slurm 记录的实际运行秒数。
 
 例如，试算费率为 300000 微元／节点／3600 秒，粒度为 60 秒时，两个节点各计费 1800 秒，预计 30 积分。该数值仅用于演示换算。
 
-## 佛山 7 ECS 租机
+## 按量云主机
 
-启用 ECS 租机的部署可通过 `all_accounts` 向所有已登录用户开放。调用时指定 `mode: "ecs"`。
+已开通按量云主机的账号可以指定 `mode: "ecs"` 调用。
 
 | `action` | 参数与结果 |
 | --- | --- |
@@ -99,7 +99,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `credentials` | 用 `quote_id` 读取交付中的公网 IPv4、SSH 主机指纹、`root` 和逐台随机密码，可指定零基 `machine_index` |
 | `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
 
-先调用 `catalog` 获取当前选项，再按 `rental.machines[]` 逐台配置。单个订单可混选规格、磁盘、带宽和租期。目录从天翼云刷新规格库存和已验证公共 Linux 镜像的可见性，`catalog.refreshed_at` 为最近刷新时间。磁盘范围由平台配置，组合的可用性和价格以 `preview` 或 `quote` 为准。目录缓存约 15 分钟，询价缓存约 5 分钟。
+先调用 `catalog` 获取当前选项，再根据用途、预算和预计使用时间，自行填写 `rental.machines[]` 的逐台配置。同一订单可混选规格、镜像、磁盘、带宽和租期。`catalog.refreshed_at` 为规格和镜像的最近刷新时间。磁盘范围由平台配置，组合的可用性和价格以 `preview` 或 `quote` 为准。目录缓存约 15 分钟，询价缓存约 5 分钟。
 
 | 字段 | Agent 可选内容 |
 | --- | --- |
@@ -110,17 +110,19 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `duration_seconds` | 预计使用秒数，从该机器交付起算。到 `due_at` 提醒，到 `hard_deadline` 开始回收 |
 | `egress_budget_gb` | 单台出向预算，用于试算及巡检。监控采样有延迟，实际流量可能先超过预算 |
 
-`rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。佛山 7 的地域、可用区、云账号、项目、VPC、子网和安全组由 Cats 配置。平台按量开通，每台自动分配公网 IPv4，EIP 选择出向流量计费。工具以表中字段为准，其他天翼云 CLI 参数不可透传。
+`rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。每台自动分配公网 IPv4，公网按出向流量计费。
 
 通过 `preview` 或 `quote` 查询价格。`hourly_units` 是主机和云盘的每小时费率，逐台按预计使用时长、开通预留和 `grace_seconds` 按秒折算，再加 `traffic_units_per_gb × egress_budget_gb`，得到最高预占 `max_units`。
 
-交付后的 `status` 逐台返回 `estimated_compute_units`，按正式报价和主机开通至回收的秒数估算。出向监控按公网 IP 提供分钟数据，平台仅纳入交付后完整分钟的样本，并核对公网 IP 仍绑定该租机的 EIP。通过核对后返回 `observed_egress_bytes`、供应商最新样本的时间戳 `egress_observed_through`、`estimated_egress_units` 和 `estimated_units`。出向估算沿用 1 GB = 10⁹ 字节。监控可能迟到或缺分钟。平台在退订前限时采集一次当时已有的样本，回收后保留最后一次已核对的观测。所有机器都有估算总额时，租约也返回 `estimated_units`。终态以资源账单实际结算的 `charged_units` 和 `released_units` 为准。
+交付后的 `status` 逐台返回 `estimated_compute_units`，按正式报价和主机开通至回收的秒数估算。平台核对交付后完整分钟的出向流量样本，返回 `observed_egress_bytes`、样本覆盖至 `egress_observed_through`，以及 `estimated_egress_units` 和 `estimated_units`。出向估算按 1 GB = 10⁹ 字节换算。监控可能迟到或缺分钟，回收后保留最后一次已核对的观测。所有机器都有估算总额时，租约也返回 `estimated_units`。终态以 `charged_units` 和 `released_units` 为准。
 
-回收后按天翼云 ECS、云盘和 EIP 实际应付明细结算。小时价是报价单位，账单的用量粒度由供应商按资源项决定。每台实扣受其报价上限约束，只有已交付机器参与结算，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。开通结果持续不明或回收 24 小时后账单仍未齐时，对应机器会在 `status` 返回 `review_since` 和 `review_reason`。平台继续自动查找待回收资源或对账。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
+回收后按主机、云盘和公网出向流量的实际应付明细结算。用量可能分布在发生账期和下一账期，平台汇总明细并去重。只有已交付机器参与结算，每台实扣受其报价上限约束，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。开通结果持续不明或回收 24 小时后账单仍未齐时，对应机器会在 `status` 返回 `review_since` 和 `review_reason`。平台继续自动查找待回收资源或对账。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
 
-WebSocket 使用 `compute_task_receipt`，ECS 事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。
+WebSocket 使用 `compute_task_receipt`，按量云主机事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。
 
-设置 `CATSCOMPANY_ECS_RENTAL_CONFIG_FILE` 启用。JSON 外层设置 `all_accounts: true` 对所有已登录用户开放，或用 `accounts` 配置允许的账号。`max_machines`、`max_duration_seconds` 和 `grace_seconds` 定义租约范围。`cloud` 配置佛山 7 的 `project_id`、`vpc_id`、`subnet_id`、`security_group_ids`、已验证的公共 Linux `images` 和 `system_disks`，可选 `data_disks`、`max_data_disks`、`cli_path` 和 `cli_config_path`。将 `catalog_snapshot_path` 指向持久可写目录，例如 `/var/lib/catsco-worker/ecs-rental-catalog.json`。启动时需要现有的 `CATSCO_MODEL_CONFIG_ENCRYPTION_KEY`。签名 HTTPS 开通使用服务进程环境中的 `CTYUN_AK` 和 `CTYUN_SK`，其他云操作使用同一账号的 CLI 配置。暂停新单时将 `all_accounts` 设为 `false` 并清空 `accounts`，保留后台回收配置直至存量租约完成。
+### 部署配置
+
+设置 `CATSCOMPANY_ECS_RENTAL_CONFIG_FILE` 启用。JSON 外层设置 `all_accounts: true` 对所有已登录用户开放，或用 `accounts` 配置允许的账号。`max_machines`、`max_duration_seconds` 和 `grace_seconds` 定义租约范围。`cloud` 配置资源池的 `project_id`、`vpc_id`、`subnet_id`、`security_group_ids`、已验证的公共 Linux `images` 和 `system_disks`，可选 `data_disks`、`max_data_disks`、`cli_path` 和 `cli_config_path`。将 `catalog_snapshot_path` 指向持久可写目录，例如 `/var/lib/catsco-worker/ecs-rental-catalog.json`。启动时需要现有的 `CATSCO_MODEL_CONFIG_ENCRYPTION_KEY`。签名 HTTPS 开通使用服务进程环境中的 `CTYUN_AK` 和 `CTYUN_SK`，其他云操作使用同一账号的 CLI 配置。暂停新单时将 `all_accounts` 设为 `false` 并清空 `accounts`，保留后台回收配置直至存量租约完成。
 
 
 ## Slurm 文件直传试点

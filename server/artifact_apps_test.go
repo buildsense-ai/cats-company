@@ -1193,11 +1193,11 @@ func TestArtifactAppsLegacyEntryKeepsTheOwnershipTheBackfillRecorded(t *testing.
 }
 
 // §9.8: a recorded ownership outlives the bot that published the application, so
-// deleting the publisher does not make the artifact disappear: the owner's other
-// bots must still be able to manage it. This is the row a publication after this
-// change writes, and the row an operator correction can write; the backfill
-// cannot produce it for a bot that was already deleted, which is what the
-// rollout notes tell operators to review.
+// deleting the publisher does not make the artifact disappear: the owner still
+// lists it through their remaining bots and still manages it from their own
+// session. This is the row a publication after this change writes, and the row an
+// operator correction can write; the backfill cannot produce it for a bot that
+// was already deleted, which is what the rollout notes tell operators to review.
 func TestArtifactAppsLegacyEntrySurvivesThePublishersDeletion(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)
 	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
@@ -1216,7 +1216,7 @@ func TestArtifactAppsLegacyEntrySurvivesThePublishersDeletion(t *testing.T) {
 	}
 
 	edit := httptest.NewRecorder()
-	handler.HandleApps(edit, artifactAppsRequest(45, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Renamed"}`))
+	handler.HandleApps(edit, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Renamed"}`))
 	if edit.Code != http.StatusOK {
 		t.Fatalf("edit status = %d, want 200: %s", edit.Code, edit.Body.String())
 	}

@@ -901,8 +901,13 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 	}
 	// The conversation's Agent routes the annotation; the grant follows the
 	// Agent that published the application, which the recorded row names when
-	// the conversation is with another bot of the same owner.
-	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, ownerUID, 0, actorUID)
+	// the conversation is with another bot of the same owner. An entry with no
+	// row falls back to the Agent this message addresses.
+	publisherUID, err := artifactAnnotationPublisher(context.Background(), h.db, document.AppID, document.AgentUID)
+	if err != nil {
+		return nil, err
+	}
+	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, ownerUID, publisherUID, actorUID)
 	if err != nil {
 		return nil, err
 	}
@@ -1125,11 +1130,12 @@ func (h *Hub) gatewayAnnotationDeliveryAllowed(actorUID, recipientUID int64, top
 	// disagrees with the gateway's ownerUid is the one state where the two
 	// answers differ, and there the gateway is the authority the catalogue and
 	// the acceptance path read.
-	ownerUID, publisherUID, err := artifactAnnotationRecorded(context.Background(), h.db, document.AppID)
+	recorded, exists, err := artifactAnnotationRecorded(context.Background(), h.db, document.AppID)
 	if err != nil {
 		return false
 	}
-	if publisherUID <= 0 {
+	ownerUID, publisherUID := recorded.OwnerUID, recorded.AgentUID
+	if !exists || publisherUID <= 0 {
 		publisherUID = agentUID
 	}
 	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, ownerUID, publisherUID, actorUID)

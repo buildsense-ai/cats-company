@@ -1160,6 +1160,56 @@ describe('MessagesView composer draft isolation', () => {
     expect(onBackToSearch).toHaveBeenCalledTimes(1);
   });
 
+  it('locates a workbench source in the normal conversation layout', async () => {
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 42, seq_id: 42, topic_id: 'p2p_1_2', from_uid: 2, type: 'text',
+      content: 'workbench source', created_at: '2026-07-30T12:00:00Z',
+    }] });
+    await mountTopic(root, 'p2p_1_2', {
+      messageLocationRequest: { topicId: 'p2p_1_2', messageId: 42, requestId: 1, origin: 'personal-home' },
+      onBackToSearch: vi.fn(),
+    });
+
+    const anchor = container.querySelector('[data-search-message-id="42"]');
+    expect(anchor.classList.contains('cc-message-workbench-hit')).toBe(true);
+    expect(anchor.classList.contains('cc-message-search-hit')).toBe(false);
+    expect(anchor.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+    expect(container.querySelector('.cc-search-return')).toBeNull();
+  });
+
+  it('opens the latest history from a workbench source with newer messages', async () => {
+    const message = (id, content) => ({ id, seq_id: id, topic_id: 'p2p_1_2', from_uid: 2, type: 'text',
+      content, created_at: '2026-07-30T12:00:00Z' });
+    api.getMessages
+      .mockResolvedValueOnce({ messages: [message(42, 'original attachment')], has_newer: true })
+      .mockResolvedValueOnce({ messages: [message(90, 'latest conversation reply')] });
+    await mountTopic(root, 'p2p_1_2', {
+      messageLocationRequest: { topicId: 'p2p_1_2', messageId: 42, requestId: 1, origin: 'personal-home' },
+    });
+
+    const button = container.querySelector('.cc-workbench-history-latest button');
+    expect(button?.textContent).toBe('查看最新消息');
+    await act(async () => button.click());
+    expect(container.querySelector('.v3-timeline [data-search-message-id="90"]')).not.toBeNull();
+    expect(container.querySelector('.cc-workbench-history-latest')).toBeNull();
+    expect(container.querySelector('.cc-message-workbench-hit')).toBeNull();
+  });
+
+  it('shows the latest history when the original workbench message is missing', async () => {
+    api.getMessages
+      .mockRejectedValueOnce(Object.assign(new Error('message not found'), { status: 404 }))
+      .mockResolvedValueOnce({ messages: [{ id: 90, seq_id: 90, topic_id: 'p2p_1_2', from_uid: 2, type: 'text',
+        content: 'latest conversation reply', created_at: '2026-07-30T12:00:00Z' }] });
+    await mountTopic(root, 'p2p_1_2', {
+      messageLocationRequest: { topicId: 'p2p_1_2', messageId: 42, requestId: 1, origin: 'personal-home' },
+    });
+
+    const timeline = container.querySelector('.v3-timeline');
+    expect(timeline.querySelector('[data-search-message-id="90"]')).not.toBeNull();
+    expect(timeline.textContent).toContain('原消息已无法定位，已显示最新聊天记录。');
+    expect(container.querySelector('.cc-workbench-history-latest')).toBeNull();
+  });
+
   describe('structured app-open catalogue recovery', () => {
     const app = { id: 'handoff-demo', title: 'Handoff demo', url: 'https://artifact.catsco.cc/handoff-demo/' };
     const data = { topic: 'p2p_1_440', from: 'usr440', seq: 9801, type: 'text', content: 'Application request',
@@ -4813,6 +4863,41 @@ describe('MessagesView composer draft isolation', () => {
     await act(async () => { wsHandler({ data: { ...delta, seq: 750, type: 'text', content: '我可以帮你填写。' } }); });
     expect(container.querySelector('[data-message-content="我可以帮你填写。"]')).toBe(pending);
     expect(container.querySelectorAll('.mock-chat-message')).toHaveLength(1);
+  });
+
+  it('shows the Agent wait after sending and hands off as soon as reply text starts', async () => {
+    const topic = 'p2p_1_2';
+    api.getAgents.mockResolvedValue({ agents: [{ uid: 2, topic_id: topic, display_name: '达芬奇' }] });
+    await mountTopic(root, topic);
+    const composer = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(composer, '给我一个例子'));
+    await act(async () => Simulate.keyDown(composer, { key: 'Enter', shiftKey: false }));
+    const pending = container.querySelector('[data-reply-pending="waiting"]');
+    expect(pending).not.toBeNull();
+    await act(async () => wsHandler({ info: { topic, from: 'usr2', what: 'kp' } }));
+    expect(container.querySelectorAll('[data-reply-pending="waiting"]')).toHaveLength(1);
+    expect(container.querySelector('.v3-peer-typing')).toBeNull();
+
+    const reply = { topic, from: 'usr2', content: '例如', metadata: { stream_id: 'reply-stream' } };
+    await act(async () => wsHandler({ data: { ...reply, type: 'stream_delta' } }));
+    expect(container.querySelector('[data-message-content="例如"]')).toBe(pending);
+    expect(container.querySelector('[data-reply-pending]')).toBeNull();
+    await act(async () => wsHandler({ data: { ...reply, seq: 101, type: 'text' } }));
+    expect(container.querySelector('[data-message-content="例如"]')).toBe(pending);
+    expect(container.querySelector('[data-reply-pending]')).toBeNull();
+    await act(async () => wsHandler({ data: { ...reply, type: 'stream_delta' } }));
+    expect(container.querySelectorAll('[data-message-content="例如"]')).toHaveLength(1);
+  });
+
+  it.each([false, true])('uses the first sent message when opening a new task, with a saved reply: %s', async alreadyReplied => {
+    const topic = 'grp_19';
+    const first = { id: 100, from_uid: 1, type: 'text', content: '开始任务' };
+    const answer = { id: 101, from_uid: 2, type: 'text', content: '已收到' };
+    api.getMessages.mockResolvedValue({ messages: alreadyReplied ? [first, answer] : [first] });
+    const takeInitialAgentReply = vi.fn().mockReturnValueOnce({ agentUid: 2, messageId: 100 });
+    await mountTopic(root, topic, { isGroup: true, groupId: 19, takeInitialAgentReply });
+    expect(takeInitialAgentReply).toHaveBeenCalledWith(topic);
+    expect(Boolean(container.querySelector('[data-reply-pending="waiting"]'))).toBe(!alreadyReplied);
   });
 
   it.each(['click', 'Enter'])('queues an ordinary message by default via %s during an active task', async trigger => {

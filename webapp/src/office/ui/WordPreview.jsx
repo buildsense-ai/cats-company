@@ -271,7 +271,7 @@ function BlockPanel({
 }
 
 export default function WordPreview({
-  file, url, onSave, onSync, latestVersion,
+  file, url, onSave, onSync, latestVersion, previewBuffer,
 }) {
   const [status, setStatus] = useState('loading');
   const [model, setModel] = useState(null);
@@ -352,9 +352,12 @@ export default function WordPreview({
 
     const load = async () => {
       try {
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) throw new Error(`下载失败 HTTP ${response.status}`);
-        const buffer = await response.arrayBuffer();
+        let buffer = previewBuffer;
+        if (!buffer) {
+          const response = await fetch(url, { signal: controller.signal });
+          if (!response.ok) throw new Error(`下载失败 HTTP ${response.status}`);
+          buffer = await response.arrayBuffer();
+        }
         if (cancelled) return;
         const parsed = await parseDocx(buffer);
         if (cancelled) return;
@@ -374,7 +377,7 @@ export default function WordPreview({
       cancelled = true;
       controller.abort();
     };
-  }, [url, file?.size]);
+  }, [url, file?.size, previewBuffer]);
 
   const selectedBlock = useMemo(
     () => (model?.blocks || []).find(block => block.id === selectedId) || null,

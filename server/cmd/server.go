@@ -27,12 +27,6 @@ import (
 	"github.com/openchat/openchat/server/store/types"
 )
 
-// commercialPlanReconcileTimeout bounds the startup pass that aligns paid plan
-// model sets with the relay catalog. It runs once, before the server accepts
-// traffic, so it must not hold startup open when the relay is unreachable: a
-// timeout logs and skips, leaving the plans as they are until the next restart.
-const commercialPlanReconcileTimeout = 30 * time.Second
-
 func envString(name string) string {
 	return strings.TrimSpace(os.Getenv(name))
 }
@@ -721,41 +715,18 @@ func main() {
 	})
 	botModelConfigHandler.SetCommercialQuotaSource(commercialStore, relayCommercialEnforceEnabled, relayCommercialEnforceUIDs)
 	accountAdminHandler.SetCommercialRelayAdmin(relayAdminClient, relayCommercialEnforceEnabled, relayCommercialEnforceUIDs)
-	// The paid plans' model sets follow the relay catalog rather than a
-	// hardcoded list, so a model onboarded on the relay becomes sellable with no
-	// control-plane change. The reconcile runs once at startup and only writes
-	// when a plan's model set actually differs from the catalog.
+	commercialServiceCtx, commercialServiceCancel := context.WithCancel(context.Background())
+	defer commercialServiceCancel()
 	modelCatalog := server.NewCommercialModelCatalogFromEnv()
 	botModelConfigHandler.SetCommercialModelCatalog(modelCatalog)
 	relayConfigHandler.SetBotModelConfig(botModelConfigHandler)
 	if modelCatalog != nil {
 		accountAdminHandler.SetCommercialModelCatalog(modelCatalog)
-		reconcileCtx, cancelReconcile := context.WithTimeout(context.Background(), commercialPlanReconcileTimeout)
-		catalogModels, internalOnlyModels, internalOnlyKnown, catalogSource, catalogErr := modelCatalog.Catalog(reconcileCtx)
-		// A disk snapshot can preserve general catalog fallback, but cannot
-		// authorize this private route or provision new grants for it.
-		if catalogSource == "snapshot" {
-			filtered := internalOnlyModels[:0]
-			for _, model := range internalOnlyModels {
-				if !types.IsGPT62Sol(model) {
-					filtered = append(filtered, model)
-				}
-			}
-			internalOnlyModels = filtered
-		}
-		if catalogErr != nil {
-			log.Printf("commercial plan model reconcile skipped: relay catalog unavailable: %v", catalogErr)
-		} else if reconciler, ok := db.(interface {
+		if reconciler, ok := db.(interface {
 			ReconcileCommercialPlanModelsWithInternal(context.Context, []string, []string, bool) error
 		}); ok {
-			if err := reconciler.ReconcileCommercialPlanModelsWithInternal(reconcileCtx, catalogModels, internalOnlyModels, internalOnlyKnown); err != nil {
-				log.Printf("commercial plan model reconcile failed: %v", err)
-			} else {
-				log.Printf("commercial plan model reconcile done: catalog=%d models internal_only=%d known=%t source=%s",
-					len(catalogModels), len(internalOnlyModels), internalOnlyKnown, catalogSource)
-			}
+			modelCatalog.StartPlanReconcile(commercialServiceCtx, reconciler.ReconcileCommercialPlanModelsWithInternal)
 		}
-		cancelReconcile()
 	} else {
 		log.Printf("commercial model catalog is not configured; paid plan model sets will not follow the relay")
 	}
@@ -763,8 +734,11 @@ func main() {
 	if issuer, ok := db.(interface{ SetGPT62CatalogGate(func() bool) }); ok {
 		issuer.SetGPT62CatalogGate(func() bool { return modelCatalog.GPT62SolEnabled(context.Background()) })
 	}
-	commercialServiceCtx, commercialServiceCancel := context.WithCancel(context.Background())
-	defer commercialServiceCancel()
+	if issuer, ok := db.(interface{ SetMiniMaxM4CatalogGate(func() bool) }); ok {
+		issuer.SetMiniMaxM4CatalogGate(func() bool {
+			return modelCatalog.RestrictedLegacyModelEnabled(context.Background(), types.MiniMaxM4)
+		})
+	}
 	betaOps := server.StartBetaOps(commercialServiceCtx, db, envString("CATSCO_BETA_OPS_START"))
 	betaOps.Attach(hub, cloudArtifactHandler)
 	if creditExpiryLedger, ok := db.(server.ModelCreditExpiryReleaser); ok {
@@ -1143,10 +1117,18 @@ func main() {
 	mux.HandleFunc("/api/projects/topic", authWithDB(projectHandler.HandleProjectTopic))
 	mux.HandleFunc("/api/artifacts", jwtAuthWithDB(cloudArtifactHandler.Handle))
 	mux.HandleFunc("/api/artifacts/", jwtAuthWithDB(cloudArtifactHandler.Handle))
+	if workbenches, ok := db.(store.PersonalWorkbenchStore); ok {
+		workbench := server.NewPersonalWorkbenchHandler(workbenches)
+		mux.HandleFunc("POST /api/artifacts/personal-workbench/open", ownerAuthWithDB(workbench.Open))
+		mux.HandleFunc("PUT /api/artifacts/personal-workbench/{app_id}", ownerAuthWithDB(workbench.Save))
+	}
 	mux.HandleFunc("POST /api/artifacts/launch", jwtAuthWithDB(artifactLaunchHandler.HandleLaunch))
 	mux.HandleFunc("POST /api/artifacts/annotations", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotations))
 	mux.HandleFunc("GET /api/artifacts/annotation-access", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotationAccess))
 	mux.HandleFunc("PUT /api/artifacts/annotation-access", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotationAccess))
+	mux.HandleFunc("GET /api/artifacts/annotation-access/{app}", jwtAuthWithDB(artifactOpenBindingHandler.HandleArtifactReviewAccess))
+	mux.HandleFunc("POST /api/artifacts/annotation-access/{app}", jwtAuthWithDB(artifactOpenBindingHandler.HandleArtifactReviewAccess))
+	mux.HandleFunc("GET /api/artifacts/annotation-access/{app}/{section}", jwtAuthWithDB(artifactOpenBindingHandler.HandleArtifactReviewAccess))
 	mux.HandleFunc("DELETE /api/artifacts/open-bindings/{open_ref}", jwtAuthWithDB(artifactOpenBindingHandler.HandleRevoke))
 	mux.HandleFunc("POST /api/files/open-bindings", jwtAuthWithDB(fileOpenBindingHandler.HandleOpenBinding))
 	mux.HandleFunc("POST /api/files/annotations", jwtAuthWithDB(fileOpenBindingHandler.HandleAnnotations))
@@ -1662,5 +1644,6 @@ func main() {
 	log.Println("closing WebSocket connections...")
 	// hub.Shutdown()
 
+	betaOps.Shutdown(ctx)
 	log.Println("server stopped")
 }

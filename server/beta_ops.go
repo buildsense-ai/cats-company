@@ -9,9 +9,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,18 +32,24 @@ var (
 	betaOpsBeijing = time.FixedZone("Asia/Shanghai", 8*60*60)
 	betaOpsEventID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 	betaOpsCodeID  = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	betaOpsOffset  = regexp.MustCompile(`^[0-9]{1,6}$`)
+	betaOpsLimit   = regexp.MustCompile(`^[0-9]{1,3}$`)
 )
 
 type BetaOpsStore interface {
 	RecordBetaOpsEvents(context.Context, []store.BetaOpsEvent) error
 	RefreshBetaOps(context.Context, time.Time, int) error
-	ReadBetaOps(context.Context, time.Time, string, int, int, string) (json.RawMessage, error)
+	ReadBetaOps(context.Context, time.Time, string, int, int, store.BetaOpsReportFilters) (json.RawMessage, error)
 }
 
 type BetaOps struct {
 	store      BetaOpsStore
 	start, end time.Time
 	events     chan store.BetaOpsEvent
+	shutdown   chan context.Context
+	writerDone chan struct{}
+	enqueueMu  sync.RWMutex
+	stopping   bool
 	dropped    atomic.Uint64
 }
 
@@ -60,7 +68,11 @@ func StartBetaOps(ctx context.Context, db any, startDay string) *BetaOps {
 		log.Print("beta ops disabled: storage adapter does not support it")
 		return nil
 	}
-	b := &BetaOps{store: backend, start: start, end: start.AddDate(0, 0, betaOpsDays), events: make(chan store.BetaOpsEvent, betaOpsQueueSize)}
+	b := &BetaOps{
+		store: backend, start: start, end: start.AddDate(0, 0, betaOpsDays),
+		events:   make(chan store.BetaOpsEvent, betaOpsQueueSize),
+		shutdown: make(chan context.Context, 1), writerDone: make(chan struct{}),
+	}
 	go b.writeEvents(ctx)
 	go b.refresh(ctx)
 	return b
@@ -77,6 +89,11 @@ func (b *BetaOps) Attach(hub *Hub, artifacts *CloudArtifactHandler) {
 }
 
 func (b *BetaOps) enqueue(event store.BetaOpsEvent) bool {
+	b.enqueueMu.RLock()
+	defer b.enqueueMu.RUnlock()
+	if b.stopping {
+		return false
+	}
 	select {
 	case b.events <- event:
 		return true
@@ -122,7 +139,55 @@ func (b *BetaOps) recordServerEvent(event store.BetaOpsEvent) {
 	}
 }
 
+// Shutdown stops accepting events and gives the writer a short deadline to
+// persist previously accepted events before the database connection closes.
+func (b *BetaOps) Shutdown(ctx context.Context) {
+	if b == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	b.enqueueMu.Lock()
+	if !b.stopping {
+		b.stopping = true
+		b.shutdown <- ctx
+	}
+	b.enqueueMu.Unlock()
+	select {
+	case <-b.writerDone:
+	case <-ctx.Done():
+		log.Print("beta ops: timed out waiting for the event writer during shutdown")
+	}
+}
+
+func (b *BetaOps) takeEvents(batch []store.BetaOpsEvent) []store.BetaOpsEvent {
+	for len(batch) < cap(batch) {
+		select {
+		case event := <-b.events:
+			batch = append(batch, event)
+		default:
+			return batch
+		}
+	}
+	return batch
+}
+
+func (b *BetaOps) flushEvents(ctx context.Context, batch []store.BetaOpsEvent) {
+	for {
+		batch = b.takeEvents(batch)
+		if len(batch) == 0 {
+			return
+		}
+		if err := b.store.RecordBetaOpsEvents(ctx, batch); err != nil {
+			log.Printf("beta ops: shutdown flush failed with %d unconfirmed events", len(batch)+len(b.events))
+			return
+		}
+		batch = batch[:0]
+	}
+}
+
 func (b *BetaOps) writeEvents(ctx context.Context) {
+	defer close(b.writerDone)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	batch := make([]store.BetaOpsEvent, 0, betaOpsBatchSize)
@@ -131,35 +196,30 @@ func (b *BetaOps) writeEvents(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case shutdownCtx := <-b.shutdown:
+			b.flushEvents(shutdownCtx, batch)
+			return
 		case <-ticker.C:
-		drain:
-			for len(batch) < cap(batch) {
-				select {
-				case event := <-b.events:
-					batch = append(batch, event)
-				default:
-					break drain
-				}
-			}
-			if n := b.dropped.Swap(0); n > 0 {
-				log.Printf("beta ops: event queue full, dropped %d server events", n)
-			}
-			if len(batch) == 0 {
-				continue
-			}
-			writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			err := b.store.RecordBetaOpsEvents(writeCtx, batch)
-			cancel()
-			if err == nil {
-				failures = 0
-				clear(batch)
-				batch = batch[:0]
-				continue
-			}
-			failures++
-			if failures == 1 || failures%60 == 0 {
-				log.Printf("beta ops: event batch write failed (%d consecutive attempts)", failures)
-			}
+		}
+		batch = b.takeEvents(batch)
+		if n := b.dropped.Swap(0); n > 0 {
+			log.Printf("beta ops: event queue full, dropped %d server events", n)
+		}
+		if len(batch) == 0 {
+			continue
+		}
+		writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := b.store.RecordBetaOpsEvents(writeCtx, batch)
+		cancel()
+		if err == nil {
+			failures = 0
+			clear(batch)
+			batch = batch[:0]
+			continue
+		}
+		failures++
+		if failures == 1 || failures%60 == 0 {
+			log.Printf("beta ops: event batch write failed (%d consecutive attempts)", failures)
 		}
 	}
 }
@@ -258,23 +318,75 @@ func (h *CommercialOpsHandler) BetaOpsReadHandler(b *BetaOps) http.HandlerFunc {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "beta ops is not configured"})
 			return
 		}
-		query := r.URL.Query()
-		section, filter := query.Get("section"), query.Get("filter")
+		query, queryErr := url.ParseQuery(r.URL.RawQuery)
+		section := query.Get("section")
+		filters, filtersOK := betaOpsReportFilters(section, query)
 		limit, limitOK := betaOpsQueryInt(query.Get("limit"), 100, 1, 100)
 		offset, offsetOK := betaOpsQueryInt(query.Get("offset"), 0, 0, 100000)
-		if !limitOK || !offsetOK || !betaOpsValidFilter(section, filter) {
+		if queryErr != nil || len(r.URL.RawQuery) > 4096 || !filtersOK || !limitOK || !offsetOK {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid beta ops report query"})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		result, err := b.store.ReadBetaOps(ctx, b.start, section, offset, limit, filter)
+		result, err := b.store.ReadBetaOps(ctx, b.start, section, offset, limit, filters)
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "beta ops report unavailable"})
 			return
 		}
 		writeJSON(w, http.StatusOK, result)
 	}
+}
+
+func betaOpsReportFilters(section string, query url.Values) (store.BetaOpsReportFilters, bool) {
+	filters := store.BetaOpsReportFilters{Key: query.Get("filter")}
+	for key, values := range query {
+		if len(values) != 1 {
+			return filters, false
+		}
+		switch key {
+		case "section", "filter":
+		case "limit":
+			if !betaOpsLimit.MatchString(values[0]) {
+				return filters, false
+			}
+		case "offset":
+			if !betaOpsOffset.MatchString(values[0]) {
+				return filters, false
+			}
+		case "channel":
+			filters.Channel = values[0]
+			if (section != "invites" && section != "users") || (filters.Channel != "" && filters.Channel != "admin" && filters.Channel != "referral") {
+				return filters, false
+			}
+		case "event":
+			filters.Event = values[0]
+			if section != "recovery" || (filters.Event != "" && filters.Event != "recovery" && filters.Event != "inactive") {
+				return filters, false
+			}
+		case "kind":
+			filters.Kind = values[0]
+			if section != "orders" || (filters.Kind != "" && filters.Kind != "day" && filters.Kind != "plan") {
+				return filters, false
+			}
+		case "from_day", "to_day":
+			if section != "orders" || !betaOpsReportDay(values[0]) {
+				return filters, false
+			}
+		default:
+			return filters, false
+		}
+	}
+	filters.FromDay, filters.ToDay = query.Get("from_day"), query.Get("to_day")
+	return filters, betaOpsValidFilter(section, filters.Key) && (filters.ToDay == "" || filters.FromDay <= filters.ToDay)
+}
+
+func betaOpsReportDay(value string) bool {
+	if value == "" {
+		return true
+	}
+	day, err := time.Parse(time.DateOnly, value)
+	return err == nil && day.Year() > 0 && day.Format(time.DateOnly) == value
 }
 
 func betaOpsQueryInt(value string, defaultValue, minValue, maxValue int) (int, bool) {

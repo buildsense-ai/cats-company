@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/openchat/openchat/server/db/artifactreview"
 )
 
 // CreateSchema creates all required database tables and idempotent indexes.
@@ -52,6 +54,9 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createMessageSearchGrams,
 		createArtifactAppMetadataTable,
 		createArtifactAnnotationGrantsTable,
+		createPersonalWorkbenchAppsTable,
+		artifactreview.Table,
+		artifactreview.PolicyTable,
 		// 000100：列在这里补，回填和索引要等它读的表和列就绪，排在 bot_config 之后。
 		migrateArtifactAppMetadataAddOwnerUID,
 		createConversationTaskStatusesTable,

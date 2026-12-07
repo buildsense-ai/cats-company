@@ -985,7 +985,7 @@ export default function EmptyTaskComposer({
         return;
       }
 
-      await api.sendMessage(topicId, payload);
+      const sent = await api.sendMessage(topicId, payload);
       messageSent = true;
       rememberLastTaskAgent(userId, agent);
       // The shared store must be cleared even when navigation already
@@ -1005,7 +1005,7 @@ export default function EmptyTaskComposer({
         setAttachmentStatus(null);
       }
 
-      await onActivateTopic(resolvedTopic);
+      await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId: sent?.seq_id });
       window.dispatchEvent(new Event('cc:data-changed'));
     } catch (error) {
       if (taskCreated && !messageSent) {

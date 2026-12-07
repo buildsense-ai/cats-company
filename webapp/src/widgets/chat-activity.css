@@ -12,11 +12,25 @@
 .cc-chat-activity:empty { display: none; }
 .cc-memory-disclosure { display: contents; }
 
+/* Keep room for the first line and the actions while the timeline follows the reply. */
+.cc-reply-layout-spacer { visibility: hidden; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .cc-reply-content-arrive { animation: cc-reply-content-arrive 120ms ease-out both; }
+}
+
+@keyframes cc-reply-content-arrive {
+  from { opacity: .72; }
+  to { opacity: 1; }
+}
+
+.v3-msg-header + .v3-working-process { margin-block-start: 2px; }
+
 .cc-chat-activity :is(.v3-working-toggle, .v3-working-status, .cc-memory-toggle, .cc-memory-status) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 34px;
+  min-height: 28px;
   min-width: 0;
   max-width: 100%;
   margin: 0;
@@ -31,6 +45,10 @@
   text-align: left;
 }
 
+.cc-chat-activity > :is(.v3-working-toggle, .v3-working-status):first-child {
+  margin-inline-start: -6px;
+}
+
 .cc-chat-activity .cc-working-details-label { display: inline; }
 .cc-chat-activity .cc-working-details-label::before { content: none; }
 .cc-chat-activity .v3-working-summary,
@@ -42,14 +60,11 @@
 }
 
 .cc-chat-activity :is(.v3-working-toggle, .cc-memory-toggle) { cursor: pointer; }
-.cc-chat-activity .v3-working-toggle:is(:hover, :active, [aria-expanded='true']) {
-  background: transparent;
-  color: var(--cc-text);
-}
-.cc-chat-activity .cc-memory-toggle:is(:hover, [aria-expanded='true']) {
+.cc-chat-activity :is(.v3-working-toggle, .cc-memory-toggle):is(:hover, [aria-expanded='true']) {
   background: var(--cc-hover);
   color: var(--cc-text);
 }
+.cc-chat-activity :is(.v3-working-toggle, .cc-memory-toggle):active { background: var(--cc-pressed); }
 
 .v3-working-process :is(.v3-working-toggle, .cc-memory-toggle, .v3-wpi-tool-header, .v3-working-details-inline):focus-visible {
   outline: 2px solid var(--cc-focus-ring);
@@ -57,6 +72,68 @@
 }
 
 .cc-chat-activity svg { flex-shrink: 0; }
+
+.v3-working-process:has(> .cc-execution-identity) { margin-block-start: 0; }
+.cc-execution-identity {
+  /* Match the peer avatar column: 36px avatar plus its 10px gap. */
+  --cc-execution-avatar-gutter: 46px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: calc(100% + var(--cc-execution-avatar-gutter));
+  margin-inline-start: calc(-1 * var(--cc-execution-avatar-gutter));
+  margin-block-end: 4px;
+}
+.cc-execution-identity > .v3-avatar {
+  flex: 0 0 38px;
+  min-inline-size: 38px;
+  min-block-size: 38px;
+}
+.cc-execution-identity-labels {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  row-gap: 2px;
+  min-width: 0;
+}
+.cc-execution-identity .v3-msg-name { margin-inline-end: 0; }
+.cc-execution-identity .cc-chat-activity {
+  /* Wrap the name and control as a pair of items, keeping the control intact. */
+  flex: none;
+  inline-size: max-content;
+}
+.cc-execution-identity .cc-chat-activity > :is(.v3-working-toggle, .v3-working-status) {
+  margin-inline-start: 0;
+  white-space: nowrap;
+}
+.cc-execution-identity .cc-chat-activity .v3-working-toggle:is(:hover, :active, [aria-expanded='true']) {
+  background: transparent;
+  color: var(--cc-text-secondary);
+}
+.cc-execution-identity .v3-working-toggle:hover :is(.cc-working-details-label, .v3-working-label, .v3-working-summary) {
+  color: var(--cc-text);
+}
+.cc-execution-identity .v3-working-summary { flex: none; }
+.v3-working-process.is-running .cc-execution-identity.has-details .cc-working-details-label { display: none; }
+
+.cc-execution-identity .cc-chat-activity > :is(.v3-working-toggle, .v3-working-status) {
+  padding-inline-start: 0;
+}
+
+@media (pointer: fine) {
+  /* Balance the visible lines around the avatar while keeping the disclosure target. */
+  .cc-execution-identity .v3-msg-name {
+    padding-block-start: 6px;
+    line-height: 18px;
+  }
+  .cc-execution-identity .cc-chat-activity > :is(.v3-working-toggle, .v3-working-status) {
+    min-height: 24px;
+    padding-block: 0 4px;
+    line-height: 18px;
+  }
+}
 
 .v3-working-toggle .v3-working-label[hidden] { display: none; }
 .v3-working-process .v3-working-details-inline {

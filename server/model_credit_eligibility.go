@@ -79,10 +79,10 @@ func (h *ModelCreditEligibilityHandler) ServeHTTP(w http.ResponseWriter, r *http
 		return
 	}
 	models := legacyModelsForSummary(summary)
-	for i, model := range models {
-		if types.IsGPT62Sol(model) && !gpt62CatalogEnabled(r.Context(), h.catalog) {
-			models = append(models[:i], models[i+1:]...)
-			break
+	verified := models[:0]
+	for _, model := range models {
+		if types.RestrictedLegacyModel(model) == "" || h.catalog.RestrictedLegacyModelEnabled(r.Context(), model) {
+			verified = append(verified, model)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -90,6 +90,6 @@ func (h *ModelCreditEligibilityHandler) ServeHTTP(w http.ResponseWriter, r *http
 		"allowed":            enabled && allowance > 0,
 		"plan_tier":          tier,
 		"model_credit_units": allowance,
-		"legacy_models":      models,
+		"legacy_models":      verified,
 	})
 }

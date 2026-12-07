@@ -42,6 +42,7 @@ type artifactOpenBindingRecord struct {
 	ArtifactOpenBinding
 	actorUID               int64
 	authSessionFingerprint [32]byte
+	annotationReview       bool
 	revoked                bool
 }
 
@@ -196,11 +197,11 @@ func canonicalArtifactOpenTopic(topic string, actorUID int64) (string, bool) {
 	return canonical, topic == canonical
 }
 
-func (h *ArtifactOpenBindingHandler) topicAgent(actorUID int64, topic string) (int64, int, string) {
+func (h *ArtifactOpenBindingHandler) topicAgent(actorUID int64, topic string, review ...bool) (int64, int, string) {
 	if _, ok := canonicalArtifactOpenTopic(topic, actorUID); !ok {
 		return 0, http.StatusBadRequest, "artifact_topic_invalid"
 	}
-	if status, msg := h.hub.validateMessagePublish(actorUID, types.AccountHuman, topic, false); status != 0 {
+	if status, msg := h.hub.validateMessagePublish(actorUID, types.AccountHuman, topic, false, review...); status != 0 {
 		return 0, status, msg
 	}
 	agentUID, ok := h.hub.artifactAgentForTopic(actorUID, topic)
@@ -327,13 +328,17 @@ func (h *ArtifactOpenBindingHandler) prepareLaunch(r *http.Request, appID, topic
 	if status != 0 {
 		return artifactOpenBindingRecord{}, artifactApp{}, status, msg
 	}
+	return h.newBindingRecord(claims, fingerprint, appID, topic, agentUID), app, 0, ""
+}
+
+func (h *ArtifactOpenBindingHandler) newBindingRecord(claims *JWTClaims, fingerprint [32]byte, appID, topic string, agentUID int64) artifactOpenBindingRecord {
 	expires := h.now().UTC().Add(artifactOpenBindingTTL)
 	if claims.ExpiresAt != nil && claims.ExpiresAt.Time.Before(expires) {
 		expires = claims.ExpiresAt.Time.UTC()
 	}
 	return artifactOpenBindingRecord{ArtifactOpenBinding: ArtifactOpenBinding{
 		ContractVersion: ArtifactOpenBindingContractV1, TopicID: topic, AgentUID: agentUID, AppID: appID, ExpiresAt: expires,
-	}, actorUID: claims.UID, authSessionFingerprint: fingerprint}, app, 0, ""
+	}, actorUID: claims.UID, authSessionFingerprint: fingerprint}
 }
 
 func (h *ArtifactOpenBindingHandler) finishLaunch(record artifactOpenBindingRecord, app artifactApp, result ArtifactLaunchResult) (ArtifactOpenBinding, error) {
@@ -404,11 +409,11 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 		openBindingFailure(w, http.StatusForbidden, "artifact_open_binding_invalid")
 		return
 	}
-	if strings.TrimSpace(req.ClientMsgID) == "" || len(req.ClientMsgID) > 128 || containsControlCharacter(req.ClientMsgID) || strings.TrimSpace(req.Content) == "" || req.ReplyTo < 0 {
+	if strings.TrimSpace(req.ClientMsgID) == "" || len(req.ClientMsgID) > 128 || containsControlCharacter(req.ClientMsgID) || strings.TrimSpace(req.Content) == "" || req.ReplyTo < 0 || (record.annotationReview && req.ReplyTo != 0) {
 		openBindingFailure(w, http.StatusBadRequest, "artifact_request_invalid")
 		return
 	}
-	agentUID, status, msg := h.topicAgent(claims.UID, record.TopicID)
+	agentUID, status, msg := h.topicAgent(claims.UID, record.TopicID, record.annotationReview)
 	if status != 0 {
 		openBindingFailure(w, status, msg)
 		return
@@ -482,6 +487,7 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 	}
 	content, _ := json.Marshal(req.Content)
 	ordinary := SendMessageRequest{TopicID: record.TopicID, ClientMsgID: req.ClientMsgID, Content: content, ReplyTo: req.ReplyTo, ContentBlocks: blocks, Type: "text", MsgType: "text", Metadata: map[string]interface{}{gatewayAnnotationsMetadataKey: value}}
+	ordinary.artifactAnnotationReview = record.annotationReview
 	// Groups use the normal structured-mention route, targeting only the
 	// unique, bound Agent rather than invoking every group bot.
 	if isGroupTopic(record.TopicID) {
@@ -507,7 +513,7 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 		if status != 0 || r.Context().Err() != nil {
 			return nil, false
 		}
-		currentAgent, status, _ := h.topicAgent(currentClaims.UID, record.TopicID)
+		currentAgent, status, _ := h.topicAgent(currentClaims.UID, record.TopicID, record.annotationReview)
 		if status != 0 || currentAgent != record.AgentUID {
 			return nil, false
 		}
