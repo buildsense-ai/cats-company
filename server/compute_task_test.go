@@ -536,6 +536,33 @@ func TestComputeTaskStatusViewCarriesQueueDeadline(t *testing.T) {
 	}
 }
 
+func TestComputeTaskStatusUsesPublicProgressWithoutMutatingStoredRun(t *testing.T) {
+	now, charged, succeeded := time.Now().UTC(), int64(8), true
+	run := &store.ComputeTaskRun{
+		State: store.ComputeTaskActive, SettledAt: &now, SettledUnits: &charged, SettledSucceeded: &succeeded,
+		Progress: store.ComputeTaskProgress{
+			Phase: "reconcile", SlurmJobID: "42", SlurmState: "COMPLETED", SlurmExitCode: "0:0",
+			Output: "job output", ExpandOperation: "private-operation", MasterOrderID: "private-order",
+			QueueID: "private-queue", InstanceIDs: []string{"private-instance"}, VolumeIDs: []string{"private-volume"},
+			Problem: "shrink failed with private-request",
+		},
+	}
+	view := (&ComputeTaskHandler{}).statusView(context.Background(), 7, "hpc_public", run)
+	if view.State != store.ComputeTaskCompleted || !view.Reclaiming || view.ChargedUnits == nil || *view.ChargedUnits != charged {
+		t.Fatalf("settled status = %+v", view)
+	}
+	if view.Progress.SlurmJobID != "42" || view.Progress.Output != "job output" {
+		t.Fatalf("job result = %+v", view.Progress)
+	}
+	raw, err := json.Marshal(view)
+	if err != nil || strings.Contains(string(raw), "private-") || strings.Contains(string(raw), `"master_order_id"`) {
+		t.Fatalf("status exposed internal progress: %s, err=%v", raw, err)
+	}
+	if run.State != store.ComputeTaskActive || run.Progress.MasterOrderID != "private-order" {
+		t.Fatalf("status mutated the stored run: %+v", run)
+	}
+}
+
 func TestComputeTaskSettlementSkipsChargeWhenSlurmNeverStarted(t *testing.T) {
 	confirmed := time.Now().UTC().Add(-time.Hour)
 	started := confirmed.Add(time.Minute)

@@ -85,6 +85,34 @@ func testComputeTaskReceipt(quoteID string, uid int64, status string, chargedUni
 	}
 }
 
+func TestComputeTaskReceiptProjectsNewAndStoredSlurmPayloads(t *testing.T) {
+	const quoteID = "hpc_legacy"
+	const legacyJSON = `{"receipt_id":"ctr_legacy","quote_id":"hpc_legacy","status":"failed","charged_units":0,"progress":{"phase":"released","slurm_job_id":"42","slurm_state":"FAILED","slurm_exit_code":"1:0","output":"job output","master_order_id":"private-order","problem":"Slurm ended in FAILED with exit code 1:0"}}`
+	legacy := testComputeTaskReceipt(quoteID, 441, store.ComputeTaskFailed, 0)
+	legacy.Payload = json.RawMessage(legacyJSON)
+	progress := store.ComputeTaskProgress{
+		Phase: "released", SlurmJobID: "42", Output: "job output", MasterOrderID: "private-order",
+		Problem: "Slurm ended in FAILED with exit code 1:0",
+	}
+	fresh := store.BuildComputeTaskReceiptPayload("ctr_fresh", "hpc_fresh", "failed", "failed", 0, progress, legacy.CreatedAt)
+	pusher := &fakeComputeTaskReceiptPusher{online: 1}
+	st := newFakeComputeTaskReceiptStore(legacy)
+	if delivered, err := NewComputeTaskReceiptDeliverer(st, pusher).SweepOnce(context.Background()); err != nil || delivered != 1 || len(pusher.pushed) != 1 {
+		t.Fatalf("delivery: count=%d, err=%v, pushes=%d", delivered, err, len(pusher.pushed))
+	}
+	for _, payload := range []json.RawMessage{fresh, pusher.pushed[0].Progress} {
+		text := string(payload)
+		if strings.Contains(text, "private-order") || strings.Contains(text, `"master_order_id"`) ||
+			!strings.Contains(text, `"slurm_job_id":"42"`) || !strings.Contains(text, "job output") ||
+			!strings.Contains(text, progress.Problem) {
+			t.Fatalf("incorrect public payload: %s", payload)
+		}
+	}
+	if pusher.pushed[0].ReceiptID != legacy.ReceiptID || pusher.pushed[0].ChargedUnits != 0 {
+		t.Fatalf("delivery changed receipt identity or charge: %+v", pusher.pushed[0])
+	}
+}
+
 // 在线：推一次即标 delivered，且不再重投（receipt_id 幂等）。
 func TestComputeTaskReceiptDeliveredWhenCallerOnline(t *testing.T) {
 	quoteID := "hpc_0123456789abcdef0123456789abcdef"
