@@ -52,7 +52,7 @@ func (c *ecsLifecycleCloud) Traffic(ctx context.Context, _ ctyunrental.Machine, 
 	return c.traffic, c.trafficErr
 }
 
-func (c *ecsLifecycleCloud) Bills(context.Context, ctyunrental.Machine, time.Time, time.Time, time.Time) (ctyunrental.Bill, error) {
+func (c *ecsLifecycleCloud) Bills(context.Context, ctyunrental.Machine, time.Time, time.Time, time.Time, time.Time) (ctyunrental.Bill, error) {
 	return c.bill, nil
 }
 
