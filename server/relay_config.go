@@ -68,10 +68,12 @@ func (h *RelayConfigHandler) HandleConfig(w http.ResponseWriter, r *http.Request
 		keyHint = "访问凭证由 CatsCo 管理员发放。请妥善保存，泄露后可联系管理员撤销并重建。"
 	}
 
-	allowGPT62, _ := h.modelConfig.catalogModelAllowed(r.Context(), UIDFromContext(r.Context()), types.GPT62Sol)
+	uid := UIDFromContext(r.Context())
+	allowGPT62, _ := h.modelConfig.catalogModelAllowed(r.Context(), uid, types.GPT62Sol)
+	allowM4, _ := h.modelConfig.catalogModelAllowed(r.Context(), uid, types.MiniMaxM4)
 	w.Header().Set("Cache-Control", "private, no-store")
 	defaultModel := relayEnv("CATS_RELAY_DEFAULT_MODEL", "MiniMax-M2.7")
-	if types.IsGPT62Sol(defaultModel) {
+	if types.RestrictedLegacyModel(defaultModel) != "" {
 		defaultModel = "MiniMax-M2.7"
 	}
 	writeJSON(w, http.StatusOK, relayConfigResponse{
@@ -81,7 +83,7 @@ func (h *RelayConfigHandler) HandleConfig(w http.ResponseWriter, r *http.Request
 			{Protocol: "OpenAI-compatible", BaseURL: openAIBaseURL},
 			{Protocol: "Anthropic-compatible", BaseURL: anthropicBaseURL},
 		},
-		Models:             relayPublicModelCatalog(allowGPT62),
+		Models:             relayPublicModelCatalog(allowGPT62, allowM4),
 		KeyHint:            keyHint,
 		DocsURL:            relayEnv("CATS_RELAY_DOCS_URL", baseURL),
 		SelfServiceEnabled: selfServiceEnabled,
@@ -91,10 +93,10 @@ func (h *RelayConfigHandler) HandleConfig(w http.ResponseWriter, r *http.Request
 // relayPublicModelCatalog serves the catalog-wide defaults. The per-bot
 // DeepSeek Flash protocol lane (deepseek_flash_lane.go) travels with the bot
 // definition and model configuration instead of this global list.
-func relayPublicModelCatalog(allowGPT62 bool) []botModelCatalogItem {
+func relayPublicModelCatalog(allowGPT62, allowM4 bool) []botModelCatalogItem {
 	catalog := make([]botModelCatalogItem, 0, len(botModelCatalog))
 	for _, item := range botModelCatalog {
-		if types.IsGPT62Sol(item.ID) && !allowGPT62 {
+		if (item.ID == types.GPT62Sol && !allowGPT62) || (item.ID == types.MiniMaxM4 && !allowM4) {
 			continue
 		}
 		item.Available = true

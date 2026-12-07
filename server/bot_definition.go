@@ -361,7 +361,7 @@ func (h *BotDefinitionHandler) HandleRuntimeDefinition(w http.ResponseWriter, r 
 		return
 	}
 	if record != nil && record.Exists {
-		if model, ok := botDefinitionModelForResponse(record); ok && strings.EqualFold(strings.TrimSpace(model.Kind), botModelKindCatalog) && types.IsGPT62Sol(model.ModelID) && h.modelConfig.writeGPT62RuntimeDenial(w, r, ownerUID) {
+		if model, ok := botDefinitionModelForResponse(record); ok && strings.EqualFold(strings.TrimSpace(model.Kind), botModelKindCatalog) && types.RestrictedLegacyModel(model.ModelID) != "" && h.modelConfig.writeRestrictedModelRuntimeDenial(w, r, ownerUID, model.ModelID) {
 			return
 		}
 	}

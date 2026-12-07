@@ -129,6 +129,10 @@ var botModelCatalog = []botModelCatalogItem{
 		Provider: "openai", Protocol: "OpenAI Responses", ContextWindowTokens: 256000, RuntimeModel: types.GPT62Sol,
 		ReasoningEfforts: []string{"none", "minimal", "low", "medium", "high", "xhigh"}, DefaultReasoningEffort: "medium",
 	},
+	{
+		ID: types.MiniMaxM4, Label: "MiniMax M4", Description: "支持多模态与长上下文",
+		Provider: "anthropic", Protocol: "Anthropic SDK", ContextWindowTokens: 1000000, Vision: true, RuntimeModel: types.MiniMaxM4,
+	},
 	// Claude Sonnet 5.5 retired 2026-11-23: the Foxcode Anthropic channel
 	// behind it ran out of credit and the model had failed every request for a
 	// week. Stored selections resolve through resolveLegacyCatalogModelID onto
@@ -196,10 +200,9 @@ func (h *BotModelConfigHandler) SetCommercialModelCatalog(catalog *CommercialMod
 	h.commercialCatalog = catalog
 }
 
-// writeGPT62RuntimeDenial gates previously saved catalog choices after a plan
-// expires or the Relay removes the private route. It never edits the selection.
-func (h *BotModelConfigHandler) writeGPT62RuntimeDenial(w http.ResponseWriter, r *http.Request, ownerUID int64) bool {
-	allowed, err := h.catalogModelAllowed(r.Context(), ownerUID, types.GPT62Sol)
+// writeRestrictedModelRuntimeDenial gates previously saved private model choices.
+func (h *BotModelConfigHandler) writeRestrictedModelRuntimeDenial(w http.ResponseWriter, r *http.Request, ownerUID int64, model string) bool {
+	allowed, err := h.catalogModelAllowed(r.Context(), ownerUID, model)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "model permission is unavailable"})
 		return true
@@ -522,7 +525,7 @@ func (h *BotModelConfigHandler) HandleRuntimeConfig(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load bot model configuration"})
 		return
 	}
-	if normalized := botModelConfigWithDefaults(config); normalized.Kind == botModelKindCatalog && types.IsGPT62Sol(normalized.ModelID) && h.writeGPT62RuntimeDenial(w, r, ownerUID) {
+	if normalized := botModelConfigWithDefaults(config); normalized.Kind == botModelKindCatalog && types.RestrictedLegacyModel(normalized.ModelID) != "" && h.writeRestrictedModelRuntimeDenial(w, r, ownerUID, normalized.ModelID) {
 		return
 	}
 	if !botModelRuntimeSupported(config) {
@@ -879,7 +882,7 @@ func (h *BotModelConfigHandler) catalogWithUsageForCurrent(
 ) ([]botModelCatalogItem, string) {
 	catalog := make([]botModelCatalogItem, 0, len(botModelCatalog))
 	for _, item := range botModelCatalog {
-		if types.IsGPT62Sol(item.ID) && !gpt62CatalogEnabled(ctx, h.commercialCatalog) {
+		if types.RestrictedLegacyModel(item.ID) != "" && !h.commercialCatalog.RestrictedLegacyModelEnabled(ctx, item.ID) {
 			continue
 		}
 		catalog = append(catalog, item)
@@ -922,17 +925,22 @@ func (h *BotModelConfigHandler) catalogWithUsageForCurrent(
 	}
 	// This restriction also applies when general commercial enforcement is off
 	// or the account has no commercial summary. Do not list an expired selection.
-	for i, item := range catalog {
-		if types.IsGPT62Sol(item.ID) {
-			if !creditUser && !h.commercialQuotaEnforced(ownerUID) {
+	visible := catalog[:0]
+	loadedSummary := creditUser || h.commercialQuotaEnforced(ownerUID)
+	for _, item := range catalog {
+		if model := types.RestrictedLegacyModel(item.ID); model != "" {
+			if !loadedSummary {
 				commercialSummary, _ = readLegacyModelSummary(h.commercialStore, ownerUID)
+				loadedSummary = true
 			}
-			if gpt62LegacyQuota(commercialSummary, time.Now()) <= 0 {
-				catalog = append(catalog[:i], catalog[i+1:]...)
+			if restrictedLegacyQuota(commercialSummary, model, time.Now()) <= 0 {
+				continue
 			}
-			break
+			item.BillingMode = "legacy"
 		}
+		visible = append(visible, item)
 	}
+	catalog = visible
 	if !includeUsage {
 		return catalog, ""
 	}
@@ -1075,9 +1083,11 @@ func catalogForMixedPermission(catalog []botModelCatalogItem, credit botModelCre
 		switch {
 		case legacyQuotaModelAllowed(summary, item.ID):
 			item.BillingMode = "legacy"
+		case types.RestrictedLegacyModel(item.ID) != "":
+			continue
 		case credit.modelAllowed(item.ID):
 			item.BillingMode = botModelBillingModeCredits
-		case !types.IsGPT62Sol(item.ID) && current != "" && normalizeRelayModelName(item.ID) == current:
+		case current != "" && normalizeRelayModelName(item.ID) == current:
 			item.BillingMode = "legacy"
 			item.Available = false
 			item.UnavailableReason = "当前套餐不包含该模型，切换后不可再选"
@@ -1091,15 +1101,15 @@ func catalogForMixedPermission(catalog []botModelCatalogItem, credit botModelCre
 
 // catalogModelAllowed shares the mixed catalog's current legacy/credit union.
 func (h *BotModelConfigHandler) catalogModelAllowed(ctx context.Context, ownerUID int64, modelID string) (bool, error) {
-	if types.IsGPT62Sol(modelID) {
+	if model := types.RestrictedLegacyModel(modelID); model != "" {
 		if h == nil || ownerUID <= 0 {
 			return false, nil
 		}
 		summary, err := readLegacyModelSummary(h.commercialStore, ownerUID)
-		if err != nil || gpt62LegacyQuota(summary, time.Now()) <= 0 {
+		if err != nil || restrictedLegacyQuota(summary, model, time.Now()) <= 0 {
 			return false, err
 		}
-		return gpt62CatalogEnabled(ctx, h.commercialCatalog), nil
+		return h.commercialCatalog.RestrictedLegacyModelEnabled(ctx, model), nil
 	}
 	credit, creditErr := h.creditPermission(ctx, ownerUID)
 	if creditErr != nil {
@@ -1140,7 +1150,7 @@ func catalogForCommercialSummary(
 			filtered = append(filtered, item)
 			continue
 		}
-		if !types.IsGPT62Sol(item.ID) && current != "" && normalizeRelayModelName(item.ID) == current {
+		if types.RestrictedLegacyModel(item.ID) == "" && current != "" && normalizeRelayModelName(item.ID) == current {
 			item.Available = false
 			item.UnavailableReason = "当前套餐已不包含该模型，切换后不可再选"
 			filtered = append(filtered, item)
@@ -1158,7 +1168,7 @@ func catalogWithUnavailableCurrent(
 		return nil
 	}
 	for _, item := range catalog {
-		if types.IsGPT62Sol(item.ID) || normalizeRelayModelName(item.ID) != current {
+		if types.RestrictedLegacyModel(item.ID) != "" || normalizeRelayModelName(item.ID) != current {
 			continue
 		}
 		item.Available = false

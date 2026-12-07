@@ -256,7 +256,7 @@ func reconcilePublicPlanModels(catalog []string) []string {
 	models := normalizeReconcileModels(catalog)
 	out := models[:0]
 	for _, model := range models {
-		if !types.IsGPT62Sol(model) {
+		if types.RestrictedLegacyModel(model) == "" {
 			out = append(out, model)
 		}
 	}
@@ -615,7 +615,7 @@ func reconcilePlanGrantsForced(ctx context.Context, tx *sql.Tx, planID int64, pl
 	}
 
 	for _, pkg := range packages {
-		if amounts[types.GPT62Sol] > 0 && !pkg.hasActiveEntitlement {
+		if amounts[types.GPT62Sol] > 0 && !pkg.mayReconcileGPT62 {
 			continue
 		}
 		// A package already holding exactly the plan's set is left alone: this
@@ -837,39 +837,54 @@ func reconcileGrantSetMatches(current, want []string) bool {
 // reconcileGrantPackage identifies one buyer's active package: the grants that
 // were created together for the same plan from the same source.
 type reconcileGrantPackage struct {
-	planID               int64
-	uid                  int64
-	grantType            string
-	sourceRef            string
-	inviteCodeID         int64
-	operatorUID          *int64
-	effectiveAt          sql.NullTime
-	expiresAt            sql.NullTime
-	hasActiveEntitlement bool
+	planID            int64
+	uid               int64
+	grantType         string
+	sourceRef         string
+	inviteCodeID      int64
+	operatorUID       *int64
+	effectiveAt       sql.NullTime
+	expiresAt         sql.NullTime
+	mayReconcileGPT62 bool
 }
 
 // reconcileGrantPackages lists the active paid packages for a plan. Only grant
 // sources created from a plan's model set are considered; free and manual
 // grants are the operator's own arrangements and stay untouched.
 func reconcileGrantPackages(ctx context.Context, tx *sql.Tx, planID int64) ([]reconcileGrantPackage, error) {
+	// Current holders qualify through their active entitlement. For a future
+	// term, restore only a grant previously removed by model reconciliation,
+	// with the same source and term still scheduled on the entitlement.
 	rows, err := tx.QueryContext(ctx, `
 		SELECT g.uid, g.grant_type, g.source_ref,
 		       COALESCE(MAX(g.invite_code_id), 0),
 		       MAX(g.operator_uid),
 		       MIN(g.effective_at),
 		       MAX(g.expires_at),
-		       MIN(g.effective_at) <= CURRENT_TIMESTAMP AND EXISTS (
+		       EXISTS (
 		           SELECT 1 FROM commercial_entitlements e
 		           WHERE e.uid = g.uid AND e.plan_id = $1 AND e.source_ref = g.source_ref
 		             AND e.source = CASE WHEN g.grant_type = 'operator_plan' THEN 'operator' ELSE g.grant_type END
-		             AND e.state = 'active' AND e.starts_at <= CURRENT_TIMESTAMP
-		             AND (e.expires_at IS NULL OR e.expires_at > CURRENT_TIMESTAMP))
+		             AND e.state = 'active' AND (e.expires_at IS NULL OR e.expires_at > CURRENT_TIMESTAMP)
+		             AND (
+		                 (MIN(g.effective_at) <= CURRENT_TIMESTAMP AND e.starts_at <= CURRENT_TIMESTAMP)
+		                 OR (e.starts_at > CURRENT_TIMESTAMP AND e.starts_at = MIN(g.effective_at)
+		                     AND e.expires_at IS NOT DISTINCT FROM MAX(g.expires_at)
+		                     AND EXISTS (
+		                         SELECT 1 FROM commercial_quota_grants old
+		                         JOIN commercial_quota_ledger l ON l.source_id = old.id
+		                         WHERE old.uid = g.uid AND old.plan_id = $1
+		                           AND old.grant_type = g.grant_type AND old.source_ref = g.source_ref
+		                           AND old.effective_at = e.starts_at AND lower(old.model) = $2
+		                           AND old.revoked_at IS NOT NULL AND old.amount_cny > 0
+		                           AND l.entry_type = 'revoke' AND l.source_type = 'plan_model_reconcile'
+		                     ))))
 		FROM commercial_quota_grants g
 		WHERE g.plan_id = $1
 		  AND g.grant_type IN ('order', 'invite', 'operator_plan')
 		  AND g.revoked_at IS NULL
 		  AND (g.expires_at IS NULL OR g.expires_at > CURRENT_TIMESTAMP)
-		GROUP BY g.uid, g.grant_type, g.source_ref`, planID)
+		GROUP BY g.uid, g.grant_type, g.source_ref`, planID, types.GPT62Sol)
 	if err != nil {
 		return nil, fmt.Errorf("list paid plan packages: %w", err)
 	}
@@ -879,7 +894,7 @@ func reconcileGrantPackages(ctx context.Context, tx *sql.Tx, planID int64) ([]re
 		pkg := reconcileGrantPackage{planID: planID}
 		if err := rows.Scan(
 			&pkg.uid, &pkg.grantType, &pkg.sourceRef, &pkg.inviteCodeID,
-			&pkg.operatorUID, &pkg.effectiveAt, &pkg.expiresAt, &pkg.hasActiveEntitlement,
+			&pkg.operatorUID, &pkg.effectiveAt, &pkg.expiresAt, &pkg.mayReconcileGPT62,
 		); err != nil {
 			return nil, fmt.Errorf("scan paid plan package: %w", err)
 		}

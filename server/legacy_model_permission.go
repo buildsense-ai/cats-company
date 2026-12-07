@@ -1,7 +1,9 @@
 package server
 
 import (
-	"context"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/openchat/openchat/server/store/types"
@@ -15,8 +17,8 @@ type legacyModelSummaryReader interface {
 }
 
 func legacyQuotaModelAllowed(summary *types.CommercialSummary, modelID string) bool {
-	if types.IsGPT62Sol(modelID) {
-		return gpt62LegacyQuota(summary, time.Now()) > 0
+	if model := types.RestrictedLegacyModel(modelID); model != "" {
+		return restrictedLegacyQuota(summary, model, time.Now()) > 0
 	}
 	if summary == nil || isRetiredCatalogModel(modelID) {
 		return false
@@ -78,21 +80,32 @@ func readLegacyModelSummary(source interface{}, uid int64) (*types.CommercialSum
 	return nil, nil
 }
 
-// gpt62LegacyQuota must come from a live package and its own explicit grant.
-// Neither a wildcard nor a manually granted model can authorize this route.
-func gpt62LegacyQuota(summary *types.CommercialSummary, now time.Time) float64 {
-	if summary == nil || summary.TotalsByModel[types.GPT62Sol] <= 0 {
+// restrictedLegacyQuota verifies a live package and its explicit model grant.
+func restrictedLegacyQuota(summary *types.CommercialSummary, model string, now time.Time) float64 {
+	model = types.RestrictedLegacyModel(model)
+	if model == "" || summary == nil {
+		return 0
+	}
+	if model == types.MiniMaxM4 {
+		uid, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("CATSCO_MINIMAX_M4_PILOT_UID")), 10, 64)
+		if err != nil || uid <= 0 || summary.UID != uid || !relayAdminConfigFromEnv().allows(uid) {
+			return 0
+		}
+		// The pilot uses the qualifying package's existing shared quota.
+		model = "MiniMax-M3"
+	}
+	if summary.TotalsByModel[model] <= 0 {
 		return 0
 	}
 	plans := make(map[int64]string)
 	for _, plan := range summary.Plans {
-		if plan != nil && plan.State == 0 && plan.ModelCreditUnits == 0 && types.GPT62SolLegacyPlan(plan.Slug) && plan.ModelBudgets[types.GPT62Sol] > 0 {
+		if plan != nil && plan.State == 0 && plan.ModelCreditUnits == 0 && types.GPT62SolLegacyPlan(plan.Slug) && plan.ModelBudgets[model] > 0 {
 			plans[plan.ID] = plan.Slug
 		}
 	}
 	var amount float64
 	for _, grant := range summary.Grants {
-		if grant == nil || grant.Model != types.GPT62Sol || grant.AmountCNY <= 0 || grant.RevokedAt != nil ||
+		if grant == nil || grant.Model != model || grant.AmountCNY <= 0 || grant.RevokedAt != nil ||
 			grant.EffectiveAt.After(now) || grant.ExpiresAt != nil && !grant.ExpiresAt.After(now) || plans[grant.PlanID] == "" {
 			continue
 		}
@@ -113,9 +126,5 @@ func gpt62LegacyQuota(summary *types.CommercialSummary, now time.Time) float64 {
 			}
 		}
 	}
-	return min(amount, summary.TotalsByModel[types.GPT62Sol])
-}
-
-func gpt62CatalogEnabled(ctx context.Context, catalog *CommercialModelCatalog) bool {
-	return catalog.GPT62SolEnabled(ctx)
+	return min(amount, summary.TotalsByModel[model])
 }
