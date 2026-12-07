@@ -103,10 +103,6 @@ var botModelCatalog = []botModelCatalogItem{
 		ID: "minimax-m3", Label: "MiniMax M3", Description: "支持多模态与长上下文",
 		Provider: "anthropic", Protocol: "Anthropic SDK", ContextWindowTokens: 1000000, Vision: true, RuntimeModel: "MiniMax-M3",
 	},
-	{
-		ID: types.MiniMaxM4, Label: "MiniMax M4", Description: "支持多模态与长上下文",
-		Provider: "anthropic", Protocol: "Anthropic SDK", ContextWindowTokens: 1000000, Vision: true, RuntimeModel: types.MiniMaxM4,
-	},
 	deepSeekModelCatalogItem(),
 	{
 		ID: "glm-5.3-flash", Label: "GLM 5.3 Flash", Description: "高性价比多模态模型，适合长上下文与工具任务",
@@ -132,6 +128,10 @@ var botModelCatalog = []botModelCatalogItem{
 		ID: types.GPT62Sol, Label: "GPT-6.2 Sol", Description: "OpenAI Responses，支持精细推理强度",
 		Provider: "openai", Protocol: "OpenAI Responses", ContextWindowTokens: 256000, RuntimeModel: types.GPT62Sol,
 		ReasoningEfforts: []string{"none", "minimal", "low", "medium", "high", "xhigh"}, DefaultReasoningEffort: "medium",
+	},
+	{
+		ID: types.MiniMaxM4, Label: "MiniMax M4", Description: "支持多模态与长上下文",
+		Provider: "anthropic", Protocol: "Anthropic SDK", ContextWindowTokens: 1000000, Vision: true, RuntimeModel: types.MiniMaxM4,
 	},
 	// Claude Sonnet 5.5 retired 2026-11-23: the Foxcode Anthropic channel
 	// behind it ran out of credit and the model had failed every request for a
