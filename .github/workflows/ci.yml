@@ -517,11 +517,11 @@ jobs:
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: go test ./server/db/postgres -run 'TestPostgres(AdminUserSearch|StoreContract|CloudWorkerDeploymentContract|CloudWorkerRuntimeCreditsContract|CloudWorkerLifecycleTermContract|CloudWorkerPackageTermContract|CommercialActionMachineTermPreview|CommercialRefundSettlesSharedWorkerTerms|CommercialAdjustmentSettlesSharedWorkerTerms|CloudWorkerMachineTermChain|CommercialEarlyRenewalKeepsSharedWorkerTerm|CommercialExtendKeepsSharedWorkerTerm|CommercialInviteRedeemSettlesSharedWorkerTerms|CreditInviteKeepsMachineWindow|CommercialFutureGapDoesNotExtendWorkerTerm|CommercialPlanManagement|CommercialPaymentContract|CommercialAdjustmentContract|CommercialActionsContract|WorkerActionHistorySurvivesRollback|CommercialGLM53MigrationPreservesManualQuotaAndRollsBack|CommercialNativeSearchFlashMigrationPreservesManualQuotaAndRollsBack|CommercialRetireV4FlashMigrationPreservesManualQuotaAndRollsBack|CommercialFreeImageModelsMigrationGrantsAndRollsBack|CommercialAutoRenewConfigAndRuns|CommercialRecordsBeyondFirstHundred|CommercialPublicModelsPreserveRenewalAndCustomQuota|CommercialImageModels|CommercialInviteRedeemerUIDs|ArtifactRuntimeEventSequenceFollowsCommitOrder|ArtifactAppMetadataPersistence)' -count=1 -v
-      - name: Verify GPT-6.2-sol plan reconcile against PostgreSQL
+      - name: Verify restricted legacy plan reconcile against PostgreSQL
         if: matrix.part == 'store'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: go test ./server/db/postgres -run '^TestPostgresGPT62' -count=1 -v
+        run: go test ./server/db/postgres -run '^TestPostgres(GPT62|MiniMaxM4)' -count=1 -v
 
       - name: Test PostgreSQL compute task lifecycle and worker
         if: matrix.part == 'store'

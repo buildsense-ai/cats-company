@@ -81,6 +81,7 @@ func (a *Adapter) ReconcileCommercialPlanModelsWithInternal(ctx context.Context,
 		return fmt.Errorf("relay catalog predates the internal-only split: %w", errReconcileCatalogUnknown)
 	}
 	allowGPT62 := types.GPT62SolInternalOnly(catalog, internalOnly, internalOnlyKnown)
+	allowM4 := types.RestrictedLegacyModelInternalOnly(types.MiniMaxM4, catalog, internalOnly, internalOnlyKnown)
 	models := reconcilePublicPlanModels(catalog)
 	if len(models) == 0 {
 		return fmt.Errorf("commercial model catalog is empty")
@@ -104,7 +105,7 @@ func (a *Adapter) ReconcileCommercialPlanModelsWithInternal(ctx context.Context,
 		return err
 	}
 	for _, slug := range plans {
-		if err := reconcileOfficialPlan(ctx, tx, slug, models, internalModels, allowGPT62); err != nil {
+		if err := reconcileOfficialPlan(ctx, tx, slug, models, internalModels, allowGPT62, allowM4); err != nil {
 			return err
 		}
 	}
@@ -290,7 +291,7 @@ type storedBudget struct {
 
 // reconcileOfficialPlan rewrites one plan's model budgets and, when the model
 // set actually changed, migrates the grants of everyone currently holding it.
-func reconcileOfficialPlan(ctx context.Context, tx *sql.Tx, slug string, catalog, internalOnly []string, allowGPT62 bool) error {
+func reconcileOfficialPlan(ctx context.Context, tx *sql.Tx, slug string, catalog, internalOnly []string, allowGPT62, allowM4 bool) error {
 	var (
 		planID           int64
 		planName         string
@@ -312,11 +313,16 @@ func reconcileOfficialPlan(ctx context.Context, tx *sql.Tx, slug string, catalog
 	}
 
 	current := decodeModelBudgets(rawBudgets)
-	forceModel := ""
-	if allowGPT62 && state == 0 && modelCreditUnits == 0 && types.GPT62SolLegacyPlan(slug) {
-		forceModel = types.GPT62Sol
+	var forced []string
+	if state == 0 && modelCreditUnits == 0 && types.GPT62SolLegacyPlan(slug) {
+		if allowGPT62 {
+			forced = append(forced, types.GPT62Sol)
+		}
+		if allowM4 {
+			forced = append(forced, types.MiniMaxM4)
+		}
 	}
-	target := reconcilePlanModelBudgetsWithModel(current, catalog, autoUpdateModels, forceModel, internalOnly...)
+	target := reconcilePlanModelBudgetsWithModels(current, catalog, autoUpdateModels, forced, internalOnly...)
 	if target == nil {
 		// The plan's model set already matches the catalog, so there is nothing to
 		// rewrite. Its holders can still be out of step: a model the relay routes
@@ -377,6 +383,10 @@ func reconcilePlanModelBudgets(current map[string]float64, catalog []string, aut
 }
 
 func reconcilePlanModelBudgetsWithModel(current map[string]float64, catalog []string, autoUpdateModels bool, forceModel string, internalOnly ...string) map[string]float64 {
+	return reconcilePlanModelBudgetsWithModels(current, catalog, autoUpdateModels, []string{forceModel}, internalOnly...)
+}
+
+func reconcilePlanModelBudgetsWithModels(current map[string]float64, catalog []string, autoUpdateModels bool, forced []string, internalOnly ...string) map[string]float64 {
 	existing := make(map[string]storedBudget, len(current))
 	// The plan's present total is the anchor: whatever the model set becomes,
 	// this is what the plan advertises and what a buyer's pool must stay at. A
@@ -429,9 +439,12 @@ func reconcilePlanModelBudgetsWithModel(current map[string]float64, catalog []st
 		}
 		out[model] = 0
 	}
-	if forceModel != "" {
-		out[forceModel] = 0
-		changed = changed || current[forceModel] <= 0
+	for _, model := range forced {
+		if model == "" {
+			continue
+		}
+		out[model] = 0
+		changed = changed || current[model] <= 0
 	}
 	// Put back the internal-only models the plan already holds. They are absent
 	// from the sellable catalog, so the loop above skipped them and the removal
@@ -502,13 +515,33 @@ func (a *Adapter) gpt62GrantBudgets(budgets map[string]float64, slug string, act
 	return filterGPT62GrantBudgets(budgets)
 }
 
+func (a *Adapter) SetMiniMaxM4CatalogGate(enabled func() bool) {
+	a.miniMaxM4CatalogEnabled = enabled
+}
+
+func (a *Adapter) restrictedLegacyGrantBudgets(budgets map[string]float64, slug string, activeLegacyPlan bool) map[string]float64 {
+	return a.miniMaxM4GrantBudgets(a.gpt62GrantBudgets(budgets, slug, activeLegacyPlan), slug, activeLegacyPlan)
+}
+
+func (a *Adapter) miniMaxM4GrantBudgets(budgets map[string]float64, slug string, activeLegacyPlan bool) map[string]float64 {
+	if budgets[types.MiniMaxM4] > 0 && activeLegacyPlan && types.GPT62SolLegacyPlan(slug) &&
+		a.miniMaxM4CatalogEnabled != nil && a.miniMaxM4CatalogEnabled() {
+		return budgets
+	}
+	return filterRestrictedGrantBudget(budgets, types.MiniMaxM4)
+}
+
 // Old order snapshots or plan rows may still contain the restricted model.
 // Reallocate its share without changing the overall legacy pool.
 func filterGPT62GrantBudgets(budgets map[string]float64) map[string]float64 {
+	return filterRestrictedGrantBudget(budgets, types.GPT62Sol)
+}
+
+func filterRestrictedGrantBudget(budgets map[string]float64, target string) map[string]float64 {
 	var excluded float64
 	var found bool
 	for model, amount := range budgets {
-		if types.IsGPT62Sol(model) {
+		if types.RestrictedLegacyModel(model) == target {
 			found = true
 			excluded += max(0, amount)
 		}
@@ -519,7 +552,7 @@ func filterGPT62GrantBudgets(budgets map[string]float64) map[string]float64 {
 	filtered := make(map[string]float64, len(budgets))
 	var remaining []string
 	for model, amount := range budgets {
-		if !types.IsGPT62Sol(model) {
+		if types.RestrictedLegacyModel(model) != target {
 			filtered[model] = amount
 			if model != "" && model != "*" && amount > 0 {
 				remaining = append(remaining, model)
@@ -615,8 +648,15 @@ func reconcilePlanGrantsForced(ctx context.Context, tx *sql.Tx, planID int64, pl
 	}
 
 	for _, pkg := range packages {
-		if amounts[types.GPT62Sol] > 0 && !pkg.mayReconcileGPT62 {
+		grantModels, grantAmounts := models, amounts
+		if amounts[types.MiniMaxM4] > 0 && !pkg.mayReconcileM4 {
 			continue
+		}
+		if amounts[types.GPT62Sol] > 0 && !pkg.mayReconcileGPT62 {
+			if amounts[types.MiniMaxM4] <= 0 {
+				continue
+			}
+			grantModels, grantAmounts = reconcilePlanOwnShares(filterGPT62GrantBudgets(amounts))
 		}
 		// A package already holding exactly the plan's set is left alone: this
 		// pass runs on every startup, and rewriting a correct package would
@@ -625,14 +665,14 @@ func reconcilePlanGrantsForced(ctx context.Context, tx *sql.Tx, planID int64, pl
 		if err != nil {
 			return err
 		}
-		if reconcileGrantSetMatches(current, models) {
+		if reconcileGrantSetMatches(current, grantModels) {
 			continue
 		}
 		if err := revokePackageGrants(ctx, tx, pkg); err != nil {
 			return err
 		}
-		for _, model := range models {
-			if err := grantPackageModel(ctx, tx, pkg, planID, planName, model, amounts[model]); err != nil {
+		for _, model := range grantModels {
+			if err := grantPackageModel(ctx, tx, pkg, planID, planName, model, grantAmounts[model]); err != nil {
 				return err
 			}
 		}
@@ -846,6 +886,7 @@ type reconcileGrantPackage struct {
 	effectiveAt       sql.NullTime
 	expiresAt         sql.NullTime
 	mayReconcileGPT62 bool
+	mayReconcileM4    bool
 }
 
 // reconcileGrantPackages lists the active paid packages for a plan. Only grant
@@ -878,7 +919,14 @@ func reconcileGrantPackages(ctx context.Context, tx *sql.Tx, planID int64) ([]re
 		                           AND old.effective_at = e.starts_at AND lower(old.model) = $2
 		                           AND old.revoked_at IS NOT NULL AND old.amount_cny > 0
 		                           AND l.entry_type = 'revoke' AND l.source_type = 'plan_model_reconcile'
-		                     ))))
+		                     )))),
+		       EXISTS (
+		           SELECT 1 FROM commercial_entitlements e
+		           WHERE e.uid = g.uid AND e.plan_id = $1 AND e.source_ref = g.source_ref
+		             AND e.source = CASE WHEN g.grant_type = 'operator_plan' THEN 'operator' ELSE g.grant_type END
+		             AND e.state = 'active' AND (e.expires_at IS NULL OR e.expires_at > CURRENT_TIMESTAMP)
+		             AND ((MIN(g.effective_at) <= CURRENT_TIMESTAMP AND e.starts_at <= CURRENT_TIMESTAMP)
+		                  OR (e.starts_at = MIN(g.effective_at) AND e.expires_at IS NOT DISTINCT FROM MAX(g.expires_at))))
 		FROM commercial_quota_grants g
 		WHERE g.plan_id = $1
 		  AND g.grant_type IN ('order', 'invite', 'operator_plan')
@@ -894,7 +942,7 @@ func reconcileGrantPackages(ctx context.Context, tx *sql.Tx, planID int64) ([]re
 		pkg := reconcileGrantPackage{planID: planID}
 		if err := rows.Scan(
 			&pkg.uid, &pkg.grantType, &pkg.sourceRef, &pkg.inviteCodeID,
-			&pkg.operatorUID, &pkg.effectiveAt, &pkg.expiresAt, &pkg.mayReconcileGPT62,
+			&pkg.operatorUID, &pkg.effectiveAt, &pkg.expiresAt, &pkg.mayReconcileGPT62, &pkg.mayReconcileM4,
 		); err != nil {
 			return nil, fmt.Errorf("scan paid plan package: %w", err)
 		}

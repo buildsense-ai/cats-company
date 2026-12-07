@@ -752,6 +752,16 @@ func (a *Adapter) FulfillCommercialOrder(orderNo string, confirmation *types.Com
 	} else {
 		budgets = filterGPT62GrantBudgets(budgets)
 	}
+	if order.PlanModelBudgets[types.MiniMaxM4] > 0 && types.GPT62SolLegacyPlan(order.PlanSlug) && order.PlanModelCreditUnits == 0 {
+		var active bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM commercial_plans WHERE id = $1 AND slug = $2
+			AND state = 0 AND archived_at IS NULL AND model_credit_units = 0 AND model_budgets ? $3)`, order.PlanID, order.PlanSlug, types.MiniMaxM4).Scan(&active); err != nil {
+			return nil, false, fmt.Errorf("check MiniMax-M4 order model: %w", err)
+		}
+		budgets = a.miniMaxM4GrantBudgets(budgets, order.PlanSlug, active)
+	} else {
+		budgets = filterRestrictedGrantBudget(budgets, types.MiniMaxM4)
+	}
 	if err := createCommercialPlanGrants(tx, order.UID, order.PlanID, 0, "order", order.OrderNo, order.PlanName, order.PlanMonthlyBudget, budgets, periodStartsAt, expiresAt); err != nil {
 		return nil, false, err
 	}
@@ -1317,7 +1327,8 @@ func (a *Adapter) ClaimCommercialTrial(uid int64, planSlug string) (*types.Comme
 	if affected == 0 {
 		return nil, fmt.Errorf("trial package already claimed")
 	}
-	if err := createCommercialPlanGrants(tx, uid, plan.ID, 0, "trial", plan.Slug, plan.Name, plan.MonthlyBudget, filterGPT62GrantBudgets(plan.ModelBudgets), startsAt, expiresAt); err != nil {
+	budgets := filterRestrictedGrantBudget(filterGPT62GrantBudgets(plan.ModelBudgets), types.MiniMaxM4)
+	if err := createCommercialPlanGrants(tx, uid, plan.ID, 0, "trial", plan.Slug, plan.Name, plan.MonthlyBudget, budgets, startsAt, expiresAt); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
