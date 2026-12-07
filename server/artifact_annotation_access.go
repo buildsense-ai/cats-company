@@ -17,40 +17,68 @@ const artifactAnnotationPermissionRequired = "artifact_annotation_permission_req
 var errArtifactAnnotationPermissionRequired = errors.New(artifactAnnotationPermissionRequired)
 
 // artifactAppOwnerRows is the read that recovers an application's recorded
-// owner. It is narrower than store.ArtifactAppMetadataStore because this path
-// only needs the owner of one id.
+// owner and first publisher. It is narrower than store.ArtifactAppMetadataStore
+// because these paths only need one id.
 type artifactAppOwnerRows interface {
 	ListArtifactAppMetadataByAppIDs(context.Context, []string) (map[string]store.ArtifactAppMetadata, error)
 }
 
-// artifactAnnotationOwner resolves the account that owns the application: the
-// person who published it, not the bot that hosts it. Ownership belongs to
-// people (§14.7), so the row's owner_uid is authoritative and the Agent's owner
-// is only the fallback for an entry that has no row. Grants are filed under this
-// value, which is what lets the owner of an application published through
-// somebody else's bot administer annotations on it (§9.3).
-func artifactAnnotationOwner(ctx context.Context, db store.Store, appID string, agentUID int64) (int64, error) {
-	if rows, ok := db.(artifactAppOwnerRows); ok {
-		items, err := rows.ListArtifactAppMetadataByAppIDs(ctx, []string{appID})
-		if err != nil {
-			return 0, err
-		}
-		if item, exists := items[strings.TrimSpace(appID)]; exists && item.OwnerUID > 0 {
-			return item.OwnerUID, nil
-		}
+// artifactAnnotationRecorded reads the ownership the platform recorded for one
+// application: the account it belongs to and the Agent that first published it.
+// A missing row answers zeros rather than an error, because "not recorded" is
+// the caller's fallback to decide.
+func artifactAnnotationRecorded(ctx context.Context, db store.Store, appID string) (int64, int64, error) {
+	rows, ok := db.(artifactAppOwnerRows)
+	if !ok {
+		return 0, 0, nil
 	}
-	return db.GetBotOwner(agentUID)
+	appID = strings.TrimSpace(appID)
+	items, err := rows.ListArtifactAppMetadataByAppIDs(ctx, []string{appID})
+	if err != nil {
+		return 0, 0, err
+	}
+	if item, exists := items[appID]; exists {
+		return item.OwnerUID, item.AgentUID, nil
+	}
+	return 0, 0, nil
 }
 
-func artifactAnnotationAllowed(ctx context.Context, db store.Store, appID string, agentUID, actorUID int64) (bool, error) {
-	ownerUID, err := artifactAnnotationOwner(ctx, db, appID, agentUID)
-	if err != nil || ownerUID <= 0 {
-		return false, err
+// artifactAnnotationAllowed reports whether actorUID may annotate appID. The
+// owner is the one the catalogue and the edit routes resolve — the gateway's
+// ownerUid, then the recorded row, then the publisher's current owner
+// (appOwner) — so annotation settings cannot name a different account than
+// listing and editing do. The Agent is the one that published the application:
+// grants are filed against that Agent's friend list, which is why a
+// conversation with another of the owner's bots still finds them (§9.4). A zero
+// hint is filled from the recorded row, which is how the delivery path, with no
+// gateway answer at hand, reads the first publisher.
+func artifactAnnotationAllowed(ctx context.Context, db store.Store, appID string, ownerUID, publisherUID, actorUID int64) (bool, error) {
+	if ownerUID <= 0 || publisherUID <= 0 {
+		recordedOwner, recordedPublisher, err := artifactAnnotationRecorded(ctx, db, appID)
+		if err != nil {
+			return false, err
+		}
+		if ownerUID <= 0 {
+			ownerUID = recordedOwner
+		}
+		if publisherUID <= 0 {
+			publisherUID = recordedPublisher
+		}
 	}
-	if ownerUID == actorUID {
+	if ownerUID <= 0 && publisherUID > 0 {
+		owner, err := artifactOwnerFor(db, publisherUID)
+		if err != nil {
+			return false, err
+		}
+		ownerUID = owner
+	}
+	if ownerUID > 0 && ownerUID == actorUID {
 		return true, nil
 	}
-	friends, err := db.AreFriends(actorUID, agentUID)
+	if publisherUID <= 0 {
+		return false, nil
+	}
+	friends, err := db.AreFriends(actorUID, publisherUID)
 	if err != nil || !friends {
 		return false, err
 	}
@@ -58,7 +86,7 @@ func artifactAnnotationAllowed(ctx context.Context, db store.Store, appID string
 	if !ok {
 		return false, nil
 	}
-	allowed, err := grants.ListArtifactAnnotationGrants(ctx, appID, agentUID, ownerUID)
+	allowed, err := grants.ListArtifactAnnotationGrants(ctx, appID, publisherUID, ownerUID)
 	return allowed[actorUID], err
 }
 
@@ -100,14 +128,18 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotationAccess(w http.ResponseWrite
 		openBindingFailure(w, http.StatusNotFound, "artifact_app_not_found")
 		return
 	}
-	ownerUID, err := artifactAnnotationOwner(r.Context(), db, app.ID, agentUID)
+	// The owner of an application is resolved exactly as the catalogue, the
+	// edit routes and the open binding resolve it. Reading the row first made
+	// annotation settings follow a different account whenever the gateway
+	// attributed the entry elsewhere.
+	ownerUID, err := h.apps.appOwner(r.Context(), app)
 	if err != nil {
 		openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
 		return
 	}
 	canManage := ownerUID > 0 && claims.UID == ownerUID
 	if r.Method == http.MethodGet && !canManage {
-		allowed, err := artifactAnnotationAllowed(r.Context(), db, app.ID, agentUID, claims.UID)
+		allowed, err := artifactAnnotationAllowed(r.Context(), db, app.ID, ownerUID, agentUID, claims.UID)
 		if err != nil {
 			openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
 			return
@@ -176,11 +208,21 @@ func (h *ArtifactOpenBindingHandler) setAnnotationAccess(w http.ResponseWriter, 
 			return
 		}
 		metadata, ok := db.(store.ArtifactAppMetadataStore)
-		// The row is keyed by app id and belongs to the owner, so the reservation
-		// carries it: without it an existing row would look like somebody else's
-		// and the grant would answer 503 for every application that already has
-		// metadata (§14.7).
-		if !ok || metadata.EnsureArtifactAppMetadata(r.Context(), store.ArtifactAppMetadata{
+		if !ok {
+			openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
+			return
+		}
+		recordedOwner, _, err := artifactAnnotationRecorded(r.Context(), db, app.ID)
+		if err != nil {
+			openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
+			return
+		}
+		// The row is written only when it does not carry an owner yet. A row that
+		// already names one is left alone: Ensure answers a conflict when the
+		// gateway attributes the application to a different account, and that
+		// conflict is not a reason to refuse the gateway's owner the settings it
+		// can see in its own catalogue (§14.7).
+		if recordedOwner <= 0 && metadata.EnsureArtifactAppMetadata(r.Context(), store.ArtifactAppMetadata{
 			AppID: app.ID, AgentUID: agentUID, OwnerUID: ownerUID, Title: app.Title, Description: app.Description, IconURL: app.IconURL,
 		}) != nil {
 			openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")

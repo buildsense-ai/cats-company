@@ -183,8 +183,10 @@ that no human manages it and the URL is all that remains. A hand-edited `owner_i
 cannot be reconstructed, because nothing recorded the value it replaced.
 
 Both queries read the derivation rather than the recorded value, so they describe
-the first deployment. On a database where `owner_uid` already exists, add
-`AND m.owner_uid = 0` to the second one to list the rows still unfilled.
+the first deployment. On a database where `owner_uid` already exists, re-run the
+second one with its three `OR` conditions wrapped in parentheses and
+`AND m.owner_uid = 0` appended: without the parentheses the filter binds to the
+last branch only, and the query still returns rows that already have an owner.
 
 Re-point a row with `UPDATE artifact_app_metadata SET owner_uid = ... WHERE
 app_id = ...`. Permissions resolve the owner in three steps — the gateway's

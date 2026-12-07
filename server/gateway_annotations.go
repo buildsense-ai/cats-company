@@ -824,7 +824,7 @@ func (h *Hub) validateGatewayAnnotationReplyMetadata(senderUID int64, topicID st
 	appID, _ := document["app_id"].(string)
 	// The sender is both the actor and the conversation's Agent here: only the
 	// topic's own Agent may attach this key, and the check above enforced it.
-	if err := h.gatewayAnnotationsAppAuthorized(senderUID, senderUID, appID); err != nil {
+	if _, err := h.gatewayAnnotationsAppAuthorized(senderUID, senderUID, appID); err != nil {
 		return stripped
 	}
 	if stripped == nil {
@@ -895,10 +895,14 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 	if !ok || agentUID != document.AgentUID {
 		return nil, errors.New("gateway_annotations.agent_uid does not match the topic's Agent")
 	}
-	if err := h.gatewayAnnotationsAppAuthorized(actorUID, document.AgentUID, document.AppID); err != nil {
+	ownerUID, err := h.gatewayAnnotationsAppAuthorized(actorUID, document.AgentUID, document.AppID)
+	if err != nil {
 		return nil, err
 	}
-	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, document.AgentUID, actorUID)
+	// The conversation's Agent routes the annotation; the grant follows the
+	// Agent that published the application, which the recorded row names when
+	// the conversation is with another bot of the same owner.
+	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, ownerUID, 0, actorUID)
 	if err != nil {
 		return nil, err
 	}
@@ -923,22 +927,28 @@ func (h *Hub) validateGatewayAnnotationsMetadata(actorUID int64, topicID string,
 // one the annotation is addressed to — or by the person referencing it, because
 // the sidebar opens and annotates the viewer's own applications in every
 // conversation, friends' included (the open binding authorizes the same pair of
-// rules). The resolver is the same trusted platform path artifact_apps.go uses,
-// so the answer never comes from the message itself. A legacy entry answers with
-// the ownership recorded at publication, which is the same identity the read
-// paths compare (§8.5).
-func (h *Hub) gatewayAnnotationsAppAuthorized(actorUID, agentUID int64, appID string) error {
+// rules). It returns the owning account, which is the same answer the catalogue
+// and the edit routes use, so the grant check that follows cannot name a
+// different owner. The resolver is the same trusted platform path
+// artifact_apps.go uses, so the answer never comes from the message itself. A
+// legacy entry answers with the ownership recorded at publication, which is the
+// same identity the read paths compare (§8.5).
+func (h *Hub) gatewayAnnotationsAppAuthorized(actorUID, agentUID int64, appID string) (int64, error) {
 	if h == nil || h.gatewayAnnotationAppResolver == nil {
-		return errors.New("gateway_annotations: gateway app registry is not available")
+		return 0, errors.New("gateway_annotations: gateway app registry is not available")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gatewayAnnotationsAppLookupTimeout)
 	defer cancel()
 	owner, found, err := h.gatewayAnnotationAppResolver.GatewayAppOwner(ctx, appID)
 	if err != nil {
-		return errors.New("gateway_annotations: gateway app ownership could not be verified")
+		return 0, errors.New("gateway_annotations: gateway app ownership could not be verified")
 	}
 	if !found {
-		return errors.New("gateway_annotations.app_id does not name a registered gateway application")
+		return 0, errors.New("gateway_annotations.app_id does not name a registered gateway application")
+	}
+	ownerUID, err := strconv.ParseInt(strings.TrimSpace(owner), 10, 64)
+	if err != nil || ownerUID <= 0 {
+		return 0, errors.New("gateway_annotations: gateway app ownership could not be verified")
 	}
 	// The app belongs to a person, and so does the conversation's Agent: any of
 	// that person's bots may open it, not only the bot that published it (§9.4).
@@ -946,19 +956,19 @@ func (h *Hub) gatewayAnnotationsAppAuthorized(actorUID, agentUID int64, appID st
 	// refuse on rather than a reason to fall back to comparing the agent alone.
 	agentOwner, err := artifactOwnerFor(h.db, agentUID)
 	if err != nil {
-		return errors.New("gateway_annotations: the conversation's Agent has no owner")
+		return 0, errors.New("gateway_annotations: the conversation's Agent has no owner")
 	}
-	if owner == strconv.FormatInt(agentOwner, 10) {
-		return nil
+	if ownerUID == agentOwner {
+		return ownerUID, nil
 	}
 	// The viewer's own applications are the rest of what the panel offers in
 	// this conversation. An owner that cannot be resolved here is not a reason
 	// to refuse: the caller already passed the topic's write check, and the
 	// agent-owner rule above is the one that has to hold.
-	if actorOwner, err := artifactOwnerFor(h.db, actorUID); err == nil && owner == strconv.FormatInt(actorOwner, 10) {
-		return nil
+	if actorOwner, err := artifactOwnerFor(h.db, actorUID); err == nil && ownerUID == actorOwner {
+		return ownerUID, nil
 	}
-	return errors.New("gateway_annotations.app_id is not owned by this conversation's Agent or by its author")
+	return 0, errors.New("gateway_annotations.app_id is not owned by this conversation's Agent or by its author")
 }
 
 // gatewayAnnotationAgentContext composes the fanout-only, agent-readable view
@@ -1106,7 +1116,19 @@ func (h *Hub) gatewayAnnotationDeliveryAllowed(actorUID, recipientUID int64, top
 	if !ok || agentUID != recipientUID {
 		return false
 	}
-	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, agentUID, actorUID)
+	// Delivery rechecks the grant long after acceptance, so it reads the same
+	// pair the manager wrote: the owner from the recorded row, the publisher
+	// from the Agent the application was first published by. A legacy entry with
+	// no row is published by the conversation's Agent, which is the only Agent
+	// the document can address.
+	ownerUID, publisherUID, err := artifactAnnotationRecorded(context.Background(), h.db, document.AppID)
+	if err != nil {
+		return false
+	}
+	if publisherUID <= 0 {
+		publisherUID = agentUID
+	}
+	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, ownerUID, publisherUID, actorUID)
 	return err == nil && allowed
 }
 

@@ -33,22 +33,51 @@ type openBindingTestStore struct {
 	clientIDs map[string]int64
 	replies   map[int64]int64
 	grants    map[string]map[int64]bool
+	metadata  map[string]store.ArtifactAppMetadata
 }
 
-func (s *openBindingTestStore) EnsureArtifactAppMetadata(context.Context, store.ArtifactAppMetadata) error {
+// EnsureArtifactAppMetadata records what the production adapter records: the
+// owner of the application and the Agent that published it. The annotation
+// checks read both back, so a fixture that dropped them would answer for an
+// application nobody published.
+func (s *openBindingTestStore) EnsureArtifactAppMetadata(_ context.Context, item store.ArtifactAppMetadata) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.metadata == nil {
+		s.metadata = make(map[string]store.ArtifactAppMetadata)
+	}
+	if existing, ok := s.metadata[item.AppID]; ok {
+		if existing.OwnerUID != item.OwnerUID {
+			return fmt.Errorf("application metadata belongs to owner %d, not %d", existing.OwnerUID, item.OwnerUID)
+		}
+		return nil
+	}
+	s.metadata[item.AppID] = item
 	return nil
 }
 
-// The embedded interface answers with the methods it promotes, so a fixture that
-// leaves the ownership reads unspecified would panic on the first catalogue
-// lookup. These fixtures record no ownership: the owner comes from the first
-// publisher, as it does for an entry published before ownership existed.
-func (s *openBindingTestStore) ListArtifactAppMetadata(context.Context, int64) (map[string]store.ArtifactAppMetadata, error) {
-	return nil, nil
+func (s *openBindingTestStore) ListArtifactAppMetadata(_ context.Context, ownerUID int64) (map[string]store.ArtifactAppMetadata, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make(map[string]store.ArtifactAppMetadata)
+	for id, item := range s.metadata {
+		if item.OwnerUID == ownerUID {
+			result[id] = item
+		}
+	}
+	return result, nil
 }
 
-func (s *openBindingTestStore) ListArtifactAppMetadataByAppIDs(context.Context, []string) (map[string]store.ArtifactAppMetadata, error) {
-	return nil, nil
+func (s *openBindingTestStore) ListArtifactAppMetadataByAppIDs(_ context.Context, ids []string) (map[string]store.ArtifactAppMetadata, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make(map[string]store.ArtifactAppMetadata)
+	for _, id := range ids {
+		if item, ok := s.metadata[id]; ok {
+			result[id] = item
+		}
+	}
+	return result, nil
 }
 
 func (s *openBindingTestStore) GetFriends(uid int64) ([]*types.User, error) {
@@ -132,6 +161,7 @@ type openBindingFixture struct {
 	otherSession string
 	otherActor   string
 	appOwner     string
+	appOwnerUID  string
 	appURL       string
 	launchApp    string
 	launchNext   string
@@ -161,7 +191,7 @@ func newOpenBindingFixture(t *testing.T) *openBindingFixture {
 			if f.onApps != nil {
 				f.onApps()
 			}
-			writeJSON(w, 200, map[string]interface{}{"apps": []artifactApp{{ID: "board", Agent: f.appOwner, URL: f.appURL}, {ID: "other", Agent: "11", URL: f.gateway.URL + "/other/"}}})
+			writeJSON(w, 200, map[string]interface{}{"apps": []artifactApp{{ID: "board", Agent: f.appOwner, OwnerUID: f.appOwnerUID, URL: f.appURL}, {ID: "other", Agent: "11", URL: f.gateway.URL + "/other/"}}})
 		case artifactLaunchPath:
 			f.launchCalls++
 			body, _ := io.ReadAll(r.Body)
@@ -305,12 +335,71 @@ func TestArtifactOpenBindingAnnotationAccess(t *testing.T) {
 	if result := f.request(t, "GET", access, f.otherActor, nil, 200); result["allowed"] != true {
 		t.Fatalf("grant did not unlock annotations: %v", result)
 	}
-	if allowed, _ := artifactAnnotationAllowed(context.Background(), f.db, "other", 9, 8); allowed {
+	if allowed, _ := artifactAnnotationAllowed(context.Background(), f.db, "other", 0, 9, 8); allowed {
 		t.Fatal("grant leaked to another application")
 	}
 	f.request(t, "POST", send, f.otherActor, boundPayload(binding, "granted"), 200)
 	f.request(t, "PUT", access, f.token, map[string]interface{}{"friend_uid": 8, "granted": false}, 200)
 	f.request(t, "POST", send, f.otherActor, boundPayload(binding, "revoked"), 403)
+}
+
+// The owner's settings follow the account the gateway attributes the entry to.
+// A recorded row that names a different account is stale, and reading it first
+// handed the settings to an account the application had left.
+func TestArtifactAnnotationAccessFollowsTheGatewayOwner(t *testing.T) {
+	f := newOpenBindingFixture(t)
+	const access = "/api/artifacts/annotation-access?app=board"
+	// Account 7 manages the application while the gateway records no owner; the
+	// row written here is the ownership the entry had then.
+	f.db.friendPairs = map[string]bool{friendKeyForAnnotations(8, 9): true}
+	f.request(t, "PUT", access, f.token, map[string]interface{}{"friend_uid": 8, "granted": true}, 200)
+	// The gateway now attributes the entry to account 8. Account 7 keeps the row
+	// it wrote and loses the settings.
+	f.appOwnerUID = "8"
+	f.db.friendPairs[friendKeyForAnnotations(7, 9)] = true
+	if result := f.request(t, "GET", access, f.token, nil, 200); result["can_manage"] != false {
+		t.Fatalf("stale owner kept the settings: %v", result)
+	}
+	result := f.request(t, "GET", access, f.otherActor, nil, 200)
+	if result["can_manage"] != true {
+		t.Fatalf("gateway owner cannot manage: %v", result)
+	}
+	friends, _ := result["friends"].([]interface{})
+	if len(friends) != 1 || friends[0].(map[string]interface{})["granted"] != false {
+		t.Fatalf("settings for the gateway owner: %v", result)
+	}
+	// The gateway owner can grant, and the write is filed under that account.
+	if got := f.request(t, "PUT", access, f.otherActor, map[string]interface{}{"friend_uid": 7, "granted": true}, 200); got["granted"] != true {
+		t.Fatalf("grant write: %v", got)
+	}
+	if !f.db.grants[fmt.Sprint("board/9/8")][7] {
+		t.Fatalf("grant filed under the wrong owner: %v", f.db.grants)
+	}
+}
+
+// A grant is filed against the Agent that published the application. Opening
+// the same application from another of the owner's bots must still find it: the
+// conversation routes the annotation, the publisher authorizes it.
+func TestArtifactOpenBindingAnnotationGrantsFollowThePublishingAgent(t *testing.T) {
+	f := newOpenBindingFixture(t)
+	const access = "/api/artifacts/annotation-access?app=board"
+	f.db.friendPairs = map[string]bool{friendKeyForAnnotations(8, 9): true, friendKeyForAnnotations(8, 11): true}
+	f.request(t, "PUT", access, f.token, map[string]interface{}{"friend_uid": 8, "granted": true}, 200)
+
+	// Agent 11 belongs to the same owner as agent 9 but did not publish "board".
+	result := f.request(t, "POST", "/api/artifacts/launch", f.otherActor,
+		map[string]interface{}{"app": "board", "topic_id": "p2p_8_11"}, 200)
+	raw, _ := json.Marshal(result["open_binding"])
+	var binding ArtifactOpenBinding
+	if err := json.Unmarshal(raw, &binding); err != nil {
+		t.Fatal(err)
+	}
+	if binding.AgentUID != 11 || binding.AppID != "board" {
+		t.Fatalf("binding did not route through the conversation's Agent: %+v", binding)
+	}
+	if got := f.request(t, "POST", "/api/artifacts/annotations", f.otherActor, boundPayload(binding, "cross-agent"), 200); got["topic_id"] != "p2p_8_11" {
+		t.Fatalf("annotation routed elsewhere: %v", got)
+	}
 }
 
 func TestArtifactOpenBindingHTTPOriginalTopicIsolationIdempotencyDelivery(t *testing.T) {

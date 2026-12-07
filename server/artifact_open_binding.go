@@ -422,6 +422,16 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 		openBindingFailure(w, status, msg)
 		return
 	}
+	// The grant follows the Agent that published the application, while the
+	// conversation decides where the annotation is routed. Those are two
+	// different Agents whenever the app is opened from another bot of the same
+	// owner, and grants are filed against the publisher's friend list (§9.4).
+	ownerUID, err := h.apps.appOwner(r.Context(), app)
+	if err != nil {
+		openBindingFailure(w, http.StatusServiceUnavailable, "artifact_open_binding_unavailable")
+		return
+	}
+	publisherUID, _ := strconv.ParseInt(strings.TrimSpace(app.Agent), 10, 64)
 	originStillRegistered := false
 	for _, raw := range append([]string{app.URL}, app.URLs...) {
 		origin, ok := gatewayAppOrigin(raw, record.AppID, h.origins)
@@ -440,7 +450,7 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 		openBindingFailure(w, http.StatusForbidden, "artifact_open_binding_mismatch")
 		return
 	}
-	allowed, err := artifactAnnotationAllowed(r.Context(), h.hub.db, record.AppID, record.AgentUID, claims.UID)
+	allowed, err := artifactAnnotationAllowed(r.Context(), h.hub.db, record.AppID, ownerUID, publisherUID, claims.UID)
 	if err != nil {
 		openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
 		return
@@ -501,7 +511,7 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 		if status != 0 || currentAgent != record.AgentUID {
 			return nil, false
 		}
-		allowed, err := artifactAnnotationAllowed(r.Context(), h.hub.db, record.AppID, record.AgentUID, currentClaims.UID)
+		allowed, err := artifactAnnotationAllowed(r.Context(), h.hub.db, record.AppID, ownerUID, publisherUID, currentClaims.UID)
 		if err != nil || !allowed {
 			return nil, false
 		}
