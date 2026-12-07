@@ -2658,7 +2658,7 @@ function isImageFile(payload, ext = fileExtension(payload)) {
     || /\/uploads\/images\//.test(url);
 }
 
-function isHtmlFile(payload, ext = fileExtension(payload)) {
+export function isHtmlFile(payload, ext = fileExtension(payload)) {
   const mime = fileMimeType(payload);
   return HTML_FILE_EXTENSIONS.has(ext) || mime === 'text/html' || mime === 'application/xhtml+xml';
 }

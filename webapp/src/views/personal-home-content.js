@@ -3,10 +3,11 @@ import { api, resolveMediaURL } from '../api';
 import { getAuthRevision } from '../auth-session';
 
 const contentFreshnessMs = 30_000;
+const contentRefreshEvents = ['cc:data-changed', 'cc:cloud-artifacts-changed', 'cc:workbench-content-changed'];
 let contentSnapshot = null;
 if (typeof window !== 'undefined') {
   window.addEventListener('cc:auth-changed', () => { contentSnapshot = null; });
-  for (const event of ['cc:data-changed', 'cc:cloud-artifacts-changed']) {
+  for (const event of contentRefreshEvents) {
     window.addEventListener(event, () => { if (contentSnapshot) contentSnapshot.loadedAt = 0; });
   }
 }
@@ -186,12 +187,10 @@ export function usePersonalHomeContent(userId) {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => setAttempt(value => value + 1), 150);
     };
-    window.addEventListener('cc:data-changed', refresh);
-    window.addEventListener('cc:cloud-artifacts-changed', refresh);
+    for (const event of contentRefreshEvents) window.addEventListener(event, refresh);
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener('cc:data-changed', refresh);
-      window.removeEventListener('cc:cloud-artifacts-changed', refresh);
+      for (const event of contentRefreshEvents) window.removeEventListener(event, refresh);
     };
   }, []);
   useEffect(() => {

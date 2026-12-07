@@ -1267,6 +1267,10 @@ function TinodeWebApp({ location }) {
     }
 
     const notificationToast = cloudArtifactNotificationToast(msg);
+    const hasSharedFile = [msg.data?.type, msg.data?.msg_type].some(type => type === 'file' || type === 'image')
+      || (Array.isArray(msg.data?.content_blocks)
+        && msg.data.content_blocks.some(block => block?.type === 'file' || block?.type === 'image'));
+    if (notificationToast || hasSharedFile) window.dispatchEvent(new Event('cc:workbench-content-changed'));
     if (notificationToast) {
       feedback.notify(notificationToast);
       return;
