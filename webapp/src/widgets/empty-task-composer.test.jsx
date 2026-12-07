@@ -1928,7 +1928,7 @@ describe('EmptyTaskComposer', () => {
     expect(order).toEqual(['resolve', 'send', 'activate']);
     expect(onResolveAgentTopic).toHaveBeenCalledTimes(1);
     expect(api.sendMessage).toHaveBeenCalledWith('grp_401', '检查这段代码');
-    expect(onActivateTopic).toHaveBeenCalledWith(resolvedTopic);
+    expect(onActivateTopic).toHaveBeenCalledWith(resolvedTopic, expect.objectContaining({ messageId: 102 }));
   });
 
   it('does not submit Enter while a Chinese IME composition is active', async () => {
@@ -2022,7 +2022,7 @@ describe('EmptyTaskComposer', () => {
         ]),
       }),
     );
-    expect(onActivateTopic).toHaveBeenCalledWith(resolvedTopic);
+    expect(onActivateTopic).toHaveBeenCalledWith(resolvedTopic, { agentUid: 21, messageId: 101 });
   });
 
   it('keeps the draft and rolls back the newly created empty task when sending fails', async () => {

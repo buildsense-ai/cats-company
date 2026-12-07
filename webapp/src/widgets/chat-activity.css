@@ -12,6 +12,18 @@
 .cc-chat-activity:empty { display: none; }
 .cc-memory-disclosure { display: contents; }
 
+/* Keep room for the first line and the actions while the timeline follows the reply. */
+.cc-reply-layout-spacer { visibility: hidden; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .cc-reply-content-arrive { animation: cc-reply-content-arrive 120ms ease-out both; }
+}
+
+@keyframes cc-reply-content-arrive {
+  from { opacity: .72; }
+  to { opacity: 1; }
+}
+
 .v3-msg-header + .v3-working-process { margin-block-start: 2px; }
 
 .cc-chat-activity :is(.v3-working-toggle, .v3-working-status, .cc-memory-toggle, .cc-memory-status) {

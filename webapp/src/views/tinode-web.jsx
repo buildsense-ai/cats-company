@@ -1606,12 +1606,23 @@ function TinodeWebApp({ location }) {
     });
   }, []);
 
-  const activateResolvedTopic = useCallback((nextTopic) => {
+  const initialAgentReplyRef = useRef(null);
+  const activateResolvedTopic = useCallback((nextTopic, initialReply) => {
     if (!nextTopic?.topicId) return;
+    initialAgentReplyRef.current = initialReply?.agentUid && initialReply?.messageId
+      ? { ...initialReply, topicId: nextTopic.topicId } : null;
     setTaskDraft(null);
     setEmptyTaskSelectedAgent(null);
     setActiveTopic(nextTopic);
   }, [setActiveTopic]);
+  const takeInitialAgentReply = useCallback((topicId) => {
+    const reply = initialAgentReplyRef.current;
+    // Both development mount effects can read the same handoff before it expires.
+    if (reply) queueMicrotask(() => {
+      if (initialAgentReplyRef.current === reply) initialAgentReplyRef.current = null;
+    });
+    return reply?.topicId === topicId ? reply : null;
+  }, []);
 
   const startPublicationRepair = useCallback(async ({ agent, entryRequestId, isCurrent }) => {
     const created = await createPublicationRepairTopic({ agent, entryRequestId, userUid: user?.uid, isCurrent });
@@ -2278,6 +2289,7 @@ function TinodeWebApp({ location }) {
                 onOpenDesktopConnect={() => openDesktopModal('connect')}
                 onResolveAgentTopic={resolveAgentTopic}
                 onActivateTopic={activateResolvedTopic}
+                takeInitialAgentReply={takeInitialAgentReply}
                 cloudArtifactsRequest={cloudArtifactsRequest}
                 onCloudArtifactsRequestConsumed={consumeCloudArtifactsRequest}
                 messageLocationRequest={messageLocationRequest}

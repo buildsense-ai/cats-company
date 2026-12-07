@@ -560,26 +560,33 @@ export function timelineMessageKey(message) {
   return anonymousTimelineKeys.get(message);
 }
 
-function retainTimelineGroupKeys(groups, previousGroups, retainStreams = false) {
+function retainTimelineGroupKeys(groups, previousGroups) {
   const previousKeyByMessage = new Map();
+  const previousByRenderKey = new Map(previousGroups.map(group => [group.renderKey, group]));
+  const previousPendingBySender = new Map(previousGroups.filter(group => group.type === 'pending')
+    .map(group => [messageSenderIdentity(group.message), group]));
+  const currentPendingSenders = new Set(groups.filter(group => group.type === 'pending').map(group => messageSenderIdentity(group.message)));
   const memberKeys = (group) => (group.type === 'working' ? group.messages : group.sourceMessages || [group.message])
-    .flatMap((message) => [
-      `${group.type}:${timelineMessageKey(message)}`,
-      ...(retainStreams && getStreamId(message) ? [`${group.type}:${messageSenderIdentity(message)}:stream:${getStreamId(message)}`] : []),
-    ]);
+    .flatMap((message) => {
+      const streamId = getStreamId(message);
+      const key = `${group.type}:${timelineMessageKey(message)}`;
+      return streamId ? [key, `${group.type}:${messageSenderIdentity(message)}:stream:${streamId}`] : [key];
+    });
   previousGroups.forEach((group) => memberKeys(group).forEach((key) => previousKeyByMessage.set(key, group.renderKey)));
   const used = new Set();
   return groups.map((group) => {
     const keys = memberKeys(group);
     const retained = keys.map((key) => previousKeyByMessage.get(key)).find((key) => key && !used.has(key));
-    const pending = retainStreams && !retained && group.type !== 'pending'
-      ? previousGroups.find(previous => previous.type === 'pending'
-        && !used.has(previous.renderKey)
-        && messageSenderIdentity(previous.message) === messageSenderIdentity(group.messages?.[0] || group.message))
-      : null;
+    const sender = messageSenderIdentity(group.messages?.[0] || group.message);
+    const previousPending = previousPendingBySender.get(sender);
+    const pending = !retained && group.type !== 'pending' && !currentPendingSenders.has(sender)
+      && previousPending && !used.has(previousPending.renderKey) ? previousPending : null;
     const renderKey = retained || pending?.renderKey || keys.find((key) => !used.has(key));
     used.add(renderKey);
-    return { ...group, renderKey };
+    const keepsReplyIdentity = Boolean(pending || previousByRenderKey.get(renderKey)?.keepsReplyIdentity);
+    return keepsReplyIdentity
+      ? { ...group, renderKey, keepsReplyIdentity, isConsecutive: false, isConsecutiveWithoutWorking: false }
+      : { ...group, renderKey };
   });
 }
 
@@ -878,6 +885,7 @@ export default function MessagesView({
   onOpenDesktopConnect,
   onResolveAgentTopic,
   onActivateTopic,
+  takeInitialAgentReply,
   onAgentModelChange,
   onActiveAgentChange,
   onDeviceGroupLoaded,
@@ -1189,7 +1197,7 @@ export default function MessagesView({
   const [cloudWorkers, setCloudWorkers] = useState([]);
   const [cloudWorkerUpdateVisible, setCloudWorkerUpdateVisible] = useState(false);
   const [isSendingMessage, setIsSendingMessage] = useState(false);
-  const [awaitingAgentReply, setAwaitingAgentReply] = useState(false);
+  const [awaitingAgentUid, setAwaitingAgentUid] = useState(0);
   const [localQueueStore] = useState(createComposerQueueStore);
   const queueStore = composerQueueStore || localQueueStore;
   const readQueue = useCallback(() => queueStore.read(topic), [queueStore, topic]);
@@ -3391,6 +3399,7 @@ export default function MessagesView({
     const cacheKey = historyCacheKey(user.uid, topic);
     const cachedHistory = historyCacheRef.current.get(cacheKey);
     const cachedQuestionIndex = questionIndexCacheRef.current.get(cacheKey);
+    const initialReply = takeInitialAgentReply?.(topic);
     setMessages(cachedHistory?.messages || []);
     setQuestionIndexItems(cachedQuestionIndex?.items || []);
     setQuestionIndexHasMore(Boolean(cachedQuestionIndex?.hasMore));
@@ -3453,7 +3462,8 @@ export default function MessagesView({
     setLoadingOlder(false);
     setIsStopRequested(false);
     setLiveWorkingKey('');
-    setAwaitingAgentReply(false);
+    setAwaitingAgentUid(initialReply && !historyIncludesAgentReply(cachedHistory?.messages, initialReply)
+      ? parseUid(initialReply.agentUid) : 0);
     setConversationActivity({});
     setConversationStops([]);
     setConversationTasks({});
@@ -3479,7 +3489,7 @@ export default function MessagesView({
       ? Number(messageLocationRequest.messageId) || 0
       : 0;
     setHighlightedMessageId(targetMessageId);
-    loadHistory(topic, targetMessageId, { workbenchSource: fromPersonalHome });
+    loadHistory(topic, targetMessageId, { workbenchSource: fromPersonalHome, initialReply });
     if (isGroup && groupId) {
       loadGroupMembers();
     } else {
@@ -3492,7 +3502,7 @@ export default function MessagesView({
       questionIndexAbortControllerRef.current?.abort();
       questionJumpAbortControllerRef.current?.abort();
     };
-  }, [groupId, invalidateArtifactSnapshot, isGroup, topic, user.uid, messageLocationRequest?.requestId]);
+  }, [groupId, invalidateArtifactSnapshot, isGroup, topic, user.uid, messageLocationRequest?.requestId, takeInitialAgentReply]);
 
   useEffect(() => {
     const agentUID = Number(cloudArtifactsRequest?.agentUid || 0);
@@ -3737,6 +3747,10 @@ export default function MessagesView({
         && ['running', 'waiting', 'completed', 'failed', 'cancelled', 'stale', 'idle'].includes(taskStatus.state)) {
         setConversationTasks(current => mergeConversationTaskStatus(current, taskStatus, topic));
         if (['running', 'waiting'].includes(taskStatus.state)) markConversationActivity(taskStatus.source_uid, taskStatus.run_id);
+        else if (taskStatus.state !== 'idle' && Number.isFinite(Date.parse(taskStatus.updated_at))) {
+          setAwaitingAgentUid(uid => sameUID(uid, taskStatus.source_uid) ? 0 : uid);
+          setTypingPeerUid(uid => sameUID(uid, taskStatus.source_uid) ? null : uid);
+        }
       }
       if (msg._type === 'ws_close' || msg._type === 'ws_auth_expired') {
         setConversationConnection('disconnected');
@@ -3787,7 +3801,7 @@ export default function MessagesView({
           clearLiveWorking();
           clearTimeout(peerTypingTimer.current);
           setTypingPeerUid(null);
-          setAwaitingAgentReply(false);
+          setAwaitingAgentUid(0);
           return;
         }
 
@@ -3817,7 +3831,6 @@ export default function MessagesView({
               fromUid,
               content: delta,
               metadata: msg.data.metadata || null,
-              ignoreFinalizedStream: liquidConversation || msg.data.metadata?.control === 'reply_preview',
             });
           }
           return;
@@ -3878,9 +3891,10 @@ export default function MessagesView({
         } else if (!sameUID(fromUid, user.uid) && isFinalTextMessage(serverMsg)) {
           clearRuntimePlan();
           clearLiveWorking();
-          clearTimeout(peerTypingTimer.current);
-          setTypingPeerUid(null);
-          setAwaitingAgentReply(false);
+        }
+        if (!sameUID(fromUid, user.uid) && isDeliveredAgentReply(serverMsg)) {
+          setTypingPeerUid(uid => sameUID(uid, fromUid) ? null : uid);
+          setAwaitingAgentUid(uid => sameUID(uid, fromUid) ? 0 : uid);
         }
         updateTopicSeq(topic, serverMsg.id);
 
@@ -3976,7 +3990,7 @@ export default function MessagesView({
       timeline.scrollTop = timeline.scrollHeight;
       lastTimelineScrollTopRef.current = timeline.scrollTop;
     }
-  }, [messages, runtimePlan, peerTyping, conversationActivity, conversationConnection, conversationNotice, conversationStops, conversationTasks]);
+  }, [messages, runtimePlan, typingPeerUid, awaitingAgentUid, conversationActivity, conversationConnection, conversationNotice, conversationStops, conversationTasks]);
 
   useEffect(() => {
     if (!liquidConversation) return undefined;
@@ -4076,7 +4090,7 @@ export default function MessagesView({
     }
   }, [topic, user.uid]);
 
-  const loadHistory = async (targetTopic = topic, aroundId = 0, { workbenchSource = false, toLatest = false } = {}) => {
+  const loadHistory = async (targetTopic = topic, aroundId = 0, { workbenchSource = false, toLatest = false, initialReply } = {}) => {
     const requestID = ++historyRequestRef.current;
     historyAbortControllerRef.current?.abort();
     olderHistoryAbortControllerRef.current?.abort();
@@ -4131,6 +4145,9 @@ export default function MessagesView({
       }
       const rawMessages = res.messages || [];
       const { visibleMessages } = normalizeHistoryMessages(rawMessages);
+      if (initialReply && historyIncludesAgentReply(visibleMessages, initialReply)) {
+        setAwaitingAgentUid(uid => sameUID(uid, initialReply.agentUid) ? 0 : uid);
+      }
       const hasMore = typeof res.has_more === 'boolean'
         ? res.has_more
         : rawMessages.length === PAGE_SIZE;
@@ -4421,6 +4438,32 @@ export default function MessagesView({
   const selectedAgent = isGroup
     ? groupAgent
     : topicAgent;
+  const peerUID = useMemo(() => {
+    if (isGroup || !topic || !String(topic).startsWith('p2p_')) return 0;
+    const [left, right] = String(topic).replace('p2p_', '').split('_').map((n) => parseInt(n, 10));
+    if (!Number.isFinite(left) || !Number.isFinite(right)) return 0;
+    return left === parseUid(user.uid) ? right : left;
+  }, [isGroup, topic, user.uid]);
+  const rosterPeer = availableAgents.find((agent) => sameUID(agent.uid || agent.id, peerUID));
+  // Keep the resolved profile stable while typing so chat rows can be reused.
+  const resolvedPeerProfile = useMemo(
+    () => (rosterPeer ? { ...peerProfile, ...rosterPeer } : peerProfile),
+    [peerProfile, rosterPeer],
+  );
+  const peerIsBot = Boolean(rosterPeer)
+    || resolvedPeerProfile?.bot === true
+    || resolvedPeerProfile?.is_bot === true
+    || resolvedPeerProfile?.account_type === 'bot';
+  const replyAgentUidFor = useCallback((mentions) => {
+    if (!isGroup) return parseUid(topicAgent?.uid || topicAgent?.id) || (peerIsBot ? peerUID : 0);
+    const candidate = members.find(member => {
+      if (!(member.is_bot || member.account_type === 'bot'
+        || availableAgents.some(agent => sameUID(agent.uid || agent.id, member.user_id)))) return false;
+      return workingState.exclusiveToCurrentUser || mentions.includes(STRUCTURED_MENTION_ALL)
+        || mentions.some(uid => sameUID(uid, member.user_id));
+    });
+    return parseUid(candidate?.user_id);
+  }, [availableAgents, isGroup, members, peerIsBot, peerUID, topicAgent, workingState.exclusiveToCurrentUser]);
 
   const taskTargetUid = workingState.responderUid || parseUid(selectedAgent?.uid || selectedAgent?.id);
   const newestTask = Object.values(conversationTasks).reduce((latest, task) => {
@@ -4688,7 +4731,6 @@ export default function MessagesView({
 
     sendInFlightRef.current = true;
     setIsSendingMessage(true);
-    setAwaitingAgentReply(Boolean(selectedAgent));
     setConversationNotice('');
     setAttachmentMenuOpen(false);
 
@@ -4718,6 +4760,7 @@ export default function MessagesView({
     const mentions = isGroup
       ? collectStructuredMentionTargets(input, originalStructuredMentions)
       : [];
+    const replyAgentUid = replyAgentUidFor(mentions);
     const tempId = Date.now();
     // Clone the annotation inputs for this send before any await: the frozen
     // snapshot is the only source this request reads annotations from.
@@ -4752,7 +4795,6 @@ export default function MessagesView({
       await syncPhoneUploads({ final: true });
       attachmentsToSend = [...readComposerAttachmentDraft(composerDraftStoreRef.current, topic)];
       if (!text && attachmentsToSend.length === 0) {
-        setAwaitingAgentReply(false);
         return;
       }
       const snapshotMutationRevision = readComposerDraftMutationRevision(
@@ -4961,6 +5003,7 @@ export default function MessagesView({
       stickToBottomRef.current = true;
       if (!switchesTopic && activeTopicRef.current === topic) {
         optimisticMessageAdded = true;
+        if (replyAgentUid) setAwaitingAgentUid(replyAgentUid);
         setMessages((prev) => mergeMessages(prev, [{
           id: tempId,
           seq_id: tempId,
@@ -5035,8 +5078,8 @@ export default function MessagesView({
       // done its job. Clear the older saves it replaced as well, or they keep their place
       // in storage and reappear as extra attachments on a later message.
       markVersionsSynced([...pendingVersions, ...pendingDocuments.superseded]);
-      if (liquidConversation && activeTopicRef.current === topic && selectedAgent) {
-        markConversationActivity(selectedAgent.uid || selectedAgent.id, 'waiting');
+      if (liquidConversation && activeTopicRef.current === topic && replyAgentUid) {
+        markConversationActivity(replyAgentUid, 'waiting');
       }
       if (isConversationBusy && !switchesTopic && activeTopicRef.current === topic) {
         setConversationNotice('消息已排队，等待 Agent 处理。');
@@ -5124,7 +5167,7 @@ export default function MessagesView({
       }
       if (switchesTopic) {
         if (activeTopicRef.current === topic) {
-          await onActivateTopic?.(topicToActivate);
+          await onActivateTopic?.(topicToActivate, { agentUid: replyAgentUid, messageId: result?.seq_id });
         }
         window.dispatchEvent(new Event('cc:data-changed'));
       } else if (activeTopicRef.current === sendTopic) {
@@ -5145,7 +5188,9 @@ export default function MessagesView({
         return;
       }
 
-      setAwaitingAgentReply(false);
+      if (replyAgentUid && optimisticMessageAdded && activeTopicRef.current === topic) {
+        setAwaitingAgentUid(uid => sameUID(uid, replyAgentUid) ? 0 : uid);
+      }
 
       if (optimisticMessageAdded && activeTopicRef.current === topic) removeOptimisticMessage(tempId);
       const draftHasChangesAfterClear = (
@@ -5273,7 +5318,7 @@ export default function MessagesView({
       sendInFlightRef.current = false;
       setIsSendingMessage(false);
     }
-  }, [conversationFork.blocked, isConversationBusy, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, isUploadingAttachment, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyTo, selectedAgent, syncPhoneUploads, topic, updateReplyDraft, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
+  }, [conversationFork.blocked, isConversationBusy, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, isUploadingAttachment, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyAgentUidFor, replyTo, selectedAgent, syncPhoneUploads, topic, updateReplyDraft, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
 
   const handleStopGeneration = useCallback(async () => {
     if (!taskControlTarget || activeTopicRef.current !== topic || stopRequestRef.current) return;
@@ -5289,7 +5334,11 @@ export default function MessagesView({
       const result = await wsSendTaskControl({ ...taskControlTarget, topic }, 'stop_task', { signal: request.signal });
       if (activeTopicRef.current !== topic || request.signal.aborted) return;
       const message = { cancelled: '任务已停止。', completed: '该轮任务已完成。', failed: '该轮任务已失败。' }[result];
-      if (message) setAttachmentStatus({ tone: result === 'failed' ? 'error' : 'info', message });
+      if (message) {
+        setAwaitingAgentUid(uid => sameUID(uid, taskControlTarget.source_uid) ? 0 : uid);
+        setTypingPeerUid(uid => sameUID(uid, taskControlTarget.source_uid) ? null : uid);
+        setAttachmentStatus({ tone: result === 'failed' ? 'error' : 'info', message });
+      }
     } catch (error) {
       if (activeTopicRef.current === topic && !request.signal.aborted) {
         setAttachmentStatus({ tone: 'error', message: error?.message || '停止请求失败。' });
@@ -5340,12 +5389,12 @@ export default function MessagesView({
 
     sendInFlightRef.current = true;
     setIsSendingMessage(true);
-    const expectsAgent = !resend || Boolean(selectedAgent);
-    if (expectsAgent) {
-      setAwaitingAgentReply(true);
+    const mentions = resend && isGroup && Array.isArray(message.mentions) ? message.mentions : [];
+    const replyAgentUid = (!resend && parseUid(message.from_uid)) || replyAgentUidFor(mentions);
+    if (replyAgentUid) {
+      setAwaitingAgentUid(replyAgentUid);
       clearRuntimePlan();
     }
-    const mentions = resend && isGroup && Array.isArray(message.mentions) ? message.mentions : [];
     const tempId = Date.now();
     stickToBottomRef.current = true;
     setMessages((current) => mergeMessages(current, [{
@@ -5375,7 +5424,7 @@ export default function MessagesView({
     } catch (error) {
       if (activeTopicRef.current !== topic) throw error;
       removeOptimisticMessage(tempId);
-      setAwaitingAgentReply(false);
+      if (replyAgentUid) setAwaitingAgentUid(uid => sameUID(uid, replyAgentUid) ? 0 : uid);
       setAttachmentStatus({
         tone: 'error',
         message: `${resend ? '重新发送失败' : '重新生成失败'}：${error?.message || '请稍后重试'}`,
@@ -5385,7 +5434,7 @@ export default function MessagesView({
       sendInFlightRef.current = false;
       setIsSendingMessage(false);
     }
-  }, [conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, isGroup, removeOptimisticMessage, selectedAgent, topic, user.uid]);
+  }, [conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, isGroup, removeOptimisticMessage, replyAgentUidFor, topic, user.uid]);
 
   const updateQueue = useCallback(change => queueStore.update(topic, change), [queueStore, topic]);
   const changeQueueItem = useCallback((id, change) => updateQueue(queue => ({
@@ -6111,23 +6160,6 @@ export default function MessagesView({
     && !isSendingMessage
     && commandOptions.length > 0;
 
-  const peerUID = useMemo(() => {
-    if (isGroup || !topic || !String(topic).startsWith('p2p_')) return 0;
-    const [left, right] = String(topic).replace('p2p_', '').split('_').map((n) => parseInt(n, 10));
-    if (!Number.isFinite(left) || !Number.isFinite(right)) return 0;
-    return left === parseUid(user.uid) ? right : left;
-  }, [isGroup, topic, user.uid]);
-  const rosterPeer = availableAgents.find((agent) => sameUID(agent.uid || agent.id, peerUID));
-  // A fresh object on every render invalidated `groupedMessages`, so each
-  // keystroke rebuilt every timeline group and re-rendered every message.
-  const resolvedPeerProfile = useMemo(
-    () => (rosterPeer ? { ...peerProfile, ...rosterPeer } : peerProfile),
-    [peerProfile, rosterPeer],
-  );
-  const peerIsBot = Boolean(rosterPeer)
-    || resolvedPeerProfile?.bot === true
-    || resolvedPeerProfile?.is_bot === true
-    || resolvedPeerProfile?.account_type === 'bot';
   const peerIsOwnedBot = Boolean(
     rosterPeer?.is_owner === true
     || rosterPeer?.relation === 'owner'
@@ -6732,6 +6764,9 @@ export default function MessagesView({
     });
     return uids;
   }, [availableAgentUIDs, members, messages]);
+  const agentTyping = peerTyping && (inferredAgentUIDs.has(typingPeerUid) || (!isGroup && peerIsBot));
+  const waitingAgentUid = (agentTyping ? typingPeerUid : 0) || awaitingAgentUid;
+  const pendingReplyStatus = conversationConnection === 'connected' ? 'waiting' : conversationConnection;
 
   const messageById = useMemo(() => {
     const map = new Map();
@@ -6973,11 +7008,13 @@ export default function MessagesView({
 
     flushCurrentWorking();
 
-    if (liquidConversation && selectedAgent && (awaitingAgentReply || peerTyping) && !workingState.active
-      && !messages.some(message => message._streaming && !sameUID(message.from_uid, user.uid))) {
-      const message = { id: `waiting:${topic}`, from_uid: selectedAgent.uid || selectedAgent.id, content: '' };
-      groups.push({ type: 'pending', message, sender: getSender(message), assistantAuthored: true,
-        isConsecutive: sameUID(prevSenderUid, message.from_uid) });
+    const hasVisibleExecution = workingState.active && sameUID(workingState.responderUid, waitingAgentUid)
+      && groups.some(group => group.type === 'working' && sameUID(group.messages[0].from_uid, waitingAgentUid)
+        && (showThinking || liquidConversation || hasWorkingSources(group.messages)));
+    if (waitingAgentUid && !runtimePlan && !hasVisibleExecution
+      && !messages.some(message => message._streaming && sameUID(message.from_uid, waitingAgentUid))) {
+      const message = { id: `waiting:${topic}:${waitingAgentUid}`, from_uid: waitingAgentUid, content: '' };
+      groups.push({ type: 'pending', message, sender: getSender(message), assistantAuthored: true });
     }
 
     const previousGroups = committedTimelineGroupsRef.current.topic === topic
@@ -6989,7 +7026,6 @@ export default function MessagesView({
         ...groups.filter(group => group.type === 'pending'),
       ]),
       previousGroups,
-      liquidConversation,
     ), previousGroups);
   }, [
     availableAgentByUID,
@@ -6999,10 +7035,11 @@ export default function MessagesView({
     messageById,
     messages,
     liquidConversation,
-    awaitingAgentReply,
-    peerTyping,
-    selectedAgent,
+    waitingAgentUid,
     workingState.active,
+    workingState.responderUid,
+    runtimePlan,
+    showThinking,
     peerIsBot,
     resolvedPeerProfile,
     displayAvatarUrl,
@@ -7111,8 +7148,6 @@ export default function MessagesView({
     // groups only consume the receipt already associated with their turn.
     return hasRunKey ? null : unexpiredConversationTask(conversationTaskBindings.get(group.renderKey));
   }
-  const pendingConversationState = conversationConnection !== 'connected' ? conversationConnection
-    : conversationActivity[`${parseUid(selectedAgent?.uid || selectedAgent?.id)}:waiting`] || peerTyping ? 'waiting' : 'idle';
 
   const conversationShareCandidates = useMemo(() => (
     groupedMessages
@@ -8264,11 +8299,11 @@ export default function MessagesView({
         )}
 
         {groupedMessages.map((group, i) => {
-          if (group.type === 'pending') return (
+          if (group.type === 'pending') return historyLoaded && (
             <div key={group.renderKey} className="cc-message-anchor cc-conversation-waiting">
               <ChatMessage key="message" message={group.message} isSelf={false} senderIsBot
                 senderName={group.sender.name} senderAvatarUrl={group.sender.avatarUrl}
-                isConsecutive={group.isConsecutive} replyPending={pendingConversationState} />
+                isConsecutive={group.isConsecutive} replyPending={pendingReplyStatus} />
             </div>
           );
           if (group.type === 'working') {
@@ -8366,6 +8401,7 @@ export default function MessagesView({
                 senderName={group.sender.name}
                 senderAvatarUrl={group.sender.avatarUrl}
                 senderIsBot={group.sender.isBot}
+                replyArriving={group.keepsReplyIdentity}
                 mentionDisplayNames={mentionDisplayNames}
                 replyMessage={group.replyMessage}
                 onLocateReply={jumpToQuote}
@@ -8420,7 +8456,7 @@ export default function MessagesView({
           {conversationNotice && (
             <div className="cc-conversation-notice" role="status">{conversationNotice}</div>
           )}
-          {!liquidConversation && peerTyping && !(activeBotWorking && responderTyping) && (
+          {!liquidConversation && peerTyping && !agentTyping && !(activeBotWorking && responderTyping) && (
             <div className="v3-peer-typing" role="status">
               <span className="v3-peer-typing-label">{t('typing')}</span>
             </div>
@@ -8606,7 +8642,7 @@ export default function MessagesView({
           />
         )}
         agentReplyActive={Boolean(selectedAgent) && (
-          isSendingMessage || awaitingAgentReply || peerTyping || activeBotWorking
+          isSendingMessage || awaitingAgentUid > 0 || peerTyping || activeBotWorking
         )}
         sendDisabled={fileDrafts ? fileAnnotationSendDisabled : composerSendDisabled}
         stop={canStopActiveBotWorking && !fileDrafts && !input.trim() && pendingAttachments.length === 0}
@@ -9582,6 +9618,18 @@ function isFinalTextMessage(message) {
   return typeof message?.content === 'string' && message.content.trim().length > 0;
 }
 
+function isDeliveredAgentReply(message) {
+  return !message._streaming && !isConversationProcessMessage(message)
+    && (isFinalTextMessage(message) || (Array.isArray(message.content_blocks)
+      && message.content_blocks.some(block => attachmentFromContentBlock(block))));
+}
+
+function historyIncludesAgentReply(messages, request) {
+  return messages?.some(message => sameUID(message.from_uid, request.agentUid)
+    && historyMessageID(message) > Number(request.messageId)
+    && isDeliveredAgentReply(message));
+}
+
 function isAssistantAuthoredMessage(message, senderIsBot = false) {
   return Boolean(
     senderIsBot
@@ -10163,8 +10211,8 @@ function streamDeltaText(content) {
   return String(content);
 }
 
-function upsertStreamingMessage(messages, { streamId, topic, fromUid, content, metadata, ignoreFinalizedStream = false }) {
-  if (ignoreFinalizedStream && messages.some(message => !message._streaming
+function upsertStreamingMessage(messages, { streamId, topic, fromUid, content, metadata }) {
+  if (messages.some(message => !message._streaming
     && sameUID(message.from_uid, fromUid) && getStreamId(message) === streamId)) return messages;
   const existingIdx = messages.findIndex((message) => message._stream_id === streamId && sameUID(message.from_uid, fromUid));
   if (existingIdx !== -1) {

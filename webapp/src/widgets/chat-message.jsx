@@ -6,6 +6,7 @@ import { Copy, CornerUpLeft, Download, ExternalLink, FileText, MoreHorizontal, S
 import t from '../i18n';
 import { EXECUTION_LABELS, isConversationProcessMessage, useLiquidConversation } from '../utils/liquid-conversation';
 import { FadingMarkdown, FadingText, LiquidReplySurface, useReplyReveal } from './liquid-reply-motion';
+import AgentReplyDots from './agent-reply-dots';
 import Avatar from './avatar';
 import { resolveMediaURL } from '../api';
 import { responseErrorMessage } from '../auth-session';
@@ -1136,7 +1137,19 @@ function WorkingPlanCard({ item }) {
   );
 }
 
-function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
+function ExecutionIdentity({ avatar, name, status, hasDetails = false }) {
+  return (
+    <div className={`cc-execution-identity${hasDetails ? ' has-details' : ''}`} role="group" aria-label={name}>
+      {avatar}
+      <div className="cc-execution-identity-labels">
+        <span className="v3-msg-name">{name}</span>
+        {status && <div className="cc-chat-activity">{status}</div>}
+      </div>
+    </div>
+  );
+}
+
+function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
   const liquidConversation = useLiquidConversation();
   const [revealingNarratives, setRevealingNarratives] = useState({});
   const [open, setOpen] = useState(false);
@@ -1170,8 +1183,10 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
   const completedPlanSteps = plan?.steps?.filter((step) => step.status === 'completed').length || 0;
   const complete = executionState ? ['replied', 'completed'].includes(executionState) : completeOverride || isPlanComplete(plan);
   const finished = complete || stopped || ['failed', 'cancelled'].includes(executionState);
-  const statusLabel = executionState ? EXECUTION_LABELS[executionState] : stopped ? '已停止' : complete ? '已完成' : '正在执行';
-  const running = executionState ? executionState === 'running' : !complete && !stopped;
+  const statusLabel = replyPending === 'waiting' ? '正在思考'
+    : EXECUTION_LABELS[replyPending || executionState] || (stopped ? '已停止' : complete ? '已完成' : '正在执行');
+  const running = !replyPending && !reserveReplyStatus
+    && (executionState ? executionState === 'running' : !complete && !stopped);
   const streamingNarrative = replyStreaming || progressMessages.some((item, index) => item.streaming || revealingNarratives[index]);
   const sourceOnly = safeBlocks.length > 0 && !hasDetails
     && safeBlocks.every(item => item.type === 'memory_branch' || diaryItems.some(diary => diary.item === item));
@@ -1182,10 +1197,11 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
 
   const statusContent = (
     <>
-      <span className="v3-working-label" hidden={hasDetails && complete && !stopped}>{statusLabel}</span>
+      {!reserveReplyStatus && <span className="v3-working-label" hidden={hasDetails && complete && !stopped}>{statusLabel}</span>}
       {hasDetails && <span className="cc-working-details-label">执行详情</span>}
       {hasDetails && summary && <span className="v3-working-summary">{summary}</span>}
       {hasDetails && <ChevronRight size={14} className="cc-disclosure-chevron" aria-hidden="true" />}
+      {replyPending === 'waiting' && <AgentReplyDots />}
       {running && !streamingNarrative && !branchActiveWithSnapshot && (
         <span className="cc-working-dots" aria-hidden="true"><i /><i /><i /></span>
       )}
@@ -1241,7 +1257,7 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
     };
   }, [hasDetails, open]);
 
-  if (safeBlocks.length === 0 && !complete) return null;
+  if (safeBlocks.length === 0 && !complete && !replyPending && !reserveReplyStatus) return null;
 
   const showStatus = !sourceOnly && (!liquidConversation || !streamingNarrative || !running || hasDetails);
   const statusControl = showStatus ? (hasDetails ? (
@@ -1257,18 +1273,13 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
       {statusContent}
     </button>
   ) : (
-    <div className="v3-working-status" role="status">{statusContent}</div>
+    <div className="v3-working-status" role={reserveReplyStatus ? undefined : 'status'}
+      aria-hidden={reserveReplyStatus || undefined}>{statusContent}</div>
   )) : null;
 
   return (
     <div data-execution-state={executionState} className={`v3-working-process${planItem ? ' has-persistent-plan' : ''}${finished ? ' is-finished' : running ? ' is-running' : ' is-paused'}`}>
-      {identityAvatar && <div className={`cc-execution-identity${hasDetails ? ' has-details' : ''}`} role="group" aria-label={agentName}>
-        {identityAvatar}
-        <div className="cc-execution-identity-labels">
-          <span className="v3-msg-name">{agentName}</span>
-          {statusControl && <div className="cc-chat-activity">{statusControl}</div>}
-        </div>
-      </div>}
+      {identityAvatar && <ExecutionIdentity avatar={identityAvatar} name={agentName} status={statusControl} hasDetails={hasDetails} />}
       {progressMessages.length > 0 && (
         <div className="cc-working-conversation">
           {progressMessages.map((item, index) => (
@@ -1394,7 +1405,7 @@ export function fileAnnotationSourceForPreview(message, payload, topicId = '') {
   return index < 0 ? null : { topic_id: topic, message_id: messageId, attachment_index: index };
 }
 
-function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, onWikiInjection, activeInjection }) {
+function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, onWikiInjection, activeInjection }) {
   const quotedText = useMemo(() => {
     if (!replyMessage) return '查看引用的原消息';
     const blocks = replyMessage.content_blocks || [];
@@ -1733,20 +1744,45 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   if (!replyPending && !hasText && richBlocks.length === 0 && workingBlocks.length === 0 && !workingAnnotationDoc && !fileAnnotationDoc) return null;
 
   const hasQuote = Boolean(replyMessage || Number(message.reply_to) > 0);
+  const isAgentReplyStreaming = senderIsBot && !isSelf && !workingOnly && Boolean(message._streaming) && !message._stopped;
+  const reserveReplyStatus = isAgentReplyStreaming && !isConsecutive && !hasQuote
+    && workingBlocks.length === 0 && !isConversationProcessMessage(message);
+  const hasReplyContent = (hasText && !parsed) || (replyArriving && (parsed || richBlocks.length > 0));
   const showsCompletedReply = senderIsBot && !isSelf && !isConsecutive
-    && workingBlocks.length === 0 && hasText && !parsed && !workingOnly && !replyPending && !replyStreaming
+    && workingBlocks.length === 0 && hasReplyContent && !workingOnly && !replyPending && !replyStreaming
     && !message._pending && !message._streaming && !message._stopped && !isConversationProcessMessage(message)
     && (!executionState || workingProcessComplete);
-  const showsWorkingProcess = showsCompletedReply || (!isSelf && workingBlocks.length > 0 && (showThinking || executionState
+  const showsWorkingProcess = replyPending || reserveReplyStatus || showsCompletedReply || (!isSelf && workingBlocks.length > 0 && (showThinking || executionState
     || latestMemoryBranches(workingBlocks).length > 0 || workingBlocks.some((item) => item.type === 'wiki_injection'
       || (item.type === 'tool_pair' && diaryToolView(item)))));
-  const groupsExecutionIdentity = showsWorkingProcess && senderIsBot && !isConsecutive && !hasQuote;
+  const groupsExecutionIdentity = showsWorkingProcess && senderIsBot && !isConsecutive
+    && (!hasQuote || (replyArriving && showsCompletedReply));
   const senderAvatar = !isSelf && !isConsecutive ? <Avatar name={displayName} src={senderAvatarUrl}
     size={36} isBot={senderIsBot} className={`v3-avatar ${senderIsBot ? 'bot' : ''}`} style={{ borderRadius: 6 }} /> : null;
+  const showStreamingCursor = message._streaming && !liquidConversation && !isAgentReplyStreaming;
+  const isWorking = !isAgentReplyStreaming && (executionState ? executionState === 'running'
+    : (workingOnly || message._streaming) && !workingProcessComplete && !message._stopped);
+  const hideReplyFooter = workingOnly || replyPending || isAgentReplyStreaming || softStream || replyRevealing;
+  const reserveReplySpace = groupsExecutionIdentity && (replyPending === 'waiting' || reserveReplyStatus
+    || (replyArriving && replyRevealing));
+  const quote = hasQuote && (
+    <button type="button"
+      className="v3-inline-reply"
+      title={quotedText}
+      disabled={!onLocateReply}
+      aria-label={replyMessage ? `查看引用的原消息：${quotedText}` : quotedText}
+      onClick={event => {
+        event.stopPropagation();
+        onLocateReply?.(replyMessage?.seq_id || replyMessage?.id || message.reply_to, null, message.reply_to);
+      }}
+    >
+      {quotedText}
+    </button>
+  );
 
   return (
     <div
-      className={`v3-message ${isSelf ? 'is-self' : 'is-peer'} ${senderIsBot ? 'is-agent' : ''} ${isConsecutive ? 'grouped' : ''}${hasFileOnly ? ' has-file-only' : ''}${artifactsFirst ? ' artifacts-first' : ''}${(executionState ? executionState === 'running' : (workingOnly || message._streaming) && !workingProcessComplete && !message._stopped) ? ' is-working' : ''}${workingProcessComplete && !message._stopped ? ' is-complete' : ''}`}
+      className={`v3-message ${isSelf ? 'is-self' : 'is-peer'} ${senderIsBot ? 'is-agent' : ''} ${isConsecutive ? 'grouped' : ''}${hasFileOnly ? ' has-file-only' : ''}${artifactsFirst ? ' artifacts-first' : ''}${isWorking ? ' is-working' : ''}${workingProcessComplete && !message._stopped ? ' is-complete' : ''}`}
       data-conversation-question={questionAnchorKey || undefined}
     >
       {!isSelf && (
@@ -1767,32 +1803,26 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
             </div>
           )}
 
-          {hasQuote && (
-            <button type="button"
-              className="v3-inline-reply"
-              title={quotedText}
-              disabled={!onLocateReply}
-              aria-label={replyMessage ? `查看引用的原消息：${quotedText}` : quotedText}
-              onClick={event => {
-                event.stopPropagation();
-                onLocateReply?.(replyMessage?.seq_id || replyMessage?.id || message.reply_to, null, message.reply_to);
-              }}
-            >
-              {quotedText}
-            </button>
-          )}
+          {!groupsExecutionIdentity && quote}
 
           {showsWorkingProcess && (
             <WorkingProcess blocks={workingBlocks} agentUid={diaryAgentUID(message.from_uid)} agentName={senderIsBot ? displayName : undefined}
               identityAvatar={groupsExecutionIdentity ? senderAvatar : null}
               complete={workingProcessComplete || showsCompletedReply} stopped={message._stopped} executionState={executionState} executionNote={executionNote}
+              replyPending={replyPending} reserveReplyStatus={reserveReplyStatus}
               replyStreaming={replyStreaming} memoryBranchActive={memoryBranchActive} showDetails={showThinking}
               onWikiInjection={onWikiInjection} activeInjection={activeInjection} />
           )}
+          {groupsExecutionIdentity && quote}
 
+          {reserveReplySpace && replyPending === 'waiting' && (
+            <div className="v3-message-content cc-reply-layout-spacer" aria-hidden="true">
+              <span className="v3-message-text">{'\u00a0'}</span>
+            </div>
+          )}
           {workingAnnotationDoc && <GatewayAnnotationCard doc={workingAnnotationDoc} />}
-          {(fileAnnotationDoc || replyPending || hasText || regularRichBlocks.length > 0) && (
-            <div className="v3-message-content" ref={replyContentRef}>
+          {(fileAnnotationDoc || hasText || regularRichBlocks.length > 0) && (
+            <div className={`v3-message-content${replyArriving && !liquidConversation ? ' cc-reply-content-arrive' : ''}`} ref={replyContentRef}>
               {fileAnnotationDoc && (
                 <FileAnnotationCard doc={fileAnnotationDoc}>
                   {richBlocks.map(block => {
@@ -1820,7 +1850,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                   </div>
                   <div className={`v3-message-followup-text${!parsed ? ' v3-message-text' : ''}`} data-message-part="summary">
                     {artifactFollowupSections || renderedMessageText}
-                    {message._streaming && !liquidConversation && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
+                    {showStreamingCursor && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
                   </div>
                 </>
               ) : (
@@ -1836,19 +1866,15 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                       imageId={imageGalleryItemId(message, block.__imageBlockIndex ?? index, block?.payload)}
                     />
                   ))}
-                  {(hasText || replyPending) && !parsed ? (
-                    <LiquidReplySurface enabled={liquidConversation} streaming={softStream} waiting={Boolean(replyPending)} contentKey={renderedTextContent}
-                      className={replyPending ? "cc-reply-pending" : ""} role={replyPending ? "status" : undefined}
-                      aria-label={replyPending ? EXECUTION_LABELS[replyPending] : undefined}>
-                      {replyPending ? (replyPending === "waiting"
-                        ? <span className="cc-working-dots" aria-hidden="true"><i /><i /><i /></span>
-                        : EXECUTION_LABELS[replyPending]) : renderedMessageText}
-                      {message._streaming && !liquidConversation && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
+                  {hasText && !parsed ? (
+                    <LiquidReplySurface enabled={liquidConversation} streaming={softStream} contentKey={renderedTextContent}>
+                      {renderedMessageText}
+                      {showStreamingCursor && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
                     </LiquidReplySurface>
                   ) : (
                     <>
                       {renderedMessageText}
-                      {message._streaming && !liquidConversation && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
+                      {showStreamingCursor && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
                     </>
                   )}
                   {!artifactsFirst && regularRichBlocks.map((block, index) => (
@@ -1868,7 +1894,8 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
           )}
         </div>
 
-        {!workingOnly && !replyPending && !softStream && !replyRevealing && <div className="v3-message-footer">
+        {reserveReplySpace && hideReplyFooter && <div className="v3-message-footer cc-reply-footer-spacer" aria-hidden="true" />}
+        {!hideReplyFooter && <div className="v3-message-footer">
           <div
             className={`v3-message-actions${messageActionsOpen ? ' open' : ''}`}
             onClick={(event) => event.stopPropagation()}
@@ -2029,6 +2056,7 @@ export function chatMessagePropsEqual(prevProps, nextProps) {
     prevProps.executionState === nextProps.executionState &&
     prevProps.executionNote === nextProps.executionNote &&
     prevProps.replyPending === nextProps.replyPending &&
+    prevProps.replyArriving === nextProps.replyArriving &&
     prevProps.replyStreaming === nextProps.replyStreaming &&
     prevProps.memoryBranchActive === nextProps.memoryBranchActive &&
     prevProps.onWikiInjection === nextProps.onWikiInjection &&

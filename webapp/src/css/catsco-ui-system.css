@@ -4334,6 +4334,7 @@ html[data-theme="liquid"] .catsco-brand-mark {
 }
 
 .v3-message-footer {
+  --cc-message-action-size: 32px;
   position: relative;
   display: flex;
   align-items: center;
@@ -4346,6 +4347,10 @@ html[data-theme="liquid"] .catsco-brand-mark {
 
 .v3-message.is-peer .v3-message-footer {
   padding: 0;
+}
+
+.v3-message-footer.cc-reply-footer-spacer {
+  min-height: var(--cc-message-action-size);
 }
 
 .v3-message-footer .v3-message-actions {
@@ -4384,8 +4389,8 @@ html[data-theme="liquid"] .catsco-brand-mark {
 }
 
 .v3-message-footer .v3-action-btn {
-  width: 32px;
-  height: 32px;
+  width: var(--cc-message-action-size);
+  height: var(--cc-message-action-size);
   border-radius: 9px;
 }
 

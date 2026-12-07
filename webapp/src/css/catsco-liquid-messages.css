@@ -101,16 +101,6 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-conversation-no
   color: var(--cc-text-secondary);
 }
 
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-conversation-waiting {
-  margin-bottom: 8px;
-}
-
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message-text.cc-reply-pending {
-  min-width: 64px;
-  min-height: 40px;
-  color: var(--cc-text-secondary);
-}
-
 html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-reply-new-text {
   animation: cc-reply-text-arrive var(--cc-motion-enter) var(--cc-motion-ease) both;
 }
