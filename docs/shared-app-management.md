@@ -197,6 +197,15 @@ that entry means changing it in `gateway.json` as well. Changing
 `bot_config.owner_id` only affects entries where neither of the first two answers
 exists.
 
+A row that names a different owner than the gateway `ownerUid` is a divergence
+the platform does not repair by itself. Annotation settings follow the gateway
+and can still be managed by its owner, and delivery of an accepted annotation
+falls back to the gateway before dropping it; but editing the title, description
+or visibility recalculates the owner from the gateway, `EnsureArtifactAppMetadata`
+answers a conflict (503), and a delete removes the gateway entry while the row —
+the one that matches the recorded owner — stays, so the id cannot be registered
+again. Reconcile that row with the `UPDATE` above before managing the entry.
+
 ## Frontend catalog
 
 The frontend reads the authenticated platform catalog in both development and

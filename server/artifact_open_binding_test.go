@@ -400,6 +400,18 @@ func TestArtifactOpenBindingAnnotationGrantsFollowThePublishingAgent(t *testing.
 	if got := f.request(t, "POST", "/api/artifacts/annotations", f.otherActor, boundPayload(binding, "cross-agent"), 200); got["topic_id"] != "p2p_8_11" {
 		t.Fatalf("annotation routed elsewhere: %v", got)
 	}
+	// The accepted annotation reaches the Agent the conversation addresses, even
+	// though the grant belongs to the other bot.
+	stored := f.db.durable[len(f.db.durable)-1]
+	if text := f.hub.gatewayAnnotationModelText(8, 11, "p2p_8_11", stored.Metadata); !strings.Contains(text, "Gateway 标注") {
+		t.Fatalf("annotation did not reach the Agent: %q", text)
+	}
+	// Being the conversation's Agent's friend is not enough: the grant follows
+	// the publisher, and the visitor is no longer its friend.
+	delete(f.db.friendPairs, friendKeyForAnnotations(8, 9))
+	if got := f.request(t, "POST", "/api/artifacts/annotations", f.otherActor, boundPayload(binding, "conversation-only"), 403); got["error"] != artifactAnnotationPermissionRequired {
+		t.Fatalf("annotation without the publisher's friendship: %v", got)
+	}
 }
 
 func TestArtifactOpenBindingHTTPOriginalTopicIsolationIdempotencyDelivery(t *testing.T) {

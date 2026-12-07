@@ -422,6 +422,7 @@ type gatewayAnnotationFakeStore struct {
 	users          map[int64]*types.User
 	botOwners      map[int64]int64
 	metadataOwners map[string]int64
+	metadataAgents map[string]int64
 	friendPairs    map[string]bool
 	groupMembers   map[string]bool
 	groupMuted     map[string]bool
@@ -466,7 +467,7 @@ func (s *gatewayAnnotationFakeStore) ListArtifactAppMetadataByAppIDs(_ context.C
 	result := make(map[string]store.ArtifactAppMetadata, len(ids))
 	for _, id := range ids {
 		if owner, ok := s.metadataOwners[id]; ok {
-			result[id] = store.ArtifactAppMetadata{AppID: id, OwnerUID: owner}
+			result[id] = store.ArtifactAppMetadata{AppID: id, OwnerUID: owner, AgentUID: s.metadataAgents[id]}
 		}
 	}
 	return result, nil
@@ -1040,6 +1041,59 @@ func TestFanoutDeliversReadableAnnotationsToAgentOnly(t *testing.T) {
 
 // TestGroupBroadcastDeliversAgentContext covers the group path, where
 // per-recipient metadata is rebuilt and the sender's grant is rechecked.
+// Delivery reads the recorded row first, but a row that disagrees with the
+// gateway must not make an accepted annotation disappear: the gateway has the
+// last word, and it is the authority the acceptance path read.
+func TestGatewayAnnotationDeliveryFallsBackToTheGatewayOwner(t *testing.T) {
+	storeData := &gatewayAnnotationFakeStore{
+		users:          map[int64]*types.User{7: gatewayAnnotationHuman(7), 8: gatewayAnnotationHuman(8), 9: gatewayAnnotationBot(9), 11: gatewayAnnotationBot(11)},
+		botOwners:      map[int64]int64{9: 7, 11: 8},
+		metadataOwners: map[string]int64{"board": 7},
+		metadataAgents: map[string]int64{"board": 9},
+	}
+	hub := newAnnotationHub(t, storeData, &staticAppResolver{apps: map[string]string{"board": "8"}})
+	document := &gatewayAnnotationsDocument{AgentUID: 11, AppID: "board",
+		Page:        gatewayAnnotationsPage{Path: "/board"},
+		Annotations: []gatewayAnnotation{{ID: "a1", Kind: "text", Body: "改一下", Target: gatewayAnnotationTarget{Text: "改"}}}}
+
+	// The row still names account 7 and publisher 9; the gateway names account 8,
+	// and the visitor is 8 in a conversation with 8's own bot. Reading only the
+	// row would drop an annotation the acceptance path allowed.
+	if !hub.gatewayAnnotationDeliveryAllowed(8, 11, "p2p_8_11", document) {
+		t.Fatal("delivery ignored the gateway owner")
+	}
+	// A gateway that names somebody else does not open the annotation.
+	hub.SetGatewayAnnotationsAppResolver(&staticAppResolver{apps: map[string]string{"board": "7"}})
+	if hub.gatewayAnnotationDeliveryAllowed(8, 11, "p2p_8_11", document) {
+		t.Fatal("delivery authorized a non-owner")
+	}
+}
+
+// The grant names the Agent that published the application. Delivery has to
+// read that Agent from the recorded row instead of substituting the
+// conversation's Agent, or the grant is invisible after a switch of bots (§9.4).
+func TestGatewayAnnotationDeliveryUsesTheRecordedPublisher(t *testing.T) {
+	storeData := &openBindingTestStore{
+		gatewayAnnotationFakeStore: &gatewayAnnotationFakeStore{
+			users:       map[int64]*types.User{7: gatewayAnnotationHuman(7), 8: gatewayAnnotationHuman(8), 9: gatewayAnnotationBot(9), 11: gatewayAnnotationBot(11)},
+			botOwners:   map[int64]int64{9: 7, 11: 7},
+			friendPairs: map[string]bool{friendKeyForAnnotations(8, 9): true, friendKeyForAnnotations(8, 11): true},
+		},
+		metadata: map[string]store.ArtifactAppMetadata{"board": {AppID: "board", OwnerUID: 7, AgentUID: 9}},
+	}
+	if err := storeData.SetArtifactAnnotationGrant(context.Background(), "board", 9, 7, 8, true); err != nil {
+		t.Fatal(err)
+	}
+	hub := newAnnotationHub(t, storeData, nil)
+	document := &gatewayAnnotationsDocument{AgentUID: 11, AppID: "board",
+		Page:        gatewayAnnotationsPage{Path: "/board"},
+		Annotations: []gatewayAnnotation{{ID: "a1", Kind: "text", Body: "改一下", Target: gatewayAnnotationTarget{Text: "改"}}}}
+
+	if !hub.gatewayAnnotationDeliveryAllowed(8, 11, "p2p_8_11", document) {
+		t.Fatal("delivery did not read the publishing Agent from the row")
+	}
+}
+
 func TestGroupBroadcastDeliversAgentContext(t *testing.T) {
 	t.Run("owner", func(t *testing.T) { testGroupBroadcastDeliversAgentContext(t, 7) })
 	t.Run("friend grant and revocation", func(t *testing.T) { testGroupBroadcastDeliversAgentContext(t, 8) })

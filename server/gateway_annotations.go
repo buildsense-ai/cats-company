@@ -1116,11 +1116,15 @@ func (h *Hub) gatewayAnnotationDeliveryAllowed(actorUID, recipientUID int64, top
 	if !ok || agentUID != recipientUID {
 		return false
 	}
-	// Delivery rechecks the grant long after acceptance, so it reads the same
-	// pair the manager wrote: the owner from the recorded row, the publisher
-	// from the Agent the application was first published by. A legacy entry with
-	// no row is published by the conversation's Agent, which is the only Agent
-	// the document can address.
+	// Delivery rechecks the grant long after acceptance. The recorded row is
+	// enough in every state the platform writes: it carries the account that
+	// filed the grant and the Agent that published the application, and a legacy
+	// entry without a row is published by the conversation's Agent, which is the
+	// only Agent the document can address. Only a refusal asks the gateway, so
+	// replay does not depend on a registry request per message: a row that
+	// disagrees with the gateway's ownerUid is the one state where the two
+	// answers differ, and there the gateway is the authority the catalogue and
+	// the acceptance path read.
 	ownerUID, publisherUID, err := artifactAnnotationRecorded(context.Background(), h.db, document.AppID)
 	if err != nil {
 		return false
@@ -1129,6 +1133,20 @@ func (h *Hub) gatewayAnnotationDeliveryAllowed(actorUID, recipientUID int64, top
 		publisherUID = agentUID
 	}
 	allowed, err := artifactAnnotationAllowed(context.Background(), h.db, document.AppID, ownerUID, publisherUID, actorUID)
+	if err != nil {
+		return false
+	}
+	if allowed {
+		return true
+	}
+	if h == nil || h.gatewayAnnotationAppResolver == nil {
+		return false
+	}
+	gatewayOwner, err := h.gatewayAnnotationsAppAuthorized(actorUID, agentUID, document.AppID)
+	if err != nil {
+		return false
+	}
+	allowed, err = artifactAnnotationAllowed(context.Background(), h.db, document.AppID, gatewayOwner, publisherUID, actorUID)
 	return err == nil && allowed
 }
 
