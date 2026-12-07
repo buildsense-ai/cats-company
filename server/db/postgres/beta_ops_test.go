@@ -189,6 +189,27 @@ func TestBetaOpsReportsAndRefreshRollback(t *testing.T) {
 		t.Fatal("recovery report exposes tenant name")
 	}
 
+	criteria := store.BetaOpsReportFilters{Kind: "day", FromDay: day(3), ToDay: day(5)}
+	first, _ := readFilteredBetaOpsTestReport(t, db, start, "orders", 0, 2, criteria)
+	if !first.SupportsFilters || len(first.Rows) != 2 || first.NextOffset == nil || *first.NextOffset != 2 {
+		t.Fatalf("filtered first page: %+v", first)
+	}
+	assertBetaOpsRow(t, first, map[string]any{"day": day(3), "kind": "day"}, map[string]any{"paid_fen": float64(320)})
+	last, _ := readFilteredBetaOpsTestReport(t, db, start, "orders", *first.NextOffset, 2, criteria)
+	if len(last.Rows) != 1 || last.NextOffset != nil {
+		t.Fatalf("filtered last page: %+v", last)
+	}
+	assertBetaOpsRow(t, last, map[string]any{"day": day(5), "kind": "day"}, map[string]any{"refund_fen": float64(120)})
+	noMatch, _ := readFilteredBetaOpsTestReport(t, db, start, "users", 0, 1, store.BetaOpsReportFilters{Key: "2", Channel: "referral"})
+	if len(noMatch.Rows) != 0 || noMatch.NextOffset != nil {
+		t.Fatalf("incompatible UID and channel returned rows: %+v", noMatch)
+	}
+	byEvent, _ := readFilteredBetaOpsTestReport(t, db, start, "recovery", 0, 5, store.BetaOpsReportFilters{Key: "2", Event: "recovery"})
+	if len(byEvent.Rows) != 1 {
+		t.Fatalf("recovery filter returned unexpected rows: %+v", byEvent)
+	}
+	assertBetaOpsRow(t, byEvent, map[string]any{"uid": float64(2), "event_kind": "recovery"}, map[string]any{"worker_uid": float64(5)})
+
 	betaOpsExec(t, db, `ALTER TABLE beta_ops_rows ADD CONSTRAINT force_failed_snapshot CHECK (false) NOT VALID`)
 	if err := db.RecordBetaOpsEvents(ctx, []store.BetaOpsEvent{{Kind: "chat", Key: "new-event", UID: 2, OccurredAt: at(3, 5)}}); err != nil {
 		t.Fatal(err)
@@ -263,7 +284,12 @@ func betaOpsExec(t *testing.T, db *Adapter, query string, args ...any) {
 
 func readBetaOpsTestReport(t *testing.T, db *Adapter, start time.Time, section string, offset, limit int, filter string) (betaOpsReport, string) {
 	t.Helper()
-	raw, err := db.ReadBetaOps(context.Background(), start, section, offset, limit, filter)
+	return readFilteredBetaOpsTestReport(t, db, start, section, offset, limit, store.BetaOpsReportFilters{Key: filter})
+}
+
+func readFilteredBetaOpsTestReport(t *testing.T, db *Adapter, start time.Time, section string, offset, limit int, filters store.BetaOpsReportFilters) (betaOpsReport, string) {
+	t.Helper()
+	raw, err := db.ReadBetaOps(context.Background(), start, section, offset, limit, filters)
 	if err != nil {
 		t.Fatal(err)
 	}

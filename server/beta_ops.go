@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -30,12 +31,14 @@ var (
 	betaOpsBeijing = time.FixedZone("Asia/Shanghai", 8*60*60)
 	betaOpsEventID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 	betaOpsCodeID  = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	betaOpsOffset  = regexp.MustCompile(`^[0-9]{1,6}$`)
+	betaOpsLimit   = regexp.MustCompile(`^[0-9]{1,3}$`)
 )
 
 type BetaOpsStore interface {
 	RecordBetaOpsEvents(context.Context, []store.BetaOpsEvent) error
 	RefreshBetaOps(context.Context, time.Time, int) error
-	ReadBetaOps(context.Context, time.Time, string, int, int, string) (json.RawMessage, error)
+	ReadBetaOps(context.Context, time.Time, string, int, int, store.BetaOpsReportFilters) (json.RawMessage, error)
 }
 
 type BetaOps struct {
@@ -258,23 +261,75 @@ func (h *CommercialOpsHandler) BetaOpsReadHandler(b *BetaOps) http.HandlerFunc {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "beta ops is not configured"})
 			return
 		}
-		query := r.URL.Query()
-		section, filter := query.Get("section"), query.Get("filter")
+		query, queryErr := url.ParseQuery(r.URL.RawQuery)
+		section := query.Get("section")
+		filters, filtersOK := betaOpsReportFilters(section, query)
 		limit, limitOK := betaOpsQueryInt(query.Get("limit"), 100, 1, 100)
 		offset, offsetOK := betaOpsQueryInt(query.Get("offset"), 0, 0, 100000)
-		if !limitOK || !offsetOK || !betaOpsValidFilter(section, filter) {
+		if queryErr != nil || len(r.URL.RawQuery) > 4096 || !filtersOK || !limitOK || !offsetOK {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid beta ops report query"})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		result, err := b.store.ReadBetaOps(ctx, b.start, section, offset, limit, filter)
+		result, err := b.store.ReadBetaOps(ctx, b.start, section, offset, limit, filters)
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "beta ops report unavailable"})
 			return
 		}
 		writeJSON(w, http.StatusOK, result)
 	}
+}
+
+func betaOpsReportFilters(section string, query url.Values) (store.BetaOpsReportFilters, bool) {
+	filters := store.BetaOpsReportFilters{Key: query.Get("filter")}
+	for key, values := range query {
+		if len(values) != 1 {
+			return filters, false
+		}
+		switch key {
+		case "section", "filter":
+		case "limit":
+			if !betaOpsLimit.MatchString(values[0]) {
+				return filters, false
+			}
+		case "offset":
+			if !betaOpsOffset.MatchString(values[0]) {
+				return filters, false
+			}
+		case "channel":
+			filters.Channel = values[0]
+			if (section != "invites" && section != "users") || (filters.Channel != "" && filters.Channel != "admin" && filters.Channel != "referral") {
+				return filters, false
+			}
+		case "event":
+			filters.Event = values[0]
+			if section != "recovery" || (filters.Event != "" && filters.Event != "recovery" && filters.Event != "inactive") {
+				return filters, false
+			}
+		case "kind":
+			filters.Kind = values[0]
+			if section != "orders" || (filters.Kind != "" && filters.Kind != "day" && filters.Kind != "plan") {
+				return filters, false
+			}
+		case "from_day", "to_day":
+			if section != "orders" || !betaOpsReportDay(values[0]) {
+				return filters, false
+			}
+		default:
+			return filters, false
+		}
+	}
+	filters.FromDay, filters.ToDay = query.Get("from_day"), query.Get("to_day")
+	return filters, betaOpsValidFilter(section, filters.Key) && (filters.ToDay == "" || filters.FromDay <= filters.ToDay)
+}
+
+func betaOpsReportDay(value string) bool {
+	if value == "" {
+		return true
+	}
+	day, err := time.Parse(time.DateOnly, value)
+	return err == nil && day.Year() > 0 && day.Format(time.DateOnly) == value
 }
 
 func betaOpsQueryInt(value string, defaultValue, minValue, maxValue int) (int, bool) {
