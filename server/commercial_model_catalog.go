@@ -153,13 +153,18 @@ func (c *CommercialModelCatalog) GPT62SolEnabled(ctx context.Context) bool {
 // must treat that as "unknown", not "none": the model may be one the relay
 // routes but does not sell, and removing it would strip an internal package.
 func (c *CommercialModelCatalog) Catalog(ctx context.Context) (models, internalOnly []string, internalOnlyKnown bool, source string, err error) {
+	return c.catalog(ctx, false)
+}
+
+func (c *CommercialModelCatalog) catalog(ctx context.Context, requireClassification bool) (models, internalOnly []string, internalOnlyKnown bool, source string, err error) {
 	if c == nil {
 		return nil, nil, false, "", fmt.Errorf("commercial model catalog is not configured")
 	}
 	now := c.now()
 
 	c.mu.Lock()
-	if len(c.models) > 0 && now.Sub(c.fetchedAt) < c.ttl {
+	cacheEligible := !requireClassification || (c.source == "live" && c.internalOnlyKnown)
+	if cacheEligible && len(c.models) > 0 && now.Sub(c.fetchedAt) < c.ttl {
 		models, source := copyCatalogModels(c.models), "memory"
 		if c.source == "snapshot" {
 			source = "snapshot"
@@ -260,9 +265,8 @@ func (c *CommercialModelCatalog) refresh(ctx context.Context) ([]string, []strin
 // the caller's error path rather than failing the read, because the in-memory
 // copy is still usable.
 //
-// internalOnly is stored with the models so a relay outage cannot lose the list
-// that keeps an internal package's models from being stripped: falling back to a
-// snapshot without it would make the reconcile treat them as retired.
+// Persist both lists so fallback readers can distinguish a known classification
+// from an older snapshot that lacks the internal-only split.
 func (c *CommercialModelCatalog) writeSnapshot(models, internalOnly []string, internalOnlyKnown bool) {
 	if c.snapshotPath == "" {
 		return
