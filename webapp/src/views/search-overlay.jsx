@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import SlidingSegments from '../widgets/sliding-segments';
 import { FileText, LoaderCircle, MessageSquareText } from 'lucide-react';
 import { Search, X } from '../widgets/desktop-icons';
@@ -101,12 +101,51 @@ function resultArray(response) {
   return Array.isArray(response?.results) ? response.results : [];
 }
 
+const SEARCH_TIME_FORMATTER = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+  ? new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  : null;
+
 function formatSearchTime(value) {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date);
+  return SEARCH_TIME_FORMATTER
+    ? SEARCH_TIME_FORMATTER.format(date)
+    : date.toLocaleString();
 }
+
+const SearchResultRow = memo(function SearchResultRow({
+  result,
+  index,
+  keyword,
+  active,
+  onRegisterRef,
+  onFocusIndex,
+  onSelectResult,
+}) {
+  const formattedTime = formatSearchTime(result.time);
+  const snippetText = compactSearchSnippet(result.snippet || '查看命中消息', keyword);
+  return (
+    <button
+      ref={(node) => onRegisterRef(index, node)}
+      type="button"
+      className={`cc-global-search-result${active ? ' is-active' : ''}`}
+      disabled={!result.topicId || !result.messageId}
+      aria-current={active ? 'true' : undefined}
+      onFocus={() => onFocusIndex(index)}
+      onClick={() => onSelectResult(result)}
+    >
+      <span className="cc-global-search-result-icon" aria-hidden="true">{result.category === 'artifact' ? <FileText size={18} /> : <MessageSquareText size={18} />}</span>
+      <span className="cc-global-search-result-body">
+        <span className="cc-global-search-result-meta"><strong>{result.source}</strong><time>{formattedTime}</time></span>
+        <span className="cc-global-search-result-snippet">
+          <HighlightedSearchText text={snippetText} query={keyword} />
+        </span>
+        {result.attachmentName && <span className="cc-global-search-result-file"><FileText size={13} aria-hidden="true" /><HighlightedSearchText text={result.attachmentName} query={keyword} /></span>}
+      </span>
+    </button>
+  );
+});
 
 export default function SearchOverlay({ open, onClose, onSelectResult }) {
   const [query, setQuery] = useState('');
@@ -131,6 +170,14 @@ export default function SearchOverlay({ open, onClose, onSelectResult }) {
       resultRefs.current[index]?.focus();
     }
   }, []);
+
+  const registerResultRef = useCallback((index, node) => {
+    resultRefs.current[index] = node;
+  }, []);
+
+  const handleFocusResult = useCallback((index) => {
+    updateActiveResult(index);
+  }, [updateActiveResult]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -313,28 +360,16 @@ export default function SearchOverlay({ open, onClose, onSelectResult }) {
             </div>
           )}
           {!loading && results.map((result, index) => (
-            <button
+            <SearchResultRow
               key={result.key}
-              ref={(node) => { resultRefs.current[index] = node; }}
-              type="button"
-              className={`cc-global-search-result${activeResultIndex === index ? ' is-active' : ''}`}
-              disabled={!result.topicId || !result.messageId}
-              aria-current={activeResultIndex === index ? 'true' : undefined}
-              onFocus={() => updateActiveResult(index)}
-              onClick={() => onSelectResult(result)}
-            >
-              <span className="cc-global-search-result-icon" aria-hidden="true">{result.category === 'artifact' ? <FileText size={18} /> : <MessageSquareText size={18} />}</span>
-              <span className="cc-global-search-result-body">
-                <span className="cc-global-search-result-meta"><strong>{result.source}</strong><time>{formatSearchTime(result.time)}</time></span>
-                <span className="cc-global-search-result-snippet">
-                  <HighlightedSearchText
-                    text={compactSearchSnippet(result.snippet || '查看命中消息', keyword)}
-                    query={keyword}
-                  />
-                </span>
-                {result.attachmentName && <span className="cc-global-search-result-file"><FileText size={13} aria-hidden="true" /><HighlightedSearchText text={result.attachmentName} query={keyword} /></span>}
-              </span>
-            </button>
+              result={result}
+              index={index}
+              keyword={keyword}
+              active={activeResultIndex === index}
+              onRegisterRef={registerResultRef}
+              onFocusIndex={handleFocusResult}
+              onSelectResult={onSelectResult}
+            />
           ))}
         </div>
       </section>

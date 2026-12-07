@@ -6,12 +6,36 @@ export function isLiquidLight() {
     && document.documentElement.dataset.liquidVariant !== 'green';
 }
 
+const themeListeners = new Set();
+let sharedThemeObserver = null;
+let observedThemeRoot = null;
+
+function notifyThemeListeners() {
+  themeListeners.forEach((listener) => listener());
+}
+
 function subscribeTheme(onChange) {
-  const observer = new MutationObserver(onChange);
-  observer.observe(document.documentElement, {
-    attributes: true, attributeFilter: ['data-theme', 'data-liquid-variant'],
-  });
-  return () => observer.disconnect();
+  if (typeof document === 'undefined' || typeof MutationObserver !== 'function') {
+    return () => {};
+  }
+  const root = document.documentElement;
+  themeListeners.add(onChange);
+  if (!sharedThemeObserver || observedThemeRoot !== root) {
+    sharedThemeObserver?.disconnect();
+    sharedThemeObserver = new MutationObserver(notifyThemeListeners);
+    observedThemeRoot = root;
+    sharedThemeObserver.observe(root, {
+      attributes: true, attributeFilter: ['data-theme', 'data-liquid-variant'],
+    });
+  }
+  return () => {
+    themeListeners.delete(onChange);
+    if (themeListeners.size === 0 && sharedThemeObserver) {
+      sharedThemeObserver.disconnect();
+      sharedThemeObserver = null;
+      observedThemeRoot = null;
+    }
+  };
 }
 
 export function useLiquidConversation() {

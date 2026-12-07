@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import LoadingState from './loading-state';
 
 export const SPREADSHEET_PREVIEW_MAX_ROWS = 200;
@@ -56,29 +56,51 @@ function normalizeWorkbook(rawSheets) {
   return sheets.map(normalizeSheet).filter((sheet) => sheet.totalRows > 0 || sheet.totalColumns > 0);
 }
 
-function parseCsv(text) {
+export function parseCsv(text) {
   const rows = [];
   let row = [];
-  let value = '';
+  let rowHasContent = false;
   let inQuotes = false;
   let currentCellCount = 0;
   let totalRows = 0;
   let totalColumns = 0;
   let truncatedRows = false;
   let truncatedColumns = false;
+  let fieldStart = 0;
+  let quotedChunks = null;
 
-  const pushCell = () => {
-    if (currentCellCount < SPREADSHEET_PREVIEW_MAX_COLUMNS) {
-      row.push(value);
-    } else {
+  const finishCell = (endIndex) => {
+    const keepCol = currentCellCount < SPREADSHEET_PREVIEW_MAX_COLUMNS;
+    const keepCell = rows.length < SPREADSHEET_PREVIEW_MAX_ROWS && keepCol;
+    if (!keepCol) {
       truncatedColumns = true;
     }
+    if (quotedChunks !== null) {
+      if (endIndex > fieldStart) {
+        quotedChunks.push(text.slice(fieldStart, endIndex));
+      }
+      const value = quotedChunks.join('');
+      quotedChunks = null;
+      if (keepCol && !rowHasContent && value.trim() !== '') {
+        rowHasContent = true;
+      }
+      if (keepCell) {
+        row.push(value);
+      }
+    } else if (keepCell || (keepCol && !rowHasContent)) {
+      const value = text.slice(fieldStart, endIndex);
+      if (!rowHasContent && value.trim() !== '') {
+        rowHasContent = true;
+      }
+      if (keepCell) {
+        row.push(value);
+      }
+    }
     currentCellCount += 1;
-    value = '';
+    fieldStart = endIndex + 1;
   };
 
   const pushRow = () => {
-    const rowHasContent = row.some((cell) => String(cell).trim() !== '');
     totalColumns = Math.max(totalColumns, currentCellCount);
     if (rowHasContent || rows.length === 0) {
       totalRows += 1;
@@ -89,37 +111,57 @@ function parseCsv(text) {
       }
     }
     row = [];
+    rowHasContent = false;
     currentCellCount = 0;
   };
 
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
-    const next = text[index + 1];
+  const len = text.length;
+  for (let index = 0; index < len; index += 1) {
+    const code = text.charCodeAt(index);
     if (inQuotes) {
-      if (char === '"' && next === '"') {
-        value += '"';
-        index += 1;
-      } else if (char === '"') {
-        inQuotes = false;
-      } else {
-        value += char;
+      if (code === 34 /* " */) {
+        if (index + 1 < len && text.charCodeAt(index + 1) === 34) {
+          if (quotedChunks === null) quotedChunks = [];
+          quotedChunks.push(text.slice(fieldStart, index), '"');
+          index += 1;
+          fieldStart = index + 1;
+        } else {
+          if (quotedChunks === null) quotedChunks = [];
+          if (index > fieldStart) {
+            quotedChunks.push(text.slice(fieldStart, index));
+          }
+          inQuotes = false;
+          fieldStart = index + 1;
+        }
       }
       continue;
     }
 
-    if (char === '"') {
+    if (code === 34 /* " */) {
+      if (quotedChunks === null) quotedChunks = [];
+      if (index > fieldStart) {
+        quotedChunks.push(text.slice(fieldStart, index));
+      }
       inQuotes = true;
-    } else if (char === ',') {
-      pushCell();
-    } else if (char === '\n') {
-      pushCell();
+      fieldStart = index + 1;
+    } else if (code === 44 /* , */) {
+      finishCell(index);
+    } else if (code === 13 /* \r */) {
+      if (index + 1 >= len || text.charCodeAt(index + 1) !== 10) {
+        if (quotedChunks === null) quotedChunks = [];
+        if (index > fieldStart) {
+          quotedChunks.push(text.slice(fieldStart, index));
+        }
+        fieldStart = index + 1;
+      }
+    } else if (code === 10 /* \n */) {
+      finishCell(index > fieldStart && text.charCodeAt(index - 1) === 13 ? index - 1 : index);
+      fieldStart = index + 1;
       pushRow();
-    } else if (char !== '\r') {
-      value += char;
     }
   }
 
-  pushCell();
+  finishCell(len > fieldStart && text.charCodeAt(len - 1) === 13 ? len - 1 : len);
   pushRow();
   return {
     rows,
@@ -167,7 +209,7 @@ async function parseSpreadsheetBuffer(buffer, kind) {
   return readExcelFile(buffer);
 }
 
-export function SpreadsheetPreview({ buffer, kind }) {
+function SpreadsheetPreviewComponent({ buffer, kind }) {
   const [sheets, setSheets] = useState([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [loading, setLoading] = useState(Boolean(buffer));
@@ -283,3 +325,6 @@ export function SpreadsheetPreview({ buffer, kind }) {
     </div>
   );
 }
+
+export const SpreadsheetPreview = memo(SpreadsheetPreviewComponent);
+export default SpreadsheetPreview;

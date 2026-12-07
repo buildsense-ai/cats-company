@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
 
 export function videoTimeLabel(value) {
@@ -9,7 +9,7 @@ export function videoTimeLabel(value) {
 
 // Keep transport controls outside the selectable video pixels. The same video
 // element survives mode changes, preserving its decoded frame and playhead.
-export default function VideoFilePreview({ src, label = '视频预览', annotating = false, onError }) {
+function VideoFilePreviewComponent({ src, label = '视频预览', annotating = false, onError }) {
   const videoRef = useRef(null);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -17,12 +17,27 @@ export default function VideoFilePreview({ src, label = '视频预览', annotati
   const [ready, setReady] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { if (annotating) videoRef.current?.pause(); }, [annotating]);
+  const syncVideoElement = (video) => {
+    if (!video) return;
+    const nextTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    const nextDuration = Number.isFinite(video.duration) ? video.duration : 0;
+    const nextReady = video.readyState >= 2;
+    setTime((prev) => (prev === nextTime ? prev : nextTime));
+    setDuration((prev) => (prev === nextDuration ? prev : nextDuration));
+    setReady((prev) => (prev === nextReady ? prev : nextReady));
+  };
+  useEffect(() => {
+    if (annotating) {
+      videoRef.current?.pause();
+      syncVideoElement(videoRef.current);
+    }
+  }, [annotating]);
   const sync = event => {
-    const video = event.currentTarget;
-    setTime(Number.isFinite(video.currentTime) ? video.currentTime : 0);
-    setDuration(Number.isFinite(video.duration) ? video.duration : 0);
-    setReady(video.readyState >= 2);
+    syncVideoElement(event.currentTarget);
+  };
+  const handleTimeUpdate = event => {
+    if (!annotating) return;
+    syncVideoElement(event.currentTarget);
   };
   const seek = value => {
     const video = videoRef.current;
@@ -43,7 +58,7 @@ export default function VideoFilePreview({ src, label = '视频预览', annotati
     <div className="file-annotation-video-stage">
       <video ref={videoRef} src={src} data-file-annotation-surface="video" controls={!annotating}
         playsInline preload="auto" aria-label={label}
-        onLoadedMetadata={sync} onLoadedData={sync} onDurationChange={sync} onTimeUpdate={sync}
+        onLoadedMetadata={sync} onLoadedData={sync} onDurationChange={sync} onTimeUpdate={handleTimeUpdate}
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
         onSeeking={() => setWaiting(true)} onSeeked={event => { sync(event); setWaiting(false); }}
         onWaiting={() => setWaiting(true)} onCanPlay={event => { sync(event); setWaiting(false); }}
@@ -70,3 +85,6 @@ export default function VideoFilePreview({ src, label = '视频预览', annotati
     {error && <p className="file-annotation-video-error" role="alert">{error}</p>}
   </div>;
 }
+
+const VideoFilePreview = memo(VideoFilePreviewComponent);
+export default VideoFilePreview;

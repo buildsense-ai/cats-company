@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import SlidingSegments from '../widgets/sliding-segments';
 import useFirstUseTip from '../utils/use-first-use-tip';
 import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
@@ -459,7 +459,7 @@ function AbilityGroup({ label, skills, ...props }) {
   );
 }
 
-function AddedSkillItem({ addedSkillPresentationByID, categoryOf, definitionReady, isReadOnly, language, onLoadSkillHistory, onRemoveSkill, onUpdateSkill, saving, selectedBotUID, sharingSkill, skill, skillAction }) {
+const AddedSkillItem = memo(function AddedSkillItem({ addedSkillPresentationByID, categoryOf, definitionReady, isReadOnly, language, onLoadSkillHistory, onRemoveSkill, onUpdateSkill, saving, selectedBotUID, sharingSkill, skill, skillAction }) {
   const presentation = addedSkillPresentationByID.get(skill.skillId);
   const { description: originalDescription, details, label: originalLabel, localDetails, privateReference } = presentation;
   const metadata = { ...skill, ...details };
@@ -528,7 +528,7 @@ function AddedSkillItem({ addedSkillPresentationByID, categoryOf, definitionRead
       )}
     </article>
   );
-}
+});
 
 function SkillDetailsDialog({ cataloguePreview = false, readOnly = false, details, historyBotUID, label, localDetails, onClose, onLoadSkillHistory, privateReference, skill }) {
   const dialogRef = useRef(null);
@@ -906,12 +906,18 @@ function formatHistoryActor(version, privateReference) {
   return version?.changeSource === 'runtime_backup' ? 'Bot 自动同步' : '修改者未记录';
 }
 
+const SKILLHUB_TIME_FORMATTER = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+  ? new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    })
+  : null;
+
 function formatHistoryTime(value) {
   const timestamp = Date.parse(String(value || ''));
   if (!Number.isFinite(timestamp)) return '时间待确认';
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).format(new Date(timestamp));
+  return SKILLHUB_TIME_FORMATTER
+    ? SKILLHUB_TIME_FORMATTER.format(new Date(timestamp))
+    : new Date(timestamp).toLocaleString();
 }
 
 function shortPrivateVersion(value) {
@@ -1027,7 +1033,7 @@ function SkillIllustration({ skill, category, artwork }) {
   </span>;
 }
 
-function CatalogueCard({ artwork, categoryOf, onSkillCategoryChange, definitionReady, installedByID, isReadOnly, language, onInstallSkill, saving, sharingSkill, skill, skillAction, targetAgent, showTip, dismissTip, onGuideTarget }) {
+const CatalogueCard = memo(function CatalogueCard({ artwork, categoryOf, onSkillCategoryChange, definitionReady, installedByID, isReadOnly, language, onInstallSkill, saving, sharingSkill, skill, skillAction, targetAgent, showTip, dismissTip, onGuideTarget }) {
   const { enabled: marketEnabled } = useMarketplace();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -1128,14 +1134,14 @@ function CatalogueCard({ artwork, categoryOf, onSkillCategoryChange, definitionR
         }} />}
     </article>
   );
-}
+});
 
 function formatCataloguePublishedTime(value) {
   const timestamp = typeof value === 'number' ? value : Date.parse(String(value || ''));
   if (!Number.isFinite(timestamp)) return '发布时间待确认';
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).format(new Date(timestamp));
+  return SKILLHUB_TIME_FORMATTER
+    ? SKILLHUB_TIME_FORMATTER.format(new Date(timestamp))
+    : new Date(timestamp).toLocaleString();
 }
 
 function formatAddedSkillVersion(skill, privateReference) {
@@ -1261,7 +1267,7 @@ export function resolveRuntimeSkillPresentation(skill, catalogueByID, fallbackDe
   return { details, directory, displayName, publisher, skillId, version };
 }
 
-function CustomCard({ categoryOf, onSkillCategoryChange, catalogueByID, definitionReady, installedByID, isLocalSkillShared, loadingLocalSkills, onShareLocalSkill, onLoadPublicationReport, onRepairPublication, publicationReports, saving, selectedDeviceID, sharingSkill, skill, skillHubUpdateDetailsByID, syncingWorkspace }) {
+const CustomCard = memo(function CustomCard({ categoryOf, onSkillCategoryChange, catalogueByID, definitionReady, installedByID, isLocalSkillShared, loadingLocalSkills, onShareLocalSkill, onLoadPublicationReport, onRepairPublication, publicationReports, saving, selectedDeviceID, sharingSkill, skill, skillHubUpdateDetailsByID, syncingWorkspace }) {
   const [publishOpen, setPublishOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const actionRef = useRef(null);
@@ -1307,7 +1313,7 @@ function CustomCard({ categoryOf, onSkillCategoryChange, catalogueByID, definiti
         onRetry={() => onLoadPublicationReport?.(skill)} onClose={() => setReportOpen(false)} />}
     </article>
   );
-}
+});
 
 function SkillPublishDialog({ skill, category, onClose, onConfirm, returnFocusRef }) {
   const [value, setValue] = useState(category);

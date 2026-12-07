@@ -1,5 +1,5 @@
 import { startAppHandoff, HANDOFF_LABELS, claimHandoffRequest } from '../utils/app-handoff';
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import './gateway-annotation-popover.css';
 import { createPortal } from 'react-dom';
 import {
@@ -44,15 +44,21 @@ function notifyArtifactsChanged(agentUid) {
   }));
 }
 
+const ARTIFACT_UPDATED_AT_FORMATTER = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+  ? new Intl.DateTimeFormat('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  : null;
+
 function formatUpdatedAt(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
+  return ARTIFACT_UPDATED_AT_FORMATTER
+    ? ARTIFACT_UPDATED_AT_FORMATTER.format(date)
+    : date.toLocaleString();
 }
 
 function artifactMeta(artifact) {
@@ -1068,45 +1074,50 @@ export default function CloudArtifactsPanel({
     }
   };
 
-  const canFilterArtifactsByTask = Boolean(topicId) && (artifacts.length === 0 || artifacts.some(
+  const canFilterArtifactsByTask = useMemo(() => Boolean(topicId) && (artifacts.length === 0 || artifacts.some(
     (artifact) => String(artifact?.source_topic_id || '').trim(),
-  ));
+  )), [artifacts, topicId]);
   const effectiveArtifactScope = topicId && canFilterArtifactsByTask ? artifactScope : 'all';
-  const scopedArtifacts = tab === 'active' && effectiveArtifactScope === 'current'
-    ? artifacts.filter((artifact) => {
-        const sourceTopicID = String(artifact?.source_topic_id || '').trim();
-        return !sourceTopicID || sourceTopicID === String(topicId || '').trim();
-      })
-    : artifacts;
-  const matchingArtifacts = selectedTags.length === 0
-    ? scopedArtifacts
-    : scopedArtifacts
-      .map((artifact) => ({
-        artifact,
-        matchCount: selectedTags.filter((tag) => artifactTagList(artifact).includes(tag)).length,
-      }))
-      .filter(({ matchCount }) => matchCount > 0);
-  const visibleArtifacts = selectedTags.length === 0
-    ? scopedArtifacts
-    : matchingArtifacts.map(({ artifact }) => artifact);
-  const artifactGroups = selectedTags.length > 1
-    ? [
-        {
-          key: 'full-match',
-          label: '全部匹配',
-          items: matchingArtifacts
-            .filter(({ matchCount }) => matchCount === selectedTags.length)
-            .map(({ artifact }) => artifact),
-        },
-        {
-          key: 'partial-match',
-          label: '部分匹配',
-          items: matchingArtifacts
-            .filter(({ matchCount }) => matchCount < selectedTags.length)
-            .map(({ artifact }) => artifact),
-        },
-      ].filter((group) => group.items.length > 0)
-    : [{ key: 'results', label: '', items: visibleArtifacts }];
+  const scopedArtifacts = useMemo(() => (
+    tab === 'active' && effectiveArtifactScope === 'current'
+      ? artifacts.filter((artifact) => {
+          const sourceTopicID = String(artifact?.source_topic_id || '').trim();
+          return !sourceTopicID || sourceTopicID === String(topicId || '').trim();
+        })
+      : artifacts
+  ), [artifacts, effectiveArtifactScope, tab, topicId]);
+  const { visibleArtifacts, artifactGroups } = useMemo(() => {
+    const matching = selectedTags.length === 0
+      ? scopedArtifacts
+      : scopedArtifacts
+        .map((artifact) => ({
+          artifact,
+          matchCount: selectedTags.filter((tag) => artifactTagList(artifact).includes(tag)).length,
+        }))
+        .filter(({ matchCount }) => matchCount > 0);
+    const visible = selectedTags.length === 0
+      ? scopedArtifacts
+      : matching.map(({ artifact }) => artifact);
+    const groups = selectedTags.length > 1
+      ? [
+          {
+            key: 'full-match',
+            label: '全部匹配',
+            items: matching
+              .filter(({ matchCount }) => matchCount === selectedTags.length)
+              .map(({ artifact }) => artifact),
+          },
+          {
+            key: 'partial-match',
+            label: '部分匹配',
+            items: matching
+              .filter(({ matchCount }) => matchCount < selectedTags.length)
+              .map(({ artifact }) => artifact),
+          },
+        ].filter((group) => group.items.length > 0)
+      : [{ key: 'results', label: '', items: visible }];
+    return { visibleArtifacts: visible, artifactGroups: groups };
+  }, [scopedArtifacts, selectedTags]);
   const emptyText = tab === 'active'
     ? selectedTags.length > 0 && scopedArtifacts.length > 0
       ? '没有匹配所选标签的成果'
@@ -1125,12 +1136,14 @@ export default function CloudArtifactsPanel({
       : visibleArtifacts.length;
   const artifactTabSelected = tab === 'active' || tab === 'deleted';
   const isOwner = viewerRelation === 'owner';
-  const uploaderCount = isOwner && tab === 'active' && !loading && !error
-    ? new Set(artifacts
-      .filter(item => item.creator_type === 'user' || item.uploader_uid || item.uploader_name)
-      .map(item => String(item.uploader_uid || item.creator_uid || item.uploader_name || item.creator_name || ''))
-      .filter(Boolean)).size
-    : null;
+  const uploaderCount = useMemo(() => (
+    isOwner && tab === 'active' && !loading && !error
+      ? new Set(artifacts
+        .filter(item => item.creator_type === 'user' || item.uploader_uid || item.uploader_name)
+        .map(item => String(item.uploader_uid || item.creator_uid || item.uploader_name || item.creator_name || ''))
+        .filter(Boolean)).size
+      : null
+  ), [artifacts, error, isOwner, loading, tab]);
   const canManageTags = viewerRelation === 'owner' || viewerRelation === 'friend';
   const hasAgent = Number(agentUid || 0) > 0;
   const gatewayTitle = gatewayPreview?.title || gatewayPreview?.id || '';
