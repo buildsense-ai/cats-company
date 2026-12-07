@@ -711,7 +711,7 @@ func TestPostgresComputeTaskQueueTimeoutReleasesReservation(t *testing.T) {
 		FROM compute_task_receipts WHERE quote_id = $1`, stale).Scan(&receiptStatus, &receiptProblem); err != nil {
 		t.Fatalf("read timeout receipt: %v", err)
 	}
-	if receiptStatus != store.ComputeTaskFailed || !strings.Contains(receiptProblem, "queue timeout") {
+	if receiptStatus != store.ComputeTaskFailed || !strings.Contains(receiptProblem, "排队超时") {
 		t.Fatalf("timeout receipt must be a failed receipt that explains why: %q %q", receiptStatus, receiptProblem)
 	}
 

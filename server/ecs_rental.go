@@ -192,7 +192,14 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		if err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
 		}
-		return computeTaskResult(map[string]any{"mode": "ecs", "catalog": catalog, "max_machines": h.cfg.MaxMachines, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds}, "按目录选每台机器的规格、镜像和磁盘，再填写公网峰值、预计使用秒数和出向流量预算。用 preview 或 quote 查询当前价格。网络和计费模式由 Cats 配置。")
+		options := map[string]any{
+			"flavors": catalog.Flavors, "images": catalog.Images, "system_disks": catalog.SystemDisks,
+			"max_data_disks": catalog.MaxDataDisks, "refreshed_at": catalog.RefreshedAt,
+		}
+		if len(catalog.DataDisks) != 0 {
+			options["data_disks"] = catalog.DataDisks
+		}
+		return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds}, "根据任务需求从目录选择规格、镜像和磁盘，再填写公网峰值、预计使用秒数和出向流量预算。用 preview 试算，或用 quote 获取正式报价。")
 	case "preview", "quote":
 		var request ecsRentalRequest
 		decoder := json.NewDecoder(strings.NewReader(string(args.Rental)))
@@ -206,12 +213,12 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		}
 		if args.Action == "preview" {
 			rental.ID = ""
-			return computeTaskResult(rentalView(rental, doc, now), "佛山 7 ECS 试算。主机和云盘按小时费率折算秒数，另加出向流量预算。需要正式报价后才能确认。")
+			return computeTaskResult(rentalView(rental, doc, now), "按量云主机试算。主机和云盘按小时费率折算秒数，另加出向流量预算。需要正式报价后才能确认。")
 		}
 		if err := h.store.CreateECSRentalQuote(ctx, rental); err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
 		}
-		return computeTaskResult(rentalView(rental, doc, now), fmt.Sprintf("佛山 7 ECS %d 台，最高预占 %s 积分。需用户确认。回收后按天翼云实际账单结算，实扣至多为预占额。", len(doc.Machines), computeCreditText(rental.MaxUnits)))
+		return computeTaskResult(rentalView(rental, doc, now), fmt.Sprintf("按量云主机 %d 台，最高预占 %s 积分。请交由用户确认。资源回收后按实际用量结算，实扣不超过已确认上限。", len(doc.Machines), computeCreditText(rental.MaxUnits)))
 	}
 	if !ecsRentalID.MatchString(args.QuoteID) {
 		return serviceToolError("compute_task_not_found"), nil, nil
@@ -250,7 +257,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	if args.Action == "credentials" {
 		return h.credentials(*rental, doc, args.MachineIndex, now)
 	}
-	return computeTaskResult(rentalView(*rental, doc, now), "佛山 7 ECS 租约状态："+rental.State)
+	return computeTaskResult(rentalView(*rental, doc, now), "云主机租用状态："+rental.State)
 }
 
 func ecsRandomHex(size int) (string, error) {
@@ -477,10 +484,10 @@ func (h *ECSRentalHandler) machineSecret(uid int64, machine ecsRentalMachine) (e
 
 func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties := schema["properties"].(map[string]any)
-	properties["mode"] = map[string]any{"type": "string", "enum": []string{"slurm", "ecs"}, "description": "slurm 提交 Slurm 作业。ecs 按量租用佛山 7 云主机。缺省时使用 Slurm。"}
-	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials"}, "description": "目录、试算、正式报价、经用户同意后确认并预占、查询状态。ECS 另支持退订和读取 SSH 凭证。"}
-	properties["quote_id"] = map[string]any{"type": "string", "description": "正式报价编号。Slurm 使用 hpc_ 前缀，ECS 使用 ecs_ 前缀。"}
-	properties["machine_index"] = map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxMachines - 1, "description": "ECS release 或 credentials 可选，机器下标从 0 开始。省略时作用于整单。"}
+	properties["mode"] = map[string]any{"type": "string", "enum": []string{"slurm", "ecs"}, "description": "slurm 提交 Slurm 作业，ecs 租用按量云主机。缺省时使用 Slurm。"}
+	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials"}, "description": "目录、试算、正式报价、经用户同意后确认并预占、查询状态。按量云主机还支持退订和读取 SSH 凭证。"}
+	properties["quote_id"] = map[string]any{"type": "string", "description": "正式报价编号。Slurm 使用 hpc_ 前缀，按量云主机使用 ecs_ 前缀。"}
+	properties["machine_index"] = map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxMachines - 1, "description": "按量云主机 release 或 credentials 可选，机器下标从 0 开始。省略时作用于整单。"}
 	diskProperties := map[string]any{
 		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
 		"gib":  map[string]any{"type": "integer", "minimum": 1},
@@ -498,7 +505,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	required := []string{"flavor", "image_id", "disk_type", "disk_gib", "bandwidth_mbps", "duration_seconds", "egress_budget_gb"}
 	machine := map[string]any{"type": "object", "additionalProperties": false, "properties": machineProperties, "required": required}
 	properties["rental"] = map[string]any{
-		"type": "object", "description": "ECS preview 或 quote 使用。先通过 catalog 查可选项，再逐台选择规格、镜像、磁盘、公网峰值、预计使用时长和出向流量预算。网络归属和计费模式由 Cats 配置。", "additionalProperties": false,
+		"type": "object", "description": "按量云主机 preview 或 quote 使用。先查询 catalog，再按用途、预算和预计使用时间逐台选择规格、镜像、磁盘、公网峰值和出向流量预算。", "additionalProperties": false,
 		"required": []string{"machines"}, "properties": map[string]any{
 			"machines":      map[string]any{"type": "array", "minItems": 1, "maxItems": cfg.MaxMachines, "items": machine},
 			"allow_partial": map[string]any{"type": "boolean", "description": "允许只交付已就绪的机器；缺省时要求全单就绪。"},
