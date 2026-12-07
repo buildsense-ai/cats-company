@@ -4861,6 +4861,41 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelectorAll('.mock-chat-message')).toHaveLength(1);
   });
 
+  it('shows the Agent wait after sending and hands off as soon as reply text starts', async () => {
+    const topic = 'p2p_1_2';
+    api.getAgents.mockResolvedValue({ agents: [{ uid: 2, topic_id: topic, display_name: '达芬奇' }] });
+    await mountTopic(root, topic);
+    const composer = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(composer, '给我一个例子'));
+    await act(async () => Simulate.keyDown(composer, { key: 'Enter', shiftKey: false }));
+    const pending = container.querySelector('[data-reply-pending="waiting"]');
+    expect(pending).not.toBeNull();
+    await act(async () => wsHandler({ info: { topic, from: 'usr2', what: 'kp' } }));
+    expect(container.querySelectorAll('[data-reply-pending="waiting"]')).toHaveLength(1);
+    expect(container.querySelector('.v3-peer-typing')).toBeNull();
+
+    const reply = { topic, from: 'usr2', content: '例如', metadata: { stream_id: 'reply-stream' } };
+    await act(async () => wsHandler({ data: { ...reply, type: 'stream_delta' } }));
+    expect(container.querySelector('[data-message-content="例如"]')).toBe(pending);
+    expect(container.querySelector('[data-reply-pending]')).toBeNull();
+    await act(async () => wsHandler({ data: { ...reply, seq: 101, type: 'text' } }));
+    expect(container.querySelector('[data-message-content="例如"]')).toBe(pending);
+    expect(container.querySelector('[data-reply-pending]')).toBeNull();
+    await act(async () => wsHandler({ data: { ...reply, type: 'stream_delta' } }));
+    expect(container.querySelectorAll('[data-message-content="例如"]')).toHaveLength(1);
+  });
+
+  it.each([false, true])('uses the first sent message when opening a new task, with a saved reply: %s', async alreadyReplied => {
+    const topic = 'grp_19';
+    const first = { id: 100, from_uid: 1, type: 'text', content: '开始任务' };
+    const answer = { id: 101, from_uid: 2, type: 'text', content: '已收到' };
+    api.getMessages.mockResolvedValue({ messages: alreadyReplied ? [first, answer] : [first] });
+    const takeInitialAgentReply = vi.fn().mockReturnValueOnce({ agentUid: 2, messageId: 100 });
+    await mountTopic(root, topic, { isGroup: true, groupId: 19, takeInitialAgentReply });
+    expect(takeInitialAgentReply).toHaveBeenCalledWith(topic);
+    expect(Boolean(container.querySelector('[data-reply-pending="waiting"]'))).toBe(!alreadyReplied);
+  });
+
   it.each(['click', 'Enter'])('queues an ordinary message by default via %s during an active task', async trigger => {
     api.getMessages.mockResolvedValueOnce({
       messages: [

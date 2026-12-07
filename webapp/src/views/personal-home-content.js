@@ -87,11 +87,11 @@ function isUserUploadedApp(artifact, userId) {
 async function loadApps(userId, rosterRequest, options, onItems) {
   const uid = String(userId);
   const { signal } = options;
-  let registered = [];
   let incomplete = false;
+  const registeredByPublisher = new Map();
   const uploadsByAgent = new Map();
   const items = () => {
-    const fromCatalogue = mergeById(registered);
+    const fromCatalogue = mergeById([...registeredByPublisher.values()].flat());
     const knownURLs = new Set(fromCatalogue.map(app => app.url).filter(Boolean));
     const knownIds = new Set(fromCatalogue.map(app => app.id));
     const uploaded = [];
@@ -112,20 +112,38 @@ async function loadApps(userId, rosterRequest, options, onItems) {
     return [...fromCatalogue, ...uploaded];
   };
 
-  const listRegistered = async () => {
+  const listRegistered = async (agentUid) => {
     try {
-      const result = await api.listArtifactApps(undefined, options);
-      registered = (result.apps || []).filter(app => app.id && (app.creator_uid
-        ? String(app.creator_uid) === uid : String(app.agent) === uid || app.can_manage === true))
+      const result = await api.listArtifactApps(agentUid, options);
+      if (signal.aborted) return;
+      const registered = (result.apps || []).filter(app => {
+        if (!app.id) return false;
+        const creator = String(app.creator_uid ?? '').trim();
+        if (creator && creator !== '0') return creator === uid;
+        return String(app.agent) === uid || app.can_manage === true;
+      })
         .map(app => ({ id: `app:${app.id}`, appId: app.id, title: app.title || '未命名应用',
           section: 'app', source: '我的应用', url: homeURL(app.url), updatedAt: app.updated_at || app.created_at }));
-      if (!signal.aborted) onItems(items());
+      registeredByPublisher.set(agentUid ?? uid, registered);
+      if (registered.length) onItems(items());
     } catch {
       incomplete = true;
     }
   };
 
-  const listUploads = async () => {
+  const listUploads = async (agentUid) => {
+    try {
+      const result = await api.getCloudArtifacts(agentUid, 'active', options);
+      if (signal.aborted) return;
+      const uploads = (result.artifacts || []).filter(artifact => isUserUploadedApp(artifact, uid));
+      uploadsByAgent.set(agentUid, uploads);
+      if (uploads.length) onItems(items());
+    } catch {
+      incomplete = true;
+    }
+  };
+
+  const listAssistantApps = async () => {
     let agents;
     try {
       agents = await rosterRequest;
@@ -136,26 +154,24 @@ async function loadApps(userId, rosterRequest, options, onItems) {
       agents = owned?.bots || [];
     }
     if (signal.aborted) return;
-    const agentUids = [...new Set(agents.map(agent => String(agent.uid || agent.id || '')).filter(Boolean))];
-    agentUids.forEach(agentUid => uploadsByAgent.set(agentUid, []));
+    const agentUids = [...new Set(agents.map(agent => String(agent.uid || agent.id || '').trim()))]
+      .filter(agentUid => /^[1-9]\d*$/.test(agentUid) && agentUid !== uid);
+    const requests = agentUids.flatMap(agentUid => [
+      () => listRegistered(agentUid),
+      () => listUploads(agentUid),
+    ]);
     let next = 0;
-    async function readAgents() {
-      while (next < agentUids.length && !signal.aborted) {
-        const agentUid = agentUids[next++];
-        try {
-          const result = await api.getCloudArtifacts(agentUid, 'active', options);
-          if (signal.aborted) return;
-          uploadsByAgent.set(agentUid, (result.artifacts || []).filter(artifact => isUserUploadedApp(artifact, uid)));
-          onItems(items());
-        } catch {
-          incomplete = true;
-        }
+    async function readCatalogs() {
+      while (next < requests.length && !signal.aborted) {
+        await requests[next++]();
       }
     }
-    await Promise.all(Array.from({ length: Math.min(agentUids.length, 4) }, readAgents));
+    await Promise.all(Array.from({ length: Math.min(requests.length, 4) }, readCatalogs));
   };
 
-  await Promise.all([listRegistered(), listUploads()]);
+  // The account catalog only returns direct publications. Each assistant also
+  // has a publication catalog and a separate catalog of older uploads.
+  await Promise.all([listRegistered(), listAssistantApps()]);
   return { items: items(), incomplete };
 }
 

@@ -1,0 +1,59 @@
+.cc-agent-reply-dots {
+  --dot-step: 8px;
+  --dot-shift: calc(-1 * var(--dot-step));
+  --dot-mid: calc(var(--dot-shift) / 2);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: inherit;
+}
+.cc-agent-reply-dots > span {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: 3.2s ease-in-out infinite;
+}
+/* A dot travels along the baseline. Its neighbors exchange places with it
+   over the row on the way out and under the row on the way back. */
+.cc-agent-reply-dots > :nth-child(1) { animation-name: cc-agent-reply-dot-travel; }
+.cc-agent-reply-dots > :nth-child(2) { animation-name: cc-agent-reply-dot-first-hop; }
+.cc-agent-reply-dots > :nth-child(3) { animation-name: cc-agent-reply-dot-second-hop; }
+.cc-agent-reply-dots > :nth-child(4) { animation-name: cc-agent-reply-dot-third-hop; }
+.cc-agent-reply-dots > :nth-child(5) { animation-name: cc-agent-reply-dot-fourth-hop; }
+@keyframes cc-agent-reply-dot-travel {
+  0%, 5%, 95%, 100% { transform: translateX(0); }
+  15%, 85% { transform: translateX(var(--dot-step)); }
+  25%, 75% { transform: translateX(calc(2 * var(--dot-step))); }
+  35%, 65% { transform: translateX(calc(3 * var(--dot-step))); }
+  45%, 55% { transform: translateX(calc(4 * var(--dot-step))); }
+}
+@keyframes cc-agent-reply-dot-first-hop {
+  0%, 5%, 95%, 100% { transform: translateX(0); }
+  10% { transform: translate(var(--dot-mid), -5px); }
+  15%, 85% { transform: translateX(var(--dot-shift)); }
+  90% { transform: translate(var(--dot-mid), 5px); }
+}
+@keyframes cc-agent-reply-dot-second-hop {
+  0%, 15%, 85%, 100% { transform: translateX(0); }
+  20% { transform: translate(var(--dot-mid), -5px); }
+  25%, 75% { transform: translateX(var(--dot-shift)); }
+  80% { transform: translate(var(--dot-mid), 5px); }
+}
+@keyframes cc-agent-reply-dot-third-hop {
+  0%, 25%, 75%, 100% { transform: translateX(0); }
+  30% { transform: translate(var(--dot-mid), -5px); }
+  35%, 65% { transform: translateX(var(--dot-shift)); }
+  70% { transform: translate(var(--dot-mid), 5px); }
+}
+@keyframes cc-agent-reply-dot-fourth-hop {
+  0%, 35%, 65%, 100% { transform: translateX(0); }
+  40% { transform: translate(var(--dot-mid), -5px); }
+  45%, 55% { transform: translateX(var(--dot-shift)); }
+  60% { transform: translate(var(--dot-mid), 5px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-agent-reply-dots > span { animation: none; }
+}
