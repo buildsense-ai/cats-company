@@ -132,6 +132,7 @@ var botModelCatalog = []botModelCatalogItem{
 	{
 		ID: types.MiniMaxM4, Label: "MiniMax M4", Description: "支持多模态与长上下文",
 		Provider: "anthropic", Protocol: "Anthropic SDK", ContextWindowTokens: 1000000, Vision: true, RuntimeModel: types.MiniMaxM4,
+		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"}, DefaultReasoningEffort: "max",
 	},
 	// Claude Sonnet 5.5 retired 2026-11-23: the Foxcode Anthropic channel
 	// behind it ran out of credit and the model had failed every request for a
@@ -679,29 +680,36 @@ func botModelConfigWithDefaults(config *types.BotModelConfig) *types.BotModelCon
 }
 
 func normalizeBotModelSelection(modelID, reasoning string) (botModelCatalogItem, string, bool) {
-	normalizedModel := strings.ToLower(strings.TrimSpace(resolveLegacyCatalogModelID(modelID)))
-	for _, model := range botModelCatalog {
-		if model.ID != normalizedModel {
-			continue
-		}
-		value := strings.ToLower(strings.TrimSpace(reasoning))
-		if len(model.ReasoningEfforts) == 0 {
-			if value != "" && value != "default" {
-				return botModelCatalogItem{}, "", false
-			}
-			return model, "", true
-		}
-		if value == "" || value == "default" {
-			value = model.DefaultReasoningEffort
-		}
-		for _, option := range model.ReasoningEfforts {
-			if option == value {
-				return model, value, true
-			}
-		}
+	model, ok := findBotModelCatalogItem(modelID)
+	if !ok {
 		return botModelCatalogItem{}, "", false
 	}
+	value := strings.ToLower(strings.TrimSpace(reasoning))
+	if len(model.ReasoningEfforts) == 0 {
+		if value != "" && value != "default" {
+			return botModelCatalogItem{}, "", false
+		}
+		return model, "", true
+	}
+	if value == "" || value == "default" {
+		value = model.DefaultReasoningEffort
+	}
+	for _, option := range model.ReasoningEfforts {
+		if option == value {
+			return model, value, true
+		}
+	}
 	return botModelCatalogItem{}, "", false
+}
+
+func findBotModelCatalogItem(modelID string) (botModelCatalogItem, bool) {
+	resolved := strings.TrimSpace(resolveLegacyCatalogModelID(modelID))
+	for _, model := range botModelCatalog {
+		if strings.EqualFold(model.ID, resolved) {
+			return model, true
+		}
+	}
+	return botModelCatalogItem{}, false
 }
 
 // catalogContextWindowTokens returns the standard context window for a catalog
@@ -709,13 +717,8 @@ func normalizeBotModelSelection(modelID, reasoning string) (botModelCatalogItem,
 // guess it from a local profile; catalog ids that are not in the catalog (e.g.
 // legacy aliases) fall back to the callers' defaults.
 func catalogContextWindowTokens(modelID string) (int64, bool) {
-	normalized := strings.ToLower(strings.TrimSpace(resolveLegacyCatalogModelID(modelID)))
-	for _, model := range botModelCatalog {
-		if model.ID == normalized && model.ContextWindowTokens > 0 {
-			return model.ContextWindowTokens, true
-		}
-	}
-	return 0, false
+	model, ok := findBotModelCatalogItem(modelID)
+	return model.ContextWindowTokens, ok && model.ContextWindowTokens > 0
 }
 
 func botModelConfigIsConfigured(config *types.BotModelConfig) bool {

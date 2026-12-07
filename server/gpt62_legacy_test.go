@@ -207,7 +207,12 @@ func TestMiniMaxM4SelectorAndRelayEligibility(t *testing.T) {
 			}
 			allowed := types.GPT62SolLegacyPlan(slug)
 			quota := &creditAwareQuotaStore{enabled: true, summary: summary}
-			bot := NewBotModelConfigHandler(nil, nil)
+			db := &botModelConfigTestStore{
+				owners: map[int64]int64{43: 7},
+				models: map[int64]*types.BotModelConfig{},
+			}
+			markTestBotModelRuntime(t, db, 43)
+			bot := NewBotModelConfigHandler(db, db)
 			bot.SetCommercialQuotaSource(quota, false, nil)
 			bot.SetCommercialModelCatalog(catalog)
 			items, _ := bot.catalogWithUsageForCurrent(context.Background(), 7, 43, false, model)
@@ -220,6 +225,15 @@ func TestMiniMaxM4SelectorAndRelayEligibility(t *testing.T) {
 			if visible != allowed {
 				t.Fatalf("selector allowed=%v want=%v", visible, allowed)
 			}
+			if !allowed {
+				req := httptest.NewRequest(http.MethodPatch, "/api/bots/model-config?uid=43", strings.NewReader(`{"model_id":"MiniMax-M4","reasoning_effort":"low"}`))
+				req = req.WithContext(context.WithValue(req.Context(), uidKey, int64(7)))
+				rec := httptest.NewRecorder()
+				bot.HandleOwnerConfig(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("unauthorized save: %d %s", rec.Code, rec.Body)
+				}
+			}
 			peer := NewModelCreditEligibilityHandler(quota)
 			peer.SetCommercialModelCatalog(catalog)
 			rec := httptest.NewRecorder()
@@ -230,6 +244,58 @@ func TestMiniMaxM4SelectorAndRelayEligibility(t *testing.T) {
 			syncSummary := commercialRelaySummaryWithRestrictedModels(context.Background(), catalog, summary)
 			if (syncSummary.TotalsByModel[model] > 0) != allowed || commercialRelaySharedLimit(syncSummary) != 11000 {
 				t.Fatalf("sync summary: %+v", syncSummary)
+			}
+		})
+	}
+}
+
+func TestMiniMaxM4ReasoningEffortRoundTrip(t *testing.T) {
+	model := types.MiniMaxM4
+	live, _ := catalogTestServerWithInternal(t, []string{"MiniMax-M3"}, []string{model}, http.StatusOK)
+	summary := gpt62TestSummary("catsco-pro", time.Now())
+	summary.TotalsByModel = map[string]float64{model: 5500}
+	summary.Plans[0].ModelBudgets = map[string]float64{model: 5500}
+	summary.Grants[0].Model = model
+	db := &botModelConfigTestStore{owners: map[int64]int64{43: 7}, models: map[int64]*types.BotModelConfig{}}
+	markTestBotModelRuntime(t, db, 43)
+	handler := NewBotModelConfigHandler(db, db)
+	handler.SetCommercialQuotaSource(&creditAwareQuotaStore{enabled: true, summary: summary}, false, nil)
+	handler.SetCommercialModelCatalog(newTestCatalog(t, live))
+
+	const modelConfigURL = "/api/bots/model-config?uid=43"
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max", "default", "none", "disabled", "minimal"} {
+		t.Run(effort, func(t *testing.T) {
+			before := db.models[43].Revision
+			modelID := model
+			if effort == "medium" {
+				modelID = " minimax-m4 "
+			}
+			req := httptest.NewRequest(http.MethodPatch, modelConfigURL, strings.NewReader(`{"model_id":"`+modelID+`","reasoning_effort":"`+effort+`"}`))
+			req = req.WithContext(context.WithValue(req.Context(), uidKey, int64(7)))
+			rec := httptest.NewRecorder()
+			handler.HandleOwnerConfig(rec, req)
+			if effort == "none" || effort == "disabled" || effort == "minimal" {
+				if rec.Code != http.StatusBadRequest || db.models[43].Revision != before {
+					t.Fatalf("invalid effort save: %d %s", rec.Code, rec.Body)
+				}
+				return
+			}
+			want := effort
+			if want == "" || want == "default" {
+				want = "max"
+			}
+			if rec.Code != http.StatusOK || db.models[43].ModelID != model || db.models[43].ReasoningEffort != want {
+				t.Fatalf("save: %d %s", rec.Code, rec.Body)
+			}
+			runtimeReq := httptest.NewRequest(http.MethodGet, "/api/bot/model-config", nil)
+			runtimeReq = runtimeReq.WithContext(context.WithValue(runtimeReq.Context(), uidKey, int64(43)))
+			runtime := httptest.NewRecorder()
+			handler.HandleRuntimeConfig(runtime, runtimeReq)
+			if runtime.Code != http.StatusOK ||
+				!strings.Contains(runtime.Body.String(), `"model_id":"MiniMax-M4"`) ||
+				!strings.Contains(runtime.Body.String(), `"reasoning_effort":"`+want+`"`) ||
+				!strings.Contains(runtime.Body.String(), `"context_window_tokens":1000000`) {
+				t.Fatalf("runtime read: %d %s", runtime.Code, runtime.Body)
 			}
 		})
 	}
