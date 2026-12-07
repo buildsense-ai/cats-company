@@ -986,7 +986,7 @@ html[data-theme="liquid"] .catsco-brand-mark {
   font-size: 12px;
 }
 
-.v3-sidebar.collapsed .cc-sidebar-skillhub-entry {
+.v3-sidebar.collapsed :is(.cc-sidebar-skillhub-entry, .cc-sidebar-personal-home-entry) {
   position: relative;
   justify-content: center;
   width: 42px;
@@ -1001,17 +1001,17 @@ html[data-theme="liquid"] .catsco-brand-mark {
   background: transparent;
 }
 
-.v3-sidebar.collapsed .cc-sidebar-skillhub-entry > span:not(.cc-skillhub-sidebar-update-badge) {
+.v3-sidebar.collapsed :is(.cc-sidebar-skillhub-entry, .cc-sidebar-personal-home-entry) > span:not(.cc-skillhub-sidebar-update-badge) {
   display: none;
 }
 
-.v3-sidebar.collapsed .cc-sidebar-skillhub-entry:is(:hover, :focus-visible) {
+.v3-sidebar.collapsed :is(.cc-sidebar-skillhub-entry, .cc-sidebar-personal-home-entry):is(:hover, :focus-visible) {
   border-color: var(--cc-border-strong);
   background: var(--cc-hover);
   color: var(--cc-text);
 }
 
-.v3-sidebar.collapsed .cc-sidebar-skillhub-entry:is(:active, .active) {
+.v3-sidebar.collapsed :is(.cc-sidebar-skillhub-entry, .cc-sidebar-personal-home-entry):is(:active, .active) {
   border-color: transparent;
   background: transparent;
   color: var(--cc-accent-text);
@@ -1933,11 +1933,11 @@ html[data-theme="liquid"] .catsco-brand-mark {
   color: var(--cc-text);
 }
 
-:root .cc-sidebar-primary.cc-sidebar-skillhub-entry:is(:hover, :active, .active, :focus-visible) {
+:root .cc-sidebar-primary:is(.cc-sidebar-skillhub-entry, .cc-sidebar-personal-home-entry):is(:hover, :active, .active, :focus-visible) {
   border-color: var(--cc-border);
 }
 
-:root .cc-sidebar-primary.cc-sidebar-skillhub-entry:focus-visible {
+:root .cc-sidebar-primary:is(.cc-sidebar-skillhub-entry, .cc-sidebar-personal-home-entry):focus-visible {
   outline: none;
   background: var(--cc-selected);
 }
@@ -4190,15 +4190,17 @@ html[data-theme="liquid"] .catsco-brand-mark {
   white-space: nowrap;
 }
 
-/* Keep the completion marker visually attached to the sender and the reply
- * that follows it. The working process remains the same component; only the
- * surrounding rhythm is tightened. */
+/* Keep the execution record and its grouped reply visually connected. */
 .oc-working-group .v3-message.is-peer .v3-message-bubble {
-  padding-bottom: 5px;
+  padding-block-end: 3px;
 }
 
-.oc-working-group + .v3-message.is-peer {
-  margin-top: 0;
+.oc-working-group:has(.cc-chat-activity:not(:empty)) .v3-message.is-peer .v3-working-process {
+  margin-block-end: 2px;
+}
+
+.oc-working-group:has(.cc-chat-activity:not(:empty)) + .cc-message-anchor > .v3-message.is-peer.is-agent.grouped .v3-message-bubble {
+  padding-block-start: 3px;
 }
 
 .v3-working-toggle,
@@ -13087,12 +13089,8 @@ html[data-theme="liquid"][data-liquid-variant] .oc-modal-overlay.oc-rich-image-p
   }
 }
 
-/* Compact file messages: one neutral surface instead of a card nested in a chat bubble. */
+/* The plan supplies its own spacing below the card. */
 .oc-working-group:has(.v3-working-process.has-persistent-plan) .v3-working-process {
-  margin-bottom: 0;
-}
-
-.v3-working-process.has-persistent-plan .v3-working-plan {
   margin-bottom: 0;
 }
 
@@ -13100,6 +13098,7 @@ html[data-theme="liquid"][data-liquid-variant] .oc-modal-overlay.oc-rich-image-p
   padding-bottom: 4px;
 }
 
+/* Compact file messages: one neutral surface instead of a card nested in a chat bubble. */
 .v3-message.artifacts-first .v3-message-content {
   display: flex;
   width: 100%;

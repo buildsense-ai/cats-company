@@ -100,6 +100,7 @@ func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, caller, agentUID
 	// Permission and provenance are platform facts, never trusted gateway fields.
 	for i := range apps {
 		apps[i].CanManage = false
+		apps[i].CanManageAnnotations = false
 		apps[i].CreatorUID = 0
 	}
 	metadata, ok := h.db.(store.ArtifactAppMetadataStore)
@@ -127,6 +128,8 @@ func (h *ArtifactAppsHandler) decorateApps(ctx context.Context, caller, agentUID
 			apps[i].CreatorUID = item.CreatorUID
 		}
 		apps[i].CanManage = caller != agentUID && owner == caller
+		apps[i].CanManageAnnotations = agent.AccountType == types.AccountBot && caller != agentUID &&
+			(owner == caller || apps[i].CreatorUID == caller)
 		// Direct human publications are owned by the authenticated human.
 		if caller == agentUID && apps[i].CreatorUID == caller {
 			apps[i].CanManage = true

@@ -25,7 +25,7 @@ WITH readable_topics AS MATERIALIZED (
   JOIN "groups" g ON g.id = gm.group_id
   JOIN topics t ON t.type = 'group' AND t.id = 'grp_' || gm.group_id::text
   WHERE viewer.id = $1 AND gm.user_id IS NOT NULL
-    AND (viewer.account_type <> 'human' OR COALESCE(g.group_kind, 'standard') <> 'channel_managed')
+    AND (viewer.account_type <> 'human' OR COALESCE(g.group_kind, 'standard') NOT IN ('channel_managed', 'artifact_review'))
   UNION ALL
   SELECT t.id, COALESCE(NULLIF(ct.title, ''), NULLIF(peer.display_name, ''), peer.username, t.name, '')
   FROM users viewer

@@ -63,7 +63,7 @@ function pageTextFromContent(textContent) {
     .trim();
 }
 
-async function loadPdfJs() {
+export async function loadPdfJs() {
   if (!pdfJsPromise) {
     pdfJsPromise = import('pdfjs-dist/legacy/build/pdf.mjs').then((pdfjs) => {
       pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerURL;

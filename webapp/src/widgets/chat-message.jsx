@@ -4,7 +4,7 @@ import { fullReplyExcerpt, selectedReplyExcerpt } from './reply-excerpt';
 import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight, Terminal, Brain, BookOpen, FilePen, FolderSearch, Globe, Send, Sparkles, GitFork, MessageSquareText, FileCode2, Maximize2, Minimize2, Pencil, Eye, RotateCcw, Check, CheckCircle2, CircleDot, Circle, Play, Volume2, ImageDown, Image as ImageIcon, Share2 } from 'lucide-react';
 import { Copy, CornerUpLeft, Download, ExternalLink, FileText, MoreHorizontal, Search, X } from './desktop-icons';
 import t from '../i18n';
-import { EXECUTION_LABELS, useLiquidConversation } from '../utils/liquid-conversation';
+import { EXECUTION_LABELS, isConversationProcessMessage, useLiquidConversation } from '../utils/liquid-conversation';
 import { FadingMarkdown, FadingText, LiquidReplySurface, useReplyReveal } from './liquid-reply-motion';
 import Avatar from './avatar';
 import { resolveMediaURL } from '../api';
@@ -1136,7 +1136,7 @@ function WorkingPlanCard({ item }) {
   );
 }
 
-function WorkingProcess({ blocks, agentUid, agentName, complete: completeOverride = false, stopped = false, executionState, executionNote, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
+function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
   const liquidConversation = useLiquidConversation();
   const [revealingNarratives, setRevealingNarratives] = useState({});
   const [open, setOpen] = useState(false);
@@ -1173,7 +1173,8 @@ function WorkingProcess({ blocks, agentUid, agentName, complete: completeOverrid
   const statusLabel = executionState ? EXECUTION_LABELS[executionState] : stopped ? '已停止' : complete ? '已完成' : '正在执行';
   const running = executionState ? executionState === 'running' : !complete && !stopped;
   const streamingNarrative = replyStreaming || progressMessages.some((item, index) => item.streaming || revealingNarratives[index]);
-  const sourceOnly = safeBlocks.every(item => item.type === 'memory_branch' || diaryItems.some(diary => diary.item === item)) && !hasDetails;
+  const sourceOnly = safeBlocks.length > 0 && !hasDetails
+    && safeBlocks.every(item => item.type === 'memory_branch' || diaryItems.some(diary => diary.item === item));
   const toolCount = detailBlocks.filter(item => ['tool_pair', 'tool_result_orphan', 'subagent_group'].includes(item.type)).length;
   const summary = plan ? `${completedPlanSteps}/${plan.steps.length}` : toolCount ? `${toolCount} 项` : '';
   const branchActive = (memoryBranchActive ?? running) && !finished && !replyStreaming;
@@ -1240,10 +1241,34 @@ function WorkingProcess({ blocks, agentUid, agentName, complete: completeOverrid
     };
   }, [hasDetails, open]);
 
-  if (safeBlocks.length === 0) return null;
+  if (safeBlocks.length === 0 && !complete) return null;
+
+  const showStatus = !sourceOnly && (!liquidConversation || !streamingNarrative || !running || hasDetails);
+  const statusControl = showStatus ? (hasDetails ? (
+    <button
+      ref={triggerRef}
+      type="button"
+      className="v3-working-toggle"
+      aria-expanded={open}
+      aria-controls={stepsID}
+      aria-label={`执行详情${summary ? ` ${summary}` : ''}，${statusLabel}，${open ? '收起任务步骤' : '展开任务步骤'}`}
+      onClick={handleDetailsToggle}
+    >
+      {statusContent}
+    </button>
+  ) : (
+    <div className="v3-working-status" role="status">{statusContent}</div>
+  )) : null;
 
   return (
     <div data-execution-state={executionState} className={`v3-working-process${planItem ? ' has-persistent-plan' : ''}${finished ? ' is-finished' : running ? ' is-running' : ' is-paused'}`}>
+      {identityAvatar && <div className={`cc-execution-identity${hasDetails ? ' has-details' : ''}`} role="group" aria-label={agentName}>
+        {identityAvatar}
+        <div className="cc-execution-identity-labels">
+          <span className="v3-msg-name">{agentName}</span>
+          {statusControl && <div className="cc-chat-activity">{statusControl}</div>}
+        </div>
+      </div>}
       {progressMessages.length > 0 && (
         <div className="cc-working-conversation">
           {progressMessages.map((item, index) => (
@@ -1258,23 +1283,7 @@ function WorkingProcess({ blocks, agentUid, agentName, complete: completeOverrid
         </div>
       )}
       <div className="cc-chat-activity">
-        {!sourceOnly && (!liquidConversation || !streamingNarrative || !running || hasDetails) && (hasDetails ? (
-          <button
-            ref={triggerRef}
-            type="button"
-            className="v3-working-toggle"
-            aria-expanded={open}
-            aria-controls={stepsID}
-            aria-label={`执行详情${summary ? ` ${summary}` : ''}，${statusLabel}，${open ? '收起任务步骤' : '展开任务步骤'}`}
-            onClick={handleDetailsToggle}
-          >
-            {statusContent}
-          </button>
-        ) : (
-          <div className="v3-working-status" role="status">
-            {statusContent}
-          </div>
-        ))}
+        {!identityAvatar && statusControl}
         {(memoryEvents.length > 0 || diaryViews.length > 0) && <MemorySources diaryViews={diaryViews} events={memoryEvents} active={branchActive} finished={finished} agentUid={agentUid} agentName={agentName} />}
         {onWikiInjection && injections.length > 0 && <button type="button" className="v3-working-toggle cc-wiki-injection-toggle"
           aria-expanded={injectionOpen} onClick={event => onWikiInjection(null, event.currentTarget)}>
@@ -1723,6 +1732,18 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
 
   if (!replyPending && !hasText && richBlocks.length === 0 && workingBlocks.length === 0 && !workingAnnotationDoc && !fileAnnotationDoc) return null;
 
+  const hasQuote = Boolean(replyMessage || Number(message.reply_to) > 0);
+  const showsCompletedReply = senderIsBot && !isSelf && !isConsecutive
+    && workingBlocks.length === 0 && hasText && !parsed && !workingOnly && !replyPending && !replyStreaming
+    && !message._pending && !message._streaming && !message._stopped && !isConversationProcessMessage(message)
+    && (!executionState || workingProcessComplete);
+  const showsWorkingProcess = showsCompletedReply || (!isSelf && workingBlocks.length > 0 && (showThinking || executionState
+    || latestMemoryBranches(workingBlocks).length > 0 || workingBlocks.some((item) => item.type === 'wiki_injection'
+      || (item.type === 'tool_pair' && diaryToolView(item)))));
+  const groupsExecutionIdentity = showsWorkingProcess && senderIsBot && !isConsecutive && !hasQuote;
+  const senderAvatar = !isSelf && !isConsecutive ? <Avatar name={displayName} src={senderAvatarUrl}
+    size={36} isBot={senderIsBot} className={`v3-avatar ${senderIsBot ? 'bot' : ''}`} style={{ borderRadius: 6 }} /> : null;
+
   return (
     <div
       className={`v3-message ${isSelf ? 'is-self' : 'is-peer'} ${senderIsBot ? 'is-agent' : ''} ${isConsecutive ? 'grouped' : ''}${hasFileOnly ? ' has-file-only' : ''}${artifactsFirst ? ' artifacts-first' : ''}${(executionState ? executionState === 'running' : (workingOnly || message._streaming) && !workingProcessComplete && !message._stopped) ? ' is-working' : ''}${workingProcessComplete && !message._stopped ? ' is-complete' : ''}`}
@@ -1730,16 +1751,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     >
       {!isSelf && (
         <div className="v3-avatar-col">
-          {!isConsecutive && (
-            <Avatar
-              name={displayName}
-              src={senderAvatarUrl}
-              size={36}
-              isBot={senderIsBot}
-              className={`v3-avatar ${senderIsBot ? 'bot' : ''}`}
-              style={{ borderRadius: 6 }}
-            />
-          )}
+          {!groupsExecutionIdentity && senderAvatar}
         </div>
       )}
 
@@ -1749,13 +1761,13 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
             onClick={handleMessageClick}
             onContextMenu={handleMessageContextMenu}
           >
-          {!isConsecutive && (
+          {!isConsecutive && !groupsExecutionIdentity && (
             <div className="v3-msg-header">
               <span className="v3-msg-name">{displayName}</span>
             </div>
           )}
 
-          {(replyMessage || Number(message.reply_to) > 0) && (
+          {hasQuote && (
             <button type="button"
               className="v3-inline-reply"
               title={quotedText}
@@ -1770,8 +1782,12 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
             </button>
           )}
 
-          {!isSelf && (showThinking || executionState || latestMemoryBranches(workingBlocks).length > 0 || workingBlocks.some((item) => item.type === 'wiki_injection' || (item.type === 'tool_pair' && diaryToolView(item)))) && (
-            <WorkingProcess blocks={workingBlocks} agentUid={diaryAgentUID(message.from_uid)} agentName={senderIsBot ? displayName : undefined} complete={workingProcessComplete} stopped={message._stopped} executionState={executionState} executionNote={executionNote} replyStreaming={replyStreaming} memoryBranchActive={memoryBranchActive} showDetails={showThinking} onWikiInjection={onWikiInjection} activeInjection={activeInjection} />
+          {showsWorkingProcess && (
+            <WorkingProcess blocks={workingBlocks} agentUid={diaryAgentUID(message.from_uid)} agentName={senderIsBot ? displayName : undefined}
+              identityAvatar={groupsExecutionIdentity ? senderAvatar : null}
+              complete={workingProcessComplete || showsCompletedReply} stopped={message._stopped} executionState={executionState} executionNote={executionNote}
+              replyStreaming={replyStreaming} memoryBranchActive={memoryBranchActive} showDetails={showThinking}
+              onWikiInjection={onWikiInjection} activeInjection={activeInjection} />
           )}
 
           {workingAnnotationDoc && <GatewayAnnotationCard doc={workingAnnotationDoc} />}
@@ -2730,7 +2746,7 @@ function artifactMeta(payload, ext = fileExtension(payload)) {
   };
 }
 
-function fetchableMediaURL(url) {
+export function fetchableMediaURL(url) {
   if (!url) return '';
   try {
     const urlObj = new URL(url, window.location.origin);
@@ -3258,6 +3274,7 @@ export function FilePreviewPanel({
   fileAnnotationSendInChat = false,
   onOfficeSave,
   onOfficeSync,
+  previewBuffer,
 }) {
   const [fileAnnotationMode, setFileAnnotationMode] = useState(false);
   const fileContentRef = useRef(null);
@@ -3598,6 +3615,15 @@ export function FilePreviewPanel({
     const load = async () => {
       setLoadingText(true);
       try {
+        if (previewBuffer) {
+          if (isSpreadsheet) {
+            if (previewBuffer.byteLength > SPREADSHEET_PREVIEW_MAX_BYTES) throw new Error(spreadsheetPreviewTooLargeMessage());
+            setBinaryContent(previewBuffer);
+          } else {
+            setTextContent(new TextDecoder().decode(previewBuffer));
+          }
+          return;
+        }
         const res = await fetchWithRequestError(fetchableMediaURL(url), {
           signal: controller.signal,
           timeoutMs: FILE_PREVIEW_TIMEOUT_MS,
@@ -3629,7 +3655,7 @@ export function FilePreviewPanel({
       cancelled = true;
       controller.abort();
     };
-  }, [currentRemoteArtifactKey, descriptor?.canPreview, file, isImage, isOffice, isVideo, isPdf, isRemoteArtifact, isSpreadsheet, url]);
+  }, [currentRemoteArtifactKey, descriptor?.canPreview, file, isImage, isOffice, isVideo, isPdf, isRemoteArtifact, isSpreadsheet, previewBuffer, url]);
 
   useEffect(() => {
     if (!preview) return undefined;
@@ -4028,6 +4054,7 @@ export function FilePreviewPanel({
               file={file}
               url={fetchableMediaURL(url)}
               latestVersion={file.office_latest}
+              previewBuffer={previewBuffer}
               onSave={onOfficeSave}
               onSync={onOfficeSync}
             />
@@ -4038,6 +4065,7 @@ export function FilePreviewPanel({
               url={fetchableMediaURL(url)}
               family={officeFamily}
               latestVersion={file.office_latest}
+              previewBuffer={previewBuffer}
               onSave={onOfficeSave}
               onSync={onOfficeSync}
             />

@@ -97,22 +97,33 @@ func (h *MessageHandler) getMessagesAround(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "message positioning unavailable"})
 		return true
 	}
-	rawMsgs, err := aroundDB.GetMessagesAround(topicID, aroundID, limit)
+	// The store divides the window between both directions. Two extra slots
+	// let us detect older and newer messages without a second read.
+	rawMsgs, err := aroundDB.GetMessagesAround(topicID, aroundID, limit+2)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load messages"})
 		return true
 	}
-	targetFound := false
+	filtered := rawMsgs[:0]
+	anchor := -1
 	for _, message := range rawMsgs {
-		if message != nil && message.ID == aroundID && message.TopicID == topicID {
-			targetFound = true
-			break
+		if message == nil || message.TopicID != topicID {
+			continue
 		}
+		if message.ID == aroundID {
+			anchor = len(filtered)
+		}
+		filtered = append(filtered, message)
 	}
-	if !targetFound {
+	if anchor < 0 {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "message not found in topic"})
 		return true
 	}
+	before := (limit + 1) / 2
+	after := limit - before
+	start := max(0, anchor+1-before)
+	end := min(len(filtered), anchor+1+after)
+	rawMsgs = filtered[start:end]
 	messages := make([]map[string]interface{}, 0, len(rawMsgs))
 	identityUsers := h.loadHistoryUsers(uid, rawMsgs)
 	for _, message := range rawMsgs {
@@ -121,9 +132,12 @@ func (h *MessageHandler) getMessagesAround(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"messages":  messages,
-		"around_id": aroundID,
-		"topic_id":  topicID,
+		"messages":       messages,
+		"around_id":      aroundID,
+		"topic_id":       topicID,
+		"has_more":       start > 0,
+		"has_newer":      end < len(filtered),
+		"next_before_id": rawMsgs[0].ID,
 	})
 	return true
 }

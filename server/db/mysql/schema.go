@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/openchat/openchat/server/db/artifactreview"
 	"github.com/openchat/openchat/server/db/wikiinjection"
 )
 
@@ -27,6 +28,9 @@ func (a *Adapter) CreateSchema() error {
 		createFileVersionBindingsTable,
 		createArtifactAppMetadataTable,
 		createArtifactAnnotationGrantsTable,
+		createPersonalWorkbenchAppsTable,
+		artifactreview.Table + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
+		artifactreview.PolicyTable + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
 		createConversationTaskStatusesTable,
 		createConversationTaskStatusSourcesTable,
 		createConversationTaskRunsTable,

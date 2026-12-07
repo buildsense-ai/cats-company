@@ -890,6 +890,8 @@ export default function MessagesView({
   modelInfo = null,
 }) {
   const feedback = useFeedback();
+  const fromPersonalHome = messageLocationRequest?.origin === 'personal-home';
+  const messageLocationClass = fromPersonalHome ? 'cc-message-workbench-hit' : 'cc-message-search-hit';
   const conversationFork = useConversationFork({ topic, userId: user.uid, onActivateTopic });
   // The right-hand application panel belongs to the conversation that opened
   // it. Its state is kept per topic, so switching conversations neither closes
@@ -1155,6 +1157,9 @@ export default function MessagesView({
   const [verifiedArtifactRefresh, setVerifiedArtifactRefresh] = useState(null);
   const [previewWidth, setPreviewWidth] = useState(() => loadPreviewWidth());
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [historyHasNewer, setHistoryHasNewer] = useState(false);
+  const [historySourceNotice, setHistorySourceNotice] = useState('');
+  const historyAroundRef = useRef(0);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState(0);
   const [refreshingHistory, setRefreshingHistory] = useState(false);
@@ -3474,7 +3479,7 @@ export default function MessagesView({
       ? Number(messageLocationRequest.messageId) || 0
       : 0;
     setHighlightedMessageId(targetMessageId);
-    loadHistory(topic, targetMessageId);
+    loadHistory(topic, targetMessageId, { workbenchSource: fromPersonalHome });
     if (isGroup && groupId) {
       loadGroupMembers();
     } else {
@@ -4071,7 +4076,7 @@ export default function MessagesView({
     }
   }, [topic, user.uid]);
 
-  const loadHistory = async (targetTopic = topic, aroundId = 0) => {
+  const loadHistory = async (targetTopic = topic, aroundId = 0, { workbenchSource = false, toLatest = false } = {}) => {
     const requestID = ++historyRequestRef.current;
     historyAbortControllerRef.current?.abort();
     olderHistoryAbortControllerRef.current?.abort();
@@ -4086,24 +4091,44 @@ export default function MessagesView({
     pendingOlderHistoryAnchorRef.current = null;
     setRefreshingHistory(true);
     setHistoryError('');
+    setHistorySourceNotice('');
+    historyAroundRef.current = 0;
+    if (!toLatest) setHistoryHasNewer(false);
     setOlderHistoryError('');
     loadingOlderRef.current = false;
     setLoadingOlder(false);
     autoHistoryPageCountRef.current = 0;
     setAutoHistoryLimitReached(false);
-    if (!hasCachedHistory) {
+    if (!hasCachedHistory && !toLatest) {
       setHistoryLoaded(false);
     }
     try {
-      const res = await api.getMessages(
+      const readHistory = anchorId => api.getMessages(
         targetTopic,
         PAGE_SIZE,
         0,
-        !aroundId,
+        !anchorId,
         0,
-        { signal: controller.signal, timeoutMs: HISTORY_REQUEST_TIMEOUT_MS, aroundId },
+        { signal: controller.signal, timeoutMs: HISTORY_REQUEST_TIMEOUT_MS, aroundId: anchorId },
       );
+      let anchorId = aroundId;
+      let res;
+      try {
+        res = await readHistory(anchorId);
+      } catch (error) {
+        if (!workbenchSource || !anchorId || error.status !== 404 || controller.signal.aborted) throw error;
+        anchorId = 0;
+        res = await readHistory(anchorId);
+      }
       if (activeTopicRef.current !== targetTopic || historyRequestRef.current !== requestID) return;
+      const sourceMissing = Boolean(aroundId && !anchorId);
+      historyAroundRef.current = anchorId;
+      setHistoryHasNewer(Boolean(workbenchSource && anchorId && res.has_newer === true));
+      if (sourceMissing) setHistorySourceNotice('原消息已无法定位，已显示最新聊天记录。');
+      if (sourceMissing || toLatest) {
+        stickToBottomRef.current = true;
+        setHighlightedMessageId(0);
+      }
       const rawMessages = res.messages || [];
       const { visibleMessages } = normalizeHistoryMessages(rawMessages);
       const hasMore = typeof res.has_more === 'boolean'
@@ -4124,15 +4149,17 @@ export default function MessagesView({
       historyBeforeIDRef.current = nextBeforeID;
       hasMoreHistoryRef.current = hasMore;
       setHasMoreHistory(hasMore);
-      cacheHistoryPage(historyCacheRef.current, cacheKey, {
-        messages: visibleMessages,
-        offset: rawMessages.length,
-        nextBeforeID,
-        hasMore,
-        loadedAt: Date.now(),
-      });
+      if (!anchorId || res.has_newer === false) {
+        cacheHistoryPage(historyCacheRef.current, cacheKey, {
+          messages: visibleMessages,
+          offset: rawMessages.length,
+          nextBeforeID,
+          hasMore,
+          loadedAt: Date.now(),
+        });
+      }
       const cachedQuestionIndex = questionIndexCacheRef.current.get(cacheKey);
-      if (!cachedQuestionIndex) {
+      if (!cachedQuestionIndex && res.has_newer !== true) {
         const nextQuestionIndex = {
           items: [],
           offset: rawMessages.length,
@@ -7531,7 +7558,9 @@ export default function MessagesView({
   }, [messages, scheduleQuestionJumpRelease]);
 
   const revealTimelineMessage = useCallback((targetMessageId) => {
-    const target = timelineRef.current?.querySelector(`[data-search-message-id="${targetMessageId}"]`);
+    const target = timelineRef.current?.querySelector(
+      `[data-search-message-id="${targetMessageId}"], [data-merged-message-ids~="${targetMessageId}"]`,
+    );
     if (!target) return;
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
     target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
@@ -7597,7 +7626,9 @@ export default function MessagesView({
     const targetMessageId = messageLocationRequest?.topicId === topic
       ? Number(messageLocationRequest.messageId) || 0
       : 0;
-    if (targetMessageId && historyLoaded && !refreshingHistory) revealTimelineMessage(targetMessageId);
+    if (targetMessageId && historyAroundRef.current === targetMessageId && historyLoaded && !refreshingHistory) {
+      revealTimelineMessage(targetMessageId);
+    }
     return () => {
       if (messageHighlightTimerRef.current) window.clearTimeout(messageHighlightTimerRef.current);
     };
@@ -8112,7 +8143,7 @@ export default function MessagesView({
               </button>
             </section>
           )}
-          {messageLocationRequest?.topicId === topic && onBackToSearch && (
+          {messageLocationRequest?.topicId === topic && !fromPersonalHome && onBackToSearch && (
             <button type="button" className="cc-search-return" onClick={onBackToSearch}>
               <ArrowLeft size={16} />
               返回搜索结果
@@ -8180,6 +8211,7 @@ export default function MessagesView({
               {historyLoaded && <div className="v3-date-divider">
                 <span>聊天记录</span>
               </div>}
+              {historySourceNotice && <div className="cc-conversation-notice" role="status">{historySourceNotice}</div>}
 
         {historyLoaded && historyError && messages.length === 0 && (
           <div className="v3-history-state" role="alert">
@@ -8246,7 +8278,7 @@ export default function MessagesView({
             return (
               <div
                 key={group.renderKey}
-                className={`oc-working-group cc-message-anchor${!conversationShareMode && highlightedMessageId > 0 && group.messages.some((message) => historyMessageID(message) === highlightedMessageId) ? ' cc-message-search-hit' : ''}`}
+                className={`oc-working-group cc-message-anchor${!conversationShareMode && highlightedMessageId > 0 && group.messages.some((message) => historyMessageID(message) === highlightedMessageId) ? ` ${messageLocationClass}` : ''}`}
               >
                 {group.messages.map((message, messageIndex) => (
                   <span
@@ -8296,11 +8328,18 @@ export default function MessagesView({
           // click reach the server and come back refused.
           const forkAnchorId = forkAnchorMessageId(group);
           const forkMidTurn = forkAnchorId ? forkAnchorMidTurn(forkAnchorId, groupAgentUID) : false;
+          const messageId = historyMessageID(group.message);
+          const mergedMessageIds = group.sourceMessages?.length > 1
+            ? group.sourceMessages.map(historyMessageID).filter(id => id && id !== messageId)
+            : [];
+          const highlighted = highlightedMessageId > 0
+            && (messageId === highlightedMessageId || mergedMessageIds.includes(highlightedMessageId));
           return (
             <div
               key={group.renderKey}
-              className={`cc-message-anchor${!conversationShareMode && highlightedMessageId > 0 && historyMessageID(group.message) === highlightedMessageId ? ' cc-message-search-hit' : ''}${selectable ? ' is-conversation-share-selectable' : ''}${selected ? ' is-conversation-share-selected' : ''}`}
-              data-search-message-id={historyMessageID(group.message) || undefined}
+              className={`cc-message-anchor${!conversationShareMode && highlighted ? ` ${messageLocationClass}` : ''}${selectable ? ' is-conversation-share-selectable' : ''}${selected ? ' is-conversation-share-selected' : ''}`}
+              data-search-message-id={messageId || undefined}
+              data-merged-message-ids={mergedMessageIds.length ? mergedMessageIds.join(' ') : undefined}
             >
               {selectable && (
                 <button
@@ -8464,6 +8503,14 @@ export default function MessagesView({
         </nav>
       )}
 
+      {historyLoaded && historyHasNewer && !conversationShareMode && !previewExpanded && (
+        <div className="cc-workbench-history-latest">
+          <button type="button" className="v3-history-retry" disabled={refreshingHistory}
+            onClick={() => loadHistory(topic, 0, { toLatest: true })}>
+            {refreshingHistory ? '正在加载…' : '查看最新消息'}
+          </button>
+        </div>
+      )}
       <ChatComposer
         className={isDragActive ? 'is-drag-active' : ''}
         rootProps={{

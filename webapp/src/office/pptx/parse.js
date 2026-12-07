@@ -383,7 +383,7 @@ function firstPlaceholderOfType(map, type) {
  * Returns the package alongside the model so the writer can reuse already-inflated
  * parts instead of re-reading them.
  */
-export async function parsePptx(input) {
+export async function parsePptx(input, { maxSlides = Infinity } = {}) {
   const pkg = await openPackage(input);
 
   const presentationXml = await pkg.text(OFFICE_MAIN_PARTS.pptx);
@@ -420,7 +420,7 @@ export async function parsePptx(input) {
   let themeColors = Object.create(null);
   const slides = [];
 
-  for (let index = 0; index < slidePartNames.length; index += 1) {
+  for (let index = 0; index < slidePartNames.length && slides.length < maxSlides; index += 1) {
     const part = slidePartNames[index];
     const xml = await pkg.text(part);
     if (!xml) continue;

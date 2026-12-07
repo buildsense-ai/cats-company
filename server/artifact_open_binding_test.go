@@ -35,8 +35,18 @@ type openBindingTestStore struct {
 	grants    map[string]map[int64]bool
 }
 
-func (s *openBindingTestStore) EnsureArtifactAppMetadata(context.Context, store.ArtifactAppMetadata) error {
+func (s *openBindingTestStore) EnsureArtifactAppMetadata(ctx context.Context, metadata store.ArtifactAppMetadata) error {
+	if s.ArtifactAppMetadataStore != nil {
+		return s.ArtifactAppMetadataStore.EnsureArtifactAppMetadata(ctx, metadata)
+	}
 	return nil
+}
+
+func (s *openBindingTestStore) ListArtifactAppMetadata(ctx context.Context, agent int64) (map[string]store.ArtifactAppMetadata, error) {
+	if s.ArtifactAppMetadataStore != nil {
+		return s.ArtifactAppMetadataStore.ListArtifactAppMetadata(ctx, agent)
+	}
+	return nil, nil
 }
 
 func (s *openBindingTestStore) GetFriends(uid int64) ([]*types.User, error) {
@@ -109,24 +119,25 @@ func (s *openBindingTestStore) GetMessages(topic string, limit, offset int) ([]*
 }
 
 type openBindingFixture struct {
-	db           *openBindingTestStore
-	hub          *Hub
-	bindings     *ArtifactOpenBindingHandler
-	launch       *ArtifactLaunchHandler
-	platform     *httptest.Server
-	mux          *http.ServeMux
-	gateway      *httptest.Server
-	token        string
-	otherSession string
-	otherActor   string
-	appOwner     string
-	appURL       string
-	launchApp    string
-	launchNext   string
-	launchCalls  int
-	appCalls     int
-	onApps       func()
-	now          time.Time
+	db            *openBindingTestStore
+	hub           *Hub
+	bindings      *ArtifactOpenBindingHandler
+	launch        *ArtifactLaunchHandler
+	platform      *httptest.Server
+	mux           *http.ServeMux
+	gateway       *httptest.Server
+	token         string
+	otherSession  string
+	otherActor    string
+	appOwner      string
+	appURL        string
+	launchApp     string
+	launchNext    string
+	launchCalls   int
+	appCalls      int
+	reviewFixture bool
+	onApps        func()
+	now           time.Time
 }
 
 func newOpenBindingFixture(t *testing.T) *openBindingFixture {
@@ -149,7 +160,11 @@ func newOpenBindingFixture(t *testing.T) *openBindingFixture {
 			if f.onApps != nil {
 				f.onApps()
 			}
-			writeJSON(w, 200, map[string]interface{}{"apps": []artifactApp{{ID: "board", Agent: f.appOwner, URL: f.appURL}, {ID: "other", Agent: "11", URL: f.gateway.URL + "/other/"}}})
+			apps := []artifactApp{{ID: "board", Agent: f.appOwner, URL: f.appURL}, {ID: "other", Agent: "11", URL: f.gateway.URL + "/other/"}}
+			if f.reviewFixture {
+				apps = append(apps, artifactApp{ID: "board-two", Agent: "9", URL: f.gateway.URL + "/board-two/"})
+			}
+			writeJSON(w, 200, map[string]interface{}{"apps": apps})
 		case artifactLaunchPath:
 			f.launchCalls++
 			body, _ := io.ReadAll(r.Body)

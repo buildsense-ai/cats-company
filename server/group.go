@@ -30,7 +30,7 @@ func (h *GroupHandler) rejectChannelManagedGroup(w http.ResponseWriter, groupID 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "group not found"})
 		return true
 	}
-	if group.Kind != types.GroupKindChannelManaged {
+	if !types.IsManagedGroupKind(group.Kind) {
 		return false
 	}
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "group not found"})
@@ -316,7 +316,7 @@ func (h *GroupHandler) HandleGetGroupInfo(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "group not found"})
 		return
 	}
-	if group.Kind == types.GroupKindChannelManaged {
+	if types.IsManagedGroupKind(group.Kind) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "group not found"})
 		return
 	}

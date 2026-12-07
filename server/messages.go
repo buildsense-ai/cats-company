@@ -30,19 +30,20 @@ func NewMessageHandler(db store.Store, hub *Hub) *MessageHandler {
 
 // SendMessageRequest is the JSON body for sending a message.
 type SendMessageRequest struct {
-	TopicID                string                 `json:"topic_id"`
-	ClientMsgID            string                 `json:"client_msg_id,omitempty"`
-	Content                json.RawMessage        `json:"content,omitempty"`
-	ContentBlocks          []types.ContentBlock   `json:"content_blocks,omitempty"`
-	Metadata               map[string]interface{} `json:"metadata,omitempty"`
-	MsgType                string                 `json:"msg_type,omitempty"`
-	Type                   string                 `json:"type,omitempty"`
-	Mode                   string                 `json:"mode,omitempty"`
-	Role                   string                 `json:"role,omitempty"`
-	ReplyTo                int                    `json:"reply_to,omitempty"`
-	Mentions               []string               `json:"mentions,omitempty"`
-	fileAnnotationsTrusted bool
-	wikiInjectionTrusted   bool
+	artifactAnnotationReview bool
+	TopicID                  string                 `json:"topic_id"`
+	ClientMsgID              string                 `json:"client_msg_id,omitempty"`
+	Content                  json.RawMessage        `json:"content,omitempty"`
+	ContentBlocks            []types.ContentBlock   `json:"content_blocks,omitempty"`
+	Metadata                 map[string]interface{} `json:"metadata,omitempty"`
+	MsgType                  string                 `json:"msg_type,omitempty"`
+	Type                     string                 `json:"type,omitempty"`
+	Mode                     string                 `json:"mode,omitempty"`
+	Role                     string                 `json:"role,omitempty"`
+	ReplyTo                  int                    `json:"reply_to,omitempty"`
+	Mentions                 []string               `json:"mentions,omitempty"`
+	fileAnnotationsTrusted   bool
+	wikiInjectionTrusted     bool
 }
 
 type normalizedMessagePayload struct {
@@ -102,7 +103,7 @@ func (h *MessageHandler) sendMessage(w http.ResponseWriter, r *http.Request, req
 	}
 
 	if h.hub != nil {
-		if code, text := h.hub.validateMessagePublish(uid, h.accountTypeForUID(uid), req.TopicID, true); code != 0 {
+		if code, text := h.hub.validateMessagePublish(uid, h.accountTypeForUID(uid), req.TopicID, true, req.artifactAnnotationReview); code != 0 {
 			writeJSON(w, code, map[string]string{"error": text})
 			return
 		}
