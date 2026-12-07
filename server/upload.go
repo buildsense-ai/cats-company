@@ -92,11 +92,23 @@ func isAllowedImageContentType(contentType string) bool {
 	return allowedImageTypes[strings.ToLower(mediaType)]
 }
 
+const apkUploadMimeType = "application/vnd.android.package-archive"
+
+// Some clients append a copy number after the APK extension.
+var apkDuplicateSuffixPattern = regexp.MustCompile(`(?i)\.apk((?:\.[0-9]+)+| *\([0-9]+\))$`)
+
+func uploadFileExtension(name string) string {
+	if apkDuplicateSuffixPattern.MatchString(name) {
+		return ".apk"
+	}
+	return strings.ToLower(filepath.Ext(name))
+}
+
 // Allowed file extensions (whitelist)
 var allowedFileExts = map[string]bool{
 	".txt": true, ".pdf": true, ".doc": true, ".docx": true,
 	".xls": true, ".xlsx": true, ".ppt": true, ".pptx": true,
-	".zip": true, ".skill": true, ".rar": true, ".7z": true,
+	".zip": true, ".skill": true, ".rar": true, ".7z": true, ".apk": true,
 	".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true,
 	".mp3": true, ".mp4": true, ".webm": true, ".ogg": true, ".ogv": true,
 	".m4v": true, ".mov": true, ".wav": true, ".amr": true, ".opus": true,
@@ -217,7 +229,7 @@ func (h *UploadHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	// Validate file extension
-	ext := strings.ToLower(filepath.Ext(header.Filename))
+	ext := uploadFileExtension(header.Filename)
 	if isImageUpload && !allowedImageExts[ext] {
 		writeUploadJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid image type"})
 		return
@@ -438,7 +450,7 @@ func (h *UploadHandler) handleMobileUploadFile(w http.ResponseWriter, r *http.Re
 	}
 	defer file.Close()
 
-	ext := strings.ToLower(filepath.Ext(header.Filename))
+	ext := uploadFileExtension(header.Filename)
 	if isImageUpload && !allowedImageExts[ext] {
 		writeUploadJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid image type"})
 		return
@@ -583,6 +595,8 @@ func (h *UploadHandler) HandleServeFile(w http.ResponseWriter, r *http.Request) 
 			w.Header().Set("Content-Type", audioMime)
 		} else if textMime, ok := staticUploadTextMimeType(ext); ok {
 			w.Header().Set("Content-Type", textMime)
+		} else if ext == ".apk" {
+			w.Header().Set("Content-Type", apkUploadMimeType)
 		}
 		if isHTMLUploadExtension(ext) && !forceDownload {
 			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals")
@@ -1061,6 +1075,9 @@ func uploadDownloadName(name, storedName string) string {
 		return storedName
 	}
 	ext := filepath.Ext(storedName)
+	if strings.EqualFold(ext, ".apk") {
+		name = apkDuplicateSuffixPattern.ReplaceAllString(name, "${1}"+ext)
+	}
 	if !strings.EqualFold(filepath.Ext(name), ext) {
 		name += ext
 	}
@@ -1157,6 +1174,8 @@ func normalizedUploadMimeType(ext, headerType string) string {
 		return "application/json"
 	case ".xml":
 		return "application/xml"
+	case ".apk":
+		return apkUploadMimeType
 	}
 
 	// Preserve channel-provided audio types before consulting the host MIME
@@ -1225,7 +1244,7 @@ func (h *UploadHandler) receiveRawUpload(
 		writeUploadMetadataInvalid(w)
 		return uploadPayload{}, false
 	}
-	ext := strings.ToLower(filepath.Ext(fileName))
+	ext := uploadFileExtension(fileName)
 	if isImageUpload && !allowedImageExts[ext] {
 		writeUploadJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid image type"})
 		return uploadPayload{}, false

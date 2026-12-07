@@ -303,6 +303,12 @@ func TestPostgresComputeTaskReserveSettleAndRelease(t *testing.T) {
 		final, 120*unit, true, now); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("a foreign lease must not finish the task, got %v", err)
 	}
+	if err := db.FinishComputeTask(ctx, quote.ID, lease, final, 120*unit, true, now); !errors.Is(err, store.ErrComputeTaskConflict) {
+		t.Fatalf("finish with a different progress snapshot must conflict, got %v", err)
+	}
+	if err := db.SaveComputeTaskProgress(ctx, quote.ID, lease, final); err != nil {
+		t.Fatalf("save final progress: %v", err)
+	}
 	if err := db.FinishComputeTask(ctx, quote.ID, lease, final, quote.MaxUnits+unit, true, now); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("a charge above the ceiling must be refused, got %v", err)
 	}
@@ -425,6 +431,9 @@ func TestPostgresComputeTaskExpiryAndLeaseFence(t *testing.T) {
 	if err := db.FinishComputeTask(ctx, quote.ID, dead, final, 0, true, later); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("a replaced worker must not finish the task, got %v", err)
 	}
+	if err := db.SaveComputeTaskProgress(ctx, quote.ID, fresh, final); err != nil {
+		t.Fatalf("save final progress after reclaim: %v", err)
+	}
 	// 零用量结束：整笔预占退回，余额回到预占前。
 	if err := db.FinishComputeTask(ctx, quote.ID, fresh, final, 0, false, later); err != nil {
 		t.Fatalf("finish with zero measured usage: %v", err)
@@ -436,5 +445,296 @@ func TestPostgresComputeTaskExpiryAndLeaseFence(t *testing.T) {
 	if err != nil || failed == nil || failed.State != store.ComputeTaskFailed ||
 		failed.ChargedUnits == nil || *failed.ChargedUnits != 0 {
 		t.Fatalf("a failed run must keep its zero charge: %#v %v", failed, err)
+	}
+}
+
+func TestPostgresComputeTaskStallRecoveryPreservesCloudIntent(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	confirmed := now.Add(-time.Hour)
+	cutoff := now.Add(-30 * time.Minute)
+	uid := createCreditTopupTestUser(t, db, "compute-stall-recovery")
+	unit := store.ModelCreditUnitsPerCredit
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 1000, "topup:stall-recovery")
+
+	cases := []struct {
+		state, progress string
+		admitted        int
+	}{
+		{store.ComputeTaskActive, `{"phase":"prepare","queue_name":"safe-queue"}`, 1},
+		{store.ComputeTaskActive, `{"phase":"expand_intent","queue_id":"queue-1"}`, 1},
+		{store.ComputeTaskQueued, `{"phase":"expand_sent","queue_id":"legacy-queue","expand_operation":"receipt"}`, 0},
+		{store.ComputeTaskQueued, `{}`, 0},
+	}
+	ids := make([]string, len(cases))
+	for i, tc := range cases {
+		id := fmt.Sprintf("hpc_%032x", i+1)
+		ids[i] = id
+		quote := testComputeTaskQuote(id, 60*unit)
+		if err := db.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
+			t.Fatal(err)
+		}
+		at := confirmed
+		if i == len(cases)-1 {
+			at = now
+		}
+		if _, err := db.ConfirmComputeTask(ctx, uid, id, quote.MaxUnits, at); err != nil {
+			t.Fatal(err)
+		}
+		lease := ""
+		var deadline *time.Time
+		if tc.state == store.ComputeTaskActive {
+			lease, deadline = id, &confirmed
+		}
+		if _, err := db.db.ExecContext(ctx, `UPDATE compute_tasks SET state = $2, progress = $3::jsonb,
+			admitted_nodes = $4, updated_at = $5, lease = $6, lease_expires_at = $7 WHERE quote_id = $1`,
+			id, tc.state, tc.progress, tc.admitted, confirmed, lease, deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []bool{true, false} {
+		if got, err := db.RequeueStalledComputeTask(ctx, ids[i], cutoff, now); err != nil || got != want {
+			t.Fatalf("requeue %s = %t, %v; want %t", ids[i], got, err, want)
+		}
+	}
+	for _, id := range ids[2:] {
+		if changed, err := db.expireQueuedComputeTask(ctx, id, cutoff, now); err != nil || changed {
+			t.Fatalf("locked expiry of %s = %t, %v", id, changed, err)
+		}
+	}
+	if count, err := db.ExpireQueuedComputeTasks(ctx, cutoff, 10); err != nil || count != 1 {
+		t.Fatalf("expire safe requeue = %d, %v; want one refund", count, err)
+	}
+	if count, err := db.ExpireQueuedComputeTasks(ctx, cutoff, 10); err != nil || count != 0 {
+		t.Fatalf("expire replay = %d, %v", count, err)
+	}
+	if got := computeTaskAccount(t, db, uid).PaidUnits; got != 820*unit {
+		t.Fatalf("paid balance = %d; want exactly one returned hold", got)
+	}
+
+	policy := store.ComputeTaskAdmissionPolicy{MaxTotalNodes: 1, MaxConcurrentTasks: 1, MaxUserTasks: 1}
+	for i, wantID := range []string{ids[2], ids[1]} {
+		lease := fmt.Sprintf("hpc_%032x", 101+i)
+		claimed, err := db.ClaimComputeTaskWithPolicy(ctx, lease, now, now.Add(time.Minute), policy)
+		if err != nil || claimed == nil || claimed.ID != wantID || claimed.Progress.QueueID == "" {
+			t.Fatalf("recovery claim %s = %+v, %v", wantID, claimed, err)
+		}
+		if i == 0 && claimed.Progress.ExpandOperation != "receipt" {
+			t.Fatal("recovery claim lost the expansion receipt")
+		}
+	}
+	if claimed, err := db.ClaimComputeTaskWithPolicy(ctx, "hpc_ffffffffffffffffffffffffffffffff", now, now.Add(time.Minute), policy); err != nil || claimed != nil {
+		t.Fatalf("ordinary claim exceeded capacity during recovery: %+v, %v", claimed, err)
+	}
+}
+
+func TestPostgresComputeTaskAdmissionLimits(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := context.Background()
+	unit := store.ModelCreditUnitsPerCredit
+	uid := createCreditTopupTestUser(t, db, "compute-admission-user")
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 1000, "topup:compute-admission")
+	now := time.Now().UTC()
+	quotes := []store.ComputeTaskQuote{
+		testComputeTaskQuote("hpc_11111111111111111111111111111111", 60*unit),
+		testComputeTaskQuote("hpc_22222222222222222222222222222222", 60*unit),
+	}
+	for _, quote := range quotes {
+		if err := db.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
+			t.Fatalf("create quote %s: %v", quote.ID, err)
+		}
+		if _, err := db.ConfirmComputeTask(ctx, uid, quote.ID, quote.MaxUnits, now); err != nil {
+			t.Fatalf("confirm quote %s: %v", quote.ID, err)
+		}
+	}
+	policy := store.ComputeTaskAdmissionPolicy{
+		MaxTotalNodes: 1, MaxConcurrentTasks: 1, MaxUserNodes: 1, MaxUserTasks: 1,
+	}
+	type result struct {
+		run *store.ComputeTaskRun
+		err error
+	}
+	results := make(chan result, len(quotes))
+	for index := range quotes {
+		lease := fmt.Sprintf("hpc_%032x", index+1)
+		go func(lease string) {
+			run, err := db.ClaimComputeTaskWithPolicy(ctx, lease, now, now.Add(time.Minute), policy)
+			results <- result{run: run, err: err}
+		}(lease)
+	}
+	var claimed *store.ComputeTaskRun
+	for range quotes {
+		got := <-results
+		if got.err != nil {
+			t.Fatalf("concurrent claim failed: %v", got.err)
+		}
+		if got.run != nil {
+			if claimed != nil {
+				t.Fatalf("capacity one admitted two concurrent tasks: %s and %s", claimed.ID, got.run.ID)
+			}
+			claimed = got.run
+		}
+	}
+	if claimed == nil {
+		t.Fatal("one concurrent claim must be admitted")
+	}
+	var state string
+	var admitted int
+	if err := db.db.QueryRowContext(ctx, `SELECT state, admitted_nodes FROM compute_tasks WHERE quote_id = $1`, claimed.ID).Scan(&state, &admitted); err != nil {
+		t.Fatal(err)
+	}
+	if state != store.ComputeTaskActive || admitted != 1 {
+		t.Fatalf("claimed task must hold one node: state=%s admitted=%d", state, admitted)
+	}
+	if err := db.FinishComputeTask(ctx, claimed.ID, claimed.Lease, store.ComputeTaskProgress{}, 0, false, now); err != nil {
+		t.Fatalf("finish admitted task: %v", err)
+	}
+	remaining, err := db.ClaimComputeTaskWithPolicy(ctx, "hpc_33333333333333333333333333333333", now.Add(time.Second), now.Add(time.Minute), policy)
+	if err != nil || remaining == nil {
+		t.Fatalf("released capacity must admit the queued task: %#v %v", remaining, err)
+	}
+	if err := db.FinishComputeTask(ctx, remaining.ID, remaining.Lease, store.ComputeTaskProgress{}, 0, false, now.Add(time.Second)); err != nil {
+		t.Fatalf("finish released capacity task: %v", err)
+	}
+}
+
+func TestPostgresComputeTaskAdmissionBackfillsActiveTasks(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := context.Background()
+	uid := createCreditTopupTestUser(t, db, "compute-admission-migration")
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 1000, "topup:admission-migration")
+	now := time.Now().UTC()
+	for index, nodes := range []int{2, 1} {
+		quote := testComputeTaskQuote(fmt.Sprintf("hpc_%032x", index+1), 60*store.ModelCreditUnitsPerCredit)
+		quote.Spec.Nodes = nodes
+		if err := db.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ConfirmComputeTask(ctx, uid, quote.ID, quote.MaxUnits, now.Add(time.Duration(index)*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lease := "hpc_ffffffffffffffffffffffffffffffff"
+	active, err := db.ClaimComputeTask(ctx, lease, now.Add(time.Second), now.Add(time.Minute))
+	if err != nil || active == nil || active.Spec.Nodes != 2 {
+		t.Fatalf("claim legacy task: %#v %v", active, err)
+	}
+	for _, direction := range []string{"down", "up", "up"} {
+		script, err := os.ReadFile("../migrations/postgres/000086_compute_task_admission." + direction + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.ExecContext(ctx, string(script)); err != nil {
+			t.Fatalf("migration %s: %v", direction, err)
+		}
+	}
+	for _, policy := range []store.ComputeTaskAdmissionPolicy{
+		{MaxTotalNodes: 2}, {MaxConcurrentTasks: 1}, {MaxUserNodes: 2}, {MaxUserTasks: 1},
+	} {
+		if run, err := db.ClaimComputeTaskWithPolicy(ctx, "hpc_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", now.Add(time.Second), now.Add(time.Minute), policy); err != nil || run != nil {
+			t.Fatalf("backfilled task must count under policy %+v: %#v %v", policy, run, err)
+		}
+	}
+}
+
+func TestComputeTaskAdmissionMigrationMatchesStartupSchema(t *testing.T) {
+	up, err := os.ReadFile("../migrations/postgres/000086_compute_task_admission.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := stripSQLComments(string(up)), stripSQLComments(migrateComputeTaskAdmission); got != want {
+		t.Fatalf("000086_compute_task_admission.up.sql differs from startup migration:\n got: %s\nwant: %s", got, want)
+	}
+	down, err := os.ReadFile("../migrations/postgres/000086_compute_task_admission.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(down), "DROP COLUMN IF EXISTS admitted_nodes") {
+		t.Fatal("000086 down migration must remove admitted_nodes")
+	}
+}
+
+// TestPostgresComputeTaskQueueTimeoutReleasesReservation 覆盖排队超时：确认后既
+// 没等到容量、也没被 worker 领走的任务，到点整体取消、全额退预占，并留下失败回执。
+func TestPostgresComputeTaskQueueTimeoutReleasesReservation(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := context.Background()
+	unit := store.ModelCreditUnitsPerCredit
+	uid := createCreditTopupTestUser(t, db, "compute-queue-timeout")
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 1000, "topup:queue-timeout")
+
+	stale := "hpc_0123456789abcdef0123456789abcdef"
+	quote := testComputeTaskQuote(stale, 300*unit)
+	if err := db.CreateComputeTaskQuote(ctx, uid, quote); err != nil {
+		t.Fatalf("create quote: %v", err)
+	}
+	if _, err := db.ConfirmComputeTask(ctx, uid, stale, quote.MaxUnits, time.Now().UTC().Add(-31*time.Minute)); err != nil {
+		t.Fatalf("confirm quote: %v", err)
+	}
+	if account := computeTaskAccount(t, db, uid); account.PaidUnits != 700*unit {
+		t.Fatalf("confirmation must hold the whole ceiling: %#v", account)
+	}
+
+	// cutoff 之前的才算超时；这里把刚确认的任务留作「还没到点」的对照。
+	fresh := "hpc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	freshQuote := testComputeTaskQuote(fresh, 60*unit)
+	if err := db.CreateComputeTaskQuote(ctx, uid, freshQuote); err != nil {
+		t.Fatalf("create fresh quote: %v", err)
+	}
+	if _, err := db.ConfirmComputeTask(ctx, uid, fresh, freshQuote.MaxUnits, time.Now().UTC()); err != nil {
+		t.Fatalf("confirm fresh quote: %v", err)
+	}
+	expired, err := db.ExpireQueuedComputeTasks(ctx, time.Now().UTC().Add(-30*time.Minute), 50)
+	if err != nil || expired != 1 {
+		t.Fatalf("expire queued tasks: expired=%d err=%v", expired, err)
+	}
+	// 预占全额退回，一分不扣；对照任务仍占着自己的预占。
+	if account := computeTaskAccount(t, db, uid); account.PaidUnits != 940*unit {
+		t.Fatalf("queue timeout must release the whole hold: %#v", account)
+	}
+	run, err := db.GetComputeTask(ctx, uid, stale)
+	if err != nil || run == nil || run.State != store.ComputeTaskFailed {
+		t.Fatalf("timed-out task must be failed: %#v %v", run, err)
+	}
+	if run.ChargedUnits == nil || *run.ChargedUnits != 0 {
+		t.Fatalf("timed-out task must charge nothing: %#v", run.ChargedUnits)
+	}
+	if run.Progress.Phase != "rejected" || !strings.Contains(run.Progress.Problem, "queue timeout") {
+		t.Fatalf("timed-out task must explain the deadline: %#v", run.Progress)
+	}
+	if run.Lease != "" {
+		t.Fatalf("timed-out task must drop its lease: %#v", run)
+	}
+	var receiptStatus, receiptProblem string
+	if err := db.db.QueryRow(`SELECT status, payload_json->'progress'->>'problem'
+		FROM compute_task_receipts WHERE quote_id = $1`, stale).Scan(&receiptStatus, &receiptProblem); err != nil {
+		t.Fatalf("read timeout receipt: %v", err)
+	}
+	if receiptStatus != store.ComputeTaskFailed || !strings.Contains(receiptProblem, "排队超时") {
+		t.Fatalf("timeout receipt must be a failed receipt that explains why: %q %q", receiptStatus, receiptProblem)
+	}
+
+	// 重放不再退款、不再产生第二份回执。
+	before := computeTaskAccount(t, db, uid)
+	if again, err := db.ExpireQueuedComputeTasks(ctx, time.Now().UTC().Add(-30*time.Minute), 50); err != nil || again != 0 {
+		t.Fatalf("replayed expiry must be a no-op: %d %v", again, err)
+	}
+	if after := computeTaskAccount(t, db, uid); *after != *before {
+		t.Fatalf("replayed expiry must not move money: before=%#v after=%#v", before, after)
+	}
+
+	// 已经被 worker 领走的任务不在排队集合里，超时扫描绝不碰它。
+	lease := "hpc_ffffffffffffffffffffffffffffffff"
+	now := time.Now().UTC()
+	claimed, err := db.ClaimComputeTask(ctx, lease, now, now.Add(time.Minute))
+	if err != nil || claimed == nil || claimed.ID != fresh {
+		t.Fatalf("claim the fresh task: %#v %v", claimed, err)
+	}
+	if expired, err := db.ExpireQueuedComputeTasks(ctx, now.Add(time.Minute), 50); err != nil || expired != 0 {
+		t.Fatalf("an active task must not be expired: %d %v", expired, err)
+	}
+	if run, err := db.GetComputeTask(ctx, uid, fresh); err != nil || run == nil || run.State != store.ComputeTaskActive || run.Lease != lease {
+		t.Fatalf("claimed task must stay active: %#v %v", run, err)
 	}
 }

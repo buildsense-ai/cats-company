@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +37,7 @@ const (
 
 // Hub maintains the set of active clients and broadcasts messages.
 type Hub struct {
+	betaOps                    *BetaOps
 	mu                         sync.RWMutex
 	clients                    map[int64]map[*Client]struct{}
 	clientsByConn              map[string]*Client
@@ -70,6 +72,8 @@ type Hub struct {
 	artifactContextSnapshots     *artifactContextSnapshotStore
 	artifactResultWritebacks     *artifactResultWritebackStore
 	artifactTasks                *artifactTaskStore
+	artifactOpenBindings         *ArtifactOpenBindingHandler
+	artifactWebMcp               *artifactWebMcpRouter
 	push                         *PushNotificationService
 	nativePush                   *NativePushService
 	nativeAgentPush              *agentPushTurnCoordinator
@@ -81,6 +85,7 @@ type Hub struct {
 	// skip recovery.
 	taskReaperInterval   time.Duration
 	taskStatusDeliveryMu sync.Mutex
+	taskControlRequests  sync.Map // taskControlRequestKey -> *taskControlRequest
 	taskStatusDelivery   chan struct{}
 	// botConnectionEpochs is incremented every time a bot registers a new
 	// connection. Disconnected-task recovery timers snapshot the current epoch
@@ -122,30 +127,32 @@ type presenceEvent struct {
 
 // Client represents a single WebSocket connection.
 type Client struct {
-	hub                   *Hub
-	conn                  *websocket.Conn
-	uid                   int64
-	remoteAddr            string
-	displayName           string
-	accountType           types.AccountType
-	bodyID                string
-	installationID        string
-	connectionID          string
-	deviceOwnerUID        int64
-	deviceID              string
-	deviceBodyID          string
-	deviceInstallationID  string
-	deviceConnector       *DeviceConnectorClaims
-	wikiAgentUID          int64
-	botRuntimeCredential  *botRuntimeCredentialClaims
-	runtimeCapabilities   map[string]struct{}
-	runtimeCapabilitiesMu sync.RWMutex
-	messagingAttention    messagingClientAttention
-	messagingAttentionMu  sync.RWMutex
-	attentionSyncMu       sync.Mutex
-	send                  chan []byte
-	sendMu                sync.RWMutex
-	sendClosed            bool
+	hub                       *Hub
+	conn                      *websocket.Conn
+	uid                       int64
+	remoteAddr                string
+	displayName               string
+	accountType               types.AccountType
+	bodyID                    string
+	installationID            string
+	connectionID              string
+	authSessionFingerprint    [32]byte
+	hasAuthSessionFingerprint bool
+	deviceOwnerUID            int64
+	deviceID                  string
+	deviceBodyID              string
+	deviceInstallationID      string
+	deviceConnector           *DeviceConnectorClaims
+	wikiAgentUID              int64
+	botRuntimeCredential      *botRuntimeCredentialClaims
+	runtimeCapabilities       map[string]struct{}
+	runtimeCapabilitiesMu     sync.RWMutex
+	messagingAttention        messagingClientAttention
+	messagingAttentionMu      sync.RWMutex
+	attentionSyncMu           sync.Mutex
+	send                      chan []byte
+	sendMu                    sync.RWMutex
+	sendClosed                bool
 }
 
 func (c *Client) setRuntimeCapabilities(values []string) {
@@ -157,7 +164,7 @@ func (c *Client) setRuntimeCapabilities(values []string) {
 		// Capability names are a closed, server-owned vocabulary. Do not retain
 		// arbitrary client strings in this long-lived WebSocket object.
 		switch strings.TrimSpace(value) {
-		case xiaobaDeviceTargetsCapability, groupDeviceShareCapability:
+		case xiaobaDeviceTargetsCapability, groupDeviceShareCapability, taskControlCapability:
 			capabilities[strings.TrimSpace(value)] = struct{}{}
 		}
 	}
@@ -232,6 +239,7 @@ func newHubWithState(db store.Store, rl *RateLimiter, shared sharedRuntimeState,
 			artifactTaskAgentFinishGrace,
 			artifactTaskStoreMaxEntries,
 		).withRuntimeStore(db),
+		artifactWebMcp:      newArtifactWebMcpRouter(),
 		agentPush:           newAgentPushTurnCoordinator(),
 		taskGrace:           90 * time.Second,
 		taskReaperInterval:  30 * time.Second,
@@ -258,6 +266,7 @@ func newHubWithState(db store.Store, rl *RateLimiter, shared sharedRuntimeState,
 	go hub.runConversationTaskReaper()
 	go hub.runConversationTaskStatusDelivery()
 	go hub.runArtifactRuntimeRunReaper()
+	go hub.runArtifactWebMcpReaper()
 	// Bounds how long a session fork may stay pending. A runtime that predates
 	// session forks ignores the control frame silently, so the create path's
 	// single dispatch would otherwise leave the copy open forever.
@@ -629,6 +638,9 @@ func (h *Hub) registerClient(client *Client) bool {
 		h.enqueuePresence(client.uid, "on")
 	}
 	h.bindClientRuntimeRoute(client)
+	if client.accountType == types.AccountBot && client.deviceConnector == nil {
+		h.replayArtifactWebMcpBridgesForBot(client)
+	}
 	return true
 }
 
@@ -812,14 +824,18 @@ func (h *Hub) getDeviceClient(ownerUID int64, deviceID string) *Client {
 
 func (h *Hub) removeClient(client *Client) (removed bool, lastConn bool, remaining int, onlineUsers int) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 
 	clients, ok := h.clients[client.uid]
 	if !ok {
-		return false, false, 0, len(h.clients)
+		onlineUsers = len(h.clients)
+		h.mu.Unlock()
+		return false, false, 0, onlineUsers
 	}
 	if _, ok := clients[client]; !ok {
-		return false, false, len(clients), len(h.clients)
+		remaining = len(clients)
+		onlineUsers = len(h.clients)
+		h.mu.Unlock()
+		return false, false, remaining, onlineUsers
 	}
 
 	delete(clients, client)
@@ -834,8 +850,11 @@ func (h *Hub) removeClient(client *Client) (removed bool, lastConn bool, remaini
 	} else if client.deviceConnector == nil && !hasMessagingClient(clients) {
 		lastConn = true
 	}
+	onlineUsers = len(h.clients)
+	h.mu.Unlock()
 
-	return removed, lastConn, remaining, len(h.clients)
+	h.cleanupArtifactWebMcpForClient(client)
+	return removed, lastConn, remaining, onlineUsers
 }
 
 func hasMessagingClient(clients map[*Client]struct{}) bool {
@@ -1099,8 +1118,16 @@ func ServeWS(hub *Hub, w http.ResponseWriter, r *http.Request) {
 		}
 		uid, displayName, wikiAgentUID = claims.ViewerUID, usr.DisplayName, claims.AgentUID
 	} else {
-		// Try JWT token first
+		// Native clients send their session token in the Authorization header.
+		// Browser WebSocket clients retain the query parameter for compatibility.
 		tokenStr = r.URL.Query().Get("token")
+		if authorization := r.Header.Get("Authorization"); strings.HasPrefix(authorization, "Bearer ") {
+			tokenStr = strings.TrimPrefix(authorization, "Bearer ")
+			if tokenStr == "" {
+				http.Error(w, "invalid token", http.StatusUnauthorized)
+				return
+			}
+		}
 		connectorTokenStr := extractDeviceConnectorToken(r)
 		apiKeyStr := r.Header.Get("X-API-Key")
 		if apiKeyStr == "" {
@@ -1345,20 +1372,29 @@ func ServeWS(hub *Hub, w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var authSessionFingerprint [32]byte
+	hasAuthSessionFingerprint := false
+	if tok := extractToken(r); tok != "" {
+		authSessionFingerprint = sha256.Sum256([]byte(tok))
+		hasAuthSessionFingerprint = true
+	}
+
 	client := &Client{
-		hub:                  hub,
-		conn:                 conn,
-		uid:                  uid,
-		remoteAddr:           requestRemoteAddr(r),
-		displayName:          displayName,
-		accountType:          acctType,
-		bodyID:               bodyID,
-		installationID:       installationID,
-		connectionID:         connectionID,
-		deviceConnector:      connectorClaims,
-		botRuntimeCredential: runtimeCredentialClaims,
-		wikiAgentUID:         wikiAgentUID,
-		send:                 make(chan []byte, 256),
+		hub:                       hub,
+		conn:                      conn,
+		uid:                       uid,
+		remoteAddr:                requestRemoteAddr(r),
+		displayName:               displayName,
+		accountType:               acctType,
+		bodyID:                    bodyID,
+		installationID:            installationID,
+		connectionID:              connectionID,
+		authSessionFingerprint:    authSessionFingerprint,
+		hasAuthSessionFingerprint: hasAuthSessionFingerprint,
+		deviceConnector:           connectorClaims,
+		botRuntimeCredential:      runtimeCredentialClaims,
+		wikiAgentUID:              wikiAgentUID,
+		send:                      make(chan []byte, 256),
 	}
 
 	if !hub.registerClient(client) {
@@ -1436,6 +1472,8 @@ func (h *Hub) handleMessage(client *Client, msg *ClientMessage) {
 		h.handleThinToolRPC(client, msg.ThinToolRPC)
 	case msg.ArtifactResult != nil:
 		h.handleArtifactResultReceipt(client, msg.ArtifactResult)
+	case msg.ArtifactWebMcp != nil:
+		h.handleArtifactWebMcp(client, msg.ArtifactWebMcp)
 	case msg.SkillMutationGrant != nil:
 		h.handleSkillMutationGrant(client, msg.SkillMutationGrant)
 	case msg.DeviceGrantRenewal != nil:
@@ -1450,7 +1488,7 @@ func deviceConnectorMessageAllowed(msg *ClientMessage) bool {
 	if msg.DeviceGrantRenewal != nil {
 		return false
 	}
-	if msg.Acc != nil || msg.Login != nil || msg.Sub != nil || msg.Pub != nil || msg.Get != nil || msg.Set != nil || msg.Del != nil || msg.Note != nil || msg.Friend != nil || msg.ArtifactResult != nil || msg.SkillMutationGrant != nil {
+	if msg.Acc != nil || msg.Login != nil || msg.Sub != nil || msg.Pub != nil || msg.Get != nil || msg.Set != nil || msg.Del != nil || msg.Note != nil || msg.Friend != nil || msg.ArtifactResult != nil || msg.ArtifactWebMcp != nil || msg.SkillMutationGrant != nil {
 		return false
 	}
 	actions := 0
@@ -1495,7 +1533,10 @@ func (h *Hub) handleHi(client *Client, displayName string, msg *MsgClientHi) {
 		})
 		return
 	}
-	features := []string{"client_msg_id", "device_rpc", "thin_tool_rpc", "device_grant_renewal.v1", "remote_shell_timeout.v1"}
+	features := []string{"client_msg_id", "device_rpc", "thin_tool_rpc", "device_grant_renewal.v1", "remote_shell_timeout.v1", "artifact_webmcp.v1"}
+	if client.accountType == types.AccountBot && client.deviceConnector == nil {
+		features = append(features, "reply_preview.v1")
+	}
 	params := map[string]interface{}{
 		"ver":   "0.1.0",
 		"build": "catscompany",
@@ -1769,6 +1810,8 @@ func (h *Hub) handlePub(client *Client, msg *MsgClientPub) {
 		}
 	}
 
+	h.betaOps.recordChat(uid, payload, result)
+
 	// Confirm to sender only after an Artifact task turn has reached the Agent queue.
 	h.SendToClient(client, &ServerMessage{
 		Ctrl: &MsgServerCtrl{
@@ -1817,6 +1860,18 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 		})
 		return
 	}
+	replyPreview := firstMetadataString(msg.Metadata, "control") == "reply_preview"
+	if replyPreview && client.accountType != types.AccountBot {
+		h.SendToClient(client, &ServerMessage{Ctrl: &MsgServerCtrl{ID: msg.ID, Topic: topic, Code: 403, Text: "reply preview requires an Agent"}})
+		return
+	}
+	if streamType == "stream_delta" {
+		switch control := firstMetadataString(msg.Metadata, "control"); control {
+		case "stop_task", "followup_task", "task_control_result":
+			h.handleTaskControl(client, msg, topic, streamID, control)
+			return
+		}
+	}
 
 	_, displayContent := normalizeRawContent(msg.Content)
 	delta := normalizeContentText(displayContent)
@@ -1853,6 +1908,11 @@ func (h *Hub) handleStreamPub(client *Client, msg *MsgClientPub, topic string) {
 		}
 
 		if streamType == "stream_cancel" {
+			if replyPreview {
+				h.SendToClient(client, streamDeltaAck(msg.ID, topic, streamID))
+				h.fanoutStreamEvent(uid, topic, streamType, "", msg.Metadata, client)
+				return
+			}
 			targetBotUID, members, code, text := h.authorizeGroupStreamCancel(groupID, uid, msg.Metadata)
 			if code != 0 {
 				h.SendToClient(client, &ServerMessage{
@@ -1954,6 +2014,13 @@ func (h *Hub) fanoutStreamEvent(uid int64, topicID string, streamType string, co
 	if peerUID == 0 {
 		return
 	}
+	if firstMetadataString(streamMetadata, "control") == "reply_preview" {
+		peer, err := h.db.GetUser(peerUID)
+		if err == nil && peer != nil && peer.AccountType == types.AccountHuman {
+			h.SendToUser(peerUID, dataMsg)
+		}
+		return
+	}
 	h.SendToUserExcept(uid, dataMsg, exclude)
 	h.SendToUser(peerUID, dataMsg)
 }
@@ -2031,6 +2098,8 @@ func (h *Hub) handleGroupPub(client *Client, msg *MsgClientPub, topic string, pa
 		}
 	}
 
+	h.betaOps.recordChat(uid, payload, result)
+
 	// Confirm to sender only after an Artifact task turn has reached the Agent queue.
 	h.SendToClient(client, &ServerMessage{
 		Ctrl: &MsgServerCtrl{
@@ -2073,13 +2142,18 @@ func messageRequestFromPub(msg *MsgClientPub) *SendMessageRequest {
 // broadcastToGroup sends a message to all online members of a group.
 // If excludeUID > 0, that user is skipped.
 func (h *Hub) broadcastToGroup(groupID int64, msg *ServerMessage, excludeUID int64) {
+	replyPreview := msg.Data != nil && (msg.Data.Type == "stream_delta" || msg.Data.Type == "stream_cancel") &&
+		firstMetadataString(msg.Data.Metadata, "control") == "reply_preview"
+	if replyPreview && h.isChannelManagedGroup(groupID) {
+		return
+	}
 	members, err := h.db.GetGroupMembers(groupID)
 	if err != nil {
 		log.Printf("broadcastToGroup: failed to get members for group %d: %v", groupID, err)
 		return
 	}
 	for _, m := range members {
-		if m.UserID == excludeUID {
+		if m.UserID == excludeUID || (replyPreview && m.IsBot) {
 			continue
 		}
 		if h.isChannelManagedGroup(groupID) {
@@ -2725,13 +2799,10 @@ func (h *Hub) broadcastToGroupWithMentions(groupID int64, msg *ServerMessage, ex
 				out.Data.ContentBlocks = memberBlocks
 			}
 		}
-		if out != nil && out.Data != nil {
-			if modelText := h.fileAnnotationModelText(senderUID, m.UserID, msg.Data.Topic, msg.Data.Metadata); modelText != "" {
-				if out == msg {
-					out = cloneDataMessageWithMetadata(msg, msg.Data.Metadata)
-				}
-				out.Data.Content, out.Data.ContentBlocks = withGatewayAnnotationAgentDelivery(out.Data.ContentBlocks, out.Data.Content, modelText, out.Data.Type, out.Data.MsgType)
-			}
+		if out != nil && out != msg && out.Data != nil {
+			out.Data.Content, out.Data.ContentBlocks = withFileAnnotationAgentDelivery(
+				out.Data.ContentBlocks, out.Data.Content, out.Data.Metadata, out.Data.Type, out.Data.MsgType,
+			)
 		}
 		if msg != nil && msg.artifactTaskRef != nil && msg.artifactTaskRef.AgentUID == m.UserID {
 			// Never deliver a task-shaped message to its target Agent after the

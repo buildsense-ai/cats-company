@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { fullReplyExcerpt, selectedReplyExcerpt } from './reply-excerpt';
 import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight, Terminal, Brain, BookOpen, FilePen, FolderSearch, Globe, Send, Sparkles, GitFork, MessageSquareText, FileCode2, Maximize2, Minimize2, Pencil, Eye, RotateCcw, Check, CheckCircle2, CircleDot, Circle, Play, Volume2, ImageDown, Image as ImageIcon, Share2 } from 'lucide-react';
 import { Copy, CornerUpLeft, Download, ExternalLink, FileText, MoreHorizontal, Search, X } from './desktop-icons';
 import t from '../i18n';
@@ -27,7 +28,7 @@ import VideoFilePreview from './video-file-preview';
 import ImageViewport from './image-viewport';
 import LoadingState from './loading-state';
 import FileAnnotationCard from './file-annotation-card';
-import { fileAnnotationPreviewFile } from '../utils/file-annotations';
+import { fileAnnotationPreviewFile, normalizeFileAnnotations } from '../utils/file-annotations';
 import '../styles/file-annotations.css';
 import {
   HTML_PREVIEW_SANDBOX,
@@ -452,6 +453,14 @@ function buildMessageCopyText(content, renderedTextContent, richBlocks, parsed) 
   return parts.join('\n\n');
 }
 
+function fileAnnotationEvidenceLabel(block) {
+  if (block.type !== 'image') return '';
+  const { name, screenshot_role: role } = block.payload || {};
+  if (name === 'file-full.jpg' && (!role || role === 'full')) return '完整截图';
+  if (name === 'file-crop.jpg' && (!role || role === 'crop')) return '选区截图';
+  return '';
+}
+
 async function copyTextToClipboard(text) {
   if (!text) return;
   if (navigator.clipboard?.writeText) {
@@ -465,8 +474,45 @@ async function copyTextToClipboard(text) {
   textarea.style.left = '-9999px';
   document.body.appendChild(textarea);
   textarea.select();
-  document.execCommand('copy');
-  document.body.removeChild(textarea);
+  try {
+    if (!document.execCommand('copy')) throw new Error('复制失败');
+  } finally {
+    textarea.remove();
+  }
+}
+
+async function clipboardImagePNG(src) {
+  const url = /^(?:blob:|data:image\/)/i.test(src) ? src : resolveMediaURL(src);
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('图片读取失败');
+  const blob = await response.blob();
+  if (blob.type === 'image/png') return blob;
+
+  const objectURL = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    image.src = objectURL;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canvas.getContext('2d').drawImage(image, 0, 0);
+    return await new Promise((resolve, reject) => canvas.toBlob(png =>
+      png ? resolve(png) : reject(new Error('图片转换失败')), 'image/png'));
+  } finally {
+    URL.revokeObjectURL(objectURL);
+  }
+}
+
+function copyMessageImage(src, caption) {
+  if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+    throw new Error('当前浏览器不支持复制图片');
+  }
+  // Start the write during the click. The image can finish loading afterwards.
+  const png = clipboardImagePNG(src);
+  const formats = { 'image/png': png };
+  if (caption) formats['text/plain'] = new Blob([caption], { type: 'text/plain' });
+  return Promise.all([png, navigator.clipboard.write([new ClipboardItem(formats)])]);
 }
 
 function groupBlocks(messages) {
@@ -1339,12 +1385,25 @@ export function fileAnnotationSourceForPreview(message, payload, topicId = '') {
   return index < 0 ? null : { topic_id: topic, message_id: messageId, attachment_index: index };
 }
 
-function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, questionAnchorKey, onReply, onEdit, onRegenerate, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, onWikiInjection, activeInjection }) {
+function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, onWikiInjection, activeInjection }) {
+  const quotedText = useMemo(() => {
+    if (!replyMessage) return '查看引用的原消息';
+    const blocks = replyMessage.content_blocks || [];
+    const fromBlocks = Array.isArray(blocks) && blocks.filter(block => block?.presentation_role !== 'process')
+      .map(contentBlockCopyText).filter(Boolean).join('\n');
+    const content = replyMessage.content;
+    const parsedContent = typeof content === 'string' && content.trimStart().startsWith('{') ? parseToolInput(content) : content;
+    const raw = fromBlocks || contentBlockCopyText(parsedContent) || (typeof content === 'string' && content) || '附件';
+    if (!shouldRenderMarkdown(raw)) return raw;
+    const template = document.createElement('template');
+    template.innerHTML = renderSafeMarkdown(raw);
+    return template.content.textContent.trim() || raw;
+  }, [replyMessage]);
   const liquidConversation = useLiquidConversation();
   const [replyRevealing, setReplyRevealing] = useState(false);
   const softStream = liquidConversation && !isSelf && Boolean(message._streaming) && !message._stopped
     && !['completed', 'replied', 'cancelled', 'failed'].includes(executionState);
-  const previewMessageFile = useCallback((payload, attachmentType = payload?.type) => {
+  const previewMessageFile = useCallback((payload, attachmentType = payload?.type, startAnnotation = false) => {
     if (trustedArtifactPreviewPayloads.has(payload)) {
       onPreviewFileCallback?.(payload);
       return;
@@ -1352,12 +1411,13 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     // The kind belongs to the enclosing content block (including legacy rich
     // content), not its payload. Preserve it without weakening source checks.
     onPreviewFileCallback?.({ ...fileAnnotationPreviewFile(payload, attachmentType),
+      ...(startAnnotation ? { start_annotation: true } : {}),
       annotation_source: fileAnnotationSourceForPreview(message, payload, annotationTopicId) });
   }, [annotationTopicId, message, onPreviewFileCallback]);
   const onPreviewFile = onPreviewFileCallback ? previewMessageFile : undefined;
   const [copyState, setCopyState] = useState('');
   useEffect(() => {
-    if (!copyState) return undefined;
+    if (!copyState || copyState === 'copying') return undefined;
     const timer = window.setTimeout(() => setCopyState(''), 1500);
     return () => window.clearTimeout(timer);
   }, [copyState]);
@@ -1365,6 +1425,8 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   const [messageActionsOpen, setMessageActionsOpen] = useState(false);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const moreActionsTriggerRef = useRef(null);
+  const replyContentRef = useRef(null);
+  const pointerQuoteRef = useRef(null);
   const moreActionsMenuRef = useRef(null);
   const moreActionsMenuId = `message-more-actions-${useId().replace(/:/g, '')}`;
   const content = message.content;
@@ -1380,11 +1442,21 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     return [];
   }, [effectiveWorkingMessages, storedBlocks]);
   const workingPlanComplete = isPlanComplete(latestWorkingPlan(workingBlocks));
+  const fileAnnotationDoc = useMemo(
+    () => {
+      const doc = normalizeFileAnnotations(message.metadata?.file_annotations);
+      return doc?.annotations.length ? doc : null;
+    },
+    [message.metadata?.file_annotations],
+  );
   const richBlocks = useMemo(() => (
     storedBlocks
       .map((block, index) => ({ ...block, __imageBlockIndex: index }))
       .filter((block) => ['image', 'file', 'audio', 'voice', 'card'].includes(block.type))
   ), [storedBlocks]);
+  const regularRichBlocks = fileAnnotationDoc ? richBlocks.filter(block => !fileAnnotationEvidenceLabel(block)) : richBlocks;
+  const annotationSummaryPrefix = fileAnnotationDoc
+    ? `对文件「${fileAnnotationDoc.source.name}」做了 ${fileAnnotationDoc.annotations.length} 处批注：` : '';
   const storedTextBlocks = useMemo(() => (
     storedBlocks.filter(
       (block) => block.type === 'text'
@@ -1400,14 +1472,16 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
           ? removeRedundantArtifactAnnouncement(block.text, richBlocks)
           : block.text,
       }))
-      .filter((block) => block.text?.trim())
-  ), [artifactsFirst, richBlocks, storedTextBlocks]);
+      .filter((block) => block.text?.trim() && (!annotationSummaryPrefix || !block.text.startsWith(annotationSummaryPrefix)))
+  ), [annotationSummaryPrefix, artifactsFirst, richBlocks, storedTextBlocks]);
   const renderedTextContent = useMemo(() => {
-    if (storedBlocks.length === 0) return content;
+    if (storedBlocks.length === 0) {
+      return annotationSummaryPrefix && typeof content === 'string' && content.startsWith(annotationSummaryPrefix) ? '' : content;
+    }
     return displayTextBlocks
       .map((block) => block.text)
       .join('\n\n');
-  }, [storedBlocks, displayTextBlocks, content]);
+  }, [annotationSummaryPrefix, storedBlocks, displayTextBlocks, content]);
   const hasText = useMemo(() => (
     workingOnly && executionState ? false : typeof renderedTextContent === 'string'
       ? renderedTextContent.trim().length > 0
@@ -1418,7 +1492,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     && !workingOnly
     && !message._streaming
   );
-  const hasFileOnly = !hasText && richBlocks.length > 0 && richBlocks.every(
+  const hasFileOnly = !fileAnnotationDoc && !hasText && richBlocks.length > 0 && richBlocks.every(
     (block) => (block.type === 'file' || block.type === 'audio' || block.type === 'voice')
       && !isInlineVideoFile(block.payload)
       && !isInlineAudioFile(block.payload),
@@ -1429,7 +1503,8 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     if (typeof content === 'object' && content !== null && content.type) {
       return content;
     }
-    if (typeof content === 'string') {
+    // Only an object can carry `type`; skip the throwing parse for plain text.
+    if (typeof content === 'string' && /^[\t\n\r ]*\{/.test(content)) {
       try {
         const obj = JSON.parse(content);
         if (obj && obj.type) return obj;
@@ -1445,9 +1520,13 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   ), [message.created_at]);
   const displayName = senderName || message.from_name || `User ${message.from_uid || ''}`;
   const copyText = useMemo(() => (
-    buildMessageCopyText(content, renderedTextContent, richBlocks, parsed)
-  ), [content, renderedTextContent, richBlocks, parsed]);
-  const hasArtifactFirstSummary = artifactsFirst && richBlocks.length > 0 && hasText;
+    buildMessageCopyText(content, annotationSummaryPrefix ? storedTextBlocks.map(block => block.text).join('\n\n') || content : renderedTextContent, richBlocks, parsed)
+  ), [annotationSummaryPrefix, content, renderedTextContent, richBlocks, parsed, storedTextBlocks]);
+  const singleAttachment = parsed || (richBlocks.length === 1 ? richBlocks[0] : null);
+  const imagePayload = singleAttachment?.payload || singleAttachment;
+  const copyImage = singleAttachment?.type === 'image'
+    || (singleAttachment?.type === 'file' && isImageFile(imagePayload));
+  const hasArtifactFirstSummary = artifactsFirst && regularRichBlocks.length > 0 && hasText;
   const artifactFollowupSections = useMemo(() => {
     // Liquid replies share one presentation queue, including text delivered with files.
     if (liquidConversation) return null;
@@ -1513,33 +1592,58 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   const handleReplyClick = (event) => {
     event.stopPropagation();
     setMoreActionsOpen(false);
-    onReply?.();
+    const body = replyContentRef.current;
+    const selected = pointerQuoteRef.current || selectedReplyExcerpt(body);
+    const excerpt = selected || fullReplyExcerpt(body);
+    const attachmentText = !fileAnnotationDoc && (!hasText || parsed) ? contentBlockCopyText(parsed) || richBlocks.map(contentBlockCopyText).filter(Boolean).join('\n') : '';
+    pointerQuoteRef.current = null;
+    onReply?.(selected?.text || attachmentText || excerpt?.text || copyText, displayName, excerpt);
   };
 
   const handleEditClick = (event) => {
     event.stopPropagation();
     setMoreActionsOpen(false);
-    onEdit?.(message);
+    if (Number(message.reply_to) > 0) {
+      onEdit?.(message, {
+        id: message.reply_to,
+        anchorId: replyMessage?.seq_id || replyMessage?.id || message.reply_to,
+        author: replyMessage?.from_name || '',
+        excerpt: quotedText,
+      });
+    } else onEdit?.(message);
   };
 
   const handleCopyClick = async (event) => {
     event.stopPropagation();
     setMoreActionsOpen(false);
     try {
-      await copyTextToClipboard(copyText);
+      if (copyImage) {
+        const src = imagePayload.url || imagePayload.thumbnail;
+        if (!src) throw new Error('缺少图片地址');
+        setCopyState('copying');
+        await copyMessageImage(src, parsed ? '' : renderedTextContent.trim());
+      } else {
+        await copyTextToClipboard(copyText);
+      }
       setCopyState('copied');
     } catch (e) {
       setCopyState('failed');
     }
   };
 
-  const handleRegenerateClick = async (event) => {
+  const canRememberBrief = onRememberBriefReplies && onRegenerate && !isSelf && !parsed && !message._streaming && !replyStreaming
+    && !message._pending && typeof renderedTextContent === 'string' && Boolean(renderedTextContent.trim());
+  const canResend = onResend && isSelf && !parsed && !message._pending && !message._streaming
+    && typeof renderedTextContent === 'string' && Boolean(renderedTextContent.trim());
+  const repeatLabel = canResend ? '重新发送' : '重新生成';
+  const handleRepeatClick = async (event) => {
     event.stopPropagation();
-    if (!onRegenerate || regenerateState === 'pending') return;
+    if (regenerateState === 'pending') return;
     setMoreActionsOpen(false);
     setRegenerateState('pending');
     try {
-      await onRegenerate(message);
+      if (canResend) await onResend(message, renderedTextContent);
+      else await onRegenerate(message);
       setRegenerateState('done');
     } catch (error) {
       setRegenerateState('failed');
@@ -1617,7 +1721,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     [message],
   );
 
-  if (!replyPending && !hasText && richBlocks.length === 0 && workingBlocks.length === 0 && !workingAnnotationDoc) return null;
+  if (!replyPending && !hasText && richBlocks.length === 0 && workingBlocks.length === 0 && !workingAnnotationDoc && !fileAnnotationDoc) return null;
 
   return (
     <div
@@ -1651,15 +1755,19 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
             </div>
           )}
 
-          {replyMessage && (
-            <div
+          {(replyMessage || Number(message.reply_to) > 0) && (
+            <button type="button"
               className="v3-inline-reply"
-              title={typeof replyMessage.content === 'string' ? replyMessage.content : undefined}
+              title={quotedText}
+              disabled={!onLocateReply}
+              aria-label={replyMessage ? `查看引用的原消息：${quotedText}` : quotedText}
+              onClick={event => {
+                event.stopPropagation();
+                onLocateReply?.(replyMessage?.seq_id || replyMessage?.id || message.reply_to, null, message.reply_to);
+              }}
             >
-              <span>
-                {typeof replyMessage.content === 'string' ? replyMessage.content.slice(0, 80) : '[media]'}
-              </span>
-            </div>
+              {quotedText}
+            </button>
           )}
 
           {!isSelf && (showThinking || executionState || latestMemoryBranches(workingBlocks).length > 0 || workingBlocks.some((item) => item.type === 'wiki_injection' || (item.type === 'tool_pair' && diaryToolView(item)))) && (
@@ -1667,14 +1775,22 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
           )}
 
           {workingAnnotationDoc && <GatewayAnnotationCard doc={workingAnnotationDoc} />}
-          {message?.metadata?.file_annotations && <FileAnnotationCard value={message.metadata.file_annotations} />}
-
-          {(replyPending || hasText || richBlocks.length > 0) && (
-            <div className="v3-message-content">
+          {(fileAnnotationDoc || replyPending || hasText || regularRichBlocks.length > 0) && (
+            <div className="v3-message-content" ref={replyContentRef}>
+              {fileAnnotationDoc && (
+                <FileAnnotationCard doc={fileAnnotationDoc}>
+                  {richBlocks.map(block => {
+                    const label = fileAnnotationEvidenceLabel(block);
+                    return label ? <ImageContent key={block.__imageBlockIndex} payload={block.payload}
+                      evidenceLabel={label} imageGallery={imageGallery} onOpenImage={onOpenImage}
+                      imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} /> : null;
+                  }).filter(Boolean)}
+                </FileAnnotationCard>
+              )}
               {hasArtifactFirstSummary ? (
                 <>
                   <div className="v3-message-deliverables" data-message-part="artifacts">
-                    {richBlocks.map((block, index) => (
+                    {regularRichBlocks.map((block, index) => (
                       <RichContent
                         key={`${block.type}-${index}`}
                         content={block}
@@ -1693,7 +1809,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                 </>
               ) : (
                 <>
-                  {artifactsFirst && richBlocks.map((block, index) => (
+                  {artifactsFirst && regularRichBlocks.map((block, index) => (
                     <RichContent
                       key={`${block.type}-${index}`}
                       content={block}
@@ -1719,7 +1835,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                       {message._streaming && !liquidConversation && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
                     </>
                   )}
-                  {!artifactsFirst && richBlocks.map((block, index) => (
+                  {!artifactsFirst && regularRichBlocks.map((block, index) => (
                     <RichContent
                       key={`${block.type}-${index}`}
                       content={block}
@@ -1744,21 +1860,23 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
             <button
               className={`v3-action-btn${copyState === 'copied' ? ' is-active' : ''}`}
               onClick={handleCopyClick}
-              aria-label={copyState === 'copied' ? '已复制' : t('chat_copy')}
-              title={copyState === 'copied' ? '已复制' : copyState === 'failed' ? '复制失败' : t('chat_copy')}
-              disabled={!copyText}
+              aria-label={copyState === 'copied' ? '已复制' : copyImage ? '复制图片' : t('chat_copy')}
+              title={copyState === 'copied' ? '已复制' : copyState === 'failed' ? '复制失败' : copyImage ? '复制图片' : t('chat_copy')}
+              aria-busy={copyState === 'copying' || undefined}
+              disabled={(!copyText && !copyImage) || copyState === 'copying'}
               type="button"
             >
               {copyState === 'copied'
                 ? <Check size={15} className="cc-copy-success-icon" aria-hidden="true" />
                 : <Copy size={15} />}
             </button>
-            {onRegenerate && (
+            {copyImage && copyState === 'failed' && <span role="status">图片复制失败</span>}
+            {(onRegenerate || canResend) && (
               <button
                 className={`v3-action-btn v3-regenerate-action${regenerateState === 'pending' ? ' is-pending' : ''}${regenerateState === 'done' ? ' is-active' : ''}`}
-                onClick={handleRegenerateClick}
-                aria-label={regenerateState === 'pending' ? '正在重新生成' : '重新生成'}
-                title={regenerateState === 'failed' ? '重新生成失败，请重试' : regenerateState === 'pending' ? '正在重新生成' : '重新生成'}
+                onClick={handleRepeatClick}
+                aria-label={regenerateState === 'pending' ? '正在' + repeatLabel : repeatLabel}
+                title={regenerateState === 'failed' ? repeatLabel + '失败，请重试' : regenerateState === 'pending' ? '正在' + repeatLabel : repeatLabel}
                 disabled={regenerateState === 'pending'}
                 type="button"
               >
@@ -1768,6 +1886,9 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
             {!onEdit && onReply && (
               <button
                 className="v3-action-btn v3-reply-action"
+                onPointerDown={() => { pointerQuoteRef.current = selectedReplyExcerpt(replyContentRef.current); }}
+                onPointerCancel={() => { pointerQuoteRef.current = null; }}
+                onKeyDown={() => { pointerQuoteRef.current = null; }}
                 onClick={handleReplyClick}
                 aria-label={t('chat_reply')}
                 title={t('chat_reply')}
@@ -1787,7 +1908,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                 <Pencil size={14} />
               </button>
             )}
-            {(onCreateConversationShare || onCreateConversationFork) && (
+            {(canRememberBrief || onCreateConversationShare || onCreateConversationFork) && (
               <div className="v3-message-more-actions">
                 <button
                   ref={moreActionsTriggerRef}
@@ -1821,6 +1942,11 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                       items[next]?.focus();
                     }}
                   >
+                    {canRememberBrief && <button type="button" role="menuitem" onClick={() => {
+                      setMoreActionsOpen(false);
+                      moreActionsTriggerRef.current?.focus();
+                      onRememberBriefReplies(message);
+                    }}><Bookmark size={15} aria-hidden="true" />以后默认简短回复…</button>}
                     {onCreateConversationShare && <button
                       type="button"
                       role="menuitem"
@@ -1859,7 +1985,8 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   );
 }
 
-const ChatMessage = memo(ChatMessageComponent, (prevProps, nextProps) => {
+// Exported so the timeline's render-budget test exercises the real comparator.
+export function chatMessagePropsEqual(prevProps, nextProps) {
   return prevProps.message === nextProps.message &&
     prevProps.workingMessages === nextProps.workingMessages &&
     prevProps.workingOnly === nextProps.workingOnly &&
@@ -1872,9 +1999,12 @@ const ChatMessage = memo(ChatMessageComponent, (prevProps, nextProps) => {
     prevProps.senderIsBot === nextProps.senderIsBot &&
     prevProps.mentionDisplayNames === nextProps.mentionDisplayNames &&
     prevProps.replyMessage === nextProps.replyMessage &&
+    prevProps.onLocateReply === nextProps.onLocateReply &&
     prevProps.questionAnchorKey === nextProps.questionAnchorKey &&
     prevProps.onEdit === nextProps.onEdit &&
     prevProps.onRegenerate === nextProps.onRegenerate &&
+    prevProps.onResend === nextProps.onResend &&
+    prevProps.onRememberBriefReplies === nextProps.onRememberBriefReplies &&
     prevProps.onCreateConversationShare === nextProps.onCreateConversationShare &&
     prevProps.onCreateConversationFork === nextProps.onCreateConversationFork &&
     prevProps.conversationForkDisabled === nextProps.conversationForkDisabled &&
@@ -1895,7 +2025,9 @@ const ChatMessage = memo(ChatMessageComponent, (prevProps, nextProps) => {
     prevProps.knownArtifacts === nextProps.knownArtifacts &&
     prevProps.imageGallery === nextProps.imageGallery &&
     prevProps.onOpenImage === nextProps.onOpenImage;
-});
+}
+
+const ChatMessage = memo(ChatMessageComponent, chatMessagePropsEqual);
 
 export default ChatMessage;
 
@@ -2280,7 +2412,7 @@ function RichContent({ content, onPreviewFile, activePreviewFile, imageGallery =
     case 'audio':
     case 'voice':
       return <FileContent payload={content.payload}
-        onPreviewFile={onPreviewFile ? (payload) => onPreviewFile(payload, content.type) : undefined}
+        onPreviewFile={onPreviewFile ? (payload, _type, startAnnotation) => onPreviewFile(payload, content.type, startAnnotation) : undefined}
         activePreviewFile={activePreviewFile} />;
     case 'link_preview':
       return <LinkPreviewContent payload={content.payload} />;
@@ -2291,7 +2423,7 @@ function RichContent({ content, onPreviewFile, activePreviewFile, imageGallery =
   }
 }
 
-function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '', onPreviewFile }) {
+function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '', onPreviewFile, evidenceLabel }) {
   const [expanded, setExpanded] = useState(false);
   const previewRef = useRef(null);
   const triggerRef = useRef(null);
@@ -2353,39 +2485,10 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
   const annotateAction = onPreviewFile && payload.url ? (
     <button className="v3-artifact-action v3-file-annotate-action" type="button"
       aria-label={`批注图片 ${payload.name || ''}`.trim()}
-      onClick={(event) => { event.stopPropagation(); onPreviewFile({ ...payload, type: 'image' }); }}>
+      onClick={(event) => { event.stopPropagation(); onPreviewFile(payload, 'image', true); }}>
       <Pencil size={15} /><span>批注</span>
     </button>
   ) : null;
-
-  if (galleryMode) {
-    return (
-      <div className="oc-rich-image">
-        <button
-          aria-label={`预览图片 ${payload.name || ''}`.trim()}
-          className="oc-rich-image-trigger"
-          onClick={openPreview}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            event.preventDefault();
-            openPreview();
-          }}
-          ref={triggerRef}
-          type="button"
-        >
-          <img
-            src={resolveMediaURL(src)}
-            alt={payload.name || 'image'}
-            className="oc-rich-image-thumb"
-            draggable={canDragChatAttachment({ type: 'image', payload })}
-            onDragStart={(event) => writeChatAttachmentDrag(event.dataTransfer, { type: 'image', payload })}
-            onDragEnd={clearChatAttachmentDrag}
-          />
-        </button>
-        {annotateAction}
-      </div>
-    );
-  }
 
   const preview = expanded ? createPortal(
     <div
@@ -2427,10 +2530,10 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
     document.body,
   ) : null;
   return (
-    <div className="oc-rich-image">
+    <div className={evidenceLabel ? 'v3-file-annotation-evidence-item' : 'oc-rich-image'}>
       <button
-        aria-label={`预览图片 ${payload.name || ''}`.trim()}
-        className="oc-rich-image-trigger"
+        aria-label={evidenceLabel ? `预览${evidenceLabel}` : `预览图片 ${payload.name || ''}`.trim()}
+        className={evidenceLabel ? 'v3-file-annotation-evidence-button' : 'oc-rich-image-trigger'}
         onClick={openPreview}
         onKeyDown={(event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -2441,13 +2544,14 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
         type="button"
       >
         <img
-          src={resolveMediaURL(src)}
-          alt={payload.name || 'image'}
+          src={resolveMediaURL(evidenceLabel ? payload.thumbnail || src : src)}
+          alt={evidenceLabel ? '' : payload.name || 'image'}
           className="oc-rich-image-thumb"
           draggable={canDragChatAttachment({ type: 'image', payload })}
           onDragStart={(event) => writeChatAttachmentDrag(event.dataTransfer, { type: 'image', payload })}
           onDragEnd={clearChatAttachmentDrag}
         />
+        {evidenceLabel && <span>{evidenceLabel}</span>}
       </button>
       {annotateAction}
       {preview}
@@ -2673,6 +2777,19 @@ export function isWebKitPdfPreview() {
   const ua = navigator.userAgent || '';
   return /AppleWebKit/.test(ua) && /Safari/.test(ua)
     && !/(Chrome|Chromium|Edg|OPR|OPiOS|CriOS|FxiOS|Firefox|SamsungBrowser)/.test(ua);
+}
+
+function fitPdfPreviewURL(url) {
+  const [fileURL, fragment] = url.split('#', 2);
+  const controls = new URLSearchParams(fragment);
+  controls.delete('zoom');
+  controls.delete('view');
+  if (typeof navigator !== 'undefined' && /Firefox\//.test(navigator.userAgent)) {
+    controls.set('zoom', 'page-fit');
+  } else {
+    controls.set('view', 'Fit');
+  }
+  return `${fileURL}#${controls}`;
 }
 
 export function previewFileDescriptor(payload) {
@@ -2908,7 +3025,7 @@ function VideoContent({ payload, onPreviewFile, activePreviewFile }) {
       {onPreviewFile && (
         <button className="v3-artifact-action v3-file-annotate-action" type="button"
           aria-label={`批注视频 ${payload.name || ''}`.trim()}
-          onClick={(event) => { event.stopPropagation(); onPreviewFile(payload); }}>
+          onClick={(event) => { event.stopPropagation(); onPreviewFile(payload, 'file', true); }}>
           <Pencil size={15} /><span>批注</span>
         </button>
       )}
@@ -3126,6 +3243,7 @@ export function FilePreviewPanel({
   onBack,
   onClose,
   backgroundRef,
+  onBeforeLeave,
   onRemoteArtifactFrameChange,
   pendingRemoteArtifactFile,
   onRemoteArtifactRefreshReady,
@@ -3136,11 +3254,14 @@ export function FilePreviewPanel({
   allowWorkspaceFullscreen = false,
   annotationApi,
   onFileAnnotationSent,
+  onFileAnnotationDraftSummaryChange,
+  fileAnnotationSendInChat = false,
   onOfficeSave,
   onOfficeSync,
 }) {
   const [fileAnnotationMode, setFileAnnotationMode] = useState(false);
   const fileContentRef = useRef(null);
+  const annotationToolbarRef = useRef(null);
   const [preview, setPreview] = useState(false);
   const [textContent, setTextContent] = useState(null);
   const [binaryContent, setBinaryContent] = useState(null);
@@ -3195,6 +3316,7 @@ export function FilePreviewPanel({
   const isOffice = descriptor?.isOffice || false;
   const officeFamily = descriptor?.officeFamily || '';
   const isRemoteArtifact = descriptor?.isRemoteArtifact || false;
+  const canAnnotateFile = Boolean(file?.annotation_source && !file.office_version_unsynced && annotationApi && !isRemoteArtifact);
   const shareType = isPdf ? 'PDF' : isHtml ? 'HTML' : isMarkdown ? 'Markdown' : '文件';
   const meta = descriptor?.meta || artifactMeta(file || {});
   const sizeStr = descriptor?.sizeStr || '';
@@ -3525,16 +3647,24 @@ export function FilePreviewPanel({
     };
   }, [preview]);
 
+  const requestPreviewClose = useCallback(() => {
+    const result = onBeforeLeave?.();
+    if (result === false) return;
+    if (result?.then) return result.then(confirmed => { if (confirmed) onClose?.(); });
+    return onClose?.();
+  }, [onBeforeLeave, onClose]);
+
   useEffect(() => {
     if (!preview) return undefined;
     const handleKeyDown = (event) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (document.activeElement?.closest('[role="alertdialog"]')) return;
       event.preventDefault();
-      onClose?.();
+      requestPreviewClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, preview]);
+  }, [preview, requestPreviewClose]);
 
   useEffect(() => {
     if (!preview || !shouldUseSheetMode) return undefined;
@@ -3553,6 +3683,7 @@ export function FilePreviewPanel({
 
     const handleKeyDown = (event) => {
       if (event.key !== 'Tab') return;
+      if (document.activeElement?.closest('[role="alertdialog"]')) return;
       const focusable = Array.from(panelRef.current?.querySelectorAll(FOCUSABLE_SELECTOR) || []);
       const firstFocusable = focusable[0];
       const lastFocusable = focusable[focusable.length - 1];
@@ -3602,6 +3733,13 @@ export function FilePreviewPanel({
 
   const startDismiss = () => {
     if (isDismissing) return;
+    const allowed = onBeforeLeave?.();
+    if (allowed === false || allowed?.then) {
+      dragStateRef.current.offset = 0;
+      setDragOffset(0);
+      if (allowed?.then) void allowed.then(confirmed => { if (confirmed) finishDismiss(); });
+      return;
+    }
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       finishDismiss();
       return;
@@ -3694,12 +3832,12 @@ export function FilePreviewPanel({
         className={`v3-file-preview-backdrop ${isDismissing ? 'is-dismissing' : ''}`}
         type="button"
         aria-label="关闭文件预览"
-        onClick={onClose}
+        onClick={requestPreviewClose}
         style={{ '--v3-preview-backdrop-opacity': backdropOpacity }}
       />
       <aside
         ref={panelRef}
-        className={`v3-file-preview-panel ${fileAnnotationMode ? 'is-file-annotating' : ''} ${dragStateRef.current.active ? 'is-dragging' : ''} ${isDismissing ? 'is-dismissing' : ''} ${isHtml || isImage || isPdf || isSpreadsheet ? 'wide' : ''}`}
+        className={`v3-file-preview-panel ${fileAnnotationMode ? 'is-file-annotating' : ''} ${isPdf ? 'is-pdf-preview' : ''} ${dragStateRef.current.active ? 'is-dragging' : ''} ${isDismissing ? 'is-dismissing' : ''} ${isHtml || isImage || isPdf || isSpreadsheet ? 'wide' : ''}`}
         role={shouldUseSheetMode ? 'dialog' : undefined}
         aria-modal={shouldUseSheetMode || undefined}
         aria-label="文件预览"
@@ -3728,7 +3866,11 @@ export function FilePreviewPanel({
                 type="button"
                 aria-label="返回云文件"
                 title="返回云文件"
-                onClick={onBack}
+                onClick={() => {
+                  const allowed = onBeforeLeave?.();
+                  if (allowed?.then) return allowed.then(confirmed => { if (confirmed) onBack(); });
+                  if (allowed !== false) onBack();
+                }}
               >
                 <ArrowLeft size={18} />
               </button>
@@ -3740,6 +3882,7 @@ export function FilePreviewPanel({
             </div>
           </div>
           <div className="v3-file-preview-actions">
+            <div ref={annotationToolbarRef} className="v3-file-annotation-actions" />
             {canWorkspaceFullscreen && (
               <button className="cc-workspace-fullscreen-action" type="button"
                 aria-label={workspaceFullscreen ? `还原${workspaceFullscreenLabel}视图` : `全屏查看${workspaceFullscreenLabel}`}
@@ -3781,7 +3924,7 @@ export function FilePreviewPanel({
                 <ExternalLink size={18} />
               </a>
             )}
-            <button ref={closeButtonRef} aria-label="关闭预览" onClick={onClose} type="button">
+            <button ref={closeButtonRef} aria-label="关闭预览" onClick={requestPreviewClose} type="button">
               <X size={18} />
             </button>
           </div>
@@ -3857,6 +4000,7 @@ export function FilePreviewPanel({
             ) : (
               <div className="v3-file-preview-image">
                 <ImageViewport
+                  key={url}
                   src={fetchableMediaURL(url)}
                   alt={file.name || '图片预览'}
                   annotation={fileAnnotationMode}
@@ -3864,6 +4008,7 @@ export function FilePreviewPanel({
                   // editor and the chat-image capture flow look it up by this marker.
                   annotationSurface="image"
                   wheelZoom
+                  compactToolbar
                   onError={() => setImageError(true)}
                 />
               </div>
@@ -3872,10 +4017,10 @@ export function FilePreviewPanel({
             <VideoFilePreview key={url} src={fetchableMediaURL(url)}
               label={file.name || '视频预览'} annotating={fileAnnotationMode} />
           ) : isPdf ? (
-            shouldUseSheetMode || fileAnnotationMode || isWebKitPdfPreview() ? (
-              <MobilePdfPreview url={fetchableMediaURL(url)} annotationMode={fileAnnotationMode} />
+            canAnnotateFile || shouldUseSheetMode || isWebKitPdfPreview() ? (
+              <MobilePdfPreview key={url} url={fetchableMediaURL(url)} annotationMode={fileAnnotationMode} />
             ) : (
-              <iframe src={url} className="v3-file-preview-frame" title="PDF Preview" />
+              <iframe src={fitPdfPreviewURL(url)} className="v3-file-preview-frame" title="PDF Preview" />
             )
           ) : isOffice && officeFamily === 'docx' ? (
             <WordPreview
@@ -3905,7 +4050,7 @@ export function FilePreviewPanel({
           ) : isHtml ? (
             <HTMLFilePreview key={descriptor.key} html={textContent || ''}
               annotationMode={fileAnnotationMode}
-              annotatable={Boolean(file.annotation_source && !file.office_version_unsynced && annotationApi)} />
+              annotatable={canAnnotateFile} />
           ) : isMarkdown ? (
             <iframe
               className="v3-file-preview-frame"
@@ -3920,20 +4065,24 @@ export function FilePreviewPanel({
             <pre className="v3-file-preview-text" data-file-annotation-text="" data-file-annotation-surface="text">{textContent || '暂无可预览内容。'}</pre>
           )}
         </div>
-        {file.annotation_source && !file.office_version_unsynced && annotationApi && !isRemoteArtifact && (
+        {canAnnotateFile && (
           <FileAnnotationEditor
             key={`${file.annotation_source.topic_id}:${file.annotation_source.message_id}:${file.annotation_source.attachment_index}`}
             file={file}
             source={file.annotation_source}
             kind={isImage ? 'image' : isVideo ? 'video' : isPdf ? 'pdf' : isHtml ? 'html' : isSpreadsheet ? 'cells' : 'text'}
             contentRef={fileContentRef}
+            toolbarRef={annotationToolbarRef}
+            startInRegion={file.annotation_request || file.start_annotation === true}
             api={annotationApi}
             onModeChange={setFileAnnotationMode}
             onSent={onFileAnnotationSent}
+            onDraftSummaryChange={onFileAnnotationDraftSummaryChange}
+            sendInChat={fileAnnotationSendInChat && !shouldUseSheetMode}
           />
         )}
         <div className="v3-file-preview-mobile-actions">
-          <button type="button" onClick={onClose}>
+          <button type="button" onClick={requestPreviewClose}>
             <X size={17} />
             <span>关闭预览</span>
           </button>

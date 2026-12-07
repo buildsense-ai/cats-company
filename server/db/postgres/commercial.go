@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
 )
 
@@ -598,6 +599,10 @@ func (a *Adapter) GrantCommercialQuota(grant *types.CommercialQuotaGrant) (*type
 }
 
 func (a *Adapter) RedeemCommercialInvite(uid int64, code string) (*types.CommercialSummary, error) {
+	return a.redeemCommercialInvite(uid, code, time.Now)
+}
+
+func (a *Adapter) redeemCommercialInvite(uid int64, code string, clock func() time.Time) (*types.CommercialSummary, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	if uid <= 0 || code == "" {
 		return nil, fmt.Errorf("invalid invite redemption")
@@ -653,7 +658,7 @@ func (a *Adapter) RedeemCommercialInvite(uid int64, code string) (*types.Commerc
 	if inviteState != 0 || planState != 0 {
 		return nil, fmt.Errorf("invite code is disabled")
 	}
-	if expiresAt.Valid && time.Now().After(expiresAt.Time) {
+	if expiresAt.Valid && clock().After(expiresAt.Time) {
 		return nil, fmt.Errorf("invite code has expired")
 	}
 	if redeemedCount >= maxRedemptions {
@@ -693,12 +698,12 @@ func (a *Adapter) RedeemCommercialInvite(uid int64, code string) (*types.Commerc
 		return nil, fmt.Errorf("invite code already redeemed")
 	}
 
-	if err := validateNoOpenCommercialOfficialOrder(tx, uid, time.Now().UTC()); err != nil {
+	if err := validateNoOpenCommercialOfficialOrder(tx, uid, clock().UTC()); err != nil {
 		return nil, err
 	}
 	// The open-order check holds the account's tier lock. Take the redemption
 	// time after acquiring it so a concurrent paid activation is visible.
-	startsAt := time.Now().UTC().Truncate(time.Microsecond)
+	startsAt := clock().UTC().Truncate(time.Microsecond)
 	// A credit invite keeps its own gift and worker alongside a paid package,
 	// but must not leave a monthly grant to be claimed after that package ends.
 	// 老式（CNY/token）邀请保持原有语义不变：它没有自己的 credit 面额，兑换就是换套餐，
@@ -726,12 +731,13 @@ func (a *Adapter) RedeemCommercialInvite(uid int64, code string) (*types.Commerc
 	// entitlement carries no expiry. Cloud worker credits keep the plan's derived
 	// window, so a redemption still cannot hand out a machine that never expires.
 	//
-	// A snapshot invite is the package's own term: the finite entitlement ends
-	// exactly when the worker-derived window ends (30 days for a monthly credit
-	// package), so the points it includes cannot outlive the term that included
-	// them — and that window is what the monthly reconciler reads.
+	// A public credit invite delivers one natural month from redemption. Its
+	// point allowance and any included worker entitlement share that deadline.
 	workerExpires := (*time.Time)(nil)
-	if durationDays != -1 {
+	if finiteCreditPackage {
+		expiry := store.ModelCreditMonthlyBoundary(startsAt, 1)
+		workerExpires = &expiry
+	} else if durationDays != -1 {
 		expiry := startsAt.AddDate(0, 0, durationDays)
 		workerExpires = &expiry
 	}
@@ -855,9 +861,19 @@ func activePaidCommercialEntitlement(tx *sql.Tx, uid int64, now time.Time) (bool
 	return active, nil
 }
 
+const commercialEntitlementColumns = `e.id, e.uid, e.plan_id, p.slug AS plan_slug, p.name AS plan_name,
+	e.source, e.source_ref, e.state, e.starts_at, e.expires_at, e.created_at, e.updated_at,
+	r.term_ends_at AS invite_monthly_expires_at`
+
+const commercialEntitlementFrom = `commercial_entitlements e
+	JOIN commercial_plans p ON p.id = e.plan_id
+	LEFT JOIN commercial_invite_monthly_repairs r ON r.entitlement_id = e.id AND e.source = 'invite' AND e.expires_at IS NULL`
+
+const commercialEntitlementSelect = "SELECT " + commercialEntitlementColumns + " FROM " + commercialEntitlementFrom
+
 func scanCommercialEntitlement(rows *sql.Rows) (*types.CommercialEntitlement, error) {
 	var item types.CommercialEntitlement
-	var expiresAt sql.NullTime
+	var expiresAt, inviteMonthlyExpiresAt sql.NullTime
 	if err := rows.Scan(
 		&item.ID,
 		&item.UID,
@@ -871,10 +887,12 @@ func scanCommercialEntitlement(rows *sql.Rows) (*types.CommercialEntitlement, er
 		&expiresAt,
 		&item.CreatedAt,
 		&item.UpdatedAt,
+		&inviteMonthlyExpiresAt,
 	); err != nil {
 		return nil, err
 	}
 	item.ExpiresAt = nullableTime(expiresAt)
+	item.InviteMonthlyExpiresAt = nullableTime(inviteMonthlyExpiresAt)
 	return &item, nil
 }
 
@@ -940,10 +958,7 @@ func (a *Adapter) GetCommercialSummary(uid int64) (*types.CommercialSummary, err
 	if err != nil {
 		return nil, err
 	}
-	entitlementRows, err := a.db.Query(`
-		SELECT e.id, e.uid, e.plan_id, p.slug, p.name, e.source, e.source_ref, e.state, e.starts_at, e.expires_at, e.created_at, e.updated_at
-		FROM commercial_entitlements e
-		JOIN commercial_plans p ON p.id = e.plan_id
+	entitlementRows, err := a.db.Query(commercialEntitlementSelect+`
 		WHERE e.uid = $1 AND e.state = 'active' AND e.starts_at <= CURRENT_TIMESTAMP
 		  AND (e.expires_at IS NULL OR e.expires_at > CURRENT_TIMESTAMP)
 		ORDER BY e.expires_at NULLS LAST, e.id DESC`, uid)

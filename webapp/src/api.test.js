@@ -336,62 +336,121 @@ describe('WebSocket connection recovery', () => {
     expect(await api.pushSubscriptionIDForEndpoint(`${endpoint}-other`)).not.toBe(first);
   });
 
-  test('includes the authoritative target agent in stream cancel metadata', async () => {
+  const taskTarget = { topic: 'grp_80', source_uid: 42, run_id: 'run-a' };
+
+  function startTaskControl(action = 'stop_task', options) {
     api.connectWS(vi.fn());
     const socket = MockWebSocket.instances[0];
     socket.open();
+    const request = api.wsSendTaskControl(taskTarget, action, options);
+    const { pub } = JSON.parse(socket.send.mock.calls.at(-1)[0]);
+    const receive = (message) => socket.onmessage({ data: JSON.stringify(message) });
+    const receipt = (result, overrides) => receive({ data: { topic: taskTarget.topic, from: 'usr42', metadata: {
+      stream_event: 'task_control', control: 'task_control_result', stream_id: pub.metadata.stream_id,
+      run_id: taskTarget.run_id, result, ...overrides,
+    } } });
+    const ack = (code = 202, params) => receive({ ctrl: { id: pub.id, code, params: {
+      task_control: 'task-control.v1', stream_id: pub.metadata.stream_id, ...params,
+    } } });
+    return { socket, request, pub, receive, receipt, ack };
+  }
 
-    const request = api.wsSendStreamCancel('grp_80', 42);
-
-    const envelope = JSON.parse(socket.send.mock.calls.at(-1)[0]);
-    expect(envelope.pub).toMatchObject({
-      topic: 'grp_80',
-      type: 'stream_cancel',
-      metadata: {
-        stream_event: 'cancel',
-        control: 'interrupt',
-        target_bot_uid: 42,
-      },
-    });
+  test('legacy stop dispatch still waits for a matching terminal status without an Agent receipt', async () => {
+    const onAccepted = vi.fn();
+    const { request, ack, receive, socket } = startTaskControl('stop_task', { onAccepted });
     const settled = vi.fn();
     request.then(settled);
-    await Promise.resolve();
+    const sentCount = socket.send.mock.calls.length;
+    ack(202, { stop_transport: 'stream_cancel' });
+    const status = { topic_id: 'grp_80', source_uid: 42, run_id: 'run-a', state: 'cancelled' };
+    receive({ task_status: { ...status, topic_id: 'grp_81' } });
+    receive({ task_status: { ...status, run_id: 'run-b' } });
+    receive({ task_status: { ...status, source_uid: 43 } });
+    await vi.advanceTimersByTimeAsync(12_000);
     expect(settled).not.toHaveBeenCalled();
-    socket.onmessage({ data: JSON.stringify({ ctrl: { id: envelope.pub.id, code: 200 } }) });
-    await expect(request).resolves.toBe(envelope.pub.id);
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(socket.send).toHaveBeenCalledTimes(sentCount);
+    receive({ task_status: status });
+    await expect(request).resolves.toBe('cancelled');
   });
 
-  test('stop never falls back to sending an ordinary chat message while disconnected', async () => {
-    const sendMessage = vi.spyOn(api.api, 'sendMessage').mockResolvedValue({});
-    await expect(api.wsSendStreamCancel('p2p_7_42', 42)).rejects.toThrow(/连接/);
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
-
-  test('stop rejects a server refusal instead of reporting success', async () => {
-    api.connectWS(vi.fn());
-    const socket = MockWebSocket.instances[0];
-    socket.open();
-    const request = api.wsSendStreamCancel('grp_80', 42);
-    const rejected = expect(request).rejects.toMatchObject({ status: 403 });
-    const { pub } = JSON.parse(socket.send.mock.calls.at(-1)[0]);
-    socket.onmessage({ data: JSON.stringify({ ctrl: { id: pub.id, code: 403, text: 'not permitted' } }) });
+  test('legacy stop reports an unconfirmed exit if only the dispatch is acknowledged', async () => {
+    const { request, ack } = startTaskControl();
+    const rejected = expect(request).rejects.toThrow(/尚未确认 Agent 已停止/);
+    ack(202, { stop_transport: 'stream_cancel' });
+    await vi.advanceTimersByTimeAsync(30_000);
     await rejected;
   });
 
-  test('stop rejects an acknowledgement timeout', async () => {
-    api.connectWS(vi.fn());
-    MockWebSocket.instances[0].open();
-    const request = api.wsSendStreamCancel('p2p_7_42', 42);
-    const rejected = expect(request).rejects.toThrow(/超时/);
+  test('stop waits for a terminal event for the requested topic, Agent and run', async () => {
+    const onAccepted = vi.fn();
+    const { request, pub, ack, receipt, receive } = startTaskControl('stop_task', { onAccepted });
+    expect(pub).toMatchObject({ topic: 'grp_80', type: 'stream_delta', content: '',
+      metadata: { control: 'stop_task', target_bot_uid: 42, run_id: 'run-a' } });
+    const settled = vi.fn();
+    request.then(settled);
+    ack();
+    receipt('accepted', { stream_id: 'unrelated' });
+    expect(onAccepted).not.toHaveBeenCalled();
+    receipt('accepted');
+    expect(onAccepted).toHaveBeenCalledTimes(1);
+    const status = { topic_id: 'grp_80', source_uid: 42, run_id: 'run-a', state: 'cancelled' };
+    receive({ task_status: { ...status, run_id: 'run-b' } });
+    receive({ task_status: { ...status, source_uid: 43 } });
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    receive({ task_status: status });
+    await expect(request).resolves.toBe('cancelled');
+  });
+
+  test('follow-up sends only a transient control and waits for consumption', async () => {
+    const { request, pub, ack, receipt } = startTaskControl('followup_task', { text: '限定本轮范围' });
+    expect(pub).toMatchObject({ content: '', metadata: { control: 'followup_task', followup_text: '限定本轮范围' } });
+    ack();
+    receipt('accepted');
+    receipt('consumed');
+    await expect(request).resolves.toBe('consumed');
+  });
+
+  test('follow-up expires without turning into an ordinary message', async () => {
+    const sendMessage = vi.spyOn(api.api, 'sendMessage').mockResolvedValue({});
+    const { request, ack, receipt } = startTaskControl('followup_task', { text: '补充' });
+    const rejected = expect(request).rejects.toThrow(/结束/);
+    ack();
+    receipt('accepted');
+    receipt('expired');
+    await rejected;
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  test.each([[403, /无权/], [409, /已结束/], [501, /Agent 版本/], [200, /服务端版本/]])(
+    'reports dispatch refusal %d', async (code, expected) => {
+      const { request, ack } = startTaskControl();
+      const rejected = expect(request).rejects.toThrow(expected);
+      ack(code);
+      await rejected;
+    },
+  );
+
+  test('stop reports an unconfirmed exit after Agent acceptance', async () => {
+    const { request, ack, receipt } = startTaskControl();
+    const rejected = expect(request).rejects.toThrow(/尚未确认退出/);
+    ack();
+    receipt('accepted');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await rejected;
+  });
+
+  test('stop reports missing Agent acknowledgement', async () => {
+    const { request, ack } = startTaskControl();
+    const rejected = expect(request).rejects.toThrow(/尚未收到 Agent/);
+    ack();
     await vi.advanceTimersByTimeAsync(10_000);
     await rejected;
   });
 
-  test('stop rejects a disconnect before acknowledgement', async () => {
-    api.connectWS(vi.fn());
-    const socket = MockWebSocket.instances[0];
-    socket.open();
-    const request = api.wsSendStreamCancel('p2p_7_42', 42);
+  test('stop reports a disconnect while awaiting the Agent', async () => {
+    const { request, socket } = startTaskControl();
     const rejected = expect(request).rejects.toThrow(/连接/);
     socket.serverClose();
     await rejected;

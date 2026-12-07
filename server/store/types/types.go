@@ -125,10 +125,10 @@ type CommercialPlan struct {
 // CommercialOrder is an immutable purchase snapshot plus its payment and
 // fulfillment state. Provider secrets and raw callback bodies are never stored.
 type CommercialOrder struct {
-	ID                int64              `json:"id"`
-	OrderNo           string             `json:"order_no"`
-	UID               int64              `json:"uid"`
-	PlanID            int64              `json:"plan_id"`
+	ID      int64  `json:"id"`
+	OrderNo string `json:"order_no"`
+	UID     int64  `json:"uid"`
+	PlanID  int64  `json:"plan_id"`
 	// Kind is "plan" for a package and "credit_topup" for a standalone credit
 	// purchase. A top-up carries plan_id = 0: there is no product row, and the
 	// amount plus the unit snapshot on the order are the whole contract.
@@ -164,6 +164,8 @@ type CommercialOrder struct {
 	// It is the amount fulfilment grants and the only amount a refund may
 	// reverse, so editing the plan afterwards cannot change a sold order.
 	PlanModelCreditUnits int64 `json:"plan_model_credit_units,omitempty"`
+	// PlanTierSnapshot is nil for orders created before tier snapshots.
+	PlanTierSnapshot *int `json:"-"`
 }
 
 // CommercialOrderKindPlan is the historical product: a commercial package.
@@ -285,6 +287,9 @@ type CommercialEntitlement struct {
 	State     string     `json:"state"`
 	StartsAt  time.Time  `json:"starts_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// InviteMonthlyExpiresAt is the separately audited first-term deadline for
+	// a historical invite. ExpiresAt remains the deadline for the original access.
+	InviteMonthlyExpiresAt *time.Time `json:"invite_monthly_expires_at,omitempty"`
 	// PeriodAnchorAt is populated by the operations snapshot for credit renewals.
 	PeriodAnchorAt *time.Time `json:"period_anchor_at,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`

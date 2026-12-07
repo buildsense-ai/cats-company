@@ -715,6 +715,62 @@ html[data-theme='liquid'] .cc-settings-secondary-surface .oc-btn-primary {
   display: contents;
 }
 
+.oc-referrals-panel,
+.oc-referrals-trial,
+.oc-referrals-codes {
+  display: grid;
+  gap: 10px;
+}
+
+.oc-referrals-panel {
+  margin-bottom: 16px;
+}
+
+.oc-referrals-panel :is(p, h4, ul) {
+  margin: 0;
+}
+
+.oc-referrals-trial,
+.oc-referrals-codes > li {
+  padding: 12px;
+  border: 1px solid var(--cc-border);
+  border-radius: 12px;
+  background: var(--cc-panel);
+}
+
+.oc-referrals-trial > button {
+  justify-self: start;
+}
+
+.oc-referrals-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oc-referrals-codes {
+  padding: 0;
+  list-style: none;
+}
+
+.oc-referrals-code-details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.oc-referrals-code-details code {
+  color: var(--cc-text);
+  font-weight: var(--cc-font-weight-semibold);
+  user-select: all;
+}
+
+.oc-referrals-codes .oc-auth-input {
+  width: 100%;
+  margin-top: 8px;
+}
+
 @media (max-width: 768px) {
   /* Mobile secondary-surface scale: readable copy, compact containers, and
      one predictable touch rhythm across settings, pickers, and account views. */
@@ -881,11 +937,16 @@ html[data-theme='liquid'] .cc-settings-secondary-surface .oc-btn-primary {
     display: none;
   }
 
+  .oc-referrals-entry {
+    display: none;
+  }
+
   .oc-profile-editor-modal[data-mobile-pane='home'] .oc-profile-mobile-home,
   .oc-profile-editor-modal[data-mobile-pane='profile'] .oc-profile-mobile-pane-profile,
   .oc-profile-editor-modal[data-mobile-pane='account'] .oc-profile-mobile-pane-account,
   .oc-profile-editor-modal[data-mobile-pane='appearance'] .oc-profile-mobile-pane-appearance,
   .oc-profile-editor-modal[data-mobile-pane='notifications'] .oc-profile-mobile-pane-notifications,
+  .oc-profile-editor-modal[data-mobile-pane='referrals'] .oc-profile-mobile-pane-referrals,
   .oc-profile-editor-modal[data-mobile-pane='behavior'] .oc-profile-mobile-pane-behavior {
     display: block;
   }
@@ -1010,6 +1071,7 @@ html[data-theme='liquid'] .cc-settings-secondary-surface .oc-btn-primary {
   .oc-profile-editor-modal[data-mobile-pane='account'] .oc-profile-editor-actions,
   .oc-profile-editor-modal[data-mobile-pane='appearance'] .oc-profile-editor-actions,
   .oc-profile-editor-modal[data-mobile-pane='notifications'] .oc-profile-editor-actions,
+  .oc-profile-editor-modal[data-mobile-pane='referrals'] .oc-profile-editor-actions,
   .oc-profile-editor-modal[data-mobile-pane='behavior'] .oc-profile-editor-actions {
     display: none;
   }

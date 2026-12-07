@@ -161,6 +161,7 @@ jobs:
           cp deploy/sync-vapid-env.py "${tmpdir}/compose/"
           cp deploy/sync-apns-env.py "${tmpdir}/compose/"
           cp deploy/sync-stt-env.py "${tmpdir}/compose/"
+          cp deploy/sync-recruiting-env.py "${tmpdir}/compose/"
           cp deploy/prod/docker-compose.yml "${tmpdir}/compose/"
           cp deploy/tencent/nginx/catscompany-app.conf "${tmpdir}/compose/"
           cp deploy/tencent/nginx/catsco-public.conf "${tmpdir}/compose/"
@@ -211,6 +212,7 @@ jobs:
           CATSCO_PUSH_RELAY_URL: ${{ secrets.CATSCO_PUSH_RELAY_URL }}
           CATSCO_PUSH_RELAY_TOKEN: ${{ secrets.CATSCO_PUSH_RELAY_TOKEN }}
           VOLCENGINE_STT_API_KEY: ${{ secrets.VOLCENGINE_STT_API_KEY }}
+          CATSCO_RECRUITING_CONFIG: ${{ secrets.CATSCO_RECRUITING_CONFIG }}
           CATSCO_SHIMO_ACTOR_SECRET: ${{ secrets.CATSCO_SHIMO_ACTOR_SECRET }}
           CATSCO_SHIMO_WORKER_TOKEN: ${{ secrets.CATSCO_SHIMO_WORKER_TOKEN }}
           SHIMO_WORKER_SESSION_KEY: ${{ secrets.SHIMO_WORKER_SESSION_KEY }}
@@ -246,6 +248,11 @@ jobs:
           printf '%s\0' "$VOLCENGINE_STT_API_KEY" |
             ssh ${SSH_OPTS} "${REMOTE}" \
               "sudo -n python3 ${PROD_STACK_ROOT}/compose/sync-stt-env.py ${PROD_STACK_ROOT}/env/prod.env"
+          if [ -n "$CATSCO_RECRUITING_CONFIG" ]; then
+            printf '%s' "$CATSCO_RECRUITING_CONFIG" |
+              ssh ${SSH_OPTS} "${REMOTE}" \
+                "sudo -n python3 ${PROD_STACK_ROOT}/compose/sync-recruiting-env.py ${PROD_STACK_ROOT}/env/prod.env"
+          fi
           printf '%s\0%s\0%s\0' "$CTYUN_WORKER_PROJECT_ID" "$CTYUN_IMAGE_PROJECT_ID" "$CATSCO_WORKER_PUBLIC_PROFILE_JSON" |
             ssh ${SSH_OPTS} "${REMOTE}" \
               "sudo -n python3 ${PROD_STACK_ROOT}/compose/sync-worker-project-env.py ${PROD_STACK_ROOT}/env/prod.env"

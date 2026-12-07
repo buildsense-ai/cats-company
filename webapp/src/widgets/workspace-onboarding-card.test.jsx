@@ -80,6 +80,18 @@ describe('WorkspaceOnboardingCard', () => {
     expect(document.querySelector('#workspace-onboarding-title')).toBeNull();
   });
 
+  it('acknowledges an invite redeemed during signup and continues from the workspace', async () => {
+    const onDismiss = vi.fn();
+    localStorage.setItem(workspaceOnboardingStorageKey(42), 'invite-redeemed');
+    await mount({ onDismiss });
+
+    expect(document.querySelector('#workspace-onboarding-title').textContent).toBe('套餐邀请码已兑换');
+    expect(buttonWithText('兑换套餐邀请码')).toBeUndefined();
+    await act(async () => Simulate.click(buttonWithText('继续')));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(workspaceOnboardingStorageKey(42))).toBe('dismissed');
+  });
+
   it('redeems the package invite and refreshes workspace data', async () => {
     const onDataChanged = vi.fn();
     window.addEventListener('cc:data-changed', onDataChanged);
@@ -100,7 +112,7 @@ describe('WorkspaceOnboardingCard', () => {
     expect(api.redeemRelayInvite).toHaveBeenCalledExactlyOnceWith('plan-123');
     expect(api.redeemBotInviteCode).not.toHaveBeenCalled();
     expect(onDataChanged).toHaveBeenCalledTimes(1);
-    expect(localStorage.getItem(workspaceOnboardingStorageKey(42))).toBe('dismissed');
+    expect(localStorage.getItem(workspaceOnboardingStorageKey(42))).toBe('invite-redeemed');
     expect(document.querySelector('#workspace-invite-title').textContent).toBe('兑换成功');
 
     await act(async () => {

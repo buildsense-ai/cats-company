@@ -1,4 +1,6 @@
-import React, { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
+import { createComposerQueueStore } from '../widgets/composer-queue';
+import { trackBetaOpsClick, useBetaOpsPage } from '../utils/beta-ops';
 import { createPortal, flushSync } from 'react-dom';
 import { api, resolveMediaURL, setToken, getToken, getAuthRevision, isCurrentAuthSession, getPushCleanupRegistrationIDs, connectWS, reconnectWS, disconnectWS, sendWSActiveTopic, sendWSPageFocus, sendWSPageVisibility } from '../api';
 import { enqueuePushOperation } from '../utils/push-operation';
@@ -23,13 +25,13 @@ import ProfileEditor from '../widgets/profile-editor';
 import AgentSettingsMenu from '../widgets/agent-settings-menu';
 import FeedbackModal from '../widgets/feedback-modal';
 import DesktopConnectModal from '../widgets/desktop-connect-modal';
+import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
 import { hasRoutableDesktopDevice } from '../widgets/catsco-desktop-shared';
 import RelayAccessModal from '../widgets/plans/catsco-plans-modal';
 import CloudArtifactsPanel from '../widgets/cloud-artifacts-panel';
 import StandaloneCloudArtifactsPanel from '../widgets/standalone-cloud-artifacts-panel';
 import ArtifactQuickPicker from '../widgets/artifact-quick-picker';
 import EditableConversationTitle from '../widgets/editable-conversation-title';
-import ConversationDevicePicker from '../widgets/conversation-device-picker';
 import IdentityOnboarding from '../components/identity-onboarding';
 import LiquidFlowBackground, {
   shouldMountLiquidFlowBackground,
@@ -65,7 +67,7 @@ import {
 import { createAgentTaskTopicRecord, rememberLastTaskAgent } from '../utils/agent-task-topic';
 import { createPublicationRepairTopic } from '../utils/skillhub-publication-repair';
 import { createDraftTaskCoordinator } from '../utils/draft-task-coordinator';
-import { formatEmptyTaskGreeting } from '../utils/empty-task-greeting';
+import { formatEmptyTaskGreeting, taskAgentName } from '../utils/empty-task-greeting';
 import {
   clearStoredUserProfile,
   normalizeUserProfile,
@@ -86,6 +88,7 @@ import {
   writeStorageValue,
 } from '../utils/storage-access';
 import {
+  firstVisitTourStorageKey,
   WORKSPACE_ONBOARDING_DISMISSED_VALUE,
   workspaceOnboardingStorageKey,
 } from '../utils/workspace-onboarding';
@@ -116,8 +119,8 @@ import {
   navigateBrowserPath,
   postAuthenticationPathFromSearch,
 } from '../utils/auth-routes';
-import { COMPUTE_CONFIRM_PATH } from './compute-confirm';
-import { BookOpen, Frown, KeyRound, Settings2, LogOut } from 'lucide-react';
+import { COMPUTE_CONFIRM_PATH } from './compute-confirm-retired';
+import { ArrowLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, Users } from 'lucide-react';
 import { AppsGrid, Laptop, MoreHorizontal, Package, Plus, Search, Settings, SidebarClose, SidebarOpen } from '../widgets/desktop-icons';
 import './workspace-styles';
 import CloudArtifactsPreview from '../dev/cloud-artifacts-preview';
@@ -127,15 +130,15 @@ import CloudArtifactsPreview from '../dev/cloud-artifacts-preview';
 const RelayAdminPanel = lazy(() => import('./relay-admin-panel'));
 const ServiceAgentsPanel = lazy(() => import('./service-agents-panel'));
 const MobileUploadView = lazy(() => import('./mobile-upload-view'));
-// The compute confirmation page is account-scoped work: it is loaded through the
-// authenticated workspace shell (never as an anonymous standalone route) so the
-// existing login gateway keeps the quote link as its return path.
-const ComputeConfirmView = lazy(() => import('./compute-confirm-view'));
+// Old confirmation links still exist in chat history; this page explains where
+// confirmation moved instead of dropping the visitor on an unrelated screen.
+const ComputeConfirmRetired = lazy(() => import('./compute-confirm-retired'));
 const SkillHubView = lazy(() => import('./skillhub-view'));
 const AppsView = lazy(() => import('./apps-view'));
 const GroupSettings = lazy(() => import('../widgets/group-settings'));
 const WorkflowRichMediaDemo = lazy(() => import('./workflow-rich-media-demo'));
 const WorkspaceOnboardingCard = lazy(() => import('../widgets/workspace-onboarding-card'));
+const FirstVisitSettings = lazy(() => import('../dev/first-visit-settings'));
 
 export function SecondaryViewLoading({ label, kind }) {
   if (kind) return <LoadingState kind={kind} label={label} className="cc-secondary-view-loading" />;
@@ -325,6 +328,7 @@ function taskContextMatches(context, next) {
   return Boolean(context && next)
     && String(contextAgentID || '') === String(nextAgentID || '')
     && Number(context.projectId || 0) === Number(next.projectId || 0)
+    && (context.deviceId || '') === (next.deviceId || '')
     && String(context.projectName || '') === String(next.projectName || '');
 }
 
@@ -351,13 +355,10 @@ export default function TinodeWeb({ location = window.location } = {}) {
   if (isKnowledgeWikiPathname(pathname)) {
     return <KnowledgeWikiView location={location} />;
   }
-  // /compute/confirm is reached from a chat quote link and always inside the
-  // authenticated shell: an anonymous visitor gets the login gateway first, with
-  // the full quote URL kept as the return path.
   if (pathname === COMPUTE_CONFIRM_PATH) {
     return (
       <Suspense fallback={<SecondaryViewLoading label="算力任务确认" />}>
-        <ComputeConfirmView search={search} />
+        <ComputeConfirmRetired search={search} />
       </Suspense>
     );
   }
@@ -423,26 +424,40 @@ function TinodeWebApp({ location }) {
   const [activeTab, setActiveTab] = useState(TABS.CHATS);
   const [activeView, setActiveView] = useState('chats');
   const libraryOpen = activeView === 'apps' || activeView === 'skillhub';
+  const betaLibrarySurface = libraryOpen ? (activeView === 'apps' ? 'apps' : 'skills') : null;
+  useBetaOpsPage(betaLibrarySurface, viewerUid);
+  const [libraryTourStep, setLibraryTourStep] = useState(null);
+  const appsTabGuideRef = useRef(null);
+  useEffect(() => {
+    if (!libraryOpen) setLibraryTourStep(null);
+  }, [libraryOpen, viewerUid]);
   const [libraryHeaderControls, setLibraryHeaderControls] = useState(null);
   const libraryTabKey = viewerUid ? `catsco.library.tab.${viewerUid}` : '';
   const lastLibraryTabRef = useMemo(() => ({
     current: libraryTabKey && readStorageValue(libraryTabKey) === 'skillhub' ? 'skillhub' : 'apps',
   }), [libraryTabKey]);
+  const appsViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
+  const skillHubViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
   const openLibraryTab = (tab, agent = null) => {
     lastLibraryTabRef.current = tab;
     if (libraryTabKey) writeStorageValue(libraryTabKey, tab);
-    if (tab === 'skillhub') setSkillHubInitialAgent(agent);
+    if (tab === 'skillhub') {
+      if (!agent) skillHubViewStateRef.current = null;
+      setSkillHubInitialAgent(agent);
+    }
     setActiveView(tab);
     setMobileSidebarOpen(false);
   };
-  // Keep browse-only state while switching tools, without sharing it between accounts.
-  const appsViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
-  const skillHubViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
   const [skillHubUpdateSummary, setSkillHubUpdateSummary] = useState(() => createEmptySkillHubUpdateSummary());
   const skillHubUpdateRequestRef = useRef(0);
   const skillHubCatalogueByIDRef = useRef(new Map());
   const [skillHubInitialAgent, setSkillHubInitialAgent] = useState(null);
   const skillHubNavigateRef = useRef(null);
+  const returnFromLibrary = () => {
+    const back = () => setActiveView('chats');
+    if (activeView === 'skillhub' && skillHubNavigateRef.current) skillHubNavigateRef.current(back);
+    else back();
+  };
   const registerSkillHubNavigation = useCallback((navigate) => {
     skillHubNavigateRef.current = navigate;
     return () => { if (skillHubNavigateRef.current === navigate) skillHubNavigateRef.current = null; };
@@ -549,6 +564,10 @@ function TinodeWebApp({ location }) {
     NEW_TASK_DRAFT_KEY,
   );
   const hasPersistedTaskPayload = hasNewTaskDraftPayload(composerDraftStoreRef.current);
+  const draftStore = composerDraftStoreRef.current;
+  const composerQueueStore = useMemo(createComposerQueueStore, [draftStore]);
+  const draftDeviceId = useSyncExternalStore(draftStore.subscribe,
+    () => readComposerTaskContextDraft(draftStore, NEW_TASK_DRAFT_KEY)?.deviceId || '');
 
   useEffect(() => {
     composerDraftStoreRef.current?.activate?.();
@@ -615,7 +634,17 @@ function TinodeWebApp({ location }) {
         relayLinkPending: requestedOpen === 'relay' && !relayLinkHandled,
       })));
 
-  const openDesktopModal = useCallback((mode = 'connect') => {
+  const [guidedDeviceVisit, setGuidedDeviceVisit] = useState(false);
+  const dismissAutomaticWorkspaceOnboarding = () => {
+    const key = firstVisitTourStorageKey(user.uid);
+    if (!readStorageValue(key)) {
+      writeStorageValue(key, 'welcome');
+      window.dispatchEvent(new Event('cc:first-visit-tour-requested'));
+    }
+    setWorkspaceOnboardingDismissedInSession(true);
+  };
+  const openDesktopModal = useCallback((mode = 'connect', guided = false) => {
+    setGuidedDeviceVisit(guided);
     setDesktopModalMode(mode === 'download' ? 'download' : mode === 'computers' ? 'computers' : 'connect');
     setShowDesktopConnectModal(true);
   }, []);
@@ -639,7 +668,10 @@ function TinodeWebApp({ location }) {
     setShowRelayModal(false);
     setOpenRelayPlanChooser(false);
     setRelayLinkHandled(true);
-  }, []);
+    if (user?.uid && readStorageValue(firstVisitTourStorageKey(user.uid)) === 'welcome') {
+      window.dispatchEvent(new Event('cc:data-changed'));
+    }
+  }, [user?.uid]);
 
   useEffect(() => {
     setRelayLinkHandled(false);
@@ -690,11 +722,17 @@ function TinodeWebApp({ location }) {
   const [managedGroup, setManagedGroup] = useState(null);
   const appShellRef = useRef(null);
   const mobileGestureRef = useRef(null);
-  const [appSidebarCollapsed, setAppSidebarCollapsed] = useState(() => loadAppSidebarCollapsed());
+  const [savedSidebarCollapsed, setAppSidebarCollapsed] = useState(() => loadAppSidebarCollapsed());
   const [appSidebarPreferredWidth, setAppSidebarPreferredWidth] = useState(() => loadSidebarWidth());
   const [sidebarViewportWidth, setSidebarViewportWidth] = useState(() => window.innerWidth);
   const [isSidebarResizing, setIsSidebarResizing] = useState(false);
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [manuallyOpenedSidebar, setMobileSidebarOpen] = useState(false);
+  const [libraryGuideTarget, setLibraryGuideTarget] = useState(null);
+  const [deviceGuideTarget, setDeviceGuideTarget] = useState(null);
+  const [guideEntry, setGuideEntry] = useState(null);
+  const revealLibraryDrawer = guideEntry === 'library' && sidebarViewportWidth <= 768;
+  const mobileSidebarOpen = manuallyOpenedSidebar || revealLibraryDrawer;
+  const appSidebarCollapsed = savedSidebarCollapsed && !revealLibraryDrawer;
   const [newTaskRequest, setNewTaskRequest] = useState(0);
   const [theme, setTheme] = useState(() => (
     DEV_THEME_PREVIEW || normalizeTheme(readStorageValue(THEME_STORAGE_KEY))
@@ -707,10 +745,34 @@ function TinodeWebApp({ location }) {
   const [relayUsageSummary, setRelayUsageSummary] = useState(null);
   const [activeAgentModel, setActiveAgentModel] = useState(null);
   const [activeAgentState, setActiveAgentState] = useState(null);
+  const [loadedDeviceGroup, setLoadedDeviceGroup] = useState(null);
+  const handleDeviceGroupLoaded = useCallback((topicId, group, members) => {
+    const memberCount = Number(group.member_count || members.length);
+    const soloTask = (group.kind === 'agent_task' || group.is_agent_task === true) && memberCount === 2;
+    const bot = soloTask && members.find(member => member.is_bot || member.account_type === 'bot');
+    setLoadedDeviceGroup({
+      topicId, userId: user?.uid, soloTask,
+      agent: bot ? { uid: bot.user_id, display_name: bot.display_name || bot.username } : null,
+    });
+  }, [user?.uid]);
   const activeTopicId = activeTopic?.topicId || '';
   const visibleTopicId = activeView === 'chats' && !showOnboardingPreview ? activeTopicId : '';
-  const restoredTaskAgent = hasPersistedTaskPayload ? persistedTaskContext?.agent : null;
+  const restoredTaskAgent = hasPersistedTaskPayload || draftDeviceId ? persistedTaskContext?.agent : null;
   const draftAgent = taskDraft ? taskDraft.agent : emptyTaskSelectedAgent || restoredTaskAgent;
+  const replayFeatureGuide = () => {
+    const key = firstVisitTourStorageKey(user.uid);
+    const saved = readStorageValue(key);
+    const step = saved?.startsWith('paused:') ? saved.slice(7) : 'welcome';
+    writeStorageValue(key, 'manual:' + step);
+    setShowProfilePopover(false);
+    setShowProfileEditor(false);
+    setMobileSidebarOpen(false);
+    setWorkspaceOnboardingDismissedInSession(true);
+    setStandaloneCloudArtifactsRequest(null);
+    setActiveTopic(null);
+    setActiveView('chats');
+    window.dispatchEvent(new Event('cc:first-visit-tour-requested'));
+  };
   const draftAgentUID = Number(draftAgent?.uid || draftAgent?.id || 0);
   const modelContextId = activeTopicId || (draftAgentUID > 0 ? `draft:${taskDraft?.key || draftAgentUID}` : '');
   const modelContext = activeTopic || (modelContextId ? { topicId: modelContextId, isGroup: false } : null);
@@ -744,6 +806,12 @@ function TinodeWebApp({ location }) {
     displayedAgentModel,
     relayUsageSummary,
   );
+  const deviceGroup = loadedDeviceGroup?.topicId === activeTopicId && loadedDeviceGroup?.userId === user?.uid
+    ? loadedDeviceGroup : null;
+  const groupDeviceSharing = Boolean(activeTopic?.isGroup && (deviceGroup
+    ? !deviceGroup.soloTask
+    : activeTopic.isAgentTask === false || activeTopic.memberCount > 2));
+  const deviceAgent = deviceGroup?.agent || displayedActiveAgent;
   const showCloudArtifactsAction = canOpenCloudArtifacts(activeTopic, displayedActiveAgent);
   const openCloudArtifactsForAgent = useCallback((agentUid, selection = {}) => {
     const normalizedAgentUid = Number(agentUid || 0);
@@ -1119,6 +1187,8 @@ function TinodeWebApp({ location }) {
     setCloudArtifactsRequest(null);
     setStandaloneCloudArtifactsRequest(null);
     setStandaloneCloudArtifactsTab('active');
+    setShowWorkspaceOnboardingReplay(false);
+    setWorkspaceOnboardingDismissedInSession(false);
     composerDraftStoreRef.current?.clearPersisted?.();
     clearPersistedComposerDrafts();
     resetComposerDraftStore(composerDraftStoreRef);
@@ -1429,6 +1499,10 @@ function TinodeWebApp({ location }) {
       }
     }
 
+    if (nextUser?.uid && isWorkspaceOnboardingNewUser(nextUser)) {
+      const hintKey = firstVisitTourStorageKey(nextUser.uid);
+      if (!readStorageValue(hintKey)) writeStorageValue(hintKey, 'welcome');
+    }
     persistUser(nextUser);
     window.dispatchEvent(new Event('cc:data-changed'));
     navigateBrowserPath(postAuthenticationPathFromSearch(search), { replace: true });
@@ -1602,7 +1676,7 @@ function TinodeWebApp({ location }) {
       setActiveTopic(null);
       setActiveView('chats');
       setTaskDraft({ agent, key: `${agentUid}:${taskDraftSequenceRef.current}`, projectId, projectName });
-      syncTaskContextDraft({ agent, projectId, projectName });
+      syncTaskContextDraft({ agent, projectId, projectName, deviceId: destination.deviceId });
       persistComposerDraftStore(store);
       setMobileSidebarOpen(false);
     } finally {
@@ -1631,13 +1705,40 @@ function TinodeWebApp({ location }) {
     const projectName = projectId > 0
       ? String(taskDraft?.projectName || current?.projectName || '')
       : '';
-    syncTaskContextDraft({ agent, projectId, projectName });
+    syncTaskContextDraft({ agent, projectId, projectName, deviceId: current?.deviceId });
   }, [syncTaskContextDraft, taskDraft]);
 
-  const createDraftAgentTaskTopic = useCallback((agent, draft = {}) => {
+  const handleDraftDeviceChange = (deviceId) => {
+    if (draftStore !== composerDraftStoreRef.current || draftTaskContextRef.current.activeTopicId) return false;
+    const transition = draftTaskCoordinatorRef.current.acquire();
+    if (!transition) {
+      feedback.notify({ message: '正在处理当前任务，请稍后再切换电脑。' });
+      return false;
+    }
+    try {
+      const current = readComposerTaskContextDraft(draftStore, NEW_TASK_DRAFT_KEY);
+      syncTaskContextDraft({ ...current, agent: draftAgent, deviceId });
+      return true;
+    } finally {
+      transition.release();
+    }
+  };
+
+  const createDraftAgentTaskTopic = useCallback(async (agent, draft = {}) => {
     const authRevision = getAuthRevision();
     const token = getToken();
-    return draftTaskCoordinatorRef.current.ensure(async () => {
+    const sameSession = () => getAuthRevision() === authRevision && getToken() === token;
+    const { identity } = draftTaskContextRef.current;
+    const agentId = agent.uid || agent.id;
+    const checkDraft = () => {
+      const current = draftTaskContextRef.current;
+      if (!sameSession() || current.identity !== identity
+        || (current.agentId && String(current.agentId) !== String(agentId))) {
+        throw new Error('任务已切换，请在当前任务中重新选择设备。');
+      }
+    };
+    const deviceId = readComposerTaskContextDraft(composerDraftStoreRef.current, NEW_TASK_DRAFT_KEY)?.deviceId || '';
+    const result = await draftTaskCoordinatorRef.current.ensure(async () => {
       const created = await createAgentTaskTopic(agent, {
         ...draft,
         projectId: taskDraft
@@ -1647,10 +1748,10 @@ function TinodeWebApp({ location }) {
           ? String(taskDraft.projectName || '')
           : String(persistedTaskContext?.projectName || ''),
       });
-      return {
+      const topic = {
         ...created,
         rollback: async () => {
-          if (getAuthRevision() !== authRevision || getToken() !== token) return false;
+          if (!sameSession()) return false;
           try {
             await api.disbandGroup(created.groupId);
             draftTaskCoordinatorRef.current.forget();
@@ -1658,8 +1759,41 @@ function TinodeWebApp({ location }) {
           } catch { return false; }
         },
       };
+      // If cleanup failed after an ambiguous write, a retry must read the
+      // same task again, even when the user has since switched back to cloud.
+      return { topic, deviceWriteAttempted: false };
     });
-  }, [createAgentTaskTopic, persistedTaskContext?.projectId, persistedTaskContext?.projectName, taskDraft]);
+    if (!deviceId && !result.deviceWriteAttempted) return result.topic;
+    try {
+      const topicId = result.topic.topicId;
+      checkDraft();
+      const snapshot = await api.getConversationDevice(topicId, agentId).catch(() => {
+        throw new Error('暂时无法读取任务设备，请重试。');
+      });
+      checkDraft();
+      if (deviceId && !snapshot.devices?.some(device =>
+        device.deviceId === deviceId && device.routable
+        && (!device.ownerUserId || device.ownerUserId === `usr${user.uid}`))) {
+        throw new Error('所选电脑已离线或不可用，请重新选择任务设备。');
+      }
+      const matches = selection => deviceId
+        ? selection?.selected_device_id === deviceId && selection.status === 'selected'
+          && Number(selection.selected_owner_uid) === Number(user.uid)
+        : selection?.status === 'unspecified';
+      if (!matches(snapshot)) {
+        result.deviceWriteAttempted = true;
+        const confirmed = await api.confirmConversationDevice(topicId, agentId, deviceId, snapshot.revision).catch(() => {
+          throw new Error('任务设备尚未确认，请检查设备后重试。');
+        });
+        checkDraft();
+        if (!matches(confirmed)) throw new Error('任务设备尚未确认，请检查设备后重试。');
+      }
+      return result.topic;
+    } catch (error) {
+      await result.topic.rollback();
+      throw error;
+    }
+  }, [createAgentTaskTopic, persistedTaskContext?.projectId, persistedTaskContext?.projectName, taskDraft, user?.uid]);
 
   const draftProjectId = taskDraft?.projectId || persistedTaskContext?.projectId || 0;
   draftTaskContextRef.current = {
@@ -1808,12 +1942,20 @@ function TinodeWebApp({ location }) {
     return <AgentEntryBindView sceneKey={entrySceneKey} />;
   }
 
+  const openCollaborationManagement = (group) => {
+    setManagedGroup(group);
+    setMobileSidebarOpen(false);
+  };
   const renderLocalAssistantBar = (conversationActions = null) => (
     <LocalAssistantBar
       agentModelState={displayedAgentModel}
       activeAgent={displayedActiveAgent}
+      deviceAgent={deviceAgent}
+      deviceButtonRef={!activeTopic || showOnboardingPreview ? setDeviceGuideTarget : undefined}
+      groupDeviceSharing={groupDeviceSharing}
+      onManageGroup={groupDeviceSharing && activeTopic?.groupId ? () => openCollaborationManagement(activeTopic) : undefined}
       currentModelName={currentModelName}
-      onDownload={() => openDesktopModal('computers')}
+      onDownload={() => openDesktopModal('computers', guideEntry === 'device')}
       onOpenCloudArtifacts={showCloudArtifactsAction ? handleOpenCloudArtifacts : undefined}
       topicId={activeTopicId}
       title={activeTopic?.name || taskDraftTitle(taskDraft || persistedTaskContext)}
@@ -1909,19 +2051,22 @@ function TinodeWebApp({ location }) {
             compact={appSidebarCollapsed}
             additionalSidebarTools={(
               <LibrarySidebarButton
+                buttonRef={setLibraryGuideTarget}
                 active={libraryOpen}
                 updateCount={skillHubUpdateSummary.userUid === String(user?.uid) ? skillHubUpdateSummary.total : 0}
                 onClick={(hasUpdates) => {
+                  if (guideEntry === 'library') {
+                    setLibraryTourStep('apps');
+                    openLibraryTab('skillhub');
+                    return;
+                  }
                   const tab = hasUpdates ? 'skillhub' : lastLibraryTabRef.current;
                   if (tab !== activeView) openLibraryTab(tab);
                   else setMobileSidebarOpen(false);
                 }}
               />
             )}
-            onManageGroup={(group) => {
-              setManagedGroup(group);
-              setMobileSidebarOpen(false);
-            }}
+            onManageGroup={openCollaborationManagement}
           />
         </div>
         
@@ -1955,6 +2100,9 @@ function TinodeWebApp({ location }) {
             </button>
             <button type="button" role="menuitem" className="v3-popover-item" onClick={openWorkspaceOnboardingReplay}>
               <BookOpen size={16} strokeWidth={1.8} style={{marginRight: 10}} /> 新手指引
+            </button>
+            <button type="button" role="menuitem" className="v3-popover-item" onClick={replayFeatureGuide}>
+              <Compass size={16} strokeWidth={1.8} style={{marginRight: 10}} /> 功能引导
             </button>
             <button type="button" role="menuitem" className="v3-popover-item" onClick={() => { setShowProfilePopover(false); openDesktopModal('connect'); }}>
               <Laptop size={16} style={{marginRight: 10}} /> CatsCo 桌面端
@@ -2003,20 +2151,36 @@ function TinodeWebApp({ location }) {
           {/* A view owns its loading handoff; navigation must retire that region. */}
           <div key={libraryOpen ? 'library' : activeView} data-loading-region="" className="v3-main-content">
             {libraryOpen ? (
-              <section className="cc-library-workspace" aria-labelledby="cc-library-title">
+              <section className="cc-library-workspace" aria-labelledby="cc-library-title" onClickCapture={(event) => {
+                const tab = event.target.closest?.('[role="tab"]')?.id;
+                const surface = tab === 'cc-library-apps-tab' ? 'apps' : tab === 'cc-library-skills-tab' ? 'skills' : betaLibrarySurface;
+                trackBetaOpsClick(event, surface);
+              }}>
                 <header className="cc-library-header" data-library-view={activeView}>
-                  <h1 id="cc-library-title">应用与能力</h1>
+                  {libraryTourStep ? <div className="cc-first-visit-library-title">
+                    <button type="button" className="cc-first-visit-trigger" aria-label="返回工作台" title="返回工作台" onClick={returnFromLibrary}><ArrowLeft size={18} aria-hidden="true" /></button>
+                    <h1 id="cc-library-title">应用与能力</h1>
+                  </div> : <h1 id="cc-library-title">应用与能力</h1>}
                   <SlidingSegments value={activeView} className="cc-library-tabs" keyboardTabs role="tablist" aria-label="应用与能力">
-                    <button type="button" role="tab" id="cc-library-apps-tab" aria-controls="cc-library-apps-panel"
+                    <button ref={appsTabGuideRef} type="button" role="tab" id="cc-library-apps-tab" aria-controls="cc-library-apps-panel"
                       aria-selected={activeView === 'apps'} onClick={() => {
                         if (activeView === 'apps') return;
-                        const openApps = () => openLibraryTab('apps');
+                        const openApps = () => {
+                          if (libraryTourStep && libraryTourStep !== 'done') setLibraryTourStep('apps');
+                          openLibraryTab('apps');
+                        };
                         if (skillHubNavigateRef.current) skillHubNavigateRef.current(openApps);
                         else openApps();
                       }}>应用</button>
                     <button type="button" role="tab" id="cc-library-skills-tab" aria-controls="cc-library-skills-panel"
                       aria-selected={activeView === 'skillhub'} onClick={() => activeView !== 'skillhub' && openLibraryTab('skillhub')}>SkillHub</button>
                   </SlidingSegments>
+                  {libraryTourStep === 'apps' && <AnchoredGuideLoupe anchorRef={appsTabGuideRef} step="library-apps"
+                    description={activeView === 'apps' ? '点卡片打开应用，常用的可以点星标收藏。' : '「应用」里可以直接打开别人分享的工具。'}
+                    onNext={() => {
+                      if (activeView !== 'skillhub') openLibraryTab('skillhub');
+                      setLibraryTourStep('catalogue');
+                    }} onDismiss={() => setLibraryTourStep('done')} />}
                   <div className={activeView === 'apps' ? 'cc-library-actions-slot' : 'cc-library-agent-slot'}
                     ref={setLibraryHeaderControls} />
                 </header>
@@ -2037,6 +2201,7 @@ function TinodeWebApp({ location }) {
                         key={user?.uid}
                         user={user}
                         agentPickerContainer={libraryHeaderControls}
+                        tourStep={libraryTourStep} onTourStep={setLibraryTourStep} onTourFinish={returnFromLibrary}
                         viewStateRef={skillHubViewStateRef}
                         initialAgent={skillHubInitialAgent}
                         skillHubUpdateSummary={skillHubUpdateSummary}
@@ -2065,6 +2230,7 @@ function TinodeWebApp({ location }) {
                 localAssistantStatus={localAgentStatus}
                 onAgentModelChange={handleActiveAgentModelChange}
                 onActiveAgentChange={handleActiveAgentChange}
+                onDeviceGroupLoaded={handleDeviceGroupLoaded}
                 onOpenDesktopConnect={() => openDesktopModal('connect')}
                 onResolveAgentTopic={resolveAgentTopic}
                 onActivateTopic={activateResolvedTopic}
@@ -2073,6 +2239,7 @@ function TinodeWebApp({ location }) {
                 messageLocationRequest={messageLocationRequest}
                 onBackToSearch={() => setSearchOpen(true)}
                 composerDraftStore={composerDraftStoreRef.current}
+                composerQueueStore={composerQueueStore}
                 modelInfo={mobileModelInfo}
               />
             ) : (
@@ -2081,6 +2248,11 @@ function TinodeWebApp({ location }) {
                   {localAssistantBar}
                   <NoActiveTask
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
+                    allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
+                      && !showDesktopConnectModal && !showRelayModal && !showProfileEditor}
+                    libraryGuideTarget={libraryGuideTarget}
+                    deviceGuideTarget={deviceGuideTarget}
+                    setGuideEntry={setGuideEntry}
                     user={user}
                     initialAgent={draftAgent}
                     composerDraftStore={composerDraftStoreRef.current}
@@ -2155,6 +2327,7 @@ function TinodeWebApp({ location }) {
           onOpenDownload={() => openDesktopModal('download')}
           onOpenDesktopConnect={() => openDesktopModal('connect')}
           onOpenOnboardingGuide={openWorkspaceOnboardingReplay}
+          onOpenFeatureGuide={replayFeatureGuide}
           onOpenAgentManager={() => window.dispatchEvent(new Event('cc:open-agent-manager'))}
           onAddAssistant={() => window.dispatchEvent(new Event('cc:open-add-assistant'))}
           onLogout={handleLogout}
@@ -2167,14 +2340,17 @@ function TinodeWebApp({ location }) {
 
       {showDesktopConnectModal && (
         <DesktopConnectModal
+          guidedVisit={guidedDeviceVisit}
           returnFocusRef={profileTriggerRef}
           userId={user.uid}
           onClose={closeDesktopConnectModal}
           onConnected={desktopModalMode === 'computers' ? () => window.dispatchEvent(new Event('cc:devices-changed')) : handleDesktopConnected}
           onStatusChange={(status) => setLocalAgentStatus(status)}
-          initialMode={desktopModalMode}
+          initialMode={desktopModalMode === 'computers' && groupDeviceSharing ? 'group-devices' : desktopModalMode}
           topicId={desktopModalMode === 'computers' ? activeTopicId : ''}
-          activeAgent={desktopModalMode === 'computers' ? displayedActiveAgent : null}
+          draftDeviceId={draftDeviceId}
+          onDraftDeviceChange={desktopModalMode === 'computers' && !activeTopicId ? handleDraftDeviceChange : undefined}
+          activeAgent={desktopModalMode === 'computers' ? deviceAgent : null}
         />
       )}
 
@@ -2183,7 +2359,7 @@ function TinodeWebApp({ location }) {
           <WorkspaceOnboardingCard
             userId={user.uid}
             visible
-            onDismiss={() => setWorkspaceOnboardingDismissedInSession(true)}
+            onDismiss={dismissAutomaticWorkspaceOnboarding}
             onChoosePlan={() => { setOpenRelayPlanChooser(true); setShowRelayModal(true); }}
             secondaryModalOpen={showDesktopConnectModal || showRelayModal}
           />
@@ -2242,7 +2418,10 @@ function TinodeWebApp({ location }) {
   );
 }
 
-export function LocalAssistantBar({ agentModelState, activeAgent, currentModelName, onDownload, onOpenCloudArtifacts, topicId = '', title, onRenameTitle, relayAdminAllowed = false, onOpenRelayAdmin, onOpenServiceAgents, mobileModelInfo = null, onNewTask, conversationActions = null }) {
+export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = activeAgent, deviceButtonRef, currentModelName, onDownload, onOpenCloudArtifacts, topicId = '', groupDeviceSharing = false, onManageGroup, title, onRenameTitle, relayAdminAllowed = false, onOpenRelayAdmin, onOpenServiceAgents, mobileModelInfo = null, onNewTask, conversationActions = null }) {
+  const DeviceIcon = groupDeviceSharing ? ShieldCheck : Laptop;
+  const deviceLabel = groupDeviceSharing ? '设备与授权' : '电脑';
+  const showDeviceTrigger = !topicId || groupDeviceSharing || Boolean(deviceAgent?.uid || deviceAgent?.id);
   const barRef = useRef(null);
   const mobileActionsRef = useRef(null);
   const mobileActionsTriggerRef = useRef(null);
@@ -2345,9 +2524,18 @@ export function LocalAssistantBar({ agentModelState, activeAgent, currentModelNa
         </div>
       )}
       <div className="v3-shell-actions">
-        {topicId && (activeAgent?.uid || activeAgent?.id || topicId.startsWith('grp_'))
-          ? <ConversationDevicePicker topicId={topicId} activeAgent={activeAgent} onOpen={onDownload} />
-          : <button type="button" className="v3-action-btn cc-device-trigger" onClick={onDownload} aria-label="电脑" title="电脑"><Laptop size={16} aria-hidden="true" /></button>}
+        {onManageGroup && (
+          <button type="button" className="v3-action-btn v3-shell-action-desktop cc-collaboration-trigger"
+            aria-label="协作管理" title="协作管理" aria-haspopup="dialog" onClick={onManageGroup}>
+            <Users size={16} aria-hidden="true" />
+          </button>
+        )}
+        {showDeviceTrigger && (
+          <button ref={deviceButtonRef} type="button" className="v3-action-btn cc-device-trigger" onClick={onDownload}
+            aria-haspopup="dialog" aria-label={deviceLabel} title={deviceLabel}>
+            <DeviceIcon size={16} aria-hidden="true" />
+          </button>
+        )}
         {conversationActions}
         {onOpenServiceAgents && (
           <button type="button" className="v3-action-btn v3-shell-action-desktop" onClick={onOpenServiceAgents} aria-label="Agent 工具" title="Agent 工具（定制 Agent 工具集）">
@@ -2389,6 +2577,12 @@ export function LocalAssistantBar({ agentModelState, activeAgent, currentModelNa
                 <Plus size={16} aria-hidden="true" />
                 <span>新建任务</span>
               </button>
+              {onManageGroup && (
+                <button type="button" role="menuitem" aria-label="协作管理" onClick={() => { closeMobileActions(); onManageGroup(); }}>
+                  <Users size={16} aria-hidden="true" />
+                  <span>协作管理</span>
+                </button>
+              )}
               {onOpenServiceAgents && (
                 <button type="button" role="menuitem" aria-label="Agent 工具" onClick={() => { closeMobileActions(); onOpenServiceAgents?.(); }}>
                   <Package size={16} aria-hidden="true" />
@@ -2444,8 +2638,18 @@ function resolveDisplayedActiveAgent(
   };
 }
 
+function firstVisitGreeting(user, agent) {
+  const hour = new Date().getHours();
+  const hello = hour < 5 || hour >= 18 ? '晚上好' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : '下午好';
+  return `${user.display_name ? user.display_name + '，' : ''}${hello}！我是${taskAgentName(agent)}。`;
+}
+
 function NoActiveTask({
   user,
+  allowFirstVisitHint,
+  libraryGuideTarget,
+  deviceGuideTarget,
+  setGuideEntry,
   initialAgent,
   composerDraftStore,
   draftKey,
@@ -2455,12 +2659,14 @@ function NoActiveTask({
   onActivateTopic,
   modelInfo = null,
 }) {
+  const guideProgress = readStorageValue(firstVisitTourStorageKey(user.uid));
   return (
     <main className="cc-empty-task">
       <div className="cc-empty-task-inner">
         <EmptyTaskComposer
           userId={user?.uid}
-          heading={<h1>{formatEmptyTaskGreeting(user)}</h1>}
+          heading={<h1>{guideProgress && initialAgent?.first_task_started === false ? firstVisitGreeting(user, initialAgent) : formatEmptyTaskGreeting(user)}</h1>}
+          placeholder={guideProgress ? '说说你想做什么' : undefined}
           initialAgent={initialAgent}
           composerDraftStore={composerDraftStore}
           draftKey={draftKey}
@@ -2470,6 +2676,14 @@ function NoActiveTask({
           onActivateTopic={onActivateTopic}
           modelInfo={modelInfo}
         />
+        {guideProgress && (initialAgent?.relation === 'owner' || initialAgent?.is_owner || guideProgress.startsWith('manual:')) &&
+          <Suspense fallback={null}><FirstVisitSettings key={user.uid} agent={initialAgent} userId={user.uid}
+            allowHint={allowFirstVisitHint} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry}
+            onUseExample={prompt => {
+              if (readComposerInputDraft(composerDraftStore, draftKey)) return;
+              writeComposerInputDraft(composerDraftStore, draftKey, prompt);
+              persistComposerDraftStore(composerDraftStore);
+            }} /></Suspense>}
       </div>
     </main>
   );
@@ -2511,12 +2725,13 @@ function SidebarContent({
   );
 }
 
-export function LibrarySidebarButton({ active, onClick, updateCount = 0 }) {
+export function LibrarySidebarButton({ active, onClick, updateCount = 0, buttonRef }) {
   const updateLabel = updateCount > 0 ? `${updateCount} 项更新待处理` : '';
   return (
     <button
       type="button"
       className={`cc-sidebar-primary cc-sidebar-skillhub-entry${active ? ' active' : ''}`}
+      ref={buttonRef}
       onClick={() => onClick?.(updateCount > 0)}
       aria-label={updateLabel ? `打开应用与能力，SkillHub ${updateLabel}` : '打开应用与能力'}
       aria-current={active ? 'page' : undefined}

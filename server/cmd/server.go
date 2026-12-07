@@ -765,6 +765,8 @@ func main() {
 	}
 	commercialServiceCtx, commercialServiceCancel := context.WithCancel(context.Background())
 	defer commercialServiceCancel()
+	betaOps := server.StartBetaOps(commercialServiceCtx, db, envString("CATSCO_BETA_OPS_START"))
+	betaOps.Attach(hub, cloudArtifactHandler)
 	if creditExpiryLedger, ok := db.(server.ModelCreditExpiryReleaser); ok {
 		server.StartModelCreditExpiryReaper(commercialServiceCtx, creditExpiryLedger)
 	}
@@ -817,6 +819,7 @@ func main() {
 	// get the same first-provision hook; it skips accounts that already own a
 	// worker, leaving only the renewal path for those.
 	relayCommercialHandler.SetCloudWorkerEnsure(cloudWorkerHandler.AutoProvisionForOwner)
+	userHandler.SetReferralWorkerEnsure(cloudWorkerHandler.AutoProvisionForOwner)
 	commercialOpsHandler := server.NewCommercialOpsHandler(accountAdminHandler, accountServiceVerifier, commercialOperationsStore)
 	commercialOpsHandler.SetCloudWorkerAdmin(cloudWorkerHandler)
 	commercialOpsHandler.StartActions(commercialServiceCtx)
@@ -939,6 +942,9 @@ func main() {
 	feedbackUserLimit := httpLimiter.LimitUser(server.HTTPRateLimitConfig{
 		Name: "feedback_user", Limit: 10, Window: 10 * time.Minute, Burst: 3,
 	})
+	recruitingSubmitLimit := httpLimiter.LimitIP(server.HTTPRateLimitConfig{
+		Name: "recruiting_submit_ip", Limit: 12, Window: 10 * time.Minute, Burst: 3,
+	})
 	botInviteRedeemIPLimit := httpLimiter.LimitIP(server.HTTPRateLimitConfig{
 		Name: "bot_invite_redeem_ip", Limit: 30, Window: time.Minute, Burst: 8,
 	})
@@ -1015,6 +1021,7 @@ func main() {
 	mux.HandleFunc("/api/account/introspect", accountCenterHandler.HandleIntrospect)
 	mux.HandleFunc("/api/account/users/", accountCenterHandler.HandleGetUser)
 	mux.HandleFunc("/api/account/commercial-ops/overview", commercialOpsHandler.HandleOverview)
+	mux.HandleFunc("/api/account/commercial-ops/beta-ops", commercialOpsHandler.BetaOpsReadHandler(betaOps))
 	mux.HandleFunc("/api/account/commercial-ops/records", commercialOpsHandler.HandleRecords)
 	mux.HandleFunc("/api/account/commercial-ops/plans", commercialOpsHandler.HandlePlans)
 	mux.HandleFunc("/api/account/commercial-ops/invites", commercialOpsHandler.HandleInvites)
@@ -1025,6 +1032,7 @@ func main() {
 	mux.HandleFunc("/api/account/commercial-ops/cloud-workers/import", commercialOpsHandler.HandleCloudWorkerImport)
 	mux.HandleFunc("/api/account/commercial-ops/cloud-workers/billing", commercialOpsHandler.HandleCloudWorkerBilling)
 	mux.HandleFunc("/api/account/commercial-ops/adjustments", commercialOpsHandler.HandleAdjustments)
+	mux.HandleFunc("/api/account/commercial-ops/model-credit-grants", commercialOpsHandler.HandleModelCreditGrants)
 	mux.HandleFunc("/api/account/commercial-ops/actions", commercialOpsHandler.HandleActions)
 	mux.HandleFunc("/api/account/commercial-ops/baseline-repair", commercialOpsHandler.HandleBaselineRepair)
 	mux.HandleFunc("/api/account/commercial-ops/auto-renew", commercialOpsHandler.HandleAutoRenew)
@@ -1062,6 +1070,16 @@ func main() {
 	deviceConnectorUploadAuth := server.DeviceConnectorUploadAuthWithDB(db, hub)
 	jwtAuthWithDB := server.JWTAuthMiddlewareWithDB(db)
 	ownerAuthWithDB := server.OwnerMiddlewareWithDB(db)
+	betaOpsIPLimit := httpLimiter.LimitIP(server.HTTPRateLimitConfig{
+		Name: "beta-ops-pages-ip", Limit: 180, Window: time.Minute, Burst: 40,
+	})
+	betaOpsUserLimit := httpLimiter.LimitUser(server.HTTPRateLimitConfig{
+		Name: "beta-ops-pages-user", Limit: 30, Window: time.Minute, Burst: 12,
+	})
+	mux.HandleFunc("/api/beta-ops/page-events", chainHTTP(betaOps.HandlePageEvents, betaOpsIPLimit, ownerAuthWithDB, betaOpsUserLimit))
+	mux.HandleFunc("/api/user-referrals", ownerAuthWithDB(userHandler.HandleUserReferrals))
+	mux.HandleFunc("/api/user-referrals/codes", ownerAuthWithDB(userHandler.HandleUserReferrals))
+	mux.HandleFunc("/api/user-referrals/onboarding", ownerAuthWithDB(userHandler.HandleUserReferrals))
 	botAPIKeyAuthWithDB := server.BotAPIKeyMiddlewareWithDB(db)
 	adminAuthWithDB := server.AdminMiddlewareWithDB(db)
 
@@ -1070,6 +1088,9 @@ func main() {
 	relayAdminHandler := server.NewRelayAdminProxyHandler(server.RelayAdminConfigFromEnv(), commercialRelayManagedStore)
 	relayAdminAuth := relayAdminHandler.AuthMiddleware(jwtAuthWithDB)
 	mux.HandleFunc("/api/admin/relay/access", relayAdminAuth(relayAdminHandler.HandleAccess))
+	accountAdminPortal := relayAdminAuth(relayAdminHandler.AccountAdminPortal(accountAdminHandler))
+	mux.HandleFunc(server.AccountAdminPortalPath, accountAdminPortal)
+	mux.HandleFunc(server.AccountAdminPortalPath+"/", accountAdminPortal)
 	mux.HandleFunc("/api/admin/relay/", relayAdminAuth(relayAdminHandler.HandleProxy))
 
 	mux.HandleFunc("/api/friends", authWithDB(friendHandler.HandleGetFriends))
@@ -1124,6 +1145,8 @@ func main() {
 	mux.HandleFunc("/api/artifacts/", jwtAuthWithDB(cloudArtifactHandler.Handle))
 	mux.HandleFunc("POST /api/artifacts/launch", jwtAuthWithDB(artifactLaunchHandler.HandleLaunch))
 	mux.HandleFunc("POST /api/artifacts/annotations", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotations))
+	mux.HandleFunc("GET /api/artifacts/annotation-access", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotationAccess))
+	mux.HandleFunc("PUT /api/artifacts/annotation-access", jwtAuthWithDB(artifactOpenBindingHandler.HandleAnnotationAccess))
 	mux.HandleFunc("DELETE /api/artifacts/open-bindings/{open_ref}", jwtAuthWithDB(artifactOpenBindingHandler.HandleRevoke))
 	mux.HandleFunc("POST /api/files/open-bindings", jwtAuthWithDB(fileOpenBindingHandler.HandleOpenBinding))
 	mux.HandleFunc("POST /api/files/annotations", jwtAuthWithDB(fileOpenBindingHandler.HandleAnnotations))
@@ -1157,6 +1180,35 @@ func main() {
 		if computeTasks != nil {
 			serviceAgentsMCPHandler.SetComputeTasks(computeTasks)
 			computeTasks.RegisterRoutes(mux, jwtAuthWithDB)
+			// 报价目录与镜像/数据清单由运维直接改文件；热加载让复核或补镜像
+			// 不必重启 server（重启会把 worker 的进度写入打进退避窗口）。
+			go computeTasks.WatchCatalog(30 * time.Second)
+			// 排队超时：确认后既没等到容量也没被 worker 领走的任务，到点整体取消并
+			// 全额退预占。没有它，一次长时间排队就会静默扣着用户额度。
+			if expiryStore, ok := db.(store.ComputeTaskQueueExpiryStore); ok {
+				go server.RunComputeTaskQueueReaper(expiryStore, computeTasks.QueueTimeout())
+			} else {
+				log.Printf("compute task queue expiry disabled: store does not implement ComputeTaskQueueExpiryStore")
+			}
+			// 无进展巡检：worker 每 4 秒续租并写进度，超过 15 分钟既没续租也没
+			// 进度就说明没有 worker 在处理。还没进 Slurm 的任务重新排队让别的
+			// worker 接着跑；已经跑起来的只告警，绝不因重排触发排队超时误杀。
+			if stallStore, ok := db.(store.ComputeTaskStallStore); ok {
+				go server.RunComputeTaskStallWatch(stallStore, 15*time.Minute, time.Minute)
+			} else {
+				log.Printf("compute task stall watch disabled: store does not implement ComputeTaskStallStore")
+			}
+		}
+		rentalStore, _ := db.(store.ECSRentalStore)
+		ecsRentals, err := server.NewECSRentalHandlerFromEnv(rentalStore)
+		if err != nil {
+			log.Fatalf("configure ECS rental: %v", err)
+		}
+		if ecsRentals != nil {
+			rentalCtx, stopRentals := context.WithCancel(context.Background())
+			defer stopRentals()
+			serviceAgentsMCPHandler.SetECSRentals(ecsRentals)
+			go ecsRentals.Run(rentalCtx, hub)
 		}
 		// Cats 算力任务的终态回执投递（独立于 service_run_receipts：算力任务不走
 		// service_runs）。回执在 FinishComputeTask 的同一事务里入箱，这里周期扫描
@@ -1328,6 +1380,22 @@ func main() {
 	mux.HandleFunc("/api/channel-agent-entry/weixin-qrcode", weixinChannelHandler.HandleQRCode)
 	mux.HandleFunc("/api/channels/weixin/events", weixinChannelHandler.HandleEvents)
 	mux.HandleFunc("/api/feedback", chainHTTP(feedbackHandler.HandleCreateFeedback, feedbackIPLimit, authWithDB, feedbackUserLimit))
+	if provider, ok := db.(interface{ RecruitingStore() store.RecruitingStore }); ok {
+		recruiting, err := server.NewRecruitingHandler(provider.RecruitingStore(), db,
+			os.Getenv("CATSCO_RECRUITING_OPENINGS"), os.Getenv("CATSCO_RECRUITING_ADMINS"))
+		if err != nil {
+			log.Printf("Recruiting endpoints disabled: %v", err)
+		} else {
+			mux.HandleFunc("GET /api/recruiting/openings", recruiting.HandleOpenings)
+			mux.HandleFunc("POST /api/recruiting/applications", recruitingSubmitLimit(recruiting.HandleSubmit))
+			mux.HandleFunc("GET /api/recruiting/session", recruiting.HandleSession)
+			mux.HandleFunc("POST /api/recruiting/session", chainHTTP(recruiting.HandleSession, authLoginIPLimit, authLoginAccountLimit))
+			mux.HandleFunc("DELETE /api/recruiting/session", recruiting.HandleSession)
+			mux.HandleFunc("GET /api/recruiting/admin/applications", recruiting.HandleApplications)
+			mux.HandleFunc("PATCH /api/recruiting/admin/applications/{id}", recruiting.HandleUpdateStatus)
+			mux.HandleFunc("GET /api/recruiting/admin/applications/{id}/attachments/{index}", recruiting.HandleAttachment)
+		}
+	}
 	mux.HandleFunc("/api/relay/config", ownerAuthWithDB(relayConfigHandler.HandleConfig))
 	mux.HandleFunc("/api/relay/commercial", ownerAuthWithDB(relayCommercialHandler.HandleSummary))
 	mux.HandleFunc("/api/relay/credits", ownerAuthWithDB(modelCreditHandler.HandleAccount))
@@ -1432,6 +1500,8 @@ func main() {
 	mux.HandleFunc("/api/bots/definition", ownerAuthWithDB(botDefinitionHandler.HandleOwnerDefinition))
 	mux.HandleFunc("/api/bots/definition/model", ownerAuthWithDB(botDefinitionHandler.HandleOwnerModel))
 	mux.HandleFunc("/api/bots/definition/prompt", ownerAuthWithDB(botDefinitionHandler.HandleOwnerPrompt))
+	previewLimit := httpLimiter.LimitUser(server.HTTPRateLimitConfig{Name: "bot_prompt_preview", Limit: 12, Window: time.Minute, Burst: 4})
+	mux.HandleFunc("/api/bots/definition/prompt-preview", ownerAuthWithDB(previewLimit(botDefinitionHandler.HandleOwnerPromptPreview)))
 	mux.HandleFunc("/api/bots/definition/prompt-visibility", ownerAuthWithDB(botDefinitionHandler.HandleOwnerPromptVisibility))
 	mux.HandleFunc("/api/bots/definition/skills", ownerAuthWithDB(botDefinitionHandler.HandleOwnerSkills))
 	mux.HandleFunc("/api/bots/definition/service-agents", ownerAuthWithDB(botDefinitionHandler.HandleOwnerServiceAgents))

@@ -268,9 +268,8 @@
 .v3-custom-model-heading {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 4px 4px 7px;
+  gap: 6px;
+  padding: 2px 0 7px;
   border-bottom: 1px solid var(--cc-border);
 }
 
@@ -292,13 +291,23 @@
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: var(--cc-accent);
+  color: var(--cc-text-secondary);
   cursor: pointer;
 }
 
-.v3-custom-model-heading button:hover {
-  border-color: var(--cc-border);
-  background: var(--cc-hover);
+@media (hover: hover) {
+  .v3-custom-model-heading button:hover {
+    background: var(--cc-hover);
+    color: var(--cc-text);
+  }
+}
+.v3-custom-model-heading button:active { background: var(--cc-pressed); }
+.v3-custom-model-heading button:focus-visible {
+  outline: 2px solid var(--cc-focus-ring);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .v3-custom-model-heading button { width: 44px; height: 44px; }
 }
 
 .v3-custom-model-editor :is(label, .v3-custom-model-field) {
@@ -906,12 +915,12 @@
 }
 
 @media (min-width: 769px) {
-  .v3-shell-actions > :is(.cc-device-trigger, .v3-cloud-action) {
+  .v3-shell-actions > :is(.cc-collaboration-trigger, .cc-device-trigger, .v3-cloud-action) {
     width: var(--cc-header-action-size);
     height: var(--cc-header-action-size);
   }
 
-  .v3-shell-actions > :is(.cc-device-trigger, .v3-cloud-action) > svg {
+  .v3-shell-actions > :is(.cc-collaboration-trigger, .cc-device-trigger, .v3-cloud-action) > svg {
     width: var(--cc-header-action-icon-size);
     height: var(--cc-header-action-icon-size);
   }

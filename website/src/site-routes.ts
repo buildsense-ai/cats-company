@@ -1,9 +1,12 @@
+import { applicationPath, visibleOpenings, type Opening } from './careers-openings'
+
 export type SitePage =
   | 'home'
   | 'pricing'
   | 'login'
   | 'download'
   | 'contact'
+  | 'careers'
   | 'privacy'
   | 'terms'
 
@@ -46,6 +49,12 @@ export const siteRoutes: SiteRoute[] = [
     description: '联系 CatsCo 团队，讨论企业使用、产品接入或发布通知。',
   },
   {
+    page: 'careers',
+    path: '/careers',
+    title: '加入 CatsCo — 招聘',
+    description: '了解 CatsCo 正在招聘的岗位、工作内容与简历投递方式。',
+  },
+  {
     page: 'privacy',
     path: '/privacy',
     title: '隐私政策 — CatsCo',
@@ -64,9 +73,18 @@ export function normalizePathname(pathname: string) {
   return normalized || '/'
 }
 
-export function resolveSiteRoute(pathname: string) {
+export function resolveSiteRoute(pathname: string, availableOpenings: readonly Opening[] = visibleOpenings) {
   const normalized = normalizePathname(pathname)
-  return siteRoutes.find((route) => route.path === normalized) ?? null
+  const route = siteRoutes.find((entry) => entry.path === normalized)
+  if (route) return route
+
+  const opening = availableOpenings.find(({ id }) => applicationPath(id) === normalized)
+  return opening ? {
+    page: 'careers' as const,
+    path: normalized,
+    title: `投递 · ${opening.title} — CatsCo`,
+    description: `查看 CatsCo ${opening.title}岗位的投递方式与材料要求。`,
+  } : null
 }
 
 export function applyRouteMetadata(route: SiteRoute | null) {

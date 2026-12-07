@@ -1199,6 +1199,7 @@ export default function SkillHubView({
   viewStateRef,
   embedded = false,
   agentPickerContainer = null,
+  tourStep, onTourStep, onTourFinish,
 }) {
   const feedback = useFeedback();
   // Keep browsing context in the owning workspace, never Agent authority or a
@@ -1235,7 +1236,8 @@ export default function SkillHubView({
   const [publicationCapabilities, setPublicationCapabilities] = useState(null);
   const [syncingWorkspace, setSyncingWorkspace] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [activeSection, setActiveSection] = useState(restoredView.activeSection || 'added');
+  const [activeSection, setActiveSection] = useState(() =>
+    restoredView.activeSection || (embedded && !initialAgent && !initialAgentId ? 'catalogue' : 'added'));
   const [skillAction, setSkillAction] = useState(null);
   const [actionNotice, setActionNotice] = useState('');
   const [devices, setDevices] = useState([]);
@@ -2897,6 +2899,7 @@ export default function SkillHubView({
   }, []);
 
   return <MarketplaceProvider key={user?.uid || ''} browseStateRef={browseStateRef}><SkillHubContent
+    tourStep={tourStep} onTourStep={onTourStep} onTourFinish={onTourFinish}
     browseStateRef={browseStateRef}
     embedded={embedded}
     agentPickerContainer={agentPickerContainer}

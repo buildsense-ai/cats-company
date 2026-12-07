@@ -171,6 +171,38 @@ describe('ChatMessage rich file rendering', () => {
     delete document.documentElement.dataset.liquidVariant;
   });
 
+  it.each(['blocks', 'legacy JSON', 'image file', 'caption'])('copies image data from a %s message before the download completes', async (kind) => {
+    const payload = { url: '/uploads/images/photo.png', thumbnail: '/thumb.png', name: 'photo.png' };
+    const block = { type: kind === 'image file' ? 'file' : 'image', payload };
+    const message = kind === 'legacy JSON' ? { content: JSON.stringify(block) } : {
+      content_blocks: kind === 'caption' ? [{ type: 'text', text: '看这里' }, block] : [block],
+    };
+    vi.stubGlobal('ClipboardItem', class { constructor(formats) { this.formats = formats; } });
+    navigator.clipboard.write = vi.fn(([item]) => item.formats['image/png'].then(() => {}));
+    let finishDownload;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { finishDownload = resolve; })));
+    await act(async () => root.render(<ChatMessage message={{ id: 17, ...message }} isSelf />));
+    await act(async () => Simulate.click(container.querySelector('[aria-label="复制图片"]')));
+    const [{ formats }] = navigator.clipboard.write.mock.calls[0][0];
+    expect(Object.keys(formats)).toEqual(kind === 'caption' ? ['image/png', 'text/plain'] : ['image/png']);
+    expect(fetch).toHaveBeenCalledWith(payload.url);
+    expect(container.querySelector('[aria-label="已复制"]')).toBeNull();
+    const png = new Blob(['test image'], { type: 'image/png' });
+    await act(async () => finishDownload({ ok: true, blob: async () => png }));
+    expect(await formats['image/png']).toBe(png);
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    expect(container.querySelector('[aria-label="已复制"]')).not.toBeNull();
+  });
+
+  it('shows a copy failure when the browser only supports text', async () => {
+    const payload = { url: '/uploads/images/photo.png' };
+    await act(async () => root.render(<ChatMessage message={{ content: { type: 'image', payload } }} isSelf />));
+    await act(async () => Simulate.click(container.querySelector('[aria-label="复制图片"]')));
+    expect(container.textContent).toContain('图片复制失败');
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    expect(container.querySelector('[aria-label="已复制"]')).toBeNull();
+  });
+
   it('renders an old device share request as history without polling or approval controls', async () => {
     vi.useFakeTimers();
     const fetch = vi.fn();
@@ -1092,6 +1124,53 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelector('.oc-plain-text-table')).not.toBeNull();
     expect(container.querySelector('.oc-markdown table')).toBeNull();
     expect(container.querySelector('.oc-plain-text-table').textContent).toContain('香蕉');
+  });
+
+  it('quotes the complete rendered reply by default and respects an explicit selection', async () => {
+    const onReply = vi.fn();
+    await act(async () => {
+      root.render(<ChatMessage message={{ id: 20, from_uid: 2, content: '**bg-summary-test**' }}
+        senderName="云准助手" onReply={onReply} />);
+    });
+    const reply = container.querySelector('.v3-reply-action');
+    await act(async () => Simulate.click(reply));
+    const body = container.querySelector('.v3-message-content');
+    const [text, author, source] = onReply.mock.lastCall;
+    expect(author).toBe('云准助手');
+    expect(text).toContain('下面是本次数据的简版结论。');
+    expect(text).toContain('后台子任务回流测试');
+    expect(text).toContain('表格之外的补充说明。');
+    expect(source).toMatchObject({ start: 0, end: body.textContent.length });
+
+    const range = document.createRange();
+    range.selectNodeContents(container.querySelector('.oc-markdown p:last-child'));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    await act(async () => {
+      Simulate.pointerDown(reply);
+      selection.removeAllRanges();
+      Simulate.click(reply);
+    });
+    expect(onReply).toHaveBeenLastCalledWith('表格之外的补充说明。', '云准助手', expect.objectContaining({ end: expect.any(Number) }));
+  });
+
+  it('opens the source of a historical attachment quote and retains it on edit and resend', async () => {
+    const onLocateReply = vi.fn();
+    const onEdit = vi.fn();
+    const message = { id: 21, from_uid: 1, reply_to: 20, content: '请看附件' };
+    const replyMessage = { id: 20, seq_id: 12, from_name: '助手',
+      content: JSON.stringify({ type: 'file', payload: { name: '报告.pdf' } }) };
+    await act(async () => root.render(<ChatMessage isSelf message={message} replyMessage={replyMessage}
+      onEdit={onEdit} onLocateReply={onLocateReply} />));
+    const quote = container.querySelector('.v3-inline-reply');
+    expect(quote.textContent).toBe('[文件] 报告.pdf');
+    await act(async () => Simulate.click(quote));
+    expect(onLocateReply).toHaveBeenCalledWith(12, null, 20);
+    await act(async () => Simulate.click(container.querySelector('[aria-label="修改后重新发送（原消息保留）"]')));
+    expect(onEdit).toHaveBeenCalledWith(message, {
+      id: 20, anchorId: 12, author: '助手', excerpt: '[文件] 报告.pdf',
+    });
   });
 
   it('renders message actions at the lower left and time at the lower right', async () => {
@@ -3377,7 +3456,7 @@ describe('ChatMessage rich file rendering', () => {
       const panel = container.querySelector('.v3-file-preview-panel');
       expect(panel.hasAttribute('role')).toBe(false);
       expect(panel.hasAttribute('aria-modal')).toBe(false);
-      expect(panel.querySelector('iframe.v3-file-preview-frame').getAttribute('src')).toBe('/uploads/files/desktop-report.pdf');
+      expect(panel.querySelector('iframe.v3-file-preview-frame').getAttribute('src')).toBe('/uploads/files/desktop-report.pdf#view=Fit');
       expect(
         panel.querySelector('a[aria-label="在新窗口打开"]').getAttribute('href'),
       ).toBe('/uploads/files/desktop-report.pdf');
@@ -4508,6 +4587,32 @@ describe('ChatMessage gateway annotation card', () => {
     expect(card.textContent).toContain('改成蓝色');
     expect(card.textContent).toContain('这句文案不对');
     expect(card.querySelector('button.v3-gateway-annotation-toggle')).toBeNull();
+  });
+
+  it('renders one file comment with compact evidence that opens the original screenshot', async () => {
+    const content = '对文件「report.pdf」做了 1 处批注：[1] 把这个标题放大';
+    const screenshot = { type: 'image', payload: { name: 'file-crop.jpg', url: '/uploads/images/crop.jpg', screenshot_role: 'crop' } };
+    await act(async () => root.render(<PreviewHarness message={{
+      id: 9, content, type: 'text',
+      content_blocks: [
+        { type: 'text', text: content },
+        { type: 'image', payload: { name: 'file-full.jpg', url: '/uploads/images/full.jpg', screenshot_role: 'full' } },
+        screenshot,
+      ],
+      metadata: { file_annotations: {
+        contract_version: 'catsco.file-annotations.v1',
+        source: { topic_id: 'p2p_7_9', message_id: 8, attachment_index: 0, name: 'report.pdf',
+          url: '/uploads/files/report.pdf', size: 123, type: 'file', version: 'a'.repeat(64) },
+        annotations: [{ id: 'a1', kind: 'pdf', body: '把这个标题放大',
+          target: { page: 2, rect: { x: .1, y: .2, width: .3, height: .4 } } }],
+      } },
+    }} />));
+    expect(container.textContent.match(/把这个标题放大/g)).toHaveLength(1);
+    expect(container.querySelector('.oc-rich-image')).toBeNull();
+    expect([...container.querySelectorAll('.v3-file-annotation-evidence button')].map(button => button.textContent))
+      .toEqual(['完整截图', '选区截图']);
+    await act(async () => container.querySelector('[aria-label="预览选区截图"]').click());
+    expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe(screenshot.payload.url);
   });
 
   it('collapses long annotation lists behind an expand toggle', async () => {

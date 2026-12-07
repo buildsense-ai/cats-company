@@ -56,13 +56,18 @@ func (f *fakeComputeTaskReceiptStore) TouchComputeTaskReceiptDelivery(_ context.
 
 type fakeComputeTaskReceiptPusher struct {
 	online int
-	pushed []MsgComputeTaskReceipt
-	uids   []int64
+	// offlineUIDs 模拟「这个身份此刻没有在线连接」：回执必须先试 bot，再退到账号。
+	offlineUIDs map[int64]bool
+	pushed      []MsgComputeTaskReceipt
+	uids        []int64
 }
 
 func (p *fakeComputeTaskReceiptPusher) PushComputeTaskReceipt(uid int64, receipt *MsgComputeTaskReceipt) int {
 	p.pushed = append(p.pushed, *receipt)
 	p.uids = append(p.uids, uid)
+	if p.offlineUIDs[uid] {
+		return 0
+	}
 	return p.online
 }
 
@@ -77,6 +82,34 @@ func testComputeTaskReceipt(quoteID string, uid int64, status string, chargedUni
 		Payload: store.BuildComputeTaskReceiptPayload(receiptID, quoteID, status, status, chargedUnits,
 			store.ComputeTaskProgress{Phase: "released"}, createdAt),
 		CreatedAt: createdAt,
+	}
+}
+
+func TestComputeTaskReceiptProjectsNewAndStoredSlurmPayloads(t *testing.T) {
+	const quoteID = "hpc_legacy"
+	const legacyJSON = `{"receipt_id":"ctr_legacy","quote_id":"hpc_legacy","status":"failed","charged_units":0,"progress":{"phase":"released","slurm_job_id":"42","slurm_state":"FAILED","slurm_exit_code":"1:0","output":"job output","master_order_id":"private-order","problem":"Slurm ended in FAILED with exit code 1:0"}}`
+	legacy := testComputeTaskReceipt(quoteID, 441, store.ComputeTaskFailed, 0)
+	legacy.Payload = json.RawMessage(legacyJSON)
+	progress := store.ComputeTaskProgress{
+		Phase: "released", SlurmJobID: "42", Output: "job output", MasterOrderID: "private-order",
+		Problem: "Slurm ended in FAILED with exit code 1:0",
+	}
+	fresh := store.BuildComputeTaskReceiptPayload("ctr_fresh", "hpc_fresh", "failed", "failed", 0, progress, legacy.CreatedAt)
+	pusher := &fakeComputeTaskReceiptPusher{online: 1}
+	st := newFakeComputeTaskReceiptStore(legacy)
+	if delivered, err := NewComputeTaskReceiptDeliverer(st, pusher).SweepOnce(context.Background()); err != nil || delivered != 1 || len(pusher.pushed) != 1 {
+		t.Fatalf("delivery: count=%d, err=%v, pushes=%d", delivered, err, len(pusher.pushed))
+	}
+	for _, payload := range []json.RawMessage{fresh, pusher.pushed[0].Progress} {
+		text := string(payload)
+		if strings.Contains(text, "private-order") || strings.Contains(text, `"master_order_id"`) ||
+			!strings.Contains(text, `"slurm_job_id":"42"`) || !strings.Contains(text, "job output") ||
+			!strings.Contains(text, progress.Problem) {
+			t.Fatalf("incorrect public payload: %s", payload)
+		}
+	}
+	if pusher.pushed[0].ReceiptID != legacy.ReceiptID || pusher.pushed[0].ChargedUnits != 0 {
+		t.Fatalf("delivery changed receipt identity or charge: %+v", pusher.pushed[0])
 	}
 }
 
@@ -163,6 +196,57 @@ func TestComputeTaskReceiptInvalidPayloadDoesNotBlockSweep(t *testing.T) {
 	}
 	if len(pusher.pushed) != 1 || pusher.pushed[0].QuoteID != good.QuoteID {
 		t.Fatalf("pushes = %+v", pusher.pushed)
+	}
+}
+
+// 回执先投发起报价的那个 bot，投到就算送达；用户网页常常不在线，因此不再推一份。
+func TestComputeTaskReceiptDeliveredToBotBeforeCaller(t *testing.T) {
+	quoteID := "hpc_11111111111111111111111111111111"
+	const caller, bot = 471, 971
+	receipt := testComputeTaskReceipt(quoteID, caller, store.ComputeTaskCompleted, 60)
+	receipt.NotifyBotUID = bot
+	st := newFakeComputeTaskReceiptStore(receipt)
+	pusher := &fakeComputeTaskReceiptPusher{online: 1, offlineUIDs: map[int64]bool{caller: true}}
+	deliverer := NewComputeTaskReceiptDeliverer(st, pusher)
+
+	delivered, err := deliverer.SweepOnce(context.Background())
+	if err != nil || delivered != 1 {
+		t.Fatalf("sweep delivered=%d err=%v, want 1", delivered, err)
+	}
+	if len(pusher.uids) != 1 || pusher.uids[0] != bot {
+		t.Fatalf("pushed uids = %v, want [%d] only", pusher.uids, bot)
+	}
+	if !st.delivered[receipt.ReceiptID] {
+		t.Fatal("receipt not marked delivered after the bot took it")
+	}
+}
+
+// bot 不在线时退回调用账号；两者都不在线则留存重试。
+func TestComputeTaskReceiptFallsBackToCaller(t *testing.T) {
+	quoteID := "hpc_22222222222222222222222222222222"
+	const caller, bot = 472, 972
+	receipt := testComputeTaskReceipt(quoteID, caller, store.ComputeTaskFailed, 0)
+	receipt.NotifyBotUID = bot
+	st := newFakeComputeTaskReceiptStore(receipt)
+	pusher := &fakeComputeTaskReceiptPusher{online: 1, offlineUIDs: map[int64]bool{bot: true}}
+	deliverer := NewComputeTaskReceiptDeliverer(st, pusher)
+
+	if delivered, err := deliverer.SweepOnce(context.Background()); err != nil || delivered != 1 {
+		t.Fatalf("sweep delivered=%d err=%v, want 1", delivered, err)
+	}
+	if len(pusher.uids) != 2 || pusher.uids[0] != bot || pusher.uids[1] != caller {
+		t.Fatalf("pushed uids = %v, want [%d %d]", pusher.uids, bot, caller)
+	}
+
+	offline := testComputeTaskReceipt("hpc_33333333333333333333333333333333", caller, store.ComputeTaskFailed, 0)
+	offline.NotifyBotUID = bot
+	offlineStore := newFakeComputeTaskReceiptStore(offline)
+	offlinePusher := &fakeComputeTaskReceiptPusher{online: 0}
+	if delivered, err := NewComputeTaskReceiptDeliverer(offlineStore, offlinePusher).SweepOnce(context.Background()); err != nil || delivered != 0 {
+		t.Fatalf("both offline delivered=%d err=%v, want 0", delivered, err)
+	}
+	if offlineStore.attempts[offline.ReceiptID] != 1 || len(offlinePusher.uids) != 2 {
+		t.Fatalf("attempts=%d uids=%v", offlineStore.attempts[offline.ReceiptID], offlinePusher.uids)
 	}
 }
 

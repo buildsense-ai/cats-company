@@ -1,10 +1,11 @@
-import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, MessageSquare, Minus, Smartphone, Users } from 'lucide-react';
+import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, MessageSquare, Minus, Pencil, Smartphone, Trash2, Users } from 'lucide-react';
 import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
-import { api, resolveMediaURL, wsSendMessage, wsSendStreamCancel, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
+import { api, resolveMediaURL, wsSendMessage, wsSendTaskControl, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
 import t from '../i18n';
 import ChatMessage, { createCloudArtifactPreviewFile, downloadableMediaURL, FilePreviewPanel, hasWorkingSources, workingWikiInjections } from '../widgets/chat-message';
+import { revealReplyExcerpt } from '../widgets/reply-excerpt';
 import WikiInjectionPanel from '../widgets/wiki-injection-panel';
 import Avatar from '../widgets/avatar';
 import CloudArtifactsPanel from '../widgets/cloud-artifacts-panel';
@@ -14,9 +15,10 @@ import QRCode from '../widgets/qr-code';
 import { TutorialEmptyState, TutorialTaskModal, TutorialTaskPicker, TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
 import { attachmentFromContentBlock, attachmentIdentity, clearChatAttachmentDrag, hasChatAttachmentDrag, readChatAttachmentDrag } from '../chat-attachment-drag';
 import ChatComposer from '../widgets/chat-composer';
+import ComposerQueue, { createComposerQueueStore } from '../widgets/composer-queue';
 import HistoryLoadingState from '../widgets/history-loading-state';
 import { ConversationForkNotice } from '../widgets/conversation-fork';
-import { canForkConversation, forkAnchorIsMidTurn, forkAnchorMessageId, forkComposerNotice } from '../utils/conversation-fork';
+import { canForkConversation, forkAnchorMessageId, forkComposerNotice, forkMidTurnChecker } from '../utils/conversation-fork';
 import PublicationRepairPanel from '../widgets/skillhub-publication-repair-panel';
 import { useConversationFork } from '../utils/use-conversation-fork';
 import CommandPalette, { commandMatchesDraft } from '../widgets/command-palette';
@@ -36,6 +38,8 @@ import {
 } from '../office/pending-versions.js';
 import ImageViewport from '../widgets/image-viewport';
 import { useFeedback } from '../components/feedback-system';
+import { chooseReplyPreference, readPersona, replyPreferences, writePersona } from '../utils/agent-persona';
+import { MAX_SYSTEM_PROMPT_BYTES, normalizePromptDefinition, promptByteLength } from '../utils/system-prompt';
 import { insertTranscriptAtSelection } from '../utils/composer-transcript';
 import {
   invalidateComposerDraftRevision,
@@ -46,16 +50,21 @@ import {
   readComposerDraftMutationRevision,
   readComposerDraftRevision,
   readComposerInputDraft,
+  readComposerReplyDraft,
   readComposerMentionDraft,
   readComposerPhoneUploadIgnoredFileKeys,
   readComposerPhoneUploadSession,
   subscribeComposerDraftStore,
   writeComposerAttachmentDraft,
   writeComposerInputDraft,
+  writeComposerReplyDraft,
   writeComposerMentionDraft,
   writeComposerPhoneUploadSession,
 } from '../utils/composer-draft-storage';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
+import useFirstUseTip from '../utils/use-first-use-tip';
+import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
+import { GripHorizontal } from 'lucide-react';
 import {
   emptyArtifactPanelEntry,
   forgetArtifactPanel,
@@ -88,6 +97,7 @@ import {
   normalizeArtifactOpenBinding,
   artifactOpenBindingUsable,
 } from '../gateway-annotations';
+import { createGatewayWebMcpHost } from '../gateway-webmcp';
 import { screenshotFile, ownedScreenshotBlock, screenshotWarnings } from '../utils/gateway-annotation-screenshots';
 import { useShowThinkingPreference } from '../utils/show-thinking-preference';
 import { CONVERSATION_ACTIVITY_TIMEOUT, EXECUTION_LABELS, isConversationProcessMessage, isLiquidLight, mergeConversationTaskStatus, useLiquidConversation } from '../utils/liquid-conversation';
@@ -160,6 +170,7 @@ const PREVIEW_WIDTH_MIN = 360;
 const PREVIEW_WIDTH_DEFAULT = 640;
 const PREVIEW_WIDTH_MAX = 980;
 const CLOUD_ARTIFACTS_CHANGED_EVENT = 'cc:cloud-artifacts-changed';
+const GATEWAY_ANNOTATION_UNAVAILABLE = '这个网页暂时无法批注，可刷新应用后再试。';
 const ARTIFACT_REGISTRY_POLL_MS = 5000;
 const ARTIFACT_SNAPSHOT_TIMEOUT_MS = 2200;
 const DELIVERY_ARTIFACT_TYPES = new Set(['file', 'image', 'audio', 'voice']);
@@ -519,6 +530,23 @@ function imageGalleryItems(messages) {
   return items;
 }
 
+function sameImageGalleryItems(previous, next) {
+  if (previous === next) return true;
+  if (!Array.isArray(previous) || previous.length !== next.length) return false;
+  return next.every((item, index) => {
+    const before = previous[index];
+    return before.id === item.id && shallowEqualObjects(before.payload, item.payload);
+  });
+}
+
+function shallowEqualObjects(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const leftKeys = Object.keys(left);
+  if (leftKeys.length !== Object.keys(right).length) return false;
+  return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && left[key] === right[key]);
+}
+
 // Persisted and streaming messages have identities independent of their list position.
 // The object fallback is only for unsaved messages with no transport identity.
 const anonymousTimelineKeys = new WeakMap();
@@ -552,6 +580,57 @@ function retainTimelineGroupKeys(groups, previousGroups, retainStreams = false) 
     const renderKey = retained || pending?.renderKey || keys.find((key) => !used.has(key));
     used.add(renderKey);
     return { ...group, renderKey };
+  });
+}
+
+// Grouping rebuilds every group (and derived display messages such as merged
+// replies) whenever `messages` changes, e.g. on each streamed chunk. Rows are
+// memoized by identity, so hand back the previous objects wherever the rebuilt
+// value is equivalent; only the groups that actually changed re-render.
+const TIMELINE_REUSE_MAX_DEPTH = 4;
+
+function equivalentTimelineValue(left, right, depth = 0) {
+  if (Object.is(left, right)) return true;
+  if (depth > TIMELINE_REUSE_MAX_DEPTH) return false;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  if (Array.isArray(left)) {
+    return left.length === right.length
+      && left.every((value, index) => equivalentTimelineValue(value, right[index], depth + 1));
+  }
+  const leftProto = Object.getPrototypeOf(left);
+  if ((leftProto !== Object.prototype && leftProto !== null) || leftProto !== Object.getPrototypeOf(right)) return false;
+  const leftKeys = Object.keys(left);
+  if (leftKeys.length !== Object.keys(right).length) return false;
+  return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key)
+    && equivalentTimelineValue(left[key], right[key], depth + 1));
+}
+
+function reuseTimelineValue(previous, next) {
+  if (equivalentTimelineValue(previous, next)) return previous;
+  if (Array.isArray(previous) && Array.isArray(next)) {
+    // A working group that gained a step still keeps its earlier step objects.
+    return next.map((value, index) => (
+      index < previous.length && equivalentTimelineValue(previous[index], value) ? previous[index] : value
+    ));
+  }
+  return next;
+}
+
+export function reuseUnchangedTimelineGroups(groups, previousGroups = []) {
+  if (!previousGroups.length) return groups;
+  const previousByKey = new Map(previousGroups.map((group) => [group.renderKey, group]));
+  return groups.map((group) => {
+    const previous = previousByKey.get(group.renderKey);
+    if (!previous || previous.type !== group.type) return group;
+    if (equivalentTimelineValue(previous, group)) return previous;
+    const reused = {};
+    Object.keys(group).forEach((key) => {
+      reused[key] = Object.prototype.hasOwnProperty.call(previous, key)
+        ? reuseTimelineValue(previous[key], group[key])
+        : group[key];
+    });
+    return reused;
   });
 }
 
@@ -662,6 +741,8 @@ export function canonicalizeStructuredMentionText(text, selections = []) {
       return `${result.slice(0, selection.start)}${canonicalToken}${result.slice(selection.end)}`;
     }, value);
 }
+
+const SHORTEN_REPLY_REQUEST = '请把引用的这条回复写得简短一点，保留结论、关键依据和必要条件。';
 
 function historyMessageID(message) {
   const id = Number(message?.seq_id || message?.id || 0);
@@ -799,11 +880,13 @@ export default function MessagesView({
   onActivateTopic,
   onAgentModelChange,
   onActiveAgentChange,
+  onDeviceGroupLoaded,
   cloudArtifactsRequest,
   onCloudArtifactsRequestConsumed,
   messageLocationRequest,
   onBackToSearch,
   composerDraftStore,
+  composerQueueStore,
   modelInfo = null,
 }) {
   const feedback = useFeedback();
@@ -882,10 +965,18 @@ export default function MessagesView({
 
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([]);
+  // Event handlers handed to every timeline row read the committed history
+  // through this ref. Depending on `messages` directly gave them a new identity
+  // on every streamed chunk, which defeated ChatMessage memoization.
+  const latestMessagesRef = useRef(messages);
+  useLayoutEffect(() => {
+    latestMessagesRef.current = messages;
+  }, [messages]);
   const [pendingAttachments, setPendingAttachments] = useState([]);
   const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
-  const [peerTyping, setPeerTyping] = useState(false);
+  const [typingPeerUid, setTypingPeerUid] = useState(null);
+  const peerTyping = typingPeerUid !== null;
   const [runtimePlan, setRuntimePlan] = useState(null);
   const [members, setMembers] = useState([]);
   const [groupInfo, setGroupInfo] = useState(null);
@@ -897,11 +988,16 @@ export default function MessagesView({
   const [commandActiveIndex, setCommandActiveIndex] = useState(0);
   const [replyTo, setReplyTo] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
+  const [fileAnnotationDraftSummary, setFileAnnotationDraftSummary] = useState(null);
+  const fileAnnotationDraftSummaryRef = useRef(null);
+  const fileAnnotationLeaveRef = useRef(null);
   const previewResolveTokenRef = useRef(0);
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [previewContextOpen, setPreviewContextOpen] = useState(false);
   const [previewComposerMinimized, setPreviewComposerMinimized] = useState(false);
   const [previewComposerActive, setPreviewComposerActive] = useState(false);
+  const [dockTipAvailable, dismissDockTip] = useFirstUseTip('app-dock', user?.uid);
+  const [dockGuideTarget, setDockGuideTarget] = useState(null);
   const [previewContextPlacement, setPreviewContextPlacement] = useState('above');
   const [previewDockPoint, setPreviewDockPoint] = useState(null);
   const [previewDockPlacement, setPreviewDockPlacement] = useState(DEFAULT_PREVIEW_DOCK_PLACEMENT);
@@ -1026,6 +1122,7 @@ export default function MessagesView({
   const annotationSnapshotContextRef = useRef(null);
   const annotationSnapshotDraftsRef = useRef([]);
   const gatewayAnnotationHostRef = useRef(null);
+  const gatewayWebMcpHostRef = useRef(null);
   const gatewayAnnotationPanelStateRef = useRef(null);
   const gatewayAnnotationReadyTimerRef = useRef(0);
   const [cloudArtifactsListOpen, setCloudArtifactsListOpen] = useState(() => initialArtifactPanelRef.current.open);
@@ -1066,7 +1163,11 @@ export default function MessagesView({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [autoHistoryLimitReached, setAutoHistoryLimitReached] = useState(false);
   const [isStopRequested, setIsStopRequested] = useState(false);
-  const [suppressedWorkingKey, setSuppressedWorkingKey] = useState('');
+  const stopRequestRef = useRef(null);
+  useEffect(() => () => {
+    stopRequestRef.current?.abort();
+    stopRequestRef.current = null;
+  }, [topic]);
   const [liveWorkingKey, setLiveWorkingKey] = useState('');
   const [attachmentStatus, setAttachmentStatus] = useState(null);
   const [phoneUploadDialogOpen, setPhoneUploadDialogOpen] = useState(false);
@@ -1084,6 +1185,12 @@ export default function MessagesView({
   const [cloudWorkerUpdateVisible, setCloudWorkerUpdateVisible] = useState(false);
   const [isSendingMessage, setIsSendingMessage] = useState(false);
   const [awaitingAgentReply, setAwaitingAgentReply] = useState(false);
+  const [localQueueStore] = useState(createComposerQueueStore);
+  const queueStore = composerQueueStore || localQueueStore;
+  const readQueue = useCallback(() => queueStore.read(topic), [queueStore, topic]);
+  const composerQueue = useSyncExternalStore(queueStore.subscribe, readQueue);
+  const hasQueuedMessages = composerQueue.items.length > 0;
+  const sendingQueuedMessage = composerQueue.items.some(item => item.status === 'sending');
   const [activeQuestionKey, setActiveQuestionKey] = useState('');
   const [questionIndexItems, setQuestionIndexItems] = useState([]);
   const [questionIndexLoading, setQuestionIndexLoading] = useState(false);
@@ -1116,7 +1223,7 @@ export default function MessagesView({
   const [attachApproval, setAttachApproval] = useState(null);
   const reconnectingConversation = conversationConnection === 'reconnecting';
   useEffect(() => {
-    if (!liquidConversation || !topic) return undefined;
+    if (!topic) return undefined;
     let cancelled = false;
     Promise.resolve().then(() => api.getConversations()).then(result => {
       if (cancelled) return;
@@ -1124,11 +1231,13 @@ export default function MessagesView({
       if (summary?.task_status) setConversationTasks(current => mergeConversationTaskStatus(current, summary.task_status, topic));
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [liquidConversation, reconnectingConversation, topic]);
+  }, [reconnectingConversation, topic]);
   const conversationActivityTimers = useRef(new Map());
   const markConversationActivity = useCallback((uid, runId = '') => {
     const key = `${parseUid(uid)}${runId ? `:${runId}` : ''}`;
-    setConversationActivity(current => ({ ...current, [key]: true }));
+    // Called for every streamed delta: keep the state object when the key is
+    // already active so the call does not schedule a render of its own.
+    setConversationActivity(current => (current[key] === true ? current : { ...current, [key]: true }));
     clearTimeout(conversationActivityTimers.current.get(key));
     conversationActivityTimers.current.set(key, setTimeout(() => {
       setConversationActivity(current => ({ ...current, [key]: false }));
@@ -1149,10 +1258,17 @@ export default function MessagesView({
   const [conversationShareError, setConversationShareError] = useState('');
   const [conversationShareManualSaveAvailable, setConversationShareManualSaveAvailable] = useState(false);
   const conversationSharePreviewImage = conversationShareImages[conversationSharePreviewPage] || null;
+  // Every message row receives the gallery, so keep its identity while the
+  // images it lists are unchanged (for example while a text reply streams).
+  const imageGalleryRef = useRef([]);
   const imageGallery = useMemo(() => {
-    return Array.from(new Map([...olderGalleryItems, ...imageGalleryItems(messages)]
+    const next = Array.from(new Map([...olderGalleryItems, ...imageGalleryItems(messages)]
       .map((item) => [item.id, item])).values());
+    return sameImageGalleryItems(imageGalleryRef.current, next) ? imageGalleryRef.current : next;
   }, [messages, olderGalleryItems]);
+  useLayoutEffect(() => {
+    imageGalleryRef.current = imageGallery;
+  }, [imageGallery]);
   const sidePanelOpen = Boolean(previewFile || cloudArtifactsListOpen);
   const [wikiMemoryTopic, setWikiMemoryTopic] = useState('');
   const [wikiInjection, setWikiInjection] = useState(null);
@@ -1266,6 +1382,7 @@ export default function MessagesView({
   const questionJumpReleaseTimerRef = useRef(null);
   const visibleQuestionAnchorsRef = useRef(new Map());
   const messageHighlightTimerRef = useRef(null);
+  const clearReplyHighlight = useRef(null);
   const previousScrollRef = useRef(null);
   const pendingOlderHistoryAnchorRef = useRef(null);
   const stickToBottomRef = useRef(true);
@@ -1428,6 +1545,7 @@ export default function MessagesView({
         phoneUploadFileKeysRef.current = new Set();
       }
       setInput(nextInput);
+      setReplyTo(readComposerReplyDraft(composerDraftStoreRef.current, topic));
       pendingAttachmentsRef.current = nextAttachments;
       setPendingAttachments(nextAttachments);
       phoneUploadSessionRef.current = nextPhoneUploadSession;
@@ -1530,6 +1648,12 @@ export default function MessagesView({
   const persistComposerDraftStore = useCallback(() => {
     persistComposerDraftStoreValue(composerDraftStoreRef.current);
   }, []);
+
+  const updateReplyDraft = useCallback((draftTopic, value) => {
+    writeComposerReplyDraft(composerDraftStoreRef.current, draftTopic, value);
+    if (activeTopicRef.current === draftTopic) setReplyTo(value);
+    persistComposerDraftStore();
+  }, [persistComposerDraftStore]);
 
   const updateComposerDraft = useCallback((draftTopic, value) => {
     if (!draftTopic) return;
@@ -1747,6 +1871,7 @@ export default function MessagesView({
       gatewayAnnotationBindingRef.current = null;
       gatewayAnnotationBindingGenerationRef.current += 1;
       clearGatewayAnnotationReadyTimer();
+      gatewayWebMcpHostRef.current?.deactivate('frame_closed');
       setGatewayAnnotationCapture(null);
       resetGatewayAnnotationBinding();
       return;
@@ -1758,6 +1883,7 @@ export default function MessagesView({
       || openBinding.topic_id !== String(topic || '') || change?.signal?.aborted) {
       gatewayAnnotationBindingRef.current = null;
       gatewayAnnotationHostRef.current?.deactivate();
+      gatewayWebMcpHostRef.current?.deactivate('binding_invalid');
       resetGatewayAnnotationBinding();
       setGatewayAnnotationCapabilityNote('会话绑定无效或已过期，请在原会话重新打开应用');
       return;
@@ -1803,6 +1929,12 @@ export default function MessagesView({
     const generation = ++gatewayAnnotationBindingGenerationRef.current;
     const host = gatewayAnnotationHostRef.current;
     host?.deactivate?.();
+    setGatewayAnnotationReady(null);
+    gatewayWebMcpHostRef.current?.activate({
+      frame: binding.frame,
+      openBinding: binding.openBinding,
+      signal: binding.signal,
+    });
 
     const isStale = () => gatewayAnnotationBindingGenerationRef.current !== generation
       || gatewayAnnotationBindingRef.current !== binding;
@@ -1812,12 +1944,8 @@ export default function MessagesView({
       // A ready that raced the last step means the channel works; reporting a
       // failure here would retract a working session the user can already use.
       if (host?.readyCapabilities?.().length) return;
-      setGatewayAnnotationReady((previous) => (previous === null
-        ? 'unavailable'
-        : previous));
-      setGatewayAnnotationCapabilityNote(
-        '应用标注 runtime 未响应（可能被 CSP 禁止），详细标注不可用，请重新打开或联系发布者',
-      );
+      setGatewayAnnotationReady('unavailable');
+      setGatewayAnnotationCapabilityNote(GATEWAY_ANNOTATION_UNAVAILABLE);
     };
 
     // A connect posted before the frame document installs its listener is
@@ -1965,6 +2093,10 @@ export default function MessagesView({
         setGatewayAnnotationCapabilityNote('会话绑定已失效，请回原会话重新打开应用');
         return;
       }
+      if (gatewayAnnotationReady === 'unavailable') {
+        gatewayAnnotationPanelStateRef.current?.setCapabilityNote(GATEWAY_ANNOTATION_UNAVAILABLE);
+        return;
+      }
       if (mode !== 'select' && gatewayAnnotationDrafts.some(row => row.open_binding?.open_ref !== binding.openBinding.open_ref)) {
         setGatewayAnnotationCapabilityNote('旧标注属于另一次打开，请清理后重新标注');
         return;
@@ -1982,8 +2114,8 @@ export default function MessagesView({
       setGatewayAnnotationCapabilityNote('批注正在发送，请稍候');
       return;
     }
-    if (mode !== 'off' && !gatewayAnnotationHostRef.current?.hasSession?.()) {
-      setGatewayAnnotationCapabilityNote('标注桥未连接，请等待应用加载完成后重试');
+    if (mode !== 'off' && !gatewayAnnotationHostRef.current?.readyCapabilities?.().length) {
+      gatewayAnnotationPanelStateRef.current?.setCapabilityNote('正在连接网页批注，请稍后再试。');
       return;
     }
     if (mode === 'select' && inlineAnnotationCaptureRef.current) {
@@ -1992,14 +2124,14 @@ export default function MessagesView({
     }
     const accepted = gatewayAnnotationHostRef.current?.setMode?.(mode) || false;
     if (!accepted) {
-      setGatewayAnnotationCapabilityNote('应用未连接标注桥，无法标注');
+      setGatewayAnnotationCapabilityNote(GATEWAY_ANNOTATION_UNAVAILABLE);
       return;
     }
     if (mode === 'select') { inlineAnnotationCaptureRef.current = null; setGatewayAnnotationCapture(null); }
     setGatewayAnnotationMode(mode);
     setGatewayAnnotationCapabilityNote('');
     gatewayAnnotationPanelStateRef.current?.setMode(mode);
-  }, [gatewayAnnotationDrafts]);
+  }, [gatewayAnnotationDrafts, gatewayAnnotationReady]);
 
   const cancelInlineAnnotation = useCallback(() => {
     inlineAnnotationCaptureRef.current = null;
@@ -2605,12 +2737,18 @@ export default function MessagesView({
       },
     });
     gatewayAnnotationHostRef.current = host;
+    const webmcpHost = createGatewayWebMcpHost({
+      sendWS: api.wsSendArtifactWebMcp,
+    });
+    gatewayWebMcpHostRef.current = webmcpHost;
     window.addEventListener('message', host.handleWindowMessage);
     return () => {
       clearReadyTimer();
       window.removeEventListener('message', host.handleWindowMessage);
       host.dispose();
       if (gatewayAnnotationHostRef.current === host) gatewayAnnotationHostRef.current = null;
+      webmcpHost.dispose();
+      if (gatewayWebMcpHostRef.current === webmcpHost) gatewayWebMcpHostRef.current = null;
     };
   }, []);
 
@@ -2737,7 +2875,41 @@ export default function MessagesView({
     window.dispatchEvent(new Event('cc:data-changed'));
   }, [feedback, user.uid]);
 
+  const updateFileAnnotationDraftSummary = useCallback(summary => {
+    fileAnnotationDraftSummaryRef.current = summary;
+    setFileAnnotationDraftSummary(summary);
+  }, []);
+
+  const confirmLeaveFileAnnotations = useCallback(() => {
+    const summary = fileAnnotationDraftSummaryRef.current;
+    if (!summary) return true;
+    if (summary.sending) {
+      feedback.notify({ message: '正在发送批注，请等发送完成。' });
+      return false;
+    }
+    if (fileAnnotationLeaveRef.current) return false;
+    const requestTopic = activeTopicRef.current;
+    const previewToken = previewResolveTokenRef.current;
+    const approval = feedback.confirm({
+      title: '放弃未发送的批注？',
+      message: '离开文件预览会清除这次的批注草稿。',
+      confirmLabel: '放弃批注',
+      cancelLabel: '继续批注',
+      tone: 'danger',
+    });
+    fileAnnotationLeaveRef.current = approval;
+    return approval.then(confirmed => confirmed && activeTopicRef.current === requestTopic
+      && previewResolveTokenRef.current === previewToken).finally(() => {
+      if (fileAnnotationLeaveRef.current === approval) fileAnnotationLeaveRef.current = null;
+    });
+  }, [feedback]);
+
   const openFilePreview = useCallback(async (file) => {
+    const previousSource = fileAnnotationDraftSummaryRef.current?.source;
+    const nextSource = file?.annotation_source;
+    const sameSource = previousSource && nextSource && previousSource.topic_id === nextSource.topic_id
+      && previousSource.message_id === nextSource.message_id && previousSource.attachment_index === nextSource.attachment_index;
+    if (previousSource && !sameSource && !(await confirmLeaveFileAnnotations())) return;
     setCloudArtifactsAgentUID(0);
     setCloudArtifactsListOpen(false);
     setCloudArtifactsReturnOpen(false);
@@ -2752,8 +2924,9 @@ export default function MessagesView({
     // The thread can hold several attachments with the same name, and the one the user
     // clicked is often the earliest. Opening those bytes while the real newest version
     // sits further down reads as "my edit was lost", so jump to the last matching one.
-    const newer = latestNamedAttachment(messages, file);
-    let opened = file;
+    const preserveSelectedFile = file.start_annotation || sameSource;
+    const newer = preserveSelectedFile ? null : latestNamedAttachment(latestMessagesRef.current, file);
+    let opened = file.start_annotation ? { ...file, annotation_request: token } : file;
     if (newer) {
       const { messageId, ...latest } = newer;
       opened = {
@@ -2767,10 +2940,11 @@ export default function MessagesView({
       };
     }
     applyPreviewFileWithFocus(opened);
+    if (preserveSelectedFile) return;
     const resolved = await resolveLatestOfficeVersion(opened, api.getFileVersionBinding);
     if (previewResolveTokenRef.current !== token) return;
     applyPreviewFileWithFocus(resolved);
-  }, [applyPreviewFileWithFocus, messages]);
+  }, [applyPreviewFileWithFocus, confirmLeaveFileAnnotations]);
 
   const closeSidePanel = useCallback(() => {
     previewResolveTokenRef.current += 1;
@@ -3223,13 +3397,13 @@ export default function MessagesView({
     setPendingAttachments(attachmentDraft);
     setIsDragActive(false);
     dragDepthRef.current = 0;
-    setPeerTyping(false);
+    setTypingPeerUid(null);
     setShowMentionPicker(false);
     setMentionFilter('');
     setMentionActiveIndex(0);
     mentionRangeRef.current = null;
     clearRuntimePlan();
-    setReplyTo(null);
+    setReplyTo(readComposerReplyDraft(composerDraftStoreRef.current, topic));
     setPreviewFile(null);
     // The application panel belongs to the conversation that opened it: park the
     // outgoing conversation's panel state and bring back the incoming one's,
@@ -3273,7 +3447,6 @@ export default function MessagesView({
     setHasMoreHistory(Boolean(cachedHistory?.hasMore));
     setLoadingOlder(false);
     setIsStopRequested(false);
-    setSuppressedWorkingKey('');
     setLiveWorkingKey('');
     setAwaitingAgentReply(false);
     setConversationActivity({});
@@ -3397,6 +3570,7 @@ export default function MessagesView({
       });
       setMembers(nextMembers);
       setGroupInfo(nextGroup);
+      if (nextGroup) onDeviceGroupLoaded?.(requestTopic, nextGroup, nextMembers);
     } catch (e) {
       // Cached members, the Agent roster, and message metadata keep sender identity
       // stable while group details are temporarily unavailable.
@@ -3492,6 +3666,64 @@ export default function MessagesView({
     });
   }, []);
 
+  // Agents may stream one delta per token and the server forwards each one, so
+  // applying every delta re-rendered and regrouped the whole timeline many
+  // times per frame. The first delta after a quiet frame is applied at once;
+  // further deltas wait for the next animation frame and are applied together.
+  // Any other message for the conversation flushes the buffer first, so the
+  // order of updates is unchanged. Deltas are dropped if their topic closed.
+  const streamDeltaBufferRef = useRef({ topic: '', deltas: [], frame: 0, timer: 0 });
+  const cancelStreamDeltaFrame = useCallback(() => {
+    const buffer = streamDeltaBufferRef.current;
+    if (buffer.frame) cancelAnimationFrame(buffer.frame);
+    if (buffer.timer) clearTimeout(buffer.timer);
+    buffer.frame = 0;
+    buffer.timer = 0;
+  }, []);
+  const flushStreamDeltas = useCallback(() => {
+    const buffer = streamDeltaBufferRef.current;
+    cancelStreamDeltaFrame();
+    if (buffer.deltas.length === 0) return false;
+    const deltas = buffer.deltas;
+    buffer.deltas = [];
+    if (buffer.topic !== activeTopicRef.current) return false;
+    setMessages((prev) => deltas.reduce((current, delta) => upsertStreamingMessage(current, delta), prev));
+    return true;
+  }, [cancelStreamDeltaFrame]);
+  const scheduleStreamDeltaFrame = useCallback(() => {
+    const buffer = streamDeltaBufferRef.current;
+    const onFrame = () => {
+      buffer.frame = 0;
+      buffer.timer = 0;
+      // Keep the window open while deltas keep arriving.
+      if (flushStreamDeltas()) scheduleStreamDeltaFrame();
+    };
+    // Hidden tabs do not run animation frames.
+    if (typeof requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
+      buffer.frame = requestAnimationFrame(onFrame);
+    } else {
+      buffer.timer = setTimeout(onFrame, 100);
+    }
+  }, [flushStreamDeltas]);
+  const queueStreamDelta = useCallback((delta) => {
+    const buffer = streamDeltaBufferRef.current;
+    if (buffer.topic !== delta.topic) {
+      cancelStreamDeltaFrame();
+      buffer.deltas = [];
+      buffer.topic = delta.topic;
+    }
+    if (buffer.frame || buffer.timer) {
+      buffer.deltas.push(delta);
+      return;
+    }
+    setMessages((prev) => upsertStreamingMessage(prev, delta));
+    scheduleStreamDeltaFrame();
+  }, [cancelStreamDeltaFrame, scheduleStreamDeltaFrame]);
+  useEffect(() => () => {
+    cancelStreamDeltaFrame();
+    streamDeltaBufferRef.current.deltas = [];
+  }, [cancelStreamDeltaFrame]);
+
   // Listen for incoming WebSocket messages
   useEffect(() => {
     const unsub = onWSMessage((msg) => {
@@ -3506,9 +3738,14 @@ export default function MessagesView({
         setConversationActivity({});
       } else if (msg._type === 'ws_open') {
         setConversationConnection(current => current === 'connected' ? current : 'reconnecting');
+        gatewayWebMcpHostRef.current?.handleWSOpen();
       }
+      if (msg.data?.metadata?.stream_event === 'task_control') return;
       if (msg.artifact_result) {
         void handleArtifactResultRequest(msg.artifact_result);
+      }
+      if (msg.artifact_webmcp) {
+        gatewayWebMcpHostRef.current?.handleServerMessage(msg.artifact_webmcp);
       }
       if (
         isGroup
@@ -3521,7 +3758,17 @@ export default function MessagesView({
 
       // New message from server
       if (msg.data && msg.data.topic === topic) {
+        if (!isStreamDelta(msg.data)) flushStreamDeltas();
         if (isStreamCancel(msg.data)) {
+          if (msg.data.metadata?.control === 'reply_preview') {
+            const streamId = getStreamId(msg.data);
+            const sender = parseUid(msg.data.from);
+            if (streamId) {
+              setMessages(previous => previous.filter(message => !message._streaming
+                || message._stream_id !== streamId || !sameUID(message.from_uid, sender)));
+            }
+            return;
+          }
           // A cancel control (including server fanout) is not a terminal runtime receipt.
           setConversationStops(current => [...current, {
             uid: parseUid(msg.data.metadata?.target_bot_uid || msg.data.from),
@@ -3534,7 +3781,7 @@ export default function MessagesView({
           clearRuntimePlan();
           clearLiveWorking();
           clearTimeout(peerTypingTimer.current);
-          setPeerTyping(false);
+          setTypingPeerUid(null);
           setAwaitingAgentReply(false);
           return;
         }
@@ -3559,14 +3806,14 @@ export default function MessagesView({
               markConversationActivity(fromUid, assistantReplyTurnKey(msg.data));
               setConversationConnection('connected');
             }
-            setMessages((prev) => upsertStreamingMessage(prev, {
+            queueStreamDelta({
               streamId,
               topic,
               fromUid,
               content: delta,
               metadata: msg.data.metadata || null,
-              ignoreFinalizedStream: liquidConversation,
-            }));
+              ignoreFinalizedStream: liquidConversation || msg.data.metadata?.control === 'reply_preview',
+            });
           }
           return;
         }
@@ -3600,7 +3847,7 @@ export default function MessagesView({
         setMessages((prev) => {
           const streamId = getStreamId(serverMsg);
           if (streamId) {
-            const streamIdx = prev.findIndex((m) => m._stream_id === streamId);
+            const streamIdx = prev.findIndex((m) => m._stream_id === streamId && sameUID(m.from_uid, fromUid));
             if (streamIdx !== -1) {
               const next = [...prev];
               next[streamIdx] = { ...serverMsg, _replyArrival: prev[streamIdx]._replyArrival || serverMsg._replyArrival };
@@ -3627,7 +3874,7 @@ export default function MessagesView({
           clearRuntimePlan();
           clearLiveWorking();
           clearTimeout(peerTypingTimer.current);
-          setPeerTyping(false);
+          setTypingPeerUid(null);
           setAwaitingAgentReply(false);
         }
         updateTopicSeq(topic, serverMsg.id);
@@ -3695,9 +3942,9 @@ export default function MessagesView({
         if (!sameUID(fromUid, user.uid)) {
           markConversationActivity(fromUid);
           setConversationConnection('connected');
-          setPeerTyping(true);
+          setTypingPeerUid(fromUid);
           clearTimeout(peerTypingTimer.current);
-          peerTypingTimer.current = setTimeout(() => setPeerTyping(false), TYPING_TIMEOUT_MS);
+          peerTypingTimer.current = setTimeout(() => setTypingPeerUid(null), TYPING_TIMEOUT_MS);
         }
       }
 
@@ -3708,7 +3955,7 @@ export default function MessagesView({
     });
 
     return () => unsub();
-  }, [clearLiveWorking, groupId, handleArtifactResultRequest, isGroup, liquidConversation, markConversationActivity, markLiveWorking, topic, user.uid]);
+  }, [clearLiveWorking, flushStreamDeltas, groupId, handleArtifactResultRequest, isGroup, liquidConversation, markConversationActivity, markLiveWorking, queueStreamDelta, topic, user.uid]);
 
   // Restore an older-history anchor, or follow updates while the reader
   // remains at the latest position.
@@ -4106,6 +4353,10 @@ export default function MessagesView({
       && Array.from(groupMemberUIDs).some(
         (uid) => uid !== currentUserUID && groupBotUIDs.has(uid),
       );
+    const hasOtherHumanMember = isGroup
+      && Array.from(groupMemberUIDs).some(
+        (uid) => uid !== currentUserUID && !groupBotUIDs.has(uid),
+      );
 
     messages.forEach((message, index) => {
       if (sameUID(message.from_uid, user.uid)) return;
@@ -4128,25 +4379,14 @@ export default function MessagesView({
         ? resolveWorkingInitiatorUid(messages, lastWorkingIndex, groupBotUIDs)
         : parseUid(user.uid),
       responderUid: active ? parseUid(messages[lastWorkingIndex]?.from_uid) : 0,
+      runId: active ? messages[lastWorkingIndex]?.metadata?.run_id : undefined,
       exclusiveToCurrentUser,
+      hasOtherHumanMember,
     };
   }, [availableAgents, isGroup, liquidConversation, members, messages, user.uid]);
+  const responderTyping = peerTyping && typingPeerUid === workingState.responderUid;
   const activeBotWorking = workingState.active
-    && (peerTyping || workingState.key === liveWorkingKey)
-    && workingState.key !== suppressedWorkingKey;
-  const canStopActiveBotWorking = activeBotWorking
-    && (
-      !isGroup
-      || workingState.exclusiveToCurrentUser
-      || workingState.initiatorUid === parseUid(user.uid)
-    );
-
-  useEffect(() => {
-    if (!activeBotWorking) {
-      setIsStopRequested(false);
-    }
-  }, [activeBotWorking]);
-
+    && (responderTyping || workingState.key === liveWorkingKey);
   const topicAgent = availableAgents.find((agent) => agent.topic_id === topic) || null;
   const groupAgent = isGroup
     ? availableAgents.find((agent) => members.some((member) => sameUID(member.user_id, agent.uid || agent.id))) || null
@@ -4155,6 +4395,29 @@ export default function MessagesView({
     ? groupAgent
     : topicAgent;
 
+  const taskTargetUid = workingState.responderUid || parseUid(selectedAgent?.uid || selectedAgent?.id);
+  const newestTask = Object.values(conversationTasks).reduce((latest, task) => {
+    if (task.topic_id !== topic || (taskTargetUid && !sameUID(task.source_uid, taskTargetUid))) return latest;
+    return !latest || Date.parse(task.updated_at) > Date.parse(latest.updated_at) ? task : latest;
+  }, null);
+  const activeConversationTask = newestTask && ['running', 'waiting'].includes(newestTask.state)
+    && !(Date.parse(newestTask.expires_at) <= Date.now()) ? newestTask : null;
+  const taskControlTarget = activeConversationTask && (!isGroup || workingState.exclusiveToCurrentUser
+    || (workingState.active && workingState.initiatorUid === parseUid(user.uid)
+      && (!workingState.runId || workingState.runId === activeConversationTask.run_id)))
+    ? activeConversationTask : null;
+  const canStopActiveBotWorking = Boolean(taskControlTarget) || isStopRequested;
+  const workingForOtherMember = isGroup
+    && !workingState.exclusiveToCurrentUser
+    && workingState.initiatorUid !== parseUid(user.uid)
+    && (workingState.initiatorUid > 0 || workingState.hasOtherHumanMember);
+  const canQueueComposerDraft = Boolean(taskControlTarget && input.trim() && !replyTo
+    && !input.trimStart().startsWith('/') && !showMentionPicker
+    && !readComposerMentionDraft(composerDraftStoreRef.current, topic).length
+    && !pendingAttachments.length && !gatewayAnnotationDrafts.length
+    && !readComposerPhoneUploadSession(composerDraftStoreRef.current, topic)?.session_id
+    && !listPendingVersionDocuments(topic).latest.length);
+  const isConversationBusy = activeBotWorking || Boolean(activeConversationTask);
   // Consume an Agent's request to open one of its applications.
   //
   // Three things are checked before anything opens, and each one fails closed:
@@ -4377,8 +4640,7 @@ export default function MessagesView({
   }, []);
 
   const handleSend = useCallback(async () => {
-    if (conversationFork.blocked) return;
-    const isConversationFollowup = liquidConversation && activeBotWorking;
+    if (conversationFork.blocked || activeTopicRef.current !== topic) return;
     const originalInput = input;
     const initialText = originalInput.trim();
     const storedAttachments = readComposerAttachmentDraft(composerDraftStoreRef.current, topic);
@@ -4609,6 +4871,7 @@ export default function MessagesView({
       const currentMentionDraft = readComposerMentionDraft(composerDraftStoreRef.current, topic);
       const draftChangedBeforeClear = (
         currentInputDraft !== originalInput
+        || readComposerReplyDraft(composerDraftStoreRef.current, topic) !== originalReplyTo
         || JSON.stringify(currentMentionDraft) !== JSON.stringify(originalStructuredMentions)
         || readComposerDraftMutationRevision(composerDraftStoreRef.current, topic)
           !== snapshotMutationRevision
@@ -4619,6 +4882,7 @@ export default function MessagesView({
         // to the draft being consumed.
         invalidateComposerDraftRevision(composerDraftStoreRef.current, topic);
         updateComposerDraft(topic, '');
+        updateReplyDraft(topic, null);
         updateStructuredMentionDraft(topic, []);
         updateAttachmentDraft(topic, []);
         writeComposerPhoneUploadSession(composerDraftStoreRef.current, topic, null);
@@ -4661,7 +4925,6 @@ export default function MessagesView({
           clearRuntimePlan();
           setAttachmentStatus(null);
           setInput('');
-          setReplyTo(null);
           phoneUploadSessionRef.current = null;
           phoneUploadTopicRef.current = '';
           setPhoneUploadSession(null);
@@ -4748,8 +5011,8 @@ export default function MessagesView({
       if (liquidConversation && activeTopicRef.current === topic && selectedAgent) {
         markConversationActivity(selectedAgent.uid || selectedAgent.id, 'waiting');
       }
-      if (isConversationFollowup && activeTopicRef.current === topic) {
-        setConversationNotice('补充要求已发送，等待 Agent 确认。');
+      if (isConversationBusy && !switchesTopic && activeTopicRef.current === topic) {
+        setConversationNotice('消息已排队，等待 Agent 处理。');
       }
       const inputStillMatches = readComposerInputDraft(
         composerDraftStoreRef.current,
@@ -4762,6 +5025,7 @@ export default function MessagesView({
       if (
         !stateCleared
         && inputStillMatches
+        && readComposerReplyDraft(composerDraftStoreRef.current, topic) === originalReplyTo
         && attachmentsStillMatch
         // The payload counter also moves on mention-draft writes, which the
         // checks above do not compare. Mid-send mention writes only happen
@@ -4773,6 +5037,7 @@ export default function MessagesView({
       ) {
         invalidateComposerDraftRevision(composerDraftStoreRef.current, topic);
         updateComposerDraft(topic, '');
+        updateReplyDraft(topic, null);
         updateStructuredMentionDraft(topic, []);
         updateAttachmentDraft(topic, []);
         writeComposerPhoneUploadSession(composerDraftStoreRef.current, topic, null);
@@ -4858,6 +5123,7 @@ export default function MessagesView({
       if (optimisticMessageAdded && activeTopicRef.current === topic) removeOptimisticMessage(tempId);
       const draftHasChangesAfterClear = (
         readComposerInputDraft(composerDraftStoreRef.current, topic) !== ''
+        || Boolean(readComposerReplyDraft(composerDraftStoreRef.current, topic))
         || readComposerMentionDraft(composerDraftStoreRef.current, topic).length > 0
         || readComposerAttachmentDraft(composerDraftStoreRef.current, topic).length > 0
       );
@@ -4868,6 +5134,7 @@ export default function MessagesView({
           === sendClearMutationRevision
       ) {
         updateComposerDraft(topic, originalInput);
+        updateReplyDraft(topic, originalReplyTo);
         updateStructuredMentionDraft(topic, originalStructuredMentions);
         updateAttachmentDraft(topic, attachmentsToSend);
         writeComposerPhoneUploadSession(
@@ -4968,8 +5235,7 @@ export default function MessagesView({
           // the composer draft store already holds it, so only restore the
           // original text when nothing newer was written.
           const pendingInput = readComposerInputDraft(composerDraftStoreRef.current, topic);
-          setInput(pendingInput !== '' ? pendingInput : originalInput);
-          setReplyTo(originalReplyTo);
+          setInput(pendingInput);
         }
         setAttachmentStatus({
           tone: 'error',
@@ -4980,55 +5246,79 @@ export default function MessagesView({
       sendInFlightRef.current = false;
       setIsSendingMessage(false);
     }
-  }, [conversationFork.blocked, activeBotWorking, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, isUploadingAttachment, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyTo, selectedAgent, syncPhoneUploads, topic, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
+  }, [conversationFork.blocked, isConversationBusy, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, isUploadingAttachment, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyTo, selectedAgent, syncPhoneUploads, topic, updateReplyDraft, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
 
   const handleStopGeneration = useCallback(async () => {
-    if (!canStopActiveBotWorking || isStopRequested) return;
-    setIsStopRequested(true);
-    const stoppedMessage = messages.find(message => workingMessageKey(message) === workingState.key);
-    const stopEntry = { uid: workingState.responderUid, messageId: stoppedMessage?.id };
-    if (liquidConversation) setConversationStops(current => [...current, { ...stopEntry, state: 'stopping' }]);
-    try {
-      await wsSendStreamCancel(topic, workingState.responderUid);
-      if (activeTopicRef.current !== topic) return;
-      if (liquidConversation) setConversationStops(current => current.map(entry => (
-        entry.messageId === stopEntry.messageId ? { ...entry, state: 'stop-requested' } : entry
-      )));
-      setSuppressedWorkingKey(workingState.key);
-      clearRuntimePlan();
-      clearLiveWorking();
-      clearTimeout(peerTypingTimer.current);
-      setPeerTyping(false);
-      setAwaitingAgentReply(false);
-      setIsStopRequested(false);
-    } catch (err) {
-      if (activeTopicRef.current !== topic) return;
-      if (liquidConversation) setConversationStops(current => current.filter(entry => entry.messageId !== stopEntry.messageId));
-      setIsStopRequested(false);
-      setAttachmentStatus({ tone: 'error', message: err?.message || '停止请求失败，请重试。' });
+    if (!taskControlTarget || activeTopicRef.current !== topic || stopRequestRef.current) return;
+    if (Date.parse(taskControlTarget.expires_at) <= Date.now()) {
+      setAttachmentStatus({ tone: 'error', message: '该轮任务已结束或已切换。' });
+      return;
     }
-  }, [canStopActiveBotWorking, clearLiveWorking, clearRuntimePlan, isStopRequested, liquidConversation, messages, topic, workingState.key, workingState.responderUid]);
+    const request = new AbortController();
+    stopRequestRef.current = request;
+    setIsStopRequested(true);
+    setAttachmentStatus(null);
+    try {
+      const result = await wsSendTaskControl({ ...taskControlTarget, topic }, 'stop_task', { signal: request.signal });
+      if (activeTopicRef.current !== topic || request.signal.aborted) return;
+      const message = { cancelled: '任务已停止。', completed: '该轮任务已完成。', failed: '该轮任务已失败。' }[result];
+      if (message) setAttachmentStatus({ tone: result === 'failed' ? 'error' : 'info', message });
+    } catch (error) {
+      if (activeTopicRef.current === topic && !request.signal.aborted) {
+        setAttachmentStatus({ tone: 'error', message: error?.message || '停止请求失败。' });
+      }
+    } finally {
+      if (stopRequestRef.current === request) {
+        stopRequestRef.current = null;
+        setIsStopRequested(false);
+      }
+    }
+  }, [taskControlTarget, topic]);
+  const fileDrafts = fileAnnotationDraftSummary?.entries.length && !cloudArtifactsListOpen && !wikiMemoryOpen
+    && fileAnnotationDraftSummary?.source === previewFile?.annotation_source
+    ? fileAnnotationDraftSummary : null;
+  const composerBlocked = conversationFork.blocked || isSendingMessage || isUploadingAttachment;
+  const composerSendDisabled = composerBlocked || (!input.trim() && pendingAttachments.length === 0);
+  const fileAnnotationSendDisabled = composerBlocked || !fileDrafts?.canSend;
+  const handleComposerSend = () => {
+    if (fileDrafts) {
+      if (!fileAnnotationSendDisabled && !sendInFlightRef.current && activeTopicRef.current === topic) {
+        return fileDrafts.onSend();
+      }
+      return;
+    }
+    return canQueueComposerDraft ? enqueueComposerDraft() : handleSend();
+  };
 
-  const handleRegenerateMessage = useCallback(async (message) => {
+  const handleRepeatMessage = useCallback(async (message, textToResend) => {
     if (conversationFork.blocked) throw new Error('新会话尚未就绪');
     if (sendInFlightRef.current) {
       throw new Error('当前有消息正在发送');
     }
 
-    const messageIndex = messages.findIndex((item) => item.id === message?.id);
-    const previousTask = (messageIndex < 0 ? messages : messages.slice(0, messageIndex))
-      .slice()
-      .reverse()
-      .find((item) => sameUID(item.from_uid, user.uid) && isFinalTextMessage(item));
-    const taskText = typeof previousTask?.content === 'string' ? previousTask.content.trim() : '';
-    if (!taskText) {
-      throw new Error('没有找到可以重新发送的上一条任务');
+    const resend = typeof textToResend === 'string';
+    let taskText = textToResend;
+    if (resend) {
+      if (!sameUID(message.from_uid, user.uid) || !taskText.trim() || message._pending) throw new Error('消息尚不可重发');
+    } else {
+      const messages = latestMessagesRef.current;
+      const messageIndex = messages.findIndex((item) => item.id === message?.id);
+      const previousTask = (messageIndex < 0 ? messages : messages.slice(0, messageIndex))
+        .slice()
+        .reverse()
+        .find((item) => sameUID(item.from_uid, user.uid) && isFinalTextMessage(item));
+      taskText = typeof previousTask?.content === 'string' ? previousTask.content.trim() : '';
+      if (!taskText) throw new Error('没有找到可以重新发送的上一条任务');
     }
 
     sendInFlightRef.current = true;
     setIsSendingMessage(true);
-    setAwaitingAgentReply(true);
-    clearRuntimePlan();
+    const expectsAgent = !resend || Boolean(selectedAgent);
+    if (expectsAgent) {
+      setAwaitingAgentReply(true);
+      clearRuntimePlan();
+    }
+    const mentions = resend && isGroup && Array.isArray(message.mentions) ? message.mentions : [];
     const tempId = Date.now();
     stickToBottomRef.current = true;
     setMessages((current) => mergeMessages(current, [{
@@ -5037,6 +5327,7 @@ export default function MessagesView({
       topic_id: topic,
       from_uid: user.uid,
       content: taskText,
+      ...(mentions.length ? { mentions } : {}),
       type: 'text',
       msg_type: 'text',
       created_at: new Date().toISOString(),
@@ -5044,23 +5335,123 @@ export default function MessagesView({
     }]));
 
     try {
-      const artifactContext = await captureArtifactMessageContext();
-      const sendPayload = withArtifactContextRef(taskText, artifactContext.contextRef);
-      const result = await api.sendMessage(topic, sendPayload, undefined);
+      let sendPayload = taskText;
+      if (!resend) {
+        const artifactContext = await captureArtifactMessageContext();
+        sendPayload = withArtifactContextRef(taskText, artifactContext.contextRef);
+      }
+      const result = mentions.length
+        ? await api.sendMessage(topic, sendPayload, undefined, mentions)
+        : await api.sendMessage(topic, sendPayload, undefined);
+      if (activeTopicRef.current !== topic) return;
       finalizeOptimisticMessage(tempId, result);
     } catch (error) {
+      if (activeTopicRef.current !== topic) throw error;
       removeOptimisticMessage(tempId);
       setAwaitingAgentReply(false);
       setAttachmentStatus({
         tone: 'error',
-        message: error?.message ? `重新生成失败：${error.message}` : '重新生成失败，请稍后重试。',
+        message: `${resend ? '重新发送失败' : '重新生成失败'}：${error?.message || '请稍后重试'}`,
       });
       throw error;
     } finally {
       sendInFlightRef.current = false;
       setIsSendingMessage(false);
     }
-  }, [conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, messages, removeOptimisticMessage, topic, user.uid]);
+  }, [conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, isGroup, removeOptimisticMessage, selectedAgent, topic, user.uid]);
+
+  const updateQueue = useCallback(change => queueStore.update(topic, change), [queueStore, topic]);
+  const changeQueueItem = useCallback((id, change) => updateQueue(queue => ({
+    ...queue,
+    items: queue.items.map(item => item.id === id ? change(item) : item),
+  })), [updateQueue]);
+  const enqueueComposerDraft = () => {
+    if (!canQueueComposerDraft || composerSendDisabled || activeTopicRef.current !== topic
+      || readComposerInputDraft(composerDraftStoreRef.current, topic) !== input) return;
+    const id = globalThis.crypto.randomUUID();
+    updateQueue(queue => ({
+      items: [...queue.items, { id, clientId: id, text: input.trim() }],
+      waitFor: queue.waitFor || { task: taskControlTarget, nextRun: false },
+    }));
+    setInput('');
+    updateComposerDraft(topic, '');
+    textareaRef.current?.focus();
+  };
+
+  const queuedTask = composerQueue.waitFor && Object.values(conversationTasks).reduce((latest, task) => {
+    if (task.topic_id !== topic || !sameUID(task.source_uid, composerQueue.waitFor.task.source_uid)) return latest;
+    return !latest || Date.parse(task.updated_at) > Date.parse(latest.updated_at) ? task : latest;
+  }, null);
+  const queueSendDisabled = conversationFork.blocked || isSendingMessage || isUploadingAttachment
+    || conversationConnection === 'disconnected';
+  const sendQueuedMessage = useCallback(async id => {
+    const queue = readQueue();
+    const item = queue.items.find(row => row.id === id);
+    if (!item || item.editText !== undefined || queueSendDisabled || sendInFlightRef.current
+      || queue.items.some(row => row.status === 'sending')
+      || activeTopicRef.current !== topic || !isWSConnected()) return;
+
+    const authRevision = getAuthRevision();
+    const previousTask = queuedTask || queue.waitFor.task;
+    // A failed request may already have reached the server. Keep its original
+    // task boundary as well as the message ID when retrying that request.
+    const waitFor = { task: previousTask, nextRun: true };
+    const sentAfter = item.sentAfter || waitFor;
+    sendInFlightRef.current = true;
+    setIsSendingMessage(true);
+    changeQueueItem(id, row => ({ ...row, status: 'sending', sentAfter }));
+    try {
+      const result = await api.sendMessage(topic, { content: item.text, client_msg_id: item.clientId });
+      updateQueue(current => ({
+        items: current.items.filter(row => row.id !== id),
+        waitFor: result?.duplicate ? sentAfter : waitFor,
+      }));
+      if (activeTopicRef.current !== topic || getAuthRevision() !== authRevision) return;
+      const seq = result?.seq_id || result?.id;
+      if (seq) {
+        setMessages(current => current.some(message => message.id === seq) ? current : mergeMessages(current, [{
+          id: seq, seq_id: seq, topic_id: topic, from_uid: user.uid,
+          content: item.text, type: 'text', msg_type: 'text', created_at: new Date().toISOString(),
+        }]));
+      }
+      if (liquidConversation) markConversationActivity(previousTask.source_uid, 'waiting');
+    } catch {
+      changeQueueItem(id, row => ({ ...row, status: 'failed' }));
+    } finally {
+      sendInFlightRef.current = false;
+      setIsSendingMessage(false);
+    }
+  }, [changeQueueItem, liquidConversation, markConversationActivity, queueSendDisabled, queuedTask, readQueue, topic, updateQueue, user.uid]);
+
+  const head = composerQueue.items[0];
+  const waitFor = composerQueue.waitFor;
+  const queuedTaskFinished = waitFor && queuedTask
+    && ['completed', 'failed', 'cancelled', 'stale', 'idle'].includes(queuedTask.state)
+    && (queuedTask.run_id === waitFor.task.run_id
+      ? !waitFor.nextRun
+      : Date.parse(queuedTask.updated_at) > Date.parse(waitFor.task.updated_at));
+  useEffect(() => {
+    if (head && !head.status && head.editText === undefined && queuedTaskFinished
+      && !activeConversationTask && !isStopRequested) {
+      void sendQueuedMessage(head.id);
+    }
+  }, [activeConversationTask, head, isStopRequested, queuedTaskFinished, sendQueuedMessage]);
+
+  const moveQueueItem = (id, direction) => updateQueue(queue => {
+    const index = queue.items.findIndex(item => item.id === id);
+    const destination = index + direction;
+    if (index < 0 || destination < 0 || destination >= queue.items.length
+      || queue.items.some(item => item.status === 'sending')) return queue;
+    const items = [...queue.items];
+    [items[index], items[destination]] = [items[destination], items[index]];
+    return { ...queue, items };
+  });
+  const saveQueueEdit = id => changeQueueItem(id, item => {
+    const text = item.editText?.trim();
+    if (!text) return item;
+    if (text === item.text) return { ...item, editText: undefined };
+    return { id, text, clientId: globalThis.crypto.randomUUID(), status: item.status };
+  });
 
   const selectCommand = (command) => {
     if (!command?.name) return;
@@ -5143,7 +5534,7 @@ export default function MessagesView({
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
+      handleComposerSend();
     }
   };
 
@@ -5700,7 +6091,12 @@ export default function MessagesView({
     return left === parseUid(user.uid) ? right : left;
   }, [isGroup, topic, user.uid]);
   const rosterPeer = availableAgents.find((agent) => sameUID(agent.uid || agent.id, peerUID));
-  const resolvedPeerProfile = rosterPeer ? { ...peerProfile, ...rosterPeer } : peerProfile;
+  // A fresh object on every render invalidated `groupedMessages`, so each
+  // keystroke rebuilt every timeline group and re-rendered every message.
+  const resolvedPeerProfile = useMemo(
+    () => (rosterPeer ? { ...peerProfile, ...rosterPeer } : peerProfile),
+    [peerProfile, rosterPeer],
+  );
   const peerIsBot = Boolean(rosterPeer)
     || resolvedPeerProfile?.bot === true
     || resolvedPeerProfile?.is_bot === true
@@ -5814,6 +6210,45 @@ export default function MessagesView({
   const displayName = isGroup ? (groupInfo?.name || topicName || topic) : (resolvedPeerProfile?.display_name || resolvedPeerProfile?.username || topicName || topic);
   const displayAvatarUrl = isGroup ? (groupInfo?.avatar_url || topicAvatarUrl) : (resolvedPeerProfile?.avatar_url || topicAvatarUrl);
   const canRegenerateAssistantMessages = !isGroup || isAgentTask;
+  const ownedPreferenceUID = isGroup
+    ? (isAgentTask && (groupAgent?.is_owner === true || groupAgent?.relation === 'owner') ? parseUid(groupAgent.uid || groupAgent.id) : 0)
+    : (peerIsOwnedBot ? peerUID : 0);
+  const savingBriefPreference = useRef(false);
+  const rememberBriefReplies = useCallback(async (source) => {
+    const uid = parseUid(source?.from_uid);
+    if (!uid || uid !== ownedPreferenceUID || savingBriefPreference.current) return;
+    savingBriefPreference.current = true;
+    const authRevision = getAuthRevision();
+    const stillCurrent = () => activeTopicRef.current === topic && getAuthRevision() === authRevision;
+    try {
+      const remote = await api.getBotDefinitionPrompt(String(uid));
+      if (!stillCurrent()) return;
+      if (!remote?.configured) throw new Error('请先启动这个助手，再设置回复偏好。');
+      const saved = normalizePromptDefinition(remote);
+      const form = readPersona(saved.customSystemPrompt);
+      const brief = replyPreferences.find(item => item.value === '尽量简短');
+      const description = chooseReplyPreference(form.description.split(/(\r\n|\n|\r)/), brief);
+      if (saved.selected === 'custom' && description === form.description) {
+        feedback.notify({ message: '这个助手已设为简短回复' });
+        return;
+      }
+      const prompt = writePersona({ ...form, description });
+      if (promptByteLength(prompt) > MAX_SYSTEM_PROMPT_BYTES) throw new Error('设定过长，请在助手设定中精简文字后再保存。');
+      const enablingDraft = saved.selected === 'default' && saved.customSystemPrompt.trim();
+      const confirmed = await feedback.confirm({
+        title: '将这个助手设为简短回复？',
+        message: (enablingDraft ? '这也会启用此前保存的自定义设定。' : '') + '这项修改会用于所有使用该助手的新会话。',
+        confirmLabel: '保存偏好',
+      });
+      if (!confirmed || !stillCurrent()) return;
+      await api.updateBotDefinitionPrompt(String(uid), remote.revision, { selected: 'custom', customSystemPrompt: prompt });
+      if (stillCurrent()) feedback.notify({ tone: 'success', message: '已保存到助手设定' });
+    } catch (error) {
+      if (stillCurrent()) feedback.notify({ tone: 'error', message: error?.status === 409 ? '设定刚刚有更新，请重新操作以使用最新版本。' : error?.message || '暂时无法保存回复偏好' });
+    } finally {
+      savingBriefPreference.current = false;
+    }
+  }, [feedback, ownedPreferenceUID, topic]);
   const forkEligible = !conversationFork.blocked && canForkConversation({
     topic, userId: user.uid, agents: availableAgents,
     group: String(groupInfo?.id) === String(groupId) ? groupInfo : null, members,
@@ -5822,6 +6257,7 @@ export default function MessagesView({
     void conversationFork.create({ newRequest: true, untilMessageId });
   }, [conversationFork.create]);
   const groupAgentUID = parseUid(groupAgent?.uid || groupAgent?.id);
+  const forkAnchorMidTurn = useMemo(() => forkMidTurnChecker(messages), [messages]);
   const groupSupportsArtifacts = groupAgent?.cloud_artifacts_enabled === true
     && ((isAgentTask && taskBotUID > 0 && groupAgentUID === taskBotUID)
       || (isTwoPersonGroupWithCurrentUser && groupAgentUID > 0));
@@ -6273,7 +6709,8 @@ export default function MessagesView({
   const messageById = useMemo(() => {
     const map = new Map();
     messages.forEach((message) => {
-      map.set(message.id, message);
+      if (message.id != null) map.set(String(message.id), message);
+      else if (message.seq_id != null) map.set(String(message.seq_id), message);
     });
     return map;
   }, [messages]);
@@ -6320,6 +6757,7 @@ export default function MessagesView({
     const workingByFallbackTurn = new Map();
     let currentWorking = null;
     let latestHumanPromptKey = '';
+    let latestHumanMessage = null;
     let prevSenderUid = null;
     let prevTime = 0;
     let prevVisibleSenderUid = null;
@@ -6378,6 +6816,7 @@ export default function MessagesView({
 
       if (isFinalTextMessage(msg) && !assistantAuthored) {
         latestHumanPromptKey = messageTurnIdentity(msg, index);
+        latestHumanMessage = msg;
       }
 
       const turn = assistantWorkTurn(msg, sender.isBot, latestHumanPromptKey);
@@ -6482,12 +6921,16 @@ export default function MessagesView({
           && (msgTime - prevVisibleTime < 5 * 60 * 1000)
         );
 
+        const replyMessage = displayMessage.reply_to ? messageById.get(String(displayMessage.reply_to)) : null;
+        const request = displayMessage.reply_to ? replyMessage : latestHumanMessage;
         groups.push({
           type: 'text',
           message: displayMessage,
           sourceMessages: [displayMessage],
           sender,
-          replyMessage: displayMessage.reply_to ? (messageById.get(displayMessage.reply_to) || null) : null,
+          replyMessage: replyMessage || null,
+          followsShortenRequest: assistantAuthored && request?.content === SHORTEN_REPLY_REQUEST
+            && request.reply_to > 0 && sameUID(request.from_uid, user.uid),
           isConsecutive: textIsConsecutive,
           isConsecutiveWithoutWorking: textIsConsecutiveWithoutWorking,
           assistantAuthored,
@@ -6510,14 +6953,17 @@ export default function MessagesView({
         isConsecutive: sameUID(prevSenderUid, message.from_uid) });
     }
 
-    return retainTimelineGroupKeys(
+    const previousGroups = committedTimelineGroupsRef.current.topic === topic
+      ? committedTimelineGroupsRef.current.groups
+      : [];
+    return reuseUnchangedTimelineGroups(retainTimelineGroupKeys(
       reconcileRenderedGroupConsecutiveness([
         ...reorderAssistantTurnGroups(groups.filter(group => group.type !== 'pending'), liquidConversation),
         ...groups.filter(group => group.type === 'pending'),
       ]),
-      committedTimelineGroupsRef.current.topic === topic ? committedTimelineGroupsRef.current.groups : [],
+      previousGroups,
       liquidConversation,
-    );
+    ), previousGroups);
   }, [
     availableAgentByUID,
     inferredAgentUIDs,
@@ -6900,7 +7346,7 @@ export default function MessagesView({
     }, 0);
   };
 
-  const handleEditMessage = useCallback((message) => {
+  const handleEditMessage = useCallback((message, originalReply = null) => {
     const contentBlocks = Array.isArray(message?.content_blocks) ? message.content_blocks : [];
     const blockText = contentBlocks
       .filter((block) => block?.type === 'text' && typeof block.text === 'string')
@@ -6917,7 +7363,7 @@ export default function MessagesView({
     updateComposerDraft(topic, originalText);
     updateStructuredMentionDraft(topic, []);
     updateAttachmentDraft(topic, restoredAttachments);
-    setReplyTo(null);
+    updateReplyDraft(topic, originalReply);
     setAttachmentStatus({
       tone: 'success',
       source: 'edit-resend',
@@ -6936,6 +7382,7 @@ export default function MessagesView({
     updateAttachmentDraft,
     updateComposerDraft,
     updateStructuredMentionDraft,
+    updateReplyDraft,
   ]);
 
   const questionNavigationItems = useMemo(
@@ -7083,21 +7530,78 @@ export default function MessagesView({
     target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [messages, scheduleQuestionJumpRelease]);
 
+  const revealTimelineMessage = useCallback((targetMessageId) => {
+    const target = timelineRef.current?.querySelector(`[data-search-message-id="${targetMessageId}"]`);
+    if (!target) return;
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
+    setHighlightedMessageId(targetMessageId);
+    if (messageHighlightTimerRef.current) window.clearTimeout(messageHighlightTimerRef.current);
+    messageHighlightTimerRef.current = window.setTimeout(() => setHighlightedMessageId(0), 3000);
+  }, []);
+
+  const pendingQuoteJump = useRef(null);
+  const quoteJumpRequest = useRef(null);
+  useEffect(() => () => {
+    quoteJumpRequest.current?.abort();
+    pendingQuoteJump.current = null;
+    clearReplyHighlight.current?.();
+  }, [topic, user.uid, replyTo]);
+
+  const jumpToQuote = useCallback(async (id, source = null, messageId = id) => {
+    const anchorId = Number(id);
+    if (!anchorId || activeTopicRef.current !== topic) return;
+    setAttachmentStatus(current => current?.source === 'quote-jump' ? null : current);
+    quoteJumpRequest.current?.abort();
+    pendingQuoteJump.current = null;
+    clearReplyHighlight.current?.();
+    const timeline = timelineRef.current;
+    const target = timeline?.querySelector(`[data-search-message-id="${anchorId}"]`);
+    if (target) {
+      clearReplyHighlight.current = revealReplyExcerpt(timeline, target, source);
+      return;
+    }
+    const controller = new AbortController();
+    quoteJumpRequest.current = controller;
+    try {
+      const result = await api.getMessages(topic, PAGE_SIZE, 0, false, 0,
+        { aroundId: anchorId, signal: controller.signal, timeoutMs: HISTORY_REQUEST_TIMEOUT_MS });
+      if (controller.signal.aborted || activeTopicRef.current !== topic) return;
+      const { visibleMessages } = normalizeHistoryMessages(result.messages || []);
+      const original = visibleMessages.find(item => Number(item.id) === Number(messageId))
+        || visibleMessages.find(item => historyMessageID(item) === anchorId);
+      if (!original) {
+        setAttachmentStatus({ tone: 'info', source: 'quote-jump', message: '当前聊天记录中找不到这条原消息。' });
+        return;
+      }
+      pendingQuoteJump.current = { anchorId: historyMessageID(original), source };
+      stickToBottomRef.current = false;
+      setMessages(current => mergeMessages(visibleMessages, current));
+    } catch {
+      if (!controller.signal.aborted && activeTopicRef.current === topic) {
+        setAttachmentStatus({ tone: 'error', source: 'quote-jump', message: '原消息加载失败，点击引用可以重试。' });
+      }
+    }
+  }, [topic]);
+  React.useLayoutEffect(() => {
+    const pending = pendingQuoteJump.current;
+    if (!pending) return;
+    pendingQuoteJump.current = null;
+    const timeline = timelineRef.current;
+    const target = timeline?.querySelector(`[data-search-message-id="${pending.anchorId}"]`);
+    if (target) clearReplyHighlight.current = revealReplyExcerpt(timeline, target, pending.source);
+    else setAttachmentStatus({ tone: 'info', source: 'quote-jump', message: '当前聊天记录中找不到这条原消息。' });
+  }, [messages]);
+
   useEffect(() => {
     const targetMessageId = messageLocationRequest?.topicId === topic
       ? Number(messageLocationRequest.messageId) || 0
       : 0;
-    if (!targetMessageId || !historyLoaded || refreshingHistory) return undefined;
-    const target = timelineRef.current?.querySelector(`[data-search-message-id="${targetMessageId}"]`);
-    if (!target) return undefined;
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setHighlightedMessageId(targetMessageId);
-    if (messageHighlightTimerRef.current) window.clearTimeout(messageHighlightTimerRef.current);
-    messageHighlightTimerRef.current = window.setTimeout(() => setHighlightedMessageId(0), 3000);
+    if (targetMessageId && historyLoaded && !refreshingHistory) revealTimelineMessage(targetMessageId);
     return () => {
       if (messageHighlightTimerRef.current) window.clearTimeout(messageHighlightTimerRef.current);
     };
-  }, [historyLoaded, messageLocationRequest?.requestId, refreshingHistory, topic]);
+  }, [historyLoaded, messageLocationRequest?.requestId, refreshingHistory, topic, revealTimelineMessage]);
 
   const handleTimelineScroll = (e) => {
     if (previewExpanded && !previewContextOpen) return;
@@ -7171,6 +7675,60 @@ export default function MessagesView({
       chatColumnRef.current?.parentElement?.querySelector('.cc-workspace-fullscreen-action')?.focus({ preventScroll: true });
     });
   }, []);
+
+  // Rows are memoized; a closure created per row on every render made every row
+  // re-render on every keystroke and streamed chunk. Each row instead gets one
+  // stable function per (action, group) that runs the latest implementation.
+  const timelineGroupActionImplRef = useRef({});
+  const timelineGroupActionCacheRef = useRef(new Map());
+  const timelineGroupAction = (kind, renderKey) => {
+    const cacheKey = `${kind}\u0000${renderKey}`;
+    let action = timelineGroupActionCacheRef.current.get(cacheKey);
+    if (!action) {
+      action = (...args) => timelineGroupActionImplRef.current[kind]?.(renderKey, ...args);
+      timelineGroupActionCacheRef.current.set(cacheKey, action);
+    }
+    return action;
+  };
+  useLayoutEffect(() => {
+    const groupByKey = (renderKey) => groupedMessages.find((group) => group.renderKey === renderKey);
+    timelineGroupActionImplRef.current = {
+      share: (renderKey) => {
+        const group = groupByKey(renderKey);
+        const candidate = group ? conversationShareCandidateByMessage.get(group.message) : null;
+        if (candidate) startConversationShareFromMessage(candidate);
+      },
+      wiki: (renderKey, eventId, trigger) => {
+        const group = groupByKey(renderKey);
+        if (!group || group.type !== 'working') return;
+        if (!eventId && injectionOpen && wikiInjection.turn === group.renderKey) {
+          closeInjection();
+          return;
+        }
+        const batches = workingWikiInjections(group.messages);
+        const previous = wikiInjection?.turn === group.renderKey ? wikiInjection.selected : null;
+        const selected = eventId ?? previous ?? batches[0]?.event_id;
+        if (!selected) return;
+        injectionTrigger.current = trigger;
+        if (previewExpanded) restorePreviewWorkspace();
+        setWikiMemoryTopic('');
+        const botUid = parseUid(group.messages[0].from_uid);
+        setWikiInjection(current => ({
+          topic, viewer: user.uid, turn: group.renderKey, agentUid: botUid, selected, open: true,
+          opening: (current?.opening ?? 0) + 1,
+        }));
+      },
+    };
+  });
+  useLayoutEffect(() => {
+    // Drop actions for groups that left the timeline (topic switch, history reset).
+    const liveKeys = new Set(groupedMessages.map((group) => group.renderKey));
+    timelineGroupActionCacheRef.current.forEach((_, cacheKey) => {
+      if (!liveKeys.has(cacheKey.slice(cacheKey.indexOf('\u0000') + 1))) {
+        timelineGroupActionCacheRef.current.delete(cacheKey);
+      }
+    });
+  }, [groupedMessages]);
   const togglePreviewWorkspace = useCallback(() => {
     if (previewExpanded) {
       restorePreviewWorkspace();
@@ -7210,19 +7768,11 @@ export default function MessagesView({
     }
     previewWasExpandedRef.current = previewExpanded;
   }, [previewExpanded, previewContextOpen]);
-  const updatePreviewContextPlacement = useCallback(() => {
-    const workspace = chatColumnRef.current?.parentElement;
-    const dock = chatColumnRef.current;
-    if (workspace && dock) {
-      const workspaceRect = workspace.getBoundingClientRect();
-      const dockRect = dock.getBoundingClientRect();
-      const roomAbove = dockRect.top - workspaceRect.top;
-      const roomBelow = workspaceRect.bottom - dockRect.bottom;
-      const showBelow = roomAbove < 360 && roomBelow > roomAbove;
-      setPreviewContextPlacement(showBelow ? 'below' : 'above');
-      const available = Math.max(0, Math.min(340, Math.floor((showBelow ? roomBelow : roomAbove) - 20)));
-      workspace.style.setProperty('--cc-app-context-max-height', `${available}px`);
-    }
+  const updatePreviewContextPlacement = useCallback((workspace, roomAbove, roomBelow) => {
+    const showBelow = roomAbove < 360 && roomBelow > roomAbove;
+    setPreviewContextPlacement(showBelow ? 'below' : 'above');
+    const available = Math.max(0, Math.min(340, Math.floor((showBelow ? roomBelow : roomAbove) - 20)));
+    workspace.style.setProperty('--cc-app-context-max-height', `${available}px`);
   }, []);
   useEffect(() => {
     if (!previewExpanded) {
@@ -7236,7 +7786,13 @@ export default function MessagesView({
     }
   }, [previewExpanded]);
   const openPreviewContext = useCallback(() => {
-    updatePreviewContextPlacement();
+    const dock = chatColumnRef.current;
+    const workspace = dock?.parentElement;
+    if (workspace) {
+      const bounds = workspace.getBoundingClientRect();
+      const rect = dock.getBoundingClientRect();
+      updatePreviewContextPlacement(workspace, rect.top - bounds.top, bounds.bottom - rect.bottom);
+    }
     setPreviewContextOpen(true);
   }, [updatePreviewContextPlacement]);
   // Re-clamp after restoring, resizing, or adding attachments/lines. Observe the
@@ -7254,23 +7810,41 @@ export default function MessagesView({
       const bottomAnchor = Math.max(PREVIEW_DOCK_MARGIN, bounds.height - size.height - PREVIEW_DOCK_MARGIN);
       const topAnchor = Math.max(PREVIEW_DOCK_MARGIN, Math.min(surfaceTop, bottomAnchor));
       const rightAnchor = Math.max(PREVIEW_DOCK_MARGIN, bounds.width - size.width - PREVIEW_DOCK_MARGIN);
+      const verticalPlacement = previewDockPoint?.top ?? previewDockPlacement.y;
+      const dockTop = typeof verticalPlacement === 'number'
+        ? Math.max(topAnchor, Math.min(bottomAnchor, verticalPlacement))
+        : verticalPlacement === 'top' ? topAnchor : bottomAnchor;
+
+      // Use the calculated position to avoid a forced layout after setting the CSS anchors.
       workspace.style.setProperty('--cc-app-dock-top', `${topAnchor}px`);
       workspace.style.setProperty('--cc-app-dock-bottom-top', `${bottomAnchor}px`);
       workspace.style.setProperty('--cc-app-dock-right-left', `${rightAnchor}px`);
-      setPreviewDockPoint(point => {
-        if (!point) return point;
-        const left = Math.max(PREVIEW_DOCK_MARGIN, Math.min(rightAnchor, point.left));
-        const top = Math.max(topAnchor, Math.min(bottomAnchor, point.top));
-        return left === point.left && top === point.top ? point : { left, top };
+      if (previewDockPoint) {
+        const left = Math.max(PREVIEW_DOCK_MARGIN, Math.min(rightAnchor, previewDockPoint.left));
+        if (left !== previewDockPoint.left || dockTop !== previewDockPoint.top) {
+          setPreviewDockPoint({ left, top: dockTop });
+        }
+      }
+      updatePreviewContextPlacement(workspace, dockTop, bounds.height - dockTop - size.height);
+    };
+    let geometryFrame = null;
+    const scheduleGeometry = () => {
+      if (geometryFrame !== null) return;
+      geometryFrame = requestAnimationFrame(() => {
+        geometryFrame = null;
+        updateGeometry();
       });
-      updatePreviewContextPlacement();
     };
     updateGeometry();
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(updateGeometry) : null;
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleGeometry) : null;
     observer?.observe(workspace);
     observer?.observe(dock);
-    window.addEventListener('resize', updateGeometry);
-    return () => { observer?.disconnect(); window.removeEventListener('resize', updateGeometry); };
+    window.addEventListener('resize', scheduleGeometry);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', scheduleGeometry);
+      if (geometryFrame !== null) cancelAnimationFrame(geometryFrame);
+    };
   }, [previewExpanded, previewDockPoint, previewDockPlacement, previewComposerMinimized, previewContextOpen, updatePreviewContextPlacement]);
   useLayoutEffect(() => {
     if (!previewExpanded || previewDockDragging || previewDockPoint) return;
@@ -7373,6 +7947,7 @@ export default function MessagesView({
         const dock = chatColumnRef.current;
         const bounds = dock?.parentElement?.getBoundingClientRect();
         if (bounds && event.type !== 'pointercancel') {
+          dismissDockTip();
           const rect = dock.getBoundingClientRect();
           previewDockSnapRef.current = { left: rect.left, top: rect.top };
           const left = drag.point?.left ?? rect.left - bounds.left;
@@ -7388,7 +7963,7 @@ export default function MessagesView({
         setPreviewDockPoint(null);
       }
     }
-  }, []);
+  }, [dismissDockTip]);
   useEffect(() => {
     if (!previewExpanded) return undefined;
     document.addEventListener('pointermove', movePreviewDock, { capture: true, passive: false });
@@ -7404,6 +7979,7 @@ export default function MessagesView({
     const { key } = event;
     if (event.target.closest('button') || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return;
     event.preventDefault();
+    dismissDockTip();
     setPreviewDockPlacement(current => {
       if (key === 'ArrowUp') return { ...current, y: 'top' };
       if (key === 'ArrowDown') return { ...current, y: 'bottom' };
@@ -7414,7 +7990,7 @@ export default function MessagesView({
     });
     setPreviewDockPoint(null);
     setPreviewContextOpen(false);
-  }, []);
+  }, [dismissDockTip]);
   const minimizePreviewComposer = useCallback(() => {
     setPreviewComposerMinimized(true);
     setPreviewContextOpen(false);
@@ -7667,23 +8243,6 @@ export default function MessagesView({
             if (!showThinking && !liquidConversation && !hasWorkingSources(group.messages)) return null;
             const processState = conversationExecutionState(group);
             const botUid = parseUid(group.messages[0].from_uid);
-            const openInjection = (eventId, trigger) => {
-              if (!eventId && injectionOpen && wikiInjection.turn === group.renderKey) {
-                closeInjection();
-                return;
-              }
-              const batches = workingWikiInjections(group.messages);
-              const previous = wikiInjection?.turn === group.renderKey ? wikiInjection.selected : null;
-              const selected = eventId ?? previous ?? batches[0]?.event_id;
-              if (!selected) return;
-              injectionTrigger.current = trigger;
-              if (previewExpanded) restorePreviewWorkspace();
-              setWikiMemoryTopic('');
-              setWikiInjection(current => ({
-                topic, viewer: user.uid, turn: group.renderKey, agentUid: botUid, selected, open: true,
-                opening: (current?.opening ?? 0) + 1,
-              }));
-            };
             return (
               <div
                 key={group.renderKey}
@@ -7711,7 +8270,7 @@ export default function MessagesView({
                   workingComplete={group.workingComplete}
                   replyStreaming={liquidConversation && group.conversationStreaming}
                   memoryBranchActive={processState === 'running' && !group.conversationStreaming}
-                  onWikiInjection={wikiMemoryEnabled && botUid > 0 ? openInjection : undefined}
+                  onWikiInjection={wikiMemoryEnabled && botUid > 0 ? timelineGroupAction('wiki', group.renderKey) : undefined}
                   activeInjection={injectionOpen ? wikiInjection.selected : undefined}
                   executionState={liquidConversation ? processState : undefined}
                   executionNote={liquidConversation && conversationTaskForGroup(group)?.state === 'failed'
@@ -7736,7 +8295,7 @@ export default function MessagesView({
           // still producing, the menu says so up front instead of letting the
           // click reach the server and come back refused.
           const forkAnchorId = forkAnchorMessageId(group);
-          const forkMidTurn = forkAnchorIsMidTurn(messages, forkAnchorId, groupAgentUID);
+          const forkMidTurn = forkAnchorId ? forkAnchorMidTurn(forkAnchorId, groupAgentUID) : false;
           return (
             <div
               key={group.renderKey}
@@ -7770,18 +8329,33 @@ export default function MessagesView({
                 senderIsBot={group.sender.isBot}
                 mentionDisplayNames={mentionDisplayNames}
                 replyMessage={group.replyMessage}
+                onLocateReply={jumpToQuote}
                 questionAnchorKey={sameUID(group.message.from_uid, user.uid)
                   ? questionNavigationKey(group.message, i)
                   : undefined}
-                onReply={() => setReplyTo(group.message)}
+                onReply={(excerpt, author, source) => {
+                  updateReplyDraft(topic, {
+                    id: group.message.id ?? historyMessageID(group.message),
+                    anchorId: historyMessageID(group.message),
+                    author: author || group.sender.name,
+                    excerpt: excerpt || '附件',
+                    source: source?.match ? { start: source.start, end: source.end, match: source.match } : null,
+                  });
+                  textareaRef.current?.focus({ preventScroll: true });
+                }}
                 onEdit={sameUID(group.message.from_uid, user.uid) ? handleEditMessage : undefined}
+                onResend={!conversationFork.blocked && !conversationShareMode && sameUID(group.message.from_uid, user.uid)
+                  ? handleRepeatMessage : undefined}
+                onRememberBriefReplies={!conversationShareMode && !activeBotWorking && !isSendingMessage && historyMessageID(group.message) > 0
+                  && group.followsShortenRequest && ownedPreferenceUID > 0 && sameUID(group.message.from_uid, ownedPreferenceUID)
+                  ? rememberBriefReplies : undefined}
                 onRegenerate={!conversationFork.blocked && canRegenerateAssistantMessages
                   && !sameUID(group.message.from_uid, user.uid)
                   && isAssistantAuthoredMessage(group.message, group.sender.isBot)
-                  ? handleRegenerateMessage
+                  ? handleRepeatMessage
                   : undefined}
                 onCreateConversationShare={candidate && !conversationShareMode
-                  ? () => startConversationShareFromMessage(candidate)
+                  ? timelineGroupAction('share', group.renderKey)
                   : undefined}
                 onCreateConversationFork={forkEligible && !conversationShareMode ? createConversationFork : undefined}
                 conversationForkDisabled={conversationFork.busy || conversationFork.operation?.state === 'pending'}
@@ -7804,10 +8378,10 @@ export default function MessagesView({
           );
         })}
           {runtimePlan && !hasPersistedRuntimePlan && <RuntimePlanCard plan={runtimePlan} />}
-          {liquidConversation && conversationNotice && (
+          {conversationNotice && (
             <div className="cc-conversation-notice" role="status">{conversationNotice}</div>
           )}
-          {!liquidConversation && peerTyping && (
+          {!liquidConversation && peerTyping && !(activeBotWorking && responderTyping) && (
             <div className="v3-peer-typing" role="status">
               <span className="v3-peer-typing-label">{t('typing')}</span>
             </div>
@@ -7923,7 +8497,7 @@ export default function MessagesView({
         textareaRef={textareaRef}
         value={input}
         placeholder={composerPlaceholder}
-        disabled={conversationFork.blocked || isSendingMessage}
+        disabled={conversationFork.blocked || (isSendingMessage && !sendingQueuedMessage)}
         onChange={handleInputChange}
         onKeyDown={event => {
           if (previewExpanded && event.altKey && event.key === 'ArrowUp') {
@@ -7964,13 +8538,32 @@ export default function MessagesView({
             {isGroup && <button type="button" aria-label="@机器人" onClick={() => { setAttachmentMenuOpen(false); openMentionPicker(); }}><span className="v3-at-sign">@</span><span>提及机器人</span></button>}
           </div>
         )}
-        onSend={handleSend}
+        onSend={handleComposerSend}
+        sendLabel={!fileDrafts && canQueueComposerDraft ? '排队发送' : undefined}
+        sendAriaLabel={fileDrafts ? (fileDrafts.sending ? '正在发送批注'
+          : !fileDrafts.canSend ? '完成当前批注后发送' : `发送 ${fileDrafts.entries.length} 条批注`) : undefined}
+        sendPending={Boolean(fileDrafts?.sending)}
+        hasPendingContext={Boolean(fileDrafts)}
+        queue={hasQueuedMessages && (
+          <ComposerQueue
+            items={composerQueue.items}
+            agentWorking={Boolean(activeConversationTask)}
+            sendDisabled={queueSendDisabled}
+            onSend={sendQueuedMessage}
+            onMove={moveQueueItem}
+            onEdit={(id, editText) => changeQueueItem(id, item => ({ ...item, editText }))}
+            onSave={saveQueueEdit}
+            onRemove={id => updateQueue(queue => ({
+              ...queue, items: queue.items.filter(item => item.id !== id || item.status === 'sending'),
+            }))}
+          />
+        )}
         agentReplyActive={Boolean(selectedAgent) && (
           isSendingMessage || awaitingAgentReply || peerTyping || activeBotWorking
         )}
-        sendDisabled={conversationFork.blocked || isSendingMessage || isUploadingAttachment || (!input.trim() && pendingAttachments.length === 0)}
-        stop={canStopActiveBotWorking && !input.trim() && pendingAttachments.length === 0}
-        separateStop={canStopActiveBotWorking && Boolean(input.trim() || pendingAttachments.length)}
+        sendDisabled={fileDrafts ? fileAnnotationSendDisabled : composerSendDisabled}
+        stop={canStopActiveBotWorking && !fileDrafts && !input.trim() && pendingAttachments.length === 0}
+        separateStop={canStopActiveBotWorking && Boolean(fileDrafts || input.trim() || pendingAttachments.length)}
         stopDisabled={isStopRequested}
         stopPending={isStopRequested}
         onStop={handleStopGeneration}
@@ -7982,9 +8575,33 @@ export default function MessagesView({
           const hasAnnotationBar = Boolean(
             gatewayAnnotationDrafts.length > 0,
           );
-          if (!hasAnnotationBar && !replyTo) return null;
+          if (!hasAnnotationBar && !replyTo && !fileDrafts) return null;
           return (
           <>
+            {fileDrafts?.error && <p className="v3-file-annotation-send-error" role="alert">{fileDrafts.error}</p>}
+            {fileDrafts && (
+              <ul className="v3-file-annotation-cards" aria-label="待发送批注">
+                {fileDrafts.entries.map((draft, index) => (
+                  <li key={draft.id} className="v3-file-annotation-card" data-editing={fileDrafts.editingId === draft.id || undefined}>
+                    <div className="v3-file-annotation-card-header">
+                      {draft.thumbnail
+                        ? <img className="v3-file-annotation-card-thumbnail" src={draft.thumbnail} alt="" />
+                        : <span className="v3-file-annotation-card-thumbnail"><MessageSquare size={14} aria-hidden="true" /></span>}
+                      <span>批注 {index + 1}</span>
+                      <div className="v3-file-annotation-card-actions">
+                        <button type="button" aria-label={`编辑批注 ${index + 1}`} title="编辑批注"
+                          disabled={fileDrafts.sending || (fileDrafts.hasUnsavedComment && fileDrafts.editingId !== draft.id)}
+                          onClick={() => fileDrafts.onEdit(draft.id)}><Pencil size={14} aria-hidden="true" /></button>
+                        <button type="button" aria-label={`删除批注 ${index + 1}`} title="删除批注"
+                          disabled={fileDrafts.sending}
+                          onClick={() => fileDrafts.onRemove(draft.id)}><Trash2 size={14} aria-hidden="true" /></button>
+                      </div>
+                    </div>
+                    <p title={draft.body}>{draft.body}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
             {gatewayAnnotationCapabilityNote && (
               <div
                 className="v3-gateway-annotation-notice"
@@ -8012,17 +8629,25 @@ export default function MessagesView({
             />
             {replyTo && (
               <div className="oc-reply-bar">
-                <div className="oc-reply-bar-content">
-                  <span className="oc-reply-bar-label">{t('chat_reply')}：</span>
-                  <span className="oc-reply-bar-text">
-                    {typeof replyTo.content === 'string' ? replyTo.content : '[media]'}
-                  </span>
-                </div>
+                <button type="button" className="oc-reply-bar-content" aria-label={replyTo.author ? `定位到${replyTo.author}的原消息` : '定位到引用的原消息'}
+                  onClick={() => {
+                    const locateReply = () => jumpToQuote(replyTo.anchorId, replyTo.source, replyTo.id);
+                    if (previewExpanded && !previewContextOpen) {
+                      openPreviewContext();
+                      requestAnimationFrame(locateReply);
+                    } else locateReply();
+                  }}>
+                  <span className="oc-reply-bar-label">{t('chat_reply')} {replyTo.author}</span>
+                  <span className="oc-reply-bar-text">{replyTo.excerpt}</span>
+                </button>
                 <button
                   type="button"
                   className="oc-reply-bar-close"
                   aria-label="取消回复"
-                  onClick={() => setReplyTo(null)}
+                  onClick={() => {
+                    updateReplyDraft(topic, null);
+                    textareaRef.current?.focus({ preventScroll: true });
+                  }}
                 >
                   <X size={16} aria-hidden="true" />
                 </button>
@@ -8046,7 +8671,7 @@ export default function MessagesView({
         overlay={(
           <>
             {previewExpanded && (
-              <div className="cc-app-composer-toolbar" tabIndex={0} role="group" aria-label="输入栏位置"
+              <div ref={setDockGuideTarget} className="cc-app-composer-toolbar" tabIndex={0} role="group" aria-label="输入栏位置"
                 title="按住拖动 · 方向键切换停靠位置 · 双击查看上下文"
                 onKeyDown={movePreviewDockWithKeyboard} onDoubleClick={event => {
                   if (!event.target.closest('button')) {
@@ -8061,9 +8686,13 @@ export default function MessagesView({
                 ) : <>
                   <button type="button" className="cc-app-composer-minimize" aria-label="最小化输入栏"
                     title="最小化输入栏" onClick={minimizePreviewComposer}><Minus size={16} /></button>
-                  <span className="cc-app-composer-title" title={topicName || peerProfile?.display_name || '当前对话'}>
+                  {dockTipAvailable && !previewContextOpen ? <>
+                    {!previewDockDragging && <AnchoredGuideLoupe target={dockGuideTarget} selector=".cc-app-dock-tip > svg" step="app-dock"
+                      description="按住这里，可以拖动输入框。" onDismiss={dismissDockTip} />}
+                    <span className="cc-app-composer-title cc-app-dock-tip"><GripHorizontal size={15} aria-hidden="true" />移动输入框</span>
+                  </> : <span className="cc-app-composer-title" title={topicName || peerProfile?.display_name || '当前对话'}>
                     {topicName || peerProfile?.display_name || '当前对话'}
-                  </span>
+                  </span>}
                 </>}
               </div>
             )}
@@ -8119,7 +8748,7 @@ export default function MessagesView({
               <div className="v3-live-input-status" role="status">
                 {canStopActiveBotWorking
                   ? (isStopRequested ? '已请求 CatsCo 停止当前工作。' : 'CatsCo 正在处理，可点击红色按钮停止。')
-                  : 'CatsCo 正在回复其他成员。'}
+                  : (workingForOtherMember ? 'CatsCo 正在回复其他成员。' : 'CatsCo 正在处理。')}
               </div>
             )}
             {(attachmentStatus?.message || isUploadingAttachment || pendingAttachments.length > 0) && (
@@ -8323,6 +8952,9 @@ export default function MessagesView({
               allowWorkspaceFullscreen
               annotationApi={api}
               onFileAnnotationSent={handleFileAnnotationSent}
+              onFileAnnotationDraftSummaryChange={updateFileAnnotationDraftSummary}
+              fileAnnotationSendInChat={!previewExpanded || !previewComposerMinimized}
+              onBeforeLeave={confirmLeaveFileAnnotations}
               onOfficeSave={handleOfficeSave}
               onOfficeSync={handleOfficeSync}
             />
@@ -8688,9 +9320,20 @@ function parseContentBlocks(value) {
   }
 }
 
+// Most message bodies are plain text or markdown. JSON.parse throws on them,
+// and building that exception for every message on every render (each
+// streamed chunk regroups the whole history) dominated the main thread. Only a
+// body whose first JSON token opens an object can parse into one, so callers
+// that only care about objects skip the parser otherwise; results are unchanged.
+const JSON_OBJECT_START = /^[\t\n\r ]*\{/;
+function mayBeJSONObject(text) {
+  return typeof text === 'string' && JSON_OBJECT_START.test(text);
+}
+
 function parseStructuredMessageContent(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   if (typeof value !== 'string') return null;
+  if (!mayBeJSONObject(value)) return null;
   try {
     const parsed = JSON.parse(value);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
@@ -8714,7 +9357,7 @@ function normalizeIncomingMessage(message) {
   if (!inferredType && message?.content && typeof message.content === 'object' && message.content.type) {
     inferredType = message.content.type;
   }
-  if (!inferredType && typeof message?.content === 'string') {
+  if (!inferredType && mayBeJSONObject(message?.content)) {
     try {
       const parsed = JSON.parse(message.content);
       if (parsed && typeof parsed === 'object' && parsed.type) {
@@ -8758,6 +9401,7 @@ function runtimePlanFromMessage(data) {
 function normalizeRuntimePlan(content) {
   let value = content;
   if (typeof value === 'string') {
+    if (!mayBeJSONObject(value)) return null;
     try {
       value = JSON.parse(value);
     } catch (err) {
@@ -9041,6 +9685,7 @@ function messageHasDeliveryArtifact(message) {
 
   let content = message?.content;
   if (typeof content === 'string') {
+    if (!mayBeJSONObject(content)) return false;
     try {
       content = JSON.parse(content);
     } catch (error) {
@@ -9065,6 +9710,7 @@ function deliveryArtifactBlocks(message) {
 
   let content = message?.content;
   if (typeof content === 'string') {
+    if (!mayBeJSONObject(content)) return [];
     try {
       content = JSON.parse(content);
     } catch (error) {
@@ -9134,7 +9780,7 @@ function assistantOutputText(message) {
   if (textBlocks.length > 0) return textBlocks.join('\n\n');
 
   const content = typeof message?.content === 'string' ? message.content.trim() : '';
-  if (content) {
+  if (mayBeJSONObject(content)) {
     try {
       const parsed = JSON.parse(content);
       if (isDeliveryArtifactType(parsed?.type)) return '';
@@ -9473,7 +10119,7 @@ function streamDeltaText(content) {
 function upsertStreamingMessage(messages, { streamId, topic, fromUid, content, metadata, ignoreFinalizedStream = false }) {
   if (ignoreFinalizedStream && messages.some(message => !message._streaming
     && sameUID(message.from_uid, fromUid) && getStreamId(message) === streamId)) return messages;
-  const existingIdx = messages.findIndex((message) => message._stream_id === streamId);
+  const existingIdx = messages.findIndex((message) => message._stream_id === streamId && sameUID(message.from_uid, fromUid));
   if (existingIdx !== -1) {
     const next = [...messages];
     const existing = next[existingIdx];

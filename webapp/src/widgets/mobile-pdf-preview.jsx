@@ -1,5 +1,5 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import pdfWorkerURL from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import LoadingState from './loading-state';
 
@@ -85,213 +85,223 @@ async function defaultLoadDocument(url, { signal } = {}) {
   };
 }
 
-export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocument, annotationMode = false }) {
+function pdfPageSize(page, viewportSize, zoom) {
+  const width = Math.max(1, (viewportSize.width || 320) - 24);
+  const height = viewportSize.height ? Math.max(1, viewportSize.height - 24) : Infinity;
+  const scale = Math.min(width / page.width, height / page.height);
+  return { width: Math.max(1, Math.floor(page.width * scale * zoom)),
+    height: Math.max(1, Math.floor(page.height * scale * zoom)), scale };
+}
+
+const PdfPage = React.memo(function PdfPage({ reader, number, visible, viewportSize, zoom, annotationMode }) {
   const canvasRef = useRef(null);
+  const textLayerRef = useRef(null);
+  const [page, setPage] = useState(null);
+  const [metrics, setMetrics] = useState(null);
+  const [rendered, setRendered] = useState(null);
+  const [error, setError] = useState('');
+  const size = pdfPageSize(metrics || DEFAULT_PDF_PAGE, viewportSize, zoom);
+
+  useEffect(() => {
+    if (!visible || page) return undefined;
+    let cancelled = false;
+    reader.document.getPage(number).then(next => {
+      if (cancelled) return;
+      setMetrics(next.getViewport({ scale: 1 }));
+      setPage(next);
+    }).catch(reason => {
+      if (!cancelled) setError(reason?.message || '此页无法打开');
+    });
+    return () => { cancelled = true; };
+  }, [number, page, reader, visible]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!visible || !page || !canvas) return undefined;
+    let cancelled = false;
+    let bitmapTask, textTask;
+    const textLayer = textLayerRef.current;
+    setRendered(null);
+    setError('');
+    clearCanvas(canvas);
+    clearTextLayer(textLayer);
+    const render = async () => {
+      if (!pageViewportIsSupported(page.getViewport({ scale: size.scale }))) {
+        setError('此 PDF 页面尺寸超出内置阅读器支持范围，请使用系统 PDF 阅读器打开。');
+        return;
+      }
+      const viewport = page.getViewport({ scale: size.scale * zoom });
+      const outputScale = canvasOutputScale(viewport);
+      canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+      canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
+      canvas.style.width = size.width + 'px';
+      canvas.style.height = size.height + 'px';
+      bitmapTask = page.render({
+        canvasContext: canvas.getContext('2d', { alpha: false }), viewport,
+        transform: outputScale === 1 ? null : [outputScale, 0, 0, outputScale, 0, 0],
+      });
+      const TextLayer = reader.TextLayer;
+      if (TextLayer && typeof page.streamTextContent === 'function') {
+        textTask = new TextLayer({ textContentSource: page.streamTextContent({ includeMarkedContent: true }),
+          container: textLayer, viewport });
+        await Promise.all([bitmapTask.promise, textTask.render()]);
+      } else {
+        await bitmapTask.promise;
+        const content = await page.getTextContent?.({ includeMarkedContent: true });
+        if (!cancelled) textLayer.textContent = pageTextFromContent(content);
+      }
+      if (!cancelled) setRendered({ canvas, scale: size.scale, zoom });
+    };
+    render().catch(reason => {
+      if (!cancelled && reason?.name !== 'RenderingCancelledException') {
+        setError('PDF 页面渲染失败：' + (reason?.message || '未知错误'));
+      }
+    });
+    return () => {
+      cancelled = true;
+      bitmapTask?.cancel?.();
+      textTask?.cancel?.();
+      clearCanvas(canvas);
+      clearTextLayer(textLayer);
+    };
+  }, [page, reader, size.height, size.scale, size.width, visible, zoom]);
+
+  const ready = visible && rendered && rendered.canvas === canvasRef.current
+    && rendered.scale === size.scale && rendered.zoom === zoom;
+  return (
+    <div className="v3-mobile-pdf-page" style={{ width: size.width, height: size.height }}>
+      {visible && (
+        <>
+          <canvas ref={canvasRef} data-loading-content="" className="v3-mobile-pdf-canvas"
+            data-file-annotation-surface="pdf" data-file-annotation-page={number}
+            data-file-annotation-ready={ready ? 'true' : 'false'} aria-hidden="true" />
+          <div ref={textLayerRef} className="textLayer v3-mobile-pdf-text-layer"
+            style={annotationMode ? { pointerEvents: 'none' } : undefined}
+            role="document" aria-label={'PDF 第 ' + number + ' 页，共 ' + reader.document.numPages + ' 页'} />
+          {error && <div className="v3-mobile-pdf-page-error" role="alert">{error}</div>}
+        </>
+      )}
+    </div>
+  );
+});
+
+function pdfPageAt(pages, offset) {
+  let start = 0;
+  let end = pages.length - 1;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    const page = pages[middle];
+    if (offset < page.offsetTop + page.offsetHeight) end = middle;
+    else start = middle + 1;
+  }
+  return start + 1;
+}
+
+const DEFAULT_PDF_PAGE = { width: 612, height: 792 };
+const INITIAL_PAGE_RANGE = { first: 1, active: 1, last: 1 };
+
+export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocument, annotationMode = false }) {
+  const pagesRef = useRef(null);
   const viewportRef = useRef(null);
-  const textLayerContainerRef = useRef(null);
-  const renderTaskRef = useRef(null);
-  const textLayerTaskRef = useRef(null);
-  const textLayerConstructorRef = useRef(null);
   const pointersRef = useRef(new Map());
   const panRef = useRef(null);
   const pinchRef = useRef(null);
+  const zoomAnchorRef = useRef(null);
   const hintId = useId();
-  const [pdfDocument, setPdfDocument] = useState(null);
-  const [pageNumber, setPageNumber] = useState(1);
-  const [pageCount, setPageCount] = useState(0);
+  const [reader, setReader] = useState(null);
+  const [range, setRange] = useState(INITIAL_PAGE_RANGE);
   const [zoom, setZoom] = useState(1);
-  const [viewportWidth, setViewportWidth] = useState(0);
-  const [loadState, setLoadState] = useState('loading');
-  const [renderState, setRenderState] = useState('idle');
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [error, setError] = useState('');
+  const pageCount = reader?.document.numPages || 0;
 
   function resetPointerInteraction() {
     pointersRef.current.clear();
     panRef.current = null;
     pinchRef.current = null;
-    if (canvasRef.current) {
-      canvasRef.current.style.transform = '';
-      canvasRef.current.style.transformOrigin = '';
-    }
+    if (pagesRef.current) pagesRef.current.style.transform = '';
   }
 
   useEffect(() => {
     let cancelled = false;
-    let loadingTask = null;
-    let loadedDocument = null;
-    let disposalPromise = null;
+    let loadingTask, loadedDocument, disposed;
     const loadController = new AbortController();
-    const disposePdf = () => {
+    const dispose = () => {
       const resource = loadingTask?.destroy ? loadingTask : loadedDocument;
-      if (!resource?.destroy) return Promise.resolve();
-      if (!disposalPromise) {
-        disposalPromise = Promise.resolve()
-          .then(() => resource.destroy())
-          .catch(() => {});
-      }
-      return disposalPromise;
+      if (resource?.destroy) disposed ||= Promise.resolve().then(() => resource.destroy()).catch(() => {});
     };
 
-    renderTaskRef.current?.cancel?.();
-    renderTaskRef.current = null;
-    textLayerTaskRef.current?.cancel?.();
-    textLayerTaskRef.current = null;
-    textLayerConstructorRef.current = null;
-    resetPointerInteraction();
-    clearCanvas(canvasRef.current);
-    clearTextLayer(textLayerContainerRef.current);
-    setPdfDocument(null);
-    setPageNumber(1);
-    setPageCount(0);
+    setReader(null);
+    setRange(INITIAL_PAGE_RANGE);
     setZoom(1);
     setError('');
-    setLoadState('loading');
-    setRenderState('idle');
+    zoomAnchorRef.current = null;
+    viewportRef.current.scrollTop = 0;
+    viewportRef.current.scrollLeft = 0;
 
     const loadPdf = async () => {
       try {
-        const loadResult = await loadDocument(url, { signal: loadController.signal });
-        if (!loadResult) return;
-        if (loadResult?.loadingTask) {
-          loadingTask = loadResult.loadingTask;
-          textLayerConstructorRef.current = loadResult.TextLayer || null;
-        } else if (loadResult?.promise && typeof loadResult.promise.then === 'function') {
-          loadingTask = loadResult;
-        } else {
-          loadedDocument = loadResult;
-        }
-        if (loadingTask) {
-          if (cancelled) {
-            await disposePdf();
-            return;
-          }
+        const result = await loadDocument(url, { signal: loadController.signal });
+        if (!result) return;
+        if (result.loadingTask || result.promise) {
+          loadingTask = result.loadingTask || result;
+          if (cancelled) { dispose(); return; }
           loadedDocument = await loadingTask.promise;
+        } else {
+          loadedDocument = result;
         }
-        if (cancelled) {
-          await disposePdf();
-          return;
-        }
-        setPdfDocument(loadedDocument);
-        setPageCount(loadedDocument?.numPages || 0);
-        setLoadState('ready');
-      } catch (loadError) {
-        if (cancelled) return;
-        setError(`PDF 加载失败：${loadError?.message || '未知错误'}`);
-        setLoadState('error');
+        if (cancelled) { dispose(); return; }
+        setReader({ document: loadedDocument, TextLayer: result.TextLayer });
+      } catch (reason) {
+        if (!cancelled) setError('PDF 加载失败：' + (reason?.message || '未知错误'));
       }
     };
-
-    loadPdf();
+    void loadPdf();
     return () => {
       cancelled = true;
       loadController.abort();
-      renderTaskRef.current?.cancel?.();
-      textLayerTaskRef.current?.cancel?.();
-      void disposePdf();
+      dispose();
     };
   }, [loadDocument, url]);
 
+  function updateRange() {
+    const viewport = viewportRef.current;
+    const pages = pagesRef.current?.children;
+    if (!pages?.length || !viewport.clientHeight) return;
+    const { scrollTop, clientHeight } = viewport;
+    const first = Math.max(1, pdfPageAt(pages, scrollTop) - 1);
+    const active = pdfPageAt(pages, scrollTop + clientHeight / 3);
+    const last = Math.min(pages.length, pdfPageAt(pages, scrollTop + clientHeight) + 1);
+    setRange(previous => previous.first === first && previous.active === active && previous.last === last
+      ? previous : { first, active, last });
+  }
+
   useEffect(() => {
     const viewport = viewportRef.current;
-    if (!viewport) return undefined;
-
-    const measure = () => setViewportWidth(viewport.clientWidth);
+    const measure = () => {
+      const { clientWidth: width, clientHeight: height } = viewport;
+      setViewportSize(previous => width === previous.width && height === previous.height ? previous : { width, height });
+      updateRange();
+    };
     measure();
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
     observer?.observe(viewport);
+    if (pagesRef.current) observer?.observe(pagesRef.current);
     window.addEventListener('resize', measure);
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, []);
+  }, [reader]);
 
-  useEffect(() => {
-    if (!pdfDocument || !canvasRef.current) return undefined;
-
-    let cancelled = false;
-    renderTaskRef.current?.cancel?.();
-    renderTaskRef.current = null;
-    textLayerTaskRef.current?.cancel?.();
-    textLayerTaskRef.current = null;
-    resetPointerInteraction();
-    clearCanvas(canvasRef.current);
-    clearTextLayer(textLayerContainerRef.current);
-    setRenderState('rendering');
-    setError('');
-
-    const renderPage = async () => {
-      try {
-        const page = await pdfDocument.getPage(pageNumber);
-        if (cancelled) return;
-        const baseViewport = page.getViewport({ scale: 1 });
-        const availableWidth = Math.max((viewportWidth || viewportRef.current?.clientWidth || 320) - 24, 240);
-        const fitScale = availableWidth / Math.max(1, baseViewport.width);
-        const fitViewport = page.getViewport({ scale: fitScale });
-        if (!pageViewportIsSupported(fitViewport)) {
-          setError('此 PDF 页面尺寸超出内置阅读器支持范围，请使用系统 PDF 阅读器打开。');
-          setRenderState('error');
-          return;
-        }
-        const viewport = zoom === 1
-          ? fitViewport
-          : page.getViewport({ scale: fitScale * zoom });
-        const outputScale = canvasOutputScale(viewport);
-        const canvas = canvasRef.current;
-        const context = canvas.getContext('2d', { alpha: false });
-        const textLayerContainer = textLayerContainerRef.current;
-
-        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
-        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
-        canvas.style.width = `${Math.max(1, Math.floor(viewport.width))}px`;
-        canvas.style.height = `${Math.max(1, Math.floor(viewport.height))}px`;
-
-        renderTaskRef.current?.cancel?.();
-        const renderTask = page.render({
-          canvasContext: context,
-          viewport,
-          transform: outputScale === 1 ? null : [outputScale, 0, 0, outputScale, 0, 0],
-        });
-        renderTaskRef.current = renderTask;
-
-        const TextLayer = textLayerConstructorRef.current;
-        if (TextLayer && textLayerContainer && typeof page.streamTextContent === 'function') {
-          const textLayerTask = new TextLayer({
-            textContentSource: page.streamTextContent({ includeMarkedContent: true }),
-            container: textLayerContainer,
-            viewport,
-          });
-          textLayerTaskRef.current = textLayerTask;
-          await Promise.all([renderTask.promise, textLayerTask.render()]);
-        } else {
-          await renderTask.promise;
-          const textContent = await page.getTextContent?.({ includeMarkedContent: true });
-          if (!cancelled && textLayerContainer) {
-            const pageText = pageTextFromContent(textContent);
-            if (pageText) {
-              const paragraph = document.createElement('p');
-              paragraph.textContent = pageText;
-              textLayerContainer.replaceChildren(paragraph);
-            }
-          }
-        }
-        if (!cancelled) setRenderState('ready');
-      } catch (renderError) {
-        if (cancelled || renderError?.name === 'RenderingCancelledException') return;
-        setError(`PDF 页面渲染失败：${renderError?.message || '未知错误'}`);
-        setRenderState('error');
-      }
-    };
-
-    renderPage();
-    return () => {
-      cancelled = true;
-      renderTaskRef.current?.cancel?.();
-      renderTaskRef.current = null;
-      textLayerTaskRef.current?.cancel?.();
-      textLayerTaskRef.current = null;
-    };
-  }, [pageNumber, pdfDocument, viewportWidth, zoom]);
+  useLayoutEffect(() => {
+    const anchor = zoomAnchorRef.current;
+    const viewport = viewportRef.current;
+    const page = anchor && pagesRef.current?.children[anchor.page - 1];
+    if (page) viewport.scrollTop = page.offsetTop + page.offsetHeight * anchor.fraction - viewport.clientHeight / 3;
+    zoomAnchorRef.current = null;
+    updateRange();
+  }, [reader, viewportSize, zoom]);
 
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
@@ -334,18 +344,21 @@ export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocume
     };
   }, [annotationMode]);
 
-  const changeZoom = (nextZoom) => setZoom(clampZoom(nextZoom));
-  const changePage = (nextPage) => {
-    const boundedPage = Math.min(pageCount, Math.max(1, nextPage));
-    if (boundedPage === pageNumber) return;
-    renderTaskRef.current?.cancel?.();
-    textLayerTaskRef.current?.cancel?.();
-    resetPointerInteraction();
-    clearCanvas(canvasRef.current);
-    clearTextLayer(textLayerContainerRef.current);
-    setRenderState('rendering');
-    setPageNumber(boundedPage);
-    viewportRef.current?.scrollTo?.({ top: 0, left: 0 });
+  const changeZoom = (value) => {
+    const next = clampZoom(value);
+    if (next === zoomRef.current) return;
+    const viewport = viewportRef.current;
+    const pages = pagesRef.current?.children;
+    if (pages?.length) {
+      const offset = viewport.scrollTop + viewport.clientHeight / 3;
+      const page = pdfPageAt(pages, offset);
+      const element = pages[page - 1];
+      if (element.offsetHeight) zoomAnchorRef.current = {
+        page, fraction: (offset - element.offsetTop) / element.offsetHeight,
+      };
+    }
+    zoomRef.current = next;
+    setZoom(next);
   };
 
   const handlePointerDown = (event) => {
@@ -382,9 +395,9 @@ export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocume
       const ratio = distance / Math.max(1, pinchRef.current.distance);
       const targetZoom = clampZoom(Math.round(pinchRef.current.zoom * ratio * 20) / 20);
       pinchRef.current.targetZoom = targetZoom;
-      if (canvasRef.current) {
-        canvasRef.current.style.transformOrigin = 'center top';
-        canvasRef.current.style.transform = `scale(${targetZoom / pinchRef.current.zoom})`;
+      if (pagesRef.current) {
+        pagesRef.current.style.transformOrigin = 'center top';
+        pagesRef.current.style.transform = `scale(${targetZoom / pinchRef.current.zoom})`;
       }
     }
     if (event.cancelable) event.preventDefault();
@@ -398,9 +411,9 @@ export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocume
     if (pinchRef.current && pointersRef.current.size < 2) {
       const targetZoom = pinchRef.current.targetZoom;
       pinchRef.current = null;
-      if (canvasRef.current) {
-        canvasRef.current.style.transform = '';
-        canvasRef.current.style.transformOrigin = '';
+      if (pagesRef.current) {
+        pagesRef.current.style.transform = '';
+        pagesRef.current.style.transformOrigin = '';
       }
       if (targetZoom !== zoom) changeZoom(targetZoom);
     }
@@ -425,35 +438,14 @@ export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocume
     resetPointerInteraction();
   };
 
-  const controlsDisabled = loadState !== 'ready';
-  const pageLabel = pageCount ? `PDF 第 ${pageNumber} 页，共 ${pageCount} 页` : 'PDF 页面';
+  const controlsDisabled = !reader;
 
   return (
     <section className="v3-mobile-pdf-preview" aria-label="PDF 阅读器">
       <div className="v3-mobile-pdf-toolbar">
-        <div className="v3-mobile-pdf-toolbar-group" aria-label="翻页控件">
-          <button
-            type="button"
-            aria-label="上一页"
-            title="上一页"
-            disabled={controlsDisabled || pageNumber <= 1}
-            onClick={() => changePage(pageNumber - 1)}
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <output className="v3-mobile-pdf-page-count" aria-live="polite">
-            {pageCount ? `${pageNumber} / ${pageCount}` : '— / —'}
-          </output>
-          <button
-            type="button"
-            aria-label="下一页"
-            title="下一页"
-            disabled={controlsDisabled || pageNumber >= pageCount}
-            onClick={() => changePage(pageNumber + 1)}
-          >
-            <ChevronRight size={18} />
-          </button>
-        </div>
+        <output className="v3-mobile-pdf-page-count" aria-label="当前页" aria-live="off">
+          {pageCount ? range.active + ' / ' + pageCount : '— / —'}
+        </output>
         <div className="v3-mobile-pdf-toolbar-group" aria-label="缩放控件">
           <button
             type="button"
@@ -476,8 +468,8 @@ export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocume
           </button>
           <button
             type="button"
-            aria-label="适合宽度"
-            title="适合宽度"
+            aria-label="适应窗口"
+            title="适应窗口"
             disabled={controlsDisabled || zoom === 1}
             onClick={() => changeZoom(1)}
           >
@@ -495,6 +487,8 @@ export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocume
       </a>
       <div
         ref={viewportRef}
+        data-file-annotation-pdf-active-page={range.active}
+        onScroll={updateRange}
         data-loading-region=""
         className="v3-mobile-pdf-viewport"
         role="region"
@@ -507,30 +501,21 @@ export default function MobilePdfPreview({ url, loadDocument = defaultLoadDocume
         onPointerCancel={handlePointerEnd}
         onLostPointerCapture={handleLostPointerCapture}
       >
-        {(loadState === 'loading' || renderState === 'rendering') && !error && (
-          <div className="v3-mobile-pdf-status"><LoadingState kind="document" label="正在加载 PDF" /></div>
+        {!reader && (
+          error
+            ? <div className="v3-mobile-pdf-status error" role="alert">{error}</div>
+            : <div className="v3-mobile-pdf-status"><LoadingState kind="document" label="正在加载 PDF" /></div>
         )}
-        {error && <div className="v3-mobile-pdf-status error" role="alert">{error}</div>}
-        <canvas
-          ref={canvasRef}
-          data-loading-content=""
-          className="v3-mobile-pdf-canvas"
-          data-file-annotation-surface="pdf"
-          data-file-annotation-page={pageNumber}
-          data-file-annotation-ready={renderState === 'ready' ? 'true' : 'false'}
-          aria-hidden="true"
-        />
-        <div
-          ref={textLayerContainerRef}
-          data-loading-content=""
-          className="textLayer v3-mobile-pdf-text-layer"
-          style={annotationMode ? { pointerEvents: 'none' } : undefined}
-          role="document"
-          aria-label={pageLabel}
-        />
+        <div ref={pagesRef} className="v3-mobile-pdf-pages">
+          {reader && Array.from({ length: pageCount }, (_, index) => (
+            <PdfPage key={index + 1} reader={reader} number={index + 1}
+              visible={index + 1 >= range.first && index + 1 <= range.last}
+              viewportSize={viewportSize} zoom={zoom} annotationMode={annotationMode} />
+          ))}
+        </div>
       </div>
       <p id={hintId} className="v3-mobile-pdf-hint">
-        {annotationMode ? '拖动框选页面区域；翻页和缩放后请重新选择' : '双指缩放，拖动查看页面；键盘可使用方向键或 Page Up / Page Down 滚动'}
+        {annotationMode ? '拖动框选当前页的区域' : '上下滚动浏览 PDF'}
       </p>
     </section>
   );

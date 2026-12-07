@@ -486,6 +486,8 @@ async function uploadRawFile(path, file, { authToken = '' } = {}) {
 export const api = {
   ...authApi,
   getMe: () => request('GET', '/api/me'),
+  getUserReferrals: ({ signal } = {}) => request('GET', '/api/user-referrals', undefined, { signal }),
+  createUserReferralCode: () => request('POST', '/api/user-referrals/codes'),
   getWikiMemoryAvailability: ({ signal } = {}) => request('GET', '/api/memories/availability', undefined, { signal }),
   getWikiInjection: (agentUid, eventId, signal) => request(
     'GET', `/api/agents/${encodeURIComponent(agentUid)}/wiki-injections/${encodeURIComponent(eventId)}`,
@@ -776,10 +778,10 @@ export const api = {
   getDeviceConnectorPairing: (pairingId) =>
     request('GET', `/api/device-connectors/pairings/${encodeURIComponent(pairingId)}`),
   getCatsCoDesktopReleases: () => request('GET', '/api/catsco/desktop-releases'),
-  getGroupDeviceShares: (topicId) => request('GET', `/api/groups/device-shares?${new URLSearchParams({ topic_id: topicId })}`),
+  getGroupDeviceShares: (topicId, options) => request('GET', `/api/groups/device-shares?${new URLSearchParams({ topic_id: topicId })}`, undefined, options),
   setGroupDeviceShare: (payload) => request('POST', '/api/groups/device-shares', payload),
   getDevices: (options = {}) => request('GET', '/api/devices', undefined, options),
-  getConversationDevice: (topicId, agentId) => request('GET', `/api/conversations/device-selection?${new URLSearchParams({ topic_id: topicId, agent_id: String(agentId) })}`),
+  getConversationDevice: (topicId, agentId, options) => request('GET', `/api/conversations/device-selection?${new URLSearchParams({ topic_id: topicId, agent_id: String(agentId) })}`, undefined, options),
   confirmConversationDevice: (topicId, agentId, deviceId, revision, ownerUid) => request('POST', `/api/conversations/device-selection?${new URLSearchParams({ topic_id: topicId, agent_id: String(agentId) })}`, { device_id: deviceId, expected_revision: revision, ...(ownerUid ? { owner_uid: ownerUid } : {}) }),
   unlinkDevice: (deviceId) => request('DELETE', `/api/devices/${encodeURIComponent(deviceId)}`),
   getDeviceAudit: (limit = 20) => request('GET', `/api/devices/audit?limit=${limit}`),
@@ -915,6 +917,11 @@ export const api = {
       skill_mutation_mode,
     }),
   deleteBot: (uid) => request('DELETE', `/api/bots?uid=${uid}`),
+  generateAssistantPortrait: (prompt, reference, signal) => request('POST',
+    reference ? '/v1/images/edits' : '/v1/images/generations', {
+      prompt, size: '1024x1024', quality: 'medium', n: 1, output_format: 'jpeg',
+      ...(reference ? { images: [{ image_url: reference }] } : {}),
+    }, { signal }),
   setBotVisibility: (uid, visibility) => request('PATCH', `/api/bots/visibility?uid=${uid}&v=${visibility}`),
   setBotSkillsVisibility: (uid, visibility) => request(
     'PATCH',
@@ -932,6 +939,8 @@ export const api = {
     'GET',
     `/api/agents/prompt?uid=${encodeURIComponent(uid)}`,
   ),
+  previewBotPrompt: (uid, prompt, question, signal) => request('POST',
+    `/api/bots/definition/prompt-preview?uid=${encodeURIComponent(uid)}`, { prompt, question }, { signal }),
   updateBotDefinitionPrompt: (uid, revision, prompt) => request(
     'PATCH',
     `/api/bots/definition/prompt?uid=${encodeURIComponent(uid)}`,
@@ -1209,6 +1218,12 @@ export const api = {
   },
   updateArtifactApp: (id, metadata) =>
     request('PATCH', `/api/artifacts/apps/${encodeURIComponent(id)}`, metadata),
+  getArtifactAnnotationAccess: (id) =>
+    request('GET', `/api/artifacts/annotation-access?app=${encodeURIComponent(id)}`),
+  setArtifactAnnotationAccess: (id, friendUID, granted) =>
+    request('PUT', `/api/artifacts/annotation-access?app=${encodeURIComponent(id)}`, {
+      friend_uid: friendUID, granted,
+    }),
   // Ask the platform for a one-time Artifact code. Opening the returned
   // launch_url makes the gateway set its session cookie on the way in, so the
   // application can recognise the viewer (and the conversation it came from).
@@ -1235,6 +1250,9 @@ export const api = {
     try {
       return await request('POST', '/api/artifacts/annotations', payload);
     } catch (error) {
+      if ((error?.data?.code || error?.data?.error) === 'artifact_annotation_permission_required') {
+        error.message = '批注需要 Agent 所有者授权。';
+      }
       if (['artifact_open_binding_invalid', 'artifact_open_binding_mismatch'].includes(error?.data?.code)
         || ['artifact_open_binding_invalid', 'artifact_open_binding_mismatch'].includes(error?.data?.error)) {
         error.message = '应用会话绑定无效、已过期或权限已变化，请在原会话重新打开应用并重新标注';
@@ -1662,63 +1680,105 @@ export async function wsSendMessage(topicId, content, replyTo, mentions = []) {
   return null;
 }
 
-// Send control input only, and wait for the server to accept the cancellation.
-export async function wsSendStreamCancel(topicId, targetBotUid = 0) {
+export async function wsSendTaskControl({ topic, source_uid: agentUid, run_id: runId }, action, {
+  text, onAccepted, signal,
+} = {}) {
+  const stop = action === 'stop_task';
+  const label = stop ? '停止' : '补充';
   if (!wsConn || wsConn.readyState !== WebSocket.OPEN) {
-    throw new Error('实时连接已断开，停止指令未发送。请等待重连后再试。');
+    throw new Error(`实时连接已断开，请等待重连后再${label}。`);
   }
-  const streamId = `cancel-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const normalizedTargetBotUid = Number(targetBotUid);
+  signal?.throwIfAborted();
+  if (!stop && new TextEncoder().encode(text).length > 8192) {
+    throw new Error('补充内容过长，请缩短后重试。');
+  }
   const id = nextMsgId();
+  const requestId = `task-${Date.now()}-${id}-${Math.random().toString(36).slice(2, 10)}`;
   return new Promise((resolve, reject) => {
     let settled = false;
-    let removeHandler = () => {};
-    const finish = (error) => {
+    let timer;
+    const finish = (error, result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       removeHandler();
+      signal?.removeEventListener('abort', abort);
       if (error) reject(error);
-      else resolve(id);
+      else resolve(result);
     };
-    const timer = setTimeout(() => {
-      finish(new Error('停止请求确认超时，尚未确认停止。请重试。'));
-    }, 10_000);
-    removeHandler = onWSMessage((message) => {
+    const abort = () => finish(signal.reason);
+    const startTimeout = (timeout, message) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(new Error(message)), timeout);
+    };
+    const removeHandler = onWSMessage((message) => {
       if (message?._type === 'ws_close' || message?._type === 'ws_auth_expired') {
-        finish(new Error('实时连接已断开，尚未确认停止。请等待重连后再试。'));
+        finish(new Error(`实时连接已断开，尚未确认${label}结果。`));
         return;
       }
-      if (message?.ctrl?.id !== id) return;
-      const status = Number(message.ctrl.code || 0);
-      if (status >= 200 && status < 300) finish();
-      else if (status >= 400) {
-        const error = new Error('停止请求被拒绝，请确认你有权停止当前任务后重试。');
-        error.status = status;
-        finish(error);
+      const ctrl = message?.ctrl;
+      if (ctrl?.id === id) {
+        if (ctrl.code === 202 && ctrl.params?.task_control === 'task-control.v1' && ctrl.params?.stream_id === requestId) {
+          if (stop && ctrl.params.stop_transport === 'stream_cancel') {
+            startTimeout(30_000, '停止请求已转发，尚未确认 Agent 已停止。');
+          }
+          return;
+        }
+        const reason = {
+          403: `当前账号无权${label}此任务。`,
+          409: '该轮任务已结束或已切换。',
+          429: '操作过于频繁，请稍后再试。',
+          501: 'Agent 版本暂不支持此操作，请升级 Agent。',
+          503: 'Agent 连接或任务状态暂不可用，请稍后再试。',
+        }[ctrl.code];
+        finish(new Error(reason || (ctrl.code === 200
+          ? '服务端版本暂不支持此操作。' : `${label}请求未能送达。`)));
+        return;
+      }
+      const data = message?.data;
+      const metadata = data?.metadata;
+      if (data?.topic === topic && Number(String(data.from).replace(/^usr/, '')) === Number(agentUid)
+        && metadata?.stream_event === 'task_control' && metadata.control === 'task_control_result'
+        && metadata.stream_id === requestId && metadata.run_id === runId) {
+        switch (metadata.result) {
+          case 'accepted':
+            onAccepted?.();
+            startTimeout(stop ? 30_000 : 300_000, stop
+              ? 'Agent 已收到停止请求，尚未确认退出。可以稍后重试。'
+              : '尚未确认 Agent 已消费补充，草稿已保留。');
+            break;
+          case 'consumed':
+            if (!stop) finish(null, 'consumed');
+            break;
+          case 'expired':
+            finish(new Error('该轮任务已结束或正在停止。'));
+            break;
+          case 'rejected':
+            finish(new Error(`Agent 未接受本次${label}请求，请确认该轮任务仍在执行。`));
+            break;
+          default:
+            break;
+        }
+      }
+      const task = message?.task_status || ctrl?.params?.task_status;
+      if (stop && task?.topic_id === topic && task.run_id === runId && Number(task.source_uid) === Number(agentUid)
+        && ['completed', 'failed', 'cancelled', 'stale'].includes(task.state)) {
+        if (task.state === 'stale') finish(new Error('任务状态已失效，尚未确认 Agent 已停止。'));
+        else finish(null, task.state);
       }
     });
+    signal?.addEventListener('abort', abort, { once: true });
+    startTimeout(10_000, `尚未收到 Agent 的${label}确认，请检查连接和任务状态。`);
     try {
-      const sent = sendWS({
-        pub: {
-          id,
-          topic: topicId,
-          type: 'stream_cancel',
-          msg_type: 'stream_cancel',
-          content: '',
-          metadata: {
-            stream_id: streamId,
-            stream_event: 'cancel',
-            control: 'interrupt',
-            ...(Number.isFinite(normalizedTargetBotUid) && normalizedTargetBotUid > 0
-              ? { target_bot_uid: normalizedTargetBotUid }
-              : {}),
-          },
+      if (!sendWS({ pub: {
+        id, topic, type: 'stream_delta', content: '',
+        metadata: {
+          stream_id: requestId, run_id: runId, target_bot_uid: agentUid, control: action,
+          ...(stop ? {} : { followup_text: text }),
         },
-      });
-      if (!sent) finish(new Error('实时连接已断开，停止指令未发送。请等待重连后再试。'));
+      } })) finish(new Error(`实时连接已断开，${label}请求未发送。`));
     } catch {
-      finish(new Error('停止指令发送失败，请等待连接恢复后重试。'));
+      finish(new Error(`${label}请求发送失败，请等待连接恢复后重试。`));
     }
   });
 }
@@ -1735,6 +1795,10 @@ export function wsSendRead(topicId, seqId) {
 
 export function wsSendArtifactResultReceipt(receipt) {
   return sendWS({ artifact_result: receipt });
+}
+
+export function wsSendArtifactWebMcp(payload) {
+  return sendWS({ artifact_webmcp: payload });
 }
 
 export function onWSMessage(handler) {

@@ -1,0 +1,47 @@
+.compute-retired {
+  max-width: 620px;
+  margin: 12vh auto 0;
+  padding: 0 24px 48px;
+  color: var(--text-primary, #1c1c1e);
+}
+
+.compute-retired h1 {
+  margin: 0 0 16px;
+  font-size: 22px;
+  line-height: 1.4;
+}
+
+.compute-retired p {
+  margin: 0 0 12px;
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.compute-retired-hint {
+  color: var(--text-secondary, #6b6b70);
+  font-size: 14px;
+}
+
+.compute-retired-quote {
+  margin-top: 18px;
+  font-size: 14px;
+  color: var(--text-secondary, #6b6b70);
+}
+
+.compute-retired-quote code {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--fill-quaternary, rgba(120, 120, 128, 0.12));
+  font-size: 13px;
+}
+
+.compute-retired-back {
+  display: inline-block;
+  margin-top: 20px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  background: var(--accent-fill, #0a84ff);
+  color: #fff;
+  font-size: 15px;
+  text-decoration: none;
+}

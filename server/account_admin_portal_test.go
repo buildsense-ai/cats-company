@@ -1,0 +1,112 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/openchat/openchat/server/store/types"
+)
+
+func TestAccountAdminPortalRelayNavigation(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<a href="http://127.0.0.1:26061/local/account-admin" target="_blank" rel="noreferrer">Cats 账号管理</a><a href="/local/">总览</a>`))
+	}))
+	defer upstream.Close()
+	proxy := NewRelayAdminProxyHandler(relayAdminConfig{relayURL: upstream.URL, allowedUIDs: []int64{38}})
+	req := httptest.NewRequest(http.MethodGet, relayAdminRewritePrefix+"/local/usage-admin", nil)
+	req = req.WithContext(context.WithValue(req.Context(), uidKey, int64(38)))
+	rec := httptest.NewRecorder()
+	proxy.HandleProxy(rec, req)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `href="`+AccountAdminPortalPath+`">Cats 账号管理`) ||
+		!strings.Contains(body, `href="`+relayAdminRewritePrefix+`/local/"`) ||
+		strings.Contains(body, "127.0.0.1:26061") || strings.Contains(body, `target="_blank"`) {
+		t.Fatalf("unexpected embedded navigation: HTTP %d %s", rec.Code, body)
+	}
+}
+
+func TestAccountAdminPortalAuthorizationAndRoutes(t *testing.T) {
+	t.Setenv("OC_ADMIN_USERNAMES", "portal-admin,platform-only,disabled-admin,bot-admin")
+	users := accountTestUserLookup{users: map[int64]*types.User{
+		38: {ID: 38, Username: "portal-admin", AccountType: types.AccountHuman},
+		39: {ID: 39, Username: "relay-only", AccountType: types.AccountHuman},
+		40: {ID: 40, Username: "platform-only", AccountType: types.AccountHuman},
+		41: {ID: 41, Username: "disabled-admin", State: 1, AccountType: types.AccountHuman},
+		42: {ID: 42, Username: "bot-admin", AccountType: types.AccountBot},
+	}}
+	services := newAccountTestAuthServiceStore()
+	admin := NewAccountAdminHandler(users, nil, services)
+	proxy := NewRelayAdminProxyHandler(relayAdminConfig{allowedUIDs: []int64{38, 39, 41, 42}})
+	portal := proxy.AuthMiddleware(func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		}
+	})(proxy.AccountAdminPortal(admin))
+
+	request := func(uid int64, method, path, site, marker, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "https://app.example"+AccountAdminPortalPath+path, strings.NewReader(body))
+		if uid > 0 {
+			cookies := httptest.NewRecorder()
+			proxy.issueSessionCookie(cookies, uid, true)
+			req.AddCookie(cookies.Result().Cookies()[0])
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Sec-Fetch-Site", site)
+			req.Header.Set("X-Cats-Account-Admin-Write", marker)
+		}
+		rec := httptest.NewRecorder()
+		portal(rec, req)
+		return rec
+	}
+	for _, tc := range []struct {
+		name         string
+		uid          int64
+		method, path string
+		want         int
+	}{
+		{"anonymous HTML", 0, http.MethodGet, "", http.StatusUnauthorized},
+		{"anonymous JSON", 0, http.MethodGet, "/users/list", http.StatusUnauthorized},
+		{"Relay only", 39, http.MethodGet, "", http.StatusForbidden},
+		{"Cats only", 40, http.MethodGet, "/users/list", http.StatusForbidden},
+		{"disabled", 41, http.MethodGet, "/users/list", http.StatusForbidden},
+		{"bot", 42, http.MethodGet, "/users/list", http.StatusForbidden},
+		{"other admin endpoints", 38, http.MethodGet, "/commercial/orders", http.StatusNotFound},
+		{"lookup", 38, http.MethodGet, "/users?uid=38", http.StatusOK},
+		{"list", 38, http.MethodGet, "/users/list", http.StatusOK},
+		{"services", 38, http.MethodGet, "/services", http.StatusOK},
+		{"method", 38, http.MethodGet, "/users/state", http.StatusMethodNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if rec := request(tc.uid, tc.method, tc.path, "", "", ""); rec.Code != tc.want {
+				t.Fatalf("HTTP %d, want %d", rec.Code, tc.want)
+			}
+		})
+	}
+	page := request(38, http.MethodGet, "", "", "", "")
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `data-admin-base="`+AccountAdminPortalPath+`" data-embedded`) ||
+		!strings.Contains(page.Body.String(), `href="`+relayAdminRewritePrefix+`/local/usage-admin"`) ||
+		page.Header().Get("X-Frame-Options") != "SAMEORIGIN" || page.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected portal page: HTTP %d, headers %v", page.Code, page.Header())
+	}
+	const change = `{"uid":39,"state":1}`
+	if rec := request(38, http.MethodPost, "/users/state", "same-site", "1", change); rec.Code != http.StatusForbidden || users.users[39].State != 0 {
+		t.Fatal("same-site request changed account state")
+	}
+	if rec := request(38, http.MethodPost, "/users/state", "same-origin", "", change); rec.Code != http.StatusForbidden || users.users[39].State != 0 {
+		t.Fatal("write without marker changed account state")
+	}
+	if rec := request(38, http.MethodPost, "/users/state", "same-origin", "1", change); rec.Code != http.StatusOK || users.users[39].State != 1 {
+		t.Fatalf("same-origin state update failed: HTTP %d", rec.Code)
+	}
+	if rec := request(38, http.MethodPost, "/services", "same-origin", "1", `{"slug":"fixture-service","scopes":["account.users.read"]}`); rec.Code != http.StatusOK || services.services[1] == nil {
+		t.Fatalf("same-origin service creation failed: HTTP %d", rec.Code)
+	}
+	if rec := request(38, http.MethodPost, "/services/revoke", "same-origin", "1", `{"id":1}`); rec.Code != http.StatusOK || services.services[1].State != 1 {
+		t.Fatalf("same-origin service revocation failed: HTTP %d", rec.Code)
+	}
+}

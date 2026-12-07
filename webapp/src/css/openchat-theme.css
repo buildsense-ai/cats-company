@@ -401,6 +401,20 @@ body {
   flex: none;
 }
 
+/* Transform animations on SVG children cannot run on the compositor: each
+   frame of a running tail or blink restyles, repaints and re-layerizes the
+   whole page, even when nothing else changes. A small avatar is always on
+   screen, so it only moves while the pointer is over it. */
+.oc-avatar .oc-avatar-identity-cat .cc-identity-cat__tail-motion,
+.oc-avatar .oc-avatar-identity-cat .cc-identity-cat__eye-group {
+  animation-play-state: paused;
+}
+
+.oc-avatar:hover .oc-avatar-identity-cat .cc-identity-cat__tail-motion,
+.oc-avatar:hover .oc-avatar-identity-cat .cc-identity-cat__eye-group {
+  animation-play-state: running;
+}
+
 .oc-avatar-text,
 .oc-avatar-icon {
   font-size: 18px;
@@ -1217,7 +1231,6 @@ body {
   border-right: 1px solid var(--v3-border);
   display: flex;
   flex-direction: column;
-  transition: width 0.18s ease, flex-basis 0.18s ease;
   overflow: hidden;
 }
 
@@ -1347,6 +1360,49 @@ body {
 .cloud-artifacts-header .v3-tool {
   flex: 0 0 auto;
   cursor: pointer;
+}
+
+.cloud-artifacts-annotation-label { display: none; }
+
+.cloud-artifacts-annotation-access .cloud-artifacts-annotation-access-popover {
+  width: min(280px, calc(100vw - 32px));
+  max-height: 50dvh;
+  overflow-y: auto;
+  padding: 12px;
+}
+
+.cloud-artifacts-annotation-access-popover strong {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.cloud-artifacts-annotation-access-popover label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+}
+
+.cloud-artifacts-annotation-access-popover input {
+  flex: 0 0 auto;
+  accent-color: var(--cc-accent);
+}
+
+.cloud-artifacts-annotation-access-popover p {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--cc-text-secondary);
+}
+
+@media (min-width: 1025px) {
+  .cloud-artifacts-header .cloud-artifacts-annotation-toggle:has(.cloud-artifacts-annotation-label) {
+    width: auto;
+    gap: 5px;
+    padding-inline: 9px;
+    font-size: 12px;
+  }
+  .cloud-artifacts-annotation-label { display: inline; }
 }
 
 @media (min-width: 769px) {
@@ -7658,8 +7714,6 @@ button.catsco-download-action:disabled {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .oc-reply-bar-label {
@@ -9129,6 +9183,33 @@ button.catsco-download-action:disabled {
   min-width: 0;
 }
 
+/* A long conversation holds thousands of nodes per screen of history. Rows
+ * outside the viewport skip style, layout and paint; a skipped row keeps the
+ * height it last rendered at, so loading older history or switching back
+ * does not move what is on screen.
+ * - The newest rows always render: the timeline opens at its bottom, and an
+ *   estimated height there would leave the latest reply below the fold.
+ * - A row clips what it paints and contains fixed-position descendants, so a
+ *   row with an open menu or an in-row overlay renders normally.
+ * - Without :has() that exception cannot be expressed, so nothing is skipped. */
+@supports selector(:has(*)) {
+  .v3-timeline .cc-message-anchor {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 320px;
+  }
+
+  .v3-timeline .cc-message-anchor:nth-last-child(-n + 12),
+  .v3-timeline .cc-message-anchor:has(
+    .v3-message-action-menu,
+    .cc-wiki-injection-menu:not([hidden]),
+    .oc-modal-overlay,
+    .v3-file-preview-backdrop,
+    .image-viewport.is-expanded
+  ) {
+    content-visibility: visible;
+  }
+}
+
 /* Conversation share image: selection lives in the timeline so people retain
  * the context they are publishing instead of moving into a disconnected flow. */
 :root {
@@ -10328,7 +10409,7 @@ button.catsco-download-action:disabled {
 }
 
 @media (max-width: 640px), (max-height: 640px) {
-  .oc-modal-overlay {
+  .oc-modal-overlay:where(:not(.cc-confirm-overlay)) {
     align-items: stretch !important;
   }
 
@@ -10336,7 +10417,7 @@ button.catsco-download-action:disabled {
     align-items: center !important;
   }
 
-  .oc-modal,
+  .oc-modal:where(:not(.cc-confirm-dialog)),
   .oc-modal.relay-access-modal,
   .oc-modal.oc-profile-editor-modal,
   .oc-modal.catsco-download-modal,

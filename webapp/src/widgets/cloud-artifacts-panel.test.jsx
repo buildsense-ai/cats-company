@@ -2026,6 +2026,8 @@ test('gateway annotation toolbar reports user intent to the host and renders hos
   const modeButton = container.querySelector('[aria-label="批注应用"]');
   expect(container.querySelector('.cloud-artifacts-header summary[aria-label="更多操作"]')).not.toBeNull();
   expect(modeButton).not.toBeNull();
+  expect(modeButton.classList.contains('cloud-artifacts-mobile-action')).toBe(false);
+  expect(modeButton.textContent).toBe('批注');
   expect(modeButton.getAttribute('aria-pressed')).toBe('false');
   await act(async () => {
     modeButton.click();
@@ -2052,6 +2054,46 @@ test('gateway annotation toolbar reports user intent to the host and renders hos
     stateSetter.setCapabilityNote('应用未加载标注 SDK 或未响应，请联系发布者接入 SDK');
   });
   expect(container.textContent).toContain('应用未加载标注 SDK 或未响应');
+});
+
+test('the application owner grants and revokes annotation access per friend', async () => {
+  api.getArtifactAnnotationAccess = vi.fn(async () => ({
+    allowed: true, can_manage: true, friends: [{ uid: 8, name: '成员甲', granted: false }],
+  }));
+  api.setArtifactAnnotationAccess = vi.fn(async (_app, _uid, granted) => ({ granted }));
+  try {
+    await renderPanel({ initialTab: 'gateway', initialApp: promoGatewayApp });
+    const settings = container.querySelector('[aria-label="批注权限"]');
+    expect(settings).not.toBeNull();
+    await act(async () => settings.click());
+    const access = container.querySelector('.cloud-artifacts-annotation-access input');
+    expect(access.checked).toBe(false);
+    await act(async () => access.click());
+    expect(api.setArtifactAnnotationAccess).toHaveBeenLastCalledWith(promoGatewayApp.id, 8, true);
+    expect(access.checked).toBe(true);
+    await act(async () => access.click());
+    expect(api.setArtifactAnnotationAccess).toHaveBeenLastCalledWith(promoGatewayApp.id, 8, false);
+    expect(access.checked).toBe(false);
+  } finally {
+    delete api.getArtifactAnnotationAccess;
+    delete api.setArtifactAnnotationAccess;
+  }
+});
+
+test('an unapproved friend sees the owner authorization requirement and cannot enter annotation mode', async () => {
+  api.getArtifactAnnotationAccess = vi.fn(async () => ({ allowed: false, can_manage: false }));
+  try {
+    await renderPanel({ initialTab: 'gateway', initialApp: promoGatewayApp });
+    const annotation = container.querySelector('[aria-label="批注应用"]');
+    expect(annotation).not.toBeNull();
+    await act(async () => annotation.click());
+    expect(annotation.getAttribute('aria-pressed')).toBe('false');
+    expect(annotationModeRequests).toEqual([]);
+    expect(container.querySelector('[aria-label="批注权限"]')).toBeNull();
+    expect(container.textContent).toContain('批注需要 Agent 所有者授权。');
+  } finally {
+    delete api.getArtifactAnnotationAccess;
+  }
 });
 
 test('gateway viewer frame change payload carries the annotation app identity', async () => {

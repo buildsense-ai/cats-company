@@ -118,10 +118,15 @@ export default function ChatComposer({
   onAgentToggle,
   agentMenu,
   onSend,
+  sendLabel,
+  sendAriaLabel,
+  sendPending = false,
+  hasPendingContext = false,
   sendDisabled = false,
   stop = false,
   separateStop = false,
   onStop,
+  queue,
   stopDisabled = false,
   stopPending = false,
   agentReplyActive = false,
@@ -171,7 +176,7 @@ export default function ChatComposer({
   const [voiceHoldCancel, setVoiceHoldCancel] = useState(false);
   const showAgentPicker = agentPickerVisible && (typeof onAgentToggle === 'function' || Boolean(agentMenu));
   const anyMenuOpen = attachmentOpen || (showAgentPicker && agentOpen);
-  const hasComposerContent = Boolean(String(value || '').trim() || attachments.length > 0);
+  const hasComposerContent = Boolean(String(value || '').trim() || attachments.length > 0 || hasPendingContext);
 
   const showVoiceDurationBoundaryNotice = (hasText) => {
     const notice = formatVoiceDurationBoundaryNotice(hasText);
@@ -546,15 +551,31 @@ export default function ChatComposer({
     else if (textareaRef) textareaRef.current = node;
   }, [textareaRef]);
 
-  const resizeInput = useCallback((textarea = inputRef.current) => {
+  // Reading `scrollHeight` forces a synchronous layout, and collapsing the
+  // input to `auto` first also resizes the composer and the timeline above it.
+  // Measure once per distinct value (onChange and the layout effect both ask),
+  // and while text is only appended, grow without collapsing first.
+  const measuredInputRef = useRef({ textarea: null, value: null });
+  const resizeInput = useCallback((textarea = inputRef.current, { force = false } = {}) => {
     if (!textarea) return;
+    const { value } = textarea;
+    const measured = measuredInputRef.current;
+    const sameInput = !force && measured.textarea === textarea && measured.value !== null;
+    if (sameInput && measured.value === value) return;
+    measuredInputRef.current = { textarea, value };
+    const appended = sameInput && value.startsWith(measured.value) && textarea.style.height;
+    if (appended && textarea.style.overflowY !== 'auto') {
+      const contentHeight = textarea.scrollHeight;
+      if (contentHeight <= textarea.clientHeight) return;
+      textarea.style.height = `${Math.min(contentHeight, COMPOSER_INPUT_MAX_HEIGHT)}px`;
+      textarea.style.overflowY = contentHeight > COMPOSER_INPUT_MAX_HEIGHT ? 'auto' : 'hidden';
+      return;
+    }
+    if (appended) return;
     textarea.style.height = 'auto';
-    const nextHeight = Math.min(
-      Math.max(textarea.scrollHeight, COMPOSER_INPUT_MIN_HEIGHT),
-      COMPOSER_INPUT_MAX_HEIGHT,
-    );
-    textarea.style.height = `${nextHeight}px`;
-    textarea.style.overflowY = textarea.scrollHeight > COMPOSER_INPUT_MAX_HEIGHT ? 'auto' : 'hidden';
+    const contentHeight = textarea.scrollHeight;
+    textarea.style.height = `${Math.min(Math.max(contentHeight, COMPOSER_INPUT_MIN_HEIGHT), COMPOSER_INPUT_MAX_HEIGHT)}px`;
+    textarea.style.overflowY = contentHeight > COMPOSER_INPUT_MAX_HEIGHT ? 'auto' : 'hidden';
   }, []);
 
   useLayoutEffect(() => {
@@ -568,7 +589,7 @@ export default function ChatComposer({
     if (!textarea) return undefined;
 
     if (typeof ResizeObserver === 'undefined') {
-      const handleWindowResize = () => resizeInput(textarea);
+      const handleWindowResize = () => resizeInput(textarea, { force: true });
       window.addEventListener('resize', handleWindowResize);
       return () => window.removeEventListener('resize', handleWindowResize);
     }
@@ -578,7 +599,7 @@ export default function ChatComposer({
       const width = entry?.contentRect.width;
       if (width === previousWidth) return;
       previousWidth = width;
-      resizeInput(textarea);
+      resizeInput(textarea, { force: true });
     });
     observer.observe(textarea);
     return () => observer.disconnect();
@@ -726,6 +747,7 @@ export default function ChatComposer({
       className={`v3-composer${className ? ` ${className}` : ''}`}
     >
       {overlay}
+      {queue}
       <div
         className={[
           'v3-composer-box',
@@ -799,7 +821,7 @@ export default function ChatComposer({
             })}
           </div>
         )}
-        <div className={`v3-composer-row${stop ? ' has-stop' : (hasComposerContent ? ' has-content' : ' is-empty')}`}>
+        <div className={`v3-composer-row${stop ? ' has-stop' : (hasComposerContent ? ' has-content' : ' is-empty')}${sendLabel ? ' has-labeled-send' : ''}`}>
           <div ref={attachmentPickerRef} className="v3-attachment-picker">
             <button
               className="v3-tool v3-composer-plus"
@@ -904,16 +926,18 @@ export default function ChatComposer({
             </button>
           )}
           <button
-            className={`v3-send${stop ? ' stop' : ''}${stop && stopPending ? ' is-stopping' : ''}`}
+            className={`v3-send${stop ? ' stop' : ''}${stop && stopPending ? ' is-stopping' : ''}${sendLabel ? ' has-label' : ''}`}
             disabled={stop ? stopDisabled || stopPending : sendDisabled}
             onClick={stop ? onStop : onSend}
-            aria-label={stop ? (stopPending ? '正在停止' : '停止当前工作') : '发送'}
-            title={stop ? (stopPending ? '正在停止' : '停止当前工作') : '发送'}
-            aria-busy={stop && stopPending || undefined}
+            aria-label={stop ? (stopPending ? '正在停止' : '停止当前工作') : (sendAriaLabel || sendLabel || '发送')}
+            title={stop ? (stopPending ? '正在停止' : '停止当前工作') : (sendAriaLabel || sendLabel || '发送')}
+            aria-busy={(stop ? stopPending : sendPending) || undefined}
             type="button"
           >
             {stop ? (stopPending ? <LoaderCircle size={18} className="cc-stop-spinner" aria-hidden="true" />
-              : <Stop size={13} fill="currentColor" />) : <ArrowUp size={18} />}
+              : <Stop size={13} fill="currentColor" />)
+              : sendPending ? <LoaderCircle size={18} className="cc-stop-spinner" aria-hidden="true" />
+                : (sendLabel || <ArrowUp size={18} />)}
           </button>
         </div>
       </div>

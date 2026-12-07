@@ -100,6 +100,8 @@ export function modelCreditPeriodDisplay(account) {
   return { known: true, period: lines.join(' · '), lines };
 }
 
+const formatCreditUnits = (units, scale) => (units / scale).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+
 // 冻结月额度只在后端明确给出正数时才显示。它是「到期后没花掉的月额度」，不是可用余额：
 // 不能并进月额度桶、也不能进可消费合计，否则用户会以为能马上花。allowed=false 不证明
 // 到期，所以文案只说冻结和续费解锁，不替用户断定原因。
@@ -108,7 +110,7 @@ export function modelCreditFrozenDisplay(account) {
   const scale = Number(safe.units_per_credit) || 1_000_000;
   const frozen = Math.max(0, Number(safe.frozen_monthly_units || 0));
   if (!(frozen > 0)) return { units: 0, note: '' };
-  const formatted = (frozen / scale).toLocaleString('zh-CN', { maximumFractionDigits: 6 });
+  const formatted = formatCreditUnits(frozen, scale);
   return { units: frozen, note: `冻结月额度 ${formatted} credit · ${MODEL_CREDIT_FROZEN_UNLOCK_NOTE}` };
 }
 
@@ -116,7 +118,7 @@ export function modelCreditQuotaDisplay(account, allowance = 0, identity = model
   const safe = account || {};
   const scale = Number(safe.units_per_credit) || 1_000_000;
   const value = key => Number(safe[`${key}_units`] || 0);
-  const format = units => (units / scale).toLocaleString('zh-CN', { maximumFractionDigits: 6 });
+  const format = units => formatCreditUnits(units, scale);
   const buckets = ['monthly', 'gift', 'paid', 'debt'].map(key => value(key));
   const [monthly, gift, paid, debt] = buckets;
   // 可消费合计以后端 `spendable_units` 为准：它已经排除冻结的月额度。老响应没有这个

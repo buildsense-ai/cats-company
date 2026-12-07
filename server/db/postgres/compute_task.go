@@ -45,9 +45,10 @@ func validComputeTaskToken(value string) bool {
 const computeTaskRunQuery = `
 SELECT q.quote_id, q.spec, q.sku, q.sku_logical_cpus, q.sku_memory_mib,
        q.units_per_node_period, q.period_seconds, q.increment_seconds,
-       q.max_units, q.max_node_seconds, q.expires_at, q.uid,
+       q.max_units, q.max_node_seconds, q.expires_at, q.uid, q.notify_bot_uid,
        COALESCE(t.state, 'quoted'), COALESCE(t.progress, '{}'::jsonb),
-       t.confirmed_at, t.charged_units, COALESCE(t.lease, '')
+       t.confirmed_at, t.charged_units, COALESCE(t.lease, ''),
+       t.settled_at, t.settled_units, t.settled_succeeded
 FROM compute_task_quotes q
 LEFT JOIN compute_tasks t ON t.quote_id = q.quote_id AND t.uid = q.uid`
 
@@ -64,12 +65,16 @@ func scanComputeTaskRun(scanner interface {
 		progressRaw []byte
 		confirmedAt sql.NullTime
 		charged     sql.NullInt64
+		settledAt   sql.NullTime
+		settled     sql.NullInt64
+		settledOK   sql.NullBool
 	)
 	if err := scanner.Scan(
 		&run.ID, &specRaw, &run.SKU, &run.SKUCPUs, &run.SKUMemoryMiB,
 		&run.Rate.UnitsPerNodePeriod, &run.Rate.PeriodSeconds, &run.Rate.IncrementSeconds,
-		&run.MaxUnits, &run.MaxNodeSeconds, &run.ExpiresAt, &run.UID,
+		&run.MaxUnits, &run.MaxNodeSeconds, &run.ExpiresAt, &run.UID, &run.NotifyBotUID,
 		&run.State, &progressRaw, &confirmedAt, &charged, &run.Lease,
+		&settledAt, &settled, &settledOK,
 	); err != nil {
 		return nil, err
 	}
@@ -88,6 +93,18 @@ func scanComputeTaskRun(scanner interface {
 	if charged.Valid {
 		value := charged.Int64
 		run.ChargedUnits = &value
+	}
+	if settledAt.Valid {
+		value := settledAt.Time
+		run.SettledAt = &value
+	}
+	if settled.Valid {
+		value := settled.Int64
+		run.SettledUnits = &value
+	}
+	if settledOK.Valid {
+		value := settledOK.Bool
+		run.SettledSucceeded = &value
 	}
 	return &run, nil
 }
@@ -153,12 +170,12 @@ func (a *Adapter) CreateComputeTaskQuote(ctx context.Context, uid int64, quote s
 		INSERT INTO compute_task_quotes(
 			quote_id, uid, spec, sku, sku_logical_cpus, sku_memory_mib,
 			units_per_node_period, period_seconds, increment_seconds,
-			max_units, max_node_seconds, expires_at)
-		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			max_units, max_node_seconds, expires_at, notify_bot_uid)
+		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (quote_id) DO NOTHING`,
 		id, uid, string(spec), strings.TrimSpace(quote.SKU), quote.SKUCPUs, quote.SKUMemoryMiB,
 		quote.Rate.UnitsPerNodePeriod, quote.Rate.PeriodSeconds, quote.Rate.IncrementSeconds,
-		quote.MaxUnits, quote.MaxNodeSeconds, expiresAt)
+		quote.MaxUnits, quote.MaxNodeSeconds, expiresAt, quote.NotifyBotUID)
 	if err != nil {
 		return fmt.Errorf("create compute task quote: %w", err)
 	}
@@ -233,6 +250,191 @@ func (a *Adapter) GetComputeTask(ctx context.Context, uid int64, id string) (*st
 	return run, nil
 }
 
+// ComputeTaskQueueAhead reports how many queued tasks were confirmed before this
+// one. Claims follow (updated_at, quote_id) order, so this is the FIFO position
+// the caller still waits behind.
+func (a *Adapter) ComputeTaskQueueAhead(ctx context.Context, uid int64, id string) (int, error) {
+	if uid <= 0 || !validComputeTaskToken(id) {
+		return 0, nil
+	}
+	var ahead int
+	if err := a.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		  FROM compute_tasks other
+		  JOIN compute_tasks mine ON mine.quote_id = $1 AND mine.uid = $2
+		 WHERE other.state = 'queued'
+		   AND (other.updated_at, other.quote_id) < (mine.updated_at, mine.quote_id)`, id, uid).Scan(&ahead); err != nil {
+		return 0, fmt.Errorf("count queued compute tasks: %w", err)
+	}
+	return ahead, nil
+}
+
+// Only work that never reached a persisted external intent may be abandoned.
+// Allowlist the fields written before that boundary, so an unknown progress
+// record or a pre-upgrade queued task cannot lose its recovery evidence.
+const computeTaskBeforeCloudSQL = `COALESCE(progress->>'phase', '') IN ('', 'prepare')
+	AND (progress - ARRAY['phase', 'phase_since', 'problem', 'queue_name', 'lease_acquired_at', 'cluster_busy_since']) = '{}'::jsonb`
+
+// ExpireQueuedComputeTasks cancels tasks confirmed before cutoff that never left
+// the queue. A queued task rented no node, so the whole reservation is released
+// and the caller receives a failed receipt that explains the timeout.
+func (a *Adapter) ExpireQueuedComputeTasks(ctx context.Context, cutoff time.Time, limit int) (int, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := a.db.QueryContext(ctx, `
+		SELECT quote_id
+		  FROM compute_tasks
+	 WHERE state = 'queued' AND confirmed_at < $1 AND `+computeTaskBeforeCloudSQL+`
+		 ORDER BY confirmed_at
+		 LIMIT $2`, cutoff.UTC(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("select expiring compute tasks: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan expiring compute task: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("close expiring compute tasks: %w", err)
+	}
+	expired := 0
+	for _, id := range ids {
+		changed, err := a.expireQueuedComputeTask(ctx, id, cutoff, time.Now().UTC())
+		if err != nil {
+			return expired, err
+		}
+		if changed {
+			expired++
+		}
+	}
+	return expired, nil
+}
+
+// ListStalledComputeTasks reports active tasks no worker has reported on since
+// cutoff and whose lease already lapsed. Those two conditions together mean the
+// task is not being advanced right now; a live worker renews its lease every
+// poll, and even a running Slurm job keeps writing progress.
+func (a *Adapter) ListStalledComputeTasks(ctx context.Context, cutoff time.Time, limit int) ([]store.ComputeTaskStall, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := a.db.QueryContext(ctx, `
+		SELECT t.quote_id, t.uid, COALESCE(t.progress->>'phase', ''),
+		       CASE WHEN (jsonb_typeof(t.progress->'node_ids') = 'array'
+		                  AND jsonb_array_length(t.progress->'node_ids') > 0)
+		                  OR (jsonb_typeof(t.progress->'instance_ids') = 'array'
+		                  AND jsonb_array_length(t.progress->'instance_ids') > 0)
+		                  OR (jsonb_typeof(t.progress->'volume_ids') = 'array'
+		                  AND jsonb_array_length(t.progress->'volume_ids') > 0)
+		            THEN true ELSE false END
+		  FROM compute_tasks t
+		 WHERE t.state = 'active'
+		   AND t.updated_at < $1
+		   AND (t.lease_expires_at IS NULL OR t.lease_expires_at < $2)
+		 ORDER BY t.updated_at
+		 LIMIT $3`, cutoff.UTC(), time.Now().UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("select stalled compute tasks: %w", err)
+	}
+	defer rows.Close()
+	var stalls []store.ComputeTaskStall
+	for rows.Next() {
+		var stall store.ComputeTaskStall
+		if err := rows.Scan(&stall.ID, &stall.UID, &stall.Phase, &stall.HasNodes); err != nil {
+			return nil, fmt.Errorf("scan stalled compute task: %w", err)
+		}
+		stalls = append(stalls, stall)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate stalled compute tasks: %w", err)
+	}
+	return stalls, nil
+}
+
+// RequeueStalledComputeTask moves a stalled task that has no external intent
+// back to the pending queue. The worker's lease takeover resumes other tasks.
+func (a *Adapter) RequeueStalledComputeTask(ctx context.Context, id string, cutoff, now time.Time) (bool, error) {
+	if !validComputeTaskToken(id) {
+		return false, store.ErrComputeTaskNotFound
+	}
+	result, err := a.db.ExecContext(ctx, `
+		UPDATE compute_tasks
+		   SET state = 'queued', lease = '', lease_expires_at = NULL, admitted_nodes = 0,
+		       updated_at = $2,
+		       progress = jsonb_set(COALESCE(progress, '{}'::jsonb), '{problem}',
+		                            to_jsonb('stalled: requeued without worker progress'::text))
+		 WHERE quote_id = $1
+		   AND state = 'active'
+	   AND updated_at < $3
+	   AND (lease_expires_at IS NULL OR lease_expires_at < $2)
+	   AND `+computeTaskBeforeCloudSQL,
+		id, now.UTC(), cutoff.UTC())
+	if err != nil {
+		return false, fmt.Errorf("requeue stalled compute task: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("requeue stalled compute task rows: %w", err)
+	}
+	return changed > 0, nil
+}
+
+func (a *Adapter) expireQueuedComputeTask(ctx context.Context, id string, cutoff, now time.Time) (bool, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin expire compute task: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var uid, maxUnits int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT t.uid, q.max_units
+		  FROM compute_tasks t
+		  JOIN compute_task_quotes q ON q.quote_id = t.quote_id AND q.uid = t.uid
+		 WHERE t.quote_id = $1 AND t.state = 'queued' AND t.confirmed_at < $2
+		   AND `+computeTaskBeforeCloudSQL+`
+		 FOR UPDATE OF t`, id, cutoff.UTC()).Scan(&uid, &maxUnits); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("lock expiring compute task: %w", err)
+	}
+	if err := settlePrepaidResourceCredits(ctx, tx, prepaidResourceHold{
+		Label: "compute task", UID: uid, RequestID: id, Units: maxUnits,
+	}, 0, true, now); err != nil {
+		return false, err
+	}
+	released := now
+	progress := store.ComputeTaskProgress{
+		Phase:      "rejected",
+		Problem:    "queue timeout: capacity did not free before the queue deadline",
+		ReleasedAt: &released,
+	}
+	raw, err := json.Marshal(progress)
+	if err != nil {
+		return false, fmt.Errorf("encode expiring compute task progress: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE compute_tasks
+		   SET state = 'failed', charged_units = 0, progress = $2::jsonb,
+		       lease = '', lease_expires_at = NULL, admitted_nodes = 0, updated_at = $3
+		 WHERE quote_id = $1`, id, string(raw), now); err != nil {
+		return false, fmt.Errorf("expire compute task: %w", err)
+	}
+	if err := insertComputeTaskReceiptTx(ctx, tx, id, uid, store.ComputeTaskFailed, 0, progress, now); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit expire compute task: %w", err)
+	}
+	return true, nil
+}
+
 // ConfirmComputeTask turns one quote into a queued task and holds the whole
 // quoted ceiling in the same transaction.
 //
@@ -272,7 +474,10 @@ func (a *Adapter) ConfirmComputeTask(ctx context.Context, uid int64, id string, 
 	// to commit and then locks the same row, so two confirmations of one quote
 	// serialize instead of both reserving.
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO compute_tasks (quote_id, uid) VALUES ($1, $2) ON CONFLICT (quote_id) DO NOTHING`,
+		`INSERT INTO compute_tasks (quote_id, uid, notify_bot_uid)
+		 SELECT $1::varchar, $2::bigint,
+		        COALESCE((SELECT notify_bot_uid FROM compute_task_quotes WHERE quote_id = $1::varchar), 0)
+		 ON CONFLICT (quote_id) DO NOTHING`,
 		id, uid); err != nil {
 		return nil, fmt.Errorf("open compute task: %w", err)
 	}
@@ -326,6 +531,13 @@ func (a *Adapter) ConfirmComputeTask(ctx context.Context, uid int64, id string, 
 //
 // 没有可领的任务时返回 (nil, nil)：这是正常空闲，不是错误。
 func (a *Adapter) ClaimComputeTask(ctx context.Context, lease string, now, deadline time.Time) (*store.ComputeTaskRun, error) {
+	return a.ClaimComputeTaskWithPolicy(ctx, lease, now, deadline, store.ComputeTaskAdmissionPolicy{})
+}
+
+// ClaimComputeTaskWithPolicy atomically admits the task and assigns its lease.
+// The transaction advisory lock serializes capacity snapshots across worker
+// instances while row locks keep task claims independent after admission.
+func (a *Adapter) ClaimComputeTaskWithPolicy(ctx context.Context, lease string, now, deadline time.Time, policy store.ComputeTaskAdmissionPolicy) (*store.ComputeTaskRun, error) {
 	lease = strings.TrimSpace(lease)
 	if !validComputeTaskToken(lease) {
 		return nil, fmt.Errorf("invalid compute task lease %q: %w", lease, store.ErrComputeTaskConflict)
@@ -340,25 +552,93 @@ func (a *Adapter) ClaimComputeTask(ctx context.Context, lease string, now, deadl
 		return nil, fmt.Errorf("begin compute task claim: %w", err)
 	}
 	defer tx.Rollback()
-	var id string
-	err = tx.QueryRowContext(ctx, `
-		WITH candidate AS (
-			SELECT quote_id FROM compute_tasks
-			WHERE state = 'queued'
-			   OR (state = 'active' AND lease_expires_at <= $2)
-			ORDER BY CASE state WHEN 'queued' THEN 0 ELSE 1 END, updated_at, quote_id
-			LIMIT 1
-			FOR UPDATE SKIP LOCKED
+	if _, err := tx.ExecContext(ctx, `
+		SELECT pg_advisory_xact_lock(hashtextextended('catsco.compute_task.capacity', 0))`); err != nil {
+		return nil, fmt.Errorf("lock compute task capacity: %w", err)
+	}
+	type computeTaskCandidate struct {
+		id            string
+		uid           int64
+		nodes         int
+		admittedNodes int
+		recovery      bool
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT t.quote_id, t.uid, (q.spec->>'nodes')::int, t.admitted_nodes, NOT (`+computeTaskBeforeCloudSQL+`) AS recovery
+		FROM compute_tasks t
+		JOIN compute_task_quotes q ON q.quote_id = t.quote_id AND q.uid = t.uid
+		WHERE t.state = 'queued'
+		   OR (t.state = 'active' AND t.lease_expires_at <= $1)
+		ORDER BY recovery DESC, CASE t.state WHEN 'queued' THEN 0 ELSE 1 END, t.updated_at, t.quote_id
+		FOR UPDATE OF t SKIP LOCKED`, now)
+	if err != nil {
+		return nil, fmt.Errorf("select compute task claims: %w", err)
+	}
+	candidates := make([]computeTaskCandidate, 0)
+	for rows.Next() {
+		var candidate computeTaskCandidate
+		if err := rows.Scan(&candidate.id, &candidate.uid, &candidate.nodes, &candidate.admittedNodes, &candidate.recovery); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan compute task claim: %w", err)
+		}
+		if candidate.nodes <= 0 || candidate.admittedNodes < 0 {
+			rows.Close()
+			return nil, fmt.Errorf("compute task %s has invalid capacity reservation: %w", candidate.id, store.ErrComputeTaskConflict)
+		}
+		candidates = append(candidates, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate compute task claims: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close compute task claims: %w", err)
+	}
+	var (
+		id            string
+		uid           int64
+		nodes         int
+		admittedNodes int
+		found         bool
+	)
+	for _, candidate := range candidates {
+		id, uid, nodes, admittedNodes = candidate.id, candidate.uid, candidate.nodes, candidate.admittedNodes
+		// A legacy requeued task may already own uncounted capacity. Recover it
+		// before admitting new work, including when the current limit is full.
+		if candidate.recovery || admittedNodes > 0 {
+			found = true
+			break
+		}
+		var (
+			usedNodes     int64
+			usedTasks     int64
+			usedUserNodes int64
+			usedUserTasks int64
 		)
-		UPDATE compute_tasks t
-		SET state = 'active', lease = $1, lease_expires_at = $3, updated_at = $2
-		FROM candidate c
-		WHERE t.quote_id = c.quote_id
-		RETURNING t.quote_id`, lease, now, deadline).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(admitted_nodes), 0), COUNT(*),
+			       COALESCE(SUM(admitted_nodes) FILTER (WHERE uid = $1), 0),
+			       COUNT(*) FILTER (WHERE uid = $1)
+			FROM compute_tasks
+			WHERE state = 'active' AND admitted_nodes > 0`, uid).Scan(
+			&usedNodes, &usedTasks, &usedUserNodes, &usedUserTasks); err != nil {
+			return nil, fmt.Errorf("read compute task capacity: %w", err)
+		}
+		if !(policy.MaxTotalNodes > 0 && usedNodes+int64(nodes) > int64(policy.MaxTotalNodes)) &&
+			!(policy.MaxConcurrentTasks > 0 && usedTasks+1 > int64(policy.MaxConcurrentTasks)) &&
+			!(policy.MaxUserNodes > 0 && usedUserNodes+int64(nodes) > int64(policy.MaxUserNodes)) &&
+			!(policy.MaxUserTasks > 0 && usedUserTasks+1 > int64(policy.MaxUserTasks)) {
+			found = true
+			break
+		}
+	}
+	if !found {
 		return nil, nil
 	}
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE compute_tasks
+		SET state = 'active', lease = $1, lease_expires_at = $3, admitted_nodes = CASE WHEN admitted_nodes > 0 THEN admitted_nodes ELSE $4 END, updated_at = $2
+		WHERE quote_id = $5`, lease, now, deadline, nodes, id); err != nil {
 		if strings.Contains(err.Error(), "uk_compute_tasks_lease") {
 			return nil, fmt.Errorf("compute task lease %s is already in use: %w", lease, store.ErrComputeTaskConflict)
 		}
@@ -375,6 +655,9 @@ func (a *Adapter) SaveComputeTaskProgress(ctx context.Context, id, lease string,
 	if !validComputeTaskToken(id) || !validComputeTaskToken(lease) {
 		return store.ErrComputeTaskNotFound
 	}
+	// Bound the free-form fields before they are stored: every later read (and the
+	// completion receipt) carries them into a model context.
+	progress = progress.Normalized()
 	raw, err := json.Marshal(progress)
 	if err != nil {
 		return fmt.Errorf("encode compute task progress: %w", err)
@@ -437,6 +720,7 @@ func (a *Adapter) FinishComputeTask(ctx context.Context, id, lease string, progr
 		return fmt.Errorf("compute task %s cannot charge %d units: %w", id, actualUnits, store.ErrComputeTaskConflict)
 	}
 	now = now.UTC()
+	progress = progress.Normalized()
 	raw, err := json.Marshal(progress)
 	if err != nil {
 		return fmt.Errorf("encode compute task progress: %w", err)
@@ -458,15 +742,16 @@ func (a *Adapter) FinishComputeTask(ctx context.Context, id, lease string, progr
 		charged        sql.NullInt64
 		sameProgress   bool
 		maxUnits       int64
+		settledUnits   sql.NullInt64
 	)
 	if err := tx.QueryRowContext(ctx, `
 		SELECT t.state, t.lease, t.lease_expires_at, t.uid, t.charged_units,
-		       t.progress = $2::jsonb, q.max_units
+		       t.progress = $2::jsonb, q.max_units, t.settled_units
 		FROM compute_tasks t
 		JOIN compute_task_quotes q ON q.quote_id = t.quote_id AND q.uid = t.uid
 		WHERE t.quote_id = $1
 		FOR UPDATE OF t`, id, string(raw)).Scan(
-		&state, &storedLease, &leaseExpiresAt, &uid, &charged, &sameProgress, &maxUnits); err != nil {
+		&state, &storedLease, &leaseExpiresAt, &uid, &charged, &sameProgress, &maxUnits, &settledUnits); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.ErrComputeTaskNotFound
 		}
@@ -491,6 +776,9 @@ func (a *Adapter) FinishComputeTask(ctx context.Context, id, lease string, progr
 	if state != store.ComputeTaskActive {
 		return fmt.Errorf("compute task %s cannot finish in state %q: %w", id, state, store.ErrComputeTaskConflict)
 	}
+	if !sameProgress {
+		return fmt.Errorf("compute task %s progress changed while finishing: %w", id, store.ErrComputeTaskConflict)
+	}
 	if storedLease != lease {
 		return fmt.Errorf("compute task %s is leased to another worker: %w", id, store.ErrComputeTaskConflict)
 	}
@@ -502,7 +790,14 @@ func (a *Adapter) FinishComputeTask(ctx context.Context, id, lease string, progr
 		return fmt.Errorf("compute task %s cannot charge %d of %d units: %w",
 			id, actualUnits, maxUnits, store.ErrComputeTaskConflict)
 	}
-	if err := settlePrepaidResourceCredits(ctx, tx, prepaidResourceHold{
+	if settledUnits.Valid {
+		// Already settled when the job ended; this transition only records the
+		// terminal state. Charging again would bill the caller twice.
+		if actualUnits != settledUnits.Int64 {
+			return fmt.Errorf("compute task %s already settled for %d units: %w",
+				id, settledUnits.Int64, store.ErrComputeTaskConflict)
+		}
+	} else if err := settlePrepaidResourceCredits(ctx, tx, prepaidResourceHold{
 		Label:     "compute task",
 		UID:       uid,
 		RequestID: id,
@@ -513,7 +808,7 @@ func (a *Adapter) FinishComputeTask(ctx context.Context, id, lease string, progr
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE compute_tasks
 		SET state = $2, charged_units = $3, progress = $4::jsonb,
-		    lease = '', lease_expires_at = NULL, updated_at = $5
+		    lease = '', lease_expires_at = NULL, admitted_nodes = 0, updated_at = $5
 		WHERE quote_id = $1`, id, terminal, actualUnits, string(raw), now); err != nil {
 		return fmt.Errorf("finish compute task: %w", err)
 	}

@@ -6,15 +6,15 @@ The chat image/video actions and the conversation file list open the same file p
 
 - Images use regions normalized to the actual image pixels, so scaling and letterboxing do not change the anchor.
 - Videos pause on the selected frame and save its time in seconds with a normalized region.
-- PDFs use the built-in canvas reader on desktop and mobile, and save the page number plus a normalized page region.
+- Annotatable PDFs scroll continuously in the built-in reader on desktop and mobile. Each annotation saves the selected page number and a normalized region on that page.
 - Text and code use UTF-16 character offsets, the selected quotation, and line numbers. Markdown and HTML show their original source in text annotation mode.
 - CSV and Excel previews use the sheet name and a range of one-based rows and columns. Anchors are limited to the preview's supported rows/columns.
 
 Comments can be added, edited, and removed before sending. Every supported file type captures its own screenshot pair by default. Text/code (including Markdown and HTML source) and CSV/Excel cells capture the **currently visible preview** plus the selected region and nearby content; they retain their existing UTF-16 or cell-range anchors. This is not a screenshot of an entire long file or workbook. Images, PDF pages, and paused video frames continue to use their actual media pixels.
 
-Each comment owns its own screenshot pair; comments from different PDF pages, video times, text selections or cell ranges must not reuse a screenshot. Media pixels are copied at selection time, before the source-binding network request completes, and accepted only after source validation. Entering whole-page PDF mode waits for the first complete canvas render. Clipped rectangle calculations stay inside the strict normalized-coordinate contract even when floating-point division rounds at page edges.
+Each comment owns its own screenshot pair; comments from different PDF pages, video times, text selections or cell ranges must not reuse a screenshot. Media pixels are copied at selection time, before the source-binding network request completes, and accepted only after source validation. A whole-page PDF annotation waits until the current page finishes rendering. Clipped rectangle calculations stay inside the strict normalized-coordinate contract even when floating-point division rounds at page edges.
 
-A failed submit retains the unsent comments for retry. Captured geometry and images become stale when the underlying preview changes, including text edits, sheet switches, scroll, resize, PDF page/zoom and video seek changes. The comment popover distinguishes source validation failures from capture failures and lets the user retry the same selection while keeping their comment. An explicit text-only option is available for every file type; opting out sends the quotation/location without screenshot evidence.
+A failed submit retains the unsent comments for retry. Captured geometry and images become stale when their preview content changes, such as after a text edit, sheet switch, or video seek. Scroll or resize can also invalidate a selection tied to the visible viewport. PDF scrolling and zooming preserve a completed selection on its original page and cancel an in-progress drag if the viewport moves. The comment popover distinguishes source validation failures from capture failures and lets the user retry the same selection while keeping their comment. After a screenshot capture failure, the user can send the quotation and location alone.
 
 ## Source and version
 

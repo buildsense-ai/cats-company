@@ -127,7 +127,11 @@ func (h *MessageHandler) sendMessage(w http.ResponseWriter, r *http.Request, req
 			if payload.ArtifactTaskRef != nil {
 				h.hub.artifactTasks.releaseDelivery(payload.ArtifactTaskRef)
 			}
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			status := http.StatusBadRequest
+			if errors.Is(err, errArtifactAnnotationPermissionRequired) {
+				status = http.StatusForbidden
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
 			return
 		}
 		payload.Metadata, payload.FileAnnotationsRef, err = h.hub.validateFileAnnotationsMetadata(uid, req.TopicID, payload.Metadata, req.fileAnnotationsTrusted)
@@ -281,6 +285,9 @@ func (h *MessageHandler) sendMessage(w http.ResponseWriter, r *http.Request, req
 		}
 	} else if !result.Duplicate {
 		h.fanoutMessage(uid, req.TopicID, req.ReplyTo, payload, result.ID)
+	}
+	if h.hub != nil {
+		h.hub.betaOps.recordChat(uid, payload, result)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -623,9 +630,7 @@ func (h *Hub) messageForRecipient(uid int64, recipientUID int64, topicID string,
 	if modelText := h.gatewayAnnotationModelTextForPayload(uid, recipientUID, topicID, payload); modelText != "" {
 		dataContent, contentBlocks = withGatewayAnnotationAgentDelivery(contentBlocks, payload.DisplayContent, modelText, payload.DisplayType, payload.StoredType)
 	}
-	if modelText := h.fileAnnotationModelText(uid, recipientUID, topicID, payload.Metadata); modelText != "" {
-		dataContent, contentBlocks = withGatewayAnnotationAgentDelivery(contentBlocks, dataContent, modelText, payload.DisplayType, payload.StoredType)
-	}
+	dataContent, contentBlocks = withFileAnnotationAgentDelivery(contentBlocks, dataContent, metadata, payload.DisplayType, payload.StoredType)
 	metadata = withSkillConnectorMetadata(metadata, h.buildShimoSkillConnectorMetadata(uid, recipientUID, topicID, msgID))
 	return &ServerMessage{
 		Data: &MsgServerData{
@@ -791,10 +796,8 @@ func (h *Hub) historyMessageDataForRecipient(recipientUID int64, message *types.
 		readContent, contentBlocks = withGatewayAnnotationAgentDelivery(message.ContentBlocks, displayContent, modelText, envelopeDisplayType, message.MsgType)
 		displayContent = readContent
 	}
-	if modelText := h.fileAnnotationModelText(message.FromUID, recipientUID, message.TopicID, storedMetadata); modelText != "" {
-		displayContent, contentBlocks = withGatewayAnnotationAgentDelivery(contentBlocks, displayContent, modelText, envelopeDisplayType, message.MsgType)
-	}
 	storedMetadata = h.fileAnnotationsMetadataForRecipient(message.FromUID, recipientUID, message.TopicID, storedMetadata)
+	displayContent, contentBlocks = withFileAnnotationAgentDelivery(contentBlocks, displayContent, storedMetadata, envelopeDisplayType, message.MsgType)
 	return &MsgServerData{
 		Topic:         message.TopicID,
 		From:          formatUID(message.FromUID),

@@ -29,6 +29,7 @@ const HIDDEN_HISTORY_STORAGE_PREFIX = 'cc_hidden_history_v1';
 const TASK_STATUS_DISMISSED_STORAGE_PREFIX = 'cc_task_status_dismissed_v1';
 // Match the runtime receipt's maximum active lease; silence never implies success.
 const LIVE_TASK_PROGRESS_TTL_MS = 6 * 60 * 60 * 1000;
+const REPLY_ACTIVITY_TTL_MS = 30_000;
 const FRIEND_SYNC_STORAGE_PREFIX = 'cc_friend_sync_v1';
 
 export function shouldAutoCollapseSidebarSection({
@@ -344,7 +345,11 @@ function SidebarFloatingMenu({ anchorRef, onClose, className = '', children, ...
   );
 }
 
-export default function ChatListView({
+export default function ChatListView(props) {
+  return <AccountChatList key={props.user?.uid ?? 'guest'} {...props} />;
+}
+
+function AccountChatList({
   activeTopic,
   onSelectTopic,
   onOpenSearch,
@@ -444,6 +449,8 @@ export default function ChatListView({
   const friendSyncQueuedRef = useRef(false);
   const conversationRequestPromiseRef = useRef(null);
   const taskStatusVersionsRef = useRef(new Map());
+  // Live receipts may arrive before the first conversation list resolves.
+  const initialLiveCompletions = useRef(new Set());
   const sidebarListRef = useRef(null);
   const contactsSectionRef = useRef(null);
   const projectsSectionRef = useRef(null);
@@ -527,6 +534,7 @@ export default function ChatListView({
 
   useEffect(() => {
     userUidRef.current = user?.uid;
+    return () => { userUidRef.current = null; };
   }, [user?.uid]);
 
   useEffect(() => {
@@ -855,9 +863,26 @@ export default function ChatListView({
   };
 
   const applyConversations = (result) => {
+    if (userUidRef.current !== user?.uid) return result;
     if (!Array.isArray(result?.conversations)) throw new Error('conversation response is invalid');
+    const incoming = result.conversations.map(conversationSummaryToChat);
+    if (user?.uid && initialLiveCompletions.current) {
+      const dismissed = loadDismissedTaskStatuses(user.uid);
+      if (!dismissed.historyInitialized) {
+        for (const chat of incoming) {
+          if (chat.taskStatus?.state === 'completed' && !dismissed[chat.id]
+            && !initialLiveCompletions.current.has(chat.id)) {
+            dismissed[chat.id] = taskStatusDismissKey(chat.taskStatus);
+          }
+        }
+        dismissed.historyInitialized = true;
+        saveDismissedTaskStatuses(user.uid, dismissed);
+      }
+      setDismissedTaskStatuses(dismissed);
+      initialLiveCompletions.current = null;
+    }
     setChats(previous => reconcileConversationTaskStatuses(
-      result.conversations.map(conversationSummaryToChat), previous,
+      incoming, previous,
       result.taskStatusVersions, taskStatusVersionsRef.current,
     ));
     setConversationsLoaded(true);
@@ -958,7 +983,29 @@ export default function ChatListView({
         syncFriendState();
       }
       if (msg?._type === 'ws_open') refreshConversations();
-      if (msg.data) {
+      const typing = msg.info?.what === 'kp';
+      if (typing || isTransientStreamEvent(msg.data)) {
+        const event = typing ? msg.info : msg.data;
+        const sender = numericUid(event.from_uid ?? event.from);
+        const chat = chatsRef.current.find(item => item.id === event.topic);
+        if (!chat || !sender || sender === numericUid(userUidRef.current)) return;
+        const knownAgent = agentsRef.current.some(agent => numericUid(agent.id ?? agent.uid) === sender);
+        if (!isSidebarAgentSender(chat, sender, knownAgent)) return;
+        const now = Date.now();
+        const update = item => sidebarReplyActivity(item, event, sender, now);
+        // Most tokens belong to a lease that is already visible.
+        const cancelling = event.type === 'stream_cancel' || event.metadata?.stream_event === 'cancel';
+        if (!cancelling && update(chat) === chat.taskProgress) return;
+        setChats(previous => previous.map(item => {
+          if (item.id !== event.topic) return item;
+          const taskProgress = update(item);
+          return taskProgress === item.taskProgress ? item : { ...item, taskProgress };
+        }));
+        return;
+      }
+      // Stream fragments are transport-only and may arrive once per token; the
+      // persisted reply that follows updates the preview, time and ordering.
+      if (msg.data && !isTransientStreamEvent(msg.data)) {
         const topicId = msg.data.topic;
         const seq = msg.data.seq_id || msg.data.seq;
         const senderUid = numericUid(msg.data.from_uid ?? msg.data.from);
@@ -1006,6 +1053,7 @@ export default function ChatListView({
       const taskStatus = normalizeTaskStatus(msg.task_status || msg.ctrl?.params?.task_status);
       if (taskStatus?.topic_id) {
         const topicId = taskStatus.topic_id;
+        if (taskStatus.state === 'completed') initialLiveCompletions.current?.add(topicId);
         const updatedAtMs = taskStatusUpdatedMs(taskStatus) || Date.now();
         setChats((previous) => {
           const index = previous.findIndex((chat) => chat.id === topicId);
@@ -4440,18 +4488,42 @@ function normalizeTaskStatus(status) {
   };
 }
 
+function isSidebarAgentSender(chat, sender, knownAgent) {
+  return knownAgent || (chat.isBot && sender === numericUid(chat.friendId))
+    || chat.agentIds?.some(id => numericUid(id) === sender)
+    || sender === numericUid(chat.taskStatus?.source_uid);
+}
+
+function sidebarReplyActivity(chat, event, sender, now) {
+  const previous = chat.taskProgress;
+  const streamId = event.metadata?.stream_id || '';
+  if (event.type === 'stream_cancel' || event.metadata?.stream_event === 'cancel') {
+    return previous?.replyActivity && previous.source_uid === sender
+      && (!streamId || !previous.streamId || previous.streamId === streamId) ? null : previous;
+  }
+  const active = resolvedSidebarTaskStatus(chat);
+  const expires = taskStatusExpiresMs(active);
+  if (['waiting', 'running'].includes(active?.state) && (!expires || expires > now)) {
+    if (!active.replyActivity || (active.source_uid === sender && (!streamId || active.streamId === streamId)
+      && expires - now > REPLY_ACTIVITY_TTL_MS / 2)) return previous;
+  }
+  const at = toTimeMs(event.created_at || event.ts) || now;
+  if (at + REPLY_ACTIVITY_TTL_MS <= now || at < taskStatusUpdatedMs(chat.taskStatus)) return previous;
+  return { topic_id: chat.id, source_uid: sender, run_id: event.metadata?.run_id || '',
+    streamId: streamId || (previous?.source_uid === sender && previous.streamId) || '',
+    replyActivity: true, state: 'running', updated_at: new Date(at).toISOString(), expires_at: new Date(at + REPLY_ACTIVITY_TTL_MS).toISOString() };
+}
+
 function sidebarTaskProgressFromMessage(chat, message, knownAgent) {
   const previous = chat.taskProgress || null;
   const sender = numericUid(message.from_uid ?? message.from);
-  const statusSender = numericUid(chat.taskStatus?.source_uid);
-  if (!sender || (!knownAgent && !(chat.isBot && sender === numericUid(chat.friendId)) && sender !== statusSender)) return previous;
+  if (!sender || !isSidebarAgentSender(chat, sender, knownAgent)) return previous;
   const seq = Number(message.seq_id || message.seq || 0);
   if (seq && seq <= Number(chat.seq || 0)) return previous;
   // Arrival order is not execution order: only timestamped, new live progress
   // can contradict a completion. History and delayed tool results cannot.
   const timestamp = message.created_at || message.ts;
   const timeMs = toTimeMs(timestamp);
-  if (!timeMs) return previous;
   let content = message.content;
   if (typeof content === 'string' && content.trim().startsWith('{')) {
     try { content = JSON.parse(content); } catch { /* Plain text is not progress. */ }
@@ -4468,7 +4540,17 @@ function sidebarTaskProgressFromMessage(chat, message, knownAgent) {
     || (Array.isArray(blocks) && blocks.some(block => workingTypes.includes(block?.type)))
     || isConversationProcessMessage({ ...message, content_blocks: blocks })
     || (typeof content === 'string' && content.trim().startsWith('AI文本:'));
-  if (!isProgress) return previous;
+  if (!isProgress) {
+    const type = message.type || message.msg_type || content?.type || 'text';
+    const run = message.metadata?.run_id || message.metadata?.runId;
+    const stream = message.metadata?.stream_id;
+    if (previous?.source_uid === sender && ['text', 'file', 'image'].includes(type)
+      && (!previous.run_id || !run || previous.run_id === run)
+      && (!previous.streamId || !stream || previous.streamId === stream)
+      && ((previous.replyActivity && seq > 0) || (timeMs ? timeMs >= taskStatusUpdatedMs(previous) : seq > 0))) return null;
+    return previous;
+  }
+  if (!timeMs) return previous;
   const progress = {
     topic_id: chat.id, source_uid: sender,
     run_id: String(message.metadata?.run_id || message.metadata?.runId || ''),
@@ -4481,10 +4563,13 @@ function sidebarTaskProgressFromMessage(chat, message, knownAgent) {
 }
 
 function settleSidebarTaskProgress(progress, receipt) {
-  if (!progress || !isDismissibleTaskStatus(receipt)) return progress;
+  if (!progress || !receipt) return progress;
   if (receipt.topic_id && receipt.topic_id !== progress.topic_id) return progress;
   if (numericUid(receipt.source_uid) !== numericUid(progress.source_uid)) return progress;
   if (receipt.run_id && progress.run_id && String(receipt.run_id) !== progress.run_id) return progress;
+  if (progress.replyActivity && ['running', 'waiting'].includes(receipt.state)
+    && (!taskStatusExpiresMs(receipt) || taskStatusExpiresMs(receipt) > Date.now())) return null;
+  if (!isDismissibleTaskStatus(receipt)) return progress;
   return compareTaskStatusUpdated(receipt, progress) >= 0 ? null : progress;
 }
 
@@ -4843,6 +4928,11 @@ function friendToConversation(currentUid, friend) {
     isBot: friend.bot,
     seq: 0,
   };
+}
+
+function isTransientStreamEvent(data) {
+  return ['stream_delta', 'stream_cancel'].includes(data?.type)
+    || ['delta', 'cancel'].includes(data?.metadata?.stream_event);
 }
 
 function summarizeMessage(message) {

@@ -1,0 +1,531 @@
+package server
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"math/big"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/openchat/openchat/server/internal/ctyunrental"
+	"github.com/openchat/openchat/server/store"
+	"golang.org/x/crypto/ssh"
+)
+
+var ecsRentalID = regexp.MustCompile(`^ecs_[a-f0-9]{32}$`)
+
+const (
+	ecsQuoteTTL     = 5 * time.Minute
+	ecsProvisionTTL = 4 * time.Minute
+	ecsPollInterval = 10 * time.Second
+)
+
+type ecsCloud interface {
+	Catalog(context.Context) (ctyunrental.Catalog, error)
+	Quote(context.Context, ctyunrental.Spec) (ctyunrental.Price, error)
+	Create(context.Context, ctyunrental.Spec, string, string, string, string) (ctyunrental.Order, error)
+	Find(context.Context, string) (ctyunrental.Machine, error)
+	Release(context.Context, ctyunrental.Machine, string) error
+	Gone(context.Context, *ctyunrental.Machine) (bool, error)
+	Bills(_ context.Context, _ ctyunrental.Machine, from, ready, to, now time.Time) (ctyunrental.Bill, error)
+	Traffic(context.Context, ctyunrental.Machine, time.Time, time.Time) (ctyunrental.TrafficUsage, error)
+}
+
+// A provider can recover attachment identities even after its instance list loses the host.
+type ecsAttachmentRecovery interface {
+	RefreshAttachments(context.Context, ctyunrental.Machine) (ctyunrental.Machine, error)
+}
+
+type ecsRentalConfig struct {
+	Cloud              ctyunrental.Config `json:"cloud"`
+	Accounts           []int64            `json:"accounts"`
+	AllAccounts        bool               `json:"all_accounts,omitempty"`
+	MaxMachines        int                `json:"max_machines"`
+	MaxDurationSeconds int                `json:"max_duration_seconds"`
+	GraceSeconds       int                `json:"grace_seconds"`
+}
+
+type ECSRentalHandler struct {
+	store    store.ECSRentalStore
+	cloud    ecsCloud
+	codec    *botModelSecretCodec
+	cfg      ecsRentalConfig
+	sshReady func(context.Context, string, string, string) error
+}
+
+func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, error) {
+	path := strings.TrimSpace(os.Getenv("CATSCOMPANY_ECS_RENTAL_CONFIG_FILE"))
+	if path == "" {
+		return nil, nil
+	}
+	if st == nil {
+		return nil, errors.New("ECS rental requires a PostgreSQL rental store")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var cfg ecsRentalConfig
+	d := json.NewDecoder(io.LimitReader(f, 64<<10))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("decode ECS rental config: %w", err)
+	}
+	if err := d.Decode(new(any)); err != io.EOF {
+		return nil, errors.New("trailing ECS rental configuration data")
+	}
+	if cfg.MaxMachines < 1 || cfg.MaxMachines > 32 || cfg.MaxDurationSeconds < 60 || cfg.MaxDurationSeconds > 86400 || cfg.GraceSeconds < 0 || cfg.GraceSeconds > 1800 {
+		return nil, errors.New("invalid ECS rental machine, duration or grace limit")
+	}
+	for _, uid := range cfg.Accounts {
+		if uid <= 0 {
+			return nil, errors.New("invalid ECS rental account")
+		}
+	}
+	if (cfg.AllAccounts || len(cfg.Accounts) > 0) && (strings.TrimSpace(os.Getenv("CTYUN_AK")) == "" || strings.TrimSpace(os.Getenv("CTYUN_SK")) == "") {
+		return nil, errors.New("ECS rental creation requires CTYUN_AK and CTYUN_SK")
+	}
+	if cfg.Cloud.CLIPath == "" {
+		if cli, err := exec.LookPath("ctyun-rental-cli"); err == nil {
+			cfg.Cloud.CLIPath = cli
+		}
+	}
+	client, err := ctyunrental.New(cfg.Cloud)
+	if err != nil {
+		return nil, err
+	}
+	codec, err := newBotModelSecretCodecFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return &ECSRentalHandler{store: st, cloud: client, codec: codec, cfg: cfg, sshReady: probeRentalSSH}, nil
+}
+
+func (h *ECSRentalHandler) allowed(uid int64) bool {
+	return h != nil && uid > 0 && (h.cfg.AllAccounts || slices.Contains(h.cfg.Accounts, uid))
+}
+
+type ecsRentalRequest struct {
+	Machines     []ecsRentalMachineSpec `json:"machines"`
+	AllowPartial bool                   `json:"allow_partial,omitempty"`
+}
+
+type ecsRentalMachineSpec struct {
+	ctyunrental.Spec
+	DurationSeconds int   `json:"duration_seconds"`
+	EgressBudgetGB  int64 `json:"egress_budget_gb"`
+}
+
+type ecsRentalMachine struct {
+	Spec             ecsRentalMachineSpec `json:"spec"`
+	Price            ctyunrental.Price    `json:"price"`
+	MaxUnits         int64                `json:"max_units"`
+	Name             string               `json:"name"`
+	CreateToken      string               `json:"create_token"`
+	ReleaseToken     string               `json:"release_token"`
+	Ciphertext       string               `json:"ciphertext,omitempty"`
+	State            string               `json:"state"`
+	Order            ctyunrental.Order    `json:"order"`
+	Cloud            ctyunrental.Machine  `json:"cloud"`
+	HostKey          string               `json:"host_key,omitempty"`
+	NextCheck        time.Time            `json:"next_check"`
+	StartedAt        time.Time            `json:"started_at"`
+	ReadyAt          time.Time            `json:"ready_at"`
+	DueAt            time.Time            `json:"due_at"`
+	HardDeadline     time.Time            `json:"hard_deadline"`
+	ReleasedAt       time.Time            `json:"released_at"`
+	CreateUncertain  bool                 `json:"create_uncertain,omitempty"`
+	CleanupNext      bool                 `json:"cleanup_next,omitempty"`
+	LastTrafficBytes int64                `json:"last_traffic_bytes,omitempty"`
+	TrafficThrough   time.Time            `json:"traffic_through,omitzero"`
+	TrafficVerified  bool                 `json:"traffic_verified,omitempty"`
+	Reminded         bool                 `json:"reminded,omitempty"`
+	Delivered        bool                 `json:"delivered,omitempty"`
+	Billed           bool                 `json:"billed,omitempty"`
+	ChargedUnits     int64                `json:"charged_units,omitempty"`
+	Problem          string               `json:"problem,omitempty"`
+	ReviewSince      time.Time            `json:"review_since,omitzero"`
+	ReviewReason     string               `json:"review_reason,omitempty"`
+
+	ReleaseTrafficChecked bool `json:"release_traffic_checked,omitempty"`
+}
+
+type ecsRentalDocument struct {
+	AllowPartial bool               `json:"allow_partial"`
+	GraceSeconds int                `json:"grace_seconds"`
+	Abort        bool               `json:"abort,omitempty"`
+	Machines     []ecsRentalMachine `json:"machines"`
+}
+
+type ecsRentalArgs struct {
+	Action       string          `json:"action"`
+	Rental       json.RawMessage `json:"rental"`
+	QuoteID      string          `json:"quote_id"`
+	MaxUnits     int64           `json:"max_units"`
+	MachineIndex *int            `json:"machine_index"`
+	BotUID       int64           `json:"bot_uid"`
+}
+
+func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecsRentalArgs) (*mcp.CallToolResult, any, error) {
+	if !h.allowed(uid) {
+		return serviceToolError("compute_rental_unavailable"), nil, nil
+	}
+	args.QuoteID = strings.TrimSpace(args.QuoteID)
+	now := time.Now().UTC()
+	switch args.Action {
+	case "catalog":
+		catalog, err := h.cloud.Catalog(ctx)
+		if err != nil {
+			return serviceToolError("compute_rental_unavailable"), nil, nil
+		}
+		options := map[string]any{
+			"flavors": catalog.Flavors, "images": catalog.Images, "system_disks": catalog.SystemDisks,
+			"max_data_disks": catalog.MaxDataDisks, "refreshed_at": catalog.RefreshedAt,
+		}
+		if len(catalog.DataDisks) != 0 {
+			options["data_disks"] = catalog.DataDisks
+		}
+		return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds}, "根据任务需求从目录选择规格、镜像和磁盘，再填写公网峰值、预计使用秒数和出向流量预算。用 preview 试算，或用 quote 获取正式报价。")
+	case "preview", "quote":
+		var request ecsRentalRequest
+		decoder := json.NewDecoder(strings.NewReader(string(args.Rental)))
+		decoder.DisallowUnknownFields()
+		if len(args.Rental) > 32<<10 || decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
+			return serviceToolError("invalid_compute_rental: rental.machines 必须是租机配置列表"), nil, nil
+		}
+		rental, doc, err := h.quote(ctx, uid, botUID, request, now)
+		if err != nil {
+			return serviceToolError(err.Error()), nil, nil
+		}
+		if args.Action == "preview" {
+			rental.ID = ""
+			return computeTaskResult(rentalView(rental, doc, now), "按量云主机试算。主机和云盘按小时费率折算秒数，另加出向流量预算。需要正式报价后才能确认。")
+		}
+		if err := h.store.CreateECSRentalQuote(ctx, rental); err != nil {
+			return serviceToolError("compute_rental_unavailable"), nil, nil
+		}
+		return computeTaskResult(rentalView(rental, doc, now), fmt.Sprintf("按量云主机 %d 台，最高预占 %s 积分。请交由用户确认。资源回收后按实际用量结算，实扣不超过已确认上限。", len(doc.Machines), computeCreditText(rental.MaxUnits)))
+	}
+	if !ecsRentalID.MatchString(args.QuoteID) {
+		return serviceToolError("compute_task_not_found"), nil, nil
+	}
+	var rental *store.ECSRental
+	var err error
+	switch args.Action {
+	case "confirm":
+		rental, err = h.store.ConfirmECSRental(ctx, uid, args.QuoteID, args.MaxUnits, now)
+	case "release":
+		rental, err = h.store.RequestECSRentalRelease(ctx, uid, args.QuoteID, args.MachineIndex, now)
+	case "status", "credentials":
+		rental, err = h.store.GetECSRental(ctx, uid, args.QuoteID)
+	default:
+		return serviceToolError("compute_action_required"), nil, nil
+	}
+	switch {
+	case errors.Is(err, store.ErrComputeTaskNotFound), err == nil && rental == nil:
+		return serviceToolError("compute_task_not_found"), nil, nil
+	case errors.Is(err, store.ErrComputeQuoteExpired):
+		return serviceToolError("compute_quote_expired"), nil, nil
+	case errors.Is(err, store.ErrModelCreditInsufficient):
+		return serviceToolError("compute_credit_insufficient"), nil, nil
+	case errors.Is(err, store.ErrComputeTaskConflict):
+		if args.Action == "release" {
+			return serviceToolError("invalid_compute_rental: release 需要已确认租约，machine_index 必须在机器列表范围内"), nil, nil
+		}
+		return serviceToolError("compute_quote_mismatch"), nil, nil
+	case err != nil:
+		return serviceToolError("compute_rental_unavailable"), nil, nil
+	}
+	var doc ecsRentalDocument
+	if json.Unmarshal(rental.Document, &doc) != nil {
+		return serviceToolError("compute_rental_unavailable"), nil, nil
+	}
+	if args.Action == "credentials" {
+		return h.credentials(*rental, doc, args.MachineIndex, now)
+	}
+	return computeTaskResult(rentalView(*rental, doc, now), "云主机租用状态："+rental.State)
+}
+
+func ecsRandomHex(size int) (string, error) {
+	b := make([]byte, size)
+	_, err := rand.Read(b)
+	return hex.EncodeToString(b), err
+}
+
+func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request ecsRentalRequest, now time.Time) (store.ECSRental, ecsRentalDocument, error) {
+	started := time.Now()
+	doc := ecsRentalDocument{AllowPartial: request.AllowPartial, GraceSeconds: h.cfg.GraceSeconds}
+	var rental store.ECSRental
+	if len(request.Machines) < 1 || len(request.Machines) > h.cfg.MaxMachines {
+		return rental, doc, fmt.Errorf("invalid_compute_rental: 请输入 1 至 %d 台机器", h.cfg.MaxMachines)
+	}
+	for i, spec := range request.Machines {
+		if spec.DurationSeconds < 60 || spec.DurationSeconds > h.cfg.MaxDurationSeconds || spec.EgressBudgetGB < 1 || spec.EgressBudgetGB > 10000 || spec.BandwidthMbps < 1 || spec.BandwidthMbps > 300 {
+			return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] 的时长、流量预算或带宽超出范围", i)
+		}
+	}
+	id, err := ecsRandomHex(16)
+	if err != nil {
+		return rental, doc, errors.New("compute_rental_unavailable")
+	}
+	rental = store.ECSRental{ID: "ecs_" + id, UID: uid, NotifyBotUID: botUID, MachineCount: len(request.Machines), State: store.ECSRentalQuoted}
+	for i, spec := range request.Machines {
+		price, err := h.cloud.Quote(ctx, spec.Spec)
+		if err != nil {
+			return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] 规格或价格当前不可用", i)
+		}
+		// Include the full approved term, grace and setup window in the maximum.
+		seconds := int64(spec.DurationSeconds + h.cfg.GraceSeconds + int(ecsProvisionTTL/time.Second))
+		if price.HourlyUnits <= 0 || price.TrafficUnitsPerGB <= 0 || price.HourlyUnits > (math.MaxInt64-3599)/seconds || price.TrafficUnitsPerGB > math.MaxInt64/spec.EgressBudgetGB {
+			return rental, doc, errors.New("compute_rental_unavailable")
+		}
+		compute := (price.HourlyUnits*seconds + 3599) / 3600
+		traffic := price.TrafficUnitsPerGB * spec.EgressBudgetGB
+		if math.MaxInt64-compute < traffic || math.MaxInt64-rental.MaxUnits < compute+traffic || rental.MaxUnits+compute+traffic > maxComputeJSONInteger {
+			return rental, doc, errors.New("invalid_compute_rental: 报价超出可支持的积分范围")
+		}
+		name := fmt.Sprintf("cats-rent-%s-%02d", id, i+1)
+		createToken, err := ecsRandomHex(16)
+		if err != nil {
+			return rental, doc, errors.New("compute_rental_unavailable")
+		}
+		releaseToken, err := ecsRandomHex(16)
+		if err != nil {
+			return rental, doc, errors.New("compute_rental_unavailable")
+		}
+		doc.Machines = append(doc.Machines, ecsRentalMachine{Spec: spec, Price: price, MaxUnits: compute + traffic, Name: name, CreateToken: createToken, ReleaseToken: releaseToken, State: "planned"})
+		rental.MaxUnits += compute + traffic
+	}
+	rental.CreatedAt = now.Add(time.Since(started))
+	rental.ExpiresAt = rental.CreatedAt.Add(ecsQuoteTTL)
+	rental.Document, err = json.Marshal(doc)
+	return rental, doc, err
+}
+
+func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[string]any {
+	machines := make([]map[string]any, 0, len(doc.Machines))
+	terminal := r.State == store.ECSRentalSettled || r.State == store.ECSRentalFailed
+	estimates, estimatedUnits := 0, int64(0)
+	for i, m := range doc.Machines {
+		v := map[string]any{"index": i, "spec": m.Spec, "state": m.State, "max_units": m.MaxUnits, "hourly_units": m.Price.HourlyUnits, "traffic_units_per_gb": m.Price.TrafficUnitsPerGB}
+		if !m.ReadyAt.IsZero() {
+			v["ready_at"], v["due_at"], v["hard_deadline"] = m.ReadyAt, m.DueAt, m.HardDeadline
+		}
+		if r.ReleaseMask&(1<<i) != 0 {
+			v["release_requested"] = true
+		}
+		trafficObserved := m.TrafficVerified && !m.TrafficThrough.IsZero()
+		if trafficObserved {
+			v["observed_egress_bytes"] = m.LastTrafficBytes
+			v["egress_observed_through"] = m.TrafficThrough
+		}
+		if !terminal && m.Delivered {
+			started := m.Cloud.CreatedAt
+			if started.IsZero() {
+				started = m.StartedAt
+			}
+			end := now
+			if !m.ReleasedAt.IsZero() {
+				end = m.ReleasedAt
+			}
+			if !started.IsZero() {
+				seconds := int64(max(time.Duration(0), end.Sub(started)) / time.Second)
+				compute := estimatedRentalUnits(seconds, m.Price.HourlyUnits, 3600)
+				v["estimated_compute_units"] = compute
+				if trafficObserved {
+					egress := estimatedRentalUnits(m.LastTrafficBytes, m.Price.TrafficUnitsPerGB, 1_000_000_000)
+					total := min(m.MaxUnits, compute+egress)
+					v["estimated_egress_units"], v["estimated_units"] = egress, total
+					estimatedUnits += total
+					estimates++
+				}
+			}
+		}
+		if m.Delivered && m.State == "ready" && r.ReleaseMask&(1<<i) == 0 {
+			v["ip"], v["port"], v["username"], v["ssh_host_key"] = m.Cloud.IP, 22, "root", m.HostKey
+		}
+		if m.Problem != "" {
+			v["problem"] = m.Problem
+		}
+		if !m.ReviewSince.IsZero() {
+			v["review_since"], v["review_reason"] = m.ReviewSince, m.ReviewReason
+		}
+		if m.Billed {
+			v["charged_units"] = m.ChargedUnits
+		}
+		machines = append(machines, v)
+	}
+	out := map[string]any{"mode": "ecs", "state": r.State, "max_units": r.MaxUnits, "units_per_credit": store.ModelCreditUnitsPerCredit, "machines": machines, "allow_partial": doc.AllowPartial, "grace_seconds": doc.GraceSeconds}
+	if r.ID != "" {
+		out["quote_id"], out["quote_expires_at"] = r.ID, r.ExpiresAt
+	}
+	if terminal {
+		out["charged_units"], out["released_units"] = r.ChargedUnits, r.MaxUnits-r.ChargedUnits
+	} else if estimates > 0 && estimates == len(machines) {
+		out["estimated_units"] = estimatedUnits
+	}
+	return out
+}
+
+func estimatedRentalUnits(quantity, rate, divisor int64) int64 {
+	var units big.Int
+	units.Mul(big.NewInt(quantity), big.NewInt(rate))
+	units.Add(&units, big.NewInt(divisor-1))
+	units.Quo(&units, big.NewInt(divisor))
+	if !units.IsInt64() {
+		return maxComputeJSONInteger
+	}
+	return min(units.Int64(), maxComputeJSONInteger)
+}
+
+func (h *ECSRentalHandler) credentials(r store.ECSRental, doc ecsRentalDocument, index *int, now time.Time) (*mcp.CallToolResult, any, error) {
+	if index != nil && (*index < 0 || *index >= len(doc.Machines)) {
+		return serviceToolError("invalid_compute_rental: machine_index 超出范围"), nil, nil
+	}
+	machines := make([]map[string]any, 0, len(doc.Machines))
+	for i, m := range doc.Machines {
+		if index != nil && *index != i || !m.Delivered || m.State != "ready" || !now.Before(m.HardDeadline) || (r.ReleaseMask&(1<<i)) != 0 {
+			continue
+		}
+		secret, err := h.machineSecret(r.UID, m)
+		if err != nil {
+			return serviceToolError("compute_rental_credentials_unavailable"), nil, nil
+		}
+		machines = append(machines, map[string]any{"index": i, "ip": m.Cloud.IP, "port": 22, "username": "root", "password": secret.Password, "ssh_host_key": m.HostKey, "hard_deadline": m.HardDeadline})
+	}
+	if len(machines) == 0 {
+		return serviceToolError("compute_rental_not_ready"), nil, nil
+	}
+	return computeTaskResult(map[string]any{"mode": "ecs", "machines": machines}, "以下连接凭证仅用于已确认的临时租机。请勿在公共消息、日志或结果中转发密码。")
+}
+
+type ecsMachineSecret struct {
+	Name           string
+	Password       string
+	HostPrivateKey string
+}
+
+func ecsRentalPassword() (string, error) {
+	for {
+		random, err := ecsRandomHex(11)
+		if err != nil {
+			return "", err
+		}
+		password := "R7!q" + random
+		if !hasRentalPasswordRun(password) {
+			return password, nil
+		}
+	}
+}
+
+func hasRentalPasswordRun(password string) bool {
+	password = strings.ToLower(password)
+	for i := 2; i < len(password); i++ {
+		first := int(password[i-1]) - int(password[i-2])
+		second := int(password[i]) - int(password[i-1])
+		if first == second && first >= -1 && first <= 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *ECSRentalHandler) prepareMachine(uid int64, machine *ecsRentalMachine) error {
+	password, err := ecsRentalPassword()
+	if err != nil {
+		return err
+	}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	key, err := ssh.NewPublicKey(public)
+	if err != nil {
+		return err
+	}
+	privateBlock, err := ssh.MarshalPrivateKey(private, machine.Name)
+	if err != nil {
+		return err
+	}
+	plain, err := json.Marshal(ecsMachineSecret{Name: machine.Name, Password: password, HostPrivateKey: string(pem.EncodeToMemory(privateBlock))})
+	if err != nil {
+		return err
+	}
+	machine.Ciphertext, err = h.codec.encrypt(uid, plain)
+	machine.HostKey = ssh.FingerprintSHA256(key)
+	return err
+}
+
+func (h *ECSRentalHandler) machineSecret(uid int64, machine ecsRentalMachine) (ecsMachineSecret, error) {
+	var secret ecsMachineSecret
+	plain, err := h.codec.decrypt(uid, machine.Ciphertext)
+	if err != nil {
+		return secret, err
+	}
+	if json.Unmarshal(plain, &secret) != nil || secret.Name != machine.Name || secret.Password == "" || secret.HostPrivateKey == "" {
+		return ecsMachineSecret{}, errors.New("ECS credential does not match machine")
+	}
+	return secret, nil
+}
+
+func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
+	properties := schema["properties"].(map[string]any)
+	properties["mode"] = map[string]any{"type": "string", "enum": []string{"slurm", "ecs"}, "description": "slurm 提交 Slurm 作业，ecs 租用按量云主机。缺省时使用 Slurm。"}
+	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials"}, "description": "目录、试算、正式报价、经用户同意后确认并预占、查询状态。按量云主机还支持退订和读取 SSH 凭证。"}
+	properties["quote_id"] = map[string]any{"type": "string", "description": "正式报价编号。Slurm 使用 hpc_ 前缀，按量云主机使用 ecs_ 前缀。"}
+	properties["machine_index"] = map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxMachines - 1, "description": "按量云主机 release 或 credentials 可选，机器下标从 0 开始。省略时作用于整单。"}
+	diskProperties := map[string]any{
+		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
+		"gib":  map[string]any{"type": "integer", "minimum": 1},
+	}
+	machineProperties := map[string]any{
+		"flavor":           map[string]any{"type": "string", "description": "目录中的实例规格"},
+		"image_id":         map[string]any{"type": "string", "description": "目录中的镜像 ID"},
+		"disk_type":        map[string]any{"type": "string", "description": "目录中的系统盘类型"},
+		"disk_gib":         map[string]any{"type": "integer", "minimum": 1, "description": "系统盘容量 GiB"},
+		"data_disks":       map[string]any{"type": "array", "description": "可选数据盘清单，盘型和容量范围见 catalog。", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": diskProperties, "required": []string{"type", "gib"}}},
+		"bandwidth_mbps":   map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "公网峰值 Mbps。按出向流量计费，峰值限制传输速率。"},
+		"duration_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "预计使用秒数，从该机器交付开始。到时提醒，宽限期结束后开始回收。"},
+		"egress_budget_gb": map[string]any{"type": "integer", "minimum": 1, "maximum": 10000, "description": "出向流量预算 GB，用于预占和巡检。采样有延迟，流量可能超过该预算才开始回收。"},
+	}
+	required := []string{"flavor", "image_id", "disk_type", "disk_gib", "bandwidth_mbps", "duration_seconds", "egress_budget_gb"}
+	machine := map[string]any{"type": "object", "additionalProperties": false, "properties": machineProperties, "required": required}
+	properties["rental"] = map[string]any{
+		"type": "object", "description": "按量云主机 preview 或 quote 使用。先查询 catalog，再按用途、预算和预计使用时间逐台选择规格、镜像、磁盘、公网峰值和出向流量预算。", "additionalProperties": false,
+		"required": []string{"machines"}, "properties": map[string]any{
+			"machines":      map[string]any{"type": "array", "minItems": 1, "maxItems": cfg.MaxMachines, "items": machine},
+			"allow_partial": map[string]any{"type": "boolean", "description": "允许只交付已就绪的机器；缺省时要求全单就绪。"},
+		},
+	}
+	branches := schema["oneOf"].([]any)
+	for _, branch := range branches {
+		branch.(map[string]any)["properties"].(map[string]any)["mode"] = map[string]any{"const": "slurm"}
+	}
+	for _, action := range []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials"} {
+		required := []string{"mode", "action"}
+		switch action {
+		case "preview", "quote":
+			required = append(required, "rental")
+		case "confirm":
+			required = append(required, "quote_id", "max_units")
+		case "status", "release", "credentials":
+			required = append(required, "quote_id")
+		}
+		branches = append(branches, map[string]any{"properties": map[string]any{"mode": map[string]any{"const": "ecs"}, "action": map[string]any{"const": action}}, "required": required})
+	}
+	schema["oneOf"] = branches
+}

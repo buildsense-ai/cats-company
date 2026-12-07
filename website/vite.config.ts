@@ -1,9 +1,11 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { recruitingPreview } from './scripts/recruiting-preview.mjs'
 
 export default defineConfig({
   plugins: [
     react(),
+    recruitingPreview(),
     {
       name: 'catsco-preview-identity',
       configureServer(server) {
@@ -22,6 +24,7 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
+      input: ['index.html', 'recruiting-admin/index.html'],
       output: {
         // Stable vendor chunks: framework code stays cached across site deploys.
         manualChunks: {

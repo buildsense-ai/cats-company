@@ -268,17 +268,17 @@ describe('RelayAccessModal commercial rollout', () => {
     await act(async () => { root.render(<CatsCoPlansModal onClose={vi.fn()} initialPlanChooserOpen />); });
     const chooser = container.querySelector('#relay-access-personal-plan-panel');
     expect([...chooser.querySelectorAll('.relay-access-plan-price > strong')].map(el => el.textContent)).toEqual(['39', '79', '159']);
-    expect(chooser.querySelectorAll('.relay-access-plan-original-price')).toHaveLength(0);
-    expect([...chooser.querySelectorAll('.relay-access-plan-highlights dd')].map(el => el.textContent)).toEqual(['4000credit', '无优惠', '12000credit', '无优惠', '22500credit', '9 折']);
-    expect(chooser.textContent).toContain('3x 入门版额度');
-    expect(chooser.textContent).toContain('5x 入门版额度 + 2,500 credit');
+    expect([...chooser.querySelectorAll('.relay-access-plan-original-price')].map(el => el.textContent)).toEqual(['149', '389']);
+    expect([...chooser.querySelectorAll('.relay-access-plan-highlights dd')].map(el => el.textContent)).toEqual(['4,000credit', '无优惠', '16,000credit', '无优惠', '40,000credit', '9 折']);
+    expect(chooser.textContent).toContain('月额度为入门版的 4 倍');
+    expect(chooser.textContent).toContain('月额度为入门版的 10 倍');
     expect(chooser.querySelectorAll('.relay-access-plan-name')[2].textContent).toBe('专业版');
     expect(container.textContent).toContain('1 元对应 100 credit');
     expect(container.textContent).toContain('模型调用按实际用量及套餐费率扣费。');
     expect(chooser.textContent).not.toMatch(/平台服务费|× 2/);
     expect(container.textContent).not.toMatch(/立即充值|余额充值入口/);
     expect(chooser.textContent).toContain('支持 DeepSeek Flash');
-    expect(chooser.textContent).not.toContain('仅支持 DeepSeek Flash');
+    expect(chooser.textContent).toContain('支持全部已开通套餐计费的模型');
     expect(chooser.textContent).not.toMatch(/token|成本价|scaled credit/i);
     expect(chooser.querySelectorAll('.relay-access-plan-currency')).toHaveLength(0);
     expect(chooser.querySelectorAll('.lucide-percent')).toHaveLength(0);
@@ -293,6 +293,20 @@ describe('RelayAccessModal commercial rollout', () => {
     expect(creditPlanOffers.every(plan => !personalPlanOffers.some(old => old.slug === plan.slug))).toBe(true);
   });
 
+  it('shows the actual catalogue allowance in the card and checkout when the price matches an older offer', async () => {
+    api.getCommercialCatalog.mockResolvedValue({ enabled: true, channels: [{ id: 'test' }], plans: [
+      { ...creditPlanOffers[1], id: 901, model_credit_units: 12_000_000_000 },
+    ] });
+    await act(async () => { root.render(<CatsCoPlansModal onClose={vi.fn()} initialPlanChooserOpen />); });
+    const card = container.querySelectorAll('#relay-access-personal-plan-panel article')[1];
+    expect(card.textContent).toContain('12,000');
+    expect(card.textContent).not.toContain('16,000');
+    expect(card.querySelector('del')).toBeNull();
+    await act(async () => card.querySelector('button').click());
+    expect(container.querySelector('.relay-access-purchase-confirm').textContent).toContain('12,000 credit');
+    expect(api.createCommercialOrder).not.toHaveBeenCalled();
+  });
+
   it('shows approved monthly credit and discounts from a matching live catalogue', async () => {
     api.getCommercialCatalog.mockResolvedValue({ enabled: true, channels: [{ id: 'test' }], plans: creditPlanOffers.map((plan, index) => ({ ...plan, id: 900 + index, model_credit_units: plan.monthlyCredits * 1_000_000 })) });
     api.getModelCreditAccount.mockResolvedValue({
@@ -304,11 +318,11 @@ describe('RelayAccessModal commercial rollout', () => {
     });
     await act(async () => { root.render(<CatsCoPlansModal onClose={vi.fn()} initialPlanChooserOpen />); });
     const chooser = container.querySelector('#relay-access-personal-plan-panel');
-    expect([...chooser.querySelectorAll('.relay-access-plan-highlights dd')].map(el => el.textContent)).toEqual(['4,000credit', '无优惠', '12,000credit', '无优惠', '22,500credit', '9 折']);
+    expect([...chooser.querySelectorAll('.relay-access-plan-highlights dd')].map(el => el.textContent)).toEqual(['4,000credit', '无优惠', '16,000credit', '无优惠', '40,000credit', '9 折']);
     const balance = container.querySelector('.relay-access-current-quota');
-    expect(balance.textContent).toContain('4,026.123456 credit');
+    expect(balance.textContent).toContain('4,026.12 credit');
     // 四个桶各自列出来，用户才知道扣的是哪一笔。
-    expect(balance.textContent).toContain('月额度 3,999.123456 credit · 邀请赠送 20 credit · 付费余额 7 credit · 欠款 0 credit');
+    expect(balance.textContent).toContain('月额度 3,999.12 credit · 邀请赠送 20 credit · 付费余额 7 credit · 欠款 0 credit');
     expect(balance.textContent).toContain('credit 账户：已启用');
     expect(balance.textContent).toContain('当期可用：是');
     // 没有独立余额充值商品/入口时只说明，不给假按钮。

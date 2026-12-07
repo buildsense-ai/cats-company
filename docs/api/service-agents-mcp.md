@@ -15,7 +15,7 @@
 | --- | --- |
 | `catsco_<slug>` | 每个上架应用对应一个工具（如 `catsco_hello`） |
 | `catsco_run_status` | 查询 run 状态/结果（`{run_id}`） |
-| `catsco_compute_preview` | 预览 Cats 托管 Slurm 和可选的 Agent 运行设备，按部署配置启用 |
+| `catsco_compute` | 统一算力入口，查询报价目录、比较资源、正式报价、确认预占和查询任务 |
 
 `catsco_<slug>` 参数：
 
@@ -26,19 +26,43 @@
 | `client_token` | 幂等键（作用域：同会话内；重发返回同一 run） |
 | `bot_uid` | 可选；以 bot 身份调用时带 bot 的 uid（校验 bot 归属：owner 必须是调用者；若该 bot 定义里显式设了 `serviceAgents`，被调 agent 必须在其中 → 否则 `agent_not_enabled_for_bot`）。不影响 `tools/list`（工具清单跟账号） |
 
-## 算力预览
+## 统一算力入口
 
-Agent 根据任务需求、数据位置、已有上下文和授权选择采样与执行工具。需要补充信息时，可以询问用户是否有自己的服务器、在线设备、集群或其他可用算力。用现有授权核实这些资源，标明用户自报或采样来源，以及尚待确认的容量、费用和预计完工时间。使用资源前确认对应的执行权限。
+`catsco_compute` 提供 `mode: "slurm"` 提交 Slurm 作业和 `mode: "ecs"` 租用按量云主机。省略 `mode` 时按 Slurm 处理。
 
-`catsco_compute_preview` 提供 Cats 托管 Slurm 的候选结果。也可以用 XiaoBa 的 `local_compute_resources` 采样当前 Agent 运行设备，将结果传入可选的 `agent_runtime`。这个运行设备可能是电脑或云服务器。参数 `task` 的 `topology` 为 `independent_shards` 或 `distributed`，分别填写正整数 `shards` 或 `nodes`。`logical_cpus`、`memory_mib`、可选 `gpu_count` 和 `memory_mib_per_gpu` 是每分片或每节点的需求。
+`action=confirm` 是唯一的确认入口：`{action:"confirm", quote_id, max_units}` 会按报价上限预占用户积分并把任务交给 worker 排队。`max_units` 必须与 `quote` 返回的 `max_units` 完全一致（证明调用方看过这笔价格），否则返回 `compute_quote_mismatch`。预占走调用者自己的积分账户；工具描述要求模型**只在用户于本轮对话里明确同意后**调用，不得代替用户默认确认或重复确认同一笔。
 
-结果 `structuredContent` 使用 `catsco.compute-preview.v1`，包含各候选 `fit`、`capacity`、`reason_code`、来源、采样时间和可用的采样字段。独立分片按可顺序执行判断最低资源。分布式任务按所需节点数判断总容量。超过两分钟的采样会降级为未知。当前 Agent 设备标为 `agent_reported`。
+`action=quote` 可带 `bot_uid`（客户端自动注入）：任务结束回执会**先推给这个 bot**，再退回调用账号。MCP 调用走的是用户账号的 token，不带 bot 身份时回执只能落到用户的网页连接，正在对话的 bot 进程收不到，用户得自己去问「任务怎么样了」。`bot_uid` 必须属于调用者，否则返回 `bot_not_owned_by_caller`；未接入 bot 身份校验的部署返回 `bot_identity_unavailable`。
 
-文本结果第一段为聊天 Markdown 表格，第二段为结构化结果的 JSON。Agent 可以用表格中的数据和已知的用户资源，在聊天中一并比较运行位置、资源与容量、预计完工、预计积分和费用上限，请用户回复位置偏好。付费执行需另行确认具体报价、费用上限及有效期。给 `task` 传可选的 `estimated_billable_s` 以试算 Slurm 积分，独立任务填每分片的云端计费秒数，分布式任务填每节点的云端计费秒数。时长应来自实测或用户给定的假设。预计完工 `eta_s` 当前为 `null`。
+没带 `bot_uid` 的任务（1.7.0 及更早的客户端）只把回执投给调用账号：平台**不做**「推给该账号名下所有 bot」的广播——回执被非发起者接走会被误标送达，真正发起报价的 bot 反而收不到。要让 agent 在任务结束时自己开口，客户端必须上报 `bot_uid`。
 
-云端 `quote.state` 取 `unpriced`、`rate_only` 或 `estimated`。`rate_only` 返回可用费率，缺少时长或金额超出范围时可读 `reason_code`。`estimated` 额外返回 `estimate_units` 和 `billed_s_per_work_unit`。金额除以 `units_per_credit` 即为积分。云端 `max_units` 此阶段为 `null`，正式费用上限及付费确认由执行流程处理。当前设备的 0 积分仅指新增 Cats 算力费。
+| action | 用途 | 必要参数 |
+| --- | --- | --- |
+| `catalog` | 只读查询当前有效的单节点报价规格、按节点费率和单任务节点上限 | 无 |
+| `preview` | 比较当前 Agent 设备和 Cats 托管 Slurm，只读返回容量、适配性、费率和预览估算 | `task`，可选 `agent_runtime` |
+| `quote` | 创建正式报价（用户本人确认后才会预占积分） | `task.nodes`、`logical_cpus`、`memory_mib`、`wall_seconds`；可选 `bot_uid` |
+| `confirm` | 在对话里确认报价：按上限预占积分并把任务交给 worker 排队 | `quote_id`、`max_units`（必须等于报价返回的上限） |
+| `status` | 查询作业状态、Slurm 作业号、输出末尾、资源回收和实际扣费 | `quote_id` |
 
-部署方通过 `CATSCOMPANY_COMPUTE_SLURM_SNAPSHOT_FILE` 指定一个绝对路径，启用预览。由平台采集器原子更新该路径的本地普通 JSON 文件。采样对应一组节点规格一致的 Slurm 队列，包含 UTC RFC 3339 `sampled_at`、已配置且可调度的 `nodes`、其中完全空闲的 `idle_nodes`、`logical_cpus_per_node`、`memory_mib_per_node`、可选 `gpus_per_node` 和 `memory_mib_per_gpu`。未知的 GPU 字段留空，已确认没有 GPU 时 `gpus_per_node` 为 0。文件缺失、过期或格式异常时云集群状态为未知。
+本机资源采样可以由 XiaoBa 的 `local_compute_resources` 提供。它属于本机采样能力，不再作为算力执行入口展示。采样结果放入 `agent_runtime`，并标明来源为 `agent_reported`。没有采样结果时，预览保留未知状态。
+
+`preview` 的 `task.topology` 为 `independent_shards` 或 `distributed`，分别填写正整数 `shards` 或 `nodes`。`logical_cpus`、`memory_mib`、可选 `gpu_count` 和 `memory_mib_per_gpu` 是每分片或每节点需求。可选的 `estimated_billable_s` 是预览假设时长，独立任务按每分片填写，分布式任务按每节点填写。它只用于预览估算，不能作为正式费用上限。
+
+`preview` 返回 `catsco.compute-preview.v1` 结构化结果，包含各候选的 `fit`、`capacity`、`reason_code`、来源、采样时间和可用采样字段。文本第一段是聊天 Markdown 表格，第二段是结构化 JSON。预计完工 `eta_s` 当前为 `null`，供应商库存和排队时长未知时必须保留未知。
+
+`catalog` 返回 `skus`、`max_nodes_per_task` 和 `units_per_credit`。规格条目包含每节点的逻辑 CPU、内存、按节点费率、计价周期、取整粒度和费率复核日期 `valid_until`。`valid_until` 只是运营复核提醒：过期时条目仍保留并带上 `review_overdue=true`，报价继续按上次核定的价格给出，不会因为没有复核而停卖。正式报价选用满足每节点 CPU 和内存要求的最低价规格。多个节点使用同一规格，费用上限按节点数线性增加，CPU 和内存要求仍按每节点校验。目录提供报价条件，实时库存和空闲容量需另外查询。
+
+`wall_seconds` 由 Agent 按任务填写，单位为秒，必须为正数且是整分钟。运营可通过 `CATSCOMPANY_COMPUTE_MAX_WALL_SECONDS` 按队列能力设置报价时限，设置后 `catalog` 返回 `max_wall_seconds`。留空或填 `0` 时 Cats 无额外运营时限，Slurm 仍执行其队列策略。部署时应先升级 worker，再放开原有的 300 秒限制。
+
+`quote` 只需要作业形状：节点数、每节点逻辑 CPU、每节点内存和 `wall_seconds`。每节点计费上限就等于用户填写的作业时限，开机、提交、恢复和释放的时间由运营承担，不计入用户账单；调用方额外填写的上限字段不会生效。`wall_seconds` 只表示 Slurm 作业时限，排队和资源开通等待不计入用户资源时长。
+
+报价返回的 `max_node_seconds` 等于节点数乘以用户填写的作业时限。`max_units` 按该时长取整及发布费率计算，用于确认时预留额度。报价不会自动开通资源。任务按 Slurm 计费记录中的运行秒数结算，实扣受报价上限约束。未启动的作业在资源回收后退回预占。作业超出时限会被 Slurm 终止并进入回收。
+
+旧报价数据可能没有 `max_resource_seconds_per_node`。worker 会从旧报价的 `max_node_seconds / nodes` 回退读取资源预算，旧任务继续按原报价语义结算。
+
+预览不依赖容量快照。未配置 `CATSCOMPANY_COMPUTE_SLURM_SNAPSHOT_FILE` 时，`preview` 直接使用 `catalog` 的已发布规格与费率：返回 `source=platform_catalog`、`catalog.sku_id`、`catalog.on_demand=true`，容量 `capacity=unknown`、`eta_s=null`、`reason_code=slurm_capacity_on_demand`。这对应按需开通的零常驻部署——没有空闲节点可报，库存容量在开通时确认，开通与排队时间不计入用户账单。规格不足时返回 `fit=does_not_fit` 与 `no_published_shape`（无匹配 CPU 规格或含 GPU 需求）或 `nodes_exceed_catalog_limit`（节点数超过报价上限）；`catalog` 为空时返回 `slurm_catalog_unavailable`。
+
+部署方也可以配置 `CATSCOMPANY_COMPUTE_SLURM_SNAPSHOT_FILE` 指向一个绝对路径，提供实测容量，此时 `preview` 优先使用该快照并返回 `source=platform_slurm_snapshot`。由平台采集器原子更新该路径的本地普通 JSON 文件。采样对应一组节点规格一致的 Slurm 队列，包含 UTC RFC 3339 `sampled_at`、已配置且可调度的 `nodes`、其中完全空闲的 `idle_nodes`、`logical_cpus_per_node`、`memory_mib_per_node`、可选 `gpus_per_node` 和 `memory_mib_per_gpu`。未知的 GPU 字段留空，已确认没有 GPU 时 `gpus_per_node` 为 0。文件缺失、过期或格式异常时云集群状态为未知，此时预览回落到 `platform_catalog` 口径。
 
 仓库的 `deploy/collect-slurm-snapshot.py` 可在已配置 Slurm 客户端的 Linux 主机上用 Python 3.8 或更新版本运行。为采集器准备平台配置文件，指定一个分区及预期的同规格节点资源。以下示例对应一组 2 CPU、3663 MiB、无 GPU 的节点。
 
@@ -55,11 +79,51 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 采集器原子替换快照，文件模式为 `0640`。让采集器可写父目录，并为 Cats 进程配置快照读取权限。两者使用不同用户时，可让父目录以共同可读组设置 setgid，使新文件继承组。容器部署应挂载快照父目录，并将 `CATSCOMPANY_COMPUTE_SLURM_SNAPSHOT_FILE` 指向容器内文件路径。省略 `--output` 时输出一份 JSON 到标准输出，供隔离网络中的部署方通过已有受控通道传递。
 
-采集文件可附带同一规格的 `pricing` 对象，字段为 `cny_micros_per_node_period`（一个节点在一个计价周期内的人民币金额，单位为百万分之一元）、`rate_period_s`、`billing_increment_s` 和 RFC 3339 `valid_until`。它是平台发布给用户的费率，应由已核实的成本口径和运营定价生成。费率未发布、过期、无有效周期或格式异常时云端仍显示待报价。节点采样异常时不会试算。Agent 不提供或覆盖费率。
+采集文件可附带同一规格的 `pricing` 对象，字段为 `cny_micros_per_node_period`（一个节点在一个计价周期内的人民币金额，单位为百万分之一元）、`rate_period_s`、`billing_increment_s` 和 RFC 3339 `valid_until`。它是平台发布给用户的费率，应由已核实的成本口径和运营定价生成。费率未发布、无有效周期或格式异常时云端仍显示待报价；`valid_until` 过期不拒绝报价，只在结果的 `rate.review_overdue` 上标记，并按上次核定的价格试算。节点采样异常时不会试算。Agent 不提供或覆盖费率。
 
-换算沿用云机器账本，1 元 = 100 积分，1 积分 = 1,000,000 账本单位。每分片或每节点的预计计费时长先向上取整到 `billing_increment_s`，再用 `ceil(节点周期价格的账本单位 × 取整后秒数 × 分片数或节点数 ÷ rate_period_s)` 计算。这里计的是按任务分配的节点时间。供应商账单仍按资源实际生命周期核对。冷启动、盘、传输、闲置与固定费用只有纳入发布费率或相应计费时长才会进入这次试算。
+1 元 = 100 积分，1 积分 = 1,000,000 账本单位。试算时，每分片或每节点的预计作业运行秒数先向上取整到 `billing_increment_s`，再用 `ceil(节点周期价格的账本单位 × 取整后秒数 × 分片数或节点数 ÷ rate_period_s)` 计算。正式结算使用 Slurm 记录的实际运行秒数。
 
 例如，试算费率为 300000 微元／节点／3600 秒，粒度为 60 秒时，两个节点各计费 1800 秒，预计 30 积分。该数值仅用于演示换算。
+
+## 按量云主机
+
+已开通按量云主机的账号可以指定 `mode: "ecs"` 调用。
+
+| `action` | 参数与结果 |
+| --- | --- |
+| `catalog` | 查询可报价规格、镜像、系统盘和数据盘，以及机器数和租期限制 |
+| `preview` | 用 `rental` 试算最高预占积分 |
+| `quote` | 用 `rental` 创建有效期 5 分钟的 `ecs_…` 报价，返回 `max_units` |
+| `confirm` | 用户明确同意后提交原 `quote_id` 和 `max_units`，预占积分并开始开通 |
+| `status` | 用 `quote_id` 查询逐台开通、交付、回收和结算状态 |
+| `credentials` | 用 `quote_id` 读取交付中的公网 IPv4、SSH 主机指纹、`root` 和逐台随机密码，可指定零基 `machine_index` |
+| `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
+
+先调用 `catalog` 获取当前选项，再根据用途、预算和预计使用时间，自行填写 `rental.machines[]` 的逐台配置。同一订单可混选规格、镜像、磁盘、带宽和租期。`catalog.refreshed_at` 为规格和镜像的最近刷新时间。磁盘范围由平台配置，组合的可用性和价格以 `preview` 或 `quote` 为准。目录缓存约 15 分钟，询价缓存约 5 分钟。
+
+| 字段 | Agent 可选内容 |
+| --- | --- |
+| `flavor`、`image_id` | 目录里的实例规格和镜像 |
+| `disk_type`、`disk_gib` | 目录里的系统盘类型与容量 |
+| `data_disks` | 可选数据盘，每块指定 `type` 和 `gib` |
+| `bandwidth_mbps` | 公网峰值 Mbps，控制传输速率 |
+| `duration_seconds` | 预计使用秒数，从该机器交付起算。到 `due_at` 提醒，到 `hard_deadline` 开始回收 |
+| `egress_budget_gb` | 单台出向预算，用于试算及巡检。监控采样有延迟，实际流量可能先超过预算 |
+
+`rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。每台自动分配公网 IPv4，公网按出向流量计费。
+
+通过 `preview` 或 `quote` 查询价格。`hourly_units` 是主机和云盘的每小时费率，逐台按预计使用时长、开通预留和 `grace_seconds` 按秒折算，再加 `traffic_units_per_gb × egress_budget_gb`，得到最高预占 `max_units`。
+
+交付后的 `status` 逐台返回 `estimated_compute_units`，按正式报价和主机开通至回收的秒数估算。平台核对交付后完整分钟的出向流量样本，返回 `observed_egress_bytes`、样本覆盖至 `egress_observed_through`，以及 `estimated_egress_units` 和 `estimated_units`。出向估算按 1 GB = 10⁹ 字节换算。监控可能迟到或缺分钟，回收后保留最后一次已核对的观测。所有机器都有估算总额时，租约也返回 `estimated_units`。终态以 `charged_units` 和 `released_units` 为准。
+
+回收后按主机、云盘和公网出向流量的实际应付明细结算。用量可能分布在发生账期和下一账期，平台汇总明细并去重。只有已交付机器参与结算，每台实扣受其报价上限约束，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。开通结果持续不明或回收 24 小时后账单仍未齐时，对应机器会在 `status` 返回 `review_since` 和 `review_reason`。平台继续自动查找待回收资源或对账。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
+
+WebSocket 使用 `compute_task_receipt`，按量云主机事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。
+
+### 部署配置
+
+设置 `CATSCOMPANY_ECS_RENTAL_CONFIG_FILE` 启用。JSON 外层设置 `all_accounts: true` 对所有已登录用户开放，或用 `accounts` 配置允许的账号。`max_machines`、`max_duration_seconds` 和 `grace_seconds` 定义租约范围。`cloud` 配置资源池的 `project_id`、`vpc_id`、`subnet_id`、`security_group_ids`、已验证的公共 Linux `images` 和 `system_disks`，可选 `data_disks`、`max_data_disks`、`cli_path` 和 `cli_config_path`。将 `catalog_snapshot_path` 指向持久可写目录，例如 `/var/lib/catsco-worker/ecs-rental-catalog.json`。启动时需要现有的 `CATSCO_MODEL_CONFIG_ENCRYPTION_KEY`。签名 HTTPS 开通使用服务进程环境中的 `CTYUN_AK` 和 `CTYUN_SK`，其他云操作使用同一账号的 CLI 配置。暂停新单时将 `all_accounts` 设为 `false` 并清空 `accounts`，保留后台回收配置直至存量租约完成。
+
 
 ## Slurm 文件直传试点
 

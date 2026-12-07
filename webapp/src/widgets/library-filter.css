@@ -1,4 +1,4 @@
-:is(.cc-library-filter, .cc-library-app-actions) > button.cc-library-list-button,
+:is(.cc-library-filter, .cc-library-app-actions, .cc-skillhub-navigation-tools) > button.cc-library-list-button,
 .cc-library-filter-chips > button {
   display: inline-flex;
   align-items: center;
@@ -18,14 +18,14 @@
 }
 
 :is(.cc-library-list-button, .cc-library-filter-chips > button) svg { flex: 0 0 auto; }
-:is(.cc-library-filter, .cc-library-app-actions) > button.cc-library-list-button:hover:not(:disabled),
+:is(.cc-library-filter, .cc-library-app-actions, .cc-skillhub-navigation-tools) > button.cc-library-list-button:hover:not(:disabled),
 .cc-library-filter-chips > button:hover:not(:disabled) {
   border-color: var(--cc-border);
   background: var(--cc-hover);
   color: var(--cc-text);
 }
 
-:is(.cc-library-filter, .cc-library-app-actions) > button.cc-library-list-button:is([aria-pressed="true"], [aria-expanded="true"]) {
+:is(.cc-library-filter, .cc-library-app-actions, .cc-skillhub-navigation-tools) > button.cc-library-list-button:is([aria-pressed="true"], [aria-expanded="true"]) {
   background: var(--cc-selected);
   color: var(--cc-text);
 }
@@ -100,7 +100,7 @@
 }
 
 @media (max-width: 768px) {
-  :is(.cc-library-filter, .cc-library-app-actions) > button.cc-library-list-button,
+  :is(.cc-library-filter, .cc-library-app-actions, .cc-skillhub-navigation-tools) > button.cc-library-list-button,
   .cc-library-filter-field .v3-custom-model-select-trigger.cc-library-filter-select-trigger,
   .cc-library-filter-toggle { min-height: 44px; }
   .cc-library-filter-toggle .oc-settings-switch::after {

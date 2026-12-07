@@ -315,14 +315,12 @@ func commercialPlanIDsBelow(tx *sql.Tx, targetTier int) ([]int64, error) {
 
 func revokeCommercialPlanTier(tx *sql.Tx, uid int64, planID int64, targetSlug string, now time.Time) error {
 	// A paid tier grants one cloud-worker creation credit per order. When a
-	// lower tier is superseded by an immediate upgrade, its still-available
-	// credit must not remain usable alongside the new tier's credit. Credits
-	// already reserved by an in-flight create are left intact and will be
-	// consumed by that operation; only unclaimed credits are revoked here.
+	// lower tier is superseded by an immediate upgrade, revoke available and
+	// queued credits. An in-flight reservation may still finish provisioning.
 	if _, err := tx.Exec(`
 		UPDATE cloud_worker_credits c
-		SET state = 'revoked', reservation_ref = '', reserved_at = NULL
-		WHERE c.uid = $1 AND c.state = 'available'
+		SET state = 'revoked', reservation_ref = '', reserved_at = NULL, queued_at = NULL
+		WHERE c.uid = $1 AND c.state IN ('available', 'queued')
 		  AND (c.entitlement_id IN (
 			SELECT e.id
 			FROM commercial_entitlements e

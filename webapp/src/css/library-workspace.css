@@ -98,6 +98,30 @@
 
 .cc-library-panel > .cc-apps-viewer-page { padding-top: 10px; }
 
+.cc-library-panel > .cc-skillhub-page {
+  flex: 1;
+  min-height: 0;
+  overflow: clip;
+  scrollbar-gutter: auto;
+  padding-bottom: 0;
+}
+
+.cc-library-panel .cc-skillhub-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.cc-library-panel .cc-skillhub-navigation { flex: none; }
+
+.cc-library-panel .cc-skillhub-results {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding-bottom: 28px;
+}
+
 :root body .cc-library-skill-sections.cc-sliding-segments {
   --cc-control-surface: transparent;
   --cc-segment-active-bg: var(--cc-text);
@@ -113,7 +137,8 @@
 }
 
 .cc-library-skill-sections > button span { color: inherit; }
-.cc-library-panel .cc-skillhub-navigation-tools:has(> .cc-library-filter) { justify-content: flex-end; }
+.cc-library-panel .cc-skillhub-navigation-tools { flex-wrap: wrap; justify-content: flex-end; }
+.cc-library-panel .cc-skillhub-navigation-tools :is(.cc-skillhub-category-select, .cc-skillhub-sort) { width: auto; max-width: 100%; margin-left: 0; }
 .cc-library-definition-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 
 @media (max-width: 768px) {

@@ -18,8 +18,16 @@ function bootstrap({ contract, nonce, parentOrigin }) {
   const viewport = () => ({ width: innerWidth, height: innerHeight, scroll_x: scrollX, scroll_y: scrollY, revision });
   const state = () => send({ type: 'state', viewport: viewport() });
   const changed = () => { revision++; state(); };
-  addEventListener('resize', changed);
-  if (typeof ResizeObserver === 'function') new ResizeObserver(changed).observe(document.documentElement);
+  const dimensions = () => [innerWidth, innerHeight, document.documentElement.scrollWidth, document.documentElement.scrollHeight].join(',');
+  let lastDimensions = dimensions();
+  const resized = () => {
+    const next = dimensions();
+    if (next === lastDimensions) return;
+    lastDimensions = next;
+    changed();
+  };
+  addEventListener('resize', resized);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(resized).observe(document.documentElement);
   addEventListener('scroll', changed, true);
   new MutationObserver(changed).observe(document.documentElement,
     { subtree: true, childList: true, characterData: true, attributes: true });
@@ -124,7 +132,9 @@ export function htmlPreviewTarget(frame, rect) {
 }
 
 export function connectHTMLPreview(frame, nonce, active = false) {
-  connections.get(frame)?.dispose();
+  const previous = connections.get(frame);
+  const replacingReadyView = Boolean(previous?.viewport);
+  previous?.dispose();
   const channel = new MessageChannel();
   const pending = new Map();
   const handshakeTimer = setTimeout(() => {
@@ -158,12 +168,13 @@ export function connectHTMLPreview(frame, nonce, active = false) {
   connections.set(frame, connection);
   frame.dataset.fileAnnotationReady = 'false';
   delete frame.dataset.fileAnnotationError;
+  if (replacingReadyView) frame.dispatchEvent(new Event('file-annotation-viewchange', { bubbles: true }));
   channel.port1.onmessage = ({ data }) => {
     if (connections.get(frame) !== connection) return;
     if (data?.type === 'state') {
       const view = normalizeHTMLViewport(data.viewport);
       if (!view) return;
-      const changed = JSON.stringify(view) !== JSON.stringify(connection.viewport);
+      const changed = connection.viewport && JSON.stringify(view) !== JSON.stringify(connection.viewport);
       clearTimeout(handshakeTimer);
       connection.viewport = view;
       frame.dataset.fileAnnotationReady = 'true';
