@@ -40,7 +40,7 @@ type ecsCloud interface {
 	Find(context.Context, string) (ctyunrental.Machine, error)
 	Release(context.Context, ctyunrental.Machine, string) error
 	Gone(context.Context, *ctyunrental.Machine) (bool, error)
-	Bills(context.Context, ctyunrental.Machine, time.Time, time.Time, time.Time) (ctyunrental.Bill, error)
+	Bills(_ context.Context, _ ctyunrental.Machine, from, ready, to, now time.Time) (ctyunrental.Bill, error)
 	Traffic(context.Context, ctyunrental.Machine, time.Time, time.Time) (ctyunrental.TrafficUsage, error)
 }
 
