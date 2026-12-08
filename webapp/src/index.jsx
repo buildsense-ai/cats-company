@@ -23,6 +23,7 @@ import {
 import { applyDocumentTheme, THEME_STORAGE_KEY } from './utils/theme-access';
 import { isKnowledgeWikiPathname, shouldMountPwaForPathname } from './utils/auth-routes';
 import { readStorageValue } from './utils/storage-access';
+import { attemptChunkReload } from './utils/chunk-reload-guard';
 import { clearPersistedComposerDrafts } from './utils/composer-draft-storage';
 import { clearStoredUserProfile, readStoredUserProfile } from './utils/user-profile';
 import { startPwaInstallLifecycle } from './utils/pwa-install';
@@ -160,7 +161,13 @@ export class RecoverableChunkErrorBoundary extends React.Component {
   }
 
   componentDidCatch(error) {
-    if (isWorkspaceChunkLoadError(error)) this.props.onRecoverableError?.(error);
+    if (!isWorkspaceChunkLoadError(error)) return;
+    this.props.onRecoverableError?.(error);
+    // React.lazy and the browser both remember a rejected dynamic import, so
+    // opening the view again never retries the fetch and the screen stays empty
+    // until a full reload. Recover once automatically; the cooldown keeps a
+    // genuinely missing chunk from looping the tab.
+    attemptChunkReload();
   }
 
   render() {
