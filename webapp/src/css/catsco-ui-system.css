@@ -4097,6 +4097,7 @@ html[data-theme="liquid"] .catsco-brand-mark {
   gap: 0;
 }
 
+.v3-message.is-self .v3-image-caption,
 .v3-message.is-self .v3-message-bubble {
   width: fit-content;
   max-width: 100%;
@@ -13154,13 +13155,14 @@ html[data-theme="liquid"][data-liquid-variant] .oc-modal-overlay.oc-rich-image-p
   margin-bottom: 0;
 }
 
-.v3-message.has-file-only .v3-message-content {
+.v3-message:is(.has-file-only, .has-image-layout) .v3-message-content {
   display: flex;
   flex-direction: column;
 }
 
 .v3-message.is-self.has-file-only .v3-message-bubble,
-html[data-theme="liquid"] .v3-message.is-self.has-file-only .v3-message-bubble {
+.v3-message.is-self.has-image-layout .v3-message-bubble,
+html[data-theme="liquid"] .v3-message.is-self:is(.has-file-only, .has-image-layout) .v3-message-bubble {
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -13168,8 +13170,12 @@ html[data-theme="liquid"] .v3-message.is-self.has-file-only .v3-message-bubble {
   box-shadow: none;
 }
 
-.v3-message.is-self.has-file-only .v3-message-content {
+.v3-message.is-self:is(.has-file-only, .has-image-layout) .v3-message-content {
   align-items: flex-end;
+}
+
+.v3-message.has-image-layout .v3-message-content {
+  gap: 8px;
 }
 
 .v3-message .v3-attachment-card.v3-artifact-card {
