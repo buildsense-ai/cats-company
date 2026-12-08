@@ -126,7 +126,7 @@ UPDATE artifact_app_metadata SET owner_uid = $1 WHERE app_id = $2 AND owner_uid 
 // a stale bot-owned row converges on the account the catalogue already shows it
 // under without letting any other caller take it over.
 const claimPublisherOwnedArtifactAppMetadata = `
-UPDATE artifact_app_metadata SET owner_uid = $1 WHERE app_id = $2 AND owner_uid = agent_uid AND creator_uid = $1`
+UPDATE artifact_app_metadata SET owner_uid = $1 WHERE app_id = $2 AND owner_uid = agent_uid AND creator_uid = $3`
 
 // Initialization never overwrites provenance or edited presentation.
 func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.ArtifactAppMetadata) error {
@@ -144,7 +144,7 @@ func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.Arti
 		case ownerUID == 0:
 			_, err = a.db.ExecContext(ctx, claimUnownedArtifactAppMetadata, item.OwnerUID, item.AppID)
 		case ownerUID == agentUID && creatorUID == item.OwnerUID:
-			_, err = a.db.ExecContext(ctx, claimPublisherOwnedArtifactAppMetadata, item.OwnerUID, item.AppID)
+			_, err = a.db.ExecContext(ctx, claimPublisherOwnedArtifactAppMetadata, item.OwnerUID, item.AppID, item.OwnerUID)
 		}
 		if err != nil {
 			return err
