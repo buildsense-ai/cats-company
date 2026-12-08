@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, MessageSquare, Minus, Pencil, Smartphone, Trash2, Users } from 'lucide-react';
+import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, Pencil, Smartphone, Trash2, Users } from 'lucide-react';
 import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
 import { api, resolveMediaURL, wsSendMessage, wsSendTaskControl, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
 import t from '../i18n';
@@ -16,6 +16,8 @@ import QRCode from '../widgets/qr-code';
 import { TutorialEmptyState, TutorialTaskModal, TutorialTaskPicker, TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
 import { attachmentFromContentBlock, attachmentIdentity, clearChatAttachmentDrag, hasChatAttachmentDrag, readChatAttachmentDrag } from '../chat-attachment-drag';
 import ChatComposer from '../widgets/chat-composer';
+import AnnotationDraftCards from '../widgets/annotation-draft-cards';
+import PreviewComposerToolbar from '../widgets/preview-composer-toolbar';
 import ComposerQueue, { createComposerQueueStore } from '../widgets/composer-queue';
 import HistoryLoadingState from '../widgets/history-loading-state';
 import { ConversationForkNotice } from '../widgets/conversation-fork';
@@ -8872,29 +8874,7 @@ export default function MessagesView({
           return (
           <>
             {fileDrafts?.error && <p className="v3-file-annotation-send-error" role="alert">{fileDrafts.error}</p>}
-            {fileDrafts && (
-              <ul className="v3-file-annotation-cards" aria-label="待发送批注">
-                {fileDrafts.entries.map((draft, index) => (
-                  <li key={draft.id} className="v3-file-annotation-card" data-editing={fileDrafts.editingId === draft.id || undefined}>
-                    <div className="v3-file-annotation-card-header">
-                      {draft.thumbnail
-                        ? <img className="v3-file-annotation-card-thumbnail" src={draft.thumbnail} alt="" />
-                        : <span className="v3-file-annotation-card-thumbnail"><MessageSquare size={14} aria-hidden="true" /></span>}
-                      <span>批注 {index + 1}</span>
-                      <div className="v3-file-annotation-card-actions">
-                        <button type="button" aria-label={`编辑批注 ${index + 1}`} title="编辑批注"
-                          disabled={fileDrafts.sending || (fileDrafts.hasUnsavedComment && fileDrafts.editingId !== draft.id)}
-                          onClick={() => fileDrafts.onEdit(draft.id)}><Pencil size={14} aria-hidden="true" /></button>
-                        <button type="button" aria-label={`删除批注 ${index + 1}`} title="删除批注"
-                          disabled={fileDrafts.sending}
-                          onClick={() => fileDrafts.onRemove(draft.id)}><Trash2 size={14} aria-hidden="true" /></button>
-                      </div>
-                    </div>
-                    <p title={draft.body}>{draft.body}</p>
-                  </li>
-                ))}
-              </ul>
-            )}
+            {fileDrafts && <AnnotationDraftCards {...fileDrafts} />}
             {gatewayAnnotationCapabilityNote && (
               <div
                 className="v3-gateway-annotation-notice"
@@ -8964,7 +8944,8 @@ export default function MessagesView({
         overlay={(
           <>
             {previewExpanded && (
-              <div ref={setDockGuideTarget} className="cc-app-composer-toolbar" tabIndex={0} role="group" aria-label="输入栏位置"
+              <PreviewComposerToolbar ref={setDockGuideTarget} minimized={previewComposerMinimized}
+                onMinimize={minimizePreviewComposer} onRestore={restorePreviewComposer}
                 title="按住拖动 · 方向键切换停靠位置 · 双击查看上下文"
                 onKeyDown={movePreviewDockWithKeyboard} onDoubleClick={event => {
                   if (!event.target.closest('button')) {
@@ -8973,12 +8954,6 @@ export default function MessagesView({
                     else openPreviewContext();
                   }
                 }}>
-                {previewComposerMinimized ? (
-                  <button type="button" className="cc-app-composer-restore" aria-label="展开输入栏"
-                    title="展开输入栏" onClick={restorePreviewComposer}><MessageSquare size={16} /></button>
-                ) : <>
-                  <button type="button" className="cc-app-composer-minimize" aria-label="最小化输入栏"
-                    title="最小化输入栏" onClick={minimizePreviewComposer}><Minus size={16} /></button>
                   {dockTipAvailable && !previewContextOpen ? <>
                     {!previewDockDragging && <AnchoredGuideLoupe target={dockGuideTarget} selector=".cc-app-dock-tip > svg" step="app-dock"
                       description="按住这里，可以拖动输入框。" onDismiss={dismissDockTip} />}
@@ -8986,8 +8961,7 @@ export default function MessagesView({
                   </> : <span className="cc-app-composer-title" title={topicName || peerProfile?.display_name || '当前对话'}>
                     {topicName || peerProfile?.display_name || '当前对话'}
                   </span>}
-                </>}
-              </div>
+              </PreviewComposerToolbar>
             )}
             {commandPaletteVisible && (
               <CommandPalette

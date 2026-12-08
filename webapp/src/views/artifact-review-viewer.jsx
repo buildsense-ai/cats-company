@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, ExternalLink, MessageSquare, Pencil, X } from 'lucide-react';
-import { api, getAuthRevision } from '../api';
+import { ArrowLeft, ExternalLink, Pencil, X } from 'lucide-react';
+import { api, getAuthRevision, resolveMediaURL } from '../api';
 import {
   artifactOpenBindingUsable, createGatewayAnnotationHost, GATEWAY_ANNOTATIONS_CONTRACT,
   normalizeArtifactOpenBinding, normalizeGatewayAnnotations,
@@ -10,6 +10,11 @@ import useDialogBehavior from '../utils/use-dialog-behavior';
 import { ownedScreenshotBlock, screenshotFile, screenshotWarnings } from '../utils/gateway-annotation-screenshots';
 import { GatewayAnnotationPopover } from '../widgets/cloud-artifacts-panel';
 import ArtifactAnnotationPermissions from '../widgets/artifact-annotation-permissions';
+import ArtifactReviewDock from '../widgets/artifact-review-dock';
+import AnnotationDraftCards from '../widgets/annotation-draft-cards';
+import ChatComposer from '../widgets/chat-composer';
+import { renderSafeMarkdown } from '../widgets/markdown-utils';
+import { useFeedback } from '../components/feedback-system';
 
 function RequestAnnotation({ title, onSubmit, onClose }) {
   const target = useRef(null);
@@ -44,9 +49,50 @@ function RequestAnnotation({ title, onSubmit, onClose }) {
 }
 
 const deniedStates = { denied: '申请未通过', revoked: '批注授权已撤销' };
+const selectionHint = '点击元素或拖框选择，Esc 退出';
+const canReview = state => state === 'owner' || state === 'approved';
+const gatewayPlatformByOrigin = {
+  'https://artifact.catsco.cc': 'https://app.catsco.cc',
+  'https://artifact.catsco.cn': 'https://app.catsco.cn',
+};
 
-export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer, dedicated = false }) {
+function annotationUnavailableNotice(origin, appId) {
+  const platform = gatewayPlatformByOrigin[origin];
+  if (platform && ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)) {
+    const url = new URL(platform);
+    url.searchParams.set('app_review', appId);
+    return { text: '线上应用暂时无法连接本地前端的批注功能。', officialURL: url.href };
+  }
+  return { text: '应用的批注功能未响应，请重试。' };
+}
+
+function ReviewMessage({ message }) {
+  const content = message.content;
+  const blocks = message.content_blocks || [];
+  const text = blocks.filter(block => ['text', 'assistant_text'].includes(block.type))
+    .map(block => block.text || block.payload?.text).filter(Boolean).join('\n\n')
+    || (typeof content === 'string' ? content : content?.text || content?.payload?.text || '');
+  const rich = typeof content === 'object' && content ? [...blocks, { type: message.msg_type, ...content }] : blocks;
+  const attachments = new Map();
+  for (const block of rich) {
+    if (!['file', 'image', 'voice', 'video', 'link'].includes(block.type)) continue;
+    const { url, name, filename, title } = block.payload || block;
+    if (typeof url !== 'string' || !/^(https?:\/\/|\/(?![\\/]))/i.test(url)) continue;
+    attachments.set(url, { name: name || filename || title || (block.type === 'image' ? '查看图片' : '打开附件'), url: resolveMediaURL(url) });
+  }
+  if (!text && !attachments.size) return null;
+  return <li>
+    <strong>{message.from_agent ? '助手' : '你'}</strong>
+    {text && <div className="cc-app-review-message" dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(text) }} />}
+    {attachments.size > 0 && <ul className="cc-app-review-attachments">{[...attachments.values()].map(file =>
+      <li key={file.url}><a href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a></li>)}</ul>}
+  </li>;
+}
+
+export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpenWindow, footer, dedicated = false }) {
   const id = app.id;
+  const feedback = useFeedback();
+  const [session] = useState(() => reviewDrafts?.get(id) || { drafts: [], input: '', comment: '', pending: 0 });
   const [title, setTitle] = useState(app.title || id);
   const [url, setURL] = useState(app.viewerURL || '');
   const [previewAttempt, setPreviewAttempt] = useState(0);
@@ -57,19 +103,41 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
   const [connecting, setConnecting] = useState(false);
   const [mode, setMode] = useState(false);
   const [capture, setCapture] = useState(null);
-  const [notice, setNotice] = useState('');
+  const [drafts, setDraftRows] = useState(session.drafts);
+  const [input, setInputValue] = useState(session.input);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const [notice, setNotice] = useState(null);
+  const [dockMinimized, setDockMinimized] = useState(false);
   const [conversationOpen, setConversationOpen] = useState(false);
   const [messages, setMessages] = useState(null);
   const [messageError, setMessageError] = useState(false);
+  const [pendingReply, setPendingReply] = useState(session.pending);
+  const [seenReply, setSeenReply] = useState(session.seen);
   const iframe = useRef(null);
   const host = useRef(null);
   const binding = useRef(null);
   const captureRef = useRef(null);
+  const inputRef = useRef(null);
+  const sendLock = useRef(false);
   const wantsMode = useRef(false);
   const active = useRef(false);
   const connectingRef = useRef(false);
   const timers = useRef([]);
+  const conversationRead = useRef(0);
+  const accessRef = useRef('');
   const authority = useRef(getAuthRevision()).current;
+
+  const setDrafts = useCallback(update => {
+    session.drafts = update(session.drafts);
+    setDraftRows(session.drafts);
+  }, [session]);
+  const setInput = useCallback(value => {
+    session.input = value;
+    setInputValue(value);
+  }, [session]);
+
+  useEffect(() => { reviewDrafts?.set(id, session); }, [id, reviewDrafts, session]);
 
   const clearTimers = useCallback(() => {
     timers.current.forEach(timer => window.clearTimeout(timer));
@@ -82,6 +150,17 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
     setCapture(null);
     setMode(false);
   }, []);
+  useEffect(() => {
+    if (!mode) return undefined;
+    const exitSelection = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229
+        || event.target.closest?.('[role="dialog"], [role="alertdialog"]')) return;
+      event.preventDefault();
+      stop();
+    };
+    window.addEventListener('keydown', exitSelection);
+    return () => window.removeEventListener('keydown', exitSelection);
+  }, [mode, stop]);
   const retire = useCallback(() => {
     const open = binding.current?.openBinding;
     binding.current = null;
@@ -94,13 +173,16 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
     try {
       const result = await api.getArtifactReviewAccess(id, { signal, timeoutMs: 10000 });
       if (!signal?.aborted && active.current) {
+        accessRef.current = result.status;
         setAccess(result.status);
         if (result.app?.title) setTitle(result.app.title);
       }
       return result;
     } catch (error) {
       if (!signal?.aborted && active.current && !quiet) {
-        setAccess(error.status === 404 ? 'unavailable' : 'error');
+        const status = error.status === 404 ? 'unavailable' : 'error';
+        accessRef.current = status;
+        setAccess(status);
       }
       return null;
     }
@@ -110,21 +192,23 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
     active.current = true;
     const controller = new AbortController();
     const bridge = createGatewayAnnotationHost({
-      getBinding: () => artifactOpenBindingUsable(binding.current?.openBinding) ? binding.current : null,
+      getBinding: () => getAuthRevision() === authority && canReview(accessRef.current)
+        && artifactOpenBindingUsable(binding.current?.openBinding) ? binding.current : null,
       onReady: () => {
         clearTimers();
         connectingRef.current = false;
         setConnecting(false);
         if (wantsMode.current && bridge.setMode('select')) {
           setMode(true);
-          setNotice('点击元素或拖框选择批注位置。');
+          setNotice(null);
         }
       },
       onSelection: (selection, page) => {
         const previous = captureRef.current;
         const next = { ...selection, frame: iframe.current, page, document: bridge.sessionToken,
-          openRef: binding.current?.openBinding.open_ref, body: previous?.body || '' };
+          openRef: binding.current?.openBinding.open_ref, body: previous?.body || session.comment };
         captureRef.current = next;
+        setDockMinimized(false);
         setCapture(next);
       },
       onModeChange: value => {
@@ -133,11 +217,11 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
           captureRef.current = null;
           setCapture(null);
           setMode(false);
-          setNotice('');
+          setNotice(null);
         }
       },
       onPageChange: () => {
-        if (captureRef.current) {
+        if (captureRef.current && !captureRef.current.draftId) {
           captureRef.current = { ...captureRef.current, invalidated: true };
           setCapture(captureRef.current);
         }
@@ -153,7 +237,7 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
       bridge.dispose();
       retire();
     };
-  }, [loadAccess, retire, clearTimers]);
+  }, [authority, loadAccess, retire, clearTimers, session]);
   useEffect(() => {
     if (app.viewerURL) return;
     let cancelled = false;
@@ -170,13 +254,24 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
     return () => { cancelled = true; };
   }, [app.viewerURL, id, previewAttempt]);
 
-  const approved = access === 'owner' || access === 'approved';
+  const approved = canReview(access);
   useEffect(() => {
-    if (approved) return;
+    if (approved || !access || access === 'error') return;
     if (binding.current) { retire(); stop(); setConnecting(false); connectingRef.current = false; }
     setConversationOpen(false);
+    setDockMinimized(false);
     setMessages(null);
-  }, [approved, retire, stop]);
+    if (captureRef.current) stop();
+    setDrafts(() => []);
+    setInput('');
+    session.comment = '';
+    session.edits = undefined;
+    session.pending = 0;
+    session.seen = undefined;
+    setPendingReply(0);
+    setSeenReply(undefined);
+    setSendError('');
+  }, [access, approved, retire, stop, session, setDrafts, setInput]);
   useEffect(() => {
     if (!access || access === 'error' || access === 'unavailable') return;
     const controller = new AbortController();
@@ -191,72 +286,111 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
   }, [access, approved, loadAccess]);
 
   const loadConversation = useCallback(async signal => {
+    const read = ++conversationRead.current;
+    const current = () => !signal?.aborted && active.current && canReview(accessRef.current)
+      && read === conversationRead.current && getAuthRevision() === authority;
     try {
       const result = await api.getArtifactAnnotationConversation(id, { signal, timeoutMs: 10000 });
-      if (!signal?.aborted && active.current) { setMessages(result.messages || []); setMessageError(false); }
+      if (!current()) return;
+      const history = result.messages || [];
+      const latestReply = Number(history.findLast(message => message.from_agent)?.id) || 0;
+      if (session.seen === undefined) {
+        session.seen = session.pending ? Math.min(latestReply, session.pending - 1) : latestReply;
+        setSeenReply(session.seen);
+      }
+      if (session.pending && latestReply > session.pending) {
+        session.pending = 0;
+        setPendingReply(0);
+      }
+      setMessages(history);
+      setMessageError(false);
     } catch (error) {
-      if (signal?.aborted || !active.current) return;
+      if (!current()) return;
       if (error.status === 403) {
         setMessages(null);
         void loadAccess();
       } else setMessageError(true);
     }
-  }, [id, loadAccess]);
+  }, [id, authority, session, loadAccess]);
+  const latestReply = Number(messages?.findLast(message => message.from_agent)?.id) || 0;
   useEffect(() => {
-    if (!approved || !conversationOpen) return;
+    if (!conversationOpen || latestReply <= (session.seen || 0)) return;
+    session.seen = latestReply;
+    setSeenReply(latestReply);
+  }, [conversationOpen, latestReply, session]);
+  useEffect(() => {
+    if (!approved) return;
     const controller = new AbortController();
     const refresh = () => { if (!document.hidden) void loadConversation(controller.signal); };
     refresh();
-    const interval = window.setInterval(refresh, 6000);
-    return () => { controller.abort(); window.clearInterval(interval); };
-  }, [approved, conversationOpen, loadConversation]);
+    const interval = conversationOpen || pendingReply ? window.setInterval(refresh, 6000) : null;
+    window.addEventListener('focus', refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener('focus', refresh);
+      window.clearInterval(interval);
+    };
+  }, [approved, conversationOpen, Boolean(pendingReply), loadConversation]);
+
+  async function getOpenBinding() {
+    if (!active.current || getAuthRevision() !== authority || !canReview(accessRef.current)) {
+      throw Error('批注权限已变化，请重新打开应用。');
+    }
+    const existing = binding.current?.openBinding;
+    if (artifactOpenBindingUsable(existing)) return existing;
+    retire();
+    const result = await api.requestArtifactLaunch({ app: id, annotation_review: true });
+    const open = normalizeArtifactOpenBinding(result.open_binding);
+    if (!active.current || getAuthRevision() !== authority || !canReview(accessRef.current)
+      || !open || open.app_id !== id || !artifactOpenBindingUsable(open)
+      || new URL(url, window.location.href).origin !== open.app_origin) {
+      if (open) void api.revokeArtifactOpenBinding(open.open_ref).catch(() => {});
+      throw Error('暂时无法连接批注，请重新打开应用后重试。');
+    }
+    // The iframe already authenticated when the app opened. Bind the bridge
+    // to that window so entering review does not navigate the current app.
+    binding.current = { openBinding: open, appId: id, agentUid: open.agent_uid, url: open.app_origin, frame: iframe.current };
+    return open;
+  }
 
   async function start() {
-    if (mode) { stop(); setNotice(''); return; }
-    if (connectingRef.current || !approved) return;
+    if (mode) { stop(); setNotice(null); return; }
+    if (connectingRef.current || sendLock.current || captureRef.current || !approved) return;
     if (artifactOpenBindingUsable(binding.current?.openBinding) && host.current?.readyCapabilities().length) {
       wantsMode.current = true;
-      if (host.current.setMode('select')) { setMode(true); setNotice('点击元素或拖框选择批注位置。'); }
+      if (host.current.setMode('select')) { setMode(true); setNotice(null); }
       return;
     }
-    retire();
     wantsMode.current = true;
     connectingRef.current = true;
     setConnecting(true);
-    setNotice('');
+    setNotice(null);
     try {
-      const result = await api.requestArtifactLaunch({ app: id, annotation_review: true });
-      const open = normalizeArtifactOpenBinding(result.open_binding);
-      if (!active.current || getAuthRevision() !== authority) {
-        if (open) void api.revokeArtifactOpenBinding(open.open_ref).catch(() => {});
-        return;
-      }
-      if (!open || open.app_id !== id || !artifactOpenBindingUsable(open)
-        || new URL(result.launch_url).origin !== open.app_origin) {
-        if (open) void api.revokeArtifactOpenBinding(open.open_ref).catch(() => {});
-        throw Error('无法连接批注会话。');
-      }
-      binding.current = { openBinding: open, appId: id, agentUid: open.agent_uid, url: open.app_origin, frame: iframe.current };
-      setURL(result.launch_url);
+      const open = await getOpenBinding();
       timers.current = [window.setTimeout(() => {
         if (!connectingRef.current) return;
-        retire();
+        wantsMode.current = false;
+        host.current?.deactivate();
         connectingRef.current = false;
         setConnecting(false);
-        setNotice('应用批注暂时未就绪，请重试。');
-      }, 9000)];
+        setNotice(annotationUnavailableNotice(open.app_origin, id));
+      }, 5000)];
+      setupFrame();
     } catch (error) {
       if (!active.current) return;
+      wantsMode.current = false;
       connectingRef.current = false;
       setConnecting(false);
-      if (error.status === 403) void loadAccess();
-      else setNotice('暂时无法连接批注会话，请重试。');
+      if (error.status === 403) {
+        setNotice({ text: '未能验证这次批注的权限，请重试。' });
+        void loadAccess();
+      } else setNotice({ text: '暂时无法连接批注，请重试。' });
     }
   }
 
   function setupFrame() {
     if (!binding.current) return;
-    if (captureRef.current) {
+    if (captureRef.current && !captureRef.current.draftId) {
       captureRef.current = { ...captureRef.current, invalidated: true };
       setCapture(captureRef.current);
     }
@@ -265,13 +399,13 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
     host.current?.connect();
     for (const after of [180, 500, 1200]) timers.current.push(window.setTimeout(() => host.current?.retransmit(), after));
   }
-  function assertCurrent(item) {
+  function assertSelection(item) {
     const open = binding.current?.openBinding;
     const page = host.current?.page;
     if (!artifactOpenBindingUsable(open) || item.openRef !== open.open_ref || item.document !== host.current?.sessionToken
-      || item.invalidated || captureRef.current !== item || getAuthRevision() !== authority
+      || item.invalidated || !active.current || getAuthRevision() !== authority
       || item.page?.path !== page?.path || item.page?.revision !== page?.revision) {
-      throw Error('批注位置已失效，请重新选择。');
+      throw Error('批注位置已失效，请回到原页面，或删除后重新框选。');
     }
     return open;
   }
@@ -281,8 +415,20 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
     return { screenshots: result.screenshots, warnings: screenshotWarnings(result.warnings) };
   }, []);
 
-  async function send(item, text, screenshots) {
-    const open = assertCurrent(item);
+  function assertDraftDestination(item, open) {
+    // Saved selections are evidence, not authority. This binding is issued for
+    // the current account and must still route to the original app review.
+    if (!active.current || getAuthRevision() !== authority || !canReview(accessRef.current)
+      || binding.current?.openBinding !== open || !artifactOpenBindingUsable(open)) {
+      throw Error('批注连接已失效，请重试发送。');
+    }
+    if (item.agentUid !== open.agent_uid || item.topicId !== open.topic_id || item.origin !== open.app_origin) {
+      throw Error('应用的批注会话已变更，请重新框选后发送。');
+    }
+  }
+
+  async function send(item, text, screenshots, content, open) {
+    assertDraftDestination(item, open);
     const metadata = normalizeGatewayAnnotations({
       contract_version: GATEWAY_ANNOTATIONS_CONTRACT, app_id: id, agent_uid: open.agent_uid, page: item.page,
       annotations: [{ id: item.id, kind: item.kind, label: item.label || '', body: text, target: item.target }],
@@ -291,39 +437,130 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
     const blocks = [];
     item.uploads ||= new Map();
     for (const image of screenshots?.screenshots || []) {
-      assertCurrent(item);
+      assertDraftDestination(item, open);
       if (!item.uploads.has(image.data_url)) {
         const upload = await api.uploadFile(screenshotFile(image), 'image');
         item.uploads.set(image.data_url, ownedScreenshotBlock(upload, image));
       }
       blocks.push(item.uploads.get(image.data_url));
     }
-    assertCurrent(item);
-    if (item.clientMessage?.text !== text) item.clientMessage = { text, id: globalThis.crypto.randomUUID() };
+    assertDraftDestination(item, open);
+    if (item.clientMessage?.text !== text || item.clientMessage.content !== content) {
+      item.clientMessage = { text, content, id: globalThis.crypto.randomUUID() };
+    }
     try {
-      await api.sendArtifactAnnotations({ open_ref: open.open_ref, content: text, client_msg_id: item.clientMessage.id,
-        gateway_annotations: metadata, ...(blocks.length ? { content_blocks: [{ type: 'text', text }, ...blocks] } : {}) });
+      return await api.sendArtifactAnnotations({ open_ref: open.open_ref, content, client_msg_id: item.clientMessage.id,
+        gateway_annotations: metadata, ...(blocks.length ? { content_blocks: [{ type: 'text', text: content }, ...blocks] } : {}) });
     } catch (error) {
       const code = error.data?.code || error.data?.error;
       if (['artifact_annotation_approval_required', 'artifact_annotation_permission_required'].includes(code)) void loadAccess();
+      if (code === 'artifact_open_binding_invalid') {
+        retire();
+        throw Error('批注连接已失效，请重试发送。');
+      }
       throw error;
     }
-    stop();
-    setNotice('');
-    setConversationOpen(true);
-    if (conversationOpen) void loadConversation();
   }
+
+  function focusComposer() {
+    setDockMinimized(false);
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+  }
+
+  function stageDraft(item, body, screenshots) {
+    if (item !== captureRef.current || item.invalidated) throw Error('批注位置已变化，请重新框选。');
+    if (item.draftId) {
+      setDrafts(current => current.map(draft => draft.id === item.draftId ? { ...draft, body } : draft));
+      delete session.edits?.[item.draftId];
+    } else {
+      const open = assertSelection(item);
+      const { id, kind, label, target, page } = item;
+      const selection = { id, kind, label, target, page, agentUid: open.agent_uid, topicId: open.topic_id, origin: open.app_origin };
+      setDrafts(current => [...current, { id, selection, body, capture: screenshots,
+        thumbnail: screenshots?.screenshots.find(image => image.role === 'crop')?.data_url }]);
+      session.comment = '';
+    }
+    stop();
+    setSendError('');
+    focusComposer();
+  }
+
+  function cancelEditor() {
+    const draftId = captureRef.current?.draftId;
+    if (draftId) delete session.edits?.[draftId];
+    else session.comment = '';
+    captureRef.current = null;
+    setCapture(null);
+    if (mode) host.current?.setMode('select');
+  }
+
+  function editDraft(draftId) {
+    if (sendLock.current || captureRef.current) return;
+    const draft = drafts.find(item => item.id === draftId);
+    if (!draft) return;
+    if (mode) stop();
+    const item = { ...draft.selection, frame: iframe.current, draftId, body: session.edits?.[draftId] ?? draft.body };
+    captureRef.current = item;
+    setCapture(item);
+  }
+
+  function removeDraft(draftId) {
+    if (sendLock.current) return;
+    if (captureRef.current?.draftId === draftId) cancelEditor();
+    delete session.edits?.[draftId];
+    setDrafts(current => current.filter(draft => draft.id !== draftId));
+    setSendError('');
+  }
+
+  async function sendDrafts() {
+    if (!approved || sendLock.current || captureRef.current || !drafts.length) return;
+    sendLock.current = true;
+    setSending(true);
+    setSendError('');
+    if (mode) stop();
+    let extra = input.trim();
+    try {
+      const open = await getOpenBinding();
+      for (const draft of drafts) {
+        const content = extra ? `${draft.body}\n\n${extra}` : draft.body;
+        const result = await send(draft.selection, draft.body, draft.capture, content, open);
+        if (!active.current) return;
+        session.pending = Number(result.id || result.seq_id) || session.pending;
+        setPendingReply(session.pending);
+        delete session.edits?.[draft.id];
+        setDrafts(current => current.filter(row => row.id !== draft.id));
+        if (extra) { setInput(''); extra = ''; }
+      }
+      feedback.notify({ tone: 'success', message: '已发送批注' });
+    } catch (failure) {
+      if (active.current) setSendError(failure.message || '批注发送失败，请重试。');
+    } finally {
+      sendLock.current = false;
+      if (active.current) {
+        setSending(false);
+        if (session.pending || conversationOpen) void loadConversation();
+      }
+    }
+  }
+
+  const editingDraft = drafts.find(draft => draft.id === capture?.draftId);
+  const replyStatus = latestReply > (seenReply ?? latestReply)
+    ? '有新回复' : pendingReply > latestReply ? '等待助手回复' : '';
 
   return <section className="cc-apps-page cc-apps-viewer-page" aria-label="应用预览" data-standalone-review={dedicated || undefined}>
     <div className="cc-apps-viewer-header cc-app-review-toolbar">
       <button type="button" className="cc-apps-back-button" onClick={onBack} aria-label="返回应用列表"><ArrowLeft size={17} aria-hidden="true" /><span>返回应用</span></button>
       <div className="cc-apps-viewer-title" title={title}>{title}</div>
       <div className="cc-app-review-actions">
+        {mode && !capture && <span className="cc-app-review-selection-hint" role="status">{selectionHint}</span>}
         {access === 'owner' && <button type="button" className="oc-btn oc-btn-default" onClick={() => setManageOpen(true)}>批注权限</button>}
-        {approved && <>
-          <button type="button" className="oc-btn oc-btn-default" aria-pressed={conversationOpen} onClick={() => setConversationOpen(value => !value)}><MessageSquare size={15} aria-hidden="true" />批注会话</button>
-          <button type="button" className="oc-btn oc-btn-primary" aria-pressed={mode} disabled={connecting || !url} onClick={start}><Pencil size={15} aria-hidden="true" />{connecting ? '正在连接…' : mode ? '退出批注' : '批注应用'}</button>
-        </>}
+        {approved && (
+          <button type="button" className={`file-annotation-mode${mode ? ' is-active' : ''}`}
+            aria-label="批注应用" aria-pressed={mode} aria-busy={connecting} disabled={connecting || sending || Boolean(editingDraft) || !url}
+            title={mode ? '退出批注（Esc）' : selectionHint} onClick={start}>
+            <Pencil size={16} aria-hidden="true" /><span>{connecting ? '正在连接…' : mode ? '退出批注' : '批注'}</span>
+          </button>
+        )}
         {access === 'none' && <button type="button" className="oc-btn oc-btn-default" onClick={() => setRequestOpen(true)}>申请批注</button>}
         {access === 'pending' && <><span role="status">待审批</span><button type="button" className="oc-btn oc-btn-default" onClick={() => loadAccess()}>检查审批结果</button></>}
         {deniedStates[access] && <span role="status">{deniedStates[access]}</span>}
@@ -331,7 +568,10 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
         {onOpenWindow && <button type="button" className="cc-apps-viewer-external" onClick={onOpenWindow} title="新页面打开"><ExternalLink size={16} aria-hidden="true" /><span>新页面打开</span></button>}
       </div>
     </div>
-    {notice && <p className="cc-app-review-notice" role="status">{notice}</p>}
+    {notice && <p className="cc-app-review-notice" role="status">
+      {notice.text}
+      {notice.officialURL && <> <a href={notice.officialURL} target="_blank" rel="noopener noreferrer">去 CatsCo 正式站批注</a></>}
+    </p>}
     {!url && previewFailed && <div className="cc-app-review-notice" role="status">暂时无法打开应用。{' '}
       <button type="button" className="oc-btn oc-btn-default" onClick={() => {
         setPreviewFailed(false);
@@ -340,19 +580,53 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
     </div>}
     {!url && !previewFailed && <p className="cc-app-review-notice" role="status">正在打开应用…</p>}
     {dedicated && url && access === 'unavailable' && <p className="cc-app-review-notice" role="status">这个应用的批注申请暂时不可用。</p>}
-    <div className={conversationOpen ? 'cc-app-review-body has-conversation' : 'cc-app-review-body'}>
+    <div className="cc-app-review-body">
       {url && <iframe ref={iframe} onLoad={setupFrame} className="cc-apps-viewer-frame" src={url} title={title}
         sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads" referrerPolicy="no-referrer" />}
-      {approved && conversationOpen && <aside className="cc-app-review-conversation" aria-label="应用批注会话">
-        <header><strong>批注会话</strong><button type="button" className="cc-app-editor-close" aria-label="关闭批注会话" onClick={() => setConversationOpen(false)}><X size={17} /></button></header>
-        {messageError ? <button type="button" className="oc-btn oc-btn-default" onClick={() => loadConversation()}>重试读取会话</button>
-          : !messages ? <p role="status">正在读取…</p> : !messages.length ? <p>发出的批注和助手的回复会显示在这里。</p>
-            : <ol aria-live="polite">{messages.map(message => <li key={message.id}><strong>{message.from_agent ? '助手' : '你'}</strong><p>{typeof message.content === 'string' ? message.content : ''}</p></li>)}</ol>}
-      </aside>}
+      {approved && url && <ArtifactReviewDock minimized={dockMinimized}
+        onMinimize={() => { setDockMinimized(true); setConversationOpen(false); }}
+        onRestore={() => setDockMinimized(false)}
+        historyOpen={conversationOpen} onToggleHistory={() => setConversationOpen(value => !value)}
+        replyStatus={replyStatus}
+        latestMessage={messages?.[messages.length - 1]?.id}
+        history={<aside aria-label="应用批注记录">
+          {messageError ? <button type="button" className="oc-btn oc-btn-default" onClick={() => loadConversation()}>重试读取批注记录</button>
+            : !messages ? <p role="status">正在读取…</p> : !messages.length ? <p>还没有批注</p>
+              : <ol aria-live="polite">{messages.map(message => <ReviewMessage key={message.id} message={message} />)}</ol>}
+        </aside>}>
+        <ChatComposer value={input} textareaRef={inputRef} placeholder="输入指令，我帮您完成"
+          textareaProps={{ title: drafts.length ? undefined : '添加批注后就可以发送' }}
+          onChange={event => setInput(event.currentTarget.value)}
+          disabled={sending} sendAriaLabel="发送批注" sendPending={sending}
+          showKeyboardHint={false}
+          hasPendingContext={drafts.length > 0} sendDisabled={sending || !!capture || !drafts.length}
+          onSend={() => void sendDrafts()} onKeyDown={event => {
+            if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
+              || event.key !== 'Enter' || event.shiftKey) return;
+            event.preventDefault();
+            void sendDrafts();
+          }}
+          attachmentPickerVisible={false} voiceInputAvailable={false}
+          context={(drafts.length > 0 || sendError) ? <>
+            {sendError && <p className="v3-file-annotation-send-error" role="alert">{sendError}</p>}
+            {drafts.length > 0 && <AnnotationDraftCards entries={drafts} sending={sending}
+              editingId={capture?.draftId} hasUnsavedComment={Boolean(capture)} onEdit={editDraft} onRemove={removeDraft} />}
+          </> : null} />
+      </ArtifactReviewDock>}
     </div>
+    {approved && capture && <GatewayAnnotationPopover key={capture.id} capture={capture}
+      draftLabel={editingDraft ? '保存批注' : '添加批注'} savedEvidence={editingDraft}
+      onBodyChange={value => {
+        if (editingDraft) {
+          session.edits ||= Object.create(null);
+          session.edits[editingDraft.id] = value;
+        } else session.comment = value;
+      }}
+      onCancel={cancelEditor} onSubmit={stageDraft} onScreenshot={screenshot} />}
     {requestOpen && <RequestAnnotation title={title} onClose={() => setRequestOpen(false)} onSubmit={async note => {
       try {
         const result = await api.changeArtifactAnnotationAccess(id, { action: 'request', note });
+        accessRef.current = result.status;
         setAccess(result.status);
       } catch (error) {
         if (error.status !== 409 || !await loadAccess()) throw error;
@@ -360,8 +634,6 @@ export default function ArtifactReviewViewer({ app, onBack, onOpenWindow, footer
       setRequestOpen(false);
     }} />}
     {manageOpen && <ArtifactAnnotationPermissions app={{ id, title }} onClose={() => setManageOpen(false)} />}
-    {capture && <GatewayAnnotationPopover capture={capture} onCancel={stop} onSubmit={send} onScreenshot={screenshot}
-      destinationLabel="应用批注会话" />}
     {footer}
   </section>;
 }

@@ -23,6 +23,14 @@ export default defineConfig({
     configureServer(server) {
       server.middlewares.use(async (request, response, next) => {
         const path = request.url?.split('?')[0];
+        if (path === '/src/dev/artifact-annotation-preview/works') {
+          request.url = '/src/dev/artifact-annotation-preview.html' + (request.url.slice(path.length) || '');
+          return next();
+        }
+        if (path === '/_catsco/runtime/html2canvas-pro-1.6.7.min.js') {
+          request.url = '/catsco-runtime/html2canvas-pro-1.6.7.min.js';
+          return next();
+        }
         if (!path?.startsWith(workbenchPreviewAssetRoot) || !['GET', 'HEAD'].includes(request.method)) return next();
         const file = path.slice(workbenchPreviewAssetRoot.length);
         const report = reportAssets.get(file);

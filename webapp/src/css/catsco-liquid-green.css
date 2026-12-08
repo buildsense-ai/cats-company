@@ -892,8 +892,8 @@ html[data-theme="liquid"][data-liquid-variant="green"] .catsco-download-modal .c
   }
 }
 
-.v3-message.is-self.has-file-only .v3-message-bubble,
-html[data-theme="liquid"][data-liquid-variant="green"] .v3-message.is-self.has-file-only .v3-message-bubble {
+.v3-message.is-self:is(.has-file-only, .has-image-layout) .v3-message-bubble,
+html[data-theme="liquid"][data-liquid-variant="green"] .v3-message.is-self:is(.has-file-only, .has-image-layout) .v3-message-bubble {
   padding: 0;
   border: 0;
   border-radius: 0;

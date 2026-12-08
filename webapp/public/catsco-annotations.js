@@ -789,9 +789,15 @@
     style.id = 'catsco-annotation-style';
     style.textContent = [
       '.catsco-annotation-select-surface{touch-action:none!important;}',
+      '.catsco-annotation-select-surface,.catsco-annotation-select-surface *{cursor:crosshair!important;user-select:none!important;}',
+      '.catsco-annotation-select-surface iframe{pointer-events:none!important;}',
       '.catsco-annotation-overlay{position:fixed;inset:0;z-index:2147483646;pointer-events:none;}',
       '.catsco-annotation-highlight{position:fixed;pointer-events:none;border:2px solid #6366f1;',
       'background:rgba(99,102,241,0.15);border-radius:3px;z-index:2147483647;}',
+      '.catsco-annotation-select-surface .catsco-annotation-highlight{box-sizing:border-box;',
+      'border-color:#16836d;background:transparent;border-radius:2px;}',
+      '@media (prefers-color-scheme:dark){.catsco-annotation-select-surface .catsco-annotation-highlight{border-color:#29bc95;}}',
+      '.catsco-annotation-select-surface .catsco-annotation-highlight[data-dragging]{background:rgba(41,188,149,0.08);}',
       '.catsco-annotation-region{position:fixed;pointer-events:none;border:2px dashed #6366f1;',
       'background:rgba(99,102,241,0.12);z-index:2147483647;}',
       '.catsco-annotation-badge{position:fixed;top:8px;left:50%;transform:translateX(-50%);',
@@ -824,12 +830,13 @@
       highlight: highlight,
       badge: badge,
       overlay: overlay,
-      setHighlight(rect) {
+      setHighlight(rect, dragging = false) {
         if (!rect) {
           highlight.style.display = 'none';
           return;
         }
         highlight.style.display = 'block';
+        highlight.toggleAttribute('data-dragging', dragging);
         highlight.style.left = rect.left + 'px';
         highlight.style.top = rect.top + 'px';
         highlight.style.width = rect.width + 'px';
@@ -1167,7 +1174,7 @@
     }
 
     var modeHints = {
-      select: '点击元素或拖拽框选，然后在旁边填写批注；Esc 退出',
+      select: '', // The host toolbar presents the instruction for this mode.
       element: '元素标注：点击要标注的元素',
       text: '文本标注：选中要标注的文本',
       region: '区域标注：拖拽框选一个区域',
@@ -1266,7 +1273,6 @@
         state.selectGesture.pointerTarget = mousePointer.target;
         try { mousePointer.target.setPointerCapture?.(mousePointer.id); } catch (error) { /* pointer already released */ }
       }
-      activeOverlay().setBadge(modeHints.select);
     }
 
     function onSelectMove(event) {
@@ -1277,7 +1283,7 @@
       activeOverlay().setHighlight({
         left: Math.min(gesture.startX, event.clientX), top: Math.min(gesture.startY, event.clientY),
         width: Math.abs(event.clientX - gesture.startX), height: Math.abs(event.clientY - gesture.startY),
-      });
+      }, true);
     }
 
     function onSelectEnd(event) {
@@ -1354,8 +1360,19 @@
         state.lastElement = null;
         return;
       }
+      var bounds = element.getBoundingClientRect();
+      if (state.mode === 'select') {
+        var visible = normalizedViewportRect(bounds);
+        // Hover is a preview for a single target. Large layout surfaces are
+        // better marked with an explicit drag and should not frame the app.
+        if (!visible || visible.width * visible.height >= 0.65) {
+          state.lastElement = null;
+          state.overlay.setHighlight(null);
+          return;
+        }
+      }
       state.lastElement = element;
-      state.overlay.setHighlight(element.getBoundingClientRect());
+      state.overlay.setHighlight(bounds);
     }
 
     function onClick(event) {

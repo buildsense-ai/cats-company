@@ -178,7 +178,8 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message.is-peer
   margin-top: 4px;
 }
 
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message.is-self:not(.has-file-only) .v3-message-bubble {
+html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message.is-self:not(.has-file-only, .has-image-layout) .v3-message-bubble,
+html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message.is-self .v3-image-caption {
   border-color: rgba(97, 110, 148, 0.12);
   border-radius: 16px;
   background: rgba(233, 238, 249, 0.96);

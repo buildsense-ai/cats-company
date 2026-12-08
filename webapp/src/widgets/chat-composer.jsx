@@ -108,6 +108,7 @@ export default function ChatComposer({
   onPaste,
   textareaProps = {},
   onAttachmentToggle,
+  attachmentPickerVisible = true,
   attachmentOpen = false,
   attachmentDisabled = false,
   attachmentMenu,
@@ -121,6 +122,7 @@ export default function ChatComposer({
   sendLabel,
   sendAriaLabel,
   sendPending = false,
+  showKeyboardHint = true,
   hasPendingContext = false,
   sendDisabled = false,
   stop = false,
@@ -822,7 +824,7 @@ export default function ChatComposer({
           </div>
         )}
         <div className={`v3-composer-row${stop ? ' has-stop' : (hasComposerContent ? ' has-content' : ' is-empty')}${sendLabel ? ' has-labeled-send' : ''}`}>
-          <div ref={attachmentPickerRef} className="v3-attachment-picker">
+          {attachmentPickerVisible && <div ref={attachmentPickerRef} className="v3-attachment-picker">
             <button
               className="v3-tool v3-composer-plus"
               onClick={onAttachmentToggle}
@@ -835,7 +837,7 @@ export default function ChatComposer({
               <Plus size={20} />
             </button>
             {attachmentMenu}
-          </div>
+          </div>}
 
           <textarea
             {...textareaProps}
@@ -941,13 +943,13 @@ export default function ChatComposer({
           </button>
         </div>
       </div>
-      <div
+      {(showKeyboardHint || voiceFeedbackText || stopPending) && <div
         className={`v3-composer-hint${voiceFeedbackTone ? ` ${voiceFeedbackTone}` : ''}`}
         aria-hidden={voiceNotice && !stopPending ? 'true' : undefined}
         role={stopPending ? 'status' : undefined}
       >
         {stopPending ? '正在停止，请稍候…' : (voiceFeedbackText || CHAT_COMPOSER_HINT)}
-      </div>
+      </div>}
       {voiceHoldActive && (
         <div
           className={`v3-voice-hold-overlay${voiceHoldCancel ? ' is-cancelling' : ''}`}

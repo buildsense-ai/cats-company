@@ -1744,6 +1744,8 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   if (!replyPending && !hasText && richBlocks.length === 0 && workingBlocks.length === 0 && !workingAnnotationDoc && !fileAnnotationDoc) return null;
 
   const hasQuote = Boolean(replyMessage || Number(message.reply_to) > 0);
+  const hasImageLayout = isSelf && !fileAnnotationDoc && !workingAnnotationDoc
+    && (parsed?.type === 'image' || (richBlocks.length > 0 && richBlocks.every(block => block.type === 'image')));
   const isAgentReplyStreaming = senderIsBot && !isSelf && !workingOnly && Boolean(message._streaming) && !message._stopped;
   const reserveReplyStatus = isAgentReplyStreaming && !isConsecutive && !hasQuote
     && workingBlocks.length === 0 && !isConversationProcessMessage(message);
@@ -1782,7 +1784,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
 
   return (
     <div
-      className={`v3-message ${isSelf ? 'is-self' : 'is-peer'} ${senderIsBot ? 'is-agent' : ''} ${isConsecutive ? 'grouped' : ''}${hasFileOnly ? ' has-file-only' : ''}${artifactsFirst ? ' artifacts-first' : ''}${isWorking ? ' is-working' : ''}${workingProcessComplete && !message._stopped ? ' is-complete' : ''}`}
+      className={`v3-message ${isSelf ? 'is-self' : 'is-peer'} ${senderIsBot ? 'is-agent' : ''} ${isConsecutive ? 'grouped' : ''}${hasFileOnly ? ' has-file-only' : ''}${hasImageLayout ? ' has-image-layout' : ''}${artifactsFirst ? ' artifacts-first' : ''}${isWorking ? ' is-working' : ''}${workingProcessComplete && !message._stopped ? ' is-complete' : ''}`}
       data-conversation-question={questionAnchorKey || undefined}
     >
       {!isSelf && (
@@ -1833,7 +1835,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                   }).filter(Boolean)}
                 </FileAnnotationCard>
               )}
-              {hasArtifactFirstSummary ? (
+              {hasArtifactFirstSummary && !hasImageLayout ? (
                 <>
                   <div className="v3-message-deliverables" data-message-part="artifacts">
                     {regularRichBlocks.map((block, index) => (
@@ -1855,7 +1857,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                 </>
               ) : (
                 <>
-                  {artifactsFirst && regularRichBlocks.map((block, index) => (
+                  {(artifactsFirst || hasImageLayout) && regularRichBlocks.map((block, index) => (
                     <RichContent
                       key={`${block.type}-${index}`}
                       content={block}
@@ -1866,7 +1868,9 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                       imageId={imageGalleryItemId(message, block.__imageBlockIndex ?? index, block?.payload)}
                     />
                   ))}
-                  {hasText && !parsed ? (
+                  {hasImageLayout && hasText && !parsed ? (
+                    <div className="v3-image-caption">{renderedMessageText}</div>
+                  ) : hasText && !parsed ? (
                     <LiquidReplySurface enabled={liquidConversation} streaming={softStream} contentKey={renderedTextContent}>
                       {renderedMessageText}
                       {showStreamingCursor && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
@@ -1877,7 +1881,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                       {showStreamingCursor && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
                     </>
                   )}
-                  {!artifactsFirst && regularRichBlocks.map((block, index) => (
+                  {!artifactsFirst && !hasImageLayout && regularRichBlocks.map((block, index) => (
                     <RichContent
                       key={`${block.type}-${index}`}
                       content={block}
@@ -2586,10 +2590,10 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
     setExpanded(true);
   };
   const annotateAction = onPreviewFile && payload.url ? (
-    <button className="v3-artifact-action v3-file-annotate-action" type="button"
+    <button className="v3-file-annotate-action oc-rich-image-annotate" type="button"
       aria-label={`批注图片 ${payload.name || ''}`.trim()}
       onClick={(event) => { event.stopPropagation(); onPreviewFile(payload, 'image', true); }}>
-      <Pencil size={15} /><span>批注</span>
+      <Pencil size={14} aria-hidden="true" /><span>批注</span>
     </button>
   ) : null;
 
@@ -2633,7 +2637,7 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
     document.body,
   ) : null;
   return (
-    <div className={evidenceLabel ? 'v3-file-annotation-evidence-item' : 'oc-rich-image'}>
+    <div className={evidenceLabel ? 'v3-file-annotation-evidence-item' : 'oc-rich-image oc-rich-image-attachment'}>
       <button
         aria-label={evidenceLabel ? `预览${evidenceLabel}` : `预览图片 ${payload.name || ''}`.trim()}
         className={evidenceLabel ? 'v3-file-annotation-evidence-button' : 'oc-rich-image-trigger'}

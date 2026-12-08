@@ -463,6 +463,7 @@ function TinodeWebApp({ location }) {
     current: libraryTabKey && readStorageValue(libraryTabKey) === 'skillhub' ? 'skillhub' : 'apps',
   }), [libraryTabKey]);
   const appsViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
+  const appReviewDrafts = useMemo(() => new Map(), [user?.uid]);
   const skillHubViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
   const openLibraryTab = (tab, agent = null) => {
     lastLibraryTabRef.current = tab;
@@ -2289,7 +2290,7 @@ function TinodeWebApp({ location }) {
                   hidden={activeView !== 'apps'} data-loading-region="">
                   {activeView === 'apps' && (
                     <Suspense fallback={<SecondaryViewLoading kind="apps" label="正在读取应用" />}>
-                      <AppsView key={user?.uid} user={user} viewStateRef={appsViewStateRef}
+                      <AppsView key={user?.uid} user={user} viewStateRef={appsViewStateRef} reviewDrafts={appReviewDrafts}
                         headerControlsContainer={libraryHeaderControls} embedded />
                     </Suspense>
                   )}
