@@ -21,7 +21,7 @@ import { normalizeArtifactOpenBinding } from './gateway-annotations';
 const OPEN_BINDINGS_MAX = 64;
 const TOPIC_LAST_SEQ_MAX = 100;
 
-function pruneOpenBindings(map) {
+function pruneOpenBindings(map, revoke) {
   const now = Date.now();
   for (const [ref, owned] of map) {
     if (owned?.expiresAt && owned.expiresAt <= now) {
@@ -29,7 +29,13 @@ function pruneOpenBindings(map) {
     }
   }
   while (map.size > OPEN_BINDINGS_MAX) {
-    map.delete(map.keys().next().value);
+    const oldestRef = map.keys().next().value;
+    if (oldestRef === undefined) break;
+    if (typeof revoke === 'function') {
+      void revoke(oldestRef).catch(() => {});
+    } else {
+      map.delete(oldestRef);
+    }
   }
 }
 
@@ -1303,7 +1309,7 @@ export const api = {
         revision,
         ...(Number.isFinite(parsedExpiresAt) ? { expiresAt: parsedExpiresAt } : {}),
       });
-      pruneOpenBindings(artifactOpenBindings);
+      pruneOpenBindings(artifactOpenBindings, revokeArtifactOpenBinding);
       if (!isCurrentAuthSession(token, revision)) {
         void revokeArtifactOpenBinding(binding.open_ref).catch(() => {});
         throw new Error('登录状态已变化，请重新打开应用');
@@ -1355,7 +1361,7 @@ export const api = {
       && Number.isFinite(Date.parse(binding.expires_at)) && Date.parse(binding.expires_at) > Date.now();
     if (!valid) throw new Error('文件会话绑定无效，请在原会话重新打开文件');
     fileOpenBindings.set(binding.open_ref, { token, revision, expiresAt: Date.parse(binding.expires_at) });
-    pruneOpenBindings(fileOpenBindings);
+    pruneOpenBindings(fileOpenBindings, revokeFileAnnotationBinding);
     if (!isCurrentAuthSession(token, revision)) {
       void revokeFileAnnotationBinding(binding.open_ref).catch(() => {});
       throw new Error('登录状态已变化，请重新打开文件');

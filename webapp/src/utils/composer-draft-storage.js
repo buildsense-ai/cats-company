@@ -259,15 +259,6 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
     });
   };
 
-  const MAX_STORED_TOPIC_DRAFTS = 40;
-  const setBoundedDraft = (map, key, value) => {
-    map.delete(key);
-    map.set(key, value);
-    while (map.size > MAX_STORED_TOPIC_DRAFTS) {
-      map.delete(map.keys().next().value);
-    }
-  };
-
   const draftStore = {
     // Maps remain exposed for read-only compatibility with older consumers.
     inputDrafts,
@@ -299,7 +290,7 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
       }
       const normalizedKey = normalizeDraftKey(key);
       if (!normalizedKey || closed) return;
-      if (typeof value === 'string' && value) setBoundedDraft(inputDrafts, normalizedKey, value);
+      if (typeof value === 'string' && value) inputDrafts.set(normalizedKey, value);
       else inputDrafts.delete(normalizedKey);
       notify(normalizedKey);
     },
@@ -316,7 +307,7 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
       const normalizedKey = normalizeDraftKey(key);
       if (!normalizedKey || closed) return;
       if (Array.isArray(value) && value.length > 0) {
-        setBoundedDraft(structuredMentionDrafts, normalizedKey, [...value]);
+        structuredMentionDrafts.set(normalizedKey, [...value]);
       } else {
         structuredMentionDrafts.delete(normalizedKey);
       }
@@ -335,7 +326,7 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
       const normalizedKey = normalizeDraftKey(key);
       if (!normalizedKey || closed) return;
       if (Array.isArray(value) && value.length > 0) {
-        setBoundedDraft(attachmentDrafts, normalizedKey, [...value]);
+        attachmentDrafts.set(normalizedKey, [...value]);
       } else {
         attachmentDrafts.delete(normalizedKey);
       }
@@ -354,7 +345,7 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
       const normalizedKey = normalizeDraftKey(key);
       if (!normalizedKey || closed) return;
       const normalizedValue = normalizePhoneUploadSession(value);
-      if (normalizedValue) setBoundedDraft(phoneUploadSessions, normalizedKey, normalizedValue);
+      if (normalizedValue) phoneUploadSessions.set(normalizedKey, normalizedValue);
       else phoneUploadSessions.delete(normalizedKey);
       notify(normalizedKey);
     },
@@ -370,7 +361,7 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
       const normalizedKey = normalizeDraftKey(key);
       if (!normalizedKey || closed) return;
       const normalizedValue = normalizeTaskContext(value);
-      if (normalizedValue) setBoundedDraft(taskContextDrafts, normalizedKey, normalizedValue);
+      if (normalizedValue) taskContextDrafts.set(normalizedKey, normalizedValue);
       else taskContextDrafts.delete(normalizedKey);
       notify(normalizedKey);
     },
@@ -605,23 +596,13 @@ export function readComposerDraftRevision(store, key) {
   return revisionMapFor(revisionStoreFor(store))?.get(normalizedKey) || 0;
 }
 
-const MAX_REVISION_ENTRIES = 100;
-
-function setBoundedMapValue(map, key, value) {
-  map.delete(key);
-  map.set(key, value);
-  while (map.size > MAX_REVISION_ENTRIES) {
-    map.delete(map.keys().next().value);
-  }
-}
-
 export function invalidateComposerDraftRevision(store, key) {
   const normalizedKey = normalizeDraftKey(key);
   if (!normalizedKey) return 0;
   const revisions = revisionMapFor(revisionStoreFor(store));
   if (!revisions) return 0;
   const nextRevision = (revisions.get(normalizedKey) || 0) + 1;
-  setBoundedMapValue(revisions, normalizedKey, nextRevision);
+  revisions.set(normalizedKey, nextRevision);
   return nextRevision;
 }
 
@@ -648,7 +629,7 @@ export function markComposerDraftMutation(store, key) {
   const mutations = mutationMapFor(mutationStoreFor(store));
   if (!mutations) return 0;
   const nextMutation = (mutations.get(normalizedKey) || 0) + 1;
-  setBoundedMapValue(mutations, normalizedKey, nextMutation);
+  mutations.set(normalizedKey, nextMutation);
   return nextMutation;
 }
 

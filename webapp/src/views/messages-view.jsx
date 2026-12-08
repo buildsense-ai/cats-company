@@ -910,8 +910,8 @@ function cacheHistoryPage(cache, key, entry) {
       ...entry,
       messages: trimmed,
       hasMore: true,
-      historyOffset: trimmed.length,
-      ...(oldestID > 0 ? { historyBeforeID: oldestID } : {}),
+      offset: trimmed.length,
+      ...(oldestID > 0 ? { nextBeforeID: oldestID } : {}),
     };
   }
   cache.delete(key);
@@ -1054,6 +1054,27 @@ export default function MessagesView({
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([]);
   const liveTrimBlockedRef = useRef(false);
+  useEffect(() => {
+    if (
+      messages.length <= LIVE_MESSAGES_MAX
+      || !stickToBottomRef.current
+      || liveTrimBlockedRef.current
+      || loadingOlderRef.current
+    ) {
+      return;
+    }
+    const trimmed = messages.slice(-LIVE_MESSAGES_TRIM_TARGET);
+    const oldestID = oldestHistoryMessageID(trimmed);
+    if (oldestID > 0) {
+      historyBeforeIDRef.current = oldestID;
+      historyOffsetRef.current = trimmed.length;
+      if (!hasMoreHistoryRef.current) {
+        hasMoreHistoryRef.current = true;
+        setHasMoreHistory(true);
+      }
+    }
+    setMessages(trimmed);
+  }, [messages, topic]);
   useEffect(() => {
     if (typeof document === 'undefined') return undefined;
     let idleTimer = null;
@@ -2416,6 +2437,10 @@ export default function MessagesView({
   }, [conversationFork.blocked, assertInlineAnnotationCurrent, cancelInlineAnnotation, feedback]);
 
   const gatewayAnnotationPanelStateSetter = useCallback((state) => {
+    if (state === null) {
+      gatewayAnnotationPanelStateRef.current = null;
+      return;
+    }
     if (!state || typeof state !== 'object') return;
     gatewayAnnotationPanelStateRef.current = state;
   }, []);
@@ -4026,34 +4051,13 @@ export default function MessagesView({
         }
 
         setMessages((prev) => {
-          const trimIfNeeded = (next) => {
-            if (
-              next.length <= LIVE_MESSAGES_MAX
-              || !stickToBottomRef.current
-              || liveTrimBlockedRef.current
-              || loadingOlderRef.current
-            ) {
-              return next;
-            }
-            const trimmed = next.slice(-LIVE_MESSAGES_TRIM_TARGET);
-            const oldestID = oldestHistoryMessageID(trimmed);
-            if (oldestID > 0) {
-              historyBeforeIDRef.current = oldestID;
-              historyOffsetRef.current = trimmed.length;
-              if (!hasMoreHistoryRef.current) {
-                hasMoreHistoryRef.current = true;
-                queueMicrotask(() => setHasMoreHistory((cur) => (cur ? cur : true)));
-              }
-            }
-            return trimmed;
-          };
           const streamId = getStreamId(serverMsg);
           if (streamId) {
             const streamIdx = prev.findIndex((m) => m._stream_id === streamId && sameUID(m.from_uid, fromUid));
             if (streamIdx !== -1) {
               const next = [...prev];
               next[streamIdx] = { ...serverMsg, _replyArrival: prev[streamIdx]._replyArrival || serverMsg._replyArrival };
-              return trimIfNeeded(mergeMessages([], next));
+              return mergeMessages([], next);
             }
           }
           // Deduplicate by seq ID
@@ -4061,14 +4065,14 @@ export default function MessagesView({
           if (existing) {
             if (!liquidConversation) return prev;
             // Replayed snapshots update the same record; retain its timeline timestamp.
-            return trimIfNeeded(mergeMessages(prev, [{ ...serverMsg, _replyArrival: existing._replyArrival, created_at: existing.created_at }]));
+            return mergeMessages(prev, [{ ...serverMsg, _replyArrival: existing._replyArrival, created_at: existing.created_at }]);
           }
           // If this is our own message echoed back, replace the optimistic entry
           if (sameUID(fromUid, user.uid)) {
             const mergedEcho = mergeOwnServerEcho(prev, serverMsg, user.uid);
-            if (mergedEcho) return trimIfNeeded(mergedEcho);
+            if (mergedEcho) return mergedEcho;
           }
-          return trimIfNeeded(mergeMessages(prev, [serverMsg]));
+          return mergeMessages(prev, [serverMsg]);
         });
         if (sameUID(fromUid, user.uid) && isFinalTextMessage(serverMsg)) {
           clearRuntimePlan();

@@ -2074,8 +2074,13 @@ export function chatMessagePropsEqual(prevProps, nextProps) {
 function messageMayContainImage(message) {
   if (!message) return false;
   if (message.type === 'image') return true;
-  if (Array.isArray(message._contentBlocks) && message._contentBlocks.length > 0) {
-    return message._contentBlocks.some((block) => block?.type === 'image');
+  if (Array.isArray(message.content_blocks) && message.content_blocks.length > 0) {
+    return message.content_blocks.some((block) => (
+      block?.type === 'image'
+      || block?.payload?.type === 'image'
+      || block?.type === 'file_annotations'
+      || Boolean(block?.screenshots?.length)
+    ));
   }
   const content = message.content;
   if (content && typeof content === 'object') {
@@ -2089,17 +2094,29 @@ function messageMayContainImage(message) {
   return false;
 }
 
+function stringHasHTTPURL(value) {
+  return typeof value === 'string' && (value.includes('http://') || value.includes('https://'));
+}
+
 function messageMayContainHTTPURL(message) {
   if (!message) return false;
   const content = message.content;
-  if (typeof content === 'string') {
-    return content.includes('http://') || content.includes('https://');
-  }
+  if (typeof content === 'string' && stringHasHTTPURL(content)) return true;
   if (content && typeof content === 'object') {
     if (typeof content.text === 'string') {
-      return content.text.includes('http://') || content.text.includes('https://');
+      if (stringHasHTTPURL(content.text)) return true;
+    } else {
+      return true;
     }
-    return true;
+  }
+  if (Array.isArray(message.content_blocks) && message.content_blocks.length > 0) {
+    return message.content_blocks.some((block) => (
+      stringHasHTTPURL(block?.text)
+      || stringHasHTTPURL(block?.content)
+      || stringHasHTTPURL(block?.url)
+      || stringHasHTTPURL(block?.payload?.url)
+      || stringHasHTTPURL(block?.payload?.text)
+    ));
   }
   return false;
 }
@@ -3072,16 +3089,20 @@ function VideoContent({ payload, onPreviewFile, activePreviewFile }) {
   const thumbVideoRef = useRef(null);
   const modalVideoRef = useRef(null);
 
-  useEffect(() => () => {
-    releaseMediaElement(thumbVideoRef.current);
-  }, []);
+  useEffect(() => {
+    const thumbVideo = thumbVideoRef.current;
+    return () => {
+      releaseMediaElement(thumbVideo);
+    };
+  }, [playbackFailed, src]);
 
   useEffect(() => {
     if (!previewOpen) return undefined;
+    const modalVideo = modalVideoRef.current;
     return () => {
-      releaseMediaElement(modalVideoRef.current);
+      releaseMediaElement(modalVideo);
     };
-  }, [previewOpen]);
+  }, [previewOpen, src]);
 
   if (!payload || !src || playbackFailed) {
     return (
@@ -3224,9 +3245,12 @@ function AudioContent({ payload, onPreviewFile, activePreviewFile }) {
 
   const audioRef = useRef(null);
 
-  useEffect(() => () => {
-    releaseMediaElement(audioRef.current);
-  }, []);
+  useEffect(() => {
+    const audioElement = audioRef.current;
+    return () => {
+      releaseMediaElement(audioElement);
+    };
+  }, [playbackFailed, src]);
 
   if (!payload || !src || playbackFailed) {
     return (
@@ -4234,7 +4258,7 @@ export function FilePreviewPanel({
 }
 
 function releaseMediaElement(element) {
-  if (!element) return;
+  if (!element || element.isConnected) return;
   try {
     element.pause?.();
   } catch {

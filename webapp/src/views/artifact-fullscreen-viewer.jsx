@@ -630,16 +630,7 @@ function ArtifactFullscreenSession({ params, gatewayFile = null }) {
       if (releasedRef.current) return;
       sendWSPageVisibility(document.visibilityState);
       sendWSPageFocus(document.visibilityState === 'visible' && document.hasFocus());
-      if (document.visibilityState === 'visible') {
-        recover(false);
-        if (readyRef.current && !releasedRef.current) {
-          taskHostRef.current?.resume();
-          runtimeHostRef.current?.resume();
-        }
-      } else {
-        taskHostRef.current?.suspend();
-        runtimeHostRef.current?.suspend();
-      }
+      if (document.visibilityState === 'visible') recover(false);
     };
     const handleFocus = () => {
       if (releasedRef.current) return;
