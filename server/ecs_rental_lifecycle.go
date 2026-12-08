@@ -23,10 +23,11 @@ const (
 	ecsBillInterval    = 5 * time.Minute
 	ecsTrafficInterval = time.Minute
 
-	ecsRecoveryReviewAfter   = 15 * time.Minute
-	ecsBillReviewAfter       = 24 * time.Hour
-	ecsReviewInterval        = 30 * time.Minute
-	ecsReleaseTrafficTimeout = 4 * time.Second
+	ecsRecoveryReviewAfter    = 15 * time.Minute
+	ecsBillReviewAfter        = 24 * time.Hour
+	ecsUndeliveredSettleAfter = 24 * time.Hour
+	ecsReviewInterval         = 30 * time.Minute
+	ecsReleaseTrafficTimeout  = 4 * time.Second
 )
 
 // Run keeps confirmed rentals moving independently of MCP clients. Work is
@@ -312,6 +313,12 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			if m.Cloud.ID != "" && (m.Cloud.HasAttachmentInventory(1+len(m.Spec.DataDisks)) || now.Sub(m.StartedAt) >= ecsProvisionTTL+time.Minute) {
 				m.State, m.NextCheck = "releasing", now
 				m.ReviewSince, m.ReviewReason = time.Time{}, ""
+			} else if rentalUndelivered(lookup) && now.Sub(m.StartedAt) >= ecsUndeliveredSettleAfter {
+				// The provider answered for both identities and nothing exists. Stop holding credits.
+				m.State, m.NextCheck, m.Billed, m.ChargedUnits = "done", now, true, 0
+				m.ReviewSince, m.ReviewReason = time.Time{}, ""
+				m.Problem = "等待期内始终未找到已开通资源，按未交付处理，预占积分已退还。"
+				recovery = lookup
 			} else if now.Sub(m.StartedAt) >= ecsRecoveryReviewAfter {
 				m.requireReview(now, "create_outcome_unconfirmed", "开通结果仍待复核，平台会继续查找并回收云资源。")
 				recovery = lookup
@@ -425,6 +432,13 @@ func (m *ecsRentalMachine) requireReview(now time.Time, reason, problem string) 
 type rentalLookupResult struct {
 	order string
 	name  string
+}
+
+// rentalUndelivered reports whether the provider conclusively answered that no
+// instance exists for either recorded identity. Any inconclusive lookup keeps
+// the rental open so credits are never refunded while a resource may exist.
+func rentalUndelivered(lookup rentalLookupResult) bool {
+	return lookup.name == "not_found" && (lookup.order == "not_found" || lookup.order == "not_attempted")
 }
 
 func rentalLookupOutcome(found ctyunrental.Machine, err error) string {
