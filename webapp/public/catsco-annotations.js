@@ -588,9 +588,13 @@
         budget -= 1;
         if (child.nodeType === 3 && visible && child.data.trim()) {
           range.selectNodeContents(child);
-          if (Array.from(range.getClientRects()).some(rect => (
-            Math.max(rect.left, textClip.left) < Math.min(rect.left + rect.width, textClip.right)
-            && Math.max(rect.top, textClip.top) < Math.min(rect.top + rect.height, textClip.bottom)
+          var rects = Array.from(range.getClientRects());
+          // A range may span several lines. Only quote the node if all of
+          // its text fits; intersection alone can leak a clipped suffix.
+          if (rects.length && rects.every(rect => (
+            rect.width > 0 && rect.height > 0
+            && rect.left >= textClip.left && rect.left + rect.width <= textClip.right
+            && rect.top >= textClip.top && rect.top + rect.height <= textClip.bottom
           ))) {
             text += (text ? ' ' : '') + child.data;
           }
