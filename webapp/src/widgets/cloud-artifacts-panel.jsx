@@ -1189,11 +1189,7 @@ export default function CloudArtifactsPanel({
       : tab === 'active' ? (legacyReturnTab === 'files' ? '返回文件' : '返回应用列表') : '';
   const startAnnotationTask = !topicId && Boolean(onStartAnnotation);
   const annotationLabel = startAnnotationTask ? '新建任务并标注' : '批注应用';
-  const annotationToolbarNote = blockedAnnotation || (annotationAccess?.allowed !== false && gatewayAnnotationCapabilityNote) || (
-    gatewayAnnotationMode === 'select' && !annotationCapture
-      ? '点击元素或拖动画框，随后在选区旁写评论。Esc 退出。'
-      : ''
-  );
+  const annotationToolbarNote = blockedAnnotation || (annotationAccess?.allowed !== false && gatewayAnnotationCapabilityNote);
   const filePageError = tab === 'files' && files.length > 0 && failedFilePageRef.current;
   const retryPending = loading || gatewayRefreshing;
   const recoveryNotice = error && (

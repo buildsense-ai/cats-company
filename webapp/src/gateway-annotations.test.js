@@ -139,6 +139,16 @@ describe('single select mode host validation', () => {
     host.dispose();
   });
 
+  it('ignores a full-app element from an older SDK but allows an explicitly dragged region', () => {
+    const { host, callbacks, target } = readySelect();
+    const large = { ...evidence, rect: { x: 0, y: 0.05, width: 1, height: 0.95 } };
+    target('element', { selection: { id: 'large-element', kind: 'element', target: { ...large, element_id: 'app-shell' } } });
+    expect(callbacks.onSelection).not.toHaveBeenCalled();
+    target('region', { selection: { id: 'large-region', kind: 'region', target: large } });
+    expect(callbacks.onSelection.mock.calls.map(([selection]) => selection.kind)).toEqual(['region']);
+    host.dispose();
+  });
+
   it('select requires bbox evidence and declared capability without relaxing historical normalizers', () => {
     const { host, callbacks, target } = readySelect(['element']);
     target('text');

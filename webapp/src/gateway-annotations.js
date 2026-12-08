@@ -628,6 +628,11 @@ export function createGatewayAnnotationHost({
       notify(onUnavailable, state.session.binding, 'bad-selection');
       return;
     }
+    if (mode === 'select' && selection.kind === 'element'
+      && selection.target.rect.width * selection.target.rect.height >= 0.65) {
+      setModeInternal(); // Clear the selection outline in older runtimes.
+      return;
+    }
     if (!state.ready.capabilities.includes(selection.kind)) {
       notify(onUnavailable, state.session.binding, 'capability-mismatch');
       return;
