@@ -537,31 +537,69 @@
     return clean;
   }
 
-  // elementTextSnippet collects the element's visible text while pruning
-  // every sensitive subtree along the way. textContent alone would include
-  // descendants like a hidden <span data-catsco-annotation-sensitive>, so
-  // the walk skips each sensitive subtree entirely (its text and anything
-  // nested inside it). deep=false keeps only direct text nodes: nested
-  // element text belongs to its own descriptor. The node budget fails
-  // closed the same way the text-selection coverage check does.
+  // These styles can suppress the entire subtree. Treat explicit clipping
+  // conservatively: a text range's layout rect does not account for a clip.
+  function hidesSnippetSubtree(element, style) {
+    return element.hasAttribute('hidden') || style.display === 'none' || style.opacity === '0'
+      || style.contentVisibility === 'hidden' || (style.clip && style.clip !== 'auto')
+      || (style.clipPath && style.clipPath !== 'none');
+  }
+
+  function snippetClip(element, style, clip) {
+    if (style.display === 'contents') return clip;
+    var clipX = ['hidden', 'clip', 'scroll', 'auto'].includes(style.overflowX || style.overflow);
+    var clipY = ['hidden', 'clip', 'scroll', 'auto'].includes(style.overflowY || style.overflow);
+    if (!clipX && !clipY) return clip;
+    var bounds = element.getBoundingClientRect();
+    var left = bounds.left + element.clientLeft;
+    var top = bounds.top + element.clientTop;
+    return {
+      left: clipX ? Math.max(clip.left, left) : clip.left,
+      right: clipX ? Math.min(clip.right, left + element.clientWidth) : clip.right,
+      top: clipY ? Math.max(clip.top, top) : clip.top,
+      bottom: clipY ? Math.min(clip.bottom, top + element.clientHeight) : clip.bottom,
+    };
+  }
+
+  // Read rendered DOM text while keeping sensitive subtrees out of both the
+  // label and neighbouring context. deep=false reads only direct text.
   var TEXT_WALK_BUDGET = 500;
   function elementTextSnippet(element, max, deep) {
-    if (!element || !element.childNodes) return '';
+    if (!element?.isConnected || isSensitiveSubtreeRoot(element)) return '';
+    var range = element.ownerDocument.createRange();
+    if (typeof range.getClientRects !== 'function') return '';
     var text = '';
     var budget = TEXT_WALK_BUDGET;
-    function walk(node) {
+    var clip = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+    for (var ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      if (--budget <= 0) return '';
+      var ancestorStyle = window.getComputedStyle(ancestor);
+      if (hidesSnippetSubtree(ancestor, ancestorStyle)) return '';
+      clip = snippetClip(ancestor, ancestorStyle, clip);
+    }
+    function walk(node, parentClip) {
+      var style = window.getComputedStyle(node);
+      if (hidesSnippetSubtree(node, style)) return;
+      var textClip = snippetClip(node, style, parentClip);
+      if (textClip.left >= textClip.right || textClip.top >= textClip.bottom) return;
+      // Descendants may explicitly override inherited visibility.
+      var visible = style.visibility !== 'hidden' && style.visibility !== 'collapse';
       for (var child = node.firstChild; child && budget > 0 && text.length <= max; child = child.nextSibling) {
         budget -= 1;
-        if (child.nodeType === 3) {
-          text += (text ? ' ' : '') + (child.textContent || '');
-          continue;
+        if (child.nodeType === 3 && visible && child.data.trim()) {
+          range.selectNodeContents(child);
+          if (Array.from(range.getClientRects()).some(rect => (
+            Math.max(rect.left, textClip.left) < Math.min(rect.left + rect.width, textClip.right)
+            && Math.max(rect.top, textClip.top) < Math.min(rect.top + rect.height, textClip.bottom)
+          ))) {
+            text += (text ? ' ' : '') + child.data;
+          }
+        } else if (deep && child.nodeType === 1 && !isSensitiveSubtreeRoot(child)) {
+          walk(child, textClip);
         }
-        if (child.nodeType !== 1) continue;
-        if (isSensitiveSubtreeRoot(child)) continue; // prune the whole subtree
-        if (deep) walk(child);
       }
     }
-    walk(element);
+    walk(element, clip);
     return clippedSnippet(text, max);
   }
 

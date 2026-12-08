@@ -85,6 +85,13 @@ beforeEach(() => {
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: 1000 });
   Object.defineProperty(window, 'scrollX', { configurable: true, value: 0 });
   Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+  // jsdom stores range boundaries but has no layout engine.
+  const createRange = document.createRange.bind(document);
+  vi.spyOn(document, 'createRange').mockImplementation(() => {
+    const range = createRange();
+    range.getClientRects = () => [{ left: 10, top: 10, width: 100, height: 20 }];
+    return range;
+  });
 });
 
 afterEach(() => {
@@ -845,6 +852,30 @@ describe('selector anchor correctness', () => {
     expect(selection.target.nearby_text).not.toContain('hidden-part');
     expect(selection.target.nearby_text).not.toContain('secret-token-1');
     expect(selection.target.nearby_text).not.toContain('s3cret');
+  });
+
+  it('omits hidden descendants and hidden neighbours from the label and context', () => {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = [
+      '<p hidden>hidden-sibling</p>',
+      '<button id="visible-context">导出 <span hidden>hidden-attribute</span>',
+      '<span style="display:none">hidden-display</span>',
+      '<span style="visibility:hidden">hidden-visibility</span>',
+      '<span style="opacity:0"><span>hidden-opacity</span></span>',
+      '<span style="content-visibility:hidden">hidden-content</span>',
+      '<span style="clip-path:inset(50%)">hidden-clip</span>',
+      '<span style="display:inline-block;height:0;overflow-y:hidden">hidden-overflow</span>',
+      '<span data-catsco-annotation-sensitive>secret-sibling</span>',
+      '<span>报表</span></button>',
+      '<p>导出说明<span style="display:none">hidden-neighbour-child</span></p>',
+    ].join('');
+    document.body.appendChild(wrap);
+
+    const { posted } = clickInElementMode(wrap.querySelector('#visible-context'));
+    const [message] = targetMessages(posted);
+    expect(message.selection.label).toBe('button "导出 报表"');
+    expect(message.selection.target.nearby_text).toBe('"导出 报表" [after: "导出说明"]');
+    expect(JSON.stringify(message)).not.toMatch(/hidden-|secret-sibling/);
   });
 
   it('link labels drop the query string and fragment that may carry tokens', () => {
