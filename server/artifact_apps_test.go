@@ -1002,6 +1002,97 @@ func TestArtifactAppsSecondBotOfTheSameOwnerListsAndUpdates(t *testing.T) {
 	}
 }
 
+// A conversation's sidebar lists what its Agent published, which is not the same
+// question as what the person behind the Agent owns: the person window stays the
+// answer for the Applications page and for app_open.
+func TestArtifactAppsPublisherViewSelectsOnlyThatAgentsApplications(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(
+		artifactApp{ID: "first-bot-a", Agent: "42", OwnerUID: "7", Title: "A"},
+		artifactApp{ID: "first-bot-b", Agent: "42", OwnerUID: "7", Title: "B"},
+		artifactApp{ID: "second-bot", Agent: "43", OwnerUID: "7", Title: "C"},
+		artifactApp{ID: "friend-bot", Agent: "44", OwnerUID: "9", Title: "D"},
+		// The row a publication without a recorded creator leaves behind: the
+		// gateway names the Agent, and nobody owns the entry.
+		artifactApp{ID: "orphan-bot", Agent: "42", OwnerUID: "42", Title: "E"},
+		// An Agent whose bot_config row is gone: it has no owner to resolve, and
+		// its applications are still the ones it published.
+		artifactApp{ID: "configless-bot", Agent: "45", OwnerUID: "7", Title: "F"},
+	)
+	db := newAppMetadataTestStore()
+	db.users[43] = &types.User{ID: 43, AccountType: types.AccountBot}
+	db.owners[43] = 7
+	db.items["orphan-bot"] = store.ArtifactAppMetadata{AppID: "orphan-bot", AgentUID: 42, OwnerUID: 42, Title: "E"}
+	// A friend's Agent: the caller may read what it published, not manage it.
+	db.users[44] = &types.User{ID: 44, AccountType: types.AccountBot}
+	db.owners[44] = 9
+	db.friendPairs[agentPairKey(7, 44)] = true
+	db.users[45] = &types.User{ID: 45, AccountType: types.AccountBot}
+	db.friendPairs[agentPairKey(7, 45)] = true
+	handler := gateway.handler()
+	handler.SetStore(db)
+
+	ids := func(uid int64, path string) (int, []string) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		handler.HandleApps(recorder, artifactAppsRequest(uid, http.MethodGet, path, ""))
+		var payload struct {
+			Apps []artifactApp `json:"apps"`
+		}
+		json.Unmarshal(recorder.Body.Bytes(), &payload)
+		got := make([]string, 0, len(payload.Apps))
+		for _, app := range payload.Apps {
+			got = append(got, app.ID)
+		}
+		return recorder.Code, got
+	}
+
+	// An entry nobody owns remains part of the Agent that published it: the
+	// conversation still lists it, which is the only place it can appear.
+	if code, got := ids(7, "/api/artifacts/apps?publisher=42"); code != http.StatusOK || strings.Join(got, ",") != "first-bot-a,first-bot-b,orphan-bot" {
+		t.Fatalf("publisher view = %d %v, want the first bot's applications", code, got)
+	}
+	unowned := httptest.NewRecorder()
+	handler.HandleApps(unowned, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps?publisher=42", ""))
+	var unownedView struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	json.Unmarshal(unowned.Body.Bytes(), &unownedView)
+	for _, app := range unownedView.Apps {
+		if app.ID == "orphan-bot" && app.CanManage {
+			t.Fatalf("an entry nobody owns became manageable: %+v", app)
+		}
+	}
+	// The person's own catalogue is unchanged: it is what the Applications page
+	// asks for, and it spans both bots.
+	if code, got := ids(7, "/api/artifacts/apps"); code != http.StatusOK || len(got) != 4 {
+		t.Fatalf("person catalogue = %d %v, want every entry of theirs", code, got)
+	}
+	// A friend's Agent shows what it published, and those entries stay theirs to
+	// manage: the caller sees the card, not the edit action.
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps?publisher=44", ""))
+	var friendView struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	json.Unmarshal(recorder.Body.Bytes(), &friendView)
+	if recorder.Code != http.StatusOK || len(friendView.Apps) != 1 || friendView.Apps[0].ID != "friend-bot" {
+		t.Fatalf("friend publisher view = %d %+v, want the friend's application", recorder.Code, friendView.Apps)
+	}
+	if friendView.Apps[0].CanManage {
+		t.Fatalf("a friend's application became manageable: %+v", friendView.Apps[0])
+	}
+	// An Agent whose bot_config row is gone has no owner to resolve; the list
+	// must still answer with what it published.
+	if code, got := ids(7, "/api/artifacts/apps?publisher=45"); code != http.StatusOK || strings.Join(got, ",") != "configless-bot" {
+		t.Fatalf("configless publisher view = %d %v, want its application", code, got)
+	}
+	// Selecting another account's Agent is refused, the same as the agent window.
+	if code, _ := ids(99, "/api/artifacts/apps?publisher=42"); code != http.StatusForbidden {
+		t.Fatalf("stranger publisher view = %d, want 403", code)
+	}
+}
+
 // §12.1 3: another person can neither see nor change the artifact.
 func TestArtifactAppsOtherOwnerCannotListUpdateOrDelete(t *testing.T) {
 	gateway := newArtifactAppsGateway(t)

@@ -42,15 +42,15 @@ describe('shared app list transport', () => {
     expect(options.headers.Authorization).toBe('Bearer test-token');
   });
 
-  test('the catalogue is owner-scoped unless the caller asks for one Agent window', async () => {
-    // Artifact ownership moved from the bot to the user, so the sidebar (and
-    // every other caller) must get the caller's own artifacts in any bot's
-    // conversation. Forwarding the conversation's agent would re-introduce the
-    // per-bot window this change removed.
+  test('the catalogue is owner-scoped unless the caller asks for an Agent view', async () => {
+    // Ownership rests with the person, so the default answer is that person's
+    // whole catalogue. The conversation's sidebar asks for its Agent's
+    // publications with gentCatalog, and that is a different list: a person
+    // with two bots publishes into both.
     //
-    // The Applications page, a message card and an app_open do need one person's
-    // window, because they name an application that person published. They ask
-    // for it explicitly rather than getting it by default.
+    // The Applications page, a message card and an app_open need one person's
+    // window instead, because they name an application that person published.
+    // They ask for it explicitly rather than getting it by default.
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [{ id: 'demo' }] }) });
     vi.stubGlobal('fetch', fetchMock);
     const { api, setToken } = await import('./api');
@@ -76,9 +76,14 @@ describe('shared app list transport', () => {
     setToken('test-token');
     await expect(api.listArtifactApps(44, { names: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
     await expect(api.listArtifactApps(44, { agentWindow: true, names: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    // The sidebar's view: the Agent's own publications, still labelled.
+    await expect(api.listArtifactApps(44, { agentCatalog: true, names: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
+    await expect(api.listArtifactApps('', { agentCatalog: true })).resolves.toEqual({ apps: [{ id: 'demo' }] });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/artifacts/apps?names=1',
       '/api/artifacts/apps?agent=44&names=1',
+      '/api/artifacts/apps?publisher=44&names=1',
+      '/api/artifacts/apps',
     ]);
   });
 

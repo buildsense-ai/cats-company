@@ -650,7 +650,7 @@ describe('CloudArtifactsPanel', () => {
     expect(item?.querySelector('.cloud-artifact-main')?.getAttribute('aria-label'))
       .toContain('由 设计助手 发布');
     // Names cost a user read per distinct uid; only the label view asks.
-    expect(api.listArtifactApps).toHaveBeenCalledWith(440, { names: true });
+    expect(api.listArtifactApps).toHaveBeenCalledWith(440, { names: true, agentCatalog: true });
   });
 
   test('loads conversation files without an Agent sender filter and opens the preview', async () => {
@@ -1278,7 +1278,7 @@ describe('CloudArtifactsPanel', () => {
       await Promise.resolve();
     });
 
-    expect(api.listArtifactApps).toHaveBeenCalledWith(440, { names: true });
+    expect(api.listArtifactApps).toHaveBeenCalledWith(440, { names: true, agentCatalog: true });
     expect(container.textContent).toContain('Saturday 演示应用');
     expect(container.textContent).toContain('ready');
 

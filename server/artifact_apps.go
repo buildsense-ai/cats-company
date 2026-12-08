@@ -386,11 +386,12 @@ func publisherUID(caller int64, existing artifactApp, found bool) int64 {
 }
 
 // handleList defaults to every application owned by the caller, whichever bot
-// published it. An explicit Agent stays available as a query window — it must be
-// the caller's own bot or an accepted friend — but it selects that person's
-// applications, not only the ones that one bot published, and their private ones
-// stay hidden. Filter here because the authenticated gateway catalog covers
-// every account.
+// published it. `publisher` is the conversation's view: the applications one
+// Agent published, which is what its sidebar shows. `agent` stays available as a
+// query window — it must be the caller's own bot or an accepted friend — but it
+// selects that person's applications, not only the ones that one bot published,
+// and their private ones stay hidden. Filter here because the authenticated
+// gateway catalog covers every account.
 func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	uid, ok := h.caller(w, r)
 	if !ok {
@@ -401,6 +402,32 @@ func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	targetOwner := owner
+	// The sidebar of a conversation lists what its Agent published, which is a
+	// narrower answer than the person behind the Agent owning the application.
+	// The Agent is still identified the same way as in the `agent` window, so a
+	// stranger's bot cannot be read through this parameter either.
+	publisher := int64(0)
+	if rawPublisher := strings.TrimSpace(r.URL.Query().Get("publisher")); rawPublisher != "" {
+		parsed, err := strconv.ParseInt(rawPublisher, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusBadRequest, value: "agent_invalid"})
+			return
+		}
+		if parsed != uid {
+			_, _, status, accessErr := accessibleAgentUser(h.db, uid, parsed)
+			if accessErr != nil || status != 0 {
+				if status == 0 {
+					status = http.StatusForbidden
+				}
+				writeArtifactAppsFailure(w, &artifactAppsFailure{status: status, value: "agent_forbidden"})
+				return
+			}
+		}
+		// The owner of the Agent is not resolved here: an Agent whose bot_config
+		// row is gone has none, and its applications are still the ones it
+		// published.
+		publisher = parsed
+	}
 	if rawAgent := strings.TrimSpace(r.URL.Query().Get("agent")); rawAgent != "" {
 		parsed, err := strconv.ParseInt(rawAgent, 10, 64)
 		if err != nil || parsed <= 0 {
@@ -423,35 +450,96 @@ func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	apps, failure := h.listApps(r.Context(), targetOwner)
-	if failure != nil {
-		writeArtifactAppsFailure(w, failure)
-		return
-	}
-	if owner != targetOwner {
-		// Querying somebody else's window must not expose their private
-		// artifacts, even as metadata: D5 makes private mean the owner alone,
-		// and the gateway only refuses the page, not the catalogue entry. A
-		// legacy entry has no visibility and is public, so "not private" — not
-		// "public" — is what is kept here.
-		visible := make([]artifactApp, 0, len(apps))
-		for _, app := range apps {
-			if app.Visibility == artifactAppVisibilityPrivate {
-				continue
-			}
-			visible = append(visible, app)
+	var apps []artifactApp
+	var failure *artifactAppsFailure
+	if publisher > 0 {
+		// The conversation's view is the Agent's publications, not the catalogue
+		// of the person behind it. The caller already passed the access check.
+		apps, failure = h.publisherCatalogue(r.Context(), uid, owner, publisher)
+		if failure != nil {
+			writeArtifactAppsFailure(w, failure)
+			return
 		}
-		apps = visible
-	}
-	if failure := h.decorateApps(r.Context(), uid, targetOwner, apps); failure != nil {
-		writeArtifactAppsFailure(w, failure)
-		return
+	} else {
+		apps, failure = h.listApps(r.Context(), targetOwner)
+		if failure != nil {
+			writeArtifactAppsFailure(w, failure)
+			return
+		}
+		if owner != targetOwner {
+			// Querying somebody else's window must not expose their private
+			// artifacts, even as metadata: D5 makes private mean the owner alone,
+			// and the gateway only refuses the page, not the catalogue entry. A
+			// legacy entry has no visibility and is public, so "not private" — not
+			// "public" — is what is kept here.
+			visible := make([]artifactApp, 0, len(apps))
+			for _, app := range apps {
+				if app.Visibility == artifactAppVisibilityPrivate {
+					continue
+				}
+				visible = append(visible, app)
+			}
+			apps = visible
+		}
+		if failure := h.decorateApps(r.Context(), uid, targetOwner, apps); failure != nil {
+			writeArtifactAppsFailure(w, failure)
+			return
+		}
 	}
 	if artifactAppsWantsNames(r) {
 		h.decorateAppNames(r.Context(), apps)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+}
+
+// publisherCatalogue answers one Agent's applications for the caller. The
+// entries the caller owns come first, and are manageable. A public entry somebody
+// else owns is still something this Agent published — an ownerless Agent's
+// earlier entries belong to nobody, and a friend's Agent publishes for the friend
+// — so it is listed without management rights, which is what the sidebar always
+// showed. A private entry stays with its owner.
+func (h *ArtifactAppsHandler) publisherCatalogue(ctx context.Context, caller, owner, publisher int64) ([]artifactApp, *artifactAppsFailure) {
+	entries, failure := h.catalogue(ctx)
+	if failure != nil {
+		return nil, failure
+	}
+	own := make([]artifactApp, 0, len(entries))
+	others := make(map[int64][]artifactApp)
+	order := make([]int64, 0, 2)
+	for _, entry := range entries {
+		if agentUID, err := strconv.ParseInt(strings.TrimSpace(entry.app.Agent), 10, 64); err != nil || agentUID != publisher {
+			continue
+		}
+		if entry.owner == owner {
+			own = append(own, entry.app)
+			continue
+		}
+		if entry.app.Visibility == artifactAppVisibilityPrivate {
+			continue
+		}
+		if _, seen := others[entry.owner]; !seen {
+			order = append(order, entry.owner)
+		}
+		others[entry.owner] = append(others[entry.owner], entry.app)
+	}
+	apps := make([]artifactApp, 0, len(own))
+	if len(own) > 0 {
+		// Management follows the person who owns the entry, so the caller's own
+		// entries are decorated as theirs.
+		if failure := h.decorateApps(ctx, caller, owner, own); failure != nil {
+			return nil, failure
+		}
+		apps = append(apps, own...)
+	}
+	for _, otherOwner := range order {
+		group := others[otherOwner]
+		if failure := h.decorateApps(ctx, caller, otherOwner, group); failure != nil {
+			return nil, failure
+		}
+		apps = append(apps, group...)
+	}
+	return apps, nil
 }
 
 func (h *ArtifactAppsHandler) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -833,10 +921,33 @@ func (h *ArtifactAppsHandler) recordedApp(ctx context.Context, appID string) (ar
 	return record, ok, nil
 }
 
+// ownedArtifactApp is one catalogue entry with the owner it resolves to. The
+// ownership has to survive the read: a list filtered here cannot answer "whose
+// entries did this Agent publish" as well as "which of them are mine".
+type ownedArtifactApp struct {
+	app   artifactApp
+	owner int64
+}
+
 // listApps reads every registered application and keeps the owner's. A malformed
 // or oversized answer is treated as a gateway failure: an empty list here would
 // otherwise read as "you have no applications".
 func (h *ArtifactAppsHandler) listApps(ctx context.Context, owner int64) ([]artifactApp, *artifactAppsFailure) {
+	entries, failure := h.catalogue(ctx)
+	if failure != nil {
+		return nil, failure
+	}
+	apps := make([]artifactApp, 0, len(entries))
+	for _, entry := range entries {
+		if entry.owner == owner {
+			apps = append(apps, entry.app)
+		}
+	}
+	return apps, nil
+}
+
+// catalogue reads every registered application with the person it belongs to.
+func (h *ArtifactAppsHandler) catalogue(ctx context.Context) ([]ownedArtifactApp, *artifactAppsFailure) {
 	_, body, failure := h.call(ctx, http.MethodGet, artifactAppsGatewayPath, nil)
 	if failure != nil {
 		return nil, failure
@@ -865,7 +976,7 @@ func (h *ArtifactAppsHandler) listApps(ctx context.Context, owner int64) ([]arti
 		return nil, appMetadataFailure()
 	}
 	cache := &appOwnerCache{recorded: recorded, publishers: make(map[int64]int64, len(recorded))}
-	apps := make([]artifactApp, 0, len(payload.Apps))
+	entries := make([]ownedArtifactApp, 0, len(payload.Apps))
 	for _, app := range payload.Apps {
 		entryOwner, err := h.appOwnerFrom(ctx, app, cache)
 		if err != nil {
@@ -881,12 +992,9 @@ func (h *ArtifactAppsHandler) listApps(ctx context.Context, owner int64) ([]arti
 			}
 			continue
 		}
-		if entryOwner != owner {
-			continue
-		}
-		apps = append(apps, app)
+		entries = append(entries, ownedArtifactApp{app: app, owner: entryOwner})
 	}
-	return apps, nil
+	return entries, nil
 }
 
 // ownedApp resolves one of the owner's applications. Ownership is decided by the

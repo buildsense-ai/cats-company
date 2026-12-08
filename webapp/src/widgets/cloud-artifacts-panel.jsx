@@ -463,15 +463,15 @@ export default function CloudArtifactsPanel({
         return;
       }
       if (tab === 'gateway') {
-        // The production catalogue is owner-scoped, so the same list appears in
-        // every bot conversation; the Agent stays passed only because the
-        // development public fallback is narrowed by the publishing bot, which
-        // has no notion of the signed-in user.
+        // The sidebar lists the conversation's Agent catalogue: the
+        // applications that Agent published. The entry still belongs to the
+        // person behind the Agent, so management follows the person while the
+        // list follows the conversation.
         //
         // `names` labels each card with the Agent that published it and the
         // person who asked for it: the catalogue belongs to the person, but the
         // application does not therefore come from the conversation's Agent.
-        const result = await api.listArtifactApps(agentUid, { names: true });
+        const result = await api.listArtifactApps(agentUid, { names: true, agentCatalog: true });
         if (!isCurrentRequest()) return;
         if (retry) clearError();
         setGatewayApps(Array.isArray(result?.apps) ? result.apps : []);

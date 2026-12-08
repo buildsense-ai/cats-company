@@ -65,6 +65,10 @@ and writes the row the first attempt never got to write.
 
 `GET /api/artifacts/apps` lists the caller's own applications, whoever published
 them, and merges gateway app addresses with persistent platform metadata.
+`?publisher=<uid>` selects the conversation's view: the applications that one
+Agent published. The sidebar asks for it, so a conversation lists what its Agent
+produced rather than everything the person owns; ownership is unchanged, and a
+private entry of the caller's own catalogue is still listed there.
 `?agent=<uid>` is a query window rather than the default scope: it must be the
 caller's own bot or an accepted friend, and it then selects that person's
 applications, not only the ones that one bot published. Private entries are
