@@ -635,22 +635,30 @@ func artifactOwnerFor(db store.Store, uid int64) (int64, error) {
 // appOwner resolves who one gateway application belongs to. An entry registered
 // after ownership moved to people carries owner_uid and needs no lookup. An older
 // entry has none and takes the ownership the platform recorded when it was
-// published, which is the value the metadata backfill wrote; only when that was
-// never recorded does it fall back to the publisher's current owner. When no
-// field establishes an owner the answer is an error, never a default: ownership
-// is what permissions compare.
+// published, which is the value the metadata backfill wrote. When that was never
+// recorded, the publisher's current owner answers; and when the publisher has no
+// human behind it, the account that asked for the publication does, because it is
+// the only person the record names. When nothing establishes an owner the answer
+// is an error, never a default: ownership is what permissions compare.
 func (h *ArtifactAppsHandler) appOwner(ctx context.Context, app artifactApp) (int64, error) {
 	return h.appOwnerFrom(ctx, app, nil)
 }
 
-// appOwnerCache is the per-call state of one catalogue read: the ownership the
-// platform recorded for its legacy entries, and the publisher fallback memo.
-// Keying the fallback by first publisher makes it cost one GetUser/GetBotOwner
-// pair per distinct publisher. Both maps are deliberately call-scoped: a cache
-// that survived the request would keep answering with an owner an operator has
-// since corrected in the database.
+// artifactAppRecord is what the platform recorded for one application when it was
+// published. Zero means the column was never written.
+type artifactAppRecord struct {
+	OwnerUID   int64
+	CreatorUID int64
+}
+
+// appOwnerCache is the per-call state of one catalogue read: what the platform
+// recorded for its legacy entries, and the publisher fallback memo. Keying the
+// fallback by first publisher makes it cost one GetUser/GetBotOwner pair per
+// distinct publisher. Both are deliberately call-scoped: a cache that survived
+// the request would keep answering with an owner an operator has since corrected
+// in the database.
 type appOwnerCache struct {
-	recorded   map[string]int64
+	recorded   map[string]artifactAppRecord
 	publishers map[int64]int64
 }
 
@@ -673,19 +681,47 @@ func (h *ArtifactAppsHandler) appOwnerFrom(ctx context.Context, app artifactApp,
 	// re-pointed — and what keeps a deleted bot's artifacts manageable by the
 	// rest of the owner's bots (§9.8). A deployment with no metadata store, or a
 	// row the backfill left unset, falls through to the publisher's current owner.
+	recorded, hasRecord := artifactAppRecord{}, false
 	if cache != nil {
-		if owner, ok := cache.recorded[app.ID]; ok {
-			return owner, nil
+		recorded, hasRecord = cache.recorded[app.ID]
+	} else {
+		var err error
+		recorded, hasRecord, err = h.recordedApp(ctx, app.ID)
+		if err != nil {
+			return 0, err
 		}
-	} else if owner, recorded, err := h.recordedOwner(ctx, app.ID); err != nil {
-		return 0, err
-	} else if recorded {
-		return owner, nil
+	}
+	if hasRecord && recorded.OwnerUID > 0 {
+		return recorded.OwnerUID, nil
 	}
 	agentUID, err := strconv.ParseInt(strings.TrimSpace(app.Agent), 10, 64)
 	if err != nil || agentUID <= 0 {
 		return 0, errors.New("invalid gateway agent uid")
 	}
+	owner, err := h.publisherOwner(ctx, agentUID, cache)
+	if err != nil {
+		// The publisher has no record to read its owner from: its config row is
+		// gone, or the account itself is. The artifact must not disappear with it,
+		// and the account that asked for the publication still names a person.
+		if hasRecord && recorded.CreatorUID > 0 {
+			return recorded.CreatorUID, nil
+		}
+		return 0, err
+	}
+	// A publisher that is its own owner has no human behind it: its config row
+	// carries no owner_id, or the owner was deleted and the foreign key cleared
+	// it. Attribution stops at the bot, which hides the artifact from every
+	// person's catalogue and leaves nobody able to manage it, so the recorded
+	// creator answers instead.
+	if owner == agentUID && hasRecord && recorded.CreatorUID > 0 {
+		return recorded.CreatorUID, nil
+	}
+	return owner, nil
+}
+
+// publisherOwner resolves a publishing bot's owner, memoised for the catalogue
+// read in progress.
+func (h *ArtifactAppsHandler) publisherOwner(ctx context.Context, agentUID int64, cache *appOwnerCache) (int64, error) {
 	if cache != nil {
 		if owner, ok := cache.publishers[agentUID]; ok {
 			return owner, nil
@@ -701,12 +737,12 @@ func (h *ArtifactAppsHandler) appOwnerFrom(ctx context.Context, app artifactApp,
 	return owner, nil
 }
 
-// recordedOwners reads the ownership the platform recorded for these app ids in
-// one query. An absent metadata store, and a row the backfill left at zero, both
-// mean "not recorded" rather than "unowned": the caller falls back to the
-// publisher. A read failure is returned, because ownership that cannot be read
-// cannot be replaced by a guess.
-func (h *ArtifactAppsHandler) recordedOwners(ctx context.Context, ids []string) (map[string]int64, error) {
+// recordedApps reads what the platform recorded for these app ids in one query.
+// An absent metadata store, and a row the backfill left at zero, both mean "not
+// recorded" rather than "unowned": the caller falls back to the publisher. A read
+// failure is returned, because ownership that cannot be read cannot be replaced
+// by a guess.
+func (h *ArtifactAppsHandler) recordedApps(ctx context.Context, ids []string) (map[string]artifactAppRecord, error) {
 	if h == nil || len(ids) == 0 {
 		return nil, nil
 	}
@@ -718,22 +754,22 @@ func (h *ArtifactAppsHandler) recordedOwners(ctx context.Context, ids []string) 
 	if err != nil {
 		return nil, err
 	}
-	owners := make(map[string]int64, len(items))
+	records := make(map[string]artifactAppRecord, len(items))
 	for id, item := range items {
-		if item.OwnerUID > 0 {
-			owners[id] = item.OwnerUID
+		if item.OwnerUID > 0 || item.CreatorUID > 0 {
+			records[id] = artifactAppRecord{OwnerUID: item.OwnerUID, CreatorUID: item.CreatorUID}
 		}
 	}
-	return owners, nil
+	return records, nil
 }
 
-func (h *ArtifactAppsHandler) recordedOwner(ctx context.Context, appID string) (int64, bool, error) {
-	owners, err := h.recordedOwners(ctx, []string{appID})
+func (h *ArtifactAppsHandler) recordedApp(ctx context.Context, appID string) (artifactAppRecord, bool, error) {
+	records, err := h.recordedApps(ctx, []string{appID})
 	if err != nil {
-		return 0, false, err
+		return artifactAppRecord{}, false, err
 	}
-	owner, ok := owners[appID]
-	return owner, ok, nil
+	record, ok := records[appID]
+	return record, ok, nil
 }
 
 // listApps reads every registered application and keeps the owner's. A malformed
@@ -758,7 +794,7 @@ func (h *ArtifactAppsHandler) listApps(ctx context.Context, owner int64) ([]arti
 			legacy = append(legacy, app.ID)
 		}
 	}
-	recorded, err := h.recordedOwners(ctx, legacy)
+	recorded, err := h.recordedApps(ctx, legacy)
 	if err != nil {
 		// Membership is decided by ownership, so a partial answer would silently
 		// hide every legacy artifact instead of reporting the fault.

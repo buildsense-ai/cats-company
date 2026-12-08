@@ -1192,6 +1192,79 @@ func TestArtifactAppsLegacyEntryKeepsTheOwnershipTheBackfillRecorded(t *testing.
 	}
 }
 
+// A publishing bot whose config names no owner — owner_id cleared, or never
+// written — used to take the artifact with it: attribution stopped at the bot, so
+// the application appeared in nobody's catalogue and nobody could manage it. The
+// account that asked for the publication is the only person the record names, so
+// it inherits the artifact until an operator records the owner that was lost.
+func TestArtifactAppsOwnerlessPublisherFallsBackToTheCreator(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		owners map[int64]int64
+	}{
+		// bot_config.owner_id is NULL: GetBotOwner answers zero.
+		{"bot without an owner", map[int64]int64{42: 0}},
+		// The config row is gone entirely: GetBotOwner answers an error.
+		{"publisher without a config row", map[int64]int64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := newArtifactAppsGateway(t)
+			gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+			db := newAppMetadataTestStore()
+			db.owners = tc.owners
+			db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, CreatorUID: 8, Title: "Legacy"}
+			handler := gateway.handler()
+			handler.SetStore(db)
+
+			listed := httptest.NewRecorder()
+			handler.HandleApps(listed, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+			if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"id":"board"`) {
+				t.Fatalf("the creator lost the artifact: %d %s", listed.Code, listed.Body.String())
+			}
+			other := httptest.NewRecorder()
+			handler.HandleApps(other, artifactAppsRequest(9, http.MethodGet, "/api/artifacts/apps", ""))
+			if other.Code != http.StatusOK || strings.Contains(other.Body.String(), `"id":"board"`) {
+				t.Fatalf("an unrelated account inherited the artifact: %d %s", other.Code, other.Body.String())
+			}
+
+			// Management follows the same answer, and the edit records the owner the
+			// fallback attributed so the row stops depending on the inference.
+			edit := httptest.NewRecorder()
+			handler.HandleApps(edit, artifactAppsRequest(8, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Renamed"}`))
+			if edit.Code != http.StatusOK {
+				t.Fatalf("creator edit status = %d, want 200: %s", edit.Code, edit.Body.String())
+			}
+			if db.items["board"].OwnerUID != 8 {
+				t.Fatalf("edit recorded owner %d, want 8", db.items["board"].OwnerUID)
+			}
+			stranger := httptest.NewRecorder()
+			handler.HandleApps(stranger, artifactAppsRequest(9, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Stolen"}`))
+			if stranger.Code != http.StatusNotFound {
+				t.Fatalf("stranger patch status = %d, want 404: %s", stranger.Code, stranger.Body.String())
+			}
+		})
+	}
+}
+
+// The fallback has to stop somewhere: an application whose publisher has no owner
+// and whose creator was never recorded stays out of every catalogue. It is
+// unowned rather than lent out, and the pre-rollout query is what lists it.
+func TestArtifactAppsUnrecordedCreatorStaysUnattributed(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+	db := newAppMetadataTestStore()
+	db.owners = map[int64]int64{42: 0}
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, Title: "Legacy"}
+	handler := gateway.handler()
+	handler.SetStore(db)
+
+	listed := httptest.NewRecorder()
+	handler.HandleApps(listed, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+	if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), `"id":"board"`) {
+		t.Fatalf("an unowned artifact was lent to somebody: %d %s", listed.Code, listed.Body.String())
+	}
+}
+
 // §9.8: a recorded ownership outlives the bot that published the application, so
 // deleting the publisher does not make the artifact disappear: the owner still
 // lists it through their remaining bots and still manages it from their own

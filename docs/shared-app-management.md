@@ -8,6 +8,16 @@ bot of the same owner can publish or update an application, and the entry stays
 owned by the person; `can_manage` follows the owner. Application data permissions
 remain the application's responsibility.
 
+A publisher without a human owner does not take its applications with it. When the
+publishing bot has no `bot_config.owner_id` — never written, or cleared because the
+owner account was deleted — the artifact is attributed to the account that asked
+for the publication, which `creator_uid` records. That is the only person the row
+names, and the alternative is an application in nobody's catalogue that nobody can
+manage. The fallback is the last step of the chain below, so it applies only where
+the earlier steps answer with the bot itself or with nothing; an application whose
+creator was never recorded stays unattributed, which is what the pre-rollout query
+lists.
+
 ## Attribution on first publication
 
 Authenticated human publishers are their own initiators. A bot publishing a new
@@ -70,12 +80,13 @@ recorded creator has none.
 ```
 
 `visibility` is `public` or `private`; omit it to keep the current value. The
-application's owner edits these fields from their own session: friendship and the
-recorded creator grant nothing here, and a credential that is the publishing Agent
-itself is answered `403 artifact_app_forbidden` because it is the Agent, not the
-person behind it. Any other caller gets `404 artifact_app_not_found`, the same
-answer as an unknown id, so ids cannot be probed. Editing does not grant tunnel
-rotation, app deletion or ownership transfer.
+application's owner edits these fields from their own session: friendship grants
+nothing here, and a credential that is the publishing Agent itself is answered
+`403 artifact_app_forbidden` because it is the Agent, not the person behind it.
+The recorded creator is not a grant either; it is the owner only when the
+publishing bot has none. Any other caller gets `404 artifact_app_not_found`, the
+same answer as an unknown id, so ids cannot be probed. Editing does not grant
+tunnel rotation, app deletion or ownership transfer.
 
 Other viewers receive the same presentation on their next catalog load; already
 open pages are not pushed live updates. Uploading new HTML or registering again
@@ -190,13 +201,15 @@ second one with its three `OR` conditions wrapped in parentheses and
 last branch only, and the query still returns rows that already have an owner.
 
 Re-point a row with `UPDATE artifact_app_metadata SET owner_uid = ... WHERE
-app_id = ...`. Permissions resolve the owner in three steps — the gateway's
-`ownerUid`, then the recorded row, then the first publisher's current owner — so
-that update moves a legacy entry, whose gateway record has no owner, but not one
+app_id = ...`. Permissions resolve the owner in four steps — the gateway's
+`ownerUid`, then the recorded row, then the first publisher's current owner, then
+the recorded creator when the publisher has no human owner of its own — so that
+update moves a legacy entry, whose gateway record has no owner, but not one
 published after this change: the registry's `ownerUid` answers first, and moving
 that entry means changing it in `gateway.json` as well. Changing
-`bot_config.owner_id` only affects entries where neither of the first two answers
-exists.
+`bot_config.owner_id` affects entries where none of the first two answers exists,
+and takes precedence over the creator fallback because a recorded owner of the
+publisher is the relationship the product intends.
 
 A row that names a different owner than the gateway `ownerUid` is a divergence
 the platform does not repair by itself. Annotation settings follow the gateway

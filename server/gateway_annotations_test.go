@@ -1094,6 +1094,35 @@ func TestGatewayAnnotationDeliveryUsesTheRecordedPublisher(t *testing.T) {
 	}
 }
 
+// A publishing bot with no human owner must not take the annotation permission
+// with it. The catalogue attributes such an application to the account that asked
+// for the publication, and delivery has to compare the same account or it drops
+// annotations the acceptance path allowed.
+func TestGatewayAnnotationDeliveryFallsBackToTheCreator(t *testing.T) {
+	storeData := &openBindingTestStore{
+		gatewayAnnotationFakeStore: &gatewayAnnotationFakeStore{
+			users: map[int64]*types.User{8: gatewayAnnotationHuman(8), 9: gatewayAnnotationBot(9), 11: gatewayAnnotationBot(11)},
+			// Bot 9 published the application and has no owner on record; the
+			// conversation runs with bot 11, which belongs to account 8.
+			botOwners: map[int64]int64{11: 8},
+		},
+		metadata: map[string]store.ArtifactAppMetadata{"board": {AppID: "board", AgentUID: 9, CreatorUID: 8}},
+	}
+	hub := newAnnotationHub(t, storeData, nil)
+	document := &gatewayAnnotationsDocument{AgentUID: 11, AppID: "board",
+		Page:        gatewayAnnotationsPage{Path: "/board"},
+		Annotations: []gatewayAnnotation{{ID: "a1", Kind: "text", Body: "改一下", Target: gatewayAnnotationTarget{Text: "改"}}}}
+
+	if !hub.gatewayAnnotationDeliveryAllowed(8, 11, "p2p_8_11", document) {
+		t.Fatal("delivery lost the creator's ownership")
+	}
+	// The fallback names one account, not every viewer.
+	storeData.users[7] = gatewayAnnotationHuman(7)
+	if hub.gatewayAnnotationDeliveryAllowed(7, 11, "p2p_7_11", document) {
+		t.Fatal("delivery authorized an account the record does not name")
+	}
+}
+
 func TestGroupBroadcastDeliversAgentContext(t *testing.T) {
 	t.Run("owner", func(t *testing.T) { testGroupBroadcastDeliversAgentContext(t, 7) })
 	t.Run("friend grant and revocation", func(t *testing.T) { testGroupBroadcastDeliversAgentContext(t, 8) })
