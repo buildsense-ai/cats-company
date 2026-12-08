@@ -366,9 +366,6 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 				}
 			}
 		}
-		if m.Delivered && m.State == "ready" && r.ReleaseMask&(1<<i) == 0 {
-			v["ip"], v["port"], v["username"], v["ssh_host_key"] = m.Cloud.IP, 22, "root", m.HostKey
-		}
 		if m.Problem != "" {
 			v["problem"] = m.Problem
 		}
