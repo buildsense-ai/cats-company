@@ -222,9 +222,7 @@
   function screenshotRisks() {
     var warnings = new Set();
     var nodes = Array.from(document.querySelectorAll('*'));
-    // The renderer now clones open shadow roots. Count those nodes too.
-    // Preserved roots are masked as a whole; flattened clones use ordinary
-    // control/subtree masking. Stop at the same 10,000-node budget.
+    // Count open shadow roots within the same 10,000-node budget.
     for (var i = 0; i < nodes.length; i++) {
       if (nodes.length > 10000) throw new Error('page-too-large');
       if (nodes[i].shadowRoot) {
@@ -270,30 +268,79 @@
     return Array.from(warnings);
   }
 
-  function maskScreenshotClone(clone) {
+  function screenshotAnchorShape(node, selector) {
+    // Removing an ignored sibling can reindex :nth-of-type() even if both
+    // candidates have the same tag and box. Check each positional segment.
+    var shape = [];
+    for (var segment of selector.split(' > ').reverse()) {
+      if (!segment.includes(':nth-of-type(')) break;
+      node = node.parentElement;
+      if (!node) return null;
+      shape.push(Array.from(node.children, child => child.tagName)
+        .filter(tag => tag !== 'HTML2CANVASPSEUDOELEMENT').join('|'));
+    }
+    return shape.join('/');
+  }
+
+  function screenshotShadowBoundaries() {
+    // Mask the outermost host, which also covers nested and slotted roots.
+    return Array.from(document.querySelectorAll('*')).filter(function (node) {
+      if (!node.shadowRoot) return false;
+      for (var parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (parent.shadowRoot) return false;
+      }
+      return true;
+    }).map(function (host) {
+      var anchors = [];
+      for (var node = host; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+        var selector = selectorFor(node);
+        if (selector && document.querySelectorAll(selector).length === 1) {
+          anchors.push({ selector: selector, tag: node.tagName, rect: node.getBoundingClientRect(),
+            shape: screenshotAnchorShape(node, selector) });
+        }
+      }
+      return anchors;
+    });
+  }
+
+  function maskScreenshotClone(clone, shadowBoundaries) {
     // Snapshot every box BEFORE mutating the clone. Keep subtree content in
     // its layout (never textContent=''): auto-height blocks/textarea must not
     // collapse and move the selected target. html2canvas skips opacity-zero
     // roots entirely, including nested media and pseudo-elements.
     var nodes = Array.from(clone.querySelectorAll('*'));
-    var masks = nodes.filter(function (node) {
-      // A cloned shadow host hides the whole boundary, including sensitive
-      // controls that document.querySelectorAll cannot see.
-      return node.shadowRoot || isSensitiveSubtreeRoot(node) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName);
-    }).map(function (node) { return { node: node, rect: node.getBoundingClientRect() }; });
+    var masks = new Map();
+    nodes.forEach(function (node) {
+      if (node.shadowRoot || isSensitiveSubtreeRoot(node) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName)) {
+        masks.set(node, node.getBoundingClientRect());
+      }
+    });
+    shadowBoundaries.forEach(function (anchors) {
+      // A custom host can be replaced or lose its selector during cloning.
+      // Fall back to a matching ancestor rather than expose a flattened root.
+      for (var anchor of anchors) {
+        var matches = clone.querySelectorAll(anchor.selector);
+        if (matches.length !== 1 || matches[0].tagName !== anchor.tag) continue;
+        if (anchor.shape === null || screenshotAnchorShape(matches[0], anchor.selector) !== anchor.shape) continue;
+        var rect = matches[0].getBoundingClientRect();
+        if (!['left', 'top', 'width', 'height'].every(key => Math.abs(rect[key] - anchor.rect[key]) <= 1)) continue;
+        masks.set(matches[0], anchor.rect);
+        return;
+      }
+      throw new Error('capture-failed'); // Never encode an unverified shadow boundary.
+    });
     nodes.forEach(function (node) { if (runtimeOverlay(node)) node.remove(); });
-    masks.forEach(function (entry) {
-      var node = entry.node;
+    masks.forEach(function (rect, node) {
       if ('value' in node) node.value = '';
       node.removeAttribute('value'); node.removeAttribute('placeholder');
-      if (entry.rect.width > 0 && entry.rect.height > 0) {
+      if (rect.width > 0 && rect.height > 0) {
         node.style.setProperty('box-sizing', 'border-box', 'important');
-        node.style.setProperty('width', entry.rect.width + 'px', 'important');
-        node.style.setProperty('height', entry.rect.height + 'px', 'important');
-        node.style.setProperty('min-width', entry.rect.width + 'px', 'important');
-        node.style.setProperty('max-width', entry.rect.width + 'px', 'important');
-        node.style.setProperty('min-height', entry.rect.height + 'px', 'important');
-        node.style.setProperty('max-height', entry.rect.height + 'px', 'important');
+        node.style.setProperty('width', rect.width + 'px', 'important');
+        node.style.setProperty('height', rect.height + 'px', 'important');
+        node.style.setProperty('min-width', rect.width + 'px', 'important');
+        node.style.setProperty('max-width', rect.width + 'px', 'important');
+        node.style.setProperty('min-height', rect.height + 'px', 'important');
+        node.style.setProperty('max-height', rect.height + 'px', 'important');
       }
       node.style.setProperty('overflow', 'hidden', 'important');
       node.style.setProperty('opacity', '0', 'important');
@@ -1117,12 +1164,13 @@
         // The verified bundle is called directly; the application global is
         // irrelevant here (and may be absent, which is the normal case).
         if (typeof renderer !== 'function') throw new Error('renderer-unavailable');
+        var shadowBoundaries = screenshotShadowBoundaries();
         return renderer(document.documentElement, {
           x: env.scrollX, y: env.scrollY, width: env.width, height: env.height,
           windowWidth: env.width, windowHeight: env.height, scrollX: env.scrollX, scrollY: env.scrollY,
           scale: scale, backgroundColor: '#ffffff', allowTaint: false, useCORS: false,
           logging: false, imageTimeout: 5000, removeContainer: true,
-          ignoreElements: runtimeOverlay, onclone: maskScreenshotClone,
+          ignoreElements: runtimeOverlay, onclone: function (clone) { maskScreenshotClone(clone, shadowBoundaries); },
         });
       }).then(function (bitmap) {
         if (!current()) throw new Error('stale-document');

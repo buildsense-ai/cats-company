@@ -389,7 +389,7 @@ describe('select-mode screenshot capture', () => {
     expect(f.results()[0].screenshots).toBeUndefined();
   });
 
-  it('masks cloned shadow boundaries while preserving layout and the application DOM', async () => {
+  it.each(['preserved', 'flattened'])('masks a %s shadow boundary while preserving layout and the application DOM', async shape => {
     const f = fixture();
     const host = f.w.document.createElement('div');
     const shadow = host.attachShadow({ mode: 'open' });
@@ -401,7 +401,8 @@ describe('select-mode screenshot capture', () => {
     f.renderer.mockImplementation((element, options) => {
       const clone = element.cloneNode(true);
       cloned = clone.querySelector('#shadow-probe');
-      cloned.attachShadow({ mode: 'open' }).innerHTML = shadow.innerHTML;
+      const contents = shape === 'preserved' ? cloned.attachShadow({ mode: 'open' }) : cloned;
+      contents.innerHTML = shadow.innerHTML;
       cloned.getBoundingClientRect = host.getBoundingClientRect;
       options.onclone(clone);
       const bitmap = f.w.document.createElement('canvas');
@@ -417,6 +418,51 @@ describe('select-mode screenshot capture', () => {
     expect(cloned.style.height).toBe('60px');
     expect(host.style.opacity).toBe('');
     expect(shadow.querySelector('input').value).toBe('shadow-secret');
+  });
+
+  it('masks the containing element when an ignored sibling reindexes a shadow host', async () => {
+    const f = fixture();
+    const wrapper = f.w.document.createElement('section');
+    wrapper.id = 'shadow-wrapper';
+    wrapper.innerHTML = '<div data-html2canvas-ignore></div><div></div><div>overlaid sibling</div>';
+    const host = wrapper.children[1];
+    host.attachShadow({ mode: 'open' }).textContent = 'private information';
+    host.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 60 });
+    f.w.document.body.append(wrapper);
+    let clonedWrapper;
+    f.renderer.mockImplementation((element, options) => {
+      const clone = element.cloneNode(true);
+      clonedWrapper = clone.querySelector('#shadow-wrapper');
+      clonedWrapper.children[0].remove();
+      clonedWrapper.children[0].textContent = host.shadowRoot.textContent;
+      clonedWrapper.children[1].getBoundingClientRect = host.getBoundingClientRect;
+      options.onclone(clone);
+      const bitmap = f.w.document.createElement('canvas');
+      bitmap.width = 1000; bitmap.height = 500;
+      return Promise.resolve(bitmap);
+    });
+    f.request();
+    await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+    expect(f.results()[0].screenshots).toHaveLength(2);
+    expect(clonedWrapper.style.opacity).toBe('0');
+    expect(wrapper.style.opacity).toBe('');
+  });
+
+  it('rejects screenshots when a shadow boundary cannot be found in the clone', async () => {
+    const f = fixture();
+    const host = f.w.document.createElement('div');
+    host.id = 'unmatched-shadow';
+    host.attachShadow({ mode: 'open' }).textContent = 'private information';
+    f.w.document.body.append(host);
+    f.renderer.mockImplementation((element, options) => {
+      const clone = element.cloneNode(true);
+      clone.querySelector('#unmatched-shadow').removeAttribute('id');
+      options.onclone(clone);
+    });
+    f.request();
+    await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+    expect(f.results()[0].error).toEqual({ code: 'capture-failed' });
+    expect(f.results()[0].screenshots).toBeUndefined();
   });
 
   // Building and closing a real 10,001-node shadow tree is slower under the
