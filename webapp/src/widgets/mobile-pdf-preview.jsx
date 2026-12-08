@@ -103,10 +103,20 @@ const PdfPage = React.memo(function PdfPage({ reader, number, visible, viewportS
   const size = pdfPageSize(metrics || DEFAULT_PDF_PAGE, viewportSize, zoom);
 
   useEffect(() => {
-    if (!visible || page) return undefined;
+    if (!visible) {
+      if (page) {
+        page.cleanup?.();
+        setPage(null);
+      }
+      return undefined;
+    }
+    if (page) return undefined;
     let cancelled = false;
     reader.document.getPage(number).then(next => {
-      if (cancelled) return;
+      if (cancelled) {
+        next?.cleanup?.();
+        return;
+      }
       setMetrics(next.getViewport({ scale: 1 }));
       setPage(next);
     }).catch(reason => {
@@ -114,6 +124,10 @@ const PdfPage = React.memo(function PdfPage({ reader, number, visible, viewportS
     });
     return () => { cancelled = true; };
   }, [number, page, reader, visible]);
+
+  useEffect(() => () => {
+    page?.cleanup?.();
+  }, [page]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
