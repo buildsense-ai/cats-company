@@ -23,9 +23,11 @@ const (
 	ecsBillInterval    = 5 * time.Minute
 	ecsTrafficInterval = time.Minute
 
-	ecsRecoveryReviewAfter    = 15 * time.Minute
-	ecsBillReviewAfter        = 24 * time.Hour
-	ecsUndeliveredSettleAfter = 24 * time.Hour
+	ecsRecoveryReviewAfter = 15 * time.Minute
+	ecsBillReviewAfter     = 24 * time.Hour
+	// A provider order that has produced no instance, under both recorded
+	// identities, six hours after submission is treated as never delivered.
+	ecsUndeliveredSettleAfter = 6 * time.Hour
 	ecsReviewInterval         = 30 * time.Minute
 	ecsReleaseTrafficTimeout  = 4 * time.Second
 )
