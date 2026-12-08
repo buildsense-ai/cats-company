@@ -38,13 +38,16 @@ func newAppOpenHub(t *testing.T) *Hub {
 		groups:        map[int64]*types.Group{},
 		members:       map[int64][]*types.GroupMember{},
 		storedHistory: map[string][]*types.Message{},
+		// Bot 9 belongs to 7, bot 10 to 8: one application each, so a bot can be
+		// shown both its own owner's application and another owner's.
+		botOwners: map[int64]int64{9: 7, 10: 8, 440: 8},
 	}
 	hub := &Hub{db: fake}
 	hub.gatewayAnnotationAppResolver = &appOpenTestResolver{
 		owners: map[string]string{
 			// The gateway registry stores the owning account as bare digits.
-			"research": "9",
-			"other":    "10",
+			"research": "7",
+			"other":    "8",
 		},
 	}
 	return hub

@@ -1180,15 +1180,38 @@ export const api = {
     ),
   openPersonalWorkbench: (initial, options) => request('POST', '/api/artifacts/personal-workbench/open', { initial }, options),
   savePersonalWorkbench: (id, change) => request('PUT', `/api/artifacts/personal-workbench/${encodeURIComponent(id)}`, change, { timeoutMs: 12000 }),
+  // The application catalogue is owner-scoped: without an agent window the
+  // platform answers with the caller's whole list, the same in every
+  // conversation, which is what the sidebar wants.
+  //
+  // `agentWindow` asks for one person's catalogue instead. The Applications page
+  // groups cards by publisher and lists friends' Agents too, and an app_open or
+  // a message card in somebody else's conversation names that person's
+  // application: those callers must not be answered with the caller's own list.
+  // The platform narrows the window to an accepted friend and hides that
+  // person's private entries, so asking for it is not a way to read another
+  // account's private catalogue.
+  //
+  // The development public catalogue is a different list: it is the gateway's
+  // global public one, fetched without platform identity, so without an agent it
+  // would show every public application in every bot's sidebar. It stays
+  // narrowed to the conversation's bot, as it was before ownership moved.
   listArtifactApps: async (agentUid, options = {}) => {
     const agent = String(agentUid ?? '').trim();
-    const query = /^[0-9]+$/.test(agent) ? `?agent=${encodeURIComponent(agent)}` : '';
+    const numeric = /^[0-9]+$/.test(agent);
+    const devQuery = numeric ? `?agent=${encodeURIComponent(agent)}` : '';
+    const windowQuery = numeric && options.agentWindow === true ? devQuery : '';
+    // `names=1` asks the platform to label each application with the Agent that
+    // published it and the person who asked for it. Each distinct uid costs a
+    // user lookup, so only the catalogue that shows the labels asks for them.
+    const nameQuery = options.names === true ? 'names=1' : '';
+    const platformQuery = [windowQuery.replace(/^\?/, ''), nameQuery].filter(Boolean).join('&');
     const publicCatalog = async () => {
       // The caller renders other data alongside this list, so a gateway that
       // accepts the connection and then never answers must not hold that render
       // open. Bound it, and accept the caller's signal so a superseded request
       // stops waiting. A bare fetch has neither.
-      const response = await fetchWithRequestError(`${DEV_ARTIFACT_GATEWAY_BASE}/api/apps${query}`, {
+      const response = await fetchWithRequestError(`${DEV_ARTIFACT_GATEWAY_BASE}/api/apps${devQuery}`, {
         credentials: 'omit',
         signal: options.signal,
         timeoutMs: ARTIFACT_GATEWAY_TIMEOUT_MS,
@@ -1207,7 +1230,7 @@ export const api = {
       // decorates the artifact registry. The bound has to exceed the gateway's own
       // probe budget (4s, plus 3s per probe) or the client gives up on requests the
       // server is still working on — a cold list measures ~3.03s.
-      return await request('GET', `/api/artifacts/apps${query}`, undefined, {
+      return await request('GET', `/api/artifacts/apps${platformQuery ? `?${platformQuery}` : ''}`, undefined, {
         signal: options.signal,
         timeoutMs: ARTIFACT_GATEWAY_TIMEOUT_MS,
       });

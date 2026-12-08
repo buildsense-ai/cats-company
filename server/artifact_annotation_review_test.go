@@ -108,7 +108,6 @@ func newAnnotationAccessFixture(t *testing.T) (*openBindingFixture, *annotationA
 	t.Helper()
 	f := newOpenBindingFixture(t)
 	f.reviewFixture = true
-	f.db.ArtifactAppMetadataStore = newAppMetadataTestStore()
 	db := &annotationAccessTestStore{
 		openBindingTestStore: f.db,
 		requests:             make(map[string]store.ArtifactAnnotationAccess), modes: make(map[string]string),

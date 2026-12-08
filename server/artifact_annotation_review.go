@@ -15,16 +15,12 @@ import (
 	"github.com/openchat/openchat/server/store/types"
 )
 
-func annotationAccessStatus(ctx context.Context, db store.Store, actor, agent int64, app string) (string, error) {
-	owner, err := db.GetBotOwner(agent)
-	if err != nil {
-		return "", err
-	}
-	return annotationAccessStatusForOwner(ctx, db, actor, agent, owner, app)
-}
-
+// annotationAccessStatusForOwner resolves what actor may do with an
+// application. The owner is passed in rather than read from the publishing
+// Agent, so the review flow answers with the account the catalogue, the edit
+// routes and the open binding name.
 func annotationAccessStatusForOwner(ctx context.Context, db store.Store, actor, agent, owner int64, app string) (string, error) {
-	manager, err := artifactAnnotationManager(ctx, db, app, agent, owner, actor)
+	manager, err := artifactAnnotationManager(ctx, db, app, owner, actor)
 	if err != nil {
 		return "", err
 	}
@@ -102,7 +98,12 @@ func (h *ArtifactOpenBindingHandler) HandleArtifactReviewAccess(w http.ResponseW
 		openBindingFailure(w, status, code)
 		return
 	}
-	state, err := annotationAccessStatus(r.Context(), h.hub.db, claims.UID, agent, app.ID)
+	owner, err := h.apps.appOwner(r.Context(), app)
+	if err != nil {
+		openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
+		return
+	}
+	state, err := annotationAccessStatusForOwner(r.Context(), h.hub.db, claims.UID, agent, owner, app.ID)
 	if err != nil {
 		openBindingFailure(w, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable")
 		return
@@ -238,16 +239,16 @@ func (h *ArtifactOpenBindingHandler) prepareReviewLaunch(r *http.Request, id str
 	if !ok {
 		return empty, artifactApp{}, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable"
 	}
-	state, err := annotationAccessStatus(r.Context(), h.hub.db, claims.UID, agent, id)
+	owner, err := h.apps.appOwner(r.Context(), app)
+	if err != nil {
+		return empty, artifactApp{}, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable"
+	}
+	state, err := annotationAccessStatusForOwner(r.Context(), h.hub.db, claims.UID, agent, owner, id)
 	if err != nil || (state != "owner" && state != "approved") {
 		return empty, artifactApp{}, http.StatusForbidden, "artifact_annotation_approval_required"
 	}
 	mayOpenWithoutReviewGrant := state == "owner"
 	if !mayOpenWithoutReviewGrant {
-		owner, err := h.hub.db.GetBotOwner(agent)
-		if err != nil {
-			return empty, artifactApp{}, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable"
-		}
 		mayOpenWithoutReviewGrant, err = artifactAnnotationFriendAllowed(r.Context(), h.hub.db, id, agent, owner, claims.UID)
 		if err != nil {
 			return empty, artifactApp{}, http.StatusServiceUnavailable, "artifact_annotation_access_unavailable"

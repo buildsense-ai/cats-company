@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/openchat/openchat/server/store"
+	"github.com/openchat/openchat/server/store/types"
 )
 
 // Artifact apps are the lightweight applications a bot serves from its own
@@ -45,6 +47,11 @@ const (
 	artifactAppsDefaultUploadLimitMB = 1
 	// Bound on the gateway's own error text before it is relayed to a caller.
 	artifactAppsMaxErrorTextLen = 200
+	// The only two access modes the gateway enforces. A missing visibility on a
+	// stored entry reads as public, so a legacy entry never becomes private
+	// silently.
+	artifactAppVisibilityPublic  = "public"
+	artifactAppVisibilityPrivate = "private"
 )
 
 // ArtifactAppsHandler publishes, lists and removes the caller's own Artifact
@@ -59,8 +66,10 @@ type ArtifactAppsHandler struct {
 	db         store.Store
 }
 
-// SetStore enables the authenticated list endpoint to verify that a requested
-// Agent belongs to the caller or is an accepted friend.
+// SetStore supplies the account store used to derive artifact ownership and to
+// verify that a queried Agent belongs to the caller or is an accepted friend.
+// Every route needs it: ownership is a platform fact, so no request can be
+// authorized without it.
 func (h *ArtifactAppsHandler) SetStore(db store.Store) { h.db = db }
 
 // artifactAppRequest is what a publishing bot sends. There is no owner field:
@@ -79,20 +88,32 @@ type artifactAppRequest struct {
 
 // artifactApp is the gateway's view of a registered application. remote_port and
 // the tunnel transport are assigned by the gateway, so nothing here is echoed
-// back from a request.
+// back from a request. agent is the first publisher; owner_uid and visibility are
+// the platform's ownership and access fields, and an entry written before they
+// existed leaves them empty — a legacy entry whose owner the platform recorded
+// separately, and which the gateway serves as public.
 type artifactApp struct {
-	CanManageAnnotations bool     `json:"can_manage_annotations,omitempty"`
-	CreatorUID           int64    `json:"creator_uid,omitempty"`
-	Description          string   `json:"description"`
-	IconURL              string   `json:"icon_url"`
-	CanManage            bool     `json:"can_manage"`
-	ID                   string   `json:"id"`
-	Title                string   `json:"title"`
-	Agent                string   `json:"agent"`
-	RemotePort           int      `json:"remote_port"`
-	URL                  string   `json:"url"`
-	URLs                 []string `json:"urls,omitempty"`
-	UpdatedAt            string   `json:"updated_at,omitempty"`
+	CanManageAnnotations bool   `json:"can_manage_annotations,omitempty"`
+	CreatorUID           int64  `json:"creator_uid,omitempty"`
+	Description          string `json:"description"`
+	IconURL              string `json:"icon_url"`
+	CanManage            bool   `json:"can_manage"`
+	ID                   string `json:"id"`
+	Title                string `json:"title"`
+	Agent                string `json:"agent"`
+	// AgentName and CreatorName are the label under the title: the Agent that
+	// published the application and the person who asked for it. They are
+	// resolved only when the caller asks (`names=1`), because the same list backs
+	// the conversation's registry poll, which matches addresses and never shows
+	// a label.
+	AgentName   string   `json:"agent_name,omitempty"`
+	CreatorName string   `json:"creator_name,omitempty"`
+	OwnerUID    string   `json:"owner_uid"`
+	Visibility  string   `json:"visibility"`
+	RemotePort  int      `json:"remote_port"`
+	URL         string   `json:"url"`
+	URLs        []string `json:"urls,omitempty"`
+	UpdatedAt   string   `json:"updated_at,omitempty"`
 }
 
 // artifactAppRegistration is the gateway's answer to a publish. `status` is
@@ -210,6 +231,14 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// The owner is derived from the caller's platform account, never read from
+	// the request: the gateway cannot tell one account's bot from another's, so a
+	// body field naming an owner would let a caller publish under somebody else.
+	owner, ok := h.callerOwner(w, r, uid)
+	if !ok {
+		return
+	}
+
 	// A registration can also be an update, and the gateway replaces an entry by
 	// id alone — it has no account of its own to check against. Without this
 	// step any signed-in caller could take over somebody else's application by
@@ -220,13 +249,22 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 	if failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
-	} else if found && existing.Agent != fmt.Sprint(uid) {
-		// The same answer GET and DELETE give, so a caller cannot use this route
-		// to tell "somebody else has it" from "nothing has it".
-		writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusNotFound, value: "artifact_app_not_found"})
-		return
+	} else if found {
+		existingOwner, err := h.appOwner(r.Context(), existing)
+		if err != nil {
+			// Ownership cannot be established, so it cannot be granted either.
+			writeArtifactAppsFailure(w, appMetadataFailure())
+			return
+		}
+		if existingOwner != owner {
+			// The same answer GET and DELETE give, so a caller cannot use this
+			// route to tell "somebody else has it" from "nothing has it".
+			writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusNotFound, value: "artifact_app_not_found"})
+			return
+		}
 	}
-	if failure := h.prepareMetadata(r.Context(), uid, request, existing, found); failure != nil {
+	item, failure := h.metadataForPublication(r.Context(), uid, owner, request, existing, found)
+	if failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
@@ -236,8 +274,17 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 		"title": title,
 		// The gateway routes the tunnel by this field and cannot verify it, so it
 		// is taken from the session only. A body that carries an "agent" of its
-		// own is simply never read.
-		"agent": fmt.Sprint(uid),
+		// own is simply never read. On an update the platform sends the stored
+		// first publisher back, so a gateway that has not learned to ignore the
+		// field yet still cannot rewrite provenance through an update.
+		"agent":    fmt.Sprint(publisherUID(uid, existing, found)),
+		"ownerUid": fmt.Sprint(owner),
+	}
+	if !found {
+		// New entries are public until their owner chooses otherwise. An update
+		// leaves visibility alone: sending it again would undo a private setting
+		// made in an earlier PATCH.
+		payload["visibility"] = artifactAppVisibilityPublic
 	}
 	if publicKey != "" {
 		// Omitted rather than sent empty, so the gateway can tell "rotate to this
@@ -267,12 +314,20 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var registration artifactAppRegistration
-	if err := json.Unmarshal(responseBody, &registration); err != nil || registration.ID == "" {
+	// The id is checked rather than just required: a proxy or a gateway answer
+	// for another entry must not be described as this publication's.
+	if err := json.Unmarshal(responseBody, &registration); err != nil || registration.ID != app {
 		writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_gateway_unavailable"})
 		return
 	}
+	// Only now is there an entry to describe, so only now may the reservation be
+	// written. A refusal above leaves no row behind and the id stays free.
+	if failure := h.reserveMetadata(r.Context(), item); failure != nil {
+		writeArtifactAppsFailure(w, failure)
+		return
+	}
 	decorated := []artifactApp{registration.artifactApp}
-	if failure := h.decorateApps(r.Context(), uid, uid, decorated); failure != nil {
+	if failure := h.decorateApps(r.Context(), uid, owner, decorated); failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
@@ -289,28 +344,43 @@ func validArtifactAppsUploadLimitMB(value int) bool {
 	}
 }
 
-// handleList defaults to the caller's own applications. An explicit Agent may
-// be an owned bot or accepted friend; tunnel mutations stay publisher-only.
-// Filter here because the authenticated gateway catalog covers every account.
+// publisherUID is the uid recorded as an application's first publisher. A new
+// registration records the caller; an update keeps whatever the gateway already
+// stored, so another of the owner's bots can update the entry without claiming
+// authorship.
+func publisherUID(caller int64, existing artifactApp, found bool) int64 {
+	if found {
+		if first, err := strconv.ParseInt(strings.TrimSpace(existing.Agent), 10, 64); err == nil && first > 0 {
+			return first
+		}
+	}
+	return caller
+}
+
+// handleList defaults to every application owned by the caller, whichever bot
+// published it. An explicit Agent stays available as a query window — it must be
+// the caller's own bot or an accepted friend — but it selects that person's
+// applications, not only the ones that one bot published, and their private ones
+// stay hidden. Filter here because the authenticated gateway catalog covers
+// every account.
 func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	uid, ok := h.caller(w, r)
 	if !ok {
 		return
 	}
-	targetUID := uid
+	owner, ok := h.callerOwner(w, r, uid)
+	if !ok {
+		return
+	}
+	targetOwner := owner
 	if rawAgent := strings.TrimSpace(r.URL.Query().Get("agent")); rawAgent != "" {
 		parsed, err := strconv.ParseInt(rawAgent, 10, 64)
 		if err != nil || parsed <= 0 {
 			writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusBadRequest, value: "agent_invalid"})
 			return
 		}
-		targetUID = parsed
-		if targetUID != uid {
-			if h.db == nil {
-				writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusServiceUnavailable, value: "artifact_gateway_unavailable"})
-				return
-			}
-			_, _, status, accessErr := accessibleAgentUser(h.db, uid, targetUID)
+		if parsed != uid {
+			_, _, status, accessErr := accessibleAgentUser(h.db, uid, parsed)
 			if accessErr != nil || status != 0 {
 				if status == 0 {
 					status = http.StatusForbidden
@@ -319,15 +389,38 @@ func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		}
+		targetOwner, err = h.ownerFor(r.Context(), parsed)
+		if err != nil {
+			writeArtifactAppsFailure(w, appMetadataFailure())
+			return
+		}
 	}
-	apps, failure := h.listApps(r.Context(), targetUID)
+	apps, failure := h.listApps(r.Context(), targetOwner)
 	if failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
-	if failure := h.decorateApps(r.Context(), uid, targetUID, apps); failure != nil {
+	if owner != targetOwner {
+		// Querying somebody else's window must not expose their private
+		// artifacts, even as metadata: D5 makes private mean the owner alone,
+		// and the gateway only refuses the page, not the catalogue entry. A
+		// legacy entry has no visibility and is public, so "not private" — not
+		// "public" — is what is kept here.
+		visible := make([]artifactApp, 0, len(apps))
+		for _, app := range apps {
+			if app.Visibility == artifactAppVisibilityPrivate {
+				continue
+			}
+			visible = append(visible, app)
+		}
+		apps = visible
+	}
+	if failure := h.decorateApps(r.Context(), uid, targetOwner, apps); failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
+	}
+	if artifactAppsWantsNames(r) {
+		h.decorateAppNames(r.Context(), apps)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
@@ -343,23 +436,27 @@ func (h *ArtifactAppsHandler) handleGet(w http.ResponseWriter, r *http.Request) 
 		writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusNotFound, value: "artifact_app_not_found"})
 		return
 	}
-	app, failure := h.ownedApp(r.Context(), uid, id)
+	owner, ok := h.callerOwner(w, r, uid)
+	if !ok {
+		return
+	}
+	app, failure := h.ownedApp(r.Context(), owner, id)
 	if failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
 	apps := []artifactApp{app}
-	if failure := h.decorateApps(r.Context(), uid, uid, apps); failure != nil {
+	if failure := h.decorateApps(r.Context(), uid, owner, apps); failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
 	writeJSON(w, http.StatusOK, apps[0])
 }
 
-// handleDelete removes the caller's own application. Ownership is proven against
-// the gateway list first, because the gateway's delete takes an id and has no
-// account of its own to check it against: without this step any caller could
-// remove somebody else's public address by guessing its id.
+// handleDelete removes an application owned by the caller. Ownership is proven
+// against the gateway list first, because the gateway's delete takes an id and
+// has no account of its own to check it against: without this step any caller
+// could remove somebody else's public address by guessing its id.
 func (h *ArtifactAppsHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	uid, ok := h.caller(w, r)
 	if !ok {
@@ -370,7 +467,12 @@ func (h *ArtifactAppsHandler) handleDelete(w http.ResponseWriter, r *http.Reques
 		writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusNotFound, value: "artifact_app_not_found"})
 		return
 	}
-	if _, failure := h.ownedApp(r.Context(), uid, id); failure != nil {
+	owner, ok := h.callerOwner(w, r, uid)
+	if !ok {
+		return
+	}
+	app, failure := h.ownedApp(r.Context(), owner, id)
+	if failure != nil {
 		writeArtifactAppsFailure(w, failure)
 		return
 	}
@@ -392,13 +494,16 @@ func (h *ArtifactAppsHandler) handleDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if access, ok := h.db.(store.ArtifactAnnotationAccessStore); ok {
-		if err := access.DeleteArtifactAnnotationAccess(r.Context(), id, uid); err != nil {
+		// The rows belong to the Agent that published the application, which is
+		// not necessarily the caller: the owner deletes through their own session.
+		publisher, _ := strconv.ParseInt(strings.TrimSpace(app.Agent), 10, 64)
+		if err := access.DeleteArtifactAnnotationAccess(r.Context(), id, publisher); err != nil {
 			writeArtifactAppsFailure(w, appMetadataFailure())
 			return
 		}
 	}
 	if metadata, ok := h.db.(store.ArtifactAppMetadataStore); ok {
-		if err := metadata.DeleteArtifactAppMetadata(r.Context(), uid, id); err != nil {
+		if err := metadata.DeleteArtifactAppMetadata(r.Context(), owner, id); err != nil {
 			writeArtifactAppsFailure(w, appMetadataFailure())
 			return
 		}
@@ -407,12 +512,25 @@ func (h *ArtifactAppsHandler) handleDelete(w http.ResponseWriter, r *http.Reques
 }
 
 // GatewayAppOwner resolves the owning account of one registered application
-// from the gateway's unfiltered list. It backs gateway annotation
-// authorization: annotations may only reference an app the conversation's
-// Agent owns. Errors mean the answer is unknown, so callers fail closed.
+// from the gateway's unfiltered list, using the same rule the read paths use:
+// the recorded owner_uid, else the ownership the platform recorded at
+// publication, else the first publisher's current owner. A legacy entry that
+// predates ownership therefore answers with the account that owned it, not with
+// whoever owns the publishing bot now. It backs gateway annotation
+// authorization: annotations may only reference an app owned by the
+// conversation's Agent's owner, because ownership belongs to the person and any
+// of their bots may publish (§9.4). Errors mean the answer is unknown, so
+// callers fail closed.
 func (h *ArtifactAppsHandler) GatewayAppOwner(ctx context.Context, appID string) (string, bool, error) {
 	app, found, err := h.gatewayApp(ctx, appID)
-	return app.Agent, found && app.Agent != "", err
+	if err != nil || !found {
+		return "", false, err
+	}
+	owner, err := h.appOwner(ctx, app)
+	if err != nil {
+		return "", false, err
+	}
+	return strconv.FormatInt(owner, 10), true, nil
 }
 
 // gatewayApp returns one exact registry record, rejecting ambiguous duplicate
@@ -444,9 +562,9 @@ func (h *ArtifactAppsHandler) gatewayApp(ctx context.Context, appID string) (art
 	return result, found, nil
 }
 
-// caller resolves the authenticated owner, or writes the response that refuses
+// caller resolves the authenticated caller, or writes the response that refuses
 // the request. Every route starts here, so no route can reach the gateway
-// without an owner to scope it to.
+// without an account to scope it to.
 func (h *ArtifactAppsHandler) caller(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	if !h.Enabled() {
 		writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusServiceUnavailable, value: "artifact_gateway_unavailable"})
@@ -460,10 +578,168 @@ func (h *ArtifactAppsHandler) caller(w http.ResponseWriter, r *http.Request) (in
 	return uid, true
 }
 
-// listApps reads every registered application and keeps the caller's. A
-// malformed or oversized answer is treated as a gateway failure: an empty list
-// here would otherwise read as "you have no applications".
-func (h *ArtifactAppsHandler) listApps(ctx context.Context, uid int64) ([]artifactApp, *artifactAppsFailure) {
+// callerOwner resolves the authenticated caller's owner, or writes the refusal.
+// Every artifact permission check starts here.
+func (h *ArtifactAppsHandler) callerOwner(w http.ResponseWriter, r *http.Request, uid int64) (int64, bool) {
+	owner, err := h.ownerFor(r.Context(), uid)
+	if err != nil {
+		writeArtifactAppsFailure(w, appMetadataFailure())
+		return 0, false
+	}
+	return owner, true
+}
+
+// ownerFor resolves the account a caller publishes for. An artifact belongs to
+// the person behind the bot, not to the bot: a bot publishes for its owner and a
+// human for themselves. A failed lookup is returned as an error instead of a
+// guess: ownership is fixed on first publication, so attributing an artifact to
+// the wrong account is not something a later edit can repair.
+func (h *ArtifactAppsHandler) ownerFor(ctx context.Context, uid int64) (int64, error) {
+	if h == nil {
+		return 0, errors.New("artifact account store unavailable")
+	}
+	return artifactOwnerFor(h.db, uid)
+}
+
+// artifactOwnerFor is the ownership rule shared by the artifact handlers and the
+// gateway annotation authorization: a bot publishes for its owner, a human for
+// themselves, and a bot whose owner_id is unset (GetBotOwner reports 0) falls
+// back to itself — the same rule the metadata backfill uses.
+func artifactOwnerFor(db store.Store, uid int64) (int64, error) {
+	if uid <= 0 {
+		return 0, errors.New("invalid caller uid")
+	}
+	if db == nil {
+		return 0, errors.New("artifact account store unavailable")
+	}
+	user, err := db.GetUser(uid)
+	if err != nil {
+		return 0, err
+	}
+	if user == nil {
+		return 0, errors.New("caller account not found")
+	}
+	if user.AccountType != types.AccountBot {
+		return uid, nil
+	}
+	owner, err := db.GetBotOwner(uid)
+	if err != nil {
+		return 0, err
+	}
+	if owner <= 0 {
+		return uid, nil
+	}
+	return owner, nil
+}
+
+// appOwner resolves who one gateway application belongs to. An entry registered
+// after ownership moved to people carries owner_uid and needs no lookup. An older
+// entry has none and takes the ownership the platform recorded when it was
+// published, which is the value the metadata backfill wrote; only when that was
+// never recorded does it fall back to the publisher's current owner. When no
+// field establishes an owner the answer is an error, never a default: ownership
+// is what permissions compare.
+func (h *ArtifactAppsHandler) appOwner(ctx context.Context, app artifactApp) (int64, error) {
+	return h.appOwnerFrom(ctx, app, nil)
+}
+
+// appOwnerCache is the per-call state of one catalogue read: the ownership the
+// platform recorded for its legacy entries, and the publisher fallback memo.
+// Keying the fallback by first publisher makes it cost one GetUser/GetBotOwner
+// pair per distinct publisher. Both maps are deliberately call-scoped: a cache
+// that survived the request would keep answering with an owner an operator has
+// since corrected in the database.
+type appOwnerCache struct {
+	recorded   map[string]int64
+	publishers map[int64]int64
+}
+
+// appOwnerFrom is appOwner with an optional pre-fetched cache. A nil cache reads
+// the recorded ownership of this one application; a non-nil one has already read
+// every legacy entry in the catalogue, so an id missing from it means "nothing
+// recorded" rather than "not read".
+func (h *ArtifactAppsHandler) appOwnerFrom(ctx context.Context, app artifactApp, cache *appOwnerCache) (int64, error) {
+	if raw := strings.TrimSpace(app.OwnerUID); raw != "" {
+		owner, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || owner <= 0 {
+			return 0, errors.New("invalid gateway owner uid")
+		}
+		return owner, nil
+	}
+	// The gateway recorded no owner for this entry, but the platform did: the
+	// row was written when the app was published, or backfilled from the account
+	// that owned the publisher then. Reading it first is what keeps the recorded
+	// owner authoritative — a bot's applications do not move when the bot is
+	// re-pointed — and what keeps a deleted bot's artifacts manageable by the
+	// rest of the owner's bots (§9.8). A deployment with no metadata store, or a
+	// row the backfill left unset, falls through to the publisher's current owner.
+	if cache != nil {
+		if owner, ok := cache.recorded[app.ID]; ok {
+			return owner, nil
+		}
+	} else if owner, recorded, err := h.recordedOwner(ctx, app.ID); err != nil {
+		return 0, err
+	} else if recorded {
+		return owner, nil
+	}
+	agentUID, err := strconv.ParseInt(strings.TrimSpace(app.Agent), 10, 64)
+	if err != nil || agentUID <= 0 {
+		return 0, errors.New("invalid gateway agent uid")
+	}
+	if cache != nil {
+		if owner, ok := cache.publishers[agentUID]; ok {
+			return owner, nil
+		}
+	}
+	owner, err := h.ownerFor(ctx, agentUID)
+	if err != nil {
+		return 0, err
+	}
+	if cache != nil {
+		cache.publishers[agentUID] = owner
+	}
+	return owner, nil
+}
+
+// recordedOwners reads the ownership the platform recorded for these app ids in
+// one query. An absent metadata store, and a row the backfill left at zero, both
+// mean "not recorded" rather than "unowned": the caller falls back to the
+// publisher. A read failure is returned, because ownership that cannot be read
+// cannot be replaced by a guess.
+func (h *ArtifactAppsHandler) recordedOwners(ctx context.Context, ids []string) (map[string]int64, error) {
+	if h == nil || len(ids) == 0 {
+		return nil, nil
+	}
+	metadata, ok := h.db.(store.ArtifactAppMetadataStore)
+	if !ok {
+		return nil, nil
+	}
+	items, err := metadata.ListArtifactAppMetadataByAppIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[string]int64, len(items))
+	for id, item := range items {
+		if item.OwnerUID > 0 {
+			owners[id] = item.OwnerUID
+		}
+	}
+	return owners, nil
+}
+
+func (h *ArtifactAppsHandler) recordedOwner(ctx context.Context, appID string) (int64, bool, error) {
+	owners, err := h.recordedOwners(ctx, []string{appID})
+	if err != nil {
+		return 0, false, err
+	}
+	owner, ok := owners[appID]
+	return owner, ok, nil
+}
+
+// listApps reads every registered application and keeps the owner's. A malformed
+// or oversized answer is treated as a gateway failure: an empty list here would
+// otherwise read as "you have no applications".
+func (h *ArtifactAppsHandler) listApps(ctx context.Context, owner int64) ([]artifactApp, *artifactAppsFailure) {
 	_, body, failure := h.call(ctx, http.MethodGet, artifactAppsGatewayPath, nil)
 	if failure != nil {
 		return nil, failure
@@ -474,30 +750,67 @@ func (h *ArtifactAppsHandler) listApps(ctx context.Context, uid int64) ([]artifa
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_gateway_unavailable"}
 	}
-	owner := fmt.Sprint(uid)
+	// One metadata read covers every legacy entry in the catalogue, so the
+	// ownership check does not turn into a query per entry as the catalogue grows.
+	legacy := make([]string, 0, len(payload.Apps))
+	for _, app := range payload.Apps {
+		if strings.TrimSpace(app.OwnerUID) == "" {
+			legacy = append(legacy, app.ID)
+		}
+	}
+	recorded, err := h.recordedOwners(ctx, legacy)
+	if err != nil {
+		// Membership is decided by ownership, so a partial answer would silently
+		// hide every legacy artifact instead of reporting the fault.
+		return nil, appMetadataFailure()
+	}
+	cache := &appOwnerCache{recorded: recorded, publishers: make(map[int64]int64, len(recorded))}
 	apps := make([]artifactApp, 0, len(payload.Apps))
 	for _, app := range payload.Apps {
-		if app.Agent == owner {
-			apps = append(apps, app)
+		entryOwner, err := h.appOwnerFrom(ctx, app, cache)
+		if err != nil {
+			// An entry whose ownership cannot be established is granted to
+			// nobody. Skip it rather than fail the whole catalogue: the caller's
+			// own owner was resolved before this call, so a lookup failure here
+			// covers one entry alone. An entry that never recorded a publisher was
+			// never listed either, so only the loss of a resolvable one is logged:
+			// that is the case where an artifact silently vanishes from its
+			// owner's list and nothing else would say so.
+			if strings.TrimSpace(app.Agent) != "" {
+				log.Printf("[artifact_apps] skipped app=%s agent=%s: %v", app.ID, app.Agent, err)
+			}
+			continue
 		}
+		if entryOwner != owner {
+			continue
+		}
+		apps = append(apps, app)
 	}
 	return apps, nil
 }
 
-// ownedApp resolves one of the caller's applications. An id that belongs to
-// another account and an id that does not exist are answered the same way, so
-// the endpoint cannot be used to probe for ids in use.
-func (h *ArtifactAppsHandler) ownedApp(ctx context.Context, uid int64, id string) (artifactApp, *artifactAppsFailure) {
-	apps, failure := h.listApps(ctx, uid)
+// ownedApp resolves one of the owner's applications. Ownership is decided by the
+// same rule every other route uses rather than by scanning the catalogue: a scan
+// cannot tell "you do not own it" from "its ownership could not be read", so a
+// metadata fault would be answered as a 404. An id that belongs to another
+// account and an id that does not exist are still answered the same way, so the
+// endpoint cannot be used to probe for ids in use.
+func (h *ArtifactAppsHandler) ownedApp(ctx context.Context, owner int64, id string) (artifactApp, *artifactAppsFailure) {
+	app, found, failure := h.findApp(ctx, id)
 	if failure != nil {
 		return artifactApp{}, failure
 	}
-	for _, app := range apps {
-		if app.ID == id {
-			return app, nil
-		}
+	if !found {
+		return artifactApp{}, &artifactAppsFailure{status: http.StatusNotFound, value: "artifact_app_not_found"}
 	}
-	return artifactApp{}, &artifactAppsFailure{status: http.StatusNotFound, value: "artifact_app_not_found"}
+	appOwner, err := h.appOwner(ctx, app)
+	if err != nil {
+		return artifactApp{}, appMetadataFailure()
+	}
+	if appOwner != owner {
+		return artifactApp{}, &artifactAppsFailure{status: http.StatusNotFound, value: "artifact_app_not_found"}
+	}
+	return app, nil
 }
 
 // call performs one gateway request and translates a non-2xx answer. The 2xx

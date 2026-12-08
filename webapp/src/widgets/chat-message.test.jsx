@@ -4468,6 +4468,33 @@ describe('ChatMessage rich file rendering', () => {
       expect(onOpenArtifactApp.mock.calls[0][1]).toEqual({ newPage: true });
     });
 
+    it('stops promising a shared private application opens for the recipient', async () => {
+      // The share action copies the gateway address. A public application opens
+      // for whoever receives the link; a private one asks the gateway for its
+      // owner, so the same link only works for the sender.
+      const secret = {
+        id: 'secret',
+        title: '私有应用',
+        kind: 'mini_app',
+        url: 'https://artifact.catsco.cc/secret/',
+        agent_uid: 365,
+        visibility: 'private',
+      };
+      await act(async () => {
+        root.render(
+          <PreviewHarness
+            message={{ id: 35, from_uid: 365, content: `已发布：${secret.url}`, created_at: '2026-10-08T00:00:00Z' }}
+            knownArtifacts={[secret]}
+            onOpenArtifactApp={vi.fn()}
+          />,
+        );
+        await Promise.resolve();
+      });
+
+      const share = container.querySelector('button[title^="复制分享链接"]');
+      expect(share.getAttribute('title')).toContain('只有你自己能打开');
+    });
+
     it('offers no new-page action for an application the viewer cannot address', async () => {
       // The handoff needs an owner to build its URL from. Without one the button
       // would be live and do nothing, so it is not offered at all.

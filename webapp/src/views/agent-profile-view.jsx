@@ -11,7 +11,10 @@ import '../css/agent-profile-view.css';
 const dateFormatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' });
 const formatDate = value => value && Number.isFinite(Date.parse(value)) ? dateFormatter.format(new Date(value)) : '';
 const fetchSkills = async (uid, signal) => (await api.getAgentSkills(uid, { signal, timeoutMs: 10_000 }))?.skills;
-const fetchApps = async (uid, signal) => (await api.listArtifactApps(uid, { signal }))?.apps;
+// The profile shows the Agent's owner's applications, not the viewer's: without
+// `agentWindow` the list answers with the caller's own catalogue, which is what
+// the sidebar shows and not what this page is about.
+const fetchApps = async (uid, signal) => (await api.listArtifactApps(uid, { signal, agentWindow: true }))?.apps;
 const profileTabs = [
   ['basic', '基本信息'],
   ['apps', '使用与协作'],

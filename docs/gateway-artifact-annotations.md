@@ -8,7 +8,7 @@
 
 ## 1. 身份模型
 
-- **应用身份** = 服务端验证的 `agent_uid + app_id`。`agent_uid` 由服务端从 topic 解析（`artifactAgentForTopic`），**绝不信任客户端/frame 里的 claims**；`app_id` 由 gateway 注册表交叉验证 `Agent == agentUID`。不存在 registry `publish_version` 依赖——gateway-only 应用（无 registry 记录）与 registry 应用共用同一标注链路。
+- **应用身份** = 服务端验证的 `agent_uid + app_id`。`agent_uid` 由服务端从 topic 解析（`artifactAgentForTopic`），**绝不信任客户端/frame 里的 claims**；`app_id` 由 gateway 注册表交叉验证其 owner（`ownerUid`，缺失时取平台记录，再缺失才回退首发 bot 的当前 owner）等于该 Agent 的 owner，或等于发送者本人。不存在 registry `publish_version` 依赖——gateway-only 应用（无 registry 记录）与 registry 应用共用同一标注链路。
 - **宿主 frame 绑定**（messages-view）来源是 panel 侧传入的 `annotationApp:{appId,title}` + 云面板 `cloudArtifactsAgentUID`；iframe 内事件里的任何身份字段一律被宿主忽略（宿主桥接模块四重校验：exact origin / event.source / contract_version / session token）。
 - **会话/文档标识**：宿主每次（重）连接铸造不可预测 session token 并注入 iframe；iframe 导航/刷新（pushState/replaceState/popstate/hashchange/pagehide，由 SDK 监听）使旧选择态失效并上报 `page.v1`，旧目标不得贴到新文档。
 
