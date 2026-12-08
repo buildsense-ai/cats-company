@@ -5,6 +5,7 @@ import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
 import { api, resolveMediaURL, wsSendMessage, wsSendTaskControl, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
 import t from '../i18n';
 import ChatMessage, { createCloudArtifactPreviewFile, downloadableMediaURL, FilePreviewPanel, hasWorkingSources, workingWikiInjections } from '../widgets/chat-message';
+import { clearMarkdownRenderCache } from '../widgets/markdown-utils';
 import { revealReplyExcerpt } from '../widgets/reply-excerpt';
 import WikiInjectionPanel from '../widgets/wiki-injection-panel';
 import Avatar from '../widgets/avatar';
@@ -132,7 +133,16 @@ import {
 } from '../utils/conversation-share-image';
 
 const PAGE_SIZE = 50;
-const HISTORY_CACHE_MAX_TOPICS = 12;
+const HISTORY_CACHE_MAX_TOPICS = 6;
+const HISTORY_CACHE_MAX_MESSAGES = 80;
+const GROUP_PROFILE_CACHE_MAX = 32;
+const LIVE_MESSAGES_MAX = 400;
+const LIVE_MESSAGES_TRIM_TARGET = 300;
+const CONVERSATION_STOPS_MAX = 50;
+const CONVERSATION_TASKS_MAX = 50;
+const IDLE_MEMORY_RECLAIM_MS = 120_000;
+const ARTIFACT_OBSERVED_MAX = 200;
+const GATEWAY_CLOSED_OPENS_MAX = 100;
 const QUESTION_HISTORY_PAGE_SIZE = 500;
 const QUESTION_INDEX_MAX_SCANNED_PER_LOAD = 2000;
 const QUESTION_INDEX_MAX_ITEMS = 250;
@@ -892,11 +902,51 @@ export function mergeArtifactSources(registryArtifacts, gatewayArtifacts) {
 }
 
 function cacheHistoryPage(cache, key, entry) {
+  let nextEntry = entry;
+  if (entry && Array.isArray(entry.messages) && entry.messages.length > HISTORY_CACHE_MAX_MESSAGES) {
+    const trimmed = entry.messages.slice(-HISTORY_CACHE_MAX_MESSAGES);
+    const oldestID = oldestHistoryMessageID(trimmed);
+    nextEntry = {
+      ...entry,
+      messages: trimmed,
+      hasMore: true,
+      historyOffset: trimmed.length,
+      ...(oldestID > 0 ? { historyBeforeID: oldestID } : {}),
+    };
+  }
   cache.delete(key);
-  cache.set(key, entry);
+  cache.set(key, nextEntry);
   while (cache.size > HISTORY_CACHE_MAX_TOPICS) {
     cache.delete(cache.keys().next().value);
   }
+}
+
+function cacheGroupProfile(cache, key, value) {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > GROUP_PROFILE_CACHE_MAX) {
+    cache.delete(cache.keys().next().value);
+  }
+}
+
+function pruneConversationTasks(tasks) {
+  const keys = Object.keys(tasks);
+  if (keys.length <= CONVERSATION_TASKS_MAX) return tasks;
+  const entries = keys.map((key) => ({
+    key,
+    task: tasks[key],
+    active: tasks[key]?.state === 'running' || tasks[key]?.state === 'waiting',
+    updatedAt: Date.parse(tasks[key]?.updated_at || '') || 0,
+  }));
+  entries.sort((left, right) => {
+    if (left.active !== right.active) return left.active ? -1 : 1;
+    return right.updatedAt - left.updatedAt;
+  });
+  const next = {};
+  for (let i = 0; i < Math.min(entries.length, CONVERSATION_TASKS_MAX); i += 1) {
+    next[entries[i].key] = entries[i].task;
+  }
+  return next;
 }
 
 export default function MessagesView({
@@ -1003,6 +1053,45 @@ export default function MessagesView({
 
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([]);
+  const liveTrimBlockedRef = useRef(false);
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    let idleTimer = null;
+    const clearIdleTimer = () => {
+      if (idleTimer !== null) {
+        window.clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        clearIdleTimer();
+        idleTimer = window.setTimeout(() => {
+          idleTimer = null;
+          if (!document.hidden) return;
+          clearMarkdownRenderCache();
+          const activeCacheKey = historyCacheKey(user.uid, activeTopicRef.current);
+          for (const key of Array.from(historyCacheRef.current.keys())) {
+            if (key !== activeCacheKey) historyCacheRef.current.delete(key);
+          }
+          for (const key of Array.from(questionIndexCacheRef.current.keys())) {
+            if (key !== activeCacheKey) questionIndexCacheRef.current.delete(key);
+          }
+          const activeGroupKey = groupId ? String(groupId) : '';
+          for (const key of Array.from(groupProfileCacheRef.current.keys())) {
+            if (key !== activeGroupKey) groupProfileCacheRef.current.delete(key);
+          }
+        }, IDLE_MEMORY_RECLAIM_MS);
+      } else {
+        clearIdleTimer();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      clearIdleTimer();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [groupId, user.uid]);
   // Event handlers handed to every timeline row read the committed history
   // through this ref. Depending on `messages` directly gave them a new identity
   // on every streamed chunk, which defeated ChatMessage memoization.
@@ -1089,6 +1178,9 @@ export default function MessagesView({
   const detachAnnotationOpen = (openRef) => {
     if (!openRef) return;
     gatewayAnnotationClosedOpensRef.current.add(openRef);
+    while (gatewayAnnotationClosedOpensRef.current.size > GATEWAY_CLOSED_OPENS_MAX) {
+      gatewayAnnotationClosedOpensRef.current.delete(gatewayAnnotationClosedOpensRef.current.values().next().value);
+    }
     for (const entries of gatewayAnnotationDraftCapabilitiesRef.current.values()) {
       for (const [key, binding] of entries) {
         if (binding.open_ref === openRef) entries.delete(key);
@@ -1269,7 +1361,7 @@ export default function MessagesView({
     Promise.resolve().then(() => api.getConversations()).then(result => {
       if (cancelled) return;
       const summary = result?.conversations?.find(item => (item.id || item.topic_id) === topic);
-      if (summary?.task_status) setConversationTasks(current => mergeConversationTaskStatus(current, summary.task_status, topic));
+      if (summary?.task_status) setConversationTasks(current => pruneConversationTasks(mergeConversationTaskStatus(current, summary.task_status, topic)));
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [reconnectingConversation, topic]);
@@ -1281,7 +1373,12 @@ export default function MessagesView({
     setConversationActivity(current => (current[key] === true ? current : { ...current, [key]: true }));
     clearTimeout(conversationActivityTimers.current.get(key));
     conversationActivityTimers.current.set(key, setTimeout(() => {
-      setConversationActivity(current => ({ ...current, [key]: false }));
+      setConversationActivity((current) => {
+        if (!(key in current)) return current;
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
       conversationActivityTimers.current.delete(key);
     }, CONVERSATION_ACTIVITY_TIMEOUT));
   }, []);
@@ -1290,6 +1387,11 @@ export default function MessagesView({
     conversationActivityTimers.current.clear();
   }, [topic]);
   const [conversationShareMode, setConversationShareMode] = useState(false);
+  liveTrimBlockedRef.current = Boolean(
+    conversationShareMode
+    || highlightedMessageId > 0
+    || (messageLocationRequest?.topicId === topic && Number(messageLocationRequest?.messageId) > 0),
+  );
   const [conversationShareSelectedKeys, setConversationShareSelectedKeys] = useState([]);
   const [conversationSharePreviewOpen, setConversationSharePreviewOpen] = useState(false);
   const [conversationShareImages, setConversationShareImages] = useState([]);
@@ -1738,9 +1840,17 @@ export default function MessagesView({
     savePreviewWidth(clamped);
   }, []);
 
+  const previewResizeCleanupRef = useRef(null);
+
+  useEffect(() => () => {
+    previewResizeCleanupRef.current?.();
+    previewResizeCleanupRef.current = null;
+  }, []);
+
   const handlePreviewResizePointerDown = useCallback((event) => {
     if ((!sidePanelOpen && !wikiMemoryOpen) || event.button !== 0) return;
     event.preventDefault();
+    previewResizeCleanupRef.current?.();
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const startX = event.clientX;
     const startWidth = previewWidthRef.current;
@@ -1751,13 +1861,20 @@ export default function MessagesView({
       const nextWidth = startWidth + (startX - moveEvent.clientX);
       updatePreviewWidth(nextWidth);
     };
-    const handlePointerUp = (endEvent) => {
-      if (endEvent.pointerId !== pointerId) return;
+    const cleanupListeners = () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
+      if (previewResizeCleanupRef.current === cleanupListeners) {
+        previewResizeCleanupRef.current = null;
+      }
+    };
+    const handlePointerUp = (endEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      cleanupListeners();
     };
 
+    previewResizeCleanupRef.current = cleanupListeners;
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
     window.addEventListener('pointercancel', handlePointerUp);
@@ -2061,6 +2178,10 @@ export default function MessagesView({
       inlineAnnotationClientIDsRef.current.clear();
       inlineAnnotationCaptureRef.current = null;
       gatewayAnnotationDraftCapabilitiesRef.current.clear();
+      gatewayAnnotationClosedOpensRef.current.clear();
+      historyCacheRef.current.clear();
+      questionIndexCacheRef.current.clear();
+      groupProfileCacheRef.current.clear();
       gatewayAnnotationHostRef.current?.deactivate();
       clearGatewayAnnotationReadyTimer();
       setGatewayAnnotationContext(null);
@@ -3402,6 +3523,10 @@ export default function MessagesView({
     if (liveWorkingTimer.current) {
       clearTimeout(liveWorkingTimer.current);
     }
+    if (peerTypingTimer.current) {
+      clearTimeout(peerTypingTimer.current);
+      peerTypingTimer.current = null;
+    }
   }, [invalidateArtifactSnapshot]);
 
   // Load message history and group members when topic changes
@@ -3442,6 +3567,10 @@ export default function MessagesView({
     setPendingAttachments(attachmentDraft);
     setIsDragActive(false);
     dragDepthRef.current = 0;
+    if (peerTypingTimer.current) {
+      clearTimeout(peerTypingTimer.current);
+      peerTypingTimer.current = null;
+    }
     setTypingPeerUid(null);
     setShowMentionPicker(false);
     setMentionFilter('');
@@ -3610,7 +3739,7 @@ export default function MessagesView({
         ? res.members
         : (cachedProfile?.members || []);
       const nextGroup = res.group || cachedProfile?.group || null;
-      groupProfileCacheRef.current.set(String(requestGroupID), {
+      cacheGroupProfile(groupProfileCacheRef.current, String(requestGroupID), {
         members: nextMembers,
         group: nextGroup,
       });
@@ -3776,7 +3905,7 @@ export default function MessagesView({
       const taskStatus = msg.task_status || msg.ctrl?.params?.task_status;
       if (taskStatus?.topic_id === topic && taskStatus.source_uid && taskStatus.run_id
         && ['running', 'waiting', 'completed', 'failed', 'cancelled', 'stale', 'idle'].includes(taskStatus.state)) {
-        setConversationTasks(current => mergeConversationTaskStatus(current, taskStatus, topic));
+        setConversationTasks(current => pruneConversationTasks(mergeConversationTaskStatus(current, taskStatus, topic)));
         if (['running', 'waiting'].includes(taskStatus.state)) markConversationActivity(taskStatus.source_uid, taskStatus.run_id);
         else if (taskStatus.state !== 'idle' && Number.isFinite(Date.parse(taskStatus.updated_at))) {
           setAwaitingAgentUid(uid => sameUID(uid, taskStatus.source_uid) ? 0 : uid);
@@ -3820,10 +3949,13 @@ export default function MessagesView({
             return;
           }
           // A cancel control (including server fanout) is not a terminal runtime receipt.
-          setConversationStops(current => [...current, {
-            uid: parseUid(msg.data.metadata?.target_bot_uid || msg.data.from),
-            state: 'interrupted', streamId: getStreamId(msg.data),
-          }]);
+          setConversationStops((current) => {
+            const next = [...current, {
+              uid: parseUid(msg.data.metadata?.target_bot_uid || msg.data.from),
+              state: 'interrupted', streamId: getStreamId(msg.data),
+            }];
+            return next.length > CONVERSATION_STOPS_MAX ? next.slice(-CONVERSATION_STOPS_MAX) : next;
+          });
           const streamId = getStreamId(msg.data);
           if (streamId) {
             setMessages((prev) => prev.filter((message) => message._stream_id !== streamId));
@@ -3894,13 +4026,34 @@ export default function MessagesView({
         }
 
         setMessages((prev) => {
+          const trimIfNeeded = (next) => {
+            if (
+              next.length <= LIVE_MESSAGES_MAX
+              || !stickToBottomRef.current
+              || liveTrimBlockedRef.current
+              || loadingOlderRef.current
+            ) {
+              return next;
+            }
+            const trimmed = next.slice(-LIVE_MESSAGES_TRIM_TARGET);
+            const oldestID = oldestHistoryMessageID(trimmed);
+            if (oldestID > 0) {
+              historyBeforeIDRef.current = oldestID;
+              historyOffsetRef.current = trimmed.length;
+              if (!hasMoreHistoryRef.current) {
+                hasMoreHistoryRef.current = true;
+                queueMicrotask(() => setHasMoreHistory((cur) => (cur ? cur : true)));
+              }
+            }
+            return trimmed;
+          };
           const streamId = getStreamId(serverMsg);
           if (streamId) {
             const streamIdx = prev.findIndex((m) => m._stream_id === streamId && sameUID(m.from_uid, fromUid));
             if (streamIdx !== -1) {
               const next = [...prev];
               next[streamIdx] = { ...serverMsg, _replyArrival: prev[streamIdx]._replyArrival || serverMsg._replyArrival };
-              return mergeMessages([], next);
+              return trimIfNeeded(mergeMessages([], next));
             }
           }
           // Deduplicate by seq ID
@@ -3908,14 +4061,14 @@ export default function MessagesView({
           if (existing) {
             if (!liquidConversation) return prev;
             // Replayed snapshots update the same record; retain its timeline timestamp.
-            return mergeMessages(prev, [{ ...serverMsg, _replyArrival: existing._replyArrival, created_at: existing.created_at }]);
+            return trimIfNeeded(mergeMessages(prev, [{ ...serverMsg, _replyArrival: existing._replyArrival, created_at: existing.created_at }]));
           }
           // If this is our own message echoed back, replace the optimistic entry
           if (sameUID(fromUid, user.uid)) {
             const mergedEcho = mergeOwnServerEcho(prev, serverMsg, user.uid);
-            if (mergedEcho) return mergedEcho;
+            if (mergedEcho) return trimIfNeeded(mergedEcho);
           }
-          return mergeMessages(prev, [serverMsg]);
+          return trimIfNeeded(mergeMessages(prev, [serverMsg]));
         });
         if (sameUID(fromUid, user.uid) && isFinalTextMessage(serverMsg)) {
           clearRuntimePlan();
@@ -5287,8 +5440,15 @@ export default function MessagesView({
           const restored = writeBoundAnnotationDrafts(user.uid, topic, bucketAgent, bucketApp, merged,
             undefined, { recovery: true });
           const recoveryKey = `${user.uid}|${topic}|${bucketAgent}|${bucketApp}`;
-          if (restored) gatewayAnnotationRecoveryRef.current.delete(recoveryKey);
-          else gatewayAnnotationRecoveryRef.current.set(recoveryKey, { rows: merged, session: annotationSendSnapshot });
+          if (restored) {
+            gatewayAnnotationRecoveryRef.current.delete(recoveryKey);
+          } else {
+            gatewayAnnotationRecoveryRef.current.delete(recoveryKey);
+            gatewayAnnotationRecoveryRef.current.set(recoveryKey, { rows: merged, session: annotationSendSnapshot });
+            while (gatewayAnnotationRecoveryRef.current.size > 16) {
+              gatewayAnnotationRecoveryRef.current.delete(gatewayAnnotationRecoveryRef.current.keys().next().value);
+            }
+          }
           // Recovery writes intentionally refresh row revisions (existing ABA
           // guards). Alias only this exact recovered envelope to its original
           // client id; user edits/recreations still get a different retry key.
@@ -6406,6 +6566,9 @@ export default function MessagesView({
         registryRevision: artifactRegistryRevision,
       });
     });
+    while (state.observed.size > ARTIFACT_OBSERVED_MAX) {
+      state.observed.delete(state.observed.values().next().value);
+    }
     while (state.pending.size > 32) {
       state.pending.delete(state.pending.keys().next().value);
     }

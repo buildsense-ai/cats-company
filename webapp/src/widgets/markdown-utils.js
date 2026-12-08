@@ -5,6 +5,28 @@ marked.setOptions({ breaks: false, gfm: true });
 const MARKDOWN_INLINE_OR_BLOCK_PATTERN = /(\*\*|__|`|#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|\[.*\]\(.*\))/m;
 const TEXT_TABLE_SEPARATOR_PATTERN = /(?:\t+| {2,}|\u3000+)/g;
 const TEXT_TABLE_ALIGNMENT_PATTERN = /(?:\t+| {2,}|\u3000+)/;
+const MARKDOWN_CACHE_MAX = 200;
+const MARKDOWN_CACHE_MAX_LEN = 20000;
+const MARKDOWN_CACHE_MAX_TOTAL_CHARS = 1_500_000;
+const markdownRenderCache = new Map();
+let markdownRenderCacheChars = 0;
+let reusableSanitizeTemplate = null;
+
+function markdownCacheEntryChars(key, value) {
+  return key.length + value.length;
+}
+
+export function clearMarkdownRenderCache() {
+  markdownRenderCache.clear();
+  markdownRenderCacheChars = 0;
+}
+
+export function getMarkdownRenderCacheStats() {
+  return {
+    entries: markdownRenderCache.size,
+    totalChars: markdownRenderCacheChars,
+  };
+}
 
 export function hasMarkdownTable(text) {
   const value = String(text || '');
@@ -77,7 +99,37 @@ export function escapeHtml(text) {
 }
 
 export function renderSafeMarkdown(text, options = {}) {
-  return sanitizeHtml(marked.parse(escapeHtml(text)));
+  const source = String(text ?? '');
+  const canCache = options?.cache !== false
+    && source.length <= MARKDOWN_CACHE_MAX_LEN
+    && typeof document !== 'undefined';
+  if (canCache) {
+    const cached = markdownRenderCache.get(source);
+    if (cached !== undefined) {
+      markdownRenderCache.delete(source);
+      markdownRenderCache.set(source, cached);
+      return cached;
+    }
+  }
+  const rendered = sanitizeHtml(marked.parse(escapeHtml(source)));
+  if (canCache) {
+    const entryChars = markdownCacheEntryChars(source, rendered);
+    if (entryChars <= MARKDOWN_CACHE_MAX_TOTAL_CHARS) {
+      while (
+        markdownRenderCache.size >= MARKDOWN_CACHE_MAX ||
+        (markdownRenderCache.size > 0 && markdownRenderCacheChars + entryChars > MARKDOWN_CACHE_MAX_TOTAL_CHARS)
+      ) {
+        const oldest = markdownRenderCache.entries().next().value;
+        if (!oldest) break;
+        const [oldestKey, oldestValue] = oldest;
+        markdownRenderCache.delete(oldestKey);
+        markdownRenderCacheChars = Math.max(0, markdownRenderCacheChars - markdownCacheEntryChars(oldestKey, oldestValue));
+      }
+      markdownRenderCache.set(source, rendered);
+      markdownRenderCacheChars += entryChars;
+    }
+  }
+  return rendered;
 }
 
 export function normalizePlainTextTables(text) {
@@ -135,7 +187,10 @@ function sanitizeHtml(html) {
     return fallbackSanitizeHtml(raw);
   }
 
-  const template = document.createElement('template');
+  if (!reusableSanitizeTemplate || reusableSanitizeTemplate.ownerDocument !== document) {
+    reusableSanitizeTemplate = document.createElement('template');
+  }
+  const template = reusableSanitizeTemplate;
   template.innerHTML = raw;
   const nodes = template.content.querySelectorAll('*');
 
@@ -152,6 +207,11 @@ function sanitizeHtml(html) {
       }
     });
 
+    if (node.tagName === 'IMG') {
+      if (!node.getAttribute('loading')) node.setAttribute('loading', 'lazy');
+      if (!node.getAttribute('decoding')) node.setAttribute('decoding', 'async');
+    }
+
     if (node.tagName === 'A') {
       const href = node.getAttribute('href') || '';
       if (isHashLink(href)) {
@@ -166,7 +226,9 @@ function sanitizeHtml(html) {
 
   addHeadingAnchors(template.content);
 
-  return template.innerHTML;
+  const output = template.innerHTML;
+  template.innerHTML = '';
+  return output;
 }
 
 function fallbackSanitizeHtml(html) {

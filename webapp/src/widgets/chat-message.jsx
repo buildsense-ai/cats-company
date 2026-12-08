@@ -2066,9 +2066,42 @@ export function chatMessagePropsEqual(prevProps, nextProps) {
     prevProps.annotationTopicId === nextProps.annotationTopicId &&
     prevProps.onOpenArtifactApp === nextProps.onOpenArtifactApp &&
     prevProps.activePreviewFile === nextProps.activePreviewFile &&
-    prevProps.knownArtifacts === nextProps.knownArtifacts &&
-    prevProps.imageGallery === nextProps.imageGallery &&
+    (prevProps.knownArtifacts === nextProps.knownArtifacts || !messageMayContainHTTPURL(nextProps.message)) &&
+    (prevProps.imageGallery === nextProps.imageGallery || !messageMayContainImage(nextProps.message)) &&
     prevProps.onOpenImage === nextProps.onOpenImage;
+}
+
+function messageMayContainImage(message) {
+  if (!message) return false;
+  if (message.type === 'image') return true;
+  if (Array.isArray(message._contentBlocks) && message._contentBlocks.length > 0) {
+    return message._contentBlocks.some((block) => block?.type === 'image');
+  }
+  const content = message.content;
+  if (content && typeof content === 'object') {
+    if (content.type === 'image') return true;
+    if (Array.isArray(content.blocks)) return content.blocks.some((block) => block?.type === 'image');
+    return false;
+  }
+  if (typeof content === 'string') {
+    return content.includes('"image"') || content.includes('"type":"image"');
+  }
+  return false;
+}
+
+function messageMayContainHTTPURL(message) {
+  if (!message) return false;
+  const content = message.content;
+  if (typeof content === 'string') {
+    return content.includes('http://') || content.includes('https://');
+  }
+  if (content && typeof content === 'object') {
+    if (typeof content.text === 'string') {
+      return content.text.includes('http://') || content.text.includes('https://');
+    }
+    return true;
+  }
+  return false;
 }
 
 const ChatMessage = memo(ChatMessageComponent, chatMessagePropsEqual);
@@ -2118,12 +2151,15 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
     try {
       // Built from the whole reply so the HTML only changes when the reply itself
       // does, instead of on every revealed character.
-      return decorateArtifactMarkdown(renderSafeMarkdown(receivedText, { plainTextTables: true }), matchedArtifacts);
+      return decorateArtifactMarkdown(
+        renderSafeMarkdown(receivedText, { plainTextTables: true, cache: !softStream }),
+        matchedArtifacts,
+      );
     } catch (e) {
       console.error('Markdown parse error:', e);
       return null;
     }
-  }, [matchedArtifacts, plainTextTableLike, receivedText]);
+  }, [matchedArtifacts, plainTextTableLike, receivedText, softStream]);
   const markdownClassName = useMemo(() => (
     renderableTable ? 'oc-markdown oc-markdown-table' : 'oc-markdown'
   ), [renderableTable]);
@@ -2286,7 +2322,9 @@ function decorateArtifactMarkdown(html, artifacts) {
     anchor.setAttribute('aria-hidden', 'true');
     anchor.setAttribute('tabindex', '-1');
   });
-  return template.innerHTML;
+  const output = template.innerHTML;
+  template.innerHTML = '';
+  return output;
 }
 
 function removeKnownArtifactURLs(text, artifacts, { includePartial = false } = {}) {
@@ -2595,6 +2633,8 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
           src={resolveMediaURL(evidenceLabel ? payload.thumbnail || src : src)}
           alt={evidenceLabel ? '' : payload.name || 'image'}
           className="oc-rich-image-thumb"
+          decoding="async"
+          loading="lazy"
           draggable={canDragChatAttachment({ type: 'image', payload })}
           onDragStart={(event) => writeChatAttachmentDrag(event.dataTransfer, { type: 'image', payload })}
           onDragEnd={clearChatAttachmentDrag}
@@ -3029,6 +3069,20 @@ function VideoContent({ payload, onPreviewFile, activePreviewFile }) {
     setShareNotice('暂时无法分享，请使用“下载视频”后从浏览器分享。');
   };
 
+  const thumbVideoRef = useRef(null);
+  const modalVideoRef = useRef(null);
+
+  useEffect(() => () => {
+    releaseMediaElement(thumbVideoRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!previewOpen) return undefined;
+    return () => {
+      releaseMediaElement(modalVideoRef.current);
+    };
+  }, [previewOpen]);
+
   if (!payload || !src || playbackFailed) {
     return (
       <div className="oc-rich-video-fallback">
@@ -3064,6 +3118,7 @@ function VideoContent({ payload, onPreviewFile, activePreviewFile }) {
           onError={handlePlaybackError}
           playsInline
           preload="metadata"
+          ref={thumbVideoRef}
           src={src}
         />
         <span className="oc-rich-video-play" aria-hidden="true">
@@ -3131,6 +3186,7 @@ function VideoContent({ payload, onPreviewFile, activePreviewFile }) {
             onError={handlePlaybackError}
             playsInline
             preload="metadata"
+            ref={modalVideoRef}
             src={src}
             tabIndex={0}
           >
@@ -3166,6 +3222,12 @@ function AudioContent({ payload, onPreviewFile, activePreviewFile }) {
     setPlaybackFailed(true);
   };
 
+  const audioRef = useRef(null);
+
+  useEffect(() => () => {
+    releaseMediaElement(audioRef.current);
+  }, []);
+
   if (!payload || !src || playbackFailed) {
     return (
       <div className="oc-rich-audio-fallback">
@@ -3199,6 +3261,7 @@ function AudioContent({ payload, onPreviewFile, activePreviewFile }) {
         controlsList="nodownload"
         onError={handlePlaybackError}
         preload="metadata"
+        ref={audioRef}
         src={src}
       >
         您的浏览器暂不支持音频播放。
@@ -3672,7 +3735,14 @@ export function FilePreviewPanel({
           }
           if (!cancelled) setBinaryContent(buffer);
         } else {
+          const contentLength = Number(res.headers?.get?.('Content-Length') || res.headers?.get?.('content-length') || 0);
+          if (contentLength > 5 * 1024 * 1024) {
+            throw new Error('文件过大（超过 5 MB），请下载后查看。');
+          }
           const text = await res.text();
+          if (text.length > 5 * 1024 * 1024) {
+            throw new Error('文件过大（超过 5 MB），请下载后查看。');
+          }
           if (!cancelled) setTextContent(text);
         }
       } catch (err) {
@@ -4163,11 +4233,26 @@ export function FilePreviewPanel({
   );
 }
 
+function releaseMediaElement(element) {
+  if (!element) return;
+  try {
+    element.pause?.();
+  } catch {
+    // Ignore pause failures in synthetic test DOMs.
+  }
+  try {
+    element.removeAttribute?.('src');
+    element.load?.();
+  } catch {
+    // Ignore load failures in synthetic test DOMs.
+  }
+}
+
 function LinkPreviewContent({ payload }) {
   if (!payload) return null;
   return (
     <a href={resolveMediaURL(payload.url)} target="_blank" rel="noopener noreferrer" className="oc-rich-link" style={{ textDecoration: 'none', color: 'inherit' }}>
-      {payload.image && <img src={resolveMediaURL(payload.image)} alt="" style={{ width: '100%', maxHeight: 160, objectFit: 'cover', borderRadius: '4px 4px 0 0' }} />}
+      {payload.image && <img src={resolveMediaURL(payload.image)} alt="" decoding="async" loading="lazy" style={{ width: '100%', maxHeight: 160, objectFit: 'cover', borderRadius: '4px 4px 0 0' }} />}
       <div style={{ padding: '8px 0' }}>
         <div style={{ fontWeight: 500, fontSize: 14 }}>{payload.title || payload.url}</div>
         {payload.description && <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>{payload.description}</div>}
@@ -4195,7 +4280,7 @@ function CardContent({ payload }) {
   }
   return (
     <div className="oc-rich-card">
-      {payload.image && <img src={resolveMediaURL(payload.image)} alt="" style={{ width: '100%', maxHeight: 120, objectFit: 'cover', borderRadius: '4px 4px 0 0' }} />}
+      {payload.image && <img src={resolveMediaURL(payload.image)} alt="" decoding="async" loading="lazy" style={{ width: '100%', maxHeight: 120, objectFit: 'cover', borderRadius: '4px 4px 0 0' }} />}
       <div style={{ padding: 8 }}>
         <div style={{ fontWeight: 600, fontSize: 14 }}>{payload.title}</div>
         {payload.text && <div style={{ fontSize: 13, color: '#666', marginTop: 4 }}>{payload.text}</div>}

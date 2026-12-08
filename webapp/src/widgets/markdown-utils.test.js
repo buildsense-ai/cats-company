@@ -6,6 +6,8 @@ vi.mock('marked', () => ({
 }));
 
 import {
+  clearMarkdownRenderCache,
+  getMarkdownRenderCacheStats,
   hasPlainTextTableLikeBlock,
   normalizePlainTextTables,
   renderSafeMarkdown,
@@ -104,5 +106,25 @@ describe('markdown-utils plain text table detection', () => {
 
     expect(renderSafeMarkdown(text)).toContain('bg-summary-test');
     expect(renderSafeMarkdown(text)).not.toContain('| # | 文件夹 | 项目 | 页面 |');
+  });
+
+  it('skips caching when cache: false and enforces total char budget on markdownRenderCache', () => {
+    clearMarkdownRenderCache();
+    for (let i = 0; i < 30; i += 1) {
+      renderSafeMarkdown(`streaming-chunk-${i}-${'x'.repeat(200)}`, { cache: false });
+    }
+    expect(getMarkdownRenderCacheStats().entries).toBe(0);
+    expect(getMarkdownRenderCacheStats().totalChars).toBe(0);
+
+    // Fill with 120 unique 18KB entries (~4.3MB raw+html if unbounded) and verify budget holds.
+    const payload = 'a'.repeat(18000);
+    for (let i = 0; i < 120; i += 1) {
+      renderSafeMarkdown(`${i}:${payload}`);
+    }
+    const stats = getMarkdownRenderCacheStats();
+    expect(stats.entries).toBeLessThanOrEqual(200);
+    expect(stats.totalChars).toBeLessThanOrEqual(1_500_000);
+    expect(stats.entries).toBeGreaterThan(0);
+    clearMarkdownRenderCache();
   });
 });
