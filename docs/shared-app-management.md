@@ -44,6 +44,17 @@ unknown unless already recorded: an edit keeps it unknown, while a publication t
 was never recorded — the retry of an answer that never arrived — records the
 creator its source verifies.
 
+Registering an existing id again is an update, and the account that published it
+keeps the right to make it: that is how a runtime keeps its tunnel alive after a
+restart. The entry does not follow the caller there — it takes the owner the
+catalog resolves, so an ownerless publisher's entry stays with its creator instead
+of being taken back by the bot — and presentation edits remain the owner's alone:
+a publishing Agent's credential is refused there. An update does not carry
+`ownerUid` unless the entry has none: the gateway answers `409 owner_mismatch` to
+an owner that differs from the one it stored, and keeps the stored value when the
+field is absent. A legacy entry adopts the owner the platform resolved, which is
+what the gate needs to guard a private page.
+
 Attribution is resolved before the gateway write but recorded only once the
 gateway has stored the entry: a refused registration (a title the gateway will
 not accept, an unusable key, a timeout) returns its error and leaves no row, so
@@ -133,7 +144,8 @@ fallback.
 The backfill has no ownership history to consult: before this change the platform
 recorded no per-entry owner, and a legacy gateway entry carries none, so the
 publisher's current owner is the only ownership the data supports. An application
-published before the change therefore follows the bot that published it. Nothing
+published before the change therefore follows the bot that published it: its row
+recorded no creator, and the creator fallback cannot invent one. Nothing
 in the platform changes `bot_config.owner_id` once the bot exists —
 `SaveBotConfigWithOwner` is its only writer and its `ON CONFLICT` branch updates
 the endpoint and the model only — so a legacy application ends up on a bot account
@@ -201,15 +213,19 @@ second one with its three `OR` conditions wrapped in parentheses and
 last branch only, and the query still returns rows that already have an owner.
 
 Re-point a row with `UPDATE artifact_app_metadata SET owner_uid = ... WHERE
-app_id = ...`. Permissions resolve the owner in four steps — the gateway's
-`ownerUid`, then the recorded row, then the first publisher's current owner, then
-the recorded creator when the publisher has no human owner of its own — so that
-update moves a legacy entry, whose gateway record has no owner, but not one
-published after this change: the registry's `ownerUid` answers first, and moving
-that entry means changing it in `gateway.json` as well. Changing
-`bot_config.owner_id` affects entries where none of the first two answers exists,
-and takes precedence over the creator fallback because a recorded owner of the
-publisher is the relationship the product intends.
+app_id = ...`. Permissions resolve the owner from the gateway's `ownerUid`, then
+the recorded row, then the first publisher's current owner; whichever step
+answers, an answer that names the publisher itself is not a person — the gateway
+records the owner the platform derived, and the backfill records
+`COALESCE(bot_config.owner_id, agent_uid)`, so both write the publisher when
+nobody owns it — and the recorded creator answers instead. That replacement is
+strict and only fires on that shape: a row whose owner is any other account is
+not moved by a creator. That statement moves a legacy entry, whose gateway record
+has no owner, but not one published after this change: the registry's `ownerUid`
+answers first, and moving that entry means changing it in `gateway.json` as well.
+Changing `bot_config.owner_id` affects entries where none of the first two
+answers exists. A row whose creator was never recorded stays unattributed and is
+what the pre-rollout query lists.
 
 A row that names a different owner than the gateway `ownerUid` is a divergence
 the platform does not repair by itself. Annotation settings follow the gateway
