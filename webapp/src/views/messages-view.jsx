@@ -65,6 +65,7 @@ import {
   writeComposerPhoneUploadSession,
 } from '../utils/composer-draft-storage';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
+import { shouldPollArtifactRegistry } from '../utils/artifact-registry-poll';
 import useFirstUseTip from '../utils/use-first-use-tip';
 import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
 import { GripHorizontal } from 'lucide-react';
@@ -6639,6 +6640,18 @@ export default function MessagesView({
       !cancelled && requestID === artifactRegistryRequestRef.current
     );
     const loadArtifacts = async (attempt = 0, polling = false) => {
+      // A hidden tab has no visible preview to keep in sync; polling there only
+      // re-renders a conversation nobody is watching.
+      if (polling && !shouldPollArtifactRegistry({
+        previewOpen: shouldPollActivePreview,
+        visibilityState: globalThis.document?.visibilityState,
+      })) {
+        requestTimer = window.setTimeout(() => {
+          requestTimer = null;
+          loadArtifacts(0, true);
+        }, ARTIFACT_REGISTRY_POLL_MS);
+        return;
+      }
       try {
         // Applications published through the gateway live in a different system
         // from the cloud-artifact registry. Read both, because a card is rendered
@@ -7267,7 +7280,12 @@ export default function MessagesView({
 
   const latestConversationWorking = new Map();
   const conversationReplies = new Map();
-  const conversationMessageOrder = new Map(messages.map((message, index) => [message.id, index]));
+  // Rebuilt on every keystroke otherwise: the composer lives in this component,
+  // so a long conversation pays for this index on each character typed.
+  const conversationMessageOrder = useMemo(
+    () => new Map(messages.map((message, index) => [message.id, index])),
+    [messages],
+  );
   groupedMessages.forEach(group => {
     if (group.type === 'working') latestConversationWorking.set(messageSenderIdentity(group.messages[0]), group);
     else if (group.assistantAuthored && !group.message?._streaming) {
@@ -7283,8 +7301,8 @@ export default function MessagesView({
     ? conversationTaskBindingsRef.current.bindings : []);
   const conversationTaskOwners = new Map(conversationTaskBindingsRef.current.topic === topic
     ? conversationTaskBindingsRef.current.owners : []);
-  const latestHumanGroup = [...groupedMessages].reverse().find(group => group.type === 'text' && !group.assistantAuthored
-    && isFinalTextMessage(group.message));
+  const latestHumanGroup = useMemo(() => [...groupedMessages].reverse().find(group => group.type === 'text' && !group.assistantAuthored
+    && isFinalTextMessage(group.message)), [groupedMessages]);
   const latestHumanMessage = latestHumanGroup?.sourceMessages?.at(-1) || latestHumanGroup?.message;
   const latestHumanPromptKey = latestHumanMessage ? messageTurnIdentity(latestHumanMessage) : '';
   // Cached history may omit a newer turn. Only infer ownership after a
