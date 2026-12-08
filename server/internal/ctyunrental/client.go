@@ -32,6 +32,10 @@ var (
 	ErrRejected           = errors.New("ctyun rental create request rejected")
 	errNeedsStop          = errors.New("ctyun rental instance must be stopped before release")
 	errAttachmentNotFound = errors.New("ctyun rental attachment not found")
+	ErrLookupIdentity     = errors.New("ctyun rental lookup identity mismatch")
+	ErrProviderRejected   = errors.New("provider rejected the request")
+	ErrInvalidResult      = errors.New("invalid result")
+	ErrCLICall            = errors.New("CLI call failed")
 )
 
 type Config struct {
@@ -147,8 +151,14 @@ func (c *Client) call(ctx context.Context, service, operation string, out any, a
 	if operation == "UnsubscribeEcsInstance" && status != "800" && (needsStop(response.Message, response.Msg, response.Description, stringValue(response.Details)) || needsStop(string(stderr))) {
 		return errNeedsStop
 	}
-	if runErr != nil || decodeErr != nil {
-		return fmt.Errorf("ctyun %s: CLI call failed", operation)
+	if runErr != nil {
+		if decodeErr == nil && status == "900" {
+			return fmt.Errorf("ctyun %s: %w", operation, ErrProviderRejected)
+		}
+		return fmt.Errorf("ctyun %s: %w", operation, ErrCLICall)
+	}
+	if decodeErr != nil {
+		return fmt.Errorf("ctyun %s: %w", operation, ErrInvalidResult)
 	}
 	result := response.ReturnObj
 	accepted := status == "800"
@@ -157,10 +167,10 @@ func (c *Client) call(ctx context.Context, service, operation string, out any, a
 		result = response.Result
 	}
 	if !accepted {
-		return fmt.Errorf("ctyun %s: provider rejected the request", operation)
+		return fmt.Errorf("ctyun %s: %w", operation, ErrProviderRejected)
 	}
 	if out != nil && (len(result) == 0 || bytes.Equal(result, []byte("null")) || json.Unmarshal(result, out) != nil) {
-		return fmt.Errorf("ctyun %s: invalid result", operation)
+		return fmt.Errorf("ctyun %s: %w", operation, ErrInvalidResult)
 	}
 	return nil
 }

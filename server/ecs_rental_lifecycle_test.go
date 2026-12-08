@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -454,6 +456,10 @@ func TestECSRentalCreateReplayStopsAtDeliveryCutoff(t *testing.T) {
 }
 
 func TestECSRentalReviewContinuesDiscoveryAndReleasesLateInstance(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
 	now := time.Now().UTC().Truncate(time.Second)
 	started := now.Add(-ecsRecoveryReviewAfter)
 	st := &ecsLifecycleStore{current: store.ECSRental{ID: "ecs_review", UID: 38, State: "releasing", MachineCount: 1, ConfirmedAt: started}}
@@ -499,6 +505,13 @@ func TestECSRentalReviewContinuesDiscoveryAndReleasesLateInstance(t *testing.T) 
 	settled := rentalView(st.current, doc, now)
 	if settled["charged_units"] != int64(0) || settled["released_units"] != st.current.MaxUnits {
 		t.Fatal("status did not report the full refund after safe release")
+	}
+	output := logs.String()
+	if got := strings.Count(output, "quote_id=ecs_review machine_index=0 order_lookup=not_found name_lookup=lookup_failed"); got != 2 {
+		t.Fatalf("expected one diagnostic for each unresolved attempt, got %d: %s", got, output)
+	}
+	if strings.Contains(output, "name lookup unavailable") {
+		t.Fatal("provider error text leaked into recovery diagnostic")
 	}
 }
 

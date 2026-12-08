@@ -216,7 +216,7 @@ func (c *Client) listInstance(ctx context.Context, filter, value string) (instan
 			return instance{}, err
 		}
 		if result.TotalPages == nil && result.TotalCount == nil && result.Results == nil {
-			return instance{}, errors.New("ctyun ListEcsInstances: missing pagination and result evidence")
+			return instance{}, fmt.Errorf("ctyun ListEcsInstances: missing pagination and result evidence: %w", ErrInvalidResult)
 		}
 		seenRows += len(result.Results)
 		for _, item := range result.Results {
@@ -227,16 +227,16 @@ func (c *Client) listInstance(ctx context.Context, filter, value string) (instan
 				continue
 			}
 			if item.ID == "" || (item.AZName != "" && item.AZName != c.cfg.AZName) || (item.ProjectID != "" && item.ProjectID != c.cfg.ProjectID) || (item.VPCID != "" && c.cfg.VPCID != "" && item.VPCID != c.cfg.VPCID) {
-				return instance{}, errors.New("ctyun ListEcsInstances: exact match has unexpected identity or scope")
+				return instance{}, fmt.Errorf("ctyun ListEcsInstances: unexpected identity or scope: %w", ErrLookupIdentity)
 			}
 			if found.ID != "" && found.ID != item.ID {
-				return instance{}, errors.New("ctyun ListEcsInstances: multiple instances match the rental name")
+				return instance{}, fmt.Errorf("ctyun ListEcsInstances: multiple matching instances: %w", ErrLookupIdentity)
 			}
 			found = item
 		}
 		if pageComplete(page, len(result.Results), result.TotalPages, result.TotalCount) {
 			if result.TotalCount != nil && seenRows != *result.TotalCount {
-				return instance{}, errors.New("ctyun ListEcsInstances: incomplete pagination")
+				return instance{}, fmt.Errorf("ctyun ListEcsInstances: incomplete pagination: %w", ErrInvalidResult)
 			}
 			if found.ID == "" {
 				return instance{}, ErrNotFound
@@ -244,7 +244,7 @@ func (c *Client) listInstance(ctx context.Context, filter, value string) (instan
 			return found, nil
 		}
 	}
-	return instance{}, errors.New("ctyun ListEcsInstances: pagination exceeded limit")
+	return instance{}, fmt.Errorf("ctyun ListEcsInstances: pagination exceeded limit: %w", ErrInvalidResult)
 }
 
 func pageComplete(page, returned int, totalPages, totalCount *int) bool {
@@ -305,7 +305,7 @@ func (c *Client) FindByOrder(ctx context.Context, name string, order Order) (Mac
 		item, err := c.listInstance(ctx, "--resourceID", order.ResourceID)
 		if err == nil {
 			if item.Name != name {
-				return Machine{}, errors.New("ctyun rental resource identified a different instance")
+				return Machine{}, ErrLookupIdentity
 			}
 			return c.inspectInstance(ctx, item)
 		}
@@ -321,14 +321,14 @@ func (c *Client) FindByOrder(ctx context.Context, name string, order Order) (Mac
 		return Machine{}, ErrNotFound
 	}
 	if len(current.InstanceIDs) != 1 || current.InstanceIDs[0] == "" {
-		return Machine{}, errors.New("ctyun rental order did not identify one instance")
+		return Machine{}, ErrLookupIdentity
 	}
 	item, err := c.listInstance(ctx, "--instanceIDList", current.InstanceIDs[0])
 	if err != nil {
 		return Machine{}, err
 	}
 	if item.Name != name || (current.ResourceID != "" && item.ResourceID != "" && current.ResourceID != item.ResourceID) {
-		return Machine{}, errors.New("ctyun rental order identified a different instance")
+		return Machine{}, ErrLookupIdentity
 	}
 	return c.inspectInstance(ctx, item)
 }
