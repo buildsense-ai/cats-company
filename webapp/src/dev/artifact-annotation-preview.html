@@ -8,6 +8,9 @@
     body { margin: 0; background: #f5f7f6; color: #1b2d28; font: 16px/1.6 system-ui, sans-serif; }
     main { max-width: 760px; padding: clamp(24px, 7vw, 80px); margin: 0 auto; }
     h1 { font-size: clamp(30px, 6vw, 50px); margin: 0 0 24px; line-height: 1.2; }
+    nav { display: flex; gap: 8px; margin-bottom: 16px; }
+    nav button { font: inherit; padding: 6px 12px; border-radius: 8px; background: white; color: inherit; border: 1px solid #d8e2df; cursor: pointer; }
+    nav button[aria-pressed="true"] { background: #e3efeb; border-color: #a2c1b6; }
     section { border: 1px solid #d8e2df; background: white; border-radius: 14px; padding: 20px; }
     section h2 { margin-top: 0; }
   </style>
@@ -15,12 +18,33 @@
 <body>
   <main>
     <h1 id="report-title">教学成果展示</h1>
-    <section id="report-summary"><h2>项目简介</h2><p>在这里集中查看课堂活动、学生作品和学习记录。</p></section>
+    <nav aria-label="示例应用页面">
+      <button type="button" data-view="summary">项目简介</button>
+      <button type="button" data-view="works">学生作品</button>
+    </nav>
+    <section id="report-summary"><h2></h2><p></p></section>
   </main>
   <script src="/catsco-annotations.js"></script>
   <script>
     const title = new URLSearchParams(location.search).get('title');
     if (title) document.querySelector('h1').textContent = title;
+    const buttons = [...document.querySelectorAll('[data-view]')];
+    function renderPage() {
+      const works = location.pathname.endsWith('/works');
+      document.querySelector('#report-summary h2').textContent = works ? '学生作品' : '项目简介';
+      document.querySelector('#report-summary p').textContent = works
+        ? '按课堂活动查看学生作品和记录。' : '在这里集中查看课堂活动、学生作品和学习记录。';
+      buttons.forEach(button => button.setAttribute('aria-pressed', String((button.dataset.view === 'works') === works)));
+    }
+    buttons.forEach(button => button.addEventListener('click', () => {
+      const url = new URL(location.href);
+      url.pathname = button.dataset.view === 'works'
+        ? '/src/dev/artifact-annotation-preview/works' : '/src/dev/artifact-annotation-preview.html';
+      history.pushState({}, '', url);
+      renderPage();
+    }));
+    window.addEventListener('popstate', renderPage);
+    renderPage();
     window.CatsCoAnnotations.create({ parentOrigin: location.origin, revision: 'review-demo' });
   </script>
 </body>

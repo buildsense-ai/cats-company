@@ -19,6 +19,7 @@ import {
 } from '../utils/file-annotations';
 
 import { htmlPreviewTarget } from '../utils/html-preview-bridge';
+import positionAnnotationComposer from '../utils/position-annotation-composer';
 
 const MODE_LABELS = { region: '框选区域', text: '文本选区', cells: '表格选区', whole: '整页/整段' };
 const COMMENT_LIMIT = 2000;
@@ -46,42 +47,6 @@ const CAPTURE_ERRORS = {
 function captureImages(result) {
   const images = result?.images || result?.screenshots || [];
   return { images, warnings: result?.warnings || [], visiblePreview: Boolean(result?.visiblePreview) };
-}
-
-function positionComposer(composer, viewport, anchor) {
-  const parent = composer.offsetParent || document.documentElement;
-  const panel = parent.getBoundingClientRect();
-  const visual = window.visualViewport;
-  const gap = 8;
-  const minX = Math.max(viewport.left, visual?.offsetLeft || 0) + gap;
-  const maxX = Math.min(viewport.right, visual ? visual.offsetLeft + visual.width : window.innerWidth) - gap;
-  const minY = Math.max(viewport.top, visual?.offsetTop || 0) + gap;
-  const maxY = Math.min(viewport.bottom, visual ? visual.offsetTop + visual.height : window.innerHeight) - gap;
-  if (maxX <= minX || maxY <= minY) return;
-
-  const width = Math.min(320, maxX - minX);
-  composer.style.width = width + 'px';
-  const height = composer.scrollHeight + composer.offsetHeight - composer.clientHeight;
-  const below = Math.max(minY, (anchor?.bottom ?? maxY) + gap);
-  const above = Math.min(maxY, (anchor?.top ?? maxY) - gap);
-  const belowSpace = maxY - below;
-  const aboveSpace = above - minY;
-  const usableHeight = Math.min(height, 180);
-  let availableHeight = maxY - minY;
-  let top = maxY - Math.min(height, availableHeight);
-  if (belowSpace >= usableHeight) {
-    availableHeight = belowSpace;
-    top = below;
-  } else if (aboveSpace >= usableHeight) {
-    availableHeight = aboveSpace;
-    top = above - Math.min(height, availableHeight);
-  }
-  const left = Math.max(minX, Math.min(anchor?.left ?? minX, maxX - width));
-  Object.assign(composer.style, {
-    left: (left - panel.left - parent.clientLeft) + 'px',
-    top: (top - panel.top - parent.clientTop) + 'px',
-    maxHeight: availableHeight + 'px',
-  });
 }
 
 function regionInViewport(rect, box) {
@@ -999,7 +964,7 @@ export default function FileAnnotationEditor({
       const outline = outlineRef.current;
       const viewport = root.getBoundingClientRect();
       const anchor = (outline && !outline.hidden ? outline.getBoundingClientRect() : null) || current.anchor;
-      positionComposer(composer, viewport, current.stale ? null : anchor);
+      positionAnnotationComposer(composer, viewport, current.stale ? null : anchor);
     };
     position();
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(position) : null;
@@ -1082,7 +1047,8 @@ export default function FileAnnotationEditor({
         <Crosshair size={24} aria-hidden="true" /><strong>在页面中选择区域</strong>
         <p>可拖动框选，也可批注整个当前可见页面。</p>
       </div>}
-      {current && !selecting && <section ref={composerRef} className="file-annotation-current file-annotation-popover" role="dialog" aria-label="批注内容">
+      {current && !selecting && <section ref={composerRef} className="file-annotation-current file-annotation-popover"
+        data-anchored={toolbar ? true : undefined} role="dialog" aria-label="批注内容">
         {kind !== 'image' && <div className="file-annotation-composer-heading">
           <strong className="file-annotation-popover-target">{kind === 'video' ? '视频帧 · ' : ''}{targetLabel(current.target)}</strong>
         </div>}

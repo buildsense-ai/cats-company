@@ -174,6 +174,23 @@ describe('single select mode gesture capture', () => {
     expect(document.querySelector('.catsco-annotation-highlight').style.display).toBe('block');
   });
 
+  it('leaves select instructions to the host and skips hover on a nearly full-app surface', () => {
+    const { button, mouse } = fixture();
+    const surface = document.createElement('main');
+    document.body.appendChild(surface);
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 40, width: 1000, height: 960 });
+    const highlight = document.querySelector('.catsco-annotation-highlight');
+
+    expect(document.querySelector('.catsco-annotation-badge').style.display).toBe('none');
+    mouse('mouseover', 110, 110, button);
+    expect(highlight.style.display).toBe('block');
+    mouse('mouseover', 400, 400, surface);
+    expect(highlight.style.display).toBe('none');
+
+    surface.remove();
+    button.remove();
+  });
+
   it('drag resolves to region using mouseup point, without trailing click element or app action', () => {
     const { posted, button, mouse } = fixture();
     const action = vi.fn(); button.addEventListener('click', action);

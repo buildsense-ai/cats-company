@@ -173,6 +173,38 @@ func TestArtifactAnnotationAccessNonFriendFlow(t *testing.T) {
 	}
 }
 
+func TestArtifactAnnotationConversationKeepsReplyAttachments(t *testing.T) {
+	f, _ := newAnnotationAccessFixture(t)
+	const base = "/api/artifacts/annotation-access/board"
+	f.request(t, "POST", base, f.token, map[string]any{"action": "grant", "viewer_uid": 8}, 200)
+	opened := f.request(t, "POST", "/api/artifacts/launch", f.otherActor, map[string]any{
+		"app": "board", "annotation_review": true,
+	}, 200)
+	binding := opened["open_binding"].(map[string]any)
+	topicID := binding["topic_id"].(string)
+	agentUID := int64(binding["agent_uid"].(float64))
+	f.db.durable = []*types.Message{
+		{ID: 1, TopicID: topicID, FromUID: 8, MsgType: "text", Content: "请更新报告"},
+		{ID: 2, TopicID: topicID, FromUID: agentUID, MsgType: "thinking", Content: "内部处理过程"},
+		{ID: 3, TopicID: topicID, FromUID: agentUID, MsgType: "text", ContentBlocks: []types.ContentBlock{
+			{Type: "thinking", Thinking: "内部处理过程"},
+			{Type: "assistant_text", Text: "报告已更新"},
+			{Type: "file", Payload: map[string]interface{}{"name": "新版报告.pdf", "url": "/uploads/files/report.pdf"}},
+		}},
+		{ID: 4, TopicID: topicID, FromUID: 77, MsgType: "text", Content: "其他成员的消息"},
+	}
+	history := f.request(t, "GET", base+"/conversation", f.otherActor, nil, 200)["messages"].([]any)
+	if len(history) != 2 {
+		t.Fatal(history)
+	}
+	reply := history[1].(map[string]any)
+	blocks := reply["content_blocks"].([]any)
+	if reply["from_agent"] != true || len(blocks) != 2 || blocks[0].(map[string]any)["text"] != "报告已更新" ||
+		blocks[1].(map[string]any)["payload"].(map[string]any)["name"] != "新版报告.pdf" {
+		t.Fatal(reply)
+	}
+}
+
 func TestArtifactAnnotationOpenModeBelongsToOneAppAndCanBeClosed(t *testing.T) {
 	f, db := newAnnotationAccessFixture(t)
 	db.users[10] = gatewayAnnotationHuman(10)

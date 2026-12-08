@@ -23,6 +23,11 @@ const demoReviewApps = {
 };
 function demoReviewService(path, query, method, body) {
   if (!state.appReviewRole) return undefined;
+  if (path === '/api/upload' && method === 'POST' && query.get('type') === 'image'
+    && body instanceof File && body.type === 'image/jpeg') {
+    const fileKey = `${crypto.randomUUID()}.jpg`;
+    return { file_key: fileKey, url: `/uploads/images/${fileKey}`, size: body.size, mime_type: body.type };
+  }
   const owner = state.appReviewRole === 'owner';
   const viewerUID = 7002;
   const db = JSON.parse(localStorage.getItem(demoReviewKey) || '{}');
@@ -69,7 +74,6 @@ function demoReviewService(path, query, method, body) {
     if (!body.annotation_review) return { launch_url: page.href };
     if (!approved) return response({ code: 'artifact_annotation_approval_required' }, 403);
     const ref = 'aob_' + crypto.randomUUID();
-    page.searchParams.set('open', ref);
     return { launch_url: page.href, open_binding: {
       contract_version: 'catsco.artifact-open-binding.v1', open_ref: ref, topic_id: 'grp_901', app_id: id,
       agent_uid: 501, app_origin: location.origin, expires_at: new Date(Date.now() + 1800000).toISOString(),
@@ -77,11 +81,21 @@ function demoReviewService(path, query, method, body) {
   }
   if (path === '/api/artifacts/annotations') {
     if (!approved) return response({ code: 'artifact_annotation_approval_required' }, 403);
-    row.messages.push({ id: row.messages.length + 1, from_agent: false, content: body.content });
-    row.messages.push({ id: row.messages.length + 1, from_agent: true, content: '收到，我会查看这个位置。' });
+    const duplicate = row.messages.find(message => message.client_msg_id === body.client_msg_id);
+    if (duplicate) return { id: duplicate.id };
+    const sent = { id: row.messages.length + 1, from_agent: false, content: body.content, client_msg_id: body.client_msg_id };
+    row.messages.push(sent);
     db[id] = row;
     localStorage.setItem(demoReviewKey, JSON.stringify(db));
-    return { id: row.messages.length - 1 };
+    window.setTimeout(() => {
+      const latest = JSON.parse(localStorage.getItem(demoReviewKey) || '{}');
+      if (!latest[id]?.messages.some(message => message.client_msg_id === sent.client_msg_id)) return;
+      const history = latest[id].messages;
+      history.push({ id: history.length + 1, from_agent: true, content: '收到，这是这次批注的预览附件。',
+        content_blocks: [{ type: 'file', payload: { name: '教学成果展示.html', url: '/demo-artifacts/teaching-report.html' } }] });
+      localStorage.setItem(demoReviewKey, JSON.stringify(latest));
+    }, 1400);
+    return { id: sent.id };
   }
   return undefined;
 }
@@ -286,7 +300,8 @@ function install() {
     if (url.protocol === 'data:' || url.protocol === 'blob:') return nativeFetch(input,options);
     if (url.origin !== location.origin) return response({error:'此体验使用本地数据'},403);
     if (!/^\/(api|local|local-xiaoba|v1|v0)\//.test(url.pathname)) return nativeFetch(input,options);
-    const body = typeof options.body === 'string' ? JSON.parse(options.body || '{}') : {};
+    const body = options.body instanceof File ? options.body
+      : typeof options.body === 'string' ? JSON.parse(options.body || '{}') : {};
     const data = await service(url.pathname,url.searchParams,options.method || 'GET',body);
     return data instanceof Response ? data : response(data);
   };

@@ -12,7 +12,7 @@ afterEach(async () => {
   container?.remove(); frame?.remove();
 });
 
-async function mountPopover(screenshotResult = Promise.resolve({ screenshots: [] })) {
+async function mountPopover(screenshotResult = Promise.resolve({ screenshots: [] }), destinationLabel) {
   container = document.createElement('div');
   frame = document.createElement('iframe');
   document.body.append(container, frame);
@@ -22,7 +22,7 @@ async function mountPopover(screenshotResult = Promise.resolve({ screenshots: []
   const onCancel = vi.fn();
   const capture = { frame, target: { rect: { x: .1, y: .1, width: .2, height: .2 } } };
   await act(async () => root.render(<StrictMode><GatewayAnnotationPopover capture={capture}
-    onScreenshot={onScreenshot} onSubmit={onSubmit} onCancel={onCancel} /></StrictMode>));
+    onScreenshot={onScreenshot} onSubmit={onSubmit} onCancel={onCancel} destinationLabel={destinationLabel} /></StrictMode>));
   return { onScreenshot, onSubmit, onCancel, capture };
 }
 
@@ -30,6 +30,25 @@ test('StrictMode starts one renderer job instead of racing a canceled mount', as
   const { onScreenshot } = await mountPopover();
   expect(onScreenshot).toHaveBeenCalledTimes(1);
   expect(onScreenshot.mock.calls[0][1].aborted).toBe(false);
+  expect(document.querySelector('.gateway-annotation-popover-actions button:last-child').title).toBe('发送至原会话');
+});
+
+test('shows the application conversation as the review destination', async () => {
+  await mountPopover(undefined, '应用批注会话');
+  expect(document.querySelector('.gateway-annotation-popover-actions button:last-child').title).toBe('发送至应用批注会话');
+});
+
+test('uses the compact file annotation composer and makes screenshot evidence optional to view', async () => {
+  await mountPopover(Promise.resolve({ screenshots: [{ role: 'full', data_url: 'data:image/jpeg;base64,test' }] }));
+  const composer = document.querySelector('.file-annotation-popover[data-anchored]');
+  const evidence = composer.querySelector('.gateway-annotation-screenshots');
+  const toggle = composer.querySelector('.gateway-annotation-evidence-toggle');
+  expect(composer.querySelector('textarea').placeholder).toBe('描述这里需要怎样修改…');
+  expect(evidence.hidden).toBe(true);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  await act(async () => toggle.click());
+  expect(evidence.hidden).toBe(false);
+  expect(evidence.querySelector('img').alt).toBe('应用视口截图');
 });
 
 test('comment limits count Unicode characters consistently with the server', async () => {

@@ -1,5 +1,6 @@
 import { startAppHandoff, HANDOFF_LABELS, claimHandoffRequest } from '../utils/app-handoff';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import '../styles/file-annotations.css';
 import './gateway-annotation-popover.css';
 import { createPortal } from 'react-dom';
 import {
@@ -27,6 +28,7 @@ import { gatewayApplicationShareURL } from '../artifact-preview-coordinator';
 import { useFeedback } from '../components/feedback-system';
 import { useDetachSessionConfirm } from './detach-session-confirm';
 import useDialogBehavior from '../utils/use-dialog-behavior';
+import positionAnnotationComposer from '../utils/position-annotation-composer';
 import { previewFileDescriptor } from './chat-message';
 import PwaDownloadLink from './pwa-download-link';
 import LoadingState from './loading-state';
@@ -1799,15 +1801,16 @@ export default function CloudArtifactsPanel({
   );
 }
 
-export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCancel }) {
+export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCancel, destinationLabel = '原会话', draftLabel, savedEvidence, onBodyChange }) {
   const [body, setBody] = useState(capture.body || '');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [position, setPosition] = useState(null);
-  const [screenshot, setScreenshot] = useState(null);
-  const [screenshotState, setScreenshotState] = useState('capturing');
+  const [screenshot, setScreenshot] = useState(savedEvidence?.capture || null);
+  const [screenshotState, setScreenshotState] = useState(() => savedEvidence
+    ? savedEvidence.capture ? 'ready' : 'skipped' : 'capturing');
   const [screenshotError, setScreenshotError] = useState('');
-  const [textOnly, setTextOnly] = useState(false);
+  const [showScreenshots, setShowScreenshots] = useState(false);
+  const [textOnly, setTextOnly] = useState(Boolean(savedEvidence && !savedEvidence.capture));
   const screenshotGenerationRef = useRef(0);
   const screenshotControllerRef = useRef(null);
   const captureScreenshot = useCallback(async () => {
@@ -1832,6 +1835,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
     }
   }, [capture, onScreenshot]);
   const popupRef = useRef(null);
+  const outlineRef = useRef(null);
   const inputRef = useRef(null);
   const activeRef = useRef(true);
   const sendingRef = useRef(false);
@@ -1841,6 +1845,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
     return () => { activeRef.current = false; screenshotControllerRef.current?.abort(); };
   }, []);
   useEffect(() => {
+    if (savedEvidence) return undefined;
     // StrictMode rehearses effects before committing. Do not start a renderer
     // job for that discarded effect: it cannot be synchronously aborted.
     let disposed = false;
@@ -1850,39 +1855,50 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
       screenshotGenerationRef.current += 1;
       screenshotControllerRef.current?.abort();
     };
-  }, [captureScreenshot]);
+  }, [captureScreenshot, savedEvidence]);
   useLayoutEffect(() => {
+    const popup = popupRef.current;
+    const frame = capture.frame;
     const measure = () => {
-      const frame = capture.frame;
       if (!frame?.isConnected) { onCancel?.(); return; }
       const bounds = frame.getBoundingClientRect();
+      const width = bounds.width - 2 * frame.clientLeft;
+      const height = bounds.height - 2 * frame.clientTop;
+      const viewport = {
+        left: bounds.left + frame.clientLeft, top: bounds.top + frame.clientTop,
+        right: bounds.left + frame.clientLeft + width,
+        bottom: bounds.top + frame.clientTop + height,
+      };
       const rect = capture.target?.rect;
-      const target = rect ? {
-        left: bounds.left + rect.x * bounds.width,
-        top: bounds.top + rect.y * bounds.height,
-        width: rect.width * bounds.width,
-        height: rect.height * bounds.height,
-      } : null;
-      const width = Math.min(360, Math.max(160, window.innerWidth - 24));
-      const height = popupRef.current?.offsetHeight || 260;
-      const anchorX = target?.left ?? bounds.left + 12;
-      const below = target ? target.top + target.height + 8 : bounds.top + 12;
-      const top = below + height <= window.innerHeight - 12 ? below
-        : target ? target.top - height - 8 : below;
-      setPosition({ width, left: Math.max(12, Math.min(anchorX, window.innerWidth - width - 12)),
-        top: Math.max(12, Math.min(top, window.innerHeight - height - 12)), target });
+      const outline = outlineRef.current;
+      if (outline && rect) {
+        Object.assign(outline.style, {
+          left: (viewport.left + rect.x * width) + 'px',
+          top: (viewport.top + rect.y * height) + 'px',
+          width: (rect.width * width) + 'px',
+          height: (rect.height * height) + 'px',
+        });
+      }
+      if (popup) positionAnnotationComposer(popup, viewport, outline?.getBoundingClientRect(), { fixed: true });
     };
     measure();
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
-    observer?.observe(capture.frame);
-    if (popupRef.current) observer?.observe(popupRef.current);
+    if (frame) observer?.observe(frame);
+    if (popup) observer?.observe(popup);
     window.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('scroll', measure);
     const scrolled = event => {
-      if (!(event.target instanceof Node) || !popupRef.current?.contains(event.target)) measure();
+      if (!(event.target instanceof Node) || !popup?.contains(event.target)) measure();
     };
     window.addEventListener('scroll', scrolled, true);
-    return () => { observer?.disconnect(); window.removeEventListener('resize', measure);
-      window.removeEventListener('scroll', scrolled, true); };
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('scroll', measure);
+      window.removeEventListener('scroll', scrolled, true);
+    };
   }, [capture, onCancel]);
   const submit = async () => {
     const comment = body.trim();
@@ -1899,14 +1915,64 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
       if (activeRef.current) setPending(false);
     }
   };
-  const targetSummary = capture.target?.element_id ? `#${capture.target.element_id}`
-    : capture.target?.text || capture.target?.selector || '所选区域（仅位置参考）';
+  const elementLabel = /^[\w-]+ (?:"(.*)"|\[(.*)\])$/.exec(capture?.label || '');
+  const targetSummary = capture?.target?.text || elementLabel?.[1] || elementLabel?.[2]
+    || (capture?.kind === 'element' ? '所选元素' : '所选区域');
+  const commentLength = Array.from(body.trim()).length;
+  const destination = `发送至${destinationLabel}`;
+  const attachmentLabel = textOnly ? '仅文字与定位'
+    : screenshotState === 'capturing' ? '正在生成截图…'
+      : screenshot?.warnings?.length ? '截图可能不完整' : '查看截图';
+  const outline = !savedEvidence && !capture?.invalidated && capture?.target?.rect && <div ref={outlineRef}
+    className="gateway-annotation-target-outline file-annotation-region-outline" aria-hidden="true" />;
+  const change = event => {
+    const value = event.currentTarget.value;
+    if (capture) capture.body = value;
+    setBody(value);
+    onBodyChange?.(value);
+  };
+  const sendDisabled = capture.invalidated || pending || !commentLength || commentLength > 2000
+    || screenshotState === 'capturing' || (!textOnly && screenshotState !== 'ready');
+  const evidenceAvailable = capture && !capture.invalidated && screenshotState !== 'failed';
+  const evidenceToggle = evidenceAvailable && <button type="button"
+    className="gateway-annotation-evidence-toggle" aria-expanded={showScreenshots}
+    onClick={() => setShowScreenshots(visible => !visible)}>{attachmentLabel}</button>;
+  const evidence = capture && <>
+    {screenshotState === 'stale' && <p className="file-annotation-popover-error" role="alert">{screenshotError}</p>}
+    {screenshotState === 'failed' && <div role="alert" className="file-annotation-popover-error">
+      <p>{screenshotError}</p>
+      <div className="file-annotation-recovery">
+        <button type="button" className="file-annotation-retry" onClick={() => void captureScreenshot()} disabled={pending}>重新捕获截图</button>
+      </div>
+    </div>}
+    <div className="gateway-annotation-screenshots" aria-label="批注截图"
+      hidden={capture.invalidated || (!showScreenshots && screenshotState !== 'failed')}>
+      {screenshotState === 'ready' && screenshot?.screenshots.map(image => (
+        <figure key={image.role}>
+          <img src={image.data_url} alt={image.role === 'full' ? '应用视口截图' : '选区截图'} />
+          <figcaption>{image.role === 'full' ? '应用视口' : '选区及周边'}</figcaption>
+        </figure>
+      ))}
+      {!savedEvidence && !capture.invalidated && <label><input type="checkbox" checked={textOnly} disabled={pending}
+        onChange={event => {
+          if (event.currentTarget.checked) {
+            screenshotGenerationRef.current += 1;
+            screenshotControllerRef.current?.abort();
+            setTextOnly(true); setScreenshot(null); setScreenshotState('skipped');
+          } else void captureScreenshot();
+        }} />仅发送评论和定位，不含截图</label>}
+      {screenshot?.warnings?.length > 0 && <p role="status">{screenshot.warnings.join('；')}</p>}
+      <p>{destination}</p>
+    </div>
+    {commentLength >= 1800 && <p className={`file-annotation-countdown${commentLength > 2000 ? ' is-error' : ''}`}>
+      {commentLength} / 2000
+    </p>}
+    {error && <p className="file-annotation-popover-error" role="alert">{error}</p>}
+  </>;
   return createPortal(<>
-    {!capture.invalidated && position?.target && <div className="gateway-annotation-target-outline" aria-hidden="true"
-      style={{ left: position.target.left, top: position.target.top,
-        width: position.target.width, height: position.target.height }} />}
-    <section ref={popupRef} className="gateway-annotation-popover" role="dialog" aria-label="应用批注"
-      style={position ? { left: position.left, top: position.top, width: position.width } : { visibility: 'hidden' }}
+    {outline}
+    <section ref={popupRef} className="gateway-annotation-popover file-annotation-popover"
+      data-anchored role="dialog" aria-label="应用批注"
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.isComposing || event.keyCode === 229) {
           event.stopPropagation();
@@ -1917,50 +1983,21 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
           event.preventDefault(); void submit();
         }
       }}>
-      <header className="gateway-annotation-popover-heading">
-        <Pencil size={16} aria-hidden="true" /><strong>添加批注</strong>
-        <button type="button" aria-label="取消批注" title="取消批注" onClick={onCancel}><X size={17} /></button>
-      </header>
-      <strong className="gateway-annotation-popover-target" title={targetSummary}>{targetSummary}</strong>
-      <textarea ref={inputRef} aria-label="批注内容" placeholder="写下修改建议…" value={body}
-        disabled={pending} onChange={event => {
-          capture.body = event.currentTarget.value;
-          setBody(capture.body);
-        }} />
-      <div className="gateway-annotation-screenshots" aria-label="批注截图">
-        {screenshotState === 'capturing' && <p role="status">正在捕获应用视口与选区…</p>}
-        {screenshotState === 'ready' && screenshot?.screenshots.map(image => (
-          <figure key={image.role}>
-            <img src={image.data_url} alt={image.role === 'full' ? '应用视口截图' : '选区截图'} />
-            <figcaption>{image.role === 'full' ? '应用视口' : '选区及周边'}</figcaption>
-          </figure>
-        ))}
-        {screenshotState === 'stale' && <p className="gateway-annotation-popover-error" role="alert">{screenshotError}</p>}
-        {screenshotState === 'failed' && <>
-          <p className="gateway-annotation-popover-error" role="alert">{screenshotError}</p>
-          <button type="button" onClick={() => void captureScreenshot()} disabled={pending}>重新捕获截图</button>
-        </>}
-        {!capture.invalidated && <label><input type="checkbox" checked={textOnly} disabled={pending}
-          onChange={event => {
-            if (event.currentTarget.checked) {
-              screenshotGenerationRef.current += 1;
-              screenshotControllerRef.current?.abort();
-              setTextOnly(true); setScreenshot(null); setScreenshotState('skipped');
-            } else void captureScreenshot();
-          }} />仅发送评论和定位，不含截图</label>}
-        {screenshot?.warnings?.length > 0 && <p role="status">部分视觉证据：{screenshot.warnings.join('；')}</p>}
+      <div className="file-annotation-composer-heading">
+        <strong className="file-annotation-popover-target" title={targetSummary}>{targetSummary}</strong>
       </div>
-      <details className="gateway-annotation-popover-note">
-        <summary>发送至原会话 · {textOnly ? '仅文字与定位' : '附应用与选区截图'}</summary>
-        <p>包含评论、应用、页面和目标信息。截图仅包含应用；视频或跨域内容可能无法完整捕获。</p>
-      </details>
-      {Array.from(body.trim()).length > 2000 && <p role="alert">评论最多 2000 字，请缩短后发送。</p>}
-      {error && <p className="gateway-annotation-popover-error" role="alert">{error}</p>}
-      <div className="gateway-annotation-popover-actions">
-        <button type="button" onClick={onCancel}>取消</button>
-        <button type="button" disabled={capture.invalidated || pending || !body.trim() || Array.from(body.trim()).length > 2000 || screenshotState === 'capturing'
-          || (!textOnly && screenshotState !== 'ready')}
-          onClick={() => void submit()}>{pending ? '发送中…' : '发送'}</button>
+      <textarea ref={inputRef} aria-label="批注内容" placeholder="描述这里需要怎样修改…" value={body}
+        disabled={pending} onChange={change} />
+      {evidence}
+      <div className="file-annotation-composer-tools">
+        {draftLabel && screenshotState === 'capturing'
+          ? <span className="file-annotation-capture-pending" role="status">正在生成截图…</span>
+          : (!draftLabel || screenshot?.warnings?.length > 0) && evidenceToggle}
+        <div className="gateway-annotation-popover-actions file-annotation-popover-actions">
+          <button type="button" className="file-annotation-cancel" aria-label="取消批注" onClick={onCancel}>取消</button>
+          <button type="button" title={draftLabel ? undefined : destination} disabled={sendDisabled}
+            onClick={() => void submit()}>{draftLabel || (pending ? '发送中…' : '发送')}</button>
+        </div>
       </div>
     </section>
   </>, document.body);
