@@ -991,8 +991,8 @@ func TestArtifactAppsSecondBotOfTheSameOwnerListsAndUpdates(t *testing.T) {
 	if forwarded["agent"] != "42" {
 		t.Errorf("update rewrote the first publisher: %v", forwarded["agent"])
 	}
-	if forwarded["ownerUid"] != "7" {
-		t.Errorf("update ownerUid = %v, want 7", forwarded["ownerUid"])
+	if ownerUid, present := forwarded["ownerUid"]; present {
+		t.Errorf("update sent ownerUid = %v for an entry that already names one; the gateway keeps it and refuses a different one", ownerUid)
 	}
 	if _, present := forwarded["visibility"]; present {
 		t.Errorf("update sent visibility again: %v", forwarded["visibility"])
@@ -1199,20 +1199,28 @@ func TestArtifactAppsLegacyEntryKeepsTheOwnershipTheBackfillRecorded(t *testing.
 // it inherits the artifact until an operator records the owner that was lost.
 func TestArtifactAppsOwnerlessPublisherFallsBackToTheCreator(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		owners map[int64]int64
+		name          string
+		owners        map[int64]int64
+		recordedOwner int64
+		gatewayOwner  string
 	}{
 		// bot_config.owner_id is NULL: GetBotOwner answers zero.
-		{"bot without an owner", map[int64]int64{42: 0}},
+		{"bot without an owner", map[int64]int64{42: 0}, 0, ""},
 		// The config row is gone entirely: GetBotOwner answers an error.
-		{"publisher without a config row", map[int64]int64{}},
+		{"publisher without a config row", map[int64]int64{}, 0, ""},
+		// What the startup backfill writes: COALESCE(owner_id, agent_uid), so the
+		// recorded owner of an ownerless publisher is the publisher itself.
+		{"owner backfilled to the publisher itself", map[int64]int64{42: 0}, 42, ""},
+		// What a publication through the new platform writes: ownerUid is the
+		// owner it derived, which is the publisher when it had none.
+		{"gateway recorded the publisher as owner", map[int64]int64{42: 0}, 0, "42"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := newArtifactAppsGateway(t)
-			gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+			gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: tc.gatewayOwner, Title: "Legacy"})
 			db := newAppMetadataTestStore()
 			db.owners = tc.owners
-			db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, CreatorUID: 8, Title: "Legacy"}
+			db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: tc.recordedOwner, CreatorUID: 8, Title: "Legacy"}
 			handler := gateway.handler()
 			handler.SetStore(db)
 
@@ -1248,20 +1256,24 @@ func TestArtifactAppsOwnerlessPublisherFallsBackToTheCreator(t *testing.T) {
 
 // The fallback has to stop somewhere: an application whose publisher has no owner
 // and whose creator was never recorded stays out of every catalogue. It is
-// unowned rather than lent out, and the pre-rollout query is what lists it.
+// unowned rather than lent out, and the pre-rollout query is what lists it. The
+// recorded owner being the publisher itself — what the backfill writes — must not
+// turn into an attribute to the first account that happens to own the bot later.
 func TestArtifactAppsUnrecordedCreatorStaysUnattributed(t *testing.T) {
-	gateway := newArtifactAppsGateway(t)
-	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
-	db := newAppMetadataTestStore()
-	db.owners = map[int64]int64{42: 0}
-	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, Title: "Legacy"}
-	handler := gateway.handler()
-	handler.SetStore(db)
+	for _, owner := range []int64{0, 42} {
+		gateway := newArtifactAppsGateway(t)
+		gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+		db := newAppMetadataTestStore()
+		db.owners = map[int64]int64{42: 0}
+		db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: owner, Title: "Legacy"}
+		handler := gateway.handler()
+		handler.SetStore(db)
 
-	listed := httptest.NewRecorder()
-	handler.HandleApps(listed, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
-	if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), `"id":"board"`) {
-		t.Fatalf("an unowned artifact was lent to somebody: %d %s", listed.Code, listed.Body.String())
+		listed := httptest.NewRecorder()
+		handler.HandleApps(listed, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+		if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), `"id":"board"`) {
+			t.Fatalf("an unowned artifact (recorded owner %d) was lent to somebody: %d %s", owner, listed.Code, listed.Body.String())
+		}
 	}
 }
 
@@ -1468,6 +1480,71 @@ func TestArtifactAppsBotWithoutAnOwnerPublishesAsItself(t *testing.T) {
 	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
 	if forwarded["ownerUid"] != "42" || forwarded["agent"] != "42" {
 		t.Fatalf("identity = %v, want the bot itself as owner", forwarded)
+	}
+}
+
+// The read paths attribute an ownerless publisher's entry to the creator, so the
+// republish a runtime performs to keep its tunnel alive no longer derives the
+// owner the entry was recorded under. The publisher of record must still be
+// accepted, and the entry must stay with the person the reads resolved instead of
+// being taken back by the bot.
+func TestArtifactAppsPublisherOfRecordKeepsUpdatingItsEntry(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "看板"})
+	db := newAppMetadataTestStore()
+	db.owners = map[int64]int64{42: 0}
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 42, CreatorUID: 8, Title: "看板"}
+	handler := gateway.handler()
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(42, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"看板","publicKey":"ssh-ed25519 AAAA"}`))
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("republish status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
+	if forwarded["ownerUid"] != "8" || forwarded["agent"] != "42" {
+		t.Fatalf("identity = %v, want the creator as owner and the bot as publisher", forwarded)
+	}
+	if db.items["board"].OwnerUID != 8 {
+		t.Fatalf("recorded owner = %d, want the creator 8", db.items["board"].OwnerUID)
+	}
+
+	// An account that never published the entry is refused, as every other route
+	// refuses it, so this branch does not widen the update path.
+	stranger := httptest.NewRecorder()
+	handler.HandleApps(stranger, artifactAppsRequest(9, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"偷来的标题"}`))
+	if stranger.Code != http.StatusNotFound {
+		t.Fatalf("stranger republish status = %d, want 404", stranger.Code)
+	}
+}
+
+// The gateway refuses an owner that differs from the one it recorded
+// (`409 owner_mismatch`), so the republish that keeps a bot-published entry alive
+// must not repeat the owner the platform resolved when the entry already names
+// one: the platform maps that refusal to 404 and the runtime loses its tunnel.
+func TestArtifactAppsPublisherUpdateLeavesTheGatewayOwnerAlone(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "42", Title: "看板"})
+	db := newAppMetadataTestStore()
+	db.owners = map[int64]int64{42: 0}
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 42, CreatorUID: 8, Title: "看板"}
+	handler := gateway.handler()
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(42, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"看板","publicKey":"ssh-ed25519 AAAA"}`))
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("republish status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if ownerUid, present := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))["ownerUid"]; present {
+		t.Fatalf("republish sent ownerUid = %v, and a different one is answered 409", ownerUid)
+	}
+	if db.items["board"].OwnerUID != 8 {
+		t.Fatalf("recorded owner = %d, want the creator 8", db.items["board"].OwnerUID)
 	}
 }
 

@@ -120,6 +120,14 @@ func (a *Adapter) ListArtifactAppMetadataByAppIDs(ctx context.Context, ids []str
 const claimUnownedArtifactAppMetadata = `
 UPDATE artifact_app_metadata SET owner_uid = $1 WHERE app_id = $2 AND owner_uid = 0`
 
+// A row the backfill attributed to the publishing bot itself (owner_uid =
+// agent_uid) names no person: the publisher had no owner when it was written.
+// Only the creator recorded on that row may claim it, and only from the bot, so
+// a stale bot-owned row converges on the account the catalogue already shows it
+// under without letting any other caller take it over.
+const claimPublisherOwnedArtifactAppMetadata = `
+UPDATE artifact_app_metadata SET owner_uid = $1 WHERE app_id = $2 AND owner_uid = agent_uid AND creator_uid = $1`
+
 // Initialization never overwrites provenance or edited presentation.
 func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.ArtifactAppMetadata) error {
 	_, err := a.db.ExecContext(ctx, `INSERT INTO artifact_app_metadata (app_id, agent_uid, owner_uid, creator_uid, title, description, icon_url) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (app_id) DO NOTHING`,
@@ -127,15 +135,21 @@ func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.Arti
 	if err != nil {
 		return err
 	}
-	ownerUID, err := a.artifactAppMetadataOwner(ctx, item.AppID)
+	ownerUID, agentUID, creatorUID, err := a.artifactAppMetadataOwnership(ctx, item.AppID)
 	if err != nil {
 		return err
 	}
-	if ownerUID == 0 && item.OwnerUID > 0 {
-		if _, err := a.db.ExecContext(ctx, claimUnownedArtifactAppMetadata, item.OwnerUID, item.AppID); err != nil {
+	if ownerUID != item.OwnerUID && item.OwnerUID > 0 {
+		switch {
+		case ownerUID == 0:
+			_, err = a.db.ExecContext(ctx, claimUnownedArtifactAppMetadata, item.OwnerUID, item.AppID)
+		case ownerUID == agentUID && creatorUID == item.OwnerUID:
+			_, err = a.db.ExecContext(ctx, claimPublisherOwnedArtifactAppMetadata, item.OwnerUID, item.AppID)
+		}
+		if err != nil {
 			return err
 		}
-		if ownerUID, err = a.artifactAppMetadataOwner(ctx, item.AppID); err != nil {
+		if ownerUID, _, _, err = a.artifactAppMetadataOwnership(ctx, item.AppID); err != nil {
 			return err
 		}
 	}
@@ -145,10 +159,11 @@ func (a *Adapter) EnsureArtifactAppMetadata(ctx context.Context, item store.Arti
 	return nil
 }
 
-func (a *Adapter) artifactAppMetadataOwner(ctx context.Context, appID string) (int64, error) {
-	var ownerUID int64
-	err := a.db.QueryRowContext(ctx, `SELECT owner_uid FROM artifact_app_metadata WHERE app_id = $1`, appID).Scan(&ownerUID)
-	return ownerUID, err
+func (a *Adapter) artifactAppMetadataOwnership(ctx context.Context, appID string) (int64, int64, int64, error) {
+	var ownerUID, agentUID, creatorUID int64
+	err := a.db.QueryRowContext(ctx, `SELECT owner_uid, agent_uid, creator_uid FROM artifact_app_metadata WHERE app_id = $1`, appID).
+		Scan(&ownerUID, &agentUID, &creatorUID)
+	return ownerUID, agentUID, creatorUID, err
 }
 
 func (a *Adapter) UpdateArtifactAppMetadata(ctx context.Context, item store.ArtifactAppMetadata) error {
