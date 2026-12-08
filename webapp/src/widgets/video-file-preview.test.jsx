@@ -46,3 +46,20 @@ it('makes playback failure recoverable and preserves the selected time', async (
   await act(async () => container.querySelector('button').click());
   expect(container.querySelector('[role=alert]')).toBeNull();
 });
+
+it('releases video buffers on unmount without clearing src during in-place src changes', async () => {
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  const video = await mount();
+  const removeAttr = vi.spyOn(video, 'removeAttribute');
+
+  await act(async () => root.render(<VideoFilePreview src="/next.mp4" annotating />));
+  expect(removeAttr).not.toHaveBeenCalledWith('src');
+  expect(video.getAttribute('src')).toBe('/next.mp4');
+
+  video.pause.mockClear();
+  load.mockClear();
+  await act(async () => root.unmount());
+  expect(video.pause).toHaveBeenCalledTimes(1);
+  expect(removeAttr).toHaveBeenCalledWith('src');
+  expect(load).toHaveBeenCalledTimes(1);
+});

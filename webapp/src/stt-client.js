@@ -1388,6 +1388,8 @@ export class ContinuousStreamingSTTSession {
     this.segment = null;
     this.segmentAcceptingAudio = false;
     this.terminal = true;
+    this.transitionFrames = [];
+    this.transitionBytes = 0;
     void this.stopPhysicalCapture();
     this.removeLifecycleListeners();
     this.setState('complete');
@@ -1410,6 +1412,8 @@ export class ContinuousStreamingSTTSession {
     this.continuing = false;
     this.restarting = false;
     this.terminal = true;
+    this.transitionFrames = [];
+    this.transitionBytes = 0;
     void this.stopPhysicalCapture();
     this.removeLifecycleListeners();
     this.setState('error');
@@ -1460,6 +1464,8 @@ export class ContinuousStreamingSTTSession {
     this.segment?.cancel();
     this.segment = null;
     this.segmentAcceptingAudio = false;
+    this.transitionFrames = [];
+    this.transitionBytes = 0;
     void this.stopPhysicalCapture();
     this.removeLifecycleListeners();
     this.setState('error');

@@ -123,6 +123,8 @@ export default function LiquidFlowBackground() {
       };
       const finish = () => {
         if (!nextPlaying || !fadeElapsed) return;
+        transitionTimers.current.forEach((timer) => window.clearTimeout(timer));
+        transitionTimers.current = [];
         current.pause();
         try {
           current.currentTime = 0;
@@ -169,7 +171,26 @@ export default function LiquidFlowBackground() {
       return { video, onTimeUpdate, onEnded };
     });
 
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        playingDetachRef.current?.();
+        playingDetachRef.current = null;
+        transitionTimers.current.forEach((timer) => window.clearTimeout(timer));
+        transitionTimers.current = [];
+        transitioningRef.current = false;
+        videos.forEach((video) => video.pause());
+      } else {
+        const activeVideo = videos[activeIndexRef.current] || videos[0];
+        if (activeVideo) {
+          activeVideo.playbackRate = LIQUID_PLAYBACK_RATE;
+          void activeVideo.play().catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       listeners.forEach(({ video, onTimeUpdate, onEnded }) => {
         video.removeEventListener('timeupdate', onTimeUpdate);
         video.removeEventListener('ended', onEnded);

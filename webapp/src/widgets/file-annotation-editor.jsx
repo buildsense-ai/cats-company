@@ -4,6 +4,7 @@ import { Crosshair, Eye, EyeOff, MessageSquareText, Pencil, Send, Trash2, X, Sca
 import { videoTimeLabel } from './video-file-preview';
 import {
   FILE_ANNOTATIONS_CONTRACT,
+  FILE_ANNOTATION_MAX_ANNOTATIONS,
   captureFilePreviewScreenshots,
   fileAnnotationHasScreenshot,
   fileAnnotationOwnedBlocks,
@@ -405,6 +406,10 @@ export default function FileAnnotationEditor({
     const trimmed = body.trim();
     if (!trimmed || commentLength > COMMENT_LIMIT || !current || current.stale || (needsScreenshot && !current.capture)) return;
     const editingID = editingDraftIDRef.current;
+    if (!editingID && drafts.length >= FILE_ANNOTATION_MAX_ANNOTATIONS) {
+      setNotice(`单次最多添加 ${FILE_ANNOTATION_MAX_ANNOTATIONS} 条批注，请先发送或删除部分批注。`);
+      return;
+    }
     const draft = {
       id: editingID || `fa_${globalThis.crypto.randomUUID()}`,
       kind,
@@ -1106,7 +1111,7 @@ export default function FileAnnotationEditor({
         </div>}
       {!sendInChat && listedDrafts.length > 0 && <div className="file-annotation-drafts" role="group" aria-label="待发送批注">
         {listedDrafts.map(draft => <div className="file-annotation-draft" key={draft.id}>
-          {draft.capture?.images?.[1] && <img className="file-annotation-draft-thumbnail" src={draft.capture.images[1].data_url} alt="" />}
+          {draft.capture?.images?.[1] && <img className="file-annotation-draft-thumbnail" src={draft.capture.images[1].data_url} alt="" decoding="async" loading="lazy" />}
           <div className="file-annotation-draft-content"><small>{targetLabel(draft.target)}</small>
             <span className="file-annotation-draft-label" title={draft.body}>{draft.body}</span></div>
           <button type="button" className="file-annotation-icon-button" disabled={sending} aria-label="编辑批注" title="编辑批注" onClick={() => editDraft(draft)}><Pencil size={15} /></button>

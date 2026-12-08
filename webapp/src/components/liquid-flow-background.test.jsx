@@ -246,4 +246,33 @@ describe('LiquidFlowBackground', () => {
       load.mockRestore();
     }
   });
+
+  it('pauses background videos when document becomes hidden and resumes active video when visible', async () => {
+    installMotionPreference(false);
+    await mountBackground();
+    pause.mockClear();
+    play.mockClear();
+
+    const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    try {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(pause).toHaveBeenCalledTimes(2);
+      expect(play).not.toHaveBeenCalled();
+
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(play).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden);
+      } else {
+        delete document.hidden;
+      }
+    }
+  });
 });

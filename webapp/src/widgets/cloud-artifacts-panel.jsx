@@ -787,6 +787,9 @@ export default function CloudArtifactsPanel({
         setGatewayAnnotationCapabilityNote('');
       },
     });
+    return () => {
+      onGatewayAnnotationState(null);
+    };
   }, [onGatewayAnnotationState]);
 
   useEffect(() => () => {
@@ -1949,7 +1952,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
       hidden={capture.invalidated || (!showScreenshots && screenshotState !== 'failed')}>
       {screenshotState === 'ready' && screenshot?.screenshots.map(image => (
         <figure key={image.role}>
-          <img src={image.data_url} alt={image.role === 'full' ? '应用视口截图' : '选区截图'} />
+          <img src={image.data_url} alt={image.role === 'full' ? '应用视口截图' : '选区截图'} decoding="async" loading="lazy" />
           <figcaption>{image.role === 'full' ? '应用视口' : '选区及周边'}</figcaption>
         </figure>
       ))}

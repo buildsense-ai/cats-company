@@ -362,12 +362,26 @@ export default function AuthFlowBackground() {
       attributeFilter: ['data-theme', 'data-liquid-variant'],
     });
     window.addEventListener('resize', resize);
+    const handleVisibilityChange = () => {
+      if (reduceMotion) return;
+      if (document.hidden) {
+        if (animationFrame) {
+          window.cancelAnimationFrame(animationFrame);
+          animationFrame = 0;
+        }
+      } else if (!animationFrame) {
+        animationFrame = window.requestAnimationFrame(animate);
+      }
+    };
     resize();
     if (!reduceMotion) {
       window.addEventListener('pointermove', updatePointer, { passive: true });
       window.addEventListener('blur', clearPointer);
       document.addEventListener('mouseleave', clearPointer);
-      animationFrame = window.requestAnimationFrame(animate);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      if (!document.hidden) {
+        animationFrame = window.requestAnimationFrame(animate);
+      }
     }
 
     return () => {
@@ -378,8 +392,11 @@ export default function AuthFlowBackground() {
         window.removeEventListener('pointermove', updatePointer);
         window.removeEventListener('blur', clearPointer);
         document.removeEventListener('mouseleave', clearPointer);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
       if (animationFrame) window.cancelAnimationFrame(animationFrame);
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, []);
 

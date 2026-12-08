@@ -553,6 +553,16 @@ function waitForVideoFrame(element, timeSeconds, signal, timeoutMs = 5000) {
   });
 }
 
+function releaseCanvas(canvas) {
+  if (!canvas) return;
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    // Ignore read-only stub canvases in tests.
+  }
+}
+
 // Capture full + crop JPEG evidence for an image/video/PDF-canvas element.
 // Draws the ACTUAL element into a bounded canvas (<=2048 on the longest edge)
 // — never an original-pixel bitmap. `target.rect` is normalized 0..1 over the
@@ -589,81 +599,87 @@ export function captureFileAnnotationScreenshots(element, target, options = {}) 
   const outHeight = Math.max(1, Math.round(box.bitmapHeight * scale));
 
   const full = document.createElement('canvas');
-  full.width = outWidth;
-  full.height = outHeight;
-  const context = full.getContext && full.getContext('2d');
-  if (!context) throw fail('unavailable', 'canvas is unavailable');
+  let crop = null;
   try {
-    context.drawImage(element, 0, 0, outWidth, outHeight);
-  } catch (error) {
-    if (isTaintError(error)) throw fail('tainted', 'media is cross-origin and cannot be captured');
-    throw fail('unavailable', 'media cannot be drawn');
-  }
-
-  // Red selection box on the full image only.
-  const rx = rect.x * outWidth;
-  const ry = rect.y * outHeight;
-  const rw = rect.width * outWidth;
-  const rh = rect.height * outHeight;
-  context.strokeStyle = '#ef4444';
-  context.lineWidth = Math.max(4, Math.min(8, Math.round(3 * outWidth / box.width)));
-  context.strokeRect(rx, ry, rw, rh);
-
-  if (signal && signal.aborted) throw fail('aborted', 'capture aborted');
-
-  // Crop from the original bitmap before applying the independent crop bound.
-  // This keeps a small selection sharp even when the complete image is large.
-  const sourcePadX = FILE_ANNOTATION_CROP_PADDING * box.bitmapWidth / box.width;
-  const sourcePadY = FILE_ANNOTATION_CROP_PADDING * box.bitmapHeight / box.height;
-  const sourceLeft = Math.max(0, Math.floor(rect.x * box.bitmapWidth - sourcePadX));
-  const sourceTop = Math.max(0, Math.floor(rect.y * box.bitmapHeight - sourcePadY));
-  const sourceRight = Math.min(box.bitmapWidth, Math.ceil((rect.x + rect.width) * box.bitmapWidth + sourcePadX));
-  const sourceBottom = Math.min(box.bitmapHeight, Math.ceil((rect.y + rect.height) * box.bitmapHeight + sourcePadY));
-  const sourceCropWidth = Math.max(1, sourceRight - sourceLeft);
-  const sourceCropHeight = Math.max(1, sourceBottom - sourceTop);
-  const cropScale = Math.min(1, FILE_ANNOTATION_MAX_DIMENSION / Math.max(sourceCropWidth, sourceCropHeight));
-  const cropWidth = Math.max(1, Math.round(sourceCropWidth * cropScale));
-  const cropHeight = Math.max(1, Math.round(sourceCropHeight * cropScale));
-
-  const crop = document.createElement('canvas');
-  crop.width = cropWidth;
-  crop.height = cropHeight;
-  const cropContext = crop.getContext && crop.getContext('2d');
-  if (!cropContext) throw fail('unavailable', 'canvas is unavailable');
-  try {
-    cropContext.drawImage(element, sourceLeft, sourceTop, sourceCropWidth, sourceCropHeight,
-      0, 0, cropWidth, cropHeight);
-  } catch (error) {
-    if (isTaintError(error)) throw fail('tainted', 'media is cross-origin and cannot be captured');
-    throw fail('unavailable', 'media cannot be drawn');
-  }
-
-  const encoded = [encodeJPEG(full, FILE_ANNOTATION_JPEG_QUALITY), encodeJPEG(crop, FILE_ANNOTATION_JPEG_QUALITY)];
-  if (encoded.some((entry) => entry && entry.taint)) throw fail('tainted', 'media is cross-origin and cannot be captured');
-  if (encoded.some((entry) => !entry)) throw fail('encode-failed', 'canvas encoding failed');
-  if (encoded.some((url) => Math.ceil((url.length - 22) * 3 / 4) > 2 * 1024 * 1024)) {
-    const retried = [encodeJPEG(full, 0.6), encodeJPEG(crop, 0.6)];
-    if (retried.some((entry) => entry && entry.taint)) throw fail('tainted', 'media is cross-origin and cannot be captured');
-    if (retried.some((url) => !url)) throw fail('encode-failed', 'canvas encoding failed');
-    if (retried.some((url) => Math.ceil((url.length - 22) * 3 / 4) > 2 * 1024 * 1024)) {
-      throw fail('image-too-large', 'image exceeds 2 MiB');
+    full.width = outWidth;
+    full.height = outHeight;
+    const context = full.getContext && full.getContext('2d');
+    if (!context) throw fail('unavailable', 'canvas is unavailable');
+    try {
+      context.drawImage(element, 0, 0, outWidth, outHeight);
+    } catch (error) {
+      if (isTaintError(error)) throw fail('tainted', 'media is cross-origin and cannot be captured');
+      throw fail('unavailable', 'media cannot be drawn');
     }
+
+    // Red selection box on the full image only.
+    const rx = rect.x * outWidth;
+    const ry = rect.y * outHeight;
+    const rw = rect.width * outWidth;
+    const rh = rect.height * outHeight;
+    context.strokeStyle = '#ef4444';
+    context.lineWidth = Math.max(4, Math.min(8, Math.round(3 * outWidth / box.width)));
+    context.strokeRect(rx, ry, rw, rh);
+
+    if (signal && signal.aborted) throw fail('aborted', 'capture aborted');
+
+    // Crop from the original bitmap before applying the independent crop bound.
+    // This keeps a small selection sharp even when the complete image is large.
+    const sourcePadX = FILE_ANNOTATION_CROP_PADDING * box.bitmapWidth / box.width;
+    const sourcePadY = FILE_ANNOTATION_CROP_PADDING * box.bitmapHeight / box.height;
+    const sourceLeft = Math.max(0, Math.floor(rect.x * box.bitmapWidth - sourcePadX));
+    const sourceTop = Math.max(0, Math.floor(rect.y * box.bitmapHeight - sourcePadY));
+    const sourceRight = Math.min(box.bitmapWidth, Math.ceil((rect.x + rect.width) * box.bitmapWidth + sourcePadX));
+    const sourceBottom = Math.min(box.bitmapHeight, Math.ceil((rect.y + rect.height) * box.bitmapHeight + sourcePadY));
+    const sourceCropWidth = Math.max(1, sourceRight - sourceLeft);
+    const sourceCropHeight = Math.max(1, sourceBottom - sourceTop);
+    const cropScale = Math.min(1, FILE_ANNOTATION_MAX_DIMENSION / Math.max(sourceCropWidth, sourceCropHeight));
+    const cropWidth = Math.max(1, Math.round(sourceCropWidth * cropScale));
+    const cropHeight = Math.max(1, Math.round(sourceCropHeight * cropScale));
+
+    crop = document.createElement('canvas');
+    crop.width = cropWidth;
+    crop.height = cropHeight;
+    const cropContext = crop.getContext && crop.getContext('2d');
+    if (!cropContext) throw fail('unavailable', 'canvas is unavailable');
+    try {
+      cropContext.drawImage(element, sourceLeft, sourceTop, sourceCropWidth, sourceCropHeight,
+        0, 0, cropWidth, cropHeight);
+    } catch (error) {
+      if (isTaintError(error)) throw fail('tainted', 'media is cross-origin and cannot be captured');
+      throw fail('unavailable', 'media cannot be drawn');
+    }
+
+    const encoded = [encodeJPEG(full, FILE_ANNOTATION_JPEG_QUALITY), encodeJPEG(crop, FILE_ANNOTATION_JPEG_QUALITY)];
+    if (encoded.some((entry) => entry && entry.taint)) throw fail('tainted', 'media is cross-origin and cannot be captured');
+    if (encoded.some((entry) => !entry)) throw fail('encode-failed', 'canvas encoding failed');
+    if (encoded.some((url) => Math.ceil((url.length - 22) * 3 / 4) > 2 * 1024 * 1024)) {
+      const retried = [encodeJPEG(full, 0.6), encodeJPEG(crop, 0.6)];
+      if (retried.some((entry) => entry && entry.taint)) throw fail('tainted', 'media is cross-origin and cannot be captured');
+      if (retried.some((url) => !url)) throw fail('encode-failed', 'canvas encoding failed');
+      if (retried.some((url) => Math.ceil((url.length - 22) * 3 / 4) > 2 * 1024 * 1024)) {
+        throw fail('image-too-large', 'image exceeds 2 MiB');
+      }
+      return {
+        screenshots: [
+          { role: 'full', mime_type: 'image/jpeg', width: outWidth, height: outHeight, data_url: retried[0] },
+          { role: 'crop', mime_type: 'image/jpeg', width: cropWidth, height: cropHeight, data_url: retried[1] },
+        ],
+        warnings: [],
+      };
+    }
+
     return {
       screenshots: [
-        { role: 'full', mime_type: 'image/jpeg', width: outWidth, height: outHeight, data_url: retried[0] },
-        { role: 'crop', mime_type: 'image/jpeg', width: cropWidth, height: cropHeight, data_url: retried[1] },
+        { role: 'full', mime_type: 'image/jpeg', width: outWidth, height: outHeight, data_url: encoded[0] },
+        { role: 'crop', mime_type: 'image/jpeg', width: cropWidth, height: cropHeight, data_url: encoded[1] },
       ],
       warnings: [],
     };
+  } finally {
+    releaseCanvas(full);
+    releaseCanvas(crop);
   }
-
-  return {
-    screenshots: [
-      { role: 'full', mime_type: 'image/jpeg', width: outWidth, height: outHeight, data_url: encoded[0] },
-      { role: 'crop', mime_type: 'image/jpeg', width: cropWidth, height: cropHeight, data_url: encoded[1] },
-    ],
-    warnings: [],
-  };
 }
 
 // Media pixels are copied synchronously at selection time. Text and cells
@@ -671,10 +687,14 @@ export function captureFileAnnotationScreenshots(element, target, options = {}) 
 export async function captureFilePreviewScreenshots(element, kind, target, options = {}) {
   if (kind === 'html') {
     const { canvas, warnings } = await captureHTMLPreview(element, target, options);
-    const box = mediaContentBox(element);
-    if (!box) throw fail('unavailable', 'HTML 预览不可见');
-    return { ...captureFileAnnotationScreenshots(canvas, target, { ...options,
-      contentBox: { ...box, bitmapWidth: canvas.width, bitmapHeight: canvas.height } }), warnings, visiblePreview: true };
+    try {
+      const box = mediaContentBox(element);
+      if (!box) throw fail('unavailable', 'HTML 预览不可见');
+      return { ...captureFileAnnotationScreenshots(canvas, target, { ...options,
+        contentBox: { ...box, bitmapWidth: canvas.width, bitmapHeight: canvas.height } }), warnings, visiblePreview: true };
+    } finally {
+      releaseCanvas(canvas);
+    }
   }
   if (kind === 'video') {
     element?.pause?.();
@@ -686,12 +706,16 @@ export async function captureFilePreviewScreenshots(element, kind, target, optio
   }
   if (kind !== 'text' && kind !== 'cells') return captureFileAnnotationScreenshots(element, target, options);
   const { canvas, box, selected } = await captureFilePreviewDOM(element, kind, target, options);
-  const rect = normalizedRectFromBox(selected, box);
-  if (!rect) throw fail('unavailable', '选区已离开可见预览，请滚动到选区后重试');
-  const result = captureFileAnnotationScreenshots(canvas, { rect }, {
-    ...options, contentBox: { ...box, bitmapWidth: canvas.width, bitmapHeight: canvas.height },
-  });
-  return { ...result, visiblePreview: true };
+  try {
+    const rect = normalizedRectFromBox(selected, box);
+    if (!rect) throw fail('unavailable', '选区已离开可见预览，请滚动到选区后重试');
+    const result = captureFileAnnotationScreenshots(canvas, { rect }, {
+      ...options, contentBox: { ...box, bitmapWidth: canvas.width, bitmapHeight: canvas.height },
+    });
+    return { ...result, visiblePreview: true };
+  } finally {
+    releaseCanvas(canvas);
+  }
 }
 
 // Capture from an already-rendered source canvas (the annotatable PDF page /
@@ -715,63 +739,68 @@ export function captureFileAnnotationScreenshot({
   const outHeight = Math.max(1, Math.round(sourceHeight * scale));
 
   let full;
-  try {
-    full = document.createElement('canvas');
-    full.width = outWidth;
-    full.height = outHeight;
-    const context = full.getContext('2d');
-    if (!context) return { error: 'canvas-unavailable' };
-    context.drawImage(canvas, 0, 0, outWidth, outHeight);
-    const rx = rect.x * outWidth;
-    const ry = rect.y * outHeight;
-    const rw = Math.max(1, rect.width * outWidth);
-    const rh = Math.max(1, rect.height * outHeight);
-    context.strokeStyle = '#ef4444';
-    context.lineWidth = 4;
-    context.strokeRect(rx, ry, rw, rh);
-  } catch (error) {
-    return { error: isTaintError(error) ? 'tainted' : 'canvas-unavailable' };
-  }
-
-  const sourcePadX = padding;
-  const sourcePadY = padding;
-  const sourceLeft = Math.max(0, Math.floor(rect.x * sourceWidth - sourcePadX));
-  const sourceTop = Math.max(0, Math.floor(rect.y * sourceHeight - sourcePadY));
-  const sourceRight = Math.min(sourceWidth, Math.ceil((rect.x + rect.width) * sourceWidth + sourcePadX));
-  const sourceBottom = Math.min(sourceHeight, Math.ceil((rect.y + rect.height) * sourceHeight + sourcePadY));
-  const sourceCropWidth = Math.max(1, sourceRight - sourceLeft);
-  const sourceCropHeight = Math.max(1, sourceBottom - sourceTop);
-  const cropScale = Math.min(1, maxDimension / Math.max(sourceCropWidth, sourceCropHeight));
-  const cropWidth = Math.max(1, Math.round(sourceCropWidth * cropScale));
-  const cropHeight = Math.max(1, Math.round(sourceCropHeight * cropScale));
-
   let crop;
   try {
-    crop = document.createElement('canvas');
-    crop.width = cropWidth;
-    crop.height = cropHeight;
-    const context = crop.getContext('2d');
-    if (!context) return { error: 'canvas-unavailable' };
-    context.drawImage(canvas, sourceLeft, sourceTop, sourceCropWidth, sourceCropHeight,
-      0, 0, cropWidth, cropHeight);
-  } catch (error) {
-    return { error: isTaintError(error) ? 'tainted' : 'canvas-unavailable' };
+    try {
+      full = document.createElement('canvas');
+      full.width = outWidth;
+      full.height = outHeight;
+      const context = full.getContext('2d');
+      if (!context) return { error: 'canvas-unavailable' };
+      context.drawImage(canvas, 0, 0, outWidth, outHeight);
+      const rx = rect.x * outWidth;
+      const ry = rect.y * outHeight;
+      const rw = Math.max(1, rect.width * outWidth);
+      const rh = Math.max(1, rect.height * outHeight);
+      context.strokeStyle = '#ef4444';
+      context.lineWidth = 4;
+      context.strokeRect(rx, ry, rw, rh);
+    } catch (error) {
+      return { error: isTaintError(error) ? 'tainted' : 'canvas-unavailable' };
+    }
+
+    const sourcePadX = padding;
+    const sourcePadY = padding;
+    const sourceLeft = Math.max(0, Math.floor(rect.x * sourceWidth - sourcePadX));
+    const sourceTop = Math.max(0, Math.floor(rect.y * sourceHeight - sourcePadY));
+    const sourceRight = Math.min(sourceWidth, Math.ceil((rect.x + rect.width) * sourceWidth + sourcePadX));
+    const sourceBottom = Math.min(sourceHeight, Math.ceil((rect.y + rect.height) * sourceHeight + sourcePadY));
+    const sourceCropWidth = Math.max(1, sourceRight - sourceLeft);
+    const sourceCropHeight = Math.max(1, sourceBottom - sourceTop);
+    const cropScale = Math.min(1, maxDimension / Math.max(sourceCropWidth, sourceCropHeight));
+    const cropWidth = Math.max(1, Math.round(sourceCropWidth * cropScale));
+    const cropHeight = Math.max(1, Math.round(sourceCropHeight * cropScale));
+
+    try {
+      crop = document.createElement('canvas');
+      crop.width = cropWidth;
+      crop.height = cropHeight;
+      const context = crop.getContext('2d');
+      if (!context) return { error: 'canvas-unavailable' };
+      context.drawImage(canvas, sourceLeft, sourceTop, sourceCropWidth, sourceCropHeight,
+        0, 0, cropWidth, cropHeight);
+    } catch (error) {
+      return { error: isTaintError(error) ? 'tainted' : 'canvas-unavailable' };
+    }
+
+    const encode = (element) => encodeJPEG(element, quality);
+    const fullURL = encode(full);
+    const cropURL = encode(crop);
+    if (fullURL && fullURL.taint) return { error: 'tainted' };
+    if (cropURL && cropURL.taint) return { error: 'tainted' };
+    if (!fullURL || !cropURL) return { error: 'encode-failed' };
+
+    return {
+      images: [
+        { role: 'full', mime_type: 'image/jpeg', data_url: fullURL, width: outWidth, height: outHeight },
+        { role: 'crop', mime_type: 'image/jpeg', data_url: cropURL, width: cropWidth, height: cropHeight },
+      ],
+      warnings: [],
+    };
+  } finally {
+    releaseCanvas(full);
+    releaseCanvas(crop);
   }
-
-  const encode = (element) => encodeJPEG(element, quality);
-  const fullURL = encode(full);
-  const cropURL = encode(crop);
-  if (fullURL && fullURL.taint) return { error: 'tainted' };
-  if (cropURL && cropURL.taint) return { error: 'tainted' };
-  if (!fullURL || !cropURL) return { error: 'encode-failed' };
-
-  return {
-    images: [
-      { role: 'full', mime_type: 'image/jpeg', data_url: fullURL, width: outWidth, height: outHeight },
-      { role: 'crop', mime_type: 'image/jpeg', data_url: cropURL, width: cropWidth, height: cropHeight },
-    ],
-    warnings: [],
-  };
 }
 
 export function fileAnnotationScreenshotFiles(result) {

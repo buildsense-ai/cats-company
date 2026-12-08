@@ -18,6 +18,27 @@ import { normalizeArtifactOpenBinding } from './gateway-annotations';
 
 // Each browser tab owns its opens. Capture the original auth token solely for
 // best-effort HTTP revocation after logout; never expose it (or open_ref) to apps.
+const OPEN_BINDINGS_MAX = 64;
+const TOPIC_LAST_SEQ_MAX = 100;
+
+function pruneOpenBindings(map, revoke) {
+  const now = Date.now();
+  for (const [ref, owned] of map) {
+    if (owned?.expiresAt && owned.expiresAt <= now) {
+      map.delete(ref);
+    }
+  }
+  while (map.size > OPEN_BINDINGS_MAX) {
+    const oldestRef = map.keys().next().value;
+    if (oldestRef === undefined) break;
+    if (typeof revoke === 'function') {
+      void revoke(oldestRef).catch(() => {});
+    } else {
+      map.delete(oldestRef);
+    }
+  }
+}
+
 const artifactOpenBindings = new Map();
 function revokeArtifactOpenBinding(openRef) {
   const owned = artifactOpenBindings.get(openRef);
@@ -34,6 +55,7 @@ function revokeFileAnnotationBinding(openRef) {
 }
 
 window.addEventListener('cc:auth-changed', () => {
+  topicLastSeq = {};
   for (const [ref, owned] of fileOpenBindings) {
     if (!isCurrentAuthSession(owned.token, owned.revision)) {
       void revokeFileAnnotationBinding(ref).catch(() => {});
@@ -183,8 +205,16 @@ export async function pushSubscriptionIDForEndpoint(endpoint) {
 }
 
 export function updateTopicSeq(topicId, seq) {
+  if (!topicId) return;
   if (!topicLastSeq[topicId] || seq > topicLastSeq[topicId]) {
+    delete topicLastSeq[topicId];
     topicLastSeq[topicId] = seq;
+    const keys = Object.keys(topicLastSeq);
+    if (keys.length > TOPIC_LAST_SEQ_MAX) {
+      for (let i = 0; i < keys.length - TOPIC_LAST_SEQ_MAX; i += 1) {
+        delete topicLastSeq[keys[i]];
+      }
+    }
   }
 }
 
@@ -200,6 +230,7 @@ export function setToken(nextToken) {
   if (!nextToken) {
     wsPushSubscriptionID = '';
     wsActiveTopic = '';
+    topicLastSeq = {};
   }
   setSessionToken(nextToken);
 }
@@ -1272,7 +1303,13 @@ export const api = {
     const launch = await request('POST', '/api/artifacts/launch', payload, { timeoutMs: ARTIFACT_LAUNCH_TIMEOUT_MS });
     const binding = normalizeArtifactOpenBinding(launch?.open_binding);
     if (binding) {
-      artifactOpenBindings.set(binding.open_ref, { token, revision });
+      const parsedExpiresAt = Date.parse(binding.expires_at);
+      artifactOpenBindings.set(binding.open_ref, {
+        token,
+        revision,
+        ...(Number.isFinite(parsedExpiresAt) ? { expiresAt: parsedExpiresAt } : {}),
+      });
+      pruneOpenBindings(artifactOpenBindings, revokeArtifactOpenBinding);
       if (!isCurrentAuthSession(token, revision)) {
         void revokeArtifactOpenBinding(binding.open_ref).catch(() => {});
         throw new Error('登录状态已变化，请重新打开应用');
@@ -1323,7 +1360,8 @@ export const api = {
       && /^[a-f0-9]{64}$/.test(binding.source?.version || '')
       && Number.isFinite(Date.parse(binding.expires_at)) && Date.parse(binding.expires_at) > Date.now();
     if (!valid) throw new Error('文件会话绑定无效，请在原会话重新打开文件');
-    fileOpenBindings.set(binding.open_ref, { token, revision });
+    fileOpenBindings.set(binding.open_ref, { token, revision, expiresAt: Date.parse(binding.expires_at) });
+    pruneOpenBindings(fileOpenBindings, revokeFileAnnotationBinding);
     if (!isCurrentAuthSession(token, revision)) {
       void revokeFileAnnotationBinding(binding.open_ref).catch(() => {});
       throw new Error('登录状态已变化，请重新打开文件');

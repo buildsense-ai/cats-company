@@ -32,6 +32,17 @@ function VideoFilePreviewComponent({ src, label = '视频预览', annotating = f
       syncVideoElement(videoRef.current);
     }
   }, [annotating]);
+  useEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      if (!video || video.isConnected) return;
+      try { video.pause?.(); } catch {}
+      try {
+        video.removeAttribute?.('src');
+        video.load?.();
+      } catch {}
+    };
+  }, [src]);
   const sync = event => {
     syncVideoElement(event.currentTarget);
   };
