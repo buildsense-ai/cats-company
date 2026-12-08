@@ -7323,6 +7323,46 @@ button.catsco-download-action:disabled {
   display: block;
 }
 
+.oc-rich-image-attachment {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.oc-rich-image-annotate {
+  position: absolute;
+  inset-inline-end: 6px;
+  inset-block-end: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--cc-radius-md, 8px);
+  background: rgb(20 20 22 / 78%);
+  color: white;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.oc-rich-image-annotate:is(:hover, :focus-visible) {
+  background: rgb(20 20 22 / 94%);
+}
+
+.oc-rich-image-annotate:focus-visible {
+  outline: 2px solid white;
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .oc-rich-image-attachment:not(:hover, :focus-within) .oc-rich-image-annotate {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
 .oc-rich-image-trigger {
   display: block;
   width: fit-content;
@@ -7346,6 +7386,15 @@ button.catsco-download-action:disabled {
   max-height: 240px;
   border-radius: 4px;
   object-fit: contain;
+}
+
+.oc-rich-image-attachment .oc-rich-image-trigger,
+.oc-rich-image-attachment .oc-rich-image-trigger .oc-rich-image-thumb {
+  border-radius: var(--cc-radius-md, 8px);
+}
+
+.oc-rich-image-attachment .oc-rich-image-trigger .oc-rich-image-thumb {
+  max-width: min(240px, 70vw);
 }
 
 /* Modal overlay for image preview */

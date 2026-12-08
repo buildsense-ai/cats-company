@@ -77,6 +77,26 @@ describe('file preview source and annotation integration', () => {
       topic_id: 'p2p_7_9', message_id: 42, attachment_index: 0,
     } }));
   });
+  it.each([
+    { content: '', content_blocks: [{ type: 'image', payload: image }], hasCaption: false },
+    { content: { type: 'image', payload: image }, content_blocks: [], hasCaption: false },
+    { content: '', content_blocks: [{ type: 'text', text: '看一下这个区域' }, { type: 'image', payload: image }], hasCaption: true },
+  ])('lays out a sent image above its caption with a separate annotation action', async ({ hasCaption, ...imageMessage }) => {
+    const onPreviewFile = vi.fn();
+    await act(async () => root.render(<ChatMessage message={{ ...message(), ...imageMessage }}
+      isSelf onPreviewFile={onPreviewFile} />));
+    expect(container.querySelector('.v3-message').classList.contains('has-image-layout')).toBe(true);
+    const attachment = container.querySelector('.oc-rich-image-attachment');
+    expect(attachment.querySelector('[aria-label="预览图片 diagram.png"]')).not.toBeNull();
+    expect(attachment.querySelector('.oc-rich-image-annotate[aria-label="批注图片 diagram.png"]')).not.toBeNull();
+    if (hasCaption) {
+      const caption = container.querySelector('.v3-image-caption');
+      expect(caption.textContent).toBe('看一下这个区域');
+      expect(attachment.nextElementSibling).toBe(caption);
+    } else {
+      expect(container.querySelector('.v3-image-caption')).toBeNull();
+    }
+  });
   it('opens video annotation without changing the existing player preview action', async () => {
     const onPreviewFile = vi.fn();
     await act(async () => root.render(<ChatMessage message={message()} isSelf={false} onPreviewFile={onPreviewFile} />));
