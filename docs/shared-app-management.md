@@ -8,6 +8,16 @@ bot of the same owner can publish or update an application, and the entry stays
 owned by the person; `can_manage` follows the owner. Application data permissions
 remain the application's responsibility.
 
+A publisher without a human owner does not take its applications with it. When the
+publishing bot has no `bot_config.owner_id` — never written, or cleared because the
+owner account was deleted — the artifact is attributed to the account that asked
+for the publication, which `creator_uid` records. That is the only person the row
+names, and the alternative is an application in nobody's catalogue that nobody can
+manage. The fallback is the last step of the chain below, so it applies only where
+the earlier steps answer with the bot itself or with nothing; an application whose
+creator was never recorded stays unattributed, which is what the pre-rollout query
+lists.
+
 ## Attribution on first publication
 
 Authenticated human publishers are their own initiators. A bot publishing a new
@@ -34,6 +44,17 @@ unknown unless already recorded: an edit keeps it unknown, while a publication t
 was never recorded — the retry of an answer that never arrived — records the
 creator its source verifies.
 
+Registering an existing id again is an update, and the account that published it
+keeps the right to make it: that is how a runtime keeps its tunnel alive after a
+restart. The entry does not follow the caller there — it takes the owner the
+catalog resolves, so an ownerless publisher's entry stays with its creator instead
+of being taken back by the bot — and presentation edits remain the owner's alone:
+a publishing Agent's credential is refused there. An update does not carry
+`ownerUid` unless the entry has none: the gateway answers `409 owner_mismatch` to
+an owner that differs from the one it stored, and keeps the stored value when the
+field is absent. A legacy entry adopts the owner the platform resolved, which is
+what the gate needs to guard a private page.
+
 Attribution is resolved before the gateway write but recorded only once the
 gateway has stored the entry: a refused registration (a title the gateway will
 not accept, an unusable key, a timeout) returns its error and leaves no row, so
@@ -44,6 +65,10 @@ and writes the row the first attempt never got to write.
 
 `GET /api/artifacts/apps` lists the caller's own applications, whoever published
 them, and merges gateway app addresses with persistent platform metadata.
+`?publisher=<uid>` selects the conversation's view: the applications that one
+Agent published. The sidebar asks for it, so a conversation lists what its Agent
+produced rather than everything the person owns; ownership is unchanged, and a
+private entry of the caller's own catalogue is still listed there.
 `?agent=<uid>` is a query window rather than the default scope: it must be the
 caller's own bot or an accepted friend, and it then selects that person's
 applications, not only the ones that one bot published. Private entries are
@@ -70,12 +95,13 @@ recorded creator has none.
 ```
 
 `visibility` is `public` or `private`; omit it to keep the current value. The
-application's owner edits these fields from their own session: friendship and the
-recorded creator grant nothing here, and a credential that is the publishing Agent
-itself is answered `403 artifact_app_forbidden` because it is the Agent, not the
-person behind it. Any other caller gets `404 artifact_app_not_found`, the same
-answer as an unknown id, so ids cannot be probed. Editing does not grant tunnel
-rotation, app deletion or ownership transfer.
+application's owner edits these fields from their own session: friendship grants
+nothing here, and a credential that is the publishing Agent itself is answered
+`403 artifact_app_forbidden` because it is the Agent, not the person behind it.
+The recorded creator is not a grant either; it is the owner only when the
+publishing bot has none. Any other caller gets `404 artifact_app_not_found`, the
+same answer as an unknown id, so ids cannot be probed. Editing does not grant
+tunnel rotation, app deletion or ownership transfer.
 
 Other viewers receive the same presentation on their next catalog load; already
 open pages are not pushed live updates. Uploading new HTML or registering again
@@ -122,7 +148,8 @@ fallback.
 The backfill has no ownership history to consult: before this change the platform
 recorded no per-entry owner, and a legacy gateway entry carries none, so the
 publisher's current owner is the only ownership the data supports. An application
-published before the change therefore follows the bot that published it. Nothing
+published before the change therefore follows the bot that published it: its row
+recorded no creator, and the creator fallback cannot invent one. Nothing
 in the platform changes `bot_config.owner_id` once the bot exists —
 `SaveBotConfigWithOwner` is its only writer and its `ON CONFLICT` branch updates
 the endpoint and the model only — so a legacy application ends up on a bot account
@@ -190,13 +217,19 @@ second one with its three `OR` conditions wrapped in parentheses and
 last branch only, and the query still returns rows that already have an owner.
 
 Re-point a row with `UPDATE artifact_app_metadata SET owner_uid = ... WHERE
-app_id = ...`. Permissions resolve the owner in three steps — the gateway's
-`ownerUid`, then the recorded row, then the first publisher's current owner — so
-that update moves a legacy entry, whose gateway record has no owner, but not one
-published after this change: the registry's `ownerUid` answers first, and moving
-that entry means changing it in `gateway.json` as well. Changing
-`bot_config.owner_id` only affects entries where neither of the first two answers
-exists.
+app_id = ...`. Permissions resolve the owner from the gateway's `ownerUid`, then
+the recorded row, then the first publisher's current owner; whichever step
+answers, an answer that names the publisher itself is not a person — the gateway
+records the owner the platform derived, and the backfill records
+`COALESCE(bot_config.owner_id, agent_uid)`, so both write the publisher when
+nobody owns it — and the recorded creator answers instead. That replacement is
+strict and only fires on that shape: a row whose owner is any other account is
+not moved by a creator. That statement moves a legacy entry, whose gateway record
+has no owner, but not one published after this change: the registry's `ownerUid`
+answers first, and moving that entry means changing it in `gateway.json` as well.
+Changing `bot_config.owner_id` affects entries where none of the first two
+answers exists. A row whose creator was never recorded stays unattributed and is
+what the pre-rollout query lists.
 
 A row that names a different owner than the gateway `ownerUid` is a divergence
 the platform does not repair by itself. Annotation settings follow the gateway

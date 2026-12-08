@@ -1182,7 +1182,12 @@ export const api = {
   savePersonalWorkbench: (id, change) => request('PUT', `/api/artifacts/personal-workbench/${encodeURIComponent(id)}`, change, { timeoutMs: 12000 }),
   // The application catalogue is owner-scoped: without an agent window the
   // platform answers with the caller's whole list, the same in every
-  // conversation, which is what the sidebar wants.
+  // conversation.
+  //
+  // `agentCatalog` asks for the conversation's sidebar view instead: the
+  // applications that this Agent published. The entry still belongs to the
+  // person behind the Agent, so the two lists differ only in which entries they
+  // select, and a private entry stays visible to its owner.
   //
   // `agentWindow` asks for one person's catalogue instead. The Applications page
   // groups cards by publisher and lists friends' Agents too, and an app_open or
@@ -1201,11 +1206,12 @@ export const api = {
     const numeric = /^[0-9]+$/.test(agent);
     const devQuery = numeric ? `?agent=${encodeURIComponent(agent)}` : '';
     const windowQuery = numeric && options.agentWindow === true ? devQuery : '';
+    const catalogQuery = numeric && options.agentCatalog === true ? `publisher=${encodeURIComponent(agent)}` : '';
     // `names=1` asks the platform to label each application with the Agent that
     // published it and the person who asked for it. Each distinct uid costs a
     // user lookup, so only the catalogue that shows the labels asks for them.
     const nameQuery = options.names === true ? 'names=1' : '';
-    const platformQuery = [windowQuery.replace(/^\?/, ''), nameQuery].filter(Boolean).join('&');
+    const platformQuery = [catalogQuery || windowQuery.replace(/^\?/, ''), nameQuery].filter(Boolean).join('&');
     const publicCatalog = async () => {
       // The caller renders other data alongside this list, so a gateway that
       // accepts the connection and then never answers must not hold that render

@@ -991,14 +991,105 @@ func TestArtifactAppsSecondBotOfTheSameOwnerListsAndUpdates(t *testing.T) {
 	if forwarded["agent"] != "42" {
 		t.Errorf("update rewrote the first publisher: %v", forwarded["agent"])
 	}
-	if forwarded["ownerUid"] != "7" {
-		t.Errorf("update ownerUid = %v, want 7", forwarded["ownerUid"])
+	if ownerUid, present := forwarded["ownerUid"]; present {
+		t.Errorf("update sent ownerUid = %v for an entry that already names one; the gateway keeps it and refuses a different one", ownerUid)
 	}
 	if _, present := forwarded["visibility"]; present {
 		t.Errorf("update sent visibility again: %v", forwarded["visibility"])
 	}
 	if item := db.items["board"]; item.AgentUID != 42 || item.OwnerUID != 7 {
 		t.Errorf("update rewrote metadata provenance: %+v", item)
+	}
+}
+
+// A conversation's sidebar lists what its Agent published, which is not the same
+// question as what the person behind the Agent owns: the person window stays the
+// answer for the Applications page and for app_open.
+func TestArtifactAppsPublisherViewSelectsOnlyThatAgentsApplications(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(
+		artifactApp{ID: "first-bot-a", Agent: "42", OwnerUID: "7", Title: "A"},
+		artifactApp{ID: "first-bot-b", Agent: "42", OwnerUID: "7", Title: "B"},
+		artifactApp{ID: "second-bot", Agent: "43", OwnerUID: "7", Title: "C"},
+		artifactApp{ID: "friend-bot", Agent: "44", OwnerUID: "9", Title: "D"},
+		// The row a publication without a recorded creator leaves behind: the
+		// gateway names the Agent, and nobody owns the entry.
+		artifactApp{ID: "orphan-bot", Agent: "42", OwnerUID: "42", Title: "E"},
+		// An Agent whose bot_config row is gone: it has no owner to resolve, and
+		// its applications are still the ones it published.
+		artifactApp{ID: "configless-bot", Agent: "45", OwnerUID: "7", Title: "F"},
+	)
+	db := newAppMetadataTestStore()
+	db.users[43] = &types.User{ID: 43, AccountType: types.AccountBot}
+	db.owners[43] = 7
+	db.items["orphan-bot"] = store.ArtifactAppMetadata{AppID: "orphan-bot", AgentUID: 42, OwnerUID: 42, Title: "E"}
+	// A friend's Agent: the caller may read what it published, not manage it.
+	db.users[44] = &types.User{ID: 44, AccountType: types.AccountBot}
+	db.owners[44] = 9
+	db.friendPairs[agentPairKey(7, 44)] = true
+	db.users[45] = &types.User{ID: 45, AccountType: types.AccountBot}
+	db.friendPairs[agentPairKey(7, 45)] = true
+	handler := gateway.handler()
+	handler.SetStore(db)
+
+	ids := func(uid int64, path string) (int, []string) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		handler.HandleApps(recorder, artifactAppsRequest(uid, http.MethodGet, path, ""))
+		var payload struct {
+			Apps []artifactApp `json:"apps"`
+		}
+		json.Unmarshal(recorder.Body.Bytes(), &payload)
+		got := make([]string, 0, len(payload.Apps))
+		for _, app := range payload.Apps {
+			got = append(got, app.ID)
+		}
+		return recorder.Code, got
+	}
+
+	// An entry nobody owns remains part of the Agent that published it: the
+	// conversation still lists it, which is the only place it can appear.
+	if code, got := ids(7, "/api/artifacts/apps?publisher=42"); code != http.StatusOK || strings.Join(got, ",") != "first-bot-a,first-bot-b,orphan-bot" {
+		t.Fatalf("publisher view = %d %v, want the first bot's applications", code, got)
+	}
+	unowned := httptest.NewRecorder()
+	handler.HandleApps(unowned, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps?publisher=42", ""))
+	var unownedView struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	json.Unmarshal(unowned.Body.Bytes(), &unownedView)
+	for _, app := range unownedView.Apps {
+		if app.ID == "orphan-bot" && app.CanManage {
+			t.Fatalf("an entry nobody owns became manageable: %+v", app)
+		}
+	}
+	// The person's own catalogue is unchanged: it is what the Applications page
+	// asks for, and it spans both bots.
+	if code, got := ids(7, "/api/artifacts/apps"); code != http.StatusOK || len(got) != 4 {
+		t.Fatalf("person catalogue = %d %v, want every entry of theirs", code, got)
+	}
+	// A friend's Agent shows what it published, and those entries stay theirs to
+	// manage: the caller sees the card, not the edit action.
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(7, http.MethodGet, "/api/artifacts/apps?publisher=44", ""))
+	var friendView struct {
+		Apps []artifactApp `json:"apps"`
+	}
+	json.Unmarshal(recorder.Body.Bytes(), &friendView)
+	if recorder.Code != http.StatusOK || len(friendView.Apps) != 1 || friendView.Apps[0].ID != "friend-bot" {
+		t.Fatalf("friend publisher view = %d %+v, want the friend's application", recorder.Code, friendView.Apps)
+	}
+	if friendView.Apps[0].CanManage {
+		t.Fatalf("a friend's application became manageable: %+v", friendView.Apps[0])
+	}
+	// An Agent whose bot_config row is gone has no owner to resolve; the list
+	// must still answer with what it published.
+	if code, got := ids(7, "/api/artifacts/apps?publisher=45"); code != http.StatusOK || strings.Join(got, ",") != "configless-bot" {
+		t.Fatalf("configless publisher view = %d %v, want its application", code, got)
+	}
+	// Selecting another account's Agent is refused, the same as the agent window.
+	if code, _ := ids(99, "/api/artifacts/apps?publisher=42"); code != http.StatusForbidden {
+		t.Fatalf("stranger publisher view = %d, want 403", code)
 	}
 }
 
@@ -1189,6 +1280,91 @@ func TestArtifactAppsLegacyEntryKeepsTheOwnershipTheBackfillRecorded(t *testing.
 	handler.HandleApps(edit, artifactAppsRequest(7, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Renamed"}`))
 	if edit.Code != http.StatusOK {
 		t.Fatalf("owner edit status = %d, want 200: %s", edit.Code, edit.Body.String())
+	}
+}
+
+// A publishing bot whose config names no owner — owner_id cleared, or never
+// written — used to take the artifact with it: attribution stopped at the bot, so
+// the application appeared in nobody's catalogue and nobody could manage it. The
+// account that asked for the publication is the only person the record names, so
+// it inherits the artifact until an operator records the owner that was lost.
+func TestArtifactAppsOwnerlessPublisherFallsBackToTheCreator(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		owners        map[int64]int64
+		recordedOwner int64
+		gatewayOwner  string
+	}{
+		// bot_config.owner_id is NULL: GetBotOwner answers zero.
+		{"bot without an owner", map[int64]int64{42: 0}, 0, ""},
+		// The config row is gone entirely: GetBotOwner answers an error.
+		{"publisher without a config row", map[int64]int64{}, 0, ""},
+		// What the startup backfill writes: COALESCE(owner_id, agent_uid), so the
+		// recorded owner of an ownerless publisher is the publisher itself.
+		{"owner backfilled to the publisher itself", map[int64]int64{42: 0}, 42, ""},
+		// What a publication through the new platform writes: ownerUid is the
+		// owner it derived, which is the publisher when it had none.
+		{"gateway recorded the publisher as owner", map[int64]int64{42: 0}, 0, "42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := newArtifactAppsGateway(t)
+			gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: tc.gatewayOwner, Title: "Legacy"})
+			db := newAppMetadataTestStore()
+			db.owners = tc.owners
+			db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: tc.recordedOwner, CreatorUID: 8, Title: "Legacy"}
+			handler := gateway.handler()
+			handler.SetStore(db)
+
+			listed := httptest.NewRecorder()
+			handler.HandleApps(listed, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+			if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"id":"board"`) {
+				t.Fatalf("the creator lost the artifact: %d %s", listed.Code, listed.Body.String())
+			}
+			other := httptest.NewRecorder()
+			handler.HandleApps(other, artifactAppsRequest(9, http.MethodGet, "/api/artifacts/apps", ""))
+			if other.Code != http.StatusOK || strings.Contains(other.Body.String(), `"id":"board"`) {
+				t.Fatalf("an unrelated account inherited the artifact: %d %s", other.Code, other.Body.String())
+			}
+
+			// Management follows the same answer, and the edit records the owner the
+			// fallback attributed so the row stops depending on the inference.
+			edit := httptest.NewRecorder()
+			handler.HandleApps(edit, artifactAppsRequest(8, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Renamed"}`))
+			if edit.Code != http.StatusOK {
+				t.Fatalf("creator edit status = %d, want 200: %s", edit.Code, edit.Body.String())
+			}
+			if db.items["board"].OwnerUID != 8 {
+				t.Fatalf("edit recorded owner %d, want 8", db.items["board"].OwnerUID)
+			}
+			stranger := httptest.NewRecorder()
+			handler.HandleApps(stranger, artifactAppsRequest(9, http.MethodPatch, "/api/artifacts/apps/board", `{"title":"Stolen"}`))
+			if stranger.Code != http.StatusNotFound {
+				t.Fatalf("stranger patch status = %d, want 404: %s", stranger.Code, stranger.Body.String())
+			}
+		})
+	}
+}
+
+// The fallback has to stop somewhere: an application whose publisher has no owner
+// and whose creator was never recorded stays out of every catalogue. It is
+// unowned rather than lent out, and the pre-rollout query is what lists it. The
+// recorded owner being the publisher itself — what the backfill writes — must not
+// turn into an attribute to the first account that happens to own the bot later.
+func TestArtifactAppsUnrecordedCreatorStaysUnattributed(t *testing.T) {
+	for _, owner := range []int64{0, 42} {
+		gateway := newArtifactAppsGateway(t)
+		gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "Legacy"})
+		db := newAppMetadataTestStore()
+		db.owners = map[int64]int64{42: 0}
+		db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: owner, Title: "Legacy"}
+		handler := gateway.handler()
+		handler.SetStore(db)
+
+		listed := httptest.NewRecorder()
+		handler.HandleApps(listed, artifactAppsRequest(8, http.MethodGet, "/api/artifacts/apps", ""))
+		if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), `"id":"board"`) {
+			t.Fatalf("an unowned artifact (recorded owner %d) was lent to somebody: %d %s", owner, listed.Code, listed.Body.String())
+		}
 	}
 }
 
@@ -1395,6 +1571,71 @@ func TestArtifactAppsBotWithoutAnOwnerPublishesAsItself(t *testing.T) {
 	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
 	if forwarded["ownerUid"] != "42" || forwarded["agent"] != "42" {
 		t.Fatalf("identity = %v, want the bot itself as owner", forwarded)
+	}
+}
+
+// The read paths attribute an ownerless publisher's entry to the creator, so the
+// republish a runtime performs to keep its tunnel alive no longer derives the
+// owner the entry was recorded under. The publisher of record must still be
+// accepted, and the entry must stay with the person the reads resolved instead of
+// being taken back by the bot.
+func TestArtifactAppsPublisherOfRecordKeepsUpdatingItsEntry(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", Title: "看板"})
+	db := newAppMetadataTestStore()
+	db.owners = map[int64]int64{42: 0}
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 42, CreatorUID: 8, Title: "看板"}
+	handler := gateway.handler()
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(42, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"看板","publicKey":"ssh-ed25519 AAAA"}`))
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("republish status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	forwarded := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))
+	if forwarded["ownerUid"] != "8" || forwarded["agent"] != "42" {
+		t.Fatalf("identity = %v, want the creator as owner and the bot as publisher", forwarded)
+	}
+	if db.items["board"].OwnerUID != 8 {
+		t.Fatalf("recorded owner = %d, want the creator 8", db.items["board"].OwnerUID)
+	}
+
+	// An account that never published the entry is refused, as every other route
+	// refuses it, so this branch does not widen the update path.
+	stranger := httptest.NewRecorder()
+	handler.HandleApps(stranger, artifactAppsRequest(9, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"偷来的标题"}`))
+	if stranger.Code != http.StatusNotFound {
+		t.Fatalf("stranger republish status = %d, want 404", stranger.Code)
+	}
+}
+
+// The gateway refuses an owner that differs from the one it recorded
+// (`409 owner_mismatch`), so the republish that keeps a bot-published entry alive
+// must not repeat the owner the platform resolved when the entry already names
+// one: the platform maps that refusal to 404 and the runtime loses its tunnel.
+func TestArtifactAppsPublisherUpdateLeavesTheGatewayOwnerAlone(t *testing.T) {
+	gateway := newArtifactAppsGateway(t)
+	gateway.setApps(artifactApp{ID: "board", Agent: "42", OwnerUID: "42", Title: "看板"})
+	db := newAppMetadataTestStore()
+	db.owners = map[int64]int64{42: 0}
+	db.items["board"] = store.ArtifactAppMetadata{AppID: "board", AgentUID: 42, OwnerUID: 42, CreatorUID: 8, Title: "看板"}
+	handler := gateway.handler()
+	handler.SetStore(db)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleApps(recorder, artifactAppsRequest(42, http.MethodPost, "/api/artifacts/apps",
+		`{"id":"board","title":"看板","publicKey":"ssh-ed25519 AAAA"}`))
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("republish status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if ownerUid, present := artifactAppsForwarded(t, artifactAppsWrite(t, gateway))["ownerUid"]; present {
+		t.Fatalf("republish sent ownerUid = %v, and a different one is answered 409", ownerUid)
+	}
+	if db.items["board"].OwnerUID != 8 {
+		t.Fatalf("recorded owner = %d, want the creator 8", db.items["board"].OwnerUID)
 	}
 }
 

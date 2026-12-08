@@ -130,6 +130,23 @@ func TestPostgresArtifactAppMetadataPersistence(t *testing.T) {
 		t.Fatal("a second owner claimed the same row")
 	}
 
+	// A row the backfill attributed to the publishing bot itself (owner_uid =
+	// agent_uid) names no person. Only the creator recorded on that row may claim
+	// it, and only from the bot. This is the shape an ownerless publisher's entry
+	// is republished through, so it has to converge instead of failing the
+	// ownership check.
+	publisherOwnedID := id + "-publisher-owned"
+	if _, err := db.db.Exec(`INSERT INTO artifact_app_metadata (app_id, agent_uid, owner_uid, creator_uid, title, description, icon_url) VALUES ($1, $2, $2, $3, 'Bot-owned', '', '')`, publisherOwnedID, firstAgentUID, ownerUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureArtifactAppMetadata(ctx, store.ArtifactAppMetadata{AppID: publisherOwnedID, AgentUID: firstAgentUID, OwnerUID: ownerUID, CreatorUID: 8, Title: "Reclaimed"}); err != nil {
+		t.Fatalf("claiming a publisher-owned row: %v", err)
+	}
+	reclaimed, err := db.ListArtifactAppMetadataByAppIDs(ctx, []string{publisherOwnedID})
+	if err != nil || reclaimed[publisherOwnedID].OwnerUID != ownerUID || reclaimed[publisherOwnedID].CreatorUID != ownerUID || reclaimed[publisherOwnedID].Title != "Bot-owned" {
+		t.Fatalf("reclaimed row = (%+v,%v)", reclaimed, err)
+	}
+
 	// An unattributed row of another application goes with it when its owner
 	// deletes the application, so the next publisher of that id cannot inherit
 	// its presentation.

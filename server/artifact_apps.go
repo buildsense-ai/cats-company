@@ -238,6 +238,19 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	// A publisher that resolves to itself has no person behind it. When the
+	// request names the message that asked for the publication, that message's
+	// author is the person the artifact belongs to; recording the bot would hide
+	// the application from every person's catalogue, which is the state the read
+	// paths have to repair. A request that names no source keeps the historical
+	// answer — the publisher itself — rather than failing: that path has no
+	// person to record, so refusing it would break existing runtimes without
+	// making the application attributable.
+	if owner == uid {
+		if creator, failure := h.verifiedCreator(r.Context(), uid, request); failure == nil && creator > 0 {
+			owner = creator
+		}
+	}
 
 	// A registration can also be an update, and the gateway replaces an entry by
 	// id alone — it has no account of its own to check against. Without this
@@ -257,10 +270,19 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if existingOwner != owner {
-			// The same answer GET and DELETE give, so a caller cannot use this
-			// route to tell "somebody else has it" from "nothing has it".
-			writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusNotFound, value: "artifact_app_not_found"})
-			return
+			// The account that published the entry keeps the right to update it:
+			// a publisher with no owner is the only one it has, and the read paths
+			// attribute that entry to the creator, so the caller's own owner is no
+			// longer the owner the row records. That account cannot push the entry
+			// anywhere — the owner stays the one the reads resolved — it only keeps
+			// the tunnel and the content registration alive. Any other caller gets
+			// the same answer GET and DELETE give, so this route cannot be used to
+			// tell "somebody else has it" from "nothing has it".
+			if !artifactAppPublishedBy(existing, uid) {
+				writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusNotFound, value: "artifact_app_not_found"})
+				return
+			}
+			owner = existingOwner
 		}
 	}
 	item, failure := h.metadataForPublication(r.Context(), uid, owner, request, existing, found)
@@ -277,14 +299,20 @@ func (h *ArtifactAppsHandler) handleRegister(w http.ResponseWriter, r *http.Requ
 		// own is simply never read. On an update the platform sends the stored
 		// first publisher back, so a gateway that has not learned to ignore the
 		// field yet still cannot rewrite provenance through an update.
-		"agent":    fmt.Sprint(publisherUID(uid, existing, found)),
-		"ownerUid": fmt.Sprint(owner),
+		"agent": fmt.Sprint(publisherUID(uid, existing, found)),
 	}
 	if !found {
-		// New entries are public until their owner chooses otherwise. An update
-		// leaves visibility alone: sending it again would undo a private setting
-		// made in an earlier PATCH.
+		// A new entry is registered for the owner the platform resolved, and is
+		// public until that owner chooses otherwise.
+		payload["ownerUid"] = fmt.Sprint(owner)
 		payload["visibility"] = artifactAppVisibilityPublic
+	} else if strings.TrimSpace(existing.OwnerUID) == "" {
+		// A legacy entry carries no owner in the gateway, and the gateway adopts
+		// one when it is sent; the gate needs it for a private page. An entry that
+		// already names an owner keeps it: a different one is refused as
+		// `409 owner_mismatch`, and an update that carries none of its own leaves
+		// the stored value alone.
+		payload["ownerUid"] = fmt.Sprint(owner)
 	}
 	if publicKey != "" {
 		// Omitted rather than sent empty, so the gateway can tell "rotate to this
@@ -358,11 +386,12 @@ func publisherUID(caller int64, existing artifactApp, found bool) int64 {
 }
 
 // handleList defaults to every application owned by the caller, whichever bot
-// published it. An explicit Agent stays available as a query window — it must be
-// the caller's own bot or an accepted friend — but it selects that person's
-// applications, not only the ones that one bot published, and their private ones
-// stay hidden. Filter here because the authenticated gateway catalog covers
-// every account.
+// published it. `publisher` is the conversation's view: the applications one
+// Agent published, which is what its sidebar shows. `agent` stays available as a
+// query window — it must be the caller's own bot or an accepted friend — but it
+// selects that person's applications, not only the ones that one bot published,
+// and their private ones stay hidden. Filter here because the authenticated
+// gateway catalog covers every account.
 func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	uid, ok := h.caller(w, r)
 	if !ok {
@@ -373,6 +402,32 @@ func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	targetOwner := owner
+	// The sidebar of a conversation lists what its Agent published, which is a
+	// narrower answer than the person behind the Agent owning the application.
+	// The Agent is still identified the same way as in the `agent` window, so a
+	// stranger's bot cannot be read through this parameter either.
+	publisher := int64(0)
+	if rawPublisher := strings.TrimSpace(r.URL.Query().Get("publisher")); rawPublisher != "" {
+		parsed, err := strconv.ParseInt(rawPublisher, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeArtifactAppsFailure(w, &artifactAppsFailure{status: http.StatusBadRequest, value: "agent_invalid"})
+			return
+		}
+		if parsed != uid {
+			_, _, status, accessErr := accessibleAgentUser(h.db, uid, parsed)
+			if accessErr != nil || status != 0 {
+				if status == 0 {
+					status = http.StatusForbidden
+				}
+				writeArtifactAppsFailure(w, &artifactAppsFailure{status: status, value: "agent_forbidden"})
+				return
+			}
+		}
+		// The owner of the Agent is not resolved here: an Agent whose bot_config
+		// row is gone has none, and its applications are still the ones it
+		// published.
+		publisher = parsed
+	}
 	if rawAgent := strings.TrimSpace(r.URL.Query().Get("agent")); rawAgent != "" {
 		parsed, err := strconv.ParseInt(rawAgent, 10, 64)
 		if err != nil || parsed <= 0 {
@@ -395,35 +450,96 @@ func (h *ArtifactAppsHandler) handleList(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	apps, failure := h.listApps(r.Context(), targetOwner)
-	if failure != nil {
-		writeArtifactAppsFailure(w, failure)
-		return
-	}
-	if owner != targetOwner {
-		// Querying somebody else's window must not expose their private
-		// artifacts, even as metadata: D5 makes private mean the owner alone,
-		// and the gateway only refuses the page, not the catalogue entry. A
-		// legacy entry has no visibility and is public, so "not private" — not
-		// "public" — is what is kept here.
-		visible := make([]artifactApp, 0, len(apps))
-		for _, app := range apps {
-			if app.Visibility == artifactAppVisibilityPrivate {
-				continue
-			}
-			visible = append(visible, app)
+	var apps []artifactApp
+	var failure *artifactAppsFailure
+	if publisher > 0 {
+		// The conversation's view is the Agent's publications, not the catalogue
+		// of the person behind it. The caller already passed the access check.
+		apps, failure = h.publisherCatalogue(r.Context(), uid, owner, publisher)
+		if failure != nil {
+			writeArtifactAppsFailure(w, failure)
+			return
 		}
-		apps = visible
-	}
-	if failure := h.decorateApps(r.Context(), uid, targetOwner, apps); failure != nil {
-		writeArtifactAppsFailure(w, failure)
-		return
+	} else {
+		apps, failure = h.listApps(r.Context(), targetOwner)
+		if failure != nil {
+			writeArtifactAppsFailure(w, failure)
+			return
+		}
+		if owner != targetOwner {
+			// Querying somebody else's window must not expose their private
+			// artifacts, even as metadata: D5 makes private mean the owner alone,
+			// and the gateway only refuses the page, not the catalogue entry. A
+			// legacy entry has no visibility and is public, so "not private" — not
+			// "public" — is what is kept here.
+			visible := make([]artifactApp, 0, len(apps))
+			for _, app := range apps {
+				if app.Visibility == artifactAppVisibilityPrivate {
+					continue
+				}
+				visible = append(visible, app)
+			}
+			apps = visible
+		}
+		if failure := h.decorateApps(r.Context(), uid, targetOwner, apps); failure != nil {
+			writeArtifactAppsFailure(w, failure)
+			return
+		}
 	}
 	if artifactAppsWantsNames(r) {
 		h.decorateAppNames(r.Context(), apps)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+}
+
+// publisherCatalogue answers one Agent's applications for the caller. The
+// entries the caller owns come first, and are manageable. A public entry somebody
+// else owns is still something this Agent published — an ownerless Agent's
+// earlier entries belong to nobody, and a friend's Agent publishes for the friend
+// — so it is listed without management rights, which is what the sidebar always
+// showed. A private entry stays with its owner.
+func (h *ArtifactAppsHandler) publisherCatalogue(ctx context.Context, caller, owner, publisher int64) ([]artifactApp, *artifactAppsFailure) {
+	entries, failure := h.catalogue(ctx)
+	if failure != nil {
+		return nil, failure
+	}
+	own := make([]artifactApp, 0, len(entries))
+	others := make(map[int64][]artifactApp)
+	order := make([]int64, 0, 2)
+	for _, entry := range entries {
+		if agentUID, err := strconv.ParseInt(strings.TrimSpace(entry.app.Agent), 10, 64); err != nil || agentUID != publisher {
+			continue
+		}
+		if entry.owner == owner {
+			own = append(own, entry.app)
+			continue
+		}
+		if entry.app.Visibility == artifactAppVisibilityPrivate {
+			continue
+		}
+		if _, seen := others[entry.owner]; !seen {
+			order = append(order, entry.owner)
+		}
+		others[entry.owner] = append(others[entry.owner], entry.app)
+	}
+	apps := make([]artifactApp, 0, len(own))
+	if len(own) > 0 {
+		// Management follows the person who owns the entry, so the caller's own
+		// entries are decorated as theirs.
+		if failure := h.decorateApps(ctx, caller, owner, own); failure != nil {
+			return nil, failure
+		}
+		apps = append(apps, own...)
+	}
+	for _, otherOwner := range order {
+		group := others[otherOwner]
+		if failure := h.decorateApps(ctx, caller, otherOwner, group); failure != nil {
+			return nil, failure
+		}
+		apps = append(apps, group...)
+	}
+	return apps, nil
 }
 
 func (h *ArtifactAppsHandler) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -635,22 +751,30 @@ func artifactOwnerFor(db store.Store, uid int64) (int64, error) {
 // appOwner resolves who one gateway application belongs to. An entry registered
 // after ownership moved to people carries owner_uid and needs no lookup. An older
 // entry has none and takes the ownership the platform recorded when it was
-// published, which is the value the metadata backfill wrote; only when that was
-// never recorded does it fall back to the publisher's current owner. When no
-// field establishes an owner the answer is an error, never a default: ownership
-// is what permissions compare.
+// published, which is the value the metadata backfill wrote. When that was never
+// recorded, the publisher's current owner answers; and when the publisher has no
+// human behind it, the account that asked for the publication does, because it is
+// the only person the record names. When nothing establishes an owner the answer
+// is an error, never a default: ownership is what permissions compare.
 func (h *ArtifactAppsHandler) appOwner(ctx context.Context, app artifactApp) (int64, error) {
 	return h.appOwnerFrom(ctx, app, nil)
 }
 
-// appOwnerCache is the per-call state of one catalogue read: the ownership the
-// platform recorded for its legacy entries, and the publisher fallback memo.
-// Keying the fallback by first publisher makes it cost one GetUser/GetBotOwner
-// pair per distinct publisher. Both maps are deliberately call-scoped: a cache
-// that survived the request would keep answering with an owner an operator has
-// since corrected in the database.
+// artifactAppRecord is what the platform recorded for one application when it was
+// published. Zero means the column was never written.
+type artifactAppRecord struct {
+	OwnerUID   int64
+	CreatorUID int64
+}
+
+// appOwnerCache is the per-call state of one catalogue read: what the platform
+// recorded for its legacy entries, and the publisher fallback memo. Keying the
+// fallback by first publisher makes it cost one GetUser/GetBotOwner pair per
+// distinct publisher. Both are deliberately call-scoped: a cache that survived
+// the request would keep answering with an owner an operator has since corrected
+// in the database.
 type appOwnerCache struct {
-	recorded   map[string]int64
+	recorded   map[string]artifactAppRecord
 	publishers map[int64]int64
 }
 
@@ -659,33 +783,94 @@ type appOwnerCache struct {
 // every legacy entry in the catalogue, so an id missing from it means "nothing
 // recorded" rather than "not read".
 func (h *ArtifactAppsHandler) appOwnerFrom(ctx context.Context, app artifactApp, cache *appOwnerCache) (int64, error) {
-	if raw := strings.TrimSpace(app.OwnerUID); raw != "" {
-		owner, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || owner <= 0 {
+	// The publisher's uid is needed by every branch that can end on it, so it is
+	// parsed once. An entry that names neither a publisher nor an owner cannot be
+	// attributed at all, which the publisher branch below reports.
+	agentUID, agentErr := strconv.ParseInt(strings.TrimSpace(app.Agent), 10, 64)
+
+	// What the platform recorded when the app was published, or what the startup
+	// backfill copied from the account that owned the publisher then. Reading it
+	// first is what keeps the recorded owner authoritative — a bot's applications
+	// do not move when the bot is re-pointed — and what keeps a deleted bot's
+	// artifacts manageable by the rest of the owner's bots (§9.8). A deployment
+	// with no metadata store, or a row the backfill left unset, falls through to
+	// the publisher's current owner.
+	recorded, hasRecord := artifactAppRecord{}, false
+	if cache != nil {
+		recorded, hasRecord = cache.recorded[app.ID]
+	} else {
+		var err error
+		recorded, hasRecord, err = h.recordedApp(ctx, app.ID)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	var owner int64
+	switch {
+	case strings.TrimSpace(app.OwnerUID) != "":
+		parsed, err := strconv.ParseInt(strings.TrimSpace(app.OwnerUID), 10, 64)
+		if err != nil || parsed <= 0 {
 			return 0, errors.New("invalid gateway owner uid")
 		}
-		return owner, nil
-	}
-	// The gateway recorded no owner for this entry, but the platform did: the
-	// row was written when the app was published, or backfilled from the account
-	// that owned the publisher then. Reading it first is what keeps the recorded
-	// owner authoritative — a bot's applications do not move when the bot is
-	// re-pointed — and what keeps a deleted bot's artifacts manageable by the
-	// rest of the owner's bots (§9.8). A deployment with no metadata store, or a
-	// row the backfill left unset, falls through to the publisher's current owner.
-	if cache != nil {
-		if owner, ok := cache.recorded[app.ID]; ok {
-			return owner, nil
+		owner = parsed
+	case hasRecord && recorded.OwnerUID > 0:
+		owner = recorded.OwnerUID
+	default:
+		if agentErr != nil || agentUID <= 0 {
+			return 0, errors.New("invalid gateway agent uid")
 		}
-	} else if owner, recorded, err := h.recordedOwner(ctx, app.ID); err != nil {
-		return 0, err
-	} else if recorded {
-		return owner, nil
+		resolved, err := h.publisherOwner(ctx, agentUID, cache)
+		if err != nil {
+			// The publisher has no record to read its owner from: its config row
+			// is gone, or the account itself is. The artifact must not disappear
+			// with it, and the account that asked for the publication still names
+			// a person.
+			if hasRecord && recorded.CreatorUID > 0 {
+				return recorded.CreatorUID, nil
+			}
+			return 0, err
+		}
+		owner = resolved
 	}
-	agentUID, err := strconv.ParseInt(strings.TrimSpace(app.Agent), 10, 64)
-	if err != nil || agentUID <= 0 {
-		return 0, errors.New("invalid gateway agent uid")
+	// A bot cannot own an artifact, and every field of a record can still name
+	// one: the gateway copies the owner the platform derived (the publisher
+	// itself when it had no owner), and the startup backfill copies
+	// COALESCE(owner_id, agent_uid) — so the recorded owner of an ownerless
+	// publisher is that publisher, not zero. Checking the resolved owner here,
+	// after every branch, is what makes those rows reach the creator. Without a
+	// creator the answer stays the bot: unattributed rather than guessed.
+	if agentErr == nil && agentUID > 0 && owner == agentUID && hasRecord && recorded.CreatorUID > 0 {
+		return recorded.CreatorUID, nil
 	}
+	return owner, nil
+}
+
+// artifactAppPublishedBy reports whether uid is the account that first published
+// the entry. That account may update its own application but not present it: the
+// presentation stays with the person the reads attribute it to (§5 #5).
+func artifactAppPublishedBy(app artifactApp, uid int64) bool {
+	agent, err := strconv.ParseInt(strings.TrimSpace(app.Agent), 10, 64)
+	return err == nil && agent > 0 && agent == uid
+}
+
+// artifactAppOwnerIsPublisher reports whether the gateway's owner field names
+// the publishing Agent itself. The platform sends the owner it derived, and a
+// publisher with no owner derives to itself, so the field can carry a bot. Such
+// an entry has no person in its owner field and has to be attributed from the
+// platform's record like an entry that carries none.
+func artifactAppOwnerIsPublisher(app artifactApp) bool {
+	owner, err := strconv.ParseInt(strings.TrimSpace(app.OwnerUID), 10, 64)
+	if err != nil || owner <= 0 {
+		return false
+	}
+	agent, err := strconv.ParseInt(strings.TrimSpace(app.Agent), 10, 64)
+	return err == nil && agent > 0 && owner == agent
+}
+
+// publisherOwner resolves a publishing bot's owner, memoised for the catalogue
+// read in progress.
+func (h *ArtifactAppsHandler) publisherOwner(ctx context.Context, agentUID int64, cache *appOwnerCache) (int64, error) {
 	if cache != nil {
 		if owner, ok := cache.publishers[agentUID]; ok {
 			return owner, nil
@@ -701,12 +886,12 @@ func (h *ArtifactAppsHandler) appOwnerFrom(ctx context.Context, app artifactApp,
 	return owner, nil
 }
 
-// recordedOwners reads the ownership the platform recorded for these app ids in
-// one query. An absent metadata store, and a row the backfill left at zero, both
-// mean "not recorded" rather than "unowned": the caller falls back to the
-// publisher. A read failure is returned, because ownership that cannot be read
-// cannot be replaced by a guess.
-func (h *ArtifactAppsHandler) recordedOwners(ctx context.Context, ids []string) (map[string]int64, error) {
+// recordedApps reads what the platform recorded for these app ids in one query.
+// An absent metadata store, and a row the backfill left at zero, both mean "not
+// recorded" rather than "unowned": the caller falls back to the publisher. A read
+// failure is returned, because ownership that cannot be read cannot be replaced
+// by a guess.
+func (h *ArtifactAppsHandler) recordedApps(ctx context.Context, ids []string) (map[string]artifactAppRecord, error) {
 	if h == nil || len(ids) == 0 {
 		return nil, nil
 	}
@@ -718,28 +903,51 @@ func (h *ArtifactAppsHandler) recordedOwners(ctx context.Context, ids []string) 
 	if err != nil {
 		return nil, err
 	}
-	owners := make(map[string]int64, len(items))
+	records := make(map[string]artifactAppRecord, len(items))
 	for id, item := range items {
-		if item.OwnerUID > 0 {
-			owners[id] = item.OwnerUID
+		if item.OwnerUID > 0 || item.CreatorUID > 0 {
+			records[id] = artifactAppRecord{OwnerUID: item.OwnerUID, CreatorUID: item.CreatorUID}
 		}
 	}
-	return owners, nil
+	return records, nil
 }
 
-func (h *ArtifactAppsHandler) recordedOwner(ctx context.Context, appID string) (int64, bool, error) {
-	owners, err := h.recordedOwners(ctx, []string{appID})
+func (h *ArtifactAppsHandler) recordedApp(ctx context.Context, appID string) (artifactAppRecord, bool, error) {
+	records, err := h.recordedApps(ctx, []string{appID})
 	if err != nil {
-		return 0, false, err
+		return artifactAppRecord{}, false, err
 	}
-	owner, ok := owners[appID]
-	return owner, ok, nil
+	record, ok := records[appID]
+	return record, ok, nil
+}
+
+// ownedArtifactApp is one catalogue entry with the owner it resolves to. The
+// ownership has to survive the read: a list filtered here cannot answer "whose
+// entries did this Agent publish" as well as "which of them are mine".
+type ownedArtifactApp struct {
+	app   artifactApp
+	owner int64
 }
 
 // listApps reads every registered application and keeps the owner's. A malformed
 // or oversized answer is treated as a gateway failure: an empty list here would
 // otherwise read as "you have no applications".
 func (h *ArtifactAppsHandler) listApps(ctx context.Context, owner int64) ([]artifactApp, *artifactAppsFailure) {
+	entries, failure := h.catalogue(ctx)
+	if failure != nil {
+		return nil, failure
+	}
+	apps := make([]artifactApp, 0, len(entries))
+	for _, entry := range entries {
+		if entry.owner == owner {
+			apps = append(apps, entry.app)
+		}
+	}
+	return apps, nil
+}
+
+// catalogue reads every registered application with the person it belongs to.
+func (h *ArtifactAppsHandler) catalogue(ctx context.Context) ([]ownedArtifactApp, *artifactAppsFailure) {
 	_, body, failure := h.call(ctx, http.MethodGet, artifactAppsGatewayPath, nil)
 	if failure != nil {
 		return nil, failure
@@ -750,22 +958,25 @@ func (h *ArtifactAppsHandler) listApps(ctx context.Context, owner int64) ([]arti
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, &artifactAppsFailure{status: http.StatusBadGateway, value: "artifact_gateway_unavailable"}
 	}
-	// One metadata read covers every legacy entry in the catalogue, so the
-	// ownership check does not turn into a query per entry as the catalogue grows.
+	// One metadata read covers every entry the platform has to attribute itself,
+	// so the ownership check does not turn into a query per entry as the
+	// catalogue grows. An entry whose owner field names its own publisher is
+	// included even though the field is set: that is what the platform records
+	// for a publisher with no owner, so the field names a bot, not a person.
 	legacy := make([]string, 0, len(payload.Apps))
 	for _, app := range payload.Apps {
-		if strings.TrimSpace(app.OwnerUID) == "" {
+		if strings.TrimSpace(app.OwnerUID) == "" || artifactAppOwnerIsPublisher(app) {
 			legacy = append(legacy, app.ID)
 		}
 	}
-	recorded, err := h.recordedOwners(ctx, legacy)
+	recorded, err := h.recordedApps(ctx, legacy)
 	if err != nil {
 		// Membership is decided by ownership, so a partial answer would silently
 		// hide every legacy artifact instead of reporting the fault.
 		return nil, appMetadataFailure()
 	}
 	cache := &appOwnerCache{recorded: recorded, publishers: make(map[int64]int64, len(recorded))}
-	apps := make([]artifactApp, 0, len(payload.Apps))
+	entries := make([]ownedArtifactApp, 0, len(payload.Apps))
 	for _, app := range payload.Apps {
 		entryOwner, err := h.appOwnerFrom(ctx, app, cache)
 		if err != nil {
@@ -781,12 +992,9 @@ func (h *ArtifactAppsHandler) listApps(ctx context.Context, owner int64) ([]arti
 			}
 			continue
 		}
-		if entryOwner != owner {
-			continue
-		}
-		apps = append(apps, app)
+		entries = append(entries, ownedArtifactApp{app: app, owner: entryOwner})
 	}
-	return apps, nil
+	return entries, nil
 }
 
 // ownedApp resolves one of the owner's applications. Ownership is decided by the

@@ -72,6 +72,15 @@ func (s *appMetadataTestStore) EnsureArtifactAppMetadata(_ context.Context, item
 			s.items[item.AppID] = existing
 			return nil
 		}
+		// A row the backfill attributed to the publishing bot names no person.
+		// Only its recorded creator may claim it, and only from that bot, as the
+		// SQL stores allow.
+		if existing.OwnerUID == existing.AgentUID && existing.AgentUID > 0 &&
+			existing.CreatorUID == item.OwnerUID && item.OwnerUID > 0 {
+			existing.OwnerUID = item.OwnerUID
+			s.items[item.AppID] = existing
+			return nil
+		}
 		if existing.OwnerUID != item.OwnerUID {
 			return errors.New("application metadata belongs to another owner")
 		}

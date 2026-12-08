@@ -63,10 +63,22 @@ func artifactAnnotationIdentities(ctx context.Context, db store.Store, appID str
 	}
 	if ownerUID <= 0 && publisherUID > 0 {
 		owner, err := artifactOwnerFor(db, publisherUID)
-		if err != nil {
+		switch {
+		case err == nil:
+			ownerUID = owner
+		case exists && recorded.CreatorUID > 0:
+			// The publishing bot has no record to read its owner from. The account
+			// that asked for the publication is then the only person the record
+			// names, which is the fallback the catalogue takes for the same state.
+			ownerUID = recorded.CreatorUID
+		default:
 			return 0, 0, err
 		}
-		ownerUID = owner
+	}
+	// A publisher that is its own owner has no human behind it, so the recorded
+	// creator answers here exactly as it does in the catalogue.
+	if ownerUID == publisherUID && exists && recorded.CreatorUID > 0 {
+		ownerUID = recorded.CreatorUID
 	}
 	return ownerUID, publisherUID, nil
 }
