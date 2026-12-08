@@ -475,6 +475,18 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
     message: '当前页面会保留。',
   });
 
+  const activeOpenRefRef = useRef('');
+  const revokeActiveOpenRef = useCallback(() => {
+    const ref = activeOpenRefRef.current;
+    if (!ref) return;
+    activeOpenRefRef.current = '';
+    void api.revokeArtifactOpenBinding?.(ref)?.catch?.(() => {});
+  }, []);
+
+  useEffect(() => () => {
+    revokeActiveOpenRef();
+  }, [revokeActiveOpenRef]);
+
   const openApp = useCallback(async (app, target = 'viewer') => {
     if (!app?.id || !app?.url) return;
     const requestID = ++launchRequestRef.current;
@@ -483,15 +495,21 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
     setLaunchFailure(current => current && appKey(current.app) === appKey(app)
       && current.target === target ? current : null);
     let viewerURL;
+    let openRef = '';
     try {
       const launch = await api.requestArtifactLaunch({ app: id });
       viewerURL = launch?.launch_url;
+      openRef = String(launch?.open_binding?.open_ref || '').trim();
     } catch {
       // Keep the catalogue or current preview available so the user can retry.
     }
-    if (requestID !== launchRequestRef.current) return;
+    if (requestID !== launchRequestRef.current) {
+      if (openRef) void api.revokeArtifactOpenBinding?.(openRef)?.catch?.(() => {});
+      return;
+    }
     setOpeningID('');
     if (!viewerURL) {
+      if (openRef) void api.revokeArtifactOpenBinding?.(openRef)?.catch?.(() => {});
       setLaunchFailure({ app, target });
       return;
     }
@@ -500,12 +518,15 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
       requestDetach(app, () => window.open(viewerURL, '_blank', 'noopener,noreferrer'));
       return;
     }
+    revokeActiveOpenRef();
+    activeOpenRefRef.current = openRef;
     rememberListScroll();
     setSelectedApp({ ...app, viewerURL });
-  }, [rememberListScroll, requestDetach]);
+  }, [rememberListScroll, requestDetach, revokeActiveOpenRef]);
 
   const returnToList = () => {
     launchRequestRef.current += 1;
+    revokeActiveOpenRef();
     setOpeningID('');
     setLaunchFailure(null);
     setSelectedApp(null);

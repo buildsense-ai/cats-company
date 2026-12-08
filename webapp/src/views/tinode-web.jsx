@@ -523,7 +523,13 @@ function TinodeWebApp({ location }) {
         merged.set(skillID, entry);
       }
     }
-    for (const [skillID, skill] of catalogueByID) merged.set(skillID, { skill, fetchedAt });
+    for (const [skillID, skill] of catalogueByID) {
+      merged.delete(skillID);
+      merged.set(skillID, { skill, fetchedAt });
+    }
+    while (merged.size > 200) {
+      merged.delete(merged.keys().next().value);
+    }
     skillHubCatalogueByIDRef.current = merged;
   }, []);
 

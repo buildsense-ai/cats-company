@@ -128,6 +128,7 @@ function GatewayApplicationViewer({ params }) {
   const [error, setError] = useState('');
   useEffect(() => {
     let cancelled = false;
+    let launchedOpenRef = '';
     const controller = new AbortController();
     void Promise.all([
       // The viewer was opened for an application in this conversation, so it
@@ -158,7 +159,12 @@ function GatewayApplicationViewer({ params }) {
       const version = Number(artifact?.publish_version);
       if (artifact && (!Number.isSafeInteger(version) || version <= 0)) throw new Error('artifact_viewer_version');
       const launch = await api.requestArtifactLaunch({ app: app.id, topic_id: params.topicId });
-      if (cancelled) return;
+      const openRef = String(launch?.open_binding?.open_ref || '').trim();
+      if (cancelled) {
+        if (openRef) void api.revokeArtifactOpenBinding?.(openRef)?.catch?.(() => {});
+        return;
+      }
+      launchedOpenRef = openRef;
       // The server is the source of both URLs; additionally reject unexpected
       // origins/schemes before embedding a frame in the authenticated viewer.
       // The gateway publishes each application on every domain it serves, and
@@ -206,7 +212,15 @@ function GatewayApplicationViewer({ params }) {
       }
       setError(String(e?.message || 'artifact_not_found'));
     });
-    return () => { cancelled = true; controller.abort(); };
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (launchedOpenRef) {
+        const refToRevoke = launchedOpenRef;
+        launchedOpenRef = '';
+        void api.revokeArtifactOpenBinding?.(refToRevoke)?.catch?.(() => {});
+      }
+    };
   }, [params.topicId, params.agentUid, params.artifactId]);
   if (loaded?.browseURL) return (
     <main className="artifact-fullscreen-viewer artifact-fullscreen-browse-only" aria-label="CatsCo 应用查看器">
@@ -616,7 +630,16 @@ function ArtifactFullscreenSession({ params, gatewayFile = null }) {
       if (releasedRef.current) return;
       sendWSPageVisibility(document.visibilityState);
       sendWSPageFocus(document.visibilityState === 'visible' && document.hasFocus());
-      if (document.visibilityState === 'visible') recover(false);
+      if (document.visibilityState === 'visible') {
+        recover(false);
+        if (readyRef.current && !releasedRef.current) {
+          taskHostRef.current?.resume();
+          runtimeHostRef.current?.resume();
+        }
+      } else {
+        taskHostRef.current?.suspend();
+        runtimeHostRef.current?.suspend();
+      }
     };
     const handleFocus = () => {
       if (releasedRef.current) return;

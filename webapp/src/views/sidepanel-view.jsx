@@ -500,6 +500,7 @@ function AccountChatList({
     setDismissedTaskStatuses(loadDismissedTaskStatuses(user?.uid));
     setUnreadFriendTopicIds(new Set());
     setExpandedProjectIds(new Set());
+    setRevealedProjectIds(new Set());
     setScrollCollapsed({ contacts: false, projects: false });
     setHistorySelectionMode(false);
     setSelectedHistoryTopicIds(new Set());
@@ -578,6 +579,12 @@ function AccountChatList({
     setDismissedTaskStatuses((previous) => {
       if (previous[topicId] === dismissedKey) return previous;
       const next = { ...previous, ...loadDismissedTaskStatuses(userUidRef.current), [topicId]: dismissedKey };
+      const keys = Object.keys(next);
+      if (keys.length > 200) {
+        for (let i = 0; i < keys.length - 200; i += 1) {
+          delete next[keys[i]];
+        }
+      }
       saveDismissedTaskStatuses(userUidRef.current, next);
       return next;
     });
@@ -4935,19 +4942,26 @@ function isTransientStreamEvent(data) {
     || ['delta', 'cancel'].includes(data?.metadata?.stream_event);
 }
 
+const MAX_SIDEBAR_PREVIEW_LENGTH = 200;
+
+function truncateSidebarPreview(value) {
+  const text = String(value || '');
+  return text.length > MAX_SIDEBAR_PREVIEW_LENGTH ? text.slice(0, MAX_SIDEBAR_PREVIEW_LENGTH) : text;
+}
+
 function summarizeMessage(message) {
   if (!message) return '';
   if (typeof message.content === 'string') {
     try {
       const parsed = JSON.parse(message.content);
-      if (parsed?.type === 'file') return parsed?.payload?.name || '[文件]';
+      if (parsed?.type === 'file') return truncateSidebarPreview(parsed?.payload?.name || '[文件]');
       if (parsed?.type === 'image') return '[图片]';
     } catch (err) {
-      return message.content;
+      return truncateSidebarPreview(message.content);
     }
-    return message.content;
+    return truncateSidebarPreview(message.content);
   }
-  if (message.content?.type === 'file') return message.content?.payload?.name || '[文件]';
+  if (message.content?.type === 'file') return truncateSidebarPreview(message.content?.payload?.name || '[文件]');
   if (message.content?.type === 'image') return '[图片]';
-  return message.content?.text || '';
+  return truncateSidebarPreview(message.content?.text || '');
 }
