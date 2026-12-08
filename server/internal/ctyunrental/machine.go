@@ -220,7 +220,9 @@ func (c *Client) listInstance(ctx context.Context, filter, value string) (instan
 		}
 		seenRows += len(result.Results)
 		for _, item := range result.Results {
-			matches := (filter == "--instanceName" && item.Name == value) || (filter == "--instanceIDList" && item.ID == value)
+			matches := (filter == "--instanceName" && item.Name == value) ||
+				(filter == "--instanceIDList" && item.ID == value) ||
+				(filter == "--resourceID" && item.ResourceID == value)
 			if !matches {
 				continue
 			}
@@ -298,6 +300,18 @@ func (c *Client) Find(ctx context.Context, name string) (Machine, error) {
 func (c *Client) FindByOrder(ctx context.Context, name string, order Order) (Machine, error) {
 	if !rentalName.MatchString(name) {
 		return Machine{}, errors.New("ctyun rental invalid stable instance name")
+	}
+	if order.ResourceID != "" {
+		item, err := c.listInstance(ctx, "--resourceID", order.ResourceID)
+		if err == nil {
+			if item.Name != name {
+				return Machine{}, errors.New("ctyun rental resource identified a different instance")
+			}
+			return c.inspectInstance(ctx, item)
+		}
+		if !errors.Is(err, ErrNotFound) || order.ID == "" {
+			return Machine{}, err
+		}
 	}
 	current, err := c.OrderStatus(ctx, order)
 	if err != nil {

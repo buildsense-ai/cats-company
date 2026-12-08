@@ -73,6 +73,8 @@ func TestFindByOrderRequiresExactInstanceIdentity(t *testing.T) {
 			calls++
 			var value any
 			switch {
+			case slices.Contains(args, "ListEcsInstances") && slices.Contains(args, "--resourceID"):
+				value = map[string]any{"results": []any{}, "totalCount": 0}
 			case slices.Contains(args, "QueryEcsOrderUuid") && slices.Contains(args, "master-order"):
 				value = map[string]any{"instanceIDList": []string{"instance"}}
 			case slices.Contains(args, "ListEcsInstances") && slices.Contains(args, "--instanceIDList") && slices.Contains(args, "instance") && slices.Contains(args, "pilot"):
@@ -83,8 +85,28 @@ func TestFindByOrderRequiresExactInstanceIdentity(t *testing.T) {
 			return []byte(jsonArg(map[string]any{"statusCode": 800, "returnObj": value})), nil, nil
 		}
 		got, err := client.FindByOrder(t.Context(), name, Order{ID: "master-order", ResourceID: "bill"})
-		if calls != 2 || (err == nil) != tc.want || tc.want && got.ID != "instance" || !tc.want && got.ID != "" {
+		if calls != 3 || (err == nil) != tc.want || tc.want && got.ID != "instance" || !tc.want && got.ID != "" {
 			t.Fatalf("FindByOrder(%+v) = %+v, %v (%d calls)", tc, got, err, calls)
+		}
+	}
+}
+
+func TestFindByOrderWithOnlyResourceID(t *testing.T) {
+	const name = "cats-rent-0123456789abcdef0123456789abcdef-01"
+	for _, listedName := range []string{name, "different-machine"} {
+		client := Client{cfg: Config{RegionID: "region", ProjectID: "pilot"}}
+		client.run = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+			filter := slices.Index(args, "--resourceID")
+			if args[1] != "ListEcsInstances" || filter < 0 || args[filter+1] != "bill" || !slices.Contains(args, "pilot") {
+				t.Fatal("expected a scoped, read-only lookup by resource ID")
+			}
+			return []byte(jsonArg(map[string]any{"statusCode": 800, "returnObj": map[string]any{
+				"totalCount": 1, "results": []map[string]string{{"instanceID": "vm", "instanceName": listedName, "resourceID": "bill", "projectID": "pilot"}},
+			}})), nil, nil
+		}
+		got, err := client.FindByOrder(t.Context(), name, Order{ResourceID: "bill"})
+		if listedName == name && (err != nil || got.ID != "vm") || listedName != name && (err == nil || got.ID != "") {
+			t.Fatalf("unexpected resource match: %+v, %v", got, err)
 		}
 	}
 }

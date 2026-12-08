@@ -135,6 +135,17 @@ func (h *ComputeTaskHandler) resolveNotifyBot(callerUID, botUID int64) (int64, e
 	}
 	return botUID, nil
 }
+func publicComputeNotifyBotError(err error) string {
+	if err == nil {
+		return "compute_task_unavailable"
+	}
+	switch err.Error() {
+	case "bot_identity_unavailable", "bot_not_owned_by_caller":
+		return err.Error()
+	default:
+		return "compute_task_unavailable"
+	}
+}
 
 // currentCatalog returns one consistent snapshot of the published files.
 func (h *ComputeTaskHandler) currentCatalog() ([]computeTaskSKU, []string, []computeTaskDataFile) {
@@ -836,7 +847,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 				var err error
 				botUID, err = h.resolveNotifyBot(uid, ecsArgs.BotUID)
 				if err != nil {
-					return serviceToolError(err.Error()), nil
+					return serviceToolError(publicComputeNotifyBotError(err)), nil
 				}
 			}
 			result, structured, err := rentals.call(ctx, uid, botUID, ecsArgs)
@@ -871,7 +882,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			}
 			notifyBotUID, resolveErr := h.resolveNotifyBot(uid, request.BotUID)
 			if resolveErr != nil {
-				return serviceToolError(resolveErr.Error()), nil
+				return serviceToolError(publicComputeNotifyBotError(resolveErr)), nil
 			}
 			result, structured, err = h.createQuote(ctx, uid, notifyBotUID, request.Task)
 		case "status":
