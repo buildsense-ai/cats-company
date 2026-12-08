@@ -789,6 +789,12 @@ function AccountChatList({
   };
 
   const syncFriendState = () => {
+    // A hidden tab keeps polling friends, pending invites and agents every time a
+    // presence or storage event lands. Nothing on screen can change while the tab
+    // is hidden, so skip it and let the visibility handler sync on return.
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return Promise.resolve();
+    }
     if (friendSyncPromiseRef.current) {
       friendSyncQueuedRef.current = true;
       return friendSyncPromiseRef.current;
