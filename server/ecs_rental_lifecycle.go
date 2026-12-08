@@ -413,16 +413,17 @@ func (m *ecsRentalMachine) requireReview(now time.Time, reason, problem string) 
 }
 
 func (h *ECSRentalHandler) findRentalMachine(ctx context.Context, m ecsRentalMachine) (ctyunrental.Machine, error) {
-	found, err := h.cloud.Find(ctx, m.Name)
-	if !errors.Is(err, ctyunrental.ErrNotFound) || (m.Order.ID == "" && m.Order.ResourceID == "") {
-		return found, err
+	if m.Order.ID != "" || m.Order.ResourceID != "" {
+		if lookup, ok := h.cloud.(interface {
+			FindByOrder(context.Context, string, ctyunrental.Order) (ctyunrental.Machine, error)
+		}); ok {
+			found, err := lookup.FindByOrder(ctx, m.Name, m.Order)
+			if !errors.Is(err, ctyunrental.ErrNotFound) {
+				return found, err
+			}
+		}
 	}
-	if lookup, ok := h.cloud.(interface {
-		FindByOrder(context.Context, string, ctyunrental.Order) (ctyunrental.Machine, error)
-	}); ok {
-		return lookup.FindByOrder(ctx, m.Name, m.Order)
-	}
-	return found, err
+	return h.cloud.Find(ctx, m.Name)
 }
 
 func (h *ECSRentalHandler) observeRentalTraffic(ctx context.Context, m *ecsRentalMachine, now time.Time) bool {

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -390,7 +391,7 @@ type ecsOrderRecoveryCloud struct {
 }
 
 func (c *ecsOrderRecoveryCloud) Find(context.Context, string) (ctyunrental.Machine, error) {
-	return ctyunrental.Machine{}, ctyunrental.ErrNotFound
+	return ctyunrental.Machine{}, errors.New("name lookup unavailable")
 }
 
 func (c *ecsOrderRecoveryCloud) FindByOrder(_ context.Context, _ string, order ctyunrental.Order) (ctyunrental.Machine, error) {
@@ -461,6 +462,7 @@ func TestECSRentalReviewContinuesDiscoveryAndReleasesLateInstance(t *testing.T) 
 		Order: ctyunrental.Order{ID: "order-1"},
 	}}})
 	cloud := &ecsOrderRecoveryCloud{ecsLifecycleCloud: ecsLifecycleCloud{resourceGone: true}}
+	st.current.MaxUnits = 156_495_000
 	h := &ECSRentalHandler{store: st, cloud: cloud}
 	step := func(at time.Time) ecsRentalDocument {
 		t.Helper()
@@ -474,6 +476,10 @@ func TestECSRentalReviewContinuesDiscoveryAndReleasesLateInstance(t *testing.T) 
 		return doc
 	}
 	doc := step(now)
+	pending := rentalView(st.current, doc, now)
+	if pending["charged_units"] != nil || pending["released_units"] != nil {
+		t.Fatal("status reported settlement before resource release was confirmed")
+	}
 	if got := doc.Machines[0]; got.ReviewReason != "create_outcome_unconfirmed" || !got.ReviewSince.Equal(now) || !st.next.Equal(now.Add(ecsReviewInterval)) || got.Billed {
 		t.Fatalf("missing persisted review: %+v", got)
 	}
@@ -486,9 +492,13 @@ func TestECSRentalReviewContinuesDiscoveryAndReleasesLateInstance(t *testing.T) 
 	if got := doc.Machines[0]; got.State != "releasing" || got.Cloud.ID != "vm-1" || !got.ReviewSince.IsZero() || cloud.lookups != 3 {
 		t.Fatalf("late resource was not recovered by order: %+v", got)
 	}
-	step(st.next)
+	doc = step(st.next)
 	if st.current.State != "failed" || st.current.ChargedUnits != 0 || len(st.receipts) != 1 {
 		t.Fatalf("undelivered instance did not settle after safe release: %+v", st.current)
+	}
+	settled := rentalView(st.current, doc, now)
+	if settled["charged_units"] != int64(0) || settled["released_units"] != st.current.MaxUnits {
+		t.Fatal("status did not report the full refund after safe release")
 	}
 }
 
