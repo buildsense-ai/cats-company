@@ -96,6 +96,8 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 	}
 	var receipts []store.ComputeTaskReceipt
 	reviewIndex := -1
+	recoveryIndex := -1
+	var recoveryLookup rentalLookupResult
 	cutoff := rental.ConfirmedAt.Add(ecsProvisionTTL)
 	applyRentalDeadlines(rental, &doc, now, cutoff, &receipts)
 	// Bound the provider work so there is time to checkpoint the result before the lease expires.
@@ -121,7 +123,10 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 			}
 			h.createRentalMachine(query, rental.UID, m, now, true)
 		} else {
-			h.advanceMachine(query, rental.UID, m, now)
+			lookup := h.advanceMachine(query, rental.UID, m, now)
+			if lookup.order != "" {
+				recoveryIndex, recoveryLookup = index, lookup
+			}
 		}
 		if !wasInReview && !m.ReviewSince.IsZero() {
 			reviewIndex = index
@@ -211,6 +216,9 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 	if err := h.store.SaveECSRental(ctx, rental, next, receipts); err != nil {
 		return err
 	}
+	if recoveryIndex >= 0 {
+		log.Printf("ECS rental recovery lookup: quote_id=%s machine_index=%d order_lookup=%s name_lookup=%s", rental.ID, recoveryIndex, recoveryLookup.order, recoveryLookup.name)
+	}
 	if reviewIndex >= 0 {
 		log.Printf("ECS rental review required: quote_id=%s machine_index=%d reason=%s", rental.ID, reviewIndex, doc.Machines[reviewIndex].ReviewReason)
 	}
@@ -277,7 +285,7 @@ func nextRentalMachine(doc ecsRentalDocument, now time.Time) int {
 	return index
 }
 
-func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecsRentalMachine, now time.Time) {
+func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecsRentalMachine, now time.Time) (recovery rentalLookupResult) {
 	m.NextCheck = now.Add(ecsPollInterval)
 	switch m.State {
 	case "planned":
@@ -296,7 +304,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			h.createRentalMachine(ctx, uid, m, now, false)
 		}
 	case "provisioning", "recovering":
-		found, err := h.findRentalMachine(ctx, *m)
+		found, err, lookup := h.findRentalMachine(ctx, *m)
 		matched := mergeRentalDiscovery(m, found)
 		if m.State == "recovering" {
 			// Recovery must not submit a create: the original request may never have reached the provider.
@@ -306,6 +314,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 				m.ReviewSince, m.ReviewReason = time.Time{}, ""
 			} else if now.Sub(m.StartedAt) >= ecsRecoveryReviewAfter {
 				m.requireReview(now, "create_outcome_unconfirmed", "开通结果仍待复核，平台会继续查找并回收云资源。")
+				recovery = lookup
 			} else {
 				m.NextCheck = now.Add(time.Minute)
 			}
@@ -329,8 +338,8 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 	case "releasing":
 		if !m.Cloud.HasAttachmentInventory(1 + len(m.Spec.DataDisks)) {
-			if recovery, ok := h.cloud.(ecsAttachmentRecovery); ok && !m.CleanupNext {
-				found, _ := recovery.RefreshAttachments(ctx, m.Cloud)
+			if attachments, ok := h.cloud.(ecsAttachmentRecovery); ok && !m.CleanupNext {
+				found, _ := attachments.RefreshAttachments(ctx, m.Cloud)
 				mergeRentalDiscovery(m, found)
 				m.CleanupNext = true
 				return
@@ -381,6 +390,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		m.ChargedUnits, m.Billed, m.State = min(bill.Units, m.MaxUnits), true, "done"
 		m.ReviewSince, m.ReviewReason, m.Problem = time.Time{}, "", ""
 	}
+	return recovery
 }
 
 func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m *ecsRentalMachine, now time.Time, firstAttempt bool) {
@@ -412,18 +422,52 @@ func (m *ecsRentalMachine) requireReview(now time.Time, reason, problem string) 
 	m.ReviewReason, m.Problem, m.NextCheck = reason, problem, now.Add(ecsReviewInterval)
 }
 
-func (h *ECSRentalHandler) findRentalMachine(ctx context.Context, m ecsRentalMachine) (ctyunrental.Machine, error) {
+type rentalLookupResult struct {
+	order string
+	name  string
+}
+
+func rentalLookupOutcome(found ctyunrental.Machine, err error) string {
+	switch {
+	case errors.Is(err, ctyunrental.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, ctyunrental.ErrLookupIdentity):
+		return "identity_mismatch"
+	case errors.Is(err, ctyunrental.ErrProviderRejected):
+		return "provider_rejected"
+	case errors.Is(err, ctyunrental.ErrInvalidResult):
+		return "invalid_result"
+	case errors.Is(err, ctyunrental.ErrCLICall):
+		return "cli_failed"
+	case err != nil:
+		return "lookup_failed"
+	case found.ID == "":
+		return "missing_identity"
+	default:
+		return "found"
+	}
+}
+
+func (h *ECSRentalHandler) findRentalMachine(ctx context.Context, m ecsRentalMachine) (ctyunrental.Machine, error, rentalLookupResult) {
+	lookupResult := rentalLookupResult{order: "not_attempted", name: "not_attempted"}
 	if m.Order.ID != "" || m.Order.ResourceID != "" {
 		if lookup, ok := h.cloud.(interface {
 			FindByOrder(context.Context, string, ctyunrental.Order) (ctyunrental.Machine, error)
 		}); ok {
 			found, err := lookup.FindByOrder(ctx, m.Name, m.Order)
+			lookupResult.order = rentalLookupOutcome(found, err)
 			if !errors.Is(err, ctyunrental.ErrNotFound) {
-				return found, err
+				return found, err, lookupResult
 			}
 		}
 	}
-	return h.cloud.Find(ctx, m.Name)
+	found, err := h.cloud.Find(ctx, m.Name)
+	lookupResult.name = rentalLookupOutcome(found, err)
+	return found, err, lookupResult
 }
 
 func (h *ECSRentalHandler) observeRentalTraffic(ctx context.Context, m *ecsRentalMachine, now time.Time) bool {
