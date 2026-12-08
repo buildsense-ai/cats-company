@@ -323,6 +323,32 @@ func TestECSRentalAllAccountsRequiresAnAuthenticatedUID(t *testing.T) {
 	}
 }
 
+func TestECSRentalStatusOmitsConnectionDetails(t *testing.T) {
+	readyAt := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+	cloudIP := "203.0.113.17"
+	hostKey := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI-private-fingerprint"
+	doc := ecsRentalDocument{Machines: []ecsRentalMachine{{
+		State: "ready", Delivered: true, ReadyAt: readyAt, HardDeadline: readyAt.Add(time.Hour),
+		Cloud: ctyunrental.Machine{IP: cloudIP, CreatedAt: readyAt}, HostKey: hostKey,
+	}}}
+	view := rentalView(store.ECSRental{State: "ready", MaxUnits: 10_000_000}, doc, readyAt.Add(time.Minute))
+	machine := view["machines"].([]map[string]any)[0]
+	for _, key := range []string{"ip", "port", "username", "ssh_host_key"} {
+		if _, ok := machine[key]; ok {
+			t.Errorf("status unexpectedly includes connection field %q: %+v", key, machine)
+		}
+	}
+	payload, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, privateValue := range []string{cloudIP, "root", hostKey} {
+		if strings.Contains(string(payload), privateValue) {
+			t.Errorf("status leaked private connection detail %q", privateValue)
+		}
+	}
+}
+
 func TestECSRentalViewEstimatesOnlyObservedTraffic(t *testing.T) {
 	created := time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
 	released := created.Add(2 * time.Minute)
