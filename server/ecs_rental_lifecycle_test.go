@@ -530,3 +530,73 @@ func TestECSRentalOverdueBillRemainsUnsettledUntilComplete(t *testing.T) {
 		t.Fatalf("complete bill did not resolve review: %+v", m)
 	}
 }
+
+type ecsUndeliveredCloud struct {
+	ecsCloud
+	err error
+}
+
+func (c ecsUndeliveredCloud) Find(context.Context, string) (ctyunrental.Machine, error) {
+	if c.err != nil {
+		return ctyunrental.Machine{}, c.err
+	}
+	return ctyunrental.Machine{}, ctyunrental.ErrNotFound
+}
+
+func (c ecsUndeliveredCloud) FindByOrder(context.Context, string, ctyunrental.Order) (ctyunrental.Machine, error) {
+	if c.err != nil {
+		return ctyunrental.Machine{}, c.err
+	}
+	return ctyunrental.Machine{}, ctyunrental.ErrNotFound
+}
+
+func TestECSRentalUndeliveredSettlementStopsHoldingCredits(t *testing.T) {
+	cases := []struct {
+		name        string
+		startedAgo  time.Duration
+		cloud       ecsUndeliveredCloud
+		wantState   string
+		wantMachine string
+		wantBilled  bool
+	}{
+		{"conclusive absence after the wait refunds", ecsUndeliveredSettleAfter + time.Minute, ecsUndeliveredCloud{}, store.ECSRentalFailed, "done", true},
+		{"absence before the wait keeps reviewing", ecsUndeliveredSettleAfter - time.Hour, ecsUndeliveredCloud{}, store.ECSRentalReleasing, "recovering", false},
+		{"inconclusive lookup never refunds", ecsUndeliveredSettleAfter + time.Minute, ecsUndeliveredCloud{err: errors.New("name lookup unavailable")}, store.ECSRentalReleasing, "recovering", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			started := now.Add(-tc.startedAgo)
+			st := &ecsLifecycleStore{current: store.ECSRental{ID: "ecs_undelivered", UID: 38, State: store.ECSRentalReleasing, MachineCount: 1, ConfirmedAt: started, MaxUnits: 40_000_000}}
+			writeRentalTestDocument(t, st, ecsRentalDocument{Machines: []ecsRentalMachine{{
+				Name: "cats-rent-0123456789abcdef0123456789abcdef-01", State: "recovering", StartedAt: started,
+				Order: ctyunrental.Order{ID: "order-1"},
+			}}})
+			h := &ECSRentalHandler{store: st, cloud: tc.cloud}
+			if err := h.advanceRental(t.Context(), st.current, now, nil); err != nil {
+				t.Fatal(err)
+			}
+			var doc ecsRentalDocument
+			if err := json.Unmarshal(st.current.Document, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if got := doc.Machines[0]; st.current.State != tc.wantState || got.State != tc.wantMachine || got.Billed != tc.wantBilled {
+				t.Fatalf("unexpected outcome: rental=%s machine=%+v", st.current.State, got)
+			}
+			if tc.wantState == store.ECSRentalFailed {
+				if st.current.ChargedUnits != 0 || doc.Machines[0].ChargedUnits != 0 || len(st.receipts) != 1 {
+					t.Fatalf("undelivered rental must refund the whole reservation: %+v", st.current)
+				}
+				view := rentalView(st.current, doc, now)
+				if view["charged_units"] != int64(0) || view["released_units"] != st.current.MaxUnits {
+					t.Fatalf("status must report the full refund: %+v", view)
+				}
+			} else if doc.Machines[0].ReviewSince.IsZero() {
+				t.Fatalf("unresolved rental must stay in review instead of settling: %+v", doc.Machines[0])
+			}
+			if doc.Machines[0].Ciphertext != "" {
+				t.Fatal("recovery must keep the rental credential cleared")
+			}
+		})
+	}
+}
