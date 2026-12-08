@@ -180,6 +180,17 @@ type ecsRentalArgs struct {
 	BotUID       int64           `json:"bot_uid"`
 }
 
+func publicECSRentalQuoteError(err error) string {
+	if err == nil {
+		return "compute_rental_unavailable"
+	}
+	message := err.Error()
+	if message == "compute_rental_unavailable" || strings.HasPrefix(message, "invalid_compute_rental: ") {
+		return message
+	}
+	return "compute_rental_unavailable"
+}
+
 func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecsRentalArgs) (*mcp.CallToolResult, any, error) {
 	if !h.allowed(uid) {
 		return serviceToolError("compute_rental_unavailable"), nil, nil
@@ -209,7 +220,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		}
 		rental, doc, err := h.quote(ctx, uid, botUID, request, now)
 		if err != nil {
-			return serviceToolError(err.Error()), nil, nil
+			return serviceToolError(publicECSRentalQuoteError(err)), nil, nil
 		}
 		if args.Action == "preview" {
 			rental.ID = ""

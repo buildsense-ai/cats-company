@@ -101,7 +101,11 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 	// Bound the provider work so there is time to checkpoint the result before the lease expires.
 	if index := nextRentalMachine(doc, now); index >= 0 {
 		started := time.Now()
-		query, cancel := context.WithTimeout(ctx, ecsCloudTimeout)
+		budget := ecsCloudTimeout
+		if state := doc.Machines[index].State; state == "prepared" || state == "creating" {
+			budget = min(budget, cutoff.Sub(now))
+		}
+		query, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
 		m := &doc.Machines[index]
 		wasInReview := !m.ReviewSince.IsZero()
@@ -288,13 +292,15 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			m.State, m.NextCheck = "provisioning", now
 			return
 		}
-		if errors.Is(err, ctyunrental.ErrNotFound) {
+		if errors.Is(err, ctyunrental.ErrNotFound) && m.Cloud.ID == "" && m.Order.ID == "" && m.Order.ResourceID == "" && ctx.Err() == nil {
 			h.createRentalMachine(ctx, uid, m, now, false)
 		}
 	case "provisioning", "recovering":
 		found, err := h.findRentalMachine(ctx, *m)
 		matched := mergeRentalDiscovery(m, found)
 		if m.State == "recovering" {
+			// Recovery must not submit a create: the original request may never have reached the provider.
+			m.Ciphertext = ""
 			if m.Cloud.ID != "" && (m.Cloud.HasAttachmentInventory(1+len(m.Spec.DataDisks)) || now.Sub(m.StartedAt) >= ecsProvisionTTL+time.Minute) {
 				m.State, m.NextCheck = "releasing", now
 				m.ReviewSince, m.ReviewReason = time.Time{}, ""
@@ -408,7 +414,7 @@ func (m *ecsRentalMachine) requireReview(now time.Time, reason, problem string) 
 
 func (h *ECSRentalHandler) findRentalMachine(ctx context.Context, m ecsRentalMachine) (ctyunrental.Machine, error) {
 	found, err := h.cloud.Find(ctx, m.Name)
-	if !errors.Is(err, ctyunrental.ErrNotFound) || m.Order.ID == "" {
+	if !errors.Is(err, ctyunrental.ErrNotFound) || (m.Order.ID == "" && m.Order.ResourceID == "") {
 		return found, err
 	}
 	if lookup, ok := h.cloud.(interface {

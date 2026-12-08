@@ -375,6 +375,57 @@ func (c *ecsOrderRecoveryCloud) FindByOrder(_ context.Context, _ string, order c
 	return c.fromOrder, nil
 }
 
+type ecsReplayCreateCloud struct {
+	ecsCloud
+	order      ctyunrental.Order
+	createCall int
+	token      string
+	password   string
+	privateKey string
+}
+
+func (c *ecsReplayCreateCloud) Find(context.Context, string) (ctyunrental.Machine, error) {
+	return ctyunrental.Machine{}, ctyunrental.ErrNotFound
+}
+
+func (c *ecsReplayCreateCloud) Create(_ context.Context, _ ctyunrental.Spec, _ string, token, password, privateKey string) (ctyunrental.Order, error) {
+	c.createCall++
+	c.token, c.password, c.privateKey = token, password, privateKey
+	return c.order, nil
+}
+
+func TestECSRentalCreateReplayStopsAtDeliveryCutoff(t *testing.T) {
+	t.Setenv(botModelEncryptionKeyEnv, strings.Repeat("cd", 32))
+	codec, err := newBotModelSecretCodecFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	st := &ecsLifecycleStore{current: store.ECSRental{ID: "ecs_test", UID: 38, State: store.ECSRentalProvisioning, ConfirmedAt: now, MachineCount: 1}}
+	m := ecsRentalMachine{Name: "cats-rent-0123456789abcdef0123456789abcdef-01", State: "creating", StartedAt: now, CreateToken: "stable-create-token", CreateUncertain: true}
+	cloud := &ecsReplayCreateCloud{order: ctyunrental.Order{ResourceID: "recovered-resource"}}
+	h := &ECSRentalHandler{cloud: cloud, codec: codec, store: st}
+	if err := h.prepareMachine(st.current.UID, &m); err != nil {
+		t.Fatal(err)
+	}
+	h.advanceMachine(t.Context(), st.current.UID, &m, now.Add(ecsPollInterval))
+	if cloud.createCall != 1 || cloud.token != m.CreateToken || cloud.password == "" || cloud.privateKey == "" || m.Order.ResourceID != "recovered-resource" || m.State != "provisioning" {
+		t.Fatal("uncertain create was not replayed using the saved intent")
+	}
+	m.State, m.Order = "creating", ctyunrental.Order{}
+	writeRentalTestDocument(t, st, ecsRentalDocument{Machines: []ecsRentalMachine{m}})
+	if err := h.advanceRental(t.Context(), st.current, now.Add(ecsProvisionTTL), nil); err != nil {
+		t.Fatal(err)
+	}
+	var doc ecsRentalDocument
+	if err := json.Unmarshal(st.current.Document, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if cloud.createCall != 1 || doc.Machines[0].Ciphertext != "" || doc.Machines[0].State != "recovering" || st.current.State != store.ECSRentalReleasing {
+		t.Fatal("expired delivery resubmitted a create, retained a credential, or stopped recovery")
+	}
+}
+
 func TestECSRentalReviewContinuesDiscoveryAndReleasesLateInstance(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	started := now.Add(-ecsRecoveryReviewAfter)
