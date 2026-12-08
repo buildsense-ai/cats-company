@@ -7,7 +7,7 @@ import { isOfficeVersionFile, officeVersionSource, resolveLatestOfficeVersion } 
 import { readStorageValue, removeStorageValue, writeStorageValue } from '../utils/storage-access';
 import Avatar from '../widgets/avatar';
 import { RefreshCw } from '../widgets/desktop-icons';
-import { FilePreviewPanel, previewFileDescriptor } from '../widgets/chat-message';
+import { FilePreviewPanel, isHtmlFile, previewFileDescriptor } from '../widgets/chat-message';
 import { GatewayAnnotationPopover } from '../widgets/cloud-artifacts-panel';
 import CustomSelect from '../widgets/custom-select';
 import LoadingState from '../widgets/loading-state';
@@ -24,7 +24,7 @@ const PersonalWorkbenchChat = lazy(() => import('./personal-workbench-chat'));
 const sections = [
   { id: 'image', label: '图片', empty: '会话里的图片会出现在这里。', Icon: Image },
   { id: 'file', label: '文件', empty: '会话里的文档和文件会出现在这里。', Icon: FileText },
-  { id: 'app', label: '应用', empty: '你创建或上传的应用会出现在这里。', Icon: LayoutGrid },
+  { id: 'app', label: '应用', empty: '你发布的应用和可预览的 HTML 会出现在这里。', Icon: LayoutGrid },
   { id: 'shortcuts', label: '常用工具', empty: '还没有常用工具。', Icon: Star },
 ];
 const layouts = [{ id: 'grid', label: '卡片', Icon: LayoutGrid }, { id: 'list', label: '列表', Icon: List }];
@@ -41,6 +41,14 @@ const agentRelation = agent => isOwnedAgent(agent) ? '我的助手' : '已添加
 const normalizeSearch = value => value.normalize('NFKC').toLowerCase();
 const resultDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric' });
 const sourceActionLabel = item => item.messageId ? '跳到原消息' : '回到原会话';
+
+function workbenchFilePayload(item) {
+  if (item.section !== 'file' || !item.url) return null;
+  return {
+    name: item.title, url: item.url, mime_type: item.mimeType, size: item.size, file_key: item.fileKey,
+    topic_id: item.topic?.topicId, source_message_id: item.messageId, source_attachment_index: item.attachmentIndex,
+  };
+}
 
 function resultRow(root, id) {
   return root && Array.from(root.querySelectorAll('[data-workbench-result]'))
@@ -191,6 +199,18 @@ export default function PersonalHome({
   const defaultCategory = searching ? allSearchCategory : recentCategory;
   const categories = [defaultCategory, ...visibleSections, ...(hasMedia ? [favoritesCategory] : [])];
   const category = categories.find(item => item.id === (searching ? searchScope : categoryId)) || defaultCategory;
+  const htmlPreviews = useMemo(() => {
+    const ids = new Set();
+    if (category.id !== 'app') return ids;
+    const appURLs = new Set(apps.items.map(item => item.url).filter(Boolean));
+    for (const item of items) {
+      const file = workbenchFilePayload(item);
+      if (!file || !isHtmlFile(file) || appURLs.has(file.url) || !previewFileDescriptor(file).canPreview) continue;
+      ids.add(item.id);
+      appURLs.add(file.url);
+    }
+    return ids;
+  }, [apps.items, items, category.id]);
   const favoriteSet = new Set(home.favoriteIds);
   const shortcutSet = new Set(home.modules.includes('shortcuts') ? home.shortcuts : []);
   const includeItem = item => home.modules.includes(item.section) || shortcutSet.has(item.id);
@@ -199,6 +219,7 @@ export default function PersonalHome({
       case 'recent': return includeItem(item);
       case 'favorites': return includeItem(item) && favoriteSet.has(item.id);
       case 'shortcuts': return shortcutSet.has(item.id);
+      case 'app': return item.section === 'app' || htmlPreviews.has(item.id);
       default: return item.section === category.id;
     }
   });
@@ -217,7 +238,7 @@ export default function PersonalHome({
   }
   const resultItems = results.slice(0, maxVisible);
   const nextVisible = Math.min(results.length, maxVisible + pageSize);
-  const readFiles = category.id === 'image' || category.id === 'file'
+  const readFiles = ['image', 'file', 'app'].includes(category.id)
     || (hasMedia && ['recent', 'favorites'].includes(category.id));
   const readApps = ['app', 'shortcuts'].includes(category.id)
     || (category.id === 'recent' && (home.modules.includes('app') || home.modules.includes('shortcuts')));
@@ -634,11 +655,9 @@ export default function PersonalHome({
     const checked = selecting && selected.includes(item.id);
     const link = homeURL(item.url);
     const thumbnail = item.thumbnail || (item.section === 'image' ? link : '');
-    const file = item.section === 'file' && link ? {
-      name: item.title, url: link, mime_type: item.mimeType, size: item.size, file_key: item.fileKey,
-      topic_id: item.topic?.topicId, source_message_id: item.messageId, source_attachment_index: item.attachmentIndex,
-    } : null;
+    const file = workbenchFilePayload(item);
     const descriptor = file ? previewFileDescriptor(file) : null;
+    const subtitle = htmlPreviews.has(item.id) ? 'HTML 预览' : (searching || !media ? item.source : null);
     const showMediaActions = media && !editing && !selecting;
     const favoriteLabel = favorite ? '取消收藏' : '收藏';
     const sourceLabel = sourceActionLabel(item);
@@ -651,7 +670,7 @@ export default function PersonalHome({
         cacheKey={descriptor && JSON.stringify([user.uid, descriptor.key, item.updatedAt])} />
       <span className="cc-personal-item-copy">
         <strong title={item.title}>{item.title}</strong>
-        {(searching || !media) && <small title={item.source}>{item.source}</small>}
+        {subtitle && <small title={item.source}>{subtitle}</small>}
       </span>
     </>;
     let card = <div className={cardClass}>{content}</div>;
