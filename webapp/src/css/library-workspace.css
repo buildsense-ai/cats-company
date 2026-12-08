@@ -17,6 +17,10 @@
   color: var(--cc-text);
 }
 
+.cc-library-workspace:has(> .cc-library-panel:not([hidden]) > .cc-apps-viewer-page) > .cc-library-header {
+  display: none;
+}
+
 .cc-library-header h1 {
   grid-column: 1;
   margin: 0;
@@ -151,6 +155,8 @@
   .cc-library-header h1 { font-size: 28px; }
   .cc-library-tabs > button { min-height: 44px; }
   .cc-library-panel > :is(.cc-apps-page, .cc-skillhub-page) { padding: 8px 14px 28px; }
+  .cc-library-panel > .cc-apps-viewer-page { padding-top: calc(58px + env(safe-area-inset-top, 0px)); }
+  .cc-library-panel > .cc-apps-viewer-page .cc-apps-back-button { min-height: 44px; min-width: 44px; }
 
   .cc-library-agent-slot { grid-column: 1; grid-row: 3; }
 }

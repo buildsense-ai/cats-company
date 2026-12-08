@@ -218,9 +218,25 @@ func (h *ArtifactOpenBindingHandler) readAnnotationConversation(w http.ResponseW
 	}
 	result := make([]map[string]any, 0, len(messages))
 	for _, message := range messages {
-		if message != nil && (message.FromUID == agent || message.FromUID == viewer) {
-			result = append(result, map[string]any{"id": message.ID, "from_agent": message.FromUID == agent, "content": decodeStoredContent(message.Content)})
+		if message == nil || (message.FromUID != agent && message.FromUID != viewer) {
+			continue
 		}
+		content := decodeStoredContent(message.Content)
+		displayType := inferDisplayTypeFromStoredMessage(message.MsgType, message.Content, message.ContentBlocks)
+		if isInternalAgentWorkingMessage(displayType, content, message.ContentBlocks) {
+			continue
+		}
+		blocks := make([]types.ContentBlock, 0, len(message.ContentBlocks))
+		for _, block := range message.ContentBlocks {
+			switch block.Type {
+			case "text", "assistant_text", "image", "file", "voice", "video", "link":
+				blocks = append(blocks, types.ContentBlock{Type: block.Type, Text: block.Text, Payload: block.Payload})
+			}
+		}
+		result = append(result, map[string]any{
+			"id": message.ID, "from_agent": message.FromUID == agent, "content": content,
+			"msg_type": displayType, "content_blocks": blocks,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": result})
 }

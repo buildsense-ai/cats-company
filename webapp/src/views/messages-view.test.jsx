@@ -12412,7 +12412,8 @@ describe('MessagesView gateway annotation flow', () => {
         viewport: { width: 600, height: 500, scroll_x: 0, scroll_y: 0 } } } }));
     const popup = document.querySelector('.gateway-annotation-popover');
     expect(popup).not.toBeNull();
-    expect(parseFloat(popup.style.left)).toBeLessThanOrEqual(window.innerWidth - 320 - 12);
+    expect(parseFloat(popup.style.left)).toBeGreaterThanOrEqual(908);
+    expect(parseFloat(popup.style.left) + parseFloat(popup.style.width)).toBeLessThanOrEqual(window.innerWidth - 8);
     const editor = popup.querySelector('textarea');
     await act(async () => { typeDraft(editor, '多行\n评论'); Simulate.keyDown(editor, { key: 'Enter' }); });
     expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
@@ -12599,8 +12600,10 @@ describe('MessagesView gateway annotation flow', () => {
     screenshotRequest.mockResolvedValueOnce({ ...screenshotPair(), warnings: ['cross-origin-image', 'sensitive-content-masked'] });
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
+    const toggle = document.querySelector('.gateway-annotation-evidence-toggle');
+    expect(toggle.textContent).toBe('截图可能不完整');
+    await act(async () => toggle.click());
     const note = document.querySelector('.gateway-annotation-screenshots [role="status"]').textContent;
-    expect(note).toContain('部分视觉证据');
     expect(note).toContain('其他站点');
     expect(note).toContain('敏感输入');
     expect(note).not.toContain('cross-origin-image');
@@ -12663,7 +12666,7 @@ describe('MessagesView gateway annotation flow', () => {
     screenshotRequest.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
-    expect(document.querySelector('.gateway-annotation-screenshots [role="status"]').textContent).toContain('正在捕获');
+    expect(document.querySelector('.gateway-annotation-evidence-toggle').textContent).toBe('正在生成截图…');
     await act(async () => sdkMessage(frame, { type: 'catsco.gateway.annotation.page.v1',
       contract_version: 'catsco.gateway-annotation-bridge.v1', session_id: connect.session_id, page: { path: '/new' } }));
     await act(async () => { complete?.(screenshotPair()); await flushPromises(); });

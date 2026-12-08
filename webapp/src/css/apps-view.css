@@ -699,21 +699,106 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
   background: #fff;
 }
 
-.cc-library-workspace:has([data-standalone-review]) .cc-library-header { display: none; }
 .cc-app-review-toolbar { flex-wrap: wrap; }
 .cc-app-review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .cc-app-review-actions .oc-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; white-space: nowrap; }
 .cc-app-review-actions > [role=status], .cc-app-review-notice { color: var(--cc-text-secondary); font-size: 13px; }
+.cc-app-review-actions > .file-annotation-mode { min-height: 34px; white-space: nowrap; }
 .cc-app-review-notice { margin: 0 0 10px; }
-.cc-app-review-body { display: flex; flex: 1; min-height: 0; gap: 12px; }
+.cc-app-review-notice a { color: var(--cc-text); text-decoration: underline; text-underline-offset: 3px; }
+.cc-app-review-body { position: relative; display: flex; flex: 1; min-height: 0; }
 .cc-app-review-body > iframe { width: 0; }
-.cc-app-review-conversation { flex: 0 0 min(31%, 290px); min-width: 0; overflow: auto; border: 1px solid var(--cc-border); background: var(--cc-panel); border-radius: 12px; padding: 12px; overflow-wrap: anywhere; }
-.cc-app-review-conversation header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.cc-app-review-conversation header button { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--cc-text-secondary); cursor: pointer; }
-.cc-app-review-conversation header button:hover { background: var(--cc-hover); color: var(--cc-text); }
-.cc-app-review-conversation header button:active { background: var(--cc-pressed); }
-.cc-app-review-conversation ol { display: grid; gap: 12px; padding: 0; list-style: none; }
-.cc-app-review-conversation p { margin: 4px 0 0; white-space: pre-wrap; }
+.cc-app-review-dock {
+  position: absolute;
+  z-index: 1101;
+  box-sizing: border-box;
+  width: min(520px, calc(100% - 32px));
+  background: var(--cc-panel);
+  border: 1px solid var(--cc-border);
+  border-radius: 20px;
+  box-shadow: 0 6px 22px rgb(0 0 0 / 16%);
+}
+.cc-app-review-dock .cc-app-composer-toolbar { display: flex; box-sizing: border-box; }
+.cc-app-review-dock .cc-app-composer-title { display: flex; align-items: center; gap: 6px; }
+.cc-app-review-dock[data-dragging] .cc-app-composer-toolbar { cursor: grabbing; }
+.cc-app-review-dock[data-dragging] .v3-composer * { cursor: grabbing; user-select: none; }
+.cc-app-review-dock[data-minimized] { width: 42px; border-radius: 12px; }
+.cc-app-review-dock[data-minimized] .cc-app-composer-toolbar { height: 40px; padding: 0; border: 0; }
+.cc-app-review-dock .cc-app-composer-restore { width: 40px; height: 40px; border-radius: 11px; }
+.cc-app-review-dock .cc-app-review-history-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  padding-inline: 7px;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.cc-app-review-history-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.cc-app-review-reply-status:not(:empty), .cc-app-review-minimized-status {
+  color: var(--cc-text-secondary);
+  font-size: 12px;
+}
+.cc-app-review-dock[data-reply-status="有新回复"] :is(.cc-app-review-reply-status, .cc-app-review-minimized-status) {
+  color: var(--cc-brand-strong, var(--cc-text));
+  font-weight: 600;
+}
+.cc-app-review-minimized-status {
+  position: absolute;
+  top: 0;
+  min-height: 32px;
+  padding: 4px 9px;
+  white-space: nowrap;
+  border: 1px solid var(--cc-border);
+  border-radius: 10px;
+  background: var(--cc-panel);
+  cursor: pointer;
+}
+.cc-app-review-dock[data-status-placement="left"] .cc-app-review-minimized-status { right: calc(100% + 8px); }
+.cc-app-review-dock[data-status-placement="right"] .cc-app-review-minimized-status { left: calc(100% + 8px); }
+.cc-app-review-dock .v3-composer { padding: 0; }
+.cc-app-review-dock .v3-composer-box {
+  width: 100%;
+  border: 0;
+  border-radius: 0 0 20px 20px;
+  box-shadow: none;
+}
+.cc-app-review-dock .v3-composer-context { border-radius: 0; }
+.cc-app-review-dock .v3-composer-row { padding-inline-start: 12px; }
+@media (min-width: 1025px) {
+  .cc-app-review-dock:not(:focus-within, [data-minimized], [data-dragging], [data-history-open], [data-reply-status]) {
+    border-radius: 27px;
+  }
+  .cc-app-review-dock:not(:focus-within, [data-minimized], [data-dragging], [data-history-open], [data-reply-status]) .cc-app-composer-toolbar {
+    display: none;
+  }
+  .cc-app-review-dock:not(:focus-within, [data-minimized], [data-dragging], [data-history-open], [data-reply-status]) .v3-composer-box {
+    border-radius: 27px;
+  }
+}
+.cc-app-review-history {
+  position: absolute;
+  inset-inline: 0;
+  box-sizing: border-box;
+  max-height: min(340px, var(--cc-app-review-history-room, 0px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--cc-border);
+  border-radius: 12px;
+  background: var(--cc-panel);
+  box-shadow: 0 6px 22px rgb(0 0 0 / 16%);
+}
+.cc-app-review-dock[data-history-placement="above"] .cc-app-review-history { bottom: calc(100% + 8px); }
+.cc-app-review-dock[data-history-placement="below"] .cc-app-review-history { top: calc(100% + 8px); }
+.cc-app-review-history aside { padding: 12px; }
+.cc-app-review-history ol { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.cc-app-review-history p { margin: 4px 0 0; white-space: pre-wrap; }
+.cc-app-review-message > :first-child { margin-top: 4px; }
+.cc-app-review-message > :last-child { margin-bottom: 0; }
+.cc-app-review-attachments { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+.cc-app-review-attachments a { display: inline-block; padding: 5px 8px; border: 1px solid var(--cc-border); border-radius: 8px; }
 .cc-app-annotation-permissions { overflow: auto; overscroll-behavior: contain; }
 .cc-app-annotation-permissions :is(section, details) { padding-block: 12px; border-top: 1px solid var(--cc-border); }
 .cc-app-annotation-permissions :is(h3, ul, p) { margin: 0; }
@@ -736,17 +821,11 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
 .cc-app-annotation-link button { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; }
 
 @media (max-width: 768px) {
-  .cc-library-panel > .cc-apps-viewer-page[data-standalone-review] {
-    padding-top: calc(58px + env(safe-area-inset-top, 0px));
-  }
-  [data-standalone-review] .cc-apps-back-button { min-height: 44px; min-width: 44px; }
   .cc-app-review-actions { width: 100%; }
   .cc-app-review-actions .oc-btn { min-height: 40px; }
+  .cc-app-review-actions > .file-annotation-mode { min-height: 40px; }
   .cc-app-review-body { flex-direction: column; }
   .cc-app-review-body > iframe { width: 100%; }
-  .cc-app-review-body.has-conversation > iframe { min-height: 240px; }
-  .cc-app-review-conversation { flex: 0 0 auto; max-height: 35dvh; }
-  .cc-app-review-conversation header button { width: 44px; height: 44px; }
 }
 
 @media (max-width: 768px) {

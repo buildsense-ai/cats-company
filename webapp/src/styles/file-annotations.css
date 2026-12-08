@@ -53,7 +53,7 @@
 .v3-file-annotation-actions .file-annotation-modes { gap: 5px; padding: 0; background: none; }
 .v3-file-annotation-actions .file-annotation-mode { gap: 5px; }
 .v3-file-annotation-actions .file-annotation-mode > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
-.v3-file-annotation-actions .file-annotation-mode.is-active { color: var(--cc-accent, #29bc95); background: var(--cc-accent-soft, #dbf4ec); }
+:is(.v3-file-annotation-actions, .cc-app-review-actions) .file-annotation-mode.is-active { color: var(--cc-accent, #29bc95); background: var(--cc-accent-soft, #dbf4ec); }
 @media (min-width: 1025px) {
   .v3-file-annotation-actions .file-annotation-mode:is([data-selection="region"], [data-selection="saved-regions"]) { width: auto; padding-inline: 9px; }
   .v3-file-annotation-actions .file-annotation-mode:is([data-selection="region"], [data-selection="saved-regions"]) > span { position: static; width: auto; height: auto; clip-path: none; }
@@ -88,13 +88,13 @@
   font-size: 11px; font-weight: 600; line-height: 16px; text-align: center;
 }
 .file-annotation-popover { box-sizing: border-box; padding: 0 16px 14px; background: var(--cc-panel, #fff); color: inherit; }
-.file-annotation-editor[data-inline] .file-annotation-popover {
+.file-annotation-popover[data-anchored] {
   position: absolute; z-index: 8; inset: 8px auto auto 8px;
   width: min(320px, calc(100% - 16px)); max-height: 65dvh; overflow: auto;
   padding: 10px 12px; border: 1px solid var(--cc-border, #e5e5e8); border-radius: 12px;
   box-shadow: 0 8px 24px rgb(0 0 0 / 24%); overscroll-behavior: contain;
 }
-.file-annotation-editor[data-inline] .file-annotation-popover textarea {
+.file-annotation-popover[data-anchored] textarea {
   height: 68px; min-height: 62px; padding-block: 8px; line-height: 1.45;
 }
 .file-annotation-composer-heading { margin-bottom: 8px; }

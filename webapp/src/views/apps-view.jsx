@@ -238,7 +238,7 @@ function AppListControls({
   );
 }
 
-function AppsViewSession({ user = null, viewStateRef, embedded = false, headerControlsContainer = null }) {
+function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = false, headerControlsContainer = null }) {
   const userUID = String(user?.uid || '');
   const cachedView = useRef(viewStateRef?.current?.uid === userUID ? viewStateRef.current : null).current;
   const [agents, setAgents] = useState(() => cachedView?.agents || []);
@@ -533,7 +533,7 @@ function AppsViewSession({ user = null, viewStateRef, embedded = false, headerCo
 
   if (selectedApp || reviewAppId) {
     const app = selectedApp || { id: reviewAppId };
-    return <ArtifactReviewViewer key={app.id} app={app} dedicated={Boolean(reviewAppId)} onBack={returnToList}
+    return <ArtifactReviewViewer key={app.id} app={app} reviewDrafts={reviewDrafts} dedicated={Boolean(reviewAppId)} onBack={returnToList}
       onOpenWindow={selectedApp && !openingID ? () => openApp(selectedApp, 'window') : undefined}
       footer={<>{launchNotice}{detachDialog}</>} />;
   }
