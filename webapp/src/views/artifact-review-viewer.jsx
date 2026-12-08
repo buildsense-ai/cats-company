@@ -552,7 +552,6 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
       <button type="button" className="cc-apps-back-button" onClick={onBack} aria-label="返回应用列表"><ArrowLeft size={17} aria-hidden="true" /><span>返回应用</span></button>
       <div className="cc-apps-viewer-title" title={title}>{title}</div>
       <div className="cc-app-review-actions">
-        {mode && !capture && <span className="cc-app-review-selection-hint" role="status">{selectionHint}</span>}
         {access === 'owner' && <button type="button" className="oc-btn oc-btn-default" onClick={() => setManageOpen(true)}>批注权限</button>}
         {approved && (
           <button type="button" className={`file-annotation-mode${mode ? ' is-active' : ''}`}

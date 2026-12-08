@@ -174,18 +174,25 @@ describe('single select mode gesture capture', () => {
     expect(document.querySelector('.catsco-annotation-highlight').style.display).toBe('block');
   });
 
-  it('leaves select instructions to the host and skips hover on a nearly full-app surface', () => {
-    const { button, mouse } = fixture();
+  it('shows one instruction and only lets a drag mark a nearly full-app surface', () => {
+    const { posted, button, mouse } = fixture();
     const surface = document.createElement('main');
     document.body.appendChild(surface);
     vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 40, width: 1000, height: 960 });
     const highlight = document.querySelector('.catsco-annotation-highlight');
 
-    expect(document.querySelector('.catsco-annotation-badge').style.display).toBe('none');
+    const badge = document.querySelector('.catsco-annotation-badge');
+    expect(badge.textContent).toBe('点击元素或拖框选择，Esc 退出');
+    expect(badge.style.display).toBe('block');
     mouse('mouseover', 110, 110, button);
     expect(highlight.style.display).toBe('block');
     mouse('mouseover', 400, 400, surface);
     expect(highlight.style.display).toBe('none');
+    mouse('mousedown', 400, 400, surface); mouse('mouseup', 400, 400, surface); mouse('click', 400, 400, surface);
+    expect(targetMessages(posted)).toHaveLength(0);
+    mouse('mousedown', 400, 400, surface); mouse('mousemove', 470, 470, surface); mouse('mouseup', 500, 510, surface);
+    expect(targetMessages(posted).map(message => message.selection.kind)).toEqual(['region']);
+    expect(badge.style.display).toBe('none');
 
     surface.remove();
     button.remove();

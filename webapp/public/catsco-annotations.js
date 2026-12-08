@@ -803,6 +803,8 @@
       '.catsco-annotation-badge{position:fixed;top:8px;left:50%;transform:translateX(-50%);',
       'padding:4px 12px;border-radius:999px;background:#312e81;color:#fff;font:12px/1.6 sans-serif;',
       'z-index:2147483647;pointer-events:none;}',
+      '.catsco-annotation-select-surface .catsco-annotation-badge{box-sizing:border-box;max-width:calc(100% - 24px);',
+      'width:max-content;background:#252528;color:#fafafa;text-align:center;}',
       '.catsco-annotation-reply{position:fixed;pointer-events:none;border:2px solid #0ea5e9;',
       'background:rgba(14,165,233,0.12);border-radius:3px;z-index:2147483646;',
       'box-shadow:0 0 0 1px rgba(14,165,233,0.35);}',
@@ -823,6 +825,7 @@
     highlight.style.display = 'none';
     var badge = document.createElement('div');
     badge.className = 'catsco-annotation-badge';
+    badge.setAttribute('role', 'status');
     overlay.appendChild(highlight);
     document.body.appendChild(overlay);
     document.body.appendChild(badge);
@@ -1174,7 +1177,7 @@
     }
 
     var modeHints = {
-      select: '', // The host toolbar presents the instruction for this mode.
+      select: '点击元素或拖框选择，Esc 退出',
       element: '元素标注：点击要标注的元素',
       text: '文本标注：选中要标注的文本',
       region: '区域标注：拖拽框选一个区域',
@@ -1220,6 +1223,7 @@
 
     function showSelectionRect(rect) {
       state.selectionRect = rect;
+      activeOverlay().setBadge('');
       activeOverlay().setHighlight({
         left: rect.x * window.innerWidth, top: rect.y * window.innerHeight,
         width: rect.width * window.innerWidth, height: rect.height * window.innerHeight,
@@ -1229,6 +1233,15 @@
     function consumeGestureEvent(event) {
       event.preventDefault();
       event.stopImmediatePropagation();
+    }
+
+    function selectableElementBounds(element) {
+      if (!(element instanceof Element) || !element.isConnected || isSensitiveSubtreeRoot(element)
+        || ['HTML', 'BODY', 'IFRAME', 'FRAME', 'EMBED', 'OBJECT'].includes(element.tagName)) return null;
+      var bounds = element.getBoundingClientRect();
+      var visible = normalizedViewportRect(bounds);
+      // Large layout surfaces can still be marked with an explicit drag.
+      return visible && visible.width * visible.height < 0.65 ? bounds : null;
     }
 
     var suppressCompatibilityMouse = false;
@@ -1307,8 +1320,8 @@
         if (rect) emitRegion(rect); // a zero-area drag is not an element click
         return;
       }
-      var element = gesture.element;
-      if (element instanceof Element && element.isConnected) emitElement(element);
+      if (selectableElementBounds(gesture.element)) emitElement(gesture.element);
+      else activeOverlay().setHighlight(null);
     }
 
     function onPointerControl(event) {
@@ -1360,18 +1373,8 @@
         state.lastElement = null;
         return;
       }
-      var bounds = element.getBoundingClientRect();
-      if (state.mode === 'select') {
-        var visible = normalizedViewportRect(bounds);
-        // Hover is a preview for a single target. Large layout surfaces are
-        // better marked with an explicit drag and should not frame the app.
-        if (!visible || visible.width * visible.height >= 0.65) {
-          state.lastElement = null;
-          state.overlay.setHighlight(null);
-          return;
-        }
-      }
-      state.lastElement = element;
+      var bounds = state.mode === 'select' ? selectableElementBounds(element) : element.getBoundingClientRect();
+      state.lastElement = bounds ? element : null;
       state.overlay.setHighlight(bounds);
     }
 
@@ -1392,6 +1395,7 @@
         state.overlay.setBadge('敏感控件不可标注');
         return;
       }
+      if (state.mode === 'select' && !selectableElementBounds(event.target)) return;
       emitElement(event.target);
     }
 
