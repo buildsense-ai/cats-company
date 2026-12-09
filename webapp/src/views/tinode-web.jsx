@@ -5,6 +5,7 @@ import { createPortal, flushSync } from 'react-dom';
 import { api, resolveMediaURL, setToken, getToken, getAuthRevision, isCurrentAuthSession, getPushCleanupRegistrationIDs, connectWS, reconnectWS, disconnectWS, sendWSActiveTopic, sendWSPageFocus, sendWSPageVisibility } from '../api';
 import { enqueuePushOperation } from '../utils/push-operation';
 import { pushTabCoordinator } from '../utils/push-tab-coordination';
+import { createSingleFlightRunner } from '../utils/single-flight-runner';
 import { cleanupPushForSession } from '../utils/push-session-cleanup';
 import t from '../i18n';
 import ChatListView from './sidepanel-view';
@@ -570,19 +571,22 @@ function TinodeWebApp({ location }) {
       return undefined;
     }
     refreshSkillHubUpdateSummary().catch(() => {});
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') refreshSkillHubUpdateSummary().catch(() => {});
-    };
+    // A tab switch fires `focus` and `visibilitychange` together, and this
+    // refresh fans out to the catalogue and to every installed skill. Run one
+    // round per burst and let the signals that travel with it join it.
+    const resume = createSingleFlightRunner(() => {
+      if (document.visibilityState !== 'visible') return undefined;
+      return refreshSkillHubUpdateSummary();
+    });
+    const refreshWhenVisible = () => { resume.schedule(); };
     const timer = window.setInterval(refreshWhenVisible, SKILLHUB_UPDATE_REFRESH_INTERVAL_MS);
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') refreshSkillHubUpdateSummary().catch(() => {});
-    };
     window.addEventListener('focus', refreshWhenVisible);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
+      resume.cancel();
       window.clearInterval(timer);
       window.removeEventListener('focus', refreshWhenVisible);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
   }, [refreshSkillHubUpdateSummary, user?.uid]);
 
@@ -1074,18 +1078,23 @@ function TinodeWebApp({ location }) {
       setRelayUsageSummary(usage);
       setCurrentModelName(resolveCurrentModelName(usage, config?.default_model || DEFAULT_MODEL_NAME));
     };
+    const resume = createSingleFlightRunner(refresh);
+    const scheduleRefresh = () => { resume.schedule(); };
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') refresh();
+      if (document.visibilityState === 'visible') scheduleRefresh();
     };
 
-    refresh();
-    window.addEventListener('focus', refresh);
-    window.addEventListener('cc:data-changed', refresh);
+    // `focus`, `visibilitychange` and `cc:data-changed` land together on a tab
+    // switch. Run one round of both requests and let the others join it.
+    resume.schedule();
+    window.addEventListener('focus', scheduleRefresh);
+    window.addEventListener('cc:data-changed', scheduleRefresh);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       cancelled = true;
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener('cc:data-changed', refresh);
+      resume.cancel();
+      window.removeEventListener('focus', scheduleRefresh);
+      window.removeEventListener('cc:data-changed', scheduleRefresh);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [user?.uid]);
