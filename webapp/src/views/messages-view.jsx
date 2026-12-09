@@ -151,6 +151,10 @@ const QUESTION_INDEX_MAX_SCANNED_PER_LOAD = 2000;
 const QUESTION_INDEX_MAX_ITEMS = 250;
 const STRUCTURED_MENTION_ALL = 'all';
 const TYPING_TIMEOUT_MS = 10000;
+// Agents emit one delta per token, so applying them per animation frame still
+// repeats the whole timeline's work ~60 times a second on a long conversation.
+// Coalesce at this interval instead; text keeps growing at the same rate.
+const STREAM_DELTA_FLUSH_MS = 100;
 // How long to wait before opening an application the user named, so a message
 // that mentions two applications settles on one instead of flicking between them.
 const MENTION_OPEN_SETTLE_MS = 260;
@@ -3871,61 +3875,55 @@ export default function MessagesView({
 
   // Agents may stream one delta per token and the server forwards each one, so
   // applying every delta re-rendered and regrouped the whole timeline many
-  // times per frame. The first delta after a quiet frame is applied at once;
-  // further deltas wait for the next animation frame and are applied together.
+  // times per frame. The first delta after a quiet window is applied at once;
+  // further deltas wait for the flush window and are applied together.
   // Any other message for the conversation flushes the buffer first, so the
   // order of updates is unchanged. Deltas are dropped if their topic closed.
-  const streamDeltaBufferRef = useRef({ topic: '', deltas: [], frame: 0, timer: 0 });
-  const cancelStreamDeltaFrame = useCallback(() => {
+  const streamDeltaBufferRef = useRef({ topic: '', deltas: [], timer: 0 });
+  const cancelStreamDeltaFlush = useCallback(() => {
     const buffer = streamDeltaBufferRef.current;
-    if (buffer.frame) cancelAnimationFrame(buffer.frame);
     if (buffer.timer) clearTimeout(buffer.timer);
-    buffer.frame = 0;
     buffer.timer = 0;
   }, []);
   const flushStreamDeltas = useCallback(() => {
     const buffer = streamDeltaBufferRef.current;
-    cancelStreamDeltaFrame();
+    cancelStreamDeltaFlush();
     if (buffer.deltas.length === 0) return false;
     const deltas = buffer.deltas;
     buffer.deltas = [];
     if (buffer.topic !== activeTopicRef.current) return false;
     setMessages((prev) => deltas.reduce((current, delta) => upsertStreamingMessage(current, delta), prev));
     return true;
-  }, [cancelStreamDeltaFrame]);
-  const scheduleStreamDeltaFrame = useCallback(() => {
+  }, [cancelStreamDeltaFlush]);
+  const scheduleStreamDeltaFlush = useCallback(() => {
     const buffer = streamDeltaBufferRef.current;
-    const onFrame = () => {
-      buffer.frame = 0;
+    const onFlush = () => {
       buffer.timer = 0;
       // Keep the window open while deltas keep arriving.
-      if (flushStreamDeltas()) scheduleStreamDeltaFrame();
+      if (flushStreamDeltas()) scheduleStreamDeltaFlush();
     };
-    // Hidden tabs do not run animation frames.
-    if (typeof requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
-      buffer.frame = requestAnimationFrame(onFrame);
-    } else {
-      buffer.timer = setTimeout(onFrame, 100);
-    }
+    // A timer, not an animation frame: the flush must not be tied to the paint
+    // cadence, because each one regroups the timeline and reparses the reply.
+    buffer.timer = setTimeout(onFlush, STREAM_DELTA_FLUSH_MS);
   }, [flushStreamDeltas]);
   const queueStreamDelta = useCallback((delta) => {
     const buffer = streamDeltaBufferRef.current;
     if (buffer.topic !== delta.topic) {
-      cancelStreamDeltaFrame();
+      cancelStreamDeltaFlush();
       buffer.deltas = [];
       buffer.topic = delta.topic;
     }
-    if (buffer.frame || buffer.timer) {
+    if (buffer.timer) {
       buffer.deltas.push(delta);
       return;
     }
     setMessages((prev) => upsertStreamingMessage(prev, delta));
-    scheduleStreamDeltaFrame();
-  }, [cancelStreamDeltaFrame, scheduleStreamDeltaFrame]);
+    scheduleStreamDeltaFlush();
+  }, [cancelStreamDeltaFlush, scheduleStreamDeltaFlush]);
   useEffect(() => () => {
-    cancelStreamDeltaFrame();
+    cancelStreamDeltaFlush();
     streamDeltaBufferRef.current.deltas = [];
-  }, [cancelStreamDeltaFrame]);
+  }, [cancelStreamDeltaFlush]);
 
   // Listen for incoming WebSocket messages
   useEffect(() => {
@@ -7685,6 +7683,15 @@ export default function MessagesView({
     [messages, questionIndexItems, user.uid],
   );
 
+  // The observer below only needs to run when the set of anchors changes. The
+  // items array is rebuilt with the timeline on every streamed character, so
+  // depending on it re-created the observer and re-queried the whole timeline
+  // dozens of times a second once a conversation grew long.
+  const questionNavigationAnchorKeys = useMemo(
+    () => questionNavigationItems.map((item) => item.key).join(' '),
+    [questionNavigationItems],
+  );
+
   const clearPendingQuestionJump = useCallback(() => {
     pendingQuestionJumpRef.current = '';
     if (questionJumpReleaseTimerRef.current) {
@@ -7746,7 +7753,7 @@ export default function MessagesView({
       observer.disconnect();
       visibleQuestionAnchorsRef.current = new Map();
     };
-  }, [questionNavigationItems]);
+  }, [questionNavigationAnchorKeys]);
 
   useEffect(() => () => {
     if (questionJumpReleaseTimerRef.current) {

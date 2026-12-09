@@ -91,6 +91,13 @@ async function flush(count = 20) {
   for (let i = 0; i < count; i += 1) await Promise.resolve();
 }
 
+// Stream deltas coalesce into a flush window instead of an animation frame.
+async function nextFlushWindow() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+}
+
 describe('messages view render budget', () => {
   let container;
   let root;
@@ -181,20 +188,20 @@ describe('messages view stream bursts', () => {
     container.remove();
   });
 
-  it('renders a burst of deltas inside one frame once', async () => {
+  it('renders a burst of deltas inside one flush window once', async () => {
     const delta = (content) => ({ data: {
       topic: 'p2p_1_2', from: 'usr2', type: 'stream_delta', metadata: { stream_id: 'burst', turn_id: 'run-burst' }, content,
     } });
     await act(async () => { ws.handler(delta('开始')); });
-    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve())); });
+    await nextFlushWindow();
     rowRenders.count = 0;
     await act(async () => {
       for (let i = 0; i < 50; i += 1) ws.handler(delta(`词${i}`));
     });
-    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve())); });
+    await nextFlushWindow();
     expect(container.querySelector('[data-message-content*="词0词1"]')).not.toBeNull();
     expect(container.querySelector('[data-message-content*="词49"]')).not.toBeNull();
-    // 50 deltas: at most the leading one plus one frame flush.
+    // 50 deltas: at most the leading one plus one flush.
     expect(rowRenders.count).toBeLessThanOrEqual(2);
   });
 });
