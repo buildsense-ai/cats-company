@@ -13,6 +13,7 @@ import { useFeedback } from '../components/feedback-system';
 import { formatSidebarTime } from '../utils/sidebar-time';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
 import { isConversationProcessMessage } from '../utils/liquid-conversation';
+import { createSingleFlightRunner } from '../utils/single-flight-runner';
 import { Users, UserRound, UserPlus, Zap, Trash2, Smartphone, Settings2, Check, Pencil, TextCursorInput, ChevronRight, UserX, Ban, Bell, BellOff, LoaderCircle, FolderOpen, FolderPlus, ListChecks } from 'lucide-react';
 import { AssistantBadge, Folder, History, MoreHorizontal, Pin, Plus, Search, X } from '../widgets/desktop-icons';
 
@@ -961,11 +962,19 @@ function AccountChatList({
   }, []);
 
   useEffect(() => {
+    // A tab switch fires `visibilitychange` and `focus` back to back, and a
+    // reconnect fires `online`/`pageshow` with them. Each used to start a full
+    // friend sync plus a conversation refresh, so one switch cost two identical
+    // rounds of requests. The first signal starts the round; the ones that
+    // travel with it join it instead of firing a second copy.
+    const burst = createSingleFlightRunner(() => Promise.all([
+      syncFriendState(),
+      refreshConversations(),
+    ]));
     const syncWhenVisible = () => {
       setPageVisible(document.visibilityState !== 'hidden');
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        syncFriendState();
-        refreshConversations();
+        burst.schedule();
       }
     };
     const syncFromOtherTab = (event) => {
@@ -982,6 +991,7 @@ function AccountChatList({
     window.addEventListener('focus', syncWhenVisible);
     window.addEventListener('storage', syncFromOtherTab);
     return () => {
+      burst.cancel();
       document.removeEventListener('visibilitychange', syncWhenVisible);
       window.removeEventListener('online', syncWhenVisible);
       window.removeEventListener('pageshow', syncWhenVisible);
