@@ -555,10 +555,10 @@ function mockTutorialAgentPeer(peerId = 2) {
   });
 }
 
-// Stream deltas that arrive within one frame are applied together.
-async function nextAnimationFrame() {
+// Stream deltas that arrive within one flush window are applied together.
+async function nextStreamFlush() {
   await act(async () => {
-    await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    await new Promise((resolve) => setTimeout(resolve, 150));
   });
 }
 
@@ -4805,7 +4805,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('[data-working-only="true"]').dataset.executionState).toBe('idle');
   });
 
-  it('applies deltas that arrive within one frame together, and flushes them before the final message', async () => {
+  it('applies deltas that arrive within one flush window together, and flushes them before the final message', async () => {
     api.getAgents.mockResolvedValueOnce({ agents: [{ uid: 2, is_bot: true, topic_id: 'p2p_1_2', display_name: '达芬奇' }] });
     await mountTopic(root, 'p2p_1_2');
     const delta = (content) => ({ data: { topic: 'p2p_1_2', from: 'usr2', type: 'stream_delta', metadata: { stream_id: 'burst' }, content } });
@@ -4817,14 +4817,14 @@ describe('MessagesView composer draft isolation', () => {
       wsHandler(delta('三'));
     });
     expect(container.querySelector('[data-message-content="一"]')).not.toBeNull();
-    await nextAnimationFrame();
+    await nextStreamFlush();
     expect(container.querySelector('[data-message-content="一二三"]')).not.toBeNull();
     // A buffered delta never lands after the persisted final.
     await act(async () => {
       wsHandler(delta('四'));
       wsHandler({ data: { topic: 'p2p_1_2', from: 'usr2', seq: 760, type: 'text', role: 'assistant', content: '一二三四。', metadata: { stream_id: 'burst' } } });
     });
-    await nextAnimationFrame();
+    await nextStreamFlush();
     expect(container.querySelector('[data-message-content="一二三四。"]')).not.toBeNull();
     expect(container.querySelector('[data-message-content="一二三四"]')).toBeNull();
   });
@@ -4841,7 +4841,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('[data-message-content="预览片段"]')).toBeNull();
     await act(async () => wsHandler({ data: { ...frame, type: 'text', seq: 761, content: '最终回复' } }));
     await act(async () => wsHandler({ data: frame }));
-    await nextAnimationFrame();
+    await nextStreamFlush();
     expect(container.querySelector('[data-message-content="最终回复"]')).not.toBeNull();
     expect(container.querySelector('[data-message-content="预览片段"]')).toBeNull();
   });
@@ -4858,7 +4858,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('[data-message-content="我可以"]')).toBe(pending);
     expect(container.querySelector('[data-reply-pending]')).toBeNull();
     await act(async () => { wsHandler({ data: { ...delta, content: '帮你填写。' } }); });
-    await nextAnimationFrame();
+    await nextStreamFlush();
     expect(container.querySelector('[data-message-content="我可以帮你填写。"]')).toBe(pending);
     await act(async () => { wsHandler({ data: { ...delta, seq: 750, type: 'text', content: '我可以帮你填写。' } }); });
     expect(container.querySelector('[data-message-content="我可以帮你填写。"]')).toBe(pending);

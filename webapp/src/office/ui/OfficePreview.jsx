@@ -283,7 +283,12 @@ export default function OfficePreview({
         const parsed = await parsePptx(buffer);
         if (cancelled) return;
         const urls = await resolveMediaUrls(parsed);
-        if (cancelled) return;
+        if (cancelled) {
+          // The parse was cancelled after the object URLs were created; they are
+          // not in imageUrlsRef yet, so unmount cleanup would never revoke them.
+          revokeAll(urls);
+          return;
+        }
         revokeAll(imageUrlsRef.current);
         imageUrlsRef.current = urls;
         setImageUrls(urls);
