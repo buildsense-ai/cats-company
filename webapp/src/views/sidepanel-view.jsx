@@ -14,6 +14,7 @@ import { formatSidebarTime } from '../utils/sidebar-time';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
 import { isConversationProcessMessage } from '../utils/liquid-conversation';
 import { createSingleFlightRunner } from '../utils/single-flight-runner';
+import { conversationChatWindow, SIDEBAR_CHAT_RENDER_LIMIT, SIDEBAR_CHAT_RENDER_STEP } from '../utils/sidebar-chat-window';
 import { Users, UserRound, UserPlus, Zap, Trash2, Smartphone, Settings2, Check, Pencil, TextCursorInput, ChevronRight, UserX, Ban, Bell, BellOff, LoaderCircle, FolderOpen, FolderPlus, ListChecks } from 'lucide-react';
 import { AssistantBadge, Folder, History, MoreHorizontal, Pin, Plus, Search, X } from '../widgets/desktop-icons';
 
@@ -419,6 +420,7 @@ function AccountChatList({
   const [projectActionTopicId, setProjectActionTopicId] = useState('');
   const [expandedProjectIds, setExpandedProjectIds] = useState(() => new Set());
   const [revealedProjectIds, setRevealedProjectIds] = useState(() => new Set());
+  const [chatRenderLimit, setChatRenderLimit] = useState(SIDEBAR_CHAT_RENDER_LIMIT);
   const [editingProject, setEditingProject] = useState(null);
   const [projectNameDraft, setProjectNameDraft] = useState('');
   const [projectActionId, setProjectActionId] = useState(null);
@@ -1614,11 +1616,15 @@ function AccountChatList({
     pinnedHistoryIds.has(String(chat.id))
     || (groupTaskIds.has(String(chat.id)) && pinnedGroupIds.has(String(chat.id)))
   );
-  const conversationChats = taskChats
+  const sortedConversationChats = taskChats
     .sort((left, right) => {
       const pinDifference = Number(taskConversationIsPinned(right)) - Number(taskConversationIsPinned(left));
       return pinDifference || conversationRecentLess(left, right);
     });
+  // Searching must reach every task, so it renders the whole list.
+  const { visible: conversationChats, hiddenCount: hiddenConversationCount } = isSearching || compact
+    ? { visible: sortedConversationChats, hiddenCount: 0 }
+    : conversationChatWindow(sortedConversationChats, chatRenderLimit, activeTopic);
   const availableProjectTasks = sortConversationsWithPins(
     [
       ...visibleRecentChats.filter((chat) => !chat.isGroup),
@@ -3503,7 +3509,19 @@ function AccountChatList({
             : conversationsError ? <div className="cc-sidebar-empty cc-conversation-empty cc-conversation-load-error" role="alert"><span>历史任务加载失败</span><button type="button" onClick={refreshConversations}>重试</button></div>
               : <div className="cc-sidebar-empty cc-conversation-empty">选择一个 Agent 开始新任务</div>
         ) : (
-          conversationChats.map(renderConversationRow)
+          <>
+            {conversationChats.map(renderConversationRow)}
+            {hiddenConversationCount > 0 && (
+              <button
+                type="button"
+                className="cc-project-task-more"
+                aria-label={`显示其余 ${hiddenConversationCount} 个任务`}
+                onClick={() => setChatRenderLimit((current) => current + SIDEBAR_CHAT_RENDER_STEP)}
+              >
+                显示更多任务（还有 {hiddenConversationCount} 个）
+              </button>
+            )}
+          </>
         ))}
 
         {/* 联系人：好友与 Agent 共用入口，通过行内类型软区分 */}
