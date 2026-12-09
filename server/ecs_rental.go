@@ -191,6 +191,10 @@ type ecsRentalArgs struct {
 	BotUID         int64           `json:"bot_uid"`
 	Command        string          `json:"command"`
 	TimeoutSeconds int             `json:"timeout_seconds"`
+	StdinBase64    string          `json:"stdin_base64"`
+	Path           string          `json:"path"`
+	ContentBase64  string          `json:"content_base64"`
+	MaxBytes       int             `json:"max_bytes"`
 }
 
 func publicECSRentalQuoteError(err error) string {
@@ -254,7 +258,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		rental, err = h.store.ConfirmECSRental(ctx, uid, args.QuoteID, args.MaxUnits, now)
 	case "release":
 		rental, err = h.store.RequestECSRentalRelease(ctx, uid, args.QuoteID, args.MachineIndex, now)
-	case "status", "credentials", "exec":
+	case "status", "credentials", "exec", "put_file", "get_file":
 		rental, err = h.store.GetECSRental(ctx, uid, args.QuoteID)
 	default:
 		return serviceToolError("compute_action_required"), nil, nil
@@ -280,6 +284,12 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	}
 	if args.Action == "exec" {
 		return h.execCommand(ctx, *rental, doc, args, now)
+	}
+	if args.Action == "put_file" {
+		return h.putFileCommand(ctx, *rental, doc, args, now)
+	}
+	if args.Action == "get_file" {
+		return h.getFileCommand(ctx, *rental, doc, args, now)
 	}
 	if args.Action == "credentials" {
 		return h.credentials(*rental, doc, args.MachineIndex, now)
@@ -521,11 +531,15 @@ func (h *ECSRentalHandler) machineSecret(uid int64, machine ecsRentalMachine) (e
 func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties := schema["properties"].(map[string]any)
 	properties["mode"] = map[string]any{"type": "string", "enum": []string{"slurm", "ecs"}, "description": "slurm 提交 Slurm 作业，ecs 租用按量云主机。缺省时使用 Slurm。"}
-	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec"}, "description": "目录、试算、正式报价、经用户同意后确认并预占、查询状态。按量云主机还支持退订、读取 SSH 凭证，以及 exec 在内网机器上代跑命令。"}
+	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec", "put_file", "get_file"}, "description": "目录、试算、正式报价、经用户同意后确认并预占、查询状态。按量云主机还支持退订、读取 SSH 凭证，以及在机器上代跑命令和收发文件。"}
 	properties["quote_id"] = map[string]any{"type": "string", "description": "正式报价编号。Slurm 使用 hpc_ 前缀，按量云主机使用 ecs_ 前缀。"}
-	properties["machine_index"] = map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxMachines - 1, "description": "按量云主机 release、credentials 或 exec 可选，机器下标从 0 开始。省略时作用于整单；exec 有多台时必须指定。"}
-	properties["command"] = map[string]any{"type": "string", "maxLength": 8192, "description": "exec 使用。在机器上执行的非交互 shell 命令，无 TTY、标准输入为空、最多 8192 字节。输出 stdout/stderr 各截断到 16KB/8KB。"}
-	properties["timeout_seconds"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 120, "description": "exec 使用。命令最长执行秒数，缺省 30，上限 120。"}
+	properties["machine_index"] = map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxMachines - 1, "description": "按量云主机 release、credentials、exec、put_file 或 get_file 可选，机器下标从 0 开始。省略时作用于整单；有多台时必须指定。"}
+	properties["command"] = map[string]any{"type": "string", "maxLength": 8192, "description": "exec 使用。在机器上执行的非交互 shell 命令，无 TTY、最多 8192 字节。输出 stdout/stderr 各截断到 16KB/8KB。"}
+	properties["stdin_base64"] = map[string]any{"type": "string", "description": "exec 可选。作为标准输入喂给命令的内容（base64），最多 4MB，用于 cat > 文件、解包等。"}
+	properties["timeout_seconds"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 120, "description": "exec、put_file、get_file 使用。最长执行秒数，缺省 30，上限 120。"}
+	properties["path"] = map[string]any{"type": "string", "description": "put_file 或 get_file 使用。机器上的绝对路径，只允许字母、数字和 / . _ - + @ ~，不含 .. 和 //。"}
+	properties["content_base64"] = map[string]any{"type": "string", "description": "put_file 使用。文件内容的 base64，单次最多 4MB；更大的文件分块写入或在机器上下载。"}
+	properties["max_bytes"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 1048576, "description": "get_file 使用。最多读回多少字节，缺省 262144，上限 1MB。"}
 	diskProperties := map[string]any{
 		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
 		"gib":  map[string]any{"type": "integer", "minimum": 1},
@@ -537,7 +551,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 		"disk_gib":                     map[string]any{"type": "integer", "minimum": 1, "description": "系统盘容量 GiB"},
 		"data_disks":                   map[string]any{"type": "array", "description": "可选数据盘清单，盘型和容量范围见 catalog。", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": diskProperties, "required": []string{"type", "gib"}}},
 		"bandwidth_mbps":               map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "公网峰值 Mbps。按出向流量计费，峰值限制传输速率。"},
-		"duration_seconds":             map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "预计使用秒数，从该机器交付开始。到时提醒，宽限期结束后开始回收。"},
+		"duration_seconds":             map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "预计使用秒数，从该机器交付开始。这就是平台为你保机的时长：要 1 小时就填 3600，要 24 小时就填 86400，到期才提醒并回收，期间即使你不在线也不会提前退订。"},
 		"remind_before_expiry_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxDurationSeconds - 60, "description": "可选。到期前多少秒主动提醒一次（经通知机器人唤起你），用于在长任务被回收前保存结果或安排续期。缺省 0 表示只在到期时提醒。"},
 		"egress_budget_gb":             map[string]any{"type": "integer", "minimum": 1, "maximum": 10000, "description": "出向流量预算 GB，用于预占和巡检。采样有延迟，流量可能超过该预算才开始回收。"},
 	}
@@ -554,7 +568,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	for _, branch := range branches {
 		branch.(map[string]any)["properties"].(map[string]any)["mode"] = map[string]any{"const": "slurm"}
 	}
-	for _, action := range []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec"} {
+	for _, action := range []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec", "put_file", "get_file"} {
 		required := []string{"mode", "action"}
 		switch action {
 		case "preview", "quote":
@@ -565,6 +579,10 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 			required = append(required, "quote_id")
 		case "exec":
 			required = append(required, "quote_id", "command")
+		case "put_file":
+			required = append(required, "quote_id", "path", "content_base64")
+		case "get_file":
+			required = append(required, "quote_id", "path")
 		}
 		branches = append(branches, map[string]any{"properties": map[string]any{"mode": map[string]any{"const": "ecs"}, "action": map[string]any{"const": action}}, "required": required})
 	}

@@ -820,7 +820,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 	if rentals.allowed(uid) {
 		tool.Description = "mode=ecs 租用按量云主机，支持公网 SSH 和提前退订。先用 action=catalog 查看选项，再根据用户的用途、预算和预计使用时间，为每台机器选择合适的规格、镜像、磁盘和公网配置。" +
 			"用 preview 试算，用 quote 获取正式报价。只在用户明确同意正式报价后，才用原 quote_id 和 max_units 调用 confirm 预占积分并开始开通。交付后可用 credentials 读取 SSH 凭证。" +
-			"内网机器没有公网地址，用 action=exec 直接在机器上跑命令（非交互、无 TTY，输出会截断），不需要也拿不到可直连的 SSH 凭证；需要长时间跑的作业请自己在命令里放后台并保存结果。" +
+			"内网机器没有公网地址，用 action=exec 直接在机器上跑命令（非交互、无 TTY，输出截断），用 put_file / get_file 收发文件：单次上传最多 4MB、读回最多 1MB。不需要也拿不到可直连的 SSH 凭证；需要长时间跑的作业请自己在命令里放后台并保存结果。" +
 			"云主机是临时算力：平台不保存机器上的任何用户数据，机器退订或到期回收时磁盘随实例一起销毁，数据不可恢复，因此重要结果要及时拷回自己的机器或对象存储，不要只留在云主机上。" +
 			"按预计使用秒数计时，任务做完或不再需要就立刻用 release 退订，用多少算多少，闲置会继续计时扣费。需要长任务时可以给每台机器设 remind_before_expiry_seconds，平台会在到期前主动提醒；不设则在到期时提醒一次。" +
 			"到时未完成的任务会被回收，确实要接着用得提前安排续期或重新报价，别等被回收。\n" + tool.Description

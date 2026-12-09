@@ -97,7 +97,9 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `confirm` | 用户明确同意后提交原 `quote_id` 和 `max_units`，预占积分并开始开通 |
 | `status` | 用 `quote_id` 查询逐台开通、交付、回收和结算状态 |
 | `credentials` | 用 `quote_id` 读取交付中的公网 IPv4、SSH 主机指纹、`root` 和逐台随机密码，可指定零基 `machine_index`。只有内网 IP 的机器返回 `internal: true` 和 `access: "exec"`，不返回密码 |
-| `exec` | 用 `quote_id` 和 `command` 在该机器上代跑一条非交互命令，返回 `exit_code`、`stdout`、`stderr`；可指定 `machine_index`（多台必填）和 `timeout_seconds`（缺省 30，上限 120） |
+| `exec` | 用 `quote_id` 和 `command` 在该机器上代跑一条非交互命令，返回 `exit_code`、`stdout`、`stderr`；可选 `stdin_base64`（最多 4MB）、`machine_index`（多台必填）、`timeout_seconds`（缺省 30，上限 120） |
+| `put_file` | 用 `quote_id`、`path` 和 `content_base64` 写文件，自动建父目录，单次最多 4MB，返回实际写入字节数 |
+| `get_file` | 用 `quote_id` 和 `path` 读文件，返回 base64 内容；`max_bytes` 缺省 256KB、上限 1MB |
 | `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
 
 先调用 `catalog` 获取当前选项，再根据用途、预算和预计使用时间，自行填写 `rental.machines[]` 的逐台配置。同一订单可混选规格、镜像、磁盘、带宽和租期。`catalog.refreshed_at` 为规格和镜像的最近刷新时间。磁盘范围由平台配置，组合的可用性和价格以 `preview` 或 `quote` 为准。目录缓存约 15 分钟，询价缓存约 5 分钟。
@@ -108,13 +110,13 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `disk_type`、`disk_gib` | 目录里的系统盘类型与容量 |
 | `data_disks` | 可选数据盘，每块指定 `type` 和 `gib` |
 | `bandwidth_mbps` | 公网峰值 Mbps，控制传输速率 |
-| `duration_seconds` | 预计使用秒数，从该机器交付起算。到 `due_at` 提醒，到 `hard_deadline` 开始回收 |
+| `duration_seconds` | 预计使用秒数，从该机器交付起算，也就是平台替你保机的时长：要 1 小时填 3600，要 24 小时填 86400。到 `due_at` 提醒，到 `hard_deadline` 才回收，期间即使 Agent 不在线也不会提前退订 |
 | `remind_before_expiry_seconds` | 可选。到期前多少秒主动提醒一次，取值 0 到 `duration_seconds - 60`。缺省 0 表示只在 `due_at` 提醒 |
 | `egress_budget_gb` | 单台出向预算，用于试算及巡检。监控采样有延迟，实际流量可能先超过预算 |
 
 `rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。每台自动分配公网 IPv4，公网按出向流量计费。
 
-内网租机没有公网地址，Agent 用 `exec` 通过平台的堡垒通道执行命令，不需要也不应该把跳板凭证交出去。命令不分配 TTY、标准输入为空，单次最多 8192 字节、最长 120 秒；`stdout` 截断到 16KB、`stderr` 截断到 8KB，超出时返回 `output_truncated: true`。非零退出码是正常结果，会原样返回 `exit_code`。平台只记录订单号、机器下标、退出码和耗时，不记录命令内容和输出。需要长时间运行的任务应在命令里自行转后台并保存结果，不要把整个训练过程塞进一次 `exec`。
+内网租机没有公网地址，Agent 用 `exec` / `put_file` / `get_file` 通过平台的堡垒通道干活，不需要也不应该把跳板凭证交出去。命令不分配 TTY，单次最多 8192 字节、最长 120 秒；`stdout` 截断到 16KB、`stderr` 截断到 8KB，超出时返回 `output_truncated: true`。非零退出码是正常结果，会原样返回 `exit_code`。`put_file` 会自动建父目录并用 `wc -c` 核对落盘字节数，不一致直接报错，不留半个文件；`get_file` 读回的是 base64，超过 `max_bytes` 时返回 `truncated: true`，需要继续读就换更小的区间。路径只接受绝对路径和字母数字与 `/ . _ - + @ ~`，不允许 `..` 和 `//`。平台只记录订单号、机器下标、退出码、字节数和耗时，不记录命令内容和文件内容。长时间任务应在命令里自行转后台并保存结果，不要塞进一次 `exec`。
 
 按量云主机是临时算力。平台不保存虚拟机上的任何用户数据，机器退订或到期回收时系统盘和数据盘随实例一起销毁，数据不可恢复。Agent 应把重要结果及时拷回用户自己的机器或对象存储，不要只留在云主机上。任务做完或不再需要时立即用 `release` 退订，按实际用量结算；闲置同样计时扣费。长任务通过 `remind_before_expiry_seconds` 让平台在到期前主动提醒，需要接着使用时提前安排续期或重新报价。
 
