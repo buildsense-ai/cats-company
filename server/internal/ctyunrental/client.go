@@ -54,7 +54,6 @@ type Config struct {
 	DataDisks           []DiskLimit `json:"data_disks,omitempty"`
 	MaxDataDisks        int         `json:"max_data_disks,omitempty"`
 	PublicIP            *bool       `json:"public_ip,omitempty"`
-	PrivateIP           string      `json:"private_ip,omitempty"`
 }
 
 type Client struct {
