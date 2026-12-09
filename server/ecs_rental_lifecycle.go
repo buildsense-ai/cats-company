@@ -760,54 +760,15 @@ func probeRentalSSH(ctx context.Context, ip, password, fingerprint string) error
 func probeRentalSSHViaHops(ctx context.Context, hops []rentalSSHHop, ip, password, fingerprint string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second+time.Duration(len(hops))*4*time.Second)
 	defer cancel()
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", hops[0].Addr)
+	// dialRentalSSH keeps every hop connection alive until the tunnel closes.
+	// The probe used to close a hop as soon as the next one was established,
+	// which also tore down the channel that hop rode on, so the following
+	// channel open failed with "unexpected packet in response to channel open".
+	tunnel, err := dialRentalSSH(ctx, ip, password, fingerprint)
 	if err != nil {
 		return err
 	}
-	deadline, _ := ctx.Deadline()
-	_ = conn.SetDeadline(deadline)
-	sshConn, channels, requests, err := ssh.NewClientConn(conn, hops[0].Addr, rentalSSHHopConfig(hops[0]))
-	if err != nil {
-		conn.Close()
-		return err
-	}
-	client := ssh.NewClient(sshConn, channels, requests)
-	defer client.Close()
-	for _, hop := range hops[1:] {
-		next, err := client.Dial("tcp", hop.Addr)
-		if err != nil {
-			return err
-		}
-		sshConn, channels, requests, err := ssh.NewClientConn(next, hop.Addr, rentalSSHHopConfig(hop))
-		if err != nil {
-			next.Close()
-			return err
-		}
-		client.Close()
-		client = ssh.NewClient(sshConn, channels, requests)
-	}
-	endpoint := net.JoinHostPort(ip, "22")
-	target, err := client.Dial("tcp", endpoint)
-	if err != nil {
-		return err
-	}
-	defer target.Close()
-	_ = target.SetDeadline(deadline)
-	config := &ssh.ClientConfig{
-		User: "root", Auth: []ssh.AuthMethod{ssh.Password(password)}, HostKeyAlgorithms: []string{ssh.KeyAlgoED25519},
-		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			if fingerprint == "" || ssh.FingerprintSHA256(key) != fingerprint {
-				return errors.New("ECS SSH host key mismatch")
-			}
-			return nil
-		},
-	}
-	session, _, _, err := ssh.NewClientConn(target, endpoint, config)
-	if err != nil {
-		return err
-	}
-	return session.Close()
+	return tunnel.Close()
 }
 
 func rentalSSHHopConfig(hop rentalSSHHop) *ssh.ClientConfig {
