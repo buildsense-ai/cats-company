@@ -345,8 +345,12 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		if m.Cloud.Internal {
 			target = m.Cloud.PrivateIP
 		}
-		if err == nil && target != "" && h.sshReady(ctx, target, secret.Password, m.HostKey) == nil {
-			m.State, m.Problem = "verified", ""
+		if err == nil && target != "" {
+			if probeErr := h.sshReady(ctx, target, secret.Password, m.HostKey); probeErr == nil {
+				m.State, m.Problem = "verified", ""
+			} else {
+				log.Printf("ECS rental SSH probe failed: category=%s internal=%t", rentalSSHProbeCategory(probeErr), m.Cloud.Internal)
+			}
 		}
 	case "ready":
 		m.NextCheck = now.Add(ecsTrafficInterval)
@@ -802,4 +806,24 @@ func rentalSSHHopConfig(hop rentalSSHHop) *ssh.ClientConfig {
 		}}
 	}
 	return &ssh.ClientConfig{User: hop.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: rentalSSHHostKeyCallback(hop.KnownHosts)}
+}
+
+// rentalSSHProbeCategory keeps diagnostics comparable across runs without
+// recording addresses or credentials.
+func rentalSSHProbeCategory(err error) string {
+	text := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), strings.Contains(text, "timeout"), strings.Contains(text, "timed out"):
+		return "timeout"
+	case strings.Contains(text, "host key"):
+		return "host_key"
+	case strings.Contains(text, "unable to authenticate"), strings.Contains(text, "no supported methods"):
+		return "auth"
+	case strings.Contains(text, "refused"):
+		return "refused"
+	case strings.Contains(text, "hops"):
+		return "hops"
+	default:
+		return "failed"
+	}
 }

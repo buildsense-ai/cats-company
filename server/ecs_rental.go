@@ -28,8 +28,10 @@ import (
 var ecsRentalID = regexp.MustCompile(`^ecs_[a-f0-9]{32}$`)
 
 const (
-	ecsQuoteTTL     = 5 * time.Minute
-	ecsProvisionTTL = 4 * time.Minute
+	ecsQuoteTTL = 5 * time.Minute
+	// Slow first boots (image pull, cloud-init) need more than four minutes, and
+	// a delivery that succeeds late still starts the paid window on delivery.
+	ecsProvisionTTL = 10 * time.Minute
 	ecsPollInterval = 10 * time.Second
 )
 
