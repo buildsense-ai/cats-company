@@ -315,6 +315,12 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			if m.Cloud.ID != "" && (m.Cloud.HasAttachmentInventory(1+len(m.Spec.DataDisks)) || now.Sub(m.StartedAt) >= ecsProvisionTTL+time.Minute) {
 				m.State, m.NextCheck = "releasing", now
 				m.ReviewSince, m.ReviewReason = time.Time{}, ""
+			} else if rentalOrderFailed(lookup) {
+				// The provider order will not deliver an instance. Stop holding credits.
+				m.State, m.NextCheck, m.Billed, m.ChargedUnits = "done", now, true, 0
+				m.ReviewSince, m.ReviewReason = time.Time{}, ""
+				m.Problem = "云主机订单未生成实例，按未交付处理，预占积分已退还。"
+				recovery = lookup
 			} else if rentalUndelivered(lookup) && now.Sub(m.StartedAt) >= ecsUndeliveredSettleAfter {
 				// The provider answered for both identities and nothing exists. Stop holding credits.
 				m.State, m.NextCheck, m.Billed, m.ChargedUnits = "done", now, true, 0
@@ -443,6 +449,12 @@ func rentalUndelivered(lookup rentalLookupResult) bool {
 	return lookup.name == "not_found" && (lookup.order == "not_found" || lookup.order == "not_attempted")
 }
 
+// rentalOrderFailed reports a provider order that will never deliver an
+// instance, as long as no instance is visible by name either.
+func rentalOrderFailed(lookup rentalLookupResult) bool {
+	return lookup.order == "order_failed" && lookup.name != "found"
+}
+
 func rentalLookupOutcome(found ctyunrental.Machine, err error) string {
 	switch {
 	case errors.Is(err, ctyunrental.ErrNotFound):
@@ -451,6 +463,8 @@ func rentalLookupOutcome(found ctyunrental.Machine, err error) string {
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
+	case errors.Is(err, ctyunrental.ErrOrderFailed):
+		return "order_failed"
 	case errors.Is(err, ctyunrental.ErrLookupIdentity):
 		return "identity_mismatch"
 	case errors.Is(err, ctyunrental.ErrProviderRejected):
