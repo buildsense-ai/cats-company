@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -169,7 +170,7 @@ func (c *Client) Catalog(ctx context.Context) (Catalog, error) {
 			return Catalog{}, result.Err
 		}
 		catalog := result.Val.(Catalog)
-		catalog.Flavors = slices.Clone(catalog.Flavors)
+		catalog.Flavors = c.allowedFlavors(catalog.Flavors)
 		catalog.Images = slices.Clone(catalog.Images)
 		catalog.SystemDisks = slices.Clone(catalog.SystemDisks)
 		catalog.DataDisks = slices.Clone(catalog.DataDisks)
@@ -437,4 +438,35 @@ func (c *Client) fetchQuote(ctx context.Context, spec Spec) (Price, error) {
 		return Price{}, errors.New("ctyun rental missing EIP traffic price")
 	}
 	return Price{HourlyUnits: hourly, TrafficUnitsPerGB: traffic}, nil
+}
+
+// allowedFlavors applies the configured family filters. A family is the part of
+// the flavor name before the first dot, for example hs3vne in hs3vne.small.1.
+// Families whose CPU architecture has no matching image must be denied, because
+// the provider rejects the create instead of falling back.
+func (c *Client) allowedFlavors(flavors []Flavor) []Flavor {
+	if len(c.cfg.FlavorFamilyAllowlist) == 0 && len(c.cfg.FlavorFamilyDenylist) == 0 {
+		return slices.Clone(flavors)
+	}
+	allowed := make([]Flavor, 0, len(flavors))
+	for _, flavor := range flavors {
+		family, _, _ := strings.Cut(flavor.Name, ".")
+		if len(c.cfg.FlavorFamilyAllowlist) != 0 && !flavorFamilyListed(c.cfg.FlavorFamilyAllowlist, family) {
+			continue
+		}
+		if flavorFamilyListed(c.cfg.FlavorFamilyDenylist, family) {
+			continue
+		}
+		allowed = append(allowed, flavor)
+	}
+	return allowed
+}
+
+func flavorFamilyListed(families []string, family string) bool {
+	for _, candidate := range families {
+		if strings.EqualFold(candidate, family) {
+			return true
+		}
+	}
+	return false
 }

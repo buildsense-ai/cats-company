@@ -526,3 +526,19 @@ func TestInternalRentalInventoryDoesNotRequireEIP(t *testing.T) {
 		t.Fatal("a private-only rental must not require an EIP")
 	}
 }
+
+func TestAllowedFlavorsRespectsFamilyFilters(t *testing.T) {
+	flavors := []Flavor{{Name: "hs3vne.small.1"}, {Name: "s8e.large.2"}, {Name: "c7.large.2"}}
+	denied := (&Client{cfg: Config{FlavorFamilyDenylist: []string{"hs3vne"}}}).allowedFlavors(flavors)
+	if len(denied) != 2 {
+		t.Fatalf("expected the denied family to be removed, got %+v", denied)
+	}
+	allowed := (&Client{cfg: Config{FlavorFamilyAllowlist: []string{"S8E"}}}).allowedFlavors(flavors)
+	if len(allowed) != 1 || allowed[0].Name != "s8e.large.2" {
+		t.Fatalf("expected only the allowlisted family, got %+v", allowed)
+	}
+	untouched := (&Client{cfg: Config{}}).allowedFlavors(flavors)
+	if len(untouched) != len(flavors) {
+		t.Fatalf("an unfiltered catalog must keep every flavor, got %+v", untouched)
+	}
+}
