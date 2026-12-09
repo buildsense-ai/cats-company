@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/openchat/openchat/server/internal/ctyunrental"
 	"github.com/openchat/openchat/server/store"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 const (
@@ -339,11 +341,20 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			return
 		}
 		secret, err := h.machineSecret(uid, *m)
-		if err == nil && h.sshReady(ctx, m.Cloud.IP, secret.Password, m.HostKey) == nil {
+		target := m.Cloud.IP
+		if m.Cloud.Internal {
+			target = m.Cloud.PrivateIP
+		}
+		if err == nil && target != "" && h.sshReady(ctx, target, secret.Password, m.HostKey) == nil {
 			m.State, m.Problem = "verified", ""
 		}
 	case "ready":
 		m.NextCheck = now.Add(ecsTrafficInterval)
+		if m.Cloud.Internal {
+			// Private-only rentals share the resource pool NAT, so the provider
+			// exposes no per-machine EIP sample to meter against.
+			return
+		}
 		if !h.observeRentalTraffic(ctx, m, now) {
 			return
 		}
@@ -637,10 +648,63 @@ func (s ecsReceiptStore) TouchComputeTaskReceiptDelivery(ctx context.Context, id
 	return s.TouchECSRentalReceiptDelivery(ctx, id)
 }
 
+// rentalSSHHopsEnv configures the bastion chain used for private-only rentals,
+// for example the shared cluster jump host in front of a private subnet.
+const rentalSSHHopsEnv = "CATSCOMPANY_ECS_RENTAL_SSH_HOPS"
+
+type rentalSSHHop struct {
+	Addr       string `json:"addr"`
+	User       string `json:"user"`
+	KeyPath    string `json:"key_path"`
+	KnownHosts string `json:"known_hosts,omitempty"`
+}
+
+func parseRentalSSHHops(raw string) ([]rentalSSHHop, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var hops []rentalSSHHop
+	if err := json.Unmarshal([]byte(raw), &hops); err != nil {
+		return nil, errors.New("ECS rental SSH hops are invalid")
+	}
+	for _, hop := range hops {
+		if hop.Addr == "" || hop.User == "" || hop.KeyPath == "" {
+			return nil, errors.New("ECS rental SSH hops are incomplete")
+		}
+	}
+	return hops, nil
+}
+
+func rentalSSHHostKeyCallback(knownHostsPath string) ssh.HostKeyCallback {
+	if knownHostsPath == "" {
+		// Hops are operator-supplied bastions; without a known-hosts file there is
+		// no pinned identity to compare against.
+		return ssh.InsecureIgnoreHostKey()
+	}
+	callback, err := knownhosts.New(knownHostsPath)
+	if err != nil {
+		return func(string, net.Addr, ssh.PublicKey) error {
+			return errors.New("ECS rental SSH hop known hosts are unreadable")
+		}
+	}
+	return callback
+}
+
 func probeRentalSSH(ctx context.Context, ip, password, fingerprint string) error {
 	addr, err := netip.ParseAddr(ip)
-	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
-		return errors.New("ECS public IPv4 address is invalid")
+	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
+		return errors.New("ECS rental address is invalid")
+	}
+	hops, err := parseRentalSSHHops(os.Getenv(rentalSSHHopsEnv))
+	if err != nil {
+		return err
+	}
+	if addr.IsPrivate() && len(hops) == 0 {
+		return errors.New("ECS private address requires configured SSH hops")
+	}
+	if len(hops) != 0 {
+		return probeRentalSSHViaHops(ctx, hops, ip, password, fingerprint)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -669,4 +733,73 @@ func probeRentalSSH(ctx context.Context, ip, password, fingerprint string) error
 		return err
 	}
 	return client.Close()
+}
+
+func probeRentalSSHViaHops(ctx context.Context, hops []rentalSSHHop, ip, password, fingerprint string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second+time.Duration(len(hops))*4*time.Second)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", hops[0].Addr)
+	if err != nil {
+		return err
+	}
+	deadline, _ := ctx.Deadline()
+	_ = conn.SetDeadline(deadline)
+	sshConn, channels, requests, err := ssh.NewClientConn(conn, hops[0].Addr, rentalSSHHopConfig(hops[0]))
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	client := ssh.NewClient(sshConn, channels, requests)
+	defer client.Close()
+	for _, hop := range hops[1:] {
+		next, err := client.Dial("tcp", hop.Addr)
+		if err != nil {
+			return err
+		}
+		sshConn, channels, requests, err := ssh.NewClientConn(next, hop.Addr, rentalSSHHopConfig(hop))
+		if err != nil {
+			next.Close()
+			return err
+		}
+		client.Close()
+		client = ssh.NewClient(sshConn, channels, requests)
+	}
+	endpoint := net.JoinHostPort(ip, "22")
+	target, err := client.Dial("tcp", endpoint)
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	_ = target.SetDeadline(deadline)
+	config := &ssh.ClientConfig{
+		User: "root", Auth: []ssh.AuthMethod{ssh.Password(password)}, HostKeyAlgorithms: []string{ssh.KeyAlgoED25519},
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			if fingerprint == "" || ssh.FingerprintSHA256(key) != fingerprint {
+				return errors.New("ECS SSH host key mismatch")
+			}
+			return nil
+		},
+	}
+	session, _, _, err := ssh.NewClientConn(target, endpoint, config)
+	if err != nil {
+		return err
+	}
+	return session.Close()
+}
+
+func rentalSSHHopConfig(hop rentalSSHHop) *ssh.ClientConfig {
+	key, err := os.ReadFile(hop.KeyPath)
+	if err != nil {
+		return &ssh.ClientConfig{User: hop.User, HostKeyCallback: func(string, net.Addr, ssh.PublicKey) error {
+			return errors.New("ECS rental SSH hop key is unreadable")
+		}}
+	}
+	signer, err := ssh.ParsePrivateKey(key)
+	if err != nil {
+		return &ssh.ClientConfig{User: hop.User, HostKeyCallback: func(string, net.Addr, ssh.PublicKey) error {
+			return errors.New("ECS rental SSH hop key is invalid")
+		}}
+	}
+	return &ssh.ClientConfig{User: hop.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: rentalSSHHostKeyCallback(hop.KnownHosts)}
 }

@@ -636,3 +636,35 @@ func TestECSRentalFailedProviderOrderRefundsWithoutWaiting(t *testing.T) {
 		t.Fatalf("machine was not closed as undelivered: %+v", got)
 	}
 }
+
+func TestRentalSSHHopsConfiguration(t *testing.T) {
+	cases := []struct {
+		name    string
+		raw     string
+		want    int
+		wantErr bool
+	}{
+		{"empty", "", 0, false},
+		{"single hop", `[{"addr":"10.0.0.1:22","user":"root","key_path":"/tmp/k"}]`, 1, false},
+		{"invalid json", `{`, 0, true},
+		{"incomplete hop", `[{"addr":"10.0.0.1:22"}]`, 0, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hops, err := parseRentalSSHHops(tc.raw)
+			if (err != nil) != tc.wantErr || len(hops) != tc.want {
+				t.Fatalf("unexpected parse result: hops=%d err=%v", len(hops), err)
+			}
+		})
+	}
+}
+
+func TestRentalSSHPrivateAddressNeedsHops(t *testing.T) {
+	t.Setenv(rentalSSHHopsEnv, "")
+	if err := probeRentalSSH(t.Context(), "192.168.3.9", "secret", ""); err == nil {
+		t.Fatal("a private target must not be probed without a bastion chain")
+	}
+	if err := probeRentalSSH(t.Context(), "not-an-address", "secret", ""); err == nil {
+		t.Fatal("an invalid target must be rejected")
+	}
+}

@@ -515,3 +515,14 @@ func TestOrderStatusFailedRecognisesUnfulfilledOrders(t *testing.T) {
 		t.Fatal("a fulfilled provider order must not be treated as failed")
 	}
 }
+
+func TestInternalRentalInventoryDoesNotRequireEIP(t *testing.T) {
+	public := Machine{ID: "vm-1", EIPID: "", Disks: []Disk{{ID: "disk-1"}}}
+	if public.HasAttachmentInventory(1) {
+		t.Fatal("a public rental without a visible EIP must stay incomplete")
+	}
+	internal := Machine{ID: "vm-1", Internal: true, Disks: []Disk{{ID: "disk-1"}}}
+	if !internal.HasAttachmentInventory(1) {
+		t.Fatal("a private-only rental must not require an EIP")
+	}
+}
