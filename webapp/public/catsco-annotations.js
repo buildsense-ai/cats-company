@@ -304,15 +304,19 @@
   }
 
   function maskScreenshotClone(clone, shadowBoundaries) {
-    // Snapshot every box BEFORE mutating the clone. Keep subtree content in
-    // its layout (never textContent=''): auto-height blocks/textarea must not
-    // collapse and move the selected target. html2canvas skips opacity-zero
-    // roots entirely, including nested media and pseudo-elements.
+    // Hide paint without changing a subtree's dimensions or overflow.
+    // html2canvas skips opacity-zero roots, including media and pseudo-elements.
     var nodes = Array.from(clone.querySelectorAll('*'));
-    var masks = new Map();
+    var masks = new Set();
+    var controls = new Map();
     nodes.forEach(function (node) {
-      if (node.shadowRoot || isSensitiveSubtreeRoot(node) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName)) {
-        masks.set(node, node.getBoundingClientRect());
+      var isControl = ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName);
+      if (node.shadowRoot || isSensitiveSubtreeRoot(node) || isControl) masks.add(node);
+      if (isControl) {
+        // Scrubbing values may change an intrinsically sized control.
+        // Capture its layout size before scrubbing, in CSS coordinates.
+        var style = node.ownerDocument.defaultView.getComputedStyle(node);
+        controls.set(node, { width: style.width, height: style.height, boxSizing: style.boxSizing });
       }
     });
     shadowBoundaries.forEach(function (anchors) {
@@ -324,25 +328,26 @@
         if (anchor.shape === null || screenshotAnchorShape(matches[0], anchor.selector) !== anchor.shape) continue;
         var rect = matches[0].getBoundingClientRect();
         if (!['left', 'top', 'width', 'height'].every(key => Math.abs(rect[key] - anchor.rect[key]) <= 1)) continue;
-        masks.set(matches[0], anchor.rect);
+        masks.add(matches[0]);
         return;
       }
       throw new Error('capture-failed'); // Never encode an unverified shadow boundary.
     });
     nodes.forEach(function (node) { if (runtimeOverlay(node)) node.remove(); });
-    masks.forEach(function (rect, node) {
-      if ('value' in node) node.value = '';
-      node.removeAttribute('value'); node.removeAttribute('placeholder');
-      if (rect.width > 0 && rect.height > 0) {
-        node.style.setProperty('box-sizing', 'border-box', 'important');
-        node.style.setProperty('width', rect.width + 'px', 'important');
-        node.style.setProperty('height', rect.height + 'px', 'important');
-        node.style.setProperty('min-width', rect.width + 'px', 'important');
-        node.style.setProperty('max-width', rect.width + 'px', 'important');
-        node.style.setProperty('min-height', rect.height + 'px', 'important');
-        node.style.setProperty('max-height', rect.height + 'px', 'important');
+    masks.forEach(function (node) {
+      var size = controls.get(node);
+      if (size) {
+        node.value = '';
+        node.removeAttribute('value');
+        node.removeAttribute('placeholder');
+        if (size.boxSizing) node.style.setProperty('box-sizing', size.boxSizing, 'important');
+        for (var axis of ['width', 'height']) {
+          if (!size[axis].endsWith('px') || parseFloat(size[axis]) <= 0) continue;
+          node.style.setProperty(axis, size[axis], 'important');
+          node.style.setProperty('min-' + axis, size[axis], 'important');
+          node.style.setProperty('max-' + axis, size[axis], 'important');
+        }
       }
-      node.style.setProperty('overflow', 'hidden', 'important');
       node.style.setProperty('opacity', '0', 'important');
       node.style.setProperty('visibility', 'hidden', 'important');
       node.style.setProperty('background-image', 'none', 'important');
@@ -592,11 +597,20 @@
       || (style.clipPath && style.clipPath !== 'none');
   }
 
-  function snippetClip(element, style, clip) {
+  function hasTransformedSnippetCoordinates(style) {
+    return [style.transform, style.scale, style.rotate, style.perspective, style.offsetPath]
+      .some(value => value && value !== 'none')
+      || (style.zoom && !['1', '100%', 'normal'].includes(style.zoom));
+  }
+
+  function snippetClip(element, style, clip, transformed) {
     if (style.display === 'contents') return clip;
     var clipX = ['hidden', 'clip', 'scroll', 'auto'].includes(style.overflowX || style.overflow);
     var clipY = ['hidden', 'clip', 'scroll', 'auto'].includes(style.overflowY || style.overflow);
     if (!clipX && !clipY) return clip;
+    // Client dimensions are untransformed. When an overflow box or one of
+    // its ancestors transforms, omit its text instead of guessing the clip.
+    if (transformed) return null;
     var bounds = element.getBoundingClientRect();
     var left = bounds.left + element.clientLeft;
     var top = bounds.top + element.clientTop;
@@ -618,17 +632,26 @@
     var text = '';
     var budget = TEXT_WALK_BUDGET;
     var clip = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+    var ancestors = [];
     for (var ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
       if (--budget <= 0) return '';
+      ancestors.push(ancestor);
+    }
+    var transformed = false;
+    while (ancestors.length) {
+      var ancestor = ancestors.pop();
       var ancestorStyle = window.getComputedStyle(ancestor);
       if (hidesSnippetSubtree(ancestor, ancestorStyle)) return '';
-      clip = snippetClip(ancestor, ancestorStyle, clip);
+      transformed = transformed || hasTransformedSnippetCoordinates(ancestorStyle);
+      clip = snippetClip(ancestor, ancestorStyle, clip, transformed);
+      if (!clip) return '';
     }
-    function walk(node, parentClip) {
+    function walk(node, parentClip, transformed) {
       var style = window.getComputedStyle(node);
       if (hidesSnippetSubtree(node, style)) return;
-      var textClip = snippetClip(node, style, parentClip);
-      if (textClip.left >= textClip.right || textClip.top >= textClip.bottom) return;
+      transformed = transformed || hasTransformedSnippetCoordinates(style);
+      var textClip = snippetClip(node, style, parentClip, transformed);
+      if (!textClip || textClip.left >= textClip.right || textClip.top >= textClip.bottom) return;
       // Descendants may explicitly override inherited visibility.
       var visible = style.visibility !== 'hidden' && style.visibility !== 'collapse';
       for (var child = node.firstChild; child && budget > 0 && text.length <= max; child = child.nextSibling) {
@@ -646,11 +669,11 @@
             text += (text ? ' ' : '') + child.data;
           }
         } else if (deep && child.nodeType === 1 && !isSensitiveSubtreeRoot(child)) {
-          walk(child, textClip);
+          walk(child, textClip, transformed);
         }
       }
     }
-    walk(element, clip);
+    walk(element, clip, transformed);
     return clippedSnippet(text, max);
   }
 

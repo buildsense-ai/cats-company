@@ -184,6 +184,7 @@ describe('select-mode screenshot capture', () => {
     const password = w.document.createElement('input');
     password.setAttribute('type', 'password');
     password.value = 'secret-value';
+    password.style.cssText = 'width: 240px; height: 48px; transform: scale(.5)';
     w.document.body.append(image, video, frame, password);
     // jsdom has no layout: give every risk element a visible box.
     for (const node of [image, video, frame, password]) {
@@ -195,10 +196,9 @@ describe('select-mode screenshot capture', () => {
       // Exercise the real production mask callback on a detached clone.
       const clone = element.cloneNode(true);
       const input = clone.querySelector('input[type=password]');
-      const rect = input.getBoundingClientRect();
-      Object.defineProperty(input, 'getBoundingClientRect', { value: () => rect });
+      input.getBoundingClientRect = () => ({ left: 0, top: 0, width: 120, height: 24 });
       options.onclone(clone, documentClone(w));
-      cloned = { value: input.value, text: input.textContent, style: input.getAttribute('style') || '' };
+      cloned = input;
       const bitmap = w.document.createElement('canvas');
       bitmap.width = 1000; bitmap.height = 500;
       return Promise.resolve(bitmap);
@@ -209,8 +209,10 @@ describe('select-mode screenshot capture', () => {
       ['cross-origin-image', 'video', 'embedded-content', 'sensitive-content-masked']));
     expect(f.results()[0].screenshots).toHaveLength(2);
     expect(cloned.value).toBe('');
-    expect(cloned.text).toBe('');
-    expect(cloned.style).toMatch(/opacity:\s*0/i);
+    expect(cloned.textContent).toBe('');
+    expect(cloned.style.opacity).toBe('0');
+    expect(cloned.style.width).toBe('240px');
+    expect(cloned.style.height).toBe('48px');
     // The real application DOM keeps its own state untouched.
     expect(password.value).toBe('secret-value');
     // Restore the default renderer implementation for the remaining assertions.
@@ -414,8 +416,9 @@ describe('select-mode screenshot capture', () => {
     expect(f.results()[0].error).toBeUndefined();
     expect(f.results()[0].warnings).toEqual(expect.arrayContaining(['embedded-content', 'sensitive-content-masked']));
     expect(cloned.style.opacity).toBe('0');
-    expect(cloned.style.width).toBe('200px');
-    expect(cloned.style.height).toBe('60px');
+    expect(cloned.style.width).toBe('');
+    expect(cloned.style.height).toBe('');
+    expect(cloned.style.overflow).toBe('');
     expect(host.style.opacity).toBe('');
     expect(shadow.querySelector('input').value).toBe('shadow-secret');
   });
