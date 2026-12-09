@@ -668,3 +668,48 @@ func TestRentalSSHPrivateAddressNeedsHops(t *testing.T) {
 		t.Fatal("an invalid target must be rejected")
 	}
 }
+
+func TestECSRentalRemindsBeforeExpiryWhenRequested(t *testing.T) {
+	now := time.Now().UTC()
+	st := &ecsLifecycleStore{current: store.ECSRental{
+		ID: "ecs_" + strings.Repeat("b", 32), UID: 38, NotifyBotUID: 982,
+		State: store.ECSRentalProvisioning, MachineCount: 1, MaxUnits: 21_000_000, ConfirmedAt: now,
+	}}
+	h := &ECSRentalHandler{store: st, cloud: &ecsLifecycleCloud{}}
+	writeRentalTestDocument(t, st, ecsRentalDocument{AllowPartial: true, GraceSeconds: 30, Machines: []ecsRentalMachine{{
+		Name: "cats-rent-test-1", State: "verified", Ciphertext: "test-secret", MaxUnits: 12_000_000,
+		Spec:  ecsRentalMachineSpec{DurationSeconds: 600, RemindBeforeSeconds: 300},
+		Cloud: ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}},
+	}}})
+	advance := func(at time.Time) ecsRentalDocument {
+		t.Helper()
+		if err := h.advanceRental(context.Background(), st.current, at, nil); err != nil {
+			t.Fatal(err)
+		}
+		var updated ecsRentalDocument
+		if err := json.Unmarshal(st.current.Document, &updated); err != nil {
+			t.Fatal(err)
+		}
+		return updated
+	}
+
+	doc := advance(now)
+	if m := doc.Machines[0]; m.State != "ready" || !m.RemindAt.Equal(m.DueAt.Add(-300*time.Second)) {
+		t.Fatalf("the requested reminder was not scheduled: %+v", m)
+	}
+	due, remindAt := doc.Machines[0].DueAt, doc.Machines[0].RemindAt
+	doc = advance(remindAt.Add(time.Second))
+	if m := doc.Machines[0]; !m.EarlyReminded || m.Reminded || m.State != "ready" {
+		t.Fatalf("the early reminder must fire once before the term ends without releasing: %+v", m)
+	}
+	if len(st.receipts) != 2 || st.receipts[1].Status != "expiring_soon" || st.receipts[1].NotifyBotUID != 982 {
+		t.Fatalf("the early reminder receipt is missing or misdirected: %+v", st.receipts)
+	}
+	if st.next.After(due) {
+		t.Fatalf("next wake %s must not skip past the due time %s", st.next, due)
+	}
+	advance(remindAt.Add(2 * time.Second))
+	if len(st.receipts) != 2 {
+		t.Fatalf("the early reminder must be delivered exactly once: %+v", st.receipts)
+	}
+}
