@@ -175,6 +175,9 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 			if !m.Reminded && m.DueAt.Before(deadline) {
 				deadline = m.DueAt
 			}
+			if !m.EarlyReminded && !m.RemindAt.IsZero() && m.RemindAt.Before(deadline) {
+				deadline = m.RemindAt
+			}
 			if due.IsZero() || deadline.Before(due) {
 				due = deadline
 			}
@@ -244,6 +247,11 @@ func applyRentalDeadlines(rental store.ECSRental, doc *ecsRentalDocument, now, c
 	for i := range doc.Machines {
 		m := &doc.Machines[i]
 		stop := doc.Abort || rental.ReleaseMask&(1<<i) != 0 || !m.Delivered && !now.Before(cutoff)
+		if m.State == "ready" && !m.EarlyReminded && !m.RemindAt.IsZero() && !now.Before(m.RemindAt) && !stop {
+			m.EarlyReminded = true
+			message := fmt.Sprintf("第 %d 台云主机将在 %s 到期，最晚 %s 回收。请先保存结果，需要继续使用请安排续期或重新报价，避免被打断。", i+1, m.DueAt.Format(time.RFC3339), m.HardDeadline.Format(time.RFC3339))
+			*receipts = append(*receipts, rentalReceipt(rental, "expiring_soon", &i, now, message))
+		}
 		if m.State == "ready" && !m.Reminded && !now.Before(m.DueAt) && !stop {
 			m.Reminded = true
 			message := fmt.Sprintf("第 %d 台云主机已到预计用完时间，最晚于 %s 回收。", i+1, m.HardDeadline.Format(time.RFC3339))
@@ -345,8 +353,12 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		if m.Cloud.Internal {
 			target = m.Cloud.PrivateIP
 		}
-		if err == nil && target != "" && h.sshReady(ctx, target, secret.Password, m.HostKey) == nil {
-			m.State, m.Problem = "verified", ""
+		if err == nil && target != "" {
+			if probeErr := h.sshReady(ctx, target, secret.Password, m.HostKey); probeErr == nil {
+				m.State, m.Problem = "verified", ""
+			} else {
+				log.Printf("ECS rental SSH probe failed: category=%s internal=%t", rentalSSHProbeCategory(probeErr), m.Cloud.Internal)
+			}
 		}
 	case "ready":
 		m.NextCheck = now.Add(ecsTrafficInterval)
@@ -614,6 +626,12 @@ func deliverRentalMachine(rental store.ECSRental, doc *ecsRentalDocument, index 
 	m.DueAt = now.Add(time.Duration(m.Spec.DurationSeconds) * time.Second)
 	m.HardDeadline = m.DueAt.Add(time.Duration(doc.GraceSeconds) * time.Second)
 	m.NextCheck = now.Add(ecsPollInterval)
+	if m.Spec.RemindBeforeSeconds > 0 {
+		m.RemindAt = m.DueAt.Add(-time.Duration(m.Spec.RemindBeforeSeconds) * time.Second)
+		if m.RemindAt.Before(now) {
+			m.RemindAt = now
+		}
+	}
 	message := fmt.Sprintf("第 %d 台云主机已就绪，最晚回收时间 %s。可通过 credentials 读取 SSH 凭证。", index+1, m.HardDeadline.Format(time.RFC3339))
 	*receipts = append(*receipts, rentalReceipt(rental, "ready", &index, now, message))
 }
@@ -802,4 +820,24 @@ func rentalSSHHopConfig(hop rentalSSHHop) *ssh.ClientConfig {
 		}}
 	}
 	return &ssh.ClientConfig{User: hop.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: rentalSSHHostKeyCallback(hop.KnownHosts)}
+}
+
+// rentalSSHProbeCategory keeps diagnostics comparable across runs without
+// recording addresses or credentials.
+func rentalSSHProbeCategory(err error) string {
+	text := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), strings.Contains(text, "timeout"), strings.Contains(text, "timed out"):
+		return "timeout"
+	case strings.Contains(text, "host key"):
+		return "host_key"
+	case strings.Contains(text, "unable to authenticate"), strings.Contains(text, "no supported methods"):
+		return "auth"
+	case strings.Contains(text, "refused"):
+		return "refused"
+	case strings.Contains(text, "hops"):
+		return "hops"
+	default:
+		return "failed"
+	}
 }

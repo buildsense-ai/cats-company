@@ -28,8 +28,10 @@ import (
 var ecsRentalID = regexp.MustCompile(`^ecs_[a-f0-9]{32}$`)
 
 const (
-	ecsQuoteTTL     = 5 * time.Minute
-	ecsProvisionTTL = 4 * time.Minute
+	ecsQuoteTTL = 5 * time.Minute
+	// Slow first boots (image pull, cloud-init) need more than four minutes, and
+	// a delivery that succeeds late still starts the paid window on delivery.
+	ecsProvisionTTL = 10 * time.Minute
 	ecsPollInterval = 10 * time.Second
 )
 
@@ -128,6 +130,10 @@ type ecsRentalMachineSpec struct {
 	ctyunrental.Spec
 	DurationSeconds int   `json:"duration_seconds"`
 	EgressBudgetGB  int64 `json:"egress_budget_gb"`
+	// RemindBeforeSeconds asks the platform to wake the renter this many
+	// seconds before the approved term ends, so a long task can save its
+	// results or renew instead of being cut off silently.
+	RemindBeforeSeconds int `json:"remind_before_expiry_seconds,omitempty"`
 }
 
 type ecsRentalMachine struct {
@@ -154,6 +160,8 @@ type ecsRentalMachine struct {
 	TrafficThrough   time.Time            `json:"traffic_through,omitzero"`
 	TrafficVerified  bool                 `json:"traffic_verified,omitempty"`
 	Reminded         bool                 `json:"reminded,omitempty"`
+	EarlyReminded    bool                 `json:"early_reminded,omitempty"`
+	RemindAt         time.Time            `json:"remind_at,omitzero"`
 	Delivered        bool                 `json:"delivered,omitempty"`
 	Billed           bool                 `json:"billed,omitempty"`
 	ChargedUnits     int64                `json:"charged_units,omitempty"`
@@ -288,6 +296,9 @@ func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request
 		if spec.DurationSeconds < 60 || spec.DurationSeconds > h.cfg.MaxDurationSeconds || spec.EgressBudgetGB < 1 || spec.EgressBudgetGB > 10000 || spec.BandwidthMbps < 1 || spec.BandwidthMbps > 300 {
 			return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] 的时长、流量预算或带宽超出范围", i)
 		}
+		if spec.RemindBeforeSeconds < 0 || spec.RemindBeforeSeconds > spec.DurationSeconds-60 {
+			return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] 的提前提醒秒数必须在 0 到时长减 60 秒之间", i)
+		}
 	}
 	id, err := ecsRandomHex(16)
 	if err != nil {
@@ -335,6 +346,9 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 		v := map[string]any{"index": i, "spec": m.Spec, "state": m.State, "max_units": m.MaxUnits, "hourly_units": m.Price.HourlyUnits, "traffic_units_per_gb": m.Price.TrafficUnitsPerGB}
 		if !m.ReadyAt.IsZero() {
 			v["ready_at"], v["due_at"], v["hard_deadline"] = m.ReadyAt, m.DueAt, m.HardDeadline
+		}
+		if !m.RemindAt.IsZero() {
+			v["remind_at"] = m.RemindAt
 		}
 		if r.ReleaseMask&(1<<i) != 0 {
 			v["release_requested"] = true
@@ -501,14 +515,15 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 		"gib":  map[string]any{"type": "integer", "minimum": 1},
 	}
 	machineProperties := map[string]any{
-		"flavor":           map[string]any{"type": "string", "description": "目录中的实例规格"},
-		"image_id":         map[string]any{"type": "string", "description": "目录中的镜像 ID"},
-		"disk_type":        map[string]any{"type": "string", "description": "目录中的系统盘类型"},
-		"disk_gib":         map[string]any{"type": "integer", "minimum": 1, "description": "系统盘容量 GiB"},
-		"data_disks":       map[string]any{"type": "array", "description": "可选数据盘清单，盘型和容量范围见 catalog。", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": diskProperties, "required": []string{"type", "gib"}}},
-		"bandwidth_mbps":   map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "公网峰值 Mbps。按出向流量计费，峰值限制传输速率。"},
-		"duration_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "预计使用秒数，从该机器交付开始。到时提醒，宽限期结束后开始回收。"},
-		"egress_budget_gb": map[string]any{"type": "integer", "minimum": 1, "maximum": 10000, "description": "出向流量预算 GB，用于预占和巡检。采样有延迟，流量可能超过该预算才开始回收。"},
+		"flavor":                       map[string]any{"type": "string", "description": "目录中的实例规格"},
+		"image_id":                     map[string]any{"type": "string", "description": "目录中的镜像 ID"},
+		"disk_type":                    map[string]any{"type": "string", "description": "目录中的系统盘类型"},
+		"disk_gib":                     map[string]any{"type": "integer", "minimum": 1, "description": "系统盘容量 GiB"},
+		"data_disks":                   map[string]any{"type": "array", "description": "可选数据盘清单，盘型和容量范围见 catalog。", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": diskProperties, "required": []string{"type", "gib"}}},
+		"bandwidth_mbps":               map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "公网峰值 Mbps。按出向流量计费，峰值限制传输速率。"},
+		"duration_seconds":             map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "预计使用秒数，从该机器交付开始。到时提醒，宽限期结束后开始回收。"},
+		"remind_before_expiry_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxDurationSeconds - 60, "description": "可选。到期前多少秒主动提醒一次（经通知机器人唤起你），用于在长任务被回收前保存结果或安排续期。缺省 0 表示只在到期时提醒。"},
+		"egress_budget_gb":             map[string]any{"type": "integer", "minimum": 1, "maximum": 10000, "description": "出向流量预算 GB，用于预占和巡检。采样有延迟，流量可能超过该预算才开始回收。"},
 	}
 	required := []string{"flavor", "image_id", "disk_type", "disk_gib", "bandwidth_mbps", "duration_seconds", "egress_budget_gb"}
 	machine := map[string]any{"type": "object", "additionalProperties": false, "properties": machineProperties, "required": required}

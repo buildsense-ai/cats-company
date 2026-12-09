@@ -108,9 +108,12 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `data_disks` | 可选数据盘，每块指定 `type` 和 `gib` |
 | `bandwidth_mbps` | 公网峰值 Mbps，控制传输速率 |
 | `duration_seconds` | 预计使用秒数，从该机器交付起算。到 `due_at` 提醒，到 `hard_deadline` 开始回收 |
+| `remind_before_expiry_seconds` | 可选。到期前多少秒主动提醒一次，取值 0 到 `duration_seconds - 60`。缺省 0 表示只在 `due_at` 提醒 |
 | `egress_budget_gb` | 单台出向预算，用于试算及巡检。监控采样有延迟，实际流量可能先超过预算 |
 
 `rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。每台自动分配公网 IPv4，公网按出向流量计费。
+
+按量云主机是临时算力。平台不保存虚拟机上的任何用户数据，机器退订或到期回收时系统盘和数据盘随实例一起销毁，数据不可恢复。Agent 应把重要结果及时拷回用户自己的机器或对象存储，不要只留在云主机上。任务做完或不再需要时立即用 `release` 退订，按实际用量结算；闲置同样计时扣费。长任务通过 `remind_before_expiry_seconds` 让平台在到期前主动提醒，需要接着使用时提前安排续期或重新报价。
 
 通过 `preview` 或 `quote` 查询价格。`hourly_units` 是主机和云盘的每小时费率，逐台按预计使用时长、开通预留和 `grace_seconds` 按秒折算，再加 `traffic_units_per_gb × egress_budget_gb`，得到最高预占 `max_units`。
 
@@ -118,7 +121,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 回收后按主机、云盘和公网出向流量的实际应付明细结算。用量可能分布在发生账期和下一账期，平台汇总明细并去重。只有已交付机器参与结算，每台实扣受其报价上限约束，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。开通结果持续不明或回收 24 小时后账单仍未齐时，对应机器会在 `status` 返回 `review_since` 和 `review_reason`。平台继续自动查找待回收资源或对账。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
 
-WebSocket 使用 `compute_task_receipt`，按量云主机事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。密码只通过 `credentials` 返回。
+WebSocket 使用 `compute_task_receipt`，按量云主机事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring_soon`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。`expiring_soon` 在设了 `remind_before_expiry_seconds` 的机器临近到期时推送一次，用于唤醒 Agent 保存结果或安排续期。密码只通过 `credentials` 返回。
 
 ### 部署配置
 
