@@ -318,6 +318,9 @@ func (c *Client) FindByOrder(ctx context.Context, name string, order Order) (Mac
 		return Machine{}, err
 	}
 	if len(current.InstanceIDs) == 0 {
+		if OrderStatusFailed(current.Status) {
+			return Machine{}, fmt.Errorf("ctyun rental order status %s produced no instance: %w", current.Status, ErrOrderFailed)
+		}
 		return Machine{}, ErrNotFound
 	}
 	if len(current.InstanceIDs) != 1 || current.InstanceIDs[0] == "" {
@@ -599,4 +602,11 @@ func (c *Client) Gone(ctx context.Context, m *Machine) (bool, error) {
 		disk.GoneAt = time.Now().UTC()
 	}
 	return allGone, nil
+}
+
+// OrderStatusFailed reports a provider order state that will never deliver an
+// instance. Production evidence: fulfilled orders report 3; orders the provider
+// accepted but never fulfilled report 11 while listing no instance.
+func OrderStatusFailed(status string) bool {
+	return status == "11"
 }

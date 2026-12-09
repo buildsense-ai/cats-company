@@ -506,3 +506,12 @@ func TestRentalReleaseNeverDeletesReplacementEIP(t *testing.T) {
 		}
 	}
 }
+
+func TestOrderStatusFailedRecognisesUnfulfilledOrders(t *testing.T) {
+	if !OrderStatusFailed("11") {
+		t.Fatal("an accepted but unfulfilled provider order must be treated as failed")
+	}
+	if OrderStatusFailed("3") {
+		t.Fatal("a fulfilled provider order must not be treated as failed")
+	}
+}

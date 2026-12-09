@@ -36,6 +36,7 @@ var (
 	ErrProviderRejected   = errors.New("provider rejected the request")
 	ErrInvalidResult      = errors.New("invalid result")
 	ErrCLICall            = errors.New("CLI call failed")
+	ErrOrderFailed        = errors.New("ctyun rental order produced no instance")
 )
 
 type Config struct {

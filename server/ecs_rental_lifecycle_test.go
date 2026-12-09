@@ -600,3 +600,39 @@ func TestECSRentalUndeliveredSettlementStopsHoldingCredits(t *testing.T) {
 		})
 	}
 }
+
+type ecsOrderFailedCloud struct {
+	ecsCloud
+}
+
+func (c ecsOrderFailedCloud) Find(context.Context, string) (ctyunrental.Machine, error) {
+	return ctyunrental.Machine{}, ctyunrental.ErrNotFound
+}
+
+func (c ecsOrderFailedCloud) FindByOrder(context.Context, string, ctyunrental.Order) (ctyunrental.Machine, error) {
+	return ctyunrental.Machine{}, ctyunrental.ErrOrderFailed
+}
+
+func TestECSRentalFailedProviderOrderRefundsWithoutWaiting(t *testing.T) {
+	now := time.Now().UTC()
+	started := now.Add(-2 * time.Minute)
+	st := &ecsLifecycleStore{current: store.ECSRental{ID: "ecs_order_failed", UID: 38, State: store.ECSRentalReleasing, MachineCount: 1, ConfirmedAt: started, MaxUnits: 55_895_000}}
+	writeRentalTestDocument(t, st, ecsRentalDocument{Machines: []ecsRentalMachine{{
+		Name: "cats-rent-0123456789abcdef0123456789abcdef-01", State: "recovering", StartedAt: started,
+		Order: ctyunrental.Order{ID: "order-1"},
+	}}})
+	h := &ECSRentalHandler{store: st, cloud: ecsOrderFailedCloud{}}
+	if err := h.advanceRental(t.Context(), st.current, now, nil); err != nil {
+		t.Fatal(err)
+	}
+	var doc ecsRentalDocument
+	if err := json.Unmarshal(st.current.Document, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if st.current.State != store.ECSRentalFailed || st.current.ChargedUnits != 0 {
+		t.Fatalf("a failed provider order must settle immediately with a full refund: %+v", st.current)
+	}
+	if got := doc.Machines[0]; got.State != "done" || !got.Billed || got.ChargedUnits != 0 {
+		t.Fatalf("machine was not closed as undelivered: %+v", got)
+	}
+}
