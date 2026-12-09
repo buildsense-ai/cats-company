@@ -20,6 +20,30 @@ compose() {
   fi
 }
 
+# Rolling the images back only moves the stack; the containers still have to come
+# up. A host-side configuration the previous image also refuses keeps production
+# down, and reporting success anyway is what let a crash-looping stack sit behind
+# a green rollback step (2026-12-09). The caller treats a non-zero exit as "rollback
+# did not restore service" and pages a human.
+wait_for_health() {
+  local name="$1"
+  local url="$2"
+  local attempts="${3:-30}"
+  local delay="${4:-2}"
+
+  for attempt in $(seq 1 "$attempts"); do
+    if curl -fsS -m 10 "$url" >/dev/null 2>&1; then
+      echo "rollback: $name health ok"
+      return 0
+    fi
+    echo "rollback: waiting for $name health ($attempt/$attempts): $url"
+    sleep "$delay"
+  done
+
+  echo "rollback: $name is still unhealthy after $attempts attempts: $url" >&2
+  return 1
+}
+
 if [ ! -f "$root/PREVIOUS_REVISION" ]; then
   echo "missing previous revision file: $root/PREVIOUS_REVISION" >&2
   exit 1
@@ -80,4 +104,19 @@ compose -f "$compose_file" --env-file "$env_file" up -d
 compose -f "$compose_file" --env-file "$env_file" ps
 printf '%s\n' "$previous_revision" > "$root/CURRENT_REVISION"
 
-echo "rolled back production stack to revision $previous_revision"
+# The stack counts as restored only once it is serving again. Waiting here turns a
+# rollback that cannot fix production — for example a host-side config the previous
+# image rejects too — into a loud failure instead of a green step over a broken
+# stack.
+failures=0
+wait_for_health api "${PROD_HEALTH_API:-http://127.0.0.1:26061/health}" || failures=$((failures + 1))
+wait_for_health web "${PROD_HEALTH_WEB:-http://127.0.0.1:28080/health}" || failures=$((failures + 1))
+
+if [ "$failures" -gt 0 ]; then
+  echo "rollback to revision $previous_revision did not restore production ($failures unhealthy service(s)); manual intervention required" >&2
+  compose -f "$compose_file" --env-file "$env_file" ps >&2 || true
+  compose -f "$compose_file" --env-file "$env_file" logs --no-color --tail 80 server >&2 || true
+  exit 1
+fi
+
+echo "rolled back production stack to revision $previous_revision and verified health"
