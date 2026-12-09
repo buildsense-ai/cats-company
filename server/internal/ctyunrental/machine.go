@@ -579,7 +579,9 @@ func (c *Client) Gone(ctx context.Context, m *Machine) (bool, error) {
 	if (!m.Internal && m.EIPID == "") || len(m.Disks) == 0 {
 		return false, errors.New("ctyun rental attachment inventory is incomplete")
 	}
-	if m.EIPGoneAt.IsZero() {
+	// A private-only machine has no EIP to wait for; asking for one returned an
+	// error and kept it in releasing forever.
+	if !m.Internal && m.EIPGoneAt.IsZero() {
 		var eip eipDetail
 		err := c.call(ctx, "eip", "ShowEip", &eip, "--regionID", c.cfg.RegionID, "--eipID", m.EIPID)
 		if err == nil && eip.ID != m.EIPID {
