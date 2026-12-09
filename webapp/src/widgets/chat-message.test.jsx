@@ -1873,8 +1873,9 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelector('.v3-working-plan')?.classList.contains('is-after-details')).toBe(false);
     expect(container.querySelector('.v3-working-hint')).toBeNull();
 
+    const processToggle = container.querySelector('.v3-working-toggle');
     await act(async () => {
-      Simulate.click(container.querySelector('.v3-working-toggle'));
+      Simulate.click(processToggle);
       await Promise.resolve();
     });
 
@@ -1882,7 +1883,8 @@ describe('ChatMessage rich file rendering', () => {
     const persistentPlan = container.querySelector('.v3-working-plan');
     const inlineDetails = container.querySelector('.v3-working-details-inline');
     expect(inlineDetails).not.toBeNull();
-    expect(inlineDetails?.parentElement).toBe(container.querySelector('.v3-working-process'));
+    expect(inlineDetails?.parentElement).toBe(processToggle.closest('.cc-execution-disclosure'));
+    expect(processToggle.compareDocumentPosition(inlineDetails) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(inlineDetails?.compareDocumentPosition(persistentPlan) & Node.DOCUMENT_POSITION_FOLLOWING)
       .toBeTruthy();
     expect(persistentPlan?.classList.contains('is-after-details')).toBe(true);
@@ -1979,7 +1981,7 @@ describe('ChatMessage rich file rendering', () => {
     const workingSteps = inlineDetails?.querySelector('.v3-working-steps');
     expect(resultToggle).not.toBeNull();
     expect(workingSteps).not.toBeNull();
-    expect(inlineDetails?.parentElement).toBe(container.querySelector('.v3-working-process'));
+    expect(inlineDetails?.parentElement).toBe(processToggle.closest('.cc-execution-disclosure'));
     expect(inlineDetails?.id).toBe(processToggle.getAttribute('aria-controls'));
     expect(resultToggle.getAttribute('aria-expanded')).toBe('false');
     expect(inlineDetails?.querySelector('.v3-wpi-tool-result')).toBeNull();
@@ -2085,6 +2087,8 @@ describe('ChatMessage rich file rendering', () => {
     expect(conversation.textContent).not.toContain('raw result payload');
     expect(container.querySelector('.v3-working-details-inline')).toBeNull();
     await act(async () => { Simulate.click(container.querySelector('.v3-working-toggle')); });
+    const details = container.querySelector('.v3-working-details-inline');
+    expect(details.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.querySelector('.v3-wpi-tool-name')?.textContent).toBe('apply_fields');
     expect(container.querySelector('.v3-wpi-narrative.is-thinking')?.textContent).toContain('Internal reasoning');
     expect(container.querySelectorAll('.cc-process-message')).toHaveLength(2);

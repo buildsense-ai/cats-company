@@ -16,15 +16,6 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-process
   align-items: flex-start;
 }
 
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-process.is-finished > :is(.v3-working-toggle, .v3-working-status) {
-  order: -2;
-  margin-bottom: 8px;
-}
-
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-process.is-finished > :is(.v3-working-details-inline, .v3-working-plan) {
-  order: -1;
-}
-
 html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-process.is-running > :is(.v3-working-toggle, .v3-working-status) {
   box-sizing: border-box;
   justify-content: center;
