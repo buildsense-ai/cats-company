@@ -321,7 +321,16 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
           SSH_OPTS="-o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=40"
-          ssh ${SSH_OPTS} "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" "GHCR_USERNAME=${GHCR_USERNAME} GHCR_TOKEN=${GHCR_TOKEN} sudo -n -E bash ${PROD_STACK_ROOT}/compose/remote-rollback.sh ${PROD_STACK_ROOT} ${{ github.run_id }}-${{ github.run_attempt }} || true"
+          # No "|| true": a rollback that cannot restore the stack has to fail the
+          # job so somebody is told, instead of reporting a green step over a
+          # production outage (2026-12-09).
+          set +e
+          ssh ${SSH_OPTS} "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" "GHCR_USERNAME=${GHCR_USERNAME} GHCR_TOKEN=${GHCR_TOKEN} sudo -n -E bash ${PROD_STACK_ROOT}/compose/remote-rollback.sh ${PROD_STACK_ROOT} ${{ github.run_id }}-${{ github.run_attempt }}"
+          status=$?
+          if [ "${status}" -ne 0 ]; then
+            echo "::error::production rollback did not restore service (exit ${status}); production needs manual intervention"
+          fi
+          exit "${status}"
 
       - name: Dump prod status on failure
         if: ${{ failure() && steps.gate.outputs.ready == 'true' }}
