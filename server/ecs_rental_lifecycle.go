@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -360,7 +361,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			if probeErr := h.sshReady(ctx, target, secret.Password, m.HostKey); probeErr == nil {
 				m.State, m.Problem = "verified", ""
 			} else {
-				log.Printf("ECS rental SSH probe failed: category=%s internal=%t", rentalSSHProbeCategory(probeErr), m.Cloud.Internal)
+				log.Printf("ECS rental SSH probe failed: category=%s internal=%t detail=%s", rentalSSHProbeCategory(probeErr), m.Cloud.Internal, rentalSSHProbeDetail(probeErr))
 			}
 		}
 	case "ready":
@@ -832,15 +833,38 @@ func rentalSSHProbeCategory(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), strings.Contains(text, "timeout"), strings.Contains(text, "timed out"):
 		return "timeout"
-	case strings.Contains(text, "host key"):
+	case strings.Contains(text, "host key"), strings.Contains(text, "knownhosts"), strings.Contains(text, "key is unknown"):
 		return "host_key"
 	case strings.Contains(text, "unable to authenticate"), strings.Contains(text, "no supported methods"):
 		return "auth"
 	case strings.Contains(text, "refused"):
 		return "refused"
-	case strings.Contains(text, "hops"):
+	case strings.Contains(text, "no route to host"):
+		return "no_route"
+	case strings.Contains(text, "connection reset"):
+		return "reset"
+	case strings.Contains(text, "administratively prohibited"):
+		return "forwarding_blocked"
+	case strings.Contains(text, "unexpected eof"), strings.HasSuffix(text, ": eof"):
+		return "eof"
+	case strings.Contains(text, "hops"), strings.Contains(text, "hop key"):
 		return "hops"
 	default:
 		return "failed"
 	}
+}
+
+// rentalAddressPattern keeps delivered diagnostics comparable without putting
+// addresses or credentials in the service log.
+var rentalAddressPattern = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\[[0-9a-fA-F:]+\](?::\d+)?`)
+
+func rentalSSHProbeDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := rentalAddressPattern.ReplaceAllString(err.Error(), "<addr>")
+	if len(text) > 240 {
+		text = text[:240] + "…"
+	}
+	return text
 }
