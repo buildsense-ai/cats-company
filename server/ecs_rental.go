@@ -183,18 +183,20 @@ type ecsRentalDocument struct {
 }
 
 type ecsRentalArgs struct {
-	Action         string          `json:"action"`
-	Rental         json.RawMessage `json:"rental"`
-	QuoteID        string          `json:"quote_id"`
-	MaxUnits       int64           `json:"max_units"`
-	MachineIndex   *int            `json:"machine_index"`
-	BotUID         int64           `json:"bot_uid"`
-	Command        string          `json:"command"`
-	TimeoutSeconds int             `json:"timeout_seconds"`
-	StdinBase64    string          `json:"stdin_base64"`
-	Path           string          `json:"path"`
-	ContentBase64  string          `json:"content_base64"`
-	MaxBytes       int             `json:"max_bytes"`
+	Action            string          `json:"action"`
+	Rental            json.RawMessage `json:"rental"`
+	QuoteID           string          `json:"quote_id"`
+	MaxUnits          int64           `json:"max_units"`
+	MachineIndex      *int            `json:"machine_index"`
+	BotUID            int64           `json:"bot_uid"`
+	Command           string          `json:"command"`
+	TimeoutSeconds    int             `json:"timeout_seconds"`
+	StdinBase64       string          `json:"stdin_base64"`
+	Path              string          `json:"path"`
+	ContentBase64     string          `json:"content_base64"`
+	MaxBytes          int             `json:"max_bytes"`
+	AdditionalSeconds int             `json:"additional_seconds"`
+	RemainingSeconds  int             `json:"remaining_seconds"`
 }
 
 func publicECSRentalQuoteError(err error) string {
@@ -258,7 +260,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		rental, err = h.store.ConfirmECSRental(ctx, uid, args.QuoteID, args.MaxUnits, now)
 	case "release":
 		rental, err = h.store.RequestECSRentalRelease(ctx, uid, args.QuoteID, args.MachineIndex, now)
-	case "status", "credentials", "exec", "put_file", "get_file":
+	case "status", "credentials", "exec", "put_file", "get_file", "extend", "shorten":
 		rental, err = h.store.GetECSRental(ctx, uid, args.QuoteID)
 	default:
 		return serviceToolError("compute_action_required"), nil, nil
@@ -281,6 +283,9 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	var doc ecsRentalDocument
 	if json.Unmarshal(rental.Document, &doc) != nil {
 		return serviceToolError("compute_rental_unavailable"), nil, nil
+	}
+	if args.Action == "extend" || args.Action == "shorten" {
+		return h.adjustTerm(ctx, *rental, doc, args, now)
 	}
 	if args.Action == "exec" {
 		return h.execCommand(ctx, *rental, doc, args, now)
@@ -531,7 +536,7 @@ func (h *ECSRentalHandler) machineSecret(uid int64, machine ecsRentalMachine) (e
 func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties := schema["properties"].(map[string]any)
 	properties["mode"] = map[string]any{"type": "string", "enum": []string{"slurm", "ecs"}, "description": "slurm 提交 Slurm 作业，ecs 租用按量云主机。缺省时使用 Slurm。"}
-	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec", "put_file", "get_file"}, "description": "目录、试算、正式报价、经用户同意后确认并预占、查询状态。按量云主机还支持退订、读取 SSH 凭证，以及在机器上代跑命令和收发文件。"}
+	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec", "put_file", "get_file", "extend", "shorten"}, "description": "目录、试算、正式报价、经用户同意后确认并预占、查询状态。按量云主机还支持退订、读取 SSH 凭证、在机器上代跑命令和收发文件，以及延长或缩短已交付机器的时长。"}
 	properties["quote_id"] = map[string]any{"type": "string", "description": "正式报价编号。Slurm 使用 hpc_ 前缀，按量云主机使用 ecs_ 前缀。"}
 	properties["machine_index"] = map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxMachines - 1, "description": "按量云主机 release、credentials、exec、put_file 或 get_file 可选，机器下标从 0 开始。省略时作用于整单；有多台时必须指定。"}
 	properties["command"] = map[string]any{"type": "string", "maxLength": 8192, "description": "exec 使用。在机器上执行的非交互 shell 命令，无 TTY、最多 8192 字节。输出 stdout/stderr 各截断到 16KB/8KB。"}
@@ -540,6 +545,8 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties["path"] = map[string]any{"type": "string", "description": "put_file 或 get_file 使用。机器上的绝对路径，只允许字母、数字和 / . _ - + @ ~，不含 .. 和 //。"}
 	properties["content_base64"] = map[string]any{"type": "string", "description": "put_file 使用。文件内容的 base64，单次最多 4MB；更大的文件分块写入或在机器上下载。"}
 	properties["max_bytes"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 1048576, "description": "get_file 使用。最多读回多少字节，缺省 262144，上限 1MB。"}
+	properties["additional_seconds"] = map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "extend 使用。往后延长多少秒，按同一小时费率追加预占。"}
+	properties["remaining_seconds"] = map[string]any{"type": "integer", "minimum": 60, "description": "shorten 使用。缩短后还剩多少秒；必须小于当前剩余时间，未用的预占结算时退回。要直接结束用 release。"}
 	diskProperties := map[string]any{
 		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
 		"gib":  map[string]any{"type": "integer", "minimum": 1},
@@ -568,7 +575,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	for _, branch := range branches {
 		branch.(map[string]any)["properties"].(map[string]any)["mode"] = map[string]any{"const": "slurm"}
 	}
-	for _, action := range []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec", "put_file", "get_file"} {
+	for _, action := range []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec", "put_file", "get_file", "extend", "shorten"} {
 		required := []string{"mode", "action"}
 		switch action {
 		case "preview", "quote":
@@ -583,8 +590,77 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 			required = append(required, "quote_id", "path", "content_base64")
 		case "get_file":
 			required = append(required, "quote_id", "path")
+		case "extend":
+			required = append(required, "quote_id", "machine_index", "additional_seconds")
+		case "shorten":
+			required = append(required, "quote_id", "machine_index", "remaining_seconds")
 		}
 		branches = append(branches, map[string]any{"properties": map[string]any{"mode": map[string]any{"const": "ecs"}, "action": map[string]any{"const": action}}, "required": required})
 	}
 	schema["oneOf"] = branches
+}
+
+// adjustTerm extends or shortens one delivered machine's approved term.
+// Extending reserves the extra credits up front; shortening only moves the
+// deadlines, and the unused hold comes back when the rental settles.
+func (h *ECSRentalHandler) adjustTerm(ctx context.Context, r store.ECSRental, doc ecsRentalDocument, args ecsRentalArgs, now time.Time) (*mcp.CallToolResult, any, error) {
+	if args.MachineIndex == nil {
+		return serviceToolError("invalid_compute_rental: 需要用 machine_index 指定要调整的机器"), nil, nil
+	}
+	index := *args.MachineIndex
+	if index < 0 || index >= len(doc.Machines) {
+		return serviceToolError("invalid_compute_rental: machine_index 超出范围"), nil, nil
+	}
+	m := doc.Machines[index]
+	if !m.Delivered || m.State != "ready" || r.ReleaseMask&(1<<index) != 0 {
+		return serviceToolError("compute_rental_not_ready"), nil, nil
+	}
+	remaining := int64(m.DueAt.Sub(now) / time.Second)
+	delta := 0
+	switch args.Action {
+	case "extend":
+		delta = args.AdditionalSeconds
+		if delta < 60 || delta > h.cfg.MaxDurationSeconds {
+			return serviceToolError("invalid_compute_rental: additional_seconds 必须在 60 到时长上限之间"), nil, nil
+		}
+		if m.Spec.DurationSeconds+delta > h.cfg.MaxDurationSeconds {
+			return serviceToolError("invalid_compute_rental: 延长后超过单台时长上限"), nil, nil
+		}
+	case "shorten":
+		if args.RemainingSeconds < 60 {
+			return serviceToolError("invalid_compute_rental: remaining_seconds 至少 60 秒"), nil, nil
+		}
+		if int64(args.RemainingSeconds) >= remaining {
+			return serviceToolError("invalid_compute_rental: remaining_seconds 必须小于当前剩余时间，要延长请用 extend"), nil, nil
+		}
+		delta = args.RemainingSeconds - int(remaining)
+	}
+	var units int64
+	if delta > 0 {
+		if m.Price.HourlyUnits <= 0 {
+			return serviceToolError("compute_rental_unavailable"), nil, nil
+		}
+		units = (m.Price.HourlyUnits*int64(delta) + 3599) / 3600
+		if units <= 0 {
+			units = 1
+		}
+	}
+	adjusted, err := h.store.AdjustECSRental(ctx, r.UID, r.ID, index, delta, units, now)
+	switch {
+	case errors.Is(err, store.ErrComputeTaskConflict):
+		return serviceToolError("compute_rental_busy: 这台机器正在被后台任务处理，请稍后重试"), nil, nil
+	case errors.Is(err, store.ErrModelCreditInsufficient):
+		return serviceToolError("compute_credit_insufficient"), nil, nil
+	case err != nil:
+		return serviceToolError("compute_rental_unavailable"), nil, nil
+	}
+	var updated ecsRentalDocument
+	if json.Unmarshal(adjusted.Document, &updated) != nil {
+		return serviceToolError("compute_rental_unavailable"), nil, nil
+	}
+	view := rentalView(*adjusted, updated, now)
+	if delta > 0 {
+		return computeTaskResult(view, fmt.Sprintf("第 %d 台云主机延长 %d 秒，追加预占 %s 积分，新到期时间 %s。", index+1, delta, computeCreditText(units), updated.Machines[index].DueAt.Format(time.RFC3339)))
+	}
+	return computeTaskResult(view, fmt.Sprintf("第 %d 台云主机缩短到剩余 %d 秒，新到期时间 %s；未使用的预占会在结算时退回。", index+1, args.RemainingSeconds, updated.Machines[index].DueAt.Format(time.RFC3339)))
 }
