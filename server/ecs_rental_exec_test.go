@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,19 @@ func newRentalExecTestHandler(t *testing.T) *ECSRentalHandler {
 	return &ECSRentalHandler{codec: codec, cfg: ecsRentalConfig{AllAccounts: true}}
 }
 
+func rentalExecTestMachine(t *testing.T, h *ECSRentalHandler, name string, now time.Time, internal bool) ecsRentalMachine {
+	t.Helper()
+	cloud := ctyunrental.Machine{IP: "203.0.113.20"}
+	if internal {
+		cloud = ctyunrental.Machine{Internal: true, PrivateIP: "192.168.3.77"}
+	}
+	machine := ecsRentalMachine{Name: name, State: "ready", Delivered: true, ReadyAt: now.Add(-time.Minute), HardDeadline: now.Add(time.Hour), Cloud: cloud}
+	if err := h.prepareMachine(38, &machine); err != nil {
+		t.Fatal(err)
+	}
+	return machine
+}
+
 func rentalExecTestLease(machines ...ecsRentalMachine) (store.ECSRental, ecsRentalDocument) {
 	return store.ECSRental{ID: "ecs_" + strings.Repeat("c", 32), UID: 38, State: store.ECSRentalActive, MachineCount: len(machines)},
 		ecsRentalDocument{Machines: machines}
@@ -31,22 +45,19 @@ func rentalExecTestLease(machines ...ecsRentalMachine) (store.ECSRental, ecsRent
 func TestECSRentalExecRunsPrivatelyThroughTheBastionChannel(t *testing.T) {
 	now := time.Now().UTC()
 	h := newRentalExecTestHandler(t)
-	machine := ecsRentalMachine{
-		Name: "cats-rent-exec-01", State: "ready", Delivered: true, ReadyAt: now.Add(-time.Minute), HardDeadline: now.Add(time.Hour),
-		Cloud: ctyunrental.Machine{Internal: true, PrivateIP: "192.168.3.77"},
-	}
-	if err := h.prepareMachine(38, &machine); err != nil {
-		t.Fatal(err)
-	}
+	machine := rentalExecTestMachine(t, h, "cats-rent-exec-01", now, true)
 	var host, command, password, fingerprint string
-	var timeout time.Duration
-	h.commandRunner = func(_ context.Context, ip, pass, fp, cmd string, limit time.Duration) (rentalCommandResult, error) {
-		host, password, fingerprint, command, timeout = ip, pass, fp, cmd, limit
+	var opts rentalCommandOptions
+	h.commandRunner = func(_ context.Context, ip, pass, fp, cmd string, options rentalCommandOptions) (rentalCommandResult, error) {
+		host, password, fingerprint, command, opts = ip, pass, fp, cmd, options
 		return rentalCommandResult{Stdout: "hello\n"}, nil
 	}
 	lease, doc := rentalExecTestLease(machine)
 
-	result, structured, err := h.execCommand(context.Background(), lease, doc, ecsRentalArgs{Action: "exec", Command: "  echo hello  "}, now)
+	result, structured, err := h.execCommand(context.Background(), lease, doc, ecsRentalArgs{
+		Action: "exec", Command: "  echo hello  ",
+		StdinBase64: base64.StdEncoding.EncodeToString([]byte("payload\n")),
+	}, now)
 	if err != nil || result == nil || result.IsError {
 		t.Fatalf("exec should succeed: %v %+v", err, result)
 	}
@@ -57,21 +68,21 @@ func TestECSRentalExecRunsPrivatelyThroughTheBastionChannel(t *testing.T) {
 	if host != "192.168.3.77" || command != "echo hello" || password == "" || fingerprint == "" {
 		t.Fatalf("runner did not receive the private address and credentials: host=%q command=%q", host, command)
 	}
-	if timeout != rentalExecDefaultTimeout {
-		t.Fatalf("default timeout should apply, got %s", timeout)
+	if string(opts.Stdin) != "payload\n" {
+		t.Fatalf("stdin was not forwarded: %q", opts.Stdin)
+	}
+	if opts.Timeout != rentalExecDefaultTimeout || opts.MaxStdout != rentalExecMaxStdoutBytes || opts.MaxStderr != rentalExecMaxStderrBytes {
+		t.Fatalf("exec bounds are wrong: %+v", opts)
 	}
 }
 
 func TestECSRentalExecReportsNonZeroExitAndCapsTimeout(t *testing.T) {
 	now := time.Now().UTC()
 	h := newRentalExecTestHandler(t)
-	machine := ecsRentalMachine{Name: "cats-rent-exec-02", State: "ready", Delivered: true, HardDeadline: now.Add(time.Hour), Cloud: ctyunrental.Machine{IP: "203.0.113.20"}}
-	if err := h.prepareMachine(38, &machine); err != nil {
-		t.Fatal(err)
-	}
-	var timeout time.Duration
-	h.commandRunner = func(_ context.Context, _, _, _, _ string, limit time.Duration) (rentalCommandResult, error) {
-		timeout = limit
+	machine := rentalExecTestMachine(t, h, "cats-rent-exec-02", now, false)
+	var opts rentalCommandOptions
+	h.commandRunner = func(_ context.Context, _, _, _, _ string, options rentalCommandOptions) (rentalCommandResult, error) {
+		opts = options
 		return rentalCommandResult{ExitCode: 3, Stderr: "boom\n"}, nil
 	}
 	lease, doc := rentalExecTestLease(machine)
@@ -83,18 +94,15 @@ func TestECSRentalExecReportsNonZeroExitAndCapsTimeout(t *testing.T) {
 	if view := structured.(map[string]any); view["exit_code"] != 3 || view["stderr"] != "boom\n" {
 		t.Fatalf("exit code or stderr was lost: %+v", structured)
 	}
-	if timeout != rentalExecMaxTimeout {
-		t.Fatalf("timeout must be capped at %s, got %s", rentalExecMaxTimeout, timeout)
+	if opts.Timeout != rentalExecMaxTimeout {
+		t.Fatalf("timeout must be capped at %s, got %s", rentalExecMaxTimeout, opts.Timeout)
 	}
 }
 
 func TestECSRentalExecRejectsUnusableTargets(t *testing.T) {
 	now := time.Now().UTC()
 	h := newRentalExecTestHandler(t)
-	ready := ecsRentalMachine{Name: "cats-rent-exec-03", State: "ready", Delivered: true, HardDeadline: now.Add(time.Hour), Cloud: ctyunrental.Machine{IP: "203.0.113.21"}}
-	if err := h.prepareMachine(38, &ready); err != nil {
-		t.Fatal(err)
-	}
+	ready := rentalExecTestMachine(t, h, "cats-rent-exec-03", now, false)
 	expired := ready
 	expired.HardDeadline = now.Add(-time.Second)
 	provisioning := ready
@@ -139,15 +147,36 @@ func TestECSRentalExecRejectsUnusableTargets(t *testing.T) {
 			doc: ecsRentalDocument{Machines: []ecsRentalMachine{ready}}, args: ecsRentalArgs{Command: "true"},
 			wantErr: "compute_rental_not_ready",
 		},
+		{
+			name: "unsafe path", lease: store.ECSRental{ID: leaseID, UID: 38},
+			doc: ecsRentalDocument{Machines: []ecsRentalMachine{ready}}, args: ecsRentalArgs{Path: "/root/a.txt; rm -rf /", ContentBase64: "eA=="},
+			wantErr: "invalid_compute_rental",
+		},
+		{
+			name: "relative path", lease: store.ECSRental{ID: leaseID, UID: 38},
+			doc: ecsRentalDocument{Machines: []ecsRentalMachine{ready}}, args: ecsRentalArgs{Path: "a.txt"},
+			wantErr: "invalid_compute_rental",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			h.commandRunner = func(context.Context, string, string, string, string, time.Duration) (rentalCommandResult, error) {
+			h.commandRunner = func(context.Context, string, string, string, string, rentalCommandOptions) (rentalCommandResult, error) {
 				called = true
 				return rentalCommandResult{}, nil
 			}
-			result, _, err := h.execCommand(context.Background(), tc.lease, tc.doc, tc.args, now)
+			var result *mcp.CallToolResult
+			var err error
+			switch tc.args.Path {
+			case "":
+				result, _, err = h.execCommand(context.Background(), tc.lease, tc.doc, tc.args, now)
+			default:
+				if tc.args.ContentBase64 != "" {
+					result, _, err = h.putFileCommand(context.Background(), tc.lease, tc.doc, tc.args, now)
+				} else {
+					result, _, err = h.getFileCommand(context.Background(), tc.lease, tc.doc, tc.args, now)
+				}
+			}
 			if err != nil || result == nil || !result.IsError {
 				t.Fatalf("expected a tool error, got %+v %v", result, err)
 			}
@@ -165,11 +194,8 @@ func TestECSRentalExecRejectsUnusableTargets(t *testing.T) {
 func TestECSRentalExecSurfacesTheFailureCategory(t *testing.T) {
 	now := time.Now().UTC()
 	h := newRentalExecTestHandler(t)
-	machine := ecsRentalMachine{Name: "cats-rent-exec-04", State: "ready", Delivered: true, HardDeadline: now.Add(time.Hour), Cloud: ctyunrental.Machine{IP: "203.0.113.22"}}
-	if err := h.prepareMachine(38, &machine); err != nil {
-		t.Fatal(err)
-	}
-	h.commandRunner = func(context.Context, string, string, string, string, time.Duration) (rentalCommandResult, error) {
+	machine := rentalExecTestMachine(t, h, "cats-rent-exec-04", now, false)
+	h.commandRunner = func(context.Context, string, string, string, string, rentalCommandOptions) (rentalCommandResult, error) {
 		return rentalCommandResult{Category: "timeout"}, context.DeadlineExceeded
 	}
 	lease, doc := rentalExecTestLease(machine)
@@ -184,6 +210,98 @@ func TestECSRentalExecSurfacesTheFailureCategory(t *testing.T) {
 	}
 }
 
+func TestECSRentalPutFileWritesThroughStdin(t *testing.T) {
+	now := time.Now().UTC()
+	h := newRentalExecTestHandler(t)
+	machine := rentalExecTestMachine(t, h, "cats-rent-exec-05", now, true)
+	content := []byte("col1,col2\n1,2\n")
+	var command string
+	var opts rentalCommandOptions
+	h.commandRunner = func(_ context.Context, _, _, _, cmd string, options rentalCommandOptions) (rentalCommandResult, error) {
+		command, opts = cmd, options
+		return rentalCommandResult{Stdout: strconv.Itoa(len(content)) + "\n"}, nil
+	}
+	lease, doc := rentalExecTestLease(machine)
+
+	result, structured, err := h.putFileCommand(context.Background(), lease, doc, ecsRentalArgs{
+		Path: "/root/work/data.csv", ContentBase64: base64.StdEncoding.EncodeToString(content),
+	}, now)
+	if err != nil || result == nil || result.IsError {
+		t.Fatalf("put_file should succeed: %v %+v", err, result)
+	}
+	if view := structured.(map[string]any); view["bytes"] != len(content) || view["path"] != "/root/work/data.csv" {
+		t.Fatalf("put_file view is wrong: %+v", structured)
+	}
+	if string(opts.Stdin) != string(content) {
+		t.Fatalf("upload payload was not forwarded: %q", opts.Stdin)
+	}
+	if !strings.Contains(command, "mkdir -p") || !strings.Contains(command, "cat > '/root/work/data.csv'") || !strings.Contains(command, "wc -c < '/root/work/data.csv'") {
+		t.Fatalf("upload command is wrong: %q", command)
+	}
+}
+
+func TestECSRentalPutFileDetectsShortWrites(t *testing.T) {
+	now := time.Now().UTC()
+	h := newRentalExecTestHandler(t)
+	machine := rentalExecTestMachine(t, h, "cats-rent-exec-06", now, false)
+	h.commandRunner = func(context.Context, string, string, string, string, rentalCommandOptions) (rentalCommandResult, error) {
+		return rentalCommandResult{Stdout: "3\n"}, nil
+	}
+	lease, doc := rentalExecTestLease(machine)
+
+	result, _, err := h.putFileCommand(context.Background(), lease, doc, ecsRentalArgs{Path: "/root/data.csv", ContentBase64: "YWJjZGVm"}, now)
+	if err != nil || result == nil || !result.IsError {
+		t.Fatalf("a short write must fail: %+v %v", result, err)
+	}
+	if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "compute_rental_file_failed") {
+		t.Fatalf("unexpected error text: %q", text)
+	}
+}
+
+func TestECSRentalGetFileReturnsBase64Content(t *testing.T) {
+	now := time.Now().UTC()
+	h := newRentalExecTestHandler(t)
+	machine := rentalExecTestMachine(t, h, "cats-rent-exec-07", now, true)
+	payload := []byte("result=ok\n")
+	var command string
+	var opts rentalCommandOptions
+	h.commandRunner = func(_ context.Context, _, _, _, cmd string, options rentalCommandOptions) (rentalCommandResult, error) {
+		command, opts = cmd, options
+		return rentalCommandResult{Stdout: base64.StdEncoding.EncodeToString(payload)}, nil
+	}
+	lease, doc := rentalExecTestLease(machine)
+
+	result, structured, err := h.getFileCommand(context.Background(), lease, doc, ecsRentalArgs{Path: "/root/out/result.txt", MaxBytes: 4096}, now)
+	if err != nil || result == nil || result.IsError {
+		t.Fatalf("get_file should succeed: %v %+v", err, result)
+	}
+	view := structured.(map[string]any)
+	if view["content_base64"] != base64.StdEncoding.EncodeToString(payload) || view["bytes"] != len(payload) || view["truncated"] != false {
+		t.Fatalf("get_file view is wrong: %+v", structured)
+	}
+	if !strings.Contains(command, "head -c 4096 -- '/root/out/result.txt'") {
+		t.Fatalf("read command is wrong: %q", command)
+	}
+	if opts.MaxStdout < len(base64.StdEncoding.EncodeToString(payload)) {
+		t.Fatalf("stdout budget is too small for the encoded payload: %d", opts.MaxStdout)
+	}
+}
+
+func TestECSRentalGetFileRejectsTruncatedReads(t *testing.T) {
+	now := time.Now().UTC()
+	h := newRentalExecTestHandler(t)
+	machine := rentalExecTestMachine(t, h, "cats-rent-exec-08", now, false)
+	h.commandRunner = func(context.Context, string, string, string, string, rentalCommandOptions) (rentalCommandResult, error) {
+		return rentalCommandResult{Stdout: "YWJj", Truncated: true}, nil
+	}
+	lease, doc := rentalExecTestLease(machine)
+
+	result, _, err := h.getFileCommand(context.Background(), lease, doc, ecsRentalArgs{Path: "/root/big.bin"}, now)
+	if err != nil || result == nil || !result.IsError {
+		t.Fatalf("a truncated read must fail instead of returning partial content: %+v %v", result, err)
+	}
+}
+
 func TestRentalLimitBufferTruncatesWithoutFailingTheRun(t *testing.T) {
 	buffer := &rentalLimitBuffer{limit: 4}
 	if n, err := buffer.Write([]byte("abcdef")); n != 6 || err != nil {
@@ -194,6 +312,18 @@ func TestRentalLimitBufferTruncatesWithoutFailingTheRun(t *testing.T) {
 	}
 	if _, err := buffer.Write([]byte("x")); err != nil || buffer.String() != "abcd" {
 		t.Fatalf("writing past the limit must be a no-op: %q", buffer.String())
+	}
+}
+
+func TestRentalShellPathRejectsShellSyntax(t *testing.T) {
+	for _, path := range []string{"/root/a b.txt", "/root/a;rm", "/root/$(id)", "/root/../etc/passwd", "/root//a", "root/a"} {
+		if _, err := rentalShellPath(path); err == nil {
+			t.Fatalf("path %q must be rejected", path)
+		}
+	}
+	quoted, err := rentalShellPath("/root/work/data-set_1.csv")
+	if err != nil || quoted != "'/root/work/data-set_1.csv'" {
+		t.Fatalf("a safe path must be quoted: %q %v", quoted, err)
 	}
 }
 
