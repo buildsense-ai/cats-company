@@ -40,20 +40,22 @@ var (
 )
 
 type Config struct {
-	CLIPath             string      `json:"cli_path,omitempty"`
-	CLIConfigPath       string      `json:"cli_config_path,omitempty"`
-	CatalogSnapshotPath string      `json:"catalog_snapshot_path,omitempty"`
-	RegionID            string      `json:"region_id,omitempty"`
-	AZName              string      `json:"az_name,omitempty"`
-	ProjectID           string      `json:"project_id,omitempty"`
-	VPCID               string      `json:"vpc_id"`
-	SubnetID            string      `json:"subnet_id"`
-	SecurityGroupIDs    []string    `json:"security_group_ids"`
-	Images              []Image     `json:"images"`
-	SystemDisks         []DiskLimit `json:"system_disks"`
-	DataDisks           []DiskLimit `json:"data_disks,omitempty"`
-	MaxDataDisks        int         `json:"max_data_disks,omitempty"`
-	PublicIP            *bool       `json:"public_ip,omitempty"`
+	CLIPath               string      `json:"cli_path,omitempty"`
+	CLIConfigPath         string      `json:"cli_config_path,omitempty"`
+	CatalogSnapshotPath   string      `json:"catalog_snapshot_path,omitempty"`
+	RegionID              string      `json:"region_id,omitempty"`
+	AZName                string      `json:"az_name,omitempty"`
+	ProjectID             string      `json:"project_id,omitempty"`
+	VPCID                 string      `json:"vpc_id"`
+	SubnetID              string      `json:"subnet_id"`
+	SecurityGroupIDs      []string    `json:"security_group_ids"`
+	Images                []Image     `json:"images"`
+	SystemDisks           []DiskLimit `json:"system_disks"`
+	DataDisks             []DiskLimit `json:"data_disks,omitempty"`
+	MaxDataDisks          int         `json:"max_data_disks,omitempty"`
+	PublicIP              *bool       `json:"public_ip,omitempty"`
+	FlavorFamilyAllowlist []string    `json:"flavor_family_allowlist,omitempty"`
+	FlavorFamilyDenylist  []string    `json:"flavor_family_denylist,omitempty"`
 }
 
 type Client struct {
