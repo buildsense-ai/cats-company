@@ -27,18 +27,24 @@ type billingResource struct {
 }
 
 func billingResources(m Machine) ([]billingResource, bool) {
-	if m.ResourceID == "" || m.EIPResourceID == "" || !m.HasAttachmentInventory(len(m.Disks)) || len(m.Disks) == 0 {
+	if m.ResourceID == "" || !m.HasAttachmentInventory(len(m.Disks)) || len(m.Disks) == 0 {
 		return nil, false
 	}
-	resources := []billingResource{
-		{m.ResourceID, []string{m.ResourceID, m.ID}, m.GoneAt},
-		{m.EIPResourceID, []string{m.EIPResourceID, m.EIPID}, m.EIPGoneAt},
+	// A private-only machine has no EIP, so its bill covers compute and disks
+	// only. Requiring an EIP resource here kept such machines from ever being
+	// delivered.
+	if !m.Internal && m.EIPResourceID == "" {
+		return nil, false
 	}
+	resources := []billingResource{{m.ResourceID, []string{m.ResourceID, m.ID}, m.GoneAt}}
 	seen := map[string]bool{m.ResourceID: true}
-	if seen[m.EIPResourceID] {
-		return nil, false
+	if m.EIPResourceID != "" {
+		if seen[m.EIPResourceID] {
+			return nil, false
+		}
+		seen[m.EIPResourceID] = true
+		resources = append(resources, billingResource{m.EIPResourceID, []string{m.EIPResourceID, m.EIPID}, m.EIPGoneAt})
 	}
-	seen[m.EIPResourceID] = true
 	for _, disk := range m.Disks {
 		// EVS can bill a packaged disk separately. Its detail API may only return
 		// the UUID, which the vendor's resourceId filter does not accept.

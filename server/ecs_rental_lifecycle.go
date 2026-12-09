@@ -345,14 +345,17 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			}
 			return
 		}
-		if err != nil || !matched || found.IP == "" || !rentalAttachmentInventory(*m) {
-			return
-		}
-		secret, err := h.machineSecret(uid, *m)
+		// A private-only rental has no public address, so the delivery probe
+		// must reach it through its private IP; requiring a public one here kept
+		// such machines in provisioning until the delivery window expired.
 		target := m.Cloud.IP
 		if m.Cloud.Internal {
 			target = m.Cloud.PrivateIP
 		}
+		if err != nil || !matched || target == "" || !rentalAttachmentInventory(*m) {
+			return
+		}
+		secret, err := h.machineSecret(uid, *m)
 		if err == nil && target != "" {
 			if probeErr := h.sshReady(ctx, target, secret.Password, m.HostKey); probeErr == nil {
 				m.State, m.Problem = "verified", ""
