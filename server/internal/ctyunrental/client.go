@@ -53,6 +53,7 @@ type Config struct {
 	SystemDisks         []DiskLimit `json:"system_disks"`
 	DataDisks           []DiskLimit `json:"data_disks,omitempty"`
 	MaxDataDisks        int         `json:"max_data_disks,omitempty"`
+	PublicIP            *bool       `json:"public_ip,omitempty"`
 }
 
 type Client struct {
@@ -77,8 +78,14 @@ func New(cfg Config) (*Client, error) {
 	if cfg.ProjectID == "" {
 		cfg.ProjectID = "0"
 	}
-	if cfg.RegionID != RegionID || cfg.AZName != AZName {
-		return nil, errors.New("ctyun rental requires the Foshan 7 resource pool and availability zone")
+	// Resource pool is configurable so rentals can follow the account's public
+	// IP quota; Foshan 7 stays the default when the config omits it.
+	if cfg.PublicIP == nil {
+		enabled := true
+		cfg.PublicIP = &enabled
+	}
+	if cfg.RegionID == "" || cfg.AZName == "" {
+		return nil, errors.New("ctyun rental requires a resource pool and availability zone")
 	}
 	if err := configureCatalog(&cfg); err != nil {
 		return nil, err
@@ -94,6 +101,12 @@ func New(cfg Config) (*Client, error) {
 	c.run = c.runCLI
 	c.loadCatalog()
 	return c, nil
+}
+
+// internal reports whether this client creates private-only rentals that use
+// the resource pool's shared NAT instead of a dedicated public IP.
+func (c *Client) internal() bool {
+	return c.cfg.PublicIP != nil && !*c.cfg.PublicIP
 }
 
 func (c *Client) runCLI(ctx context.Context, args ...string) ([]byte, []byte, error) {

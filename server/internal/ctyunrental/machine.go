@@ -41,6 +41,8 @@ type Machine struct {
 	GoneAt             time.Time `json:"gone_at,omitzero"`
 	EIPGoneAt          time.Time `json:"eip_gone_at,omitzero"`
 	ReleaseRequestedAt time.Time `json:"release_requested_at,omitzero"`
+	Internal           bool      `json:"internal,omitempty"`
+	PrivateIP          string    `json:"private_ip,omitempty"`
 }
 
 type Disk struct {
@@ -54,7 +56,7 @@ type Disk struct {
 }
 
 func (m Machine) HasAttachmentInventory(disks int) bool {
-	if m.ID == "" || m.EIPID == "" || len(m.Disks) != disks {
+	if m.ID == "" || len(m.Disks) != disks || (!m.Internal && m.EIPID == "") {
 		return false
 	}
 	seen := make(map[string]bool, disks)
@@ -128,6 +130,13 @@ func (c *Client) Create(ctx context.Context, spec Spec, name, token, password, h
 		"vpcID": c.cfg.VPCID, "networkCardList": []map[string]any{{"subnetID": c.cfg.SubnetID, "isMaster": true}}, "secGroupList": c.cfg.SecurityGroupIDs,
 		"userName": "root", "userPassword": password, "userData": userData,
 	}
+	if c.internal() {
+		// Private-only rentals must not allocate a public IP; the shared NAT in
+		// the resource pool carries their egress traffic.
+		body["extIP"] = "0"
+		delete(body, "bandwidth")
+		delete(body, "demandBillingType")
+	}
 	if len(spec.DataDisks) != 0 {
 		body["dataDiskList"] = diskArgs(spec.DataDisks)
 	}
@@ -187,6 +196,7 @@ type instance struct {
 	Name         string    `json:"instanceName"`
 	State        string    `json:"instanceStatus"`
 	IP           string    `json:"floatingIP"`
+	PrivateIP    string    `json:"privateIP"`
 	AZName       string    `json:"azName"`
 	VPCID        string    `json:"vpcID"`
 	ProjectID    string    `json:"projectID"`
@@ -337,7 +347,7 @@ func (c *Client) FindByOrder(ctx context.Context, name string, order Order) (Mac
 }
 
 func (c *Client) inspectInstance(ctx context.Context, item instance) (Machine, error) {
-	m := Machine{ID: item.ID, Name: item.Name, Status: item.State, IP: item.IP, ProjectID: c.cfg.ProjectID, ResourceID: item.ResourceID, EIPID: item.EIPID, CreatedAt: item.CreatedAt}
+	m := Machine{ID: item.ID, Name: item.Name, Status: item.State, IP: item.IP, PrivateIP: item.PrivateIP, ProjectID: c.cfg.ProjectID, ResourceID: item.ResourceID, EIPID: item.EIPID, CreatedAt: item.CreatedAt, Internal: c.internal()}
 	for _, card := range item.NetworkCards {
 		if card.ID != "" {
 			m.NetworkCardIDs = append(m.NetworkCardIDs, card.ID)
@@ -566,7 +576,7 @@ func (c *Client) Gone(ctx context.Context, m *Machine) (bool, error) {
 		}
 		m.GoneAt = time.Now().UTC()
 	}
-	if m.EIPID == "" || len(m.Disks) == 0 {
+	if (!m.Internal && m.EIPID == "") || len(m.Disks) == 0 {
 		return false, errors.New("ctyun rental attachment inventory is incomplete")
 	}
 	if m.EIPGoneAt.IsZero() {
@@ -581,7 +591,7 @@ func (c *Client) Gone(ctx context.Context, m *Machine) (bool, error) {
 			return false, err
 		}
 	}
-	allGone := !m.EIPGoneAt.IsZero()
+	allGone := m.Internal || !m.EIPGoneAt.IsZero()
 	for i := range m.Disks {
 		disk := &m.Disks[i]
 		if !disk.GoneAt.IsZero() {
