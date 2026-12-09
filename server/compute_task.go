@@ -823,7 +823,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			"内网机器没有公网地址，用 action=exec 直接在机器上跑命令（非交互、无 TTY，输出截断），用 put_file / get_file 收发文件：单次上传最多 4MB、读回最多 1MB。不需要也拿不到可直连的 SSH 凭证；需要长时间跑的作业请自己在命令里放后台并保存结果。" +
 			"云主机是临时算力：平台不保存机器上的任何用户数据，机器退订或到期回收时磁盘随实例一起销毁，数据不可恢复，因此重要结果要及时拷回自己的机器或对象存储，不要只留在云主机上。" +
 			"按预计使用秒数计时，任务做完或不再需要就立刻用 release 退订，用多少算多少，闲置会继续计时扣费。需要长任务时可以给每台机器设 remind_before_expiry_seconds，平台会在到期前主动提醒；不设则在到期时提醒一次。" +
-			"到时未完成的任务会被回收，确实要接着用得提前安排续期或重新报价，别等被回收。\n" + tool.Description
+			"到时未完成的任务会被回收；要接着跑就提前用 extend 延长（同一费率追加预占），判断用不完就用 shorten 缩短，不想用了直接 release 结束。\n" + tool.Description
 		addECSRentalInputSchema(tool.InputSchema.(map[string]any), rentals.cfg)
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

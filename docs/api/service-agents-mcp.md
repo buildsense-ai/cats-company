@@ -100,6 +100,8 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `exec` | 用 `quote_id` 和 `command` 在该机器上代跑一条非交互命令，返回 `exit_code`、`stdout`、`stderr`；可选 `stdin_base64`（最多 4MB）、`machine_index`（多台必填）、`timeout_seconds`（缺省 30，上限 120） |
 | `put_file` | 用 `quote_id`、`path` 和 `content_base64` 写文件，自动建父目录，单次最多 4MB，返回实际写入字节数 |
 | `get_file` | 用 `quote_id` 和 `path` 读文件，返回 base64 内容；`max_bytes` 缺省 256KB、上限 1MB |
+| `extend` | 延长已交付机器的租期：`quote_id` + `machine_index` + `additional_seconds`（≥60）。按同一小时费率追加预占，返回新的 `due_at` |
+| `shorten` | 缩短已交付机器的租期：`quote_id` + `machine_index` + `remaining_seconds`（必须小于当前剩余）。只提前到期时间，未用的预占在结算时退回；要立刻结束用 `release` |
 | `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
 
 先调用 `catalog` 获取当前选项，再根据用途、预算和预计使用时间，自行填写 `rental.machines[]` 的逐台配置。同一订单可混选规格、镜像、磁盘、带宽和租期。`catalog.refreshed_at` 为规格和镜像的最近刷新时间。磁盘范围由平台配置，组合的可用性和价格以 `preview` 或 `quote` 为准。目录缓存约 15 分钟，询价缓存约 5 分钟。
