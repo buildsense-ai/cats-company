@@ -713,3 +713,66 @@ func TestECSRentalRemindsBeforeExpiryWhenRequested(t *testing.T) {
 		t.Fatalf("the early reminder must be delivered exactly once: %+v", st.receipts)
 	}
 }
+
+type ecsPrivateDeliveryCloud struct {
+	ecsCloud
+	machine ctyunrental.Machine
+}
+
+func (c *ecsPrivateDeliveryCloud) Find(context.Context, string) (ctyunrental.Machine, error) {
+	return c.machine, nil
+}
+
+// A private-only rental has no public address. Requiring one for delivery kept
+// such machines provisioning until the delivery window expired, even though the
+// instance, its private IP and its disks were all present.
+func TestECSRentalDeliversPrivateMachineThroughItsPrivateAddress(t *testing.T) {
+	now := time.Now().UTC()
+	h := newRentalExecTestHandler(t)
+	cloud := &ecsPrivateDeliveryCloud{machine: ctyunrental.Machine{
+		ID: "vm-private", ResourceID: "compute-private", Name: "cats-rent-private-01", Internal: true, PrivateIP: "192.168.3.9",
+		Disks: []ctyunrental.Disk{{ID: "sys", System: true, Packaged: true, Type: "SSD", SizeGB: 40}},
+	}}
+	h.cloud = cloud
+	var probed string
+	h.sshReady = func(_ context.Context, target, _, _ string) error {
+		probed = target
+		return nil
+	}
+	m := ecsRentalMachine{Name: cloud.machine.Name, State: "provisioning", Spec: ecsRentalMachineSpec{Spec: ctyunrental.Spec{SystemDiskType: "SSD", SystemDiskGB: 40}, DurationSeconds: 600}}
+	if err := h.prepareMachine(38, &m); err != nil {
+		t.Fatal(err)
+	}
+
+	h.advanceMachine(context.Background(), 38, &m, now)
+	if m.State != "verified" {
+		t.Fatalf("a ready private machine was not verified: state=%s problem=%s", m.State, m.Problem)
+	}
+	if probed != "192.168.3.9" {
+		t.Fatalf("delivery probe did not use the private address: %q", probed)
+	}
+}
+
+func TestECSRentalKeepsPrivateMachineUnverifiedWithoutAnAddress(t *testing.T) {
+	now := time.Now().UTC()
+	h := newRentalExecTestHandler(t)
+	cloud := &ecsPrivateDeliveryCloud{machine: ctyunrental.Machine{
+		ID: "vm-private", ResourceID: "compute-private", Name: "cats-rent-private-02", Internal: true,
+		Disks: []ctyunrental.Disk{{ID: "sys", System: true, Packaged: true, Type: "SSD", SizeGB: 40}},
+	}}
+	h.cloud = cloud
+	probed := false
+	h.sshReady = func(context.Context, string, string, string) error {
+		probed = true
+		return nil
+	}
+	m := ecsRentalMachine{Name: cloud.machine.Name, State: "provisioning", Spec: ecsRentalMachineSpec{Spec: ctyunrental.Spec{SystemDiskType: "SSD", SystemDiskGB: 40}, DurationSeconds: 600}}
+	if err := h.prepareMachine(38, &m); err != nil {
+		t.Fatal(err)
+	}
+
+	h.advanceMachine(context.Background(), 38, &m, now)
+	if m.State != "provisioning" || probed {
+		t.Fatalf("a private machine without an address must wait: state=%s probed=%t", m.State, probed)
+	}
+}
