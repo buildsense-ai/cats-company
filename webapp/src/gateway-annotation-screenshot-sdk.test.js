@@ -184,6 +184,7 @@ describe('select-mode screenshot capture', () => {
     const password = w.document.createElement('input');
     password.setAttribute('type', 'password');
     password.value = 'secret-value';
+    password.style.cssText = 'width: 240px; height: 48px; transform: scale(.5)';
     w.document.body.append(image, video, frame, password);
     // jsdom has no layout: give every risk element a visible box.
     for (const node of [image, video, frame, password]) {
@@ -195,10 +196,9 @@ describe('select-mode screenshot capture', () => {
       // Exercise the real production mask callback on a detached clone.
       const clone = element.cloneNode(true);
       const input = clone.querySelector('input[type=password]');
-      const rect = input.getBoundingClientRect();
-      Object.defineProperty(input, 'getBoundingClientRect', { value: () => rect });
+      input.getBoundingClientRect = () => ({ left: 0, top: 0, width: 120, height: 24 });
       options.onclone(clone, documentClone(w));
-      cloned = { value: input.value, text: input.textContent, style: input.getAttribute('style') || '' };
+      cloned = input;
       const bitmap = w.document.createElement('canvas');
       bitmap.width = 1000; bitmap.height = 500;
       return Promise.resolve(bitmap);
@@ -209,8 +209,10 @@ describe('select-mode screenshot capture', () => {
       ['cross-origin-image', 'video', 'embedded-content', 'sensitive-content-masked']));
     expect(f.results()[0].screenshots).toHaveLength(2);
     expect(cloned.value).toBe('');
-    expect(cloned.text).toBe('');
-    expect(cloned.style).toMatch(/opacity:\s*0/i);
+    expect(cloned.textContent).toBe('');
+    expect(cloned.style.opacity).toBe('0');
+    expect(cloned.style.width).toBe('240px');
+    expect(cloned.style.height).toBe('48px');
     // The real application DOM keeps its own state untouched.
     expect(password.value).toBe('secret-value');
     // Restore the default renderer implementation for the remaining assertions.
@@ -389,7 +391,7 @@ describe('select-mode screenshot capture', () => {
     expect(f.results()[0].screenshots).toBeUndefined();
   });
 
-  it('masks cloned shadow boundaries while preserving layout and the application DOM', async () => {
+  it.each(['preserved', 'flattened'])('masks a %s shadow boundary while preserving layout and the application DOM', async shape => {
     const f = fixture();
     const host = f.w.document.createElement('div');
     const shadow = host.attachShadow({ mode: 'open' });
@@ -401,7 +403,8 @@ describe('select-mode screenshot capture', () => {
     f.renderer.mockImplementation((element, options) => {
       const clone = element.cloneNode(true);
       cloned = clone.querySelector('#shadow-probe');
-      cloned.attachShadow({ mode: 'open' }).innerHTML = shadow.innerHTML;
+      const contents = shape === 'preserved' ? cloned.attachShadow({ mode: 'open' }) : cloned;
+      contents.innerHTML = shadow.innerHTML;
       cloned.getBoundingClientRect = host.getBoundingClientRect;
       options.onclone(clone);
       const bitmap = f.w.document.createElement('canvas');
@@ -413,10 +416,56 @@ describe('select-mode screenshot capture', () => {
     expect(f.results()[0].error).toBeUndefined();
     expect(f.results()[0].warnings).toEqual(expect.arrayContaining(['embedded-content', 'sensitive-content-masked']));
     expect(cloned.style.opacity).toBe('0');
-    expect(cloned.style.width).toBe('200px');
-    expect(cloned.style.height).toBe('60px');
+    expect(cloned.style.width).toBe('');
+    expect(cloned.style.height).toBe('');
+    expect(cloned.style.overflow).toBe('');
     expect(host.style.opacity).toBe('');
     expect(shadow.querySelector('input').value).toBe('shadow-secret');
+  });
+
+  it('masks the containing element when an ignored sibling reindexes a shadow host', async () => {
+    const f = fixture();
+    const wrapper = f.w.document.createElement('section');
+    wrapper.id = 'shadow-wrapper';
+    wrapper.innerHTML = '<div data-html2canvas-ignore></div><div></div><div>overlaid sibling</div>';
+    const host = wrapper.children[1];
+    host.attachShadow({ mode: 'open' }).textContent = 'private information';
+    host.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 60 });
+    f.w.document.body.append(wrapper);
+    let clonedWrapper;
+    f.renderer.mockImplementation((element, options) => {
+      const clone = element.cloneNode(true);
+      clonedWrapper = clone.querySelector('#shadow-wrapper');
+      clonedWrapper.children[0].remove();
+      clonedWrapper.children[0].textContent = host.shadowRoot.textContent;
+      clonedWrapper.children[1].getBoundingClientRect = host.getBoundingClientRect;
+      options.onclone(clone);
+      const bitmap = f.w.document.createElement('canvas');
+      bitmap.width = 1000; bitmap.height = 500;
+      return Promise.resolve(bitmap);
+    });
+    f.request();
+    await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+    expect(f.results()[0].screenshots).toHaveLength(2);
+    expect(clonedWrapper.style.opacity).toBe('0');
+    expect(wrapper.style.opacity).toBe('');
+  });
+
+  it('rejects screenshots when a shadow boundary cannot be found in the clone', async () => {
+    const f = fixture();
+    const host = f.w.document.createElement('div');
+    host.id = 'unmatched-shadow';
+    host.attachShadow({ mode: 'open' }).textContent = 'private information';
+    f.w.document.body.append(host);
+    f.renderer.mockImplementation((element, options) => {
+      const clone = element.cloneNode(true);
+      clone.querySelector('#unmatched-shadow').removeAttribute('id');
+      options.onclone(clone);
+    });
+    f.request();
+    await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+    expect(f.results()[0].error).toEqual({ code: 'capture-failed' });
+    expect(f.results()[0].screenshots).toBeUndefined();
   });
 
   // Building and closing a real 10,001-node shadow tree is slower under the

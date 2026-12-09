@@ -5,6 +5,7 @@
 // Open the printed URL in an ACTIVE tab, click "Capture" inside the frame,
 // then inspect window.result or the status text. Background tabs can throttle
 // capture timers and font/iframe readiness. Nothing is uploaded or sent to an Agent.
+// Append ?clipped or ?scaled to run the annotation text visibility regression.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,11 @@ const resources = new Map([
 const hostHTML = `<!doctype html><html><head><meta charset="utf-8"><title>Screenshot regression #598</title></head><body>
 <p id="status">Connecting…</p><button id="run">Capture in app</button><iframe id="app" title="Modern CSS fixture" width="640" height="300"></iframe>
 <div id="previews"></div><script type="module" src="/host.js"></script></body></html>`;
+const targetHTML = '<button class="card" id="target">Capture</button>';
+const clippedTargetHTML = `<div id="annotation-context">Visible context <span>First CLIPPED_CONTEXT_TAIL</span></div>
+<button class="card" id="target">Capture <span>First CLIPPED_TARGET_TAIL</span></button>`;
+const scaledTargetHTML = `<div id="annotation-context" class="scaled-context">Visible context <span class="scaled-clip">First SCALED_CONTEXT_TAIL</span></div>
+<button class="card" id="target">Capture <span class="scaled-clip">First SCALED_TARGET_TAIL</span></button>`;
 const appHTML = `<!doctype html><html><head><meta charset="utf-8"><title>Modern CSS capture fixture</title>
 <link rel="stylesheet" href="/app.css"><script src="/app.js"></script>
 <script src="/_catsco/runtime/annotations-v1.js" data-catsco-parent-origins='["${hostOrigin}"]'></script></head><body>
@@ -28,7 +34,8 @@ const appHTML = `<!doctype html><html><head><meta charset="utf-8"><title>Modern 
 <div class="private" id="sensitive" data-catsco-annotation-sensitive>private fixture text</div>
 <input class="private" id="input" value="fixture-input-secret">
 <div class="private" id="shadow"></div><div class="private" id="preserved-shadow"></div><div class="private" id="editable" contenteditable="true">private fixture draft</div>
-<button class="card" id="target">Capture</button><div id="pseudo"></div>
+${targetHTML}<div id="pseudo"></div>
+<div id="flow"><div id="scaled-flow-shadow"></div><div id="flow-sibling"></div></div>
 </body></html>`;
 const appCSS = `body{margin:0;background:white;font:16px sans-serif}
 .card{position:absolute;width:100px;height:60px;top:20px;box-sizing:border-box}
@@ -41,7 +48,15 @@ const appCSS = `body{margin:0;background:white;font:16px sans-serif}
 #sensitive{left:20px} #sensitive:before{content:'private';color:color(srgb 1 0 0)}
 #input{left:140px} #shadow{left:260px;background:white} #preserved-shadow{left:140px;top:200px} #editable{left:380px}
 #target{left:500px;top:120px;border:0;background:color(srgb 0.2 0.4 0.6);color:white}
+#target span{display:block;width:44px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#annotation-context{position:absolute;top:222px;left:500px}
+#annotation-context span{display:block;width:80px;height:16px;line-height:16px;overflow:hidden}
+#target .scaled-clip,#annotation-context .scaled-clip{width:150px;height:20px;line-height:20px;overflow:hidden;white-space:nowrap}
+#target .scaled-clip,.scaled-context{transform:scale(.5);transform-origin:top left}
 #pseudo{position:absolute;top:200px;left:20px;width:100px;height:60px}
+#flow{position:absolute;top:190px;left:260px;width:100px}
+#scaled-flow-shadow{height:52px;transform:scale(.5);transform-origin:top left}
+#flow-sibling{height:24px;background:#197a38}
 #pseudo:before{content:'probe';display:block;width:100px;height:60px;background:color(srgb 0.6 0.2 0.4);color:oklch(90% 0.01 100)}`;
 const appJS = `window.html2canvas = window.appRendererSentinel = { marker: 'app-owned' };
 window.addEventListener('DOMContentLoaded', () => {
@@ -49,6 +64,8 @@ window.addEventListener('DOMContentLoaded', () => {
   shadow.innerHTML = '<div data-catsco-annotation-sensitive style="height:60px;background:magenta"><input value="shadow-fixture-secret"></div>';
   const preserved=document.querySelector('#preserved-shadow').attachShadow({mode:'open',clonable:true});
   preserved.innerHTML = '<div style="height:60px;background:magenta"><input value="preserved-shadow-secret"></div>';
+  const scaled=document.querySelector('#scaled-flow-shadow').attachShadow({mode:'open'});
+  scaled.innerHTML = '<div style="height:52px;background:magenta">private</div>';
 });
 window.addEventListener('message', event => {
   if(event.origin !== ${JSON.stringify(hostOrigin)} || event.source !== parent) return;
@@ -58,7 +75,9 @@ window.addEventListener('message', event => {
     return;
   }
   if(event.data?.type !== 'fixture.audit.request') return;
+  const flowSibling=document.querySelector('#flow-sibling').getBoundingClientRect().toJSON();
   parent.postMessage({type:'fixture.audit.result',mode:window.CatsCoAnnotations.create({parentOrigin:${JSON.stringify(hostOrigin)}})?.mode(),globalRestored:window.html2canvas===window.appRendererSentinel,
+    flowSibling,
     inputPreserved:document.querySelector('#input').value==='fixture-input-secret',
     shadowPreserved:document.querySelector('#shadow').shadowRoot.querySelector('input').value==='shadow-fixture-secret' && document.querySelector('#preserved-shadow').shadowRoot.querySelector('input').value==='preserved-shadow-secret'},${JSON.stringify(hostOrigin)});
 });`;
@@ -80,6 +99,16 @@ const host=createGatewayAnnotationHost({getBinding:()=>binding,
   async onSelection(selection,page){
     window.result={status:'capturing'};status.textContent='Capturing…';
     try{
+      const query=new URLSearchParams(location.search);
+      if(query.has('clipped') || query.has('scaled')){
+        const marker=query.has('scaled')?'SCALED_':'CLIPPED_';
+        assert(!JSON.stringify(selection).includes(marker),'clipped text must be absent from the annotation payload');
+        assert(selection.label==='button "Capture"','complete text must remain in the annotation label');
+        assert(selection.target.nearby_text?.includes('Visible context'),'complete neighbouring text must remain');
+        window.result={status:'passed',selection};
+        status.textContent='PASS: annotation payload skips clipped text';
+        return;
+      }
       const result=await host.captureScreenshot({selectionId:selection.id,page});
       const full=await decode(result.screenshots[0]),crop=await decode(result.screenshots[1]);
       const image=result.screenshots[0];const sx=image.width/640,sy=image.height/300;
@@ -101,6 +130,10 @@ const host=createGatewayAnnotationHost({getBinding:()=>binding,
       assert(near(cropEdge,[51,102,153]),'crop must not contain the full-image red frame');
       const audit=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('audit timeout')),3000);auditResolve=value=>{clearTimeout(timer);resolve(value)};frame.contentWindow.postMessage({type:'fixture.audit.request'},${JSON.stringify(appOrigin)})});
       assert(audit.globalRestored && audit.inputPreserved && audit.shadowPreserved,'original application state');
+      const {left:flowX,top:flowY}=audit.flowSibling;
+      assert(near(pixel(flowX+6,flowY+4),[25,122,56]),'in-flow sibling must keep its original position');
+      assert(near(pixel(flowX+6,flowY-4),[255,255,255]),'in-flow sibling must not move up');
+      assert(near(pixel(flowX+6,197),[255,255,255]),'scaled shadow content must be masked');
       window.result={status:'passed',screenshots:result.screenshots.map(({role,width,height,data_url})=>({role,width,height,encodedChars:data_url.length})),samples,privacyMaxDeviation,warnings:result.warnings,audit};
       document.querySelector('#previews').replaceChildren(full.img,crop.img);status.textContent='PASS: modern colors, pseudo-elements, masking, geometry and app global';
     }catch(error){window.result={status:'failed',error:String(error),code:error.code};status.textContent='FAIL: '+error;}
@@ -126,6 +159,8 @@ const server = http.createServer(async (req, res) => {
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' ${appOrigin}` });
     let body = entry?.[1] || await readFile(file);
+    if (path === '/app' && url.searchParams.has('clipped')) body = body.replace(targetHTML, clippedTargetHTML);
+    if (path === '/app' && url.searchParams.has('scaled')) body = body.replace(targetHTML, scaledTargetHTML);
     if (url.searchParams.has('plain')) {
       if (path === '/app') body = body.replace('href="/app.css"', 'href="/app.css?plain"');
       if (path === '/app.css') {

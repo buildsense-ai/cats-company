@@ -222,9 +222,7 @@
   function screenshotRisks() {
     var warnings = new Set();
     var nodes = Array.from(document.querySelectorAll('*'));
-    // The renderer now clones open shadow roots. Count those nodes too.
-    // Preserved roots are masked as a whole; flattened clones use ordinary
-    // control/subtree masking. Stop at the same 10,000-node budget.
+    // Count open shadow roots within the same 10,000-node budget.
     for (var i = 0; i < nodes.length; i++) {
       if (nodes.length > 10000) throw new Error('page-too-large');
       if (nodes[i].shadowRoot) {
@@ -270,32 +268,86 @@
     return Array.from(warnings);
   }
 
-  function maskScreenshotClone(clone) {
-    // Snapshot every box BEFORE mutating the clone. Keep subtree content in
-    // its layout (never textContent=''): auto-height blocks/textarea must not
-    // collapse and move the selected target. html2canvas skips opacity-zero
-    // roots entirely, including nested media and pseudo-elements.
-    var nodes = Array.from(clone.querySelectorAll('*'));
-    var masks = nodes.filter(function (node) {
-      // A cloned shadow host hides the whole boundary, including sensitive
-      // controls that document.querySelectorAll cannot see.
-      return node.shadowRoot || isSensitiveSubtreeRoot(node) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName);
-    }).map(function (node) { return { node: node, rect: node.getBoundingClientRect() }; });
-    nodes.forEach(function (node) { if (runtimeOverlay(node)) node.remove(); });
-    masks.forEach(function (entry) {
-      var node = entry.node;
-      if ('value' in node) node.value = '';
-      node.removeAttribute('value'); node.removeAttribute('placeholder');
-      if (entry.rect.width > 0 && entry.rect.height > 0) {
-        node.style.setProperty('box-sizing', 'border-box', 'important');
-        node.style.setProperty('width', entry.rect.width + 'px', 'important');
-        node.style.setProperty('height', entry.rect.height + 'px', 'important');
-        node.style.setProperty('min-width', entry.rect.width + 'px', 'important');
-        node.style.setProperty('max-width', entry.rect.width + 'px', 'important');
-        node.style.setProperty('min-height', entry.rect.height + 'px', 'important');
-        node.style.setProperty('max-height', entry.rect.height + 'px', 'important');
+  function screenshotAnchorShape(node, selector) {
+    // Removing an ignored sibling can reindex :nth-of-type() even if both
+    // candidates have the same tag and box. Check each positional segment.
+    var shape = [];
+    for (var segment of selector.split(' > ').reverse()) {
+      if (!segment.includes(':nth-of-type(')) break;
+      node = node.parentElement;
+      if (!node) return null;
+      shape.push(Array.from(node.children, child => child.tagName)
+        .filter(tag => tag !== 'HTML2CANVASPSEUDOELEMENT').join('|'));
+    }
+    return shape.join('/');
+  }
+
+  function screenshotShadowBoundaries() {
+    // Mask the outermost host, which also covers nested and slotted roots.
+    return Array.from(document.querySelectorAll('*')).filter(function (node) {
+      if (!node.shadowRoot) return false;
+      for (var parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (parent.shadowRoot) return false;
       }
-      node.style.setProperty('overflow', 'hidden', 'important');
+      return true;
+    }).map(function (host) {
+      var anchors = [];
+      for (var node = host; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+        var selector = selectorFor(node);
+        if (selector && document.querySelectorAll(selector).length === 1) {
+          anchors.push({ selector: selector, tag: node.tagName, rect: node.getBoundingClientRect(),
+            shape: screenshotAnchorShape(node, selector) });
+        }
+      }
+      return anchors;
+    });
+  }
+
+  function maskScreenshotClone(clone, shadowBoundaries) {
+    // Hide paint without changing a subtree's dimensions or overflow.
+    // html2canvas skips opacity-zero roots, including media and pseudo-elements.
+    var nodes = Array.from(clone.querySelectorAll('*'));
+    var masks = new Set();
+    var controls = new Map();
+    nodes.forEach(function (node) {
+      var isControl = ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName);
+      if (node.shadowRoot || isSensitiveSubtreeRoot(node) || isControl) masks.add(node);
+      if (isControl) {
+        // Scrubbing values may change an intrinsically sized control.
+        // Capture its layout size before scrubbing, in CSS coordinates.
+        var style = node.ownerDocument.defaultView.getComputedStyle(node);
+        controls.set(node, { width: style.width, height: style.height, boxSizing: style.boxSizing });
+      }
+    });
+    shadowBoundaries.forEach(function (anchors) {
+      // A custom host can be replaced or lose its selector during cloning.
+      // Fall back to a matching ancestor rather than expose a flattened root.
+      for (var anchor of anchors) {
+        var matches = clone.querySelectorAll(anchor.selector);
+        if (matches.length !== 1 || matches[0].tagName !== anchor.tag) continue;
+        if (anchor.shape === null || screenshotAnchorShape(matches[0], anchor.selector) !== anchor.shape) continue;
+        var rect = matches[0].getBoundingClientRect();
+        if (!['left', 'top', 'width', 'height'].every(key => Math.abs(rect[key] - anchor.rect[key]) <= 1)) continue;
+        masks.add(matches[0]);
+        return;
+      }
+      throw new Error('capture-failed'); // Never encode an unverified shadow boundary.
+    });
+    nodes.forEach(function (node) { if (runtimeOverlay(node)) node.remove(); });
+    masks.forEach(function (node) {
+      var size = controls.get(node);
+      if (size) {
+        node.value = '';
+        node.removeAttribute('value');
+        node.removeAttribute('placeholder');
+        if (size.boxSizing) node.style.setProperty('box-sizing', size.boxSizing, 'important');
+        for (var axis of ['width', 'height']) {
+          if (!size[axis].endsWith('px') || parseFloat(size[axis]) <= 0) continue;
+          node.style.setProperty(axis, size[axis], 'important');
+          node.style.setProperty('min-' + axis, size[axis], 'important');
+          node.style.setProperty('max-' + axis, size[axis], 'important');
+        }
+      }
       node.style.setProperty('opacity', '0', 'important');
       node.style.setProperty('visibility', 'hidden', 'important');
       node.style.setProperty('background-image', 'none', 'important');
@@ -537,31 +589,91 @@
     return clean;
   }
 
-  // elementTextSnippet collects the element's visible text while pruning
-  // every sensitive subtree along the way. textContent alone would include
-  // descendants like a hidden <span data-catsco-annotation-sensitive>, so
-  // the walk skips each sensitive subtree entirely (its text and anything
-  // nested inside it). deep=false keeps only direct text nodes: nested
-  // element text belongs to its own descriptor. The node budget fails
-  // closed the same way the text-selection coverage check does.
+  // These styles can suppress the entire subtree. Treat explicit clipping
+  // conservatively: a text range's layout rect does not account for a clip.
+  function hidesSnippetSubtree(element, style) {
+    return element.hasAttribute('hidden') || style.display === 'none' || style.opacity === '0'
+      || style.contentVisibility === 'hidden' || (style.clip && style.clip !== 'auto')
+      || (style.clipPath && style.clipPath !== 'none');
+  }
+
+  function hasTransformedSnippetCoordinates(style) {
+    return [style.transform, style.scale, style.rotate, style.perspective, style.offsetPath]
+      .some(value => value && value !== 'none')
+      || (style.zoom && !['1', '100%', 'normal'].includes(style.zoom));
+  }
+
+  function snippetClip(element, style, clip, transformed) {
+    if (style.display === 'contents') return clip;
+    var clipX = ['hidden', 'clip', 'scroll', 'auto'].includes(style.overflowX || style.overflow);
+    var clipY = ['hidden', 'clip', 'scroll', 'auto'].includes(style.overflowY || style.overflow);
+    if (!clipX && !clipY) return clip;
+    // Client dimensions are untransformed. When an overflow box or one of
+    // its ancestors transforms, omit its text instead of guessing the clip.
+    if (transformed) return null;
+    var bounds = element.getBoundingClientRect();
+    var left = bounds.left + element.clientLeft;
+    var top = bounds.top + element.clientTop;
+    return {
+      left: clipX ? Math.max(clip.left, left) : clip.left,
+      right: clipX ? Math.min(clip.right, left + element.clientWidth) : clip.right,
+      top: clipY ? Math.max(clip.top, top) : clip.top,
+      bottom: clipY ? Math.min(clip.bottom, top + element.clientHeight) : clip.bottom,
+    };
+  }
+
+  // Read rendered DOM text while keeping sensitive subtrees out of both the
+  // label and neighbouring context. deep=false reads only direct text.
   var TEXT_WALK_BUDGET = 500;
   function elementTextSnippet(element, max, deep) {
-    if (!element || !element.childNodes) return '';
+    if (!element?.isConnected || isSensitiveSubtreeRoot(element)) return '';
+    var range = element.ownerDocument.createRange();
+    if (typeof range.getClientRects !== 'function') return '';
     var text = '';
     var budget = TEXT_WALK_BUDGET;
-    function walk(node) {
+    var clip = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+    var ancestors = [];
+    for (var ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      if (--budget <= 0) return '';
+      ancestors.push(ancestor);
+    }
+    var transformed = false;
+    while (ancestors.length) {
+      var ancestor = ancestors.pop();
+      var ancestorStyle = window.getComputedStyle(ancestor);
+      if (hidesSnippetSubtree(ancestor, ancestorStyle)) return '';
+      transformed = transformed || hasTransformedSnippetCoordinates(ancestorStyle);
+      clip = snippetClip(ancestor, ancestorStyle, clip, transformed);
+      if (!clip) return '';
+    }
+    function walk(node, parentClip, transformed) {
+      var style = window.getComputedStyle(node);
+      if (hidesSnippetSubtree(node, style)) return;
+      transformed = transformed || hasTransformedSnippetCoordinates(style);
+      var textClip = snippetClip(node, style, parentClip, transformed);
+      if (!textClip || textClip.left >= textClip.right || textClip.top >= textClip.bottom) return;
+      // Descendants may explicitly override inherited visibility.
+      var visible = style.visibility !== 'hidden' && style.visibility !== 'collapse';
       for (var child = node.firstChild; child && budget > 0 && text.length <= max; child = child.nextSibling) {
         budget -= 1;
-        if (child.nodeType === 3) {
-          text += (text ? ' ' : '') + (child.textContent || '');
-          continue;
+        if (child.nodeType === 3 && visible && child.data.trim()) {
+          range.selectNodeContents(child);
+          var rects = Array.from(range.getClientRects());
+          // A range may span several lines. Only quote the node if all of
+          // its text fits; intersection alone can leak a clipped suffix.
+          if (rects.length && rects.every(rect => (
+            rect.width > 0 && rect.height > 0
+            && rect.left >= textClip.left && rect.left + rect.width <= textClip.right
+            && rect.top >= textClip.top && rect.top + rect.height <= textClip.bottom
+          ))) {
+            text += (text ? ' ' : '') + child.data;
+          }
+        } else if (deep && child.nodeType === 1 && !isSensitiveSubtreeRoot(child)) {
+          walk(child, textClip, transformed);
         }
-        if (child.nodeType !== 1) continue;
-        if (isSensitiveSubtreeRoot(child)) continue; // prune the whole subtree
-        if (deep) walk(child);
       }
     }
-    walk(element);
+    walk(element, clip, transformed);
     return clippedSnippet(text, max);
   }
 
@@ -1075,12 +1187,13 @@
         // The verified bundle is called directly; the application global is
         // irrelevant here (and may be absent, which is the normal case).
         if (typeof renderer !== 'function') throw new Error('renderer-unavailable');
+        var shadowBoundaries = screenshotShadowBoundaries();
         return renderer(document.documentElement, {
           x: env.scrollX, y: env.scrollY, width: env.width, height: env.height,
           windowWidth: env.width, windowHeight: env.height, scrollX: env.scrollX, scrollY: env.scrollY,
           scale: scale, backgroundColor: '#ffffff', allowTaint: false, useCORS: false,
           logging: false, imageTimeout: 5000, removeContainer: true,
-          ignoreElements: runtimeOverlay, onclone: maskScreenshotClone,
+          ignoreElements: runtimeOverlay, onclone: function (clone) { maskScreenshotClone(clone, shadowBoundaries); },
         });
       }).then(function (bitmap) {
         if (!current()) throw new Error('stale-document');
