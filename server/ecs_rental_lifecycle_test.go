@@ -776,3 +776,23 @@ func TestECSRentalKeepsPrivateMachineUnverifiedWithoutAnAddress(t *testing.T) {
 		t.Fatalf("a private machine without an address must wait: state=%s probed=%t", m.State, probed)
 	}
 }
+
+func TestRentalSSHProbeDetailMasksAddresses(t *testing.T) {
+	probeErr := errors.New("dial tcp 192.168.3.77:22: connect: no route to host")
+	detail := rentalSSHProbeDetail(probeErr)
+	if strings.Contains(detail, "192.168.3.77") || !strings.Contains(detail, "<addr>") {
+		t.Fatalf("probe detail leaked an address: %q", detail)
+	}
+	if category := rentalSSHProbeCategory(probeErr); category != "no_route" {
+		t.Fatalf("unexpected category %q", category)
+	}
+	if category := rentalSSHProbeCategory(errors.New("ssh: rejected: administratively prohibited (open failed)")); category != "forwarding_blocked" {
+		t.Fatalf("unexpected forwarding category %q", category)
+	}
+	if category := rentalSSHProbeCategory(errors.New("knownhosts: key is unknown")); category != "host_key" {
+		t.Fatalf("unexpected host key category %q", category)
+	}
+	if empty := rentalSSHProbeDetail(nil); empty != "" {
+		t.Fatalf("nil error produced a detail: %q", empty)
+	}
+}
