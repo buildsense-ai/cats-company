@@ -1063,6 +1063,10 @@ function TinodeWebApp({ location }) {
     if (!user?.uid) return undefined;
     let cancelled = false;
     const refresh = async () => {
+      // Focus and cross-tab data changes also arrive while the tab is hidden.
+      // Nothing on screen consumes the answer then, and the visibility handler
+      // refreshes once on return, so skip the pair of requests here.
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const [usageResult, configResult] = await Promise.allSettled([api.getRelayUsage(), api.getRelayConfig()]);
       if (cancelled) return;
       const usage = usageResult.status === 'fulfilled' ? usageResult.value?.summary : null;
