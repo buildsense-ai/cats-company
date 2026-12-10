@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,9 @@ type Image struct {
 	Name      string `json:"name"`
 	Type      int    `json:"type"`
 	MinDiskGB int    `json:"min_disk_gb,omitempty"`
+	// CPUType is the architecture the image boots. Empty means x86, which is
+	// what every image configured so far runs.
+	CPUType string `json:"cpu_type,omitempty"`
 }
 
 type DiskLimit struct {
@@ -29,12 +33,16 @@ type DiskLimit struct {
 }
 
 type Flavor struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	VCPU         int    `json:"vcpu"`
-	RAMGB        int    `json:"ram_gb"`
-	GPUCount     int    `json:"gpu_count,omitempty"`
-	GPUType      string `json:"gpu_type,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	VCPU     int    `json:"vcpu"`
+	RAMGB    int    `json:"ram_gb"`
+	GPUCount int    `json:"gpu_count,omitempty"`
+	GPUType  string `json:"gpu_type,omitempty"`
+	// CPUInfo is the provider's architecture label (x86, Hygon, ARM, ...).
+	// Exposing it lets a caller pick a flavor the configured image can boot.
+	CPUInfo      string `json:"cpu_info,omitempty"`
+	Series       string `json:"series,omitempty"`
 	MaxDataDisks int    `json:"max_data_disks"`
 }
 
@@ -190,6 +198,8 @@ func (c *Client) refreshCatalog(ctx context.Context) (Catalog, error) {
 			GPUCount  int      `json:"gpuCount"`
 			GPUType   string   `json:"gpuType"`
 			DiskCount int      `json:"diskCount"`
+			CPUInfo   string   `json:"cpuInfo"`
+			Series    string   `json:"flavorSeriesName"`
 		} `json:"flavorList"`
 	}
 	if err := c.call(ctx, "ecs", "ListEcsFlavor", &result, "--regionID", c.cfg.RegionID, "--azName", c.cfg.AZName); err != nil {
@@ -206,6 +216,7 @@ func (c *Client) refreshCatalog(ctx context.Context) (Catalog, error) {
 			continue
 		}
 		catalog.Flavors = append(catalog.Flavors, Flavor{ID: f.ID, Name: f.Name, VCPU: f.VCPU, RAMGB: f.RAMGB,
+			CPUInfo: f.CPUInfo, Series: f.Series,
 			GPUCount: f.GPUCount, GPUType: f.GPUType, MaxDataDisks: max(0, min(f.DiskCount, c.cfg.MaxDataDisks))})
 	}
 	if len(catalog.Flavors) == 0 {
@@ -306,10 +317,43 @@ func (c *Client) validateSpec(ctx context.Context, spec Spec) (Flavor, Image, er
 	}
 	for _, f := range catalog.Flavors {
 		if f.Name == spec.FlavorName && len(spec.DataDisks) <= f.MaxDataDisks {
+			if !cpuArchMatches(f.CPUInfo, image.CPUType) {
+				return f, image, fmt.Errorf("%w: flavor=%s cpu=%s image_cpu=%s",
+					ErrArchitectureMismatch, f.Name, firstNonempty(f.CPUInfo, "x86"), firstNonempty(image.CPUType, "x86"))
+			}
 			return f, image, nil
 		}
 	}
 	return flavor, image, errors.New("ctyun rental flavor is unavailable for the requested disks")
+}
+
+// ErrArchitectureMismatch reports a flavor whose CPU architecture the selected
+// image cannot boot. The provider only rejects this at create time, which used
+// to burn the whole delivery window.
+var ErrArchitectureMismatch = errors.New("ctyun rental flavor architecture does not match the image")
+
+// cpuArch folds the provider's labels into x86, arm or hygon. An empty label
+// means x86: that is what the configured images run today.
+func cpuArch(label string) string {
+	normalized := strings.ToLower(strings.TrimSpace(label))
+	switch {
+	case normalized == "":
+		return "x86"
+	case strings.Contains(normalized, "hygon"), strings.Contains(normalized, "海光"):
+		return "hygon"
+	case strings.Contains(normalized, "arm"), strings.Contains(normalized, "aarch64"),
+		strings.Contains(normalized, "鲲鹏"), strings.Contains(normalized, "kunpeng"):
+		return "arm"
+	case strings.Contains(normalized, "x86"), strings.Contains(normalized, "intel"),
+		strings.Contains(normalized, "amd"), strings.Contains(normalized, "amd64"):
+		return "x86"
+	default:
+		return normalized
+	}
+}
+
+func cpuArchMatches(flavorCPU, imageCPU string) bool {
+	return cpuArch(flavorCPU) == cpuArch(imageCPU)
 }
 
 func diskWithin(limits []DiskLimit, diskType string, size int) bool {
