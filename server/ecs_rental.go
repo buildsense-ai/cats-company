@@ -331,6 +331,9 @@ func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request
 	for i, spec := range request.Machines {
 		price, err := h.cloud.Quote(ctx, spec.Spec)
 		if err != nil {
+			if errors.Is(err, ctyunrental.ErrArchitectureMismatch) {
+				return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] 的规格 CPU 架构与当前镜像不匹配（镜像只支持 x86），请选 cpu_info 为 x86 的规格", i)
+			}
 			return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] 规格或价格当前不可用", i)
 		}
 		// Include the full approved term, grace and setup window in the maximum.
