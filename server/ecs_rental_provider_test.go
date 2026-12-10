@@ -53,3 +53,48 @@ func TestECSRentalMachineProviderSurvivesTheDocument(t *testing.T) {
 		t.Fatalf("legacy provider = %q, want empty", legacy.Provider)
 	}
 }
+
+func TestECSRentalBackendForNeverFallsBack(t *testing.T) {
+	primary := &ecsLifecycleCloud{}
+	secondary := &ecsLifecycleCloud{}
+	h := &ECSRentalHandler{
+		cloud:  primary,
+		clouds: map[string]ecsCloud{"ctyun": primary, "aliyun": secondary},
+	}
+	if got, err := h.backendFor(""); err != nil || got != primary {
+		t.Fatalf("backendFor(\"\") = %p, %v; want the default backend", got, err)
+	}
+	if got, err := h.backendFor(" aliyun "); err != nil || got != secondary {
+		t.Fatalf("backendFor(\" aliyun \") = %p, %v; want the aliyun backend", got, err)
+	}
+	// Unlike cloudFor, a caller that names another cloud must not silently
+	// land on ctyun: it would create the machine on the wrong provider.
+	if _, err := h.backendFor("gpu"); err == nil {
+		t.Fatal("backendFor(\"gpu\") returned no error, want a rejection")
+	}
+}
+
+func TestECSRentalSpecProviderSurvivesTheRequest(t *testing.T) {
+	var spec ecsRentalMachineSpec
+	raw := `{"flavor":"ecs.gn7i-c8g1.2xlarge","provider":"aliyun","duration_seconds":900}`
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.Provider != "aliyun" {
+		t.Fatalf("provider = %q, want aliyun", spec.Provider)
+	}
+	if spec.Spec.FlavorName != "ecs.gn7i-c8g1.2xlarge" {
+		t.Fatalf("flavor = %q", spec.Spec.FlavorName)
+	}
+	if spec.DurationSeconds != 900 {
+		t.Fatalf("duration = %d", spec.DurationSeconds)
+	}
+	// A request without a provider keeps the historical behaviour.
+	var legacy ecsRentalMachineSpec
+	if err := json.Unmarshal([]byte(`{"flavor":"s8e.large.2","duration_seconds":600}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Provider != "" {
+		t.Fatalf("legacy provider = %q, want empty", legacy.Provider)
+	}
+}

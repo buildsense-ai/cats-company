@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/openchat/openchat/server/internal/aliyunrental"
 	"github.com/openchat/openchat/server/internal/ctyunrental"
 	"github.com/openchat/openchat/server/store"
 	"golang.org/x/crypto/ssh"
@@ -93,6 +94,20 @@ func (h *ECSRentalHandler) cloudFor(provider string) ecsCloud {
 	return h.cloud
 }
 
+// backendFor resolves a provider named by a caller. Unlike cloudFor it never
+// falls back to the default backend: a request that asks for another cloud
+// must either reach that cloud or fail, never silently land on ctyun.
+func (h *ECSRentalHandler) backendFor(provider string) (ecsCloud, error) {
+	name := strings.TrimSpace(provider)
+	if name == "" {
+		return h.cloud, nil
+	}
+	if backend, ok := h.clouds[name]; ok {
+		return backend, nil
+	}
+	return nil, fmt.Errorf("未知的 provider %q", name)
+}
+
 func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, error) {
 	path := strings.TrimSpace(os.Getenv("CATSCOMPANY_ECS_RENTAL_CONFIG_FILE"))
 	if path == "" {
@@ -140,10 +155,31 @@ func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, err
 		return nil, err
 	}
 	backends := map[string]ecsCloud{"ctyun": client}
-	for name := range cfg.Providers {
-		// Only ctyun has an implementation so far. A configuration that names
-		// another backend must fail at startup instead of routing to nothing.
-		if name != "ctyun" {
+	for name, raw := range cfg.Providers {
+		switch name {
+		case "ctyun":
+			// The default backend is always registered, so this entry only
+			// documents intent.
+		case "aliyun":
+			var aliyunCfg aliyunrental.Config
+			if len(raw) != 0 {
+				if err := json.Unmarshal(raw, &aliyunCfg); err != nil {
+					return nil, fmt.Errorf("ECS rental provider %q: %w", name, err)
+				}
+			}
+			ak := strings.TrimSpace(os.Getenv("ALIYUN_ACCESS_KEY_ID"))
+			sk := strings.TrimSpace(os.Getenv("ALIYUN_ACCESS_KEY_SECRET"))
+			if ak == "" || sk == "" {
+				return nil, errors.New("ECS rental provider \"aliyun\" requires ALIYUN_ACCESS_KEY_ID and ALIYUN_ACCESS_KEY_SECRET")
+			}
+			backend, err := aliyunrental.New(aliyunCfg, ak, sk)
+			if err != nil {
+				return nil, fmt.Errorf("ECS rental provider %q: %w", name, err)
+			}
+			backends[name] = backend
+		default:
+			// A configuration that names an unimplemented backend must fail at
+			// startup instead of routing to nothing.
 			return nil, fmt.Errorf("ECS rental provider %q is not supported", name)
 		}
 	}
@@ -161,8 +197,11 @@ type ecsRentalRequest struct {
 
 type ecsRentalMachineSpec struct {
 	ctyunrental.Spec
-	DurationSeconds int   `json:"duration_seconds"`
-	EgressBudgetGB  int64 `json:"egress_budget_gb"`
+	// Provider selects the backend for this machine. Empty means the default
+	// backend, which keeps every existing caller on ctyun.
+	Provider        string `json:"provider,omitempty"`
+	DurationSeconds int    `json:"duration_seconds"`
+	EgressBudgetGB  int64  `json:"egress_budget_gb"`
 	// RemindBeforeSeconds asks the platform to wake the renter this many
 	// seconds before the approved term ends, so a long task can save its
 	// results or renew instead of being cut off silently.
@@ -219,6 +258,7 @@ type ecsRentalDocument struct {
 }
 
 type ecsRentalArgs struct {
+	Provider          string          `json:"provider,omitempty"`
 	Action            string          `json:"action"`
 	Rental            json.RawMessage `json:"rental"`
 	QuoteID           string          `json:"quote_id"`
@@ -254,7 +294,11 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	now := time.Now().UTC()
 	switch args.Action {
 	case "catalog":
-		catalog, err := h.cloud.Catalog(ctx)
+		backend, err := h.backendFor(args.Provider)
+		if err != nil {
+			return serviceToolError(err.Error()), nil, nil
+		}
+		catalog, err := backend.Catalog(ctx)
 		if err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
 		}
@@ -365,7 +409,11 @@ func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request
 	}
 	rental = store.ECSRental{ID: "ecs_" + id, UID: uid, NotifyBotUID: botUID, MachineCount: len(request.Machines), State: store.ECSRentalQuoted}
 	for i, spec := range request.Machines {
-		price, err := h.cloud.Quote(ctx, spec.Spec)
+		backend, err := h.backendFor(spec.Provider)
+		if err != nil {
+			return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] %w", i, err)
+		}
+		price, err := backend.Quote(ctx, spec.Spec)
 		if err != nil {
 			if errors.Is(err, ctyunrental.ErrArchitectureMismatch) {
 				return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] 的规格 CPU 架构与当前镜像不匹配（镜像只支持 x86），请选 cpu_info 为 x86 的规格", i)
@@ -391,7 +439,8 @@ func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request
 		if err != nil {
 			return rental, doc, errors.New("compute_rental_unavailable")
 		}
-		doc.Machines = append(doc.Machines, ecsRentalMachine{Spec: spec, Price: price, MaxUnits: compute + traffic, Name: name, CreateToken: createToken, ReleaseToken: releaseToken, State: "planned"})
+		provider := strings.TrimSpace(spec.Provider)
+		doc.Machines = append(doc.Machines, ecsRentalMachine{Spec: spec, Price: price, MaxUnits: compute + traffic, Name: name, Provider: provider, CreateToken: createToken, ReleaseToken: releaseToken, State: "planned"})
 		rental.MaxUnits += compute + traffic
 	}
 	rental.CreatedAt = now.Add(time.Since(started))
