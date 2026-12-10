@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"math/big"
 	"os"
@@ -658,6 +659,10 @@ func (h *ECSRentalHandler) adjustTerm(ctx context.Context, r store.ECSRental, do
 	case errors.Is(err, store.ErrModelCreditInsufficient):
 		return serviceToolError("compute_credit_insufficient"), nil, nil
 	case err != nil:
+		// The store wraps database and credit errors; keep the detail in the
+		// operator log and hand the agent a stable code it can act on.
+		log.Printf("ECS rental adjust failed: quote_id=%s machine_index=%d action=%s delta_seconds=%d delta_units=%d err=%s",
+			r.ID, index, args.Action, delta, units, rentalAdjustErrorText(err))
 		return serviceToolError("compute_rental_unavailable"), nil, nil
 	}
 	var updated ecsRentalDocument
@@ -669,4 +674,19 @@ func (h *ECSRentalHandler) adjustTerm(ctx context.Context, r store.ECSRental, do
 		return computeTaskResult(view, fmt.Sprintf("第 %d 台云主机延长 %d 秒，追加预占 %s 积分，新到期时间 %s。", index+1, delta, computeCreditText(units), updated.Machines[index].DueAt.Format(time.RFC3339)))
 	}
 	return computeTaskResult(view, fmt.Sprintf("第 %d 台云主机缩短到剩余 %d 秒，新到期时间 %s；未使用的预占会在结算时退回。", index+1, args.RemainingSeconds, updated.Machines[index].DueAt.Format(time.RFC3339)))
+}
+
+// rentalAdjustErrorText keeps the operator log useful without leaking a DSN or
+// another credential that a driver error may embed, and bounds the line length.
+func rentalAdjustErrorText(err error) string {
+	text := err.Error()
+	if start := strings.Index(text, "://"); start >= 0 {
+		if offset := strings.Index(text[start+3:], "@"); offset > 0 {
+			text = text[:start+3] + "***@" + text[start+3+offset+1:]
+		}
+	}
+	if len(text) > 300 {
+		text = text[:300] + "..."
+	}
+	return text
 }
