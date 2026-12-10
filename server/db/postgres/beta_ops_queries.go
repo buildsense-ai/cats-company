@@ -361,9 +361,11 @@ covered_days AS MATERIALIZED (
     UNION ALL
     SELECT day, plan_id, kind, paid_fen, refund_fen, payers, first_payers, repeat_payers FROM daily_orders WHERE kind = 'plan'
 ), code_totals AS (
-    SELECT code_id, count(*) FILTER (WHERE activated_at >= p.start_at) AS redemptions,
-           min(activated_at) AS first_activated_at
-    FROM redemptions CROSS JOIN params p GROUP BY code_id
+    SELECT code_id, count(*) FILTER (WHERE r.activated_at >= p.start_at) AS redemptions,
+           min(r.activated_at) AS first_activated_at,
+           -- 核销人 uid 列表：本周期内激活该码的用户，运营排查「谁用了这个码」时不用再逐个点开。
+           string_agg(DISTINCT r.uid::text, '、' ORDER BY r.uid::text) FILTER (WHERE r.activated_at >= p.start_at) AS redeemer_uids
+    FROM redemptions r CROSS JOIN params p GROUP BY code_id
 ), code_in_window AS (
     SELECT c.code_id FROM codes c CROSS JOIN params p WHERE c.created_at >= p.start_at AND c.created_at < p.as_of
     UNION SELECT code_id FROM code_totals WHERE redemptions > 0
@@ -398,7 +400,7 @@ covered_days AS MATERIALIZED (
     SELECT 'invites', c.channel || ':' || c.code_id, '', jsonb_build_object(
         'code_id', c.code_id, 'code_label', '••••-' || left(c.code_id, 8), 'channel', c.channel,
         'issuer_uid', c.issuer_uid, 'created_at', c.created_at, 'first_activated_at', t.first_activated_at,
-        'redemptions', COALESCE(t.redemptions, 0))
+        'redemptions', COALESCE(t.redemptions, 0), 'redeemer_uids', COALESCE(t.redeemer_uids, ''))
     FROM code_in_window i JOIN codes c USING (code_id) LEFT JOIN code_totals t USING (code_id)
     UNION ALL
     SELECT 'redemptions', '0:' || to_char(r.activated_at, 'YYYY-MM-DD HH24:MI:SS.US') || ':' || r.uid || ':' || r.code_id || ':' || COALESCE(r.redemption_id::text, ''),
