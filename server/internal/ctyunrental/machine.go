@@ -16,60 +16,21 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/openchat/openchat/server/internal/rental"
 )
 
-type Order struct {
-	ID          string   `json:"id,omitempty"`
-	Number      string   `json:"number,omitempty"`
-	ResourceID  string   `json:"resource_id,omitempty"`
-	Status      string   `json:"status,omitempty"`
-	InstanceIDs []string `json:"instance_ids,omitempty"`
-}
+// The machine vocabulary is provider neutral; only creation and release are
+// vendor specific in this package.
+type (
+	Order   = rental.Order
+	Machine = rental.Machine
+	Disk    = rental.Disk
+)
 
-type Machine struct {
-	ID                 string    `json:"id,omitempty"`
-	Name               string    `json:"name,omitempty"`
-	Status             string    `json:"status,omitempty"`
-	IP                 string    `json:"ip,omitempty"`
-	ProjectID          string    `json:"project_id,omitempty"`
-	ResourceID         string    `json:"resource_id,omitempty"`
-	CreatedAt          time.Time `json:"created_at,omitzero"`
-	EIPID              string    `json:"eip_id,omitempty"`
-	EIPResourceID      string    `json:"eip_resource_id,omitempty"`
-	Disks              []Disk    `json:"disks,omitempty"`
-	NetworkCardIDs     []string  `json:"network_card_ids,omitempty"`
-	GoneAt             time.Time `json:"gone_at,omitzero"`
-	EIPGoneAt          time.Time `json:"eip_gone_at,omitzero"`
-	ReleaseRequestedAt time.Time `json:"release_requested_at,omitzero"`
-	Internal           bool      `json:"internal,omitempty"`
-	PrivateIP          string    `json:"private_ip,omitempty"`
-}
-
-type Disk struct {
-	ID         string    `json:"id"`
-	ResourceID string    `json:"resource_id,omitempty"`
-	Packaged   bool      `json:"packaged,omitempty"`
-	GoneAt     time.Time `json:"gone_at,omitzero"`
-	Type       string    `json:"type,omitempty"`
-	SizeGB     int       `json:"size_gb,omitempty"`
-	System     bool      `json:"system,omitempty"`
-}
-
-func (m Machine) HasAttachmentInventory(disks int) bool {
-	if m.ID == "" || len(m.Disks) != disks || (!m.Internal && m.EIPID == "") {
-		return false
-	}
-	seen := make(map[string]bool, disks)
-	for _, disk := range m.Disks {
-		if disk.ID == "" || seen[disk.ID] {
-			return false
-		}
-		seen[disk.ID] = true
-	}
-	return true
-}
-
-func (m Machine) HasBillingInventory(disks int) bool {
+// hasBillingInventory stays here: which attachments can be billed is a vendor
+// rule, not a rental rule.
+func hasBillingInventory(m Machine, disks int) bool {
 	if !m.HasAttachmentInventory(disks) {
 		return false
 	}
@@ -77,8 +38,9 @@ func (m Machine) HasBillingInventory(disks int) bool {
 	return ok
 }
 
-func (m Machine) MatchesDisks(spec Spec) bool {
-	if !m.HasBillingInventory(1 + len(spec.DataDisks)) {
+// MatchesDisks reports whether the machine carries exactly the requested disks.
+func MatchesDisks(m Machine, spec Spec) bool {
+	if !hasBillingInventory(m, 1+len(spec.DataDisks)) {
 		return false
 	}
 	remaining := make(map[DiskSpec]int, len(spec.DataDisks))

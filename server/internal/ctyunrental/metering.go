@@ -11,12 +11,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openchat/openchat/server/internal/rental"
 )
 
-type Bill struct {
-	Complete bool  `json:"complete"`
-	Units    int64 `json:"units"`
-}
+type (
+	Bill         = rental.Bill
+	TrafficUsage = rental.TrafficUsage
+)
 
 var billingZone = time.FixedZone("CST", 8*60*60)
 
@@ -326,11 +328,6 @@ func billTime(text string) time.Time {
 		}
 	}
 	return time.Time{}
-}
-
-type TrafficUsage struct {
-	Bytes   int64
-	Through time.Time
 }
 
 func (c *Client) Traffic(ctx context.Context, m Machine, from, to time.Time) (TrafficUsage, error) {
