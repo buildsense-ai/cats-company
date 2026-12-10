@@ -50,7 +50,7 @@ func (h *ECSRentalHandler) Run(ctx context.Context, pusher computeTaskReceiptPus
 	go deliverer.Start(5 * time.Second)
 	defer deliverer.Stop()
 	go h.refreshCatalog(ctx)
-	go h.expireStaleQuotes(ctx)
+	go h.deleteStaleQuotes(ctx)
 	for i := 0; i < 3; i++ {
 		go h.runRentalWorker(ctx, deliverer)
 	}
@@ -75,9 +75,9 @@ func (h *ECSRentalHandler) refreshCatalog(ctx context.Context) {
 	}
 }
 
-// expireStaleQuotes marks quotes that were never confirmed in time. They hold no
-// credits and cannot be confirmed once expired, so this only keeps listings clean.
-func (h *ECSRentalHandler) expireStaleQuotes(ctx context.Context) {
+// deleteStaleQuotes removes quotes that were never confirmed in time. They hold
+// no credits and can no longer be confirmed, so this only keeps listings clean.
+func (h *ECSRentalHandler) deleteStaleQuotes(ctx context.Context) {
 	ticker := time.NewTicker(ecsQuoteExpirySweep)
 	defer ticker.Stop()
 	for {
@@ -87,16 +87,16 @@ func (h *ECSRentalHandler) expireStaleQuotes(ctx context.Context) {
 		case <-ticker.C:
 		}
 		query, cancel := context.WithTimeout(ctx, ecsCloudTimeout)
-		expired, err := h.store.ExpireECSRentalQuotes(query, time.Now().UTC())
+		deleted, err := h.store.DeleteExpiredECSRentalQuotes(query, time.Now().UTC())
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
-				log.Printf("ECS rental quote expiry failed: %v", err)
+				log.Printf("ECS rental quote cleanup failed: %v", err)
 			}
 			continue
 		}
-		if expired > 0 {
-			log.Printf("ECS rental expired %d unconfirmed quotes", expired)
+		if deleted > 0 {
+			log.Printf("ECS rental removed %d unconfirmed quotes", deleted)
 		}
 	}
 }

@@ -265,7 +265,7 @@ func TestPostgresECSRentalAdjustAllowsUnclaimedRental(t *testing.T) {
 	}
 }
 
-func TestPostgresECSRentalExpiresOnlyStaleQuotes(t *testing.T) {
+func TestPostgresECSRentalRemovesOnlyStaleQuotes(t *testing.T) {
 	db := newComputeTaskTestAdapter(t)
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -282,22 +282,21 @@ func TestPostgresECSRentalExpiresOnlyStaleQuotes(t *testing.T) {
 		}
 	}
 
-	expired, err := db.ExpireECSRentalQuotes(ctx, now)
+	deleted, err := db.DeleteExpiredECSRentalQuotes(ctx, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if expired != 1 {
-		t.Fatalf("expired = %d, want 1", expired)
+	if deleted != 1 {
+		t.Fatalf("deleted = %d, want 1", deleted)
 	}
-	got, err := db.GetECSRental(ctx, uid, stale.ID)
-	if err != nil || got.State != store.ECSRentalExpired {
-		t.Fatalf("stale quote = %+v, %v", got, err)
+	if gone, err := db.GetECSRental(ctx, uid, stale.ID); err == nil && gone != nil {
+		t.Fatalf("stale quote was not removed: %+v", gone)
 	}
-	got, err = db.GetECSRental(ctx, uid, fresh.ID)
+	got, err := db.GetECSRental(ctx, uid, fresh.ID)
 	if err != nil || got.State != store.ECSRentalQuoted {
 		t.Fatalf("fresh quote = %+v, %v", got, err)
 	}
 	if _, err := db.ConfirmECSRental(ctx, uid, stale.ID, stale.MaxUnits, now); err == nil {
-		t.Fatal("an expired quote must not be confirmable")
+		t.Fatal("a removed quote must not be confirmable")
 	}
 }
