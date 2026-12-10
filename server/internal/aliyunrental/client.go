@@ -150,7 +150,7 @@ func (c *Client) call(ctx context.Context, action string, params map[string]stri
 		canonicalHeaders.WriteString("\n")
 	}
 	canonicalRequest := strings.Join([]string{
-		http.MethodPost,
+		http.MethodGet,
 		"/",
 		canonicalQuery(query),
 		canonicalHeaders.String(),
@@ -159,10 +159,12 @@ func (c *Client) call(ctx context.Context, action string, params map[string]stri
 	}, "\n")
 	signature := hex.EncodeToString(hmacSHA256(c.secretKey,
 		"ACS3-HMAC-SHA256\n"+sha256Hex(canonicalRequest)))
-	authorization := fmt.Sprintf("ACS3-HMAC-SHA256 Credential=%s/%s/%s/%s/aliyun_v4_request,SignedHeaders=%s,Signature=%s",
-		c.accessKey, timestamp[:10], c.cfg.RegionID, apiService, signed, signature)
+	// ACS3 carries only the access key id in Credential; the date, region and
+	// service live in the signed headers instead.
+	authorization := fmt.Sprintf("ACS3-HMAC-SHA256 Credential=%s,SignedHeaders=%s,Signature=%s",
+		c.accessKey, signed, signature)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(canonicalQuery(query)), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint(canonicalQuery(query)), nil)
 	if err != nil {
 		return err
 	}

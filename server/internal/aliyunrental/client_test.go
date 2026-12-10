@@ -44,8 +44,14 @@ func TestAliyunSignatureAndQueryEncoding(t *testing.T) {
 	if _, err := client.Catalog(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(seen.Get("Authorization"), "ACS3-HMAC-SHA256 Credential=ak-test/2026-12-10/cn-hangzhou/ecs/aliyun_v4_request") {
-		t.Fatalf("authorization = %q", seen.Get("Authorization"))
+	authorization := seen.Get("Authorization")
+	if !strings.HasPrefix(authorization, "ACS3-HMAC-SHA256 Credential=ak-test,SignedHeaders=") {
+		t.Fatalf("authorization = %q", authorization)
+	}
+	// The scope-path form (ak/date/region/service/aliyun_v4_request) is rejected
+	// by the live endpoint with InvalidAccessKeyId, so guard against it returning.
+	if strings.Contains(authorization, "aliyun_v4_request") {
+		t.Fatalf("authorization carries a credential scope path: %q", authorization)
 	}
 	for _, header := range []string{"X-Acs-Action", "X-Acs-Date", "X-Acs-Signature-Nonce", "X-Acs-Content-Sha256", "X-Acs-Version"} {
 		if seen.Get(header) == "" {
