@@ -37,10 +37,12 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 UNITS_PER_CREDIT = 1_000_000
 UNITS_PER_YUAN = 100_000_000
+# The provider numbers an on-demand cycle in Beijing time, like the platform does.
+BILLING_TZ = timezone(timedelta(hours=8))
 DEFAULT_CONTAINER = "catscompany_prod-server-1"
 DEFAULT_CLI = "ctyun-rental-cli"
 
@@ -96,7 +98,8 @@ def cycles_for(ready_at, released_at) -> list[str]:
     stamps = [s for s in (parse_stamp(ready_at), parse_stamp(released_at)) if s]
     if not stamps:
         return []
-    first, last = min(stamps), max(stamps)
+    first = min(stamps).astimezone(BILLING_TZ)
+    last = max(stamps).astimezone(BILLING_TZ)
     cycles = []
     year, month = first.year, first.month
     while (year, month) <= (last.year, last.month):

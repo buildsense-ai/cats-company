@@ -34,10 +34,13 @@ function sandbox({ rentalRow = RENTAL_ROW, billAmount = "0.24266667", consumeDat
   const row = consumeDate
     ? `{"payableAmount":"${billAmount}","consumeDate":"${consumeDate}"}`
     : "";
+  const callLog = path.join(root, "calls.log");
+  fs.writeFileSync(callLog, "");
   fs.writeFileSync(
     path.join(bin, "docker"),
     [
       "#!/usr/bin/env bash",
+      `printf '%s\\n' "$*" >> "${callLog}"`,
       // The provider publishes December usage in its January cycle.
       `case "$*" in`,
       `  *"--billingCycleId 202701"*"--resourceId res-1"*) printf '%s\\n' '{"returnObj":{"result":[${row}],"totalCount":1}}' ;;`,
@@ -49,7 +52,7 @@ function sandbox({ rentalRow = RENTAL_ROW, billAmount = "0.24266667", consumeDat
     { mode: 0o755 },
   );
 
-  return { root, bin };
+  return { root, bin, callLog };
 }
 
 function run(args, bin) {
@@ -119,4 +122,17 @@ test("ecs-bill-reconcile: refuses to run without a DSN", { skip }, () => {
   const out = spawnSync(pythonPath(), [scriptPath, "--json"], { env, encoding: "utf8", timeout: 120000 });
   assert.strictEqual(out.status, 2);
   assert.match(out.stderr || "", /OC_DB_DSN/);
+});
+
+test("ecs-bill-reconcile: picks billing cycles in Beijing time", { skip }, () => {
+  // 2026-12-31 23:30Z is 2027-01-01 07:30 in Beijing, so the provider books that
+  // usage in the January cycle, never in December.
+  const lateRow = ["ecs_late", "0", "s8e.large.2", "res-1", "24000000",
+    "2026-12-31T23:30:00Z", "2026-12-31T23:59:00Z"].join("\t");
+  const { bin, callLog } = sandbox({ rentalRow: lateRow, consumeDate: "" });
+  run(["--json"], bin);
+  const calls = fs.readFileSync(callLog, "utf8");
+  assert.match(calls, /--billingCycleId 202701/);
+  assert.match(calls, /--billingCycleId 202702/);
+  assert.doesNotMatch(calls, /--billingCycleId 202612/);
 });
