@@ -264,3 +264,40 @@ func TestPostgresECSRentalAdjustAllowsUnclaimedRental(t *testing.T) {
 		t.Fatalf("duration after extend = %d", decoded.Machines[0].Spec.DurationSeconds)
 	}
 }
+
+func TestPostgresECSRentalExpiresOnlyStaleQuotes(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	uid := createCreditTopupTestUser(t, db, "ecs-expire-quotes")
+	document := json.RawMessage(`{"machines":[{"state":"planned"}]}`)
+
+	stale := store.ECSRental{ID: "ecs_expire_stale", UID: uid, MaxUnits: 10_000_000, MachineCount: 1,
+		CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Minute), Document: document}
+	fresh := store.ECSRental{ID: "ecs_expire_fresh", UID: uid, MaxUnits: 10_000_000, MachineCount: 1,
+		CreatedAt: now, ExpiresAt: now.Add(time.Minute), Document: document}
+	for _, quote := range []store.ECSRental{stale, fresh} {
+		if err := db.CreateECSRentalQuote(ctx, quote); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	expired, err := db.ExpireECSRentalQuotes(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expired != 1 {
+		t.Fatalf("expired = %d, want 1", expired)
+	}
+	got, err := db.GetECSRental(ctx, uid, stale.ID)
+	if err != nil || got.State != store.ECSRentalExpired {
+		t.Fatalf("stale quote = %+v, %v", got, err)
+	}
+	got, err = db.GetECSRental(ctx, uid, fresh.ID)
+	if err != nil || got.State != store.ECSRentalQuoted {
+		t.Fatalf("fresh quote = %+v, %v", got, err)
+	}
+	if _, err := db.ConfirmECSRental(ctx, uid, stale.ID, stale.MaxUnits, now); err == nil {
+		t.Fatal("an expired quote must not be confirmable")
+	}
+}

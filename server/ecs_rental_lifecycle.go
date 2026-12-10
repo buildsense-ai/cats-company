@@ -36,6 +36,8 @@ const (
 	ecsUndeliveredSettleAfter = 6 * time.Hour
 	ecsReviewInterval         = 30 * time.Minute
 	ecsReleaseTrafficTimeout  = 4 * time.Second
+	// Abandoned quotes are swept so they stop showing up in rental listings.
+	ecsQuoteExpirySweep = 10 * time.Minute
 )
 
 // Run keeps confirmed rentals moving independently of MCP clients. Work is
@@ -48,6 +50,7 @@ func (h *ECSRentalHandler) Run(ctx context.Context, pusher computeTaskReceiptPus
 	go deliverer.Start(5 * time.Second)
 	defer deliverer.Stop()
 	go h.refreshCatalog(ctx)
+	go h.expireStaleQuotes(ctx)
 	for i := 0; i < 3; i++ {
 		go h.runRentalWorker(ctx, deliverer)
 	}
@@ -68,6 +71,32 @@ func (h *ECSRentalHandler) refreshCatalog(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+	}
+}
+
+// expireStaleQuotes marks quotes that were never confirmed in time. They hold no
+// credits and cannot be confirmed once expired, so this only keeps listings clean.
+func (h *ECSRentalHandler) expireStaleQuotes(ctx context.Context) {
+	ticker := time.NewTicker(ecsQuoteExpirySweep)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		query, cancel := context.WithTimeout(ctx, ecsCloudTimeout)
+		expired, err := h.store.ExpireECSRentalQuotes(query, time.Now().UTC())
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("ECS rental quote expiry failed: %v", err)
+			}
+			continue
+		}
+		if expired > 0 {
+			log.Printf("ECS rental expired %d unconfirmed quotes", expired)
 		}
 	}
 }
