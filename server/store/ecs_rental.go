@@ -14,9 +14,7 @@ const (
 	ECSRentalAwaitingBill = "awaiting_bill"
 	ECSRentalSettled      = "settled"
 	ECSRentalFailed       = "failed"
-	// ECSRentalExpired is a quote that was never confirmed before its deadline.
-	ECSRentalExpired     = "expired"
-	ECSRentalMaxMachines = 32
+	ECSRentalMaxMachines  = 32
 )
 
 // ECSRental is a quote and its worker checkpoint. Document is owned by the
@@ -40,7 +38,7 @@ type ECSRental struct {
 
 type ECSRentalStore interface {
 	CreateECSRentalQuote(ctx context.Context, r ECSRental) error
-	ExpireECSRentalQuotes(ctx context.Context, now time.Time) (int, error)
+	DeleteExpiredECSRentalQuotes(ctx context.Context, now time.Time) (int, error)
 	GetECSRental(ctx context.Context, uid int64, id string) (*ECSRental, error)
 	ConfirmECSRental(ctx context.Context, uid int64, id string, maxUnits int64, now time.Time) (*ECSRental, error)
 	RequestECSRentalRelease(ctx context.Context, uid int64, id string, index *int, now time.Time) (*ECSRental, error)
