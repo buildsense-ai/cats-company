@@ -14,67 +14,21 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openchat/openchat/server/internal/rental"
 )
 
-type Image struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Type      int    `json:"type"`
-	MinDiskGB int    `json:"min_disk_gb,omitempty"`
-	// CPUType is the architecture the image boots. Empty means x86, which is
-	// what every image configured so far runs.
-	CPUType string `json:"cpu_type,omitempty"`
-}
-
-type DiskLimit struct {
-	Type  string `json:"type"`
-	MinGB int    `json:"min_gb"`
-	MaxGB int    `json:"max_gb"`
-}
-
-type Flavor struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	VCPU     int    `json:"vcpu"`
-	RAMGB    int    `json:"ram_gb"`
-	GPUCount int    `json:"gpu_count,omitempty"`
-	GPUType  string `json:"gpu_type,omitempty"`
-	// CPUInfo is the provider's architecture label (x86, Hygon, ARM, ...).
-	// Exposing it lets a caller pick a flavor the configured image can boot.
-	CPUInfo      string `json:"cpu_info,omitempty"`
-	Series       string `json:"series,omitempty"`
-	MaxDataDisks int    `json:"max_data_disks"`
-}
-
-type Catalog struct {
-	RegionID     string      `json:"region_id"`
-	AZName       string      `json:"az_name"`
-	Flavors      []Flavor    `json:"flavors"`
-	Images       []Image     `json:"images"`
-	SystemDisks  []DiskLimit `json:"system_disks"`
-	DataDisks    []DiskLimit `json:"data_disks,omitempty"`
-	MaxDataDisks int         `json:"max_data_disks"`
-	RefreshedAt  time.Time   `json:"refreshed_at"`
-}
-
-type Spec struct {
-	FlavorName     string     `json:"flavor"`
-	ImageID        string     `json:"image_id"`
-	SystemDiskType string     `json:"disk_type"`
-	SystemDiskGB   int        `json:"disk_gib"`
-	DataDisks      []DiskSpec `json:"data_disks,omitempty"`
-	BandwidthMbps  int        `json:"bandwidth_mbps"`
-}
-
-type DiskSpec struct {
-	Type   string `json:"type"`
-	SizeGB int    `json:"gib"`
-}
-
-type Price struct {
-	HourlyUnits       int64 `json:"hourly_units"`
-	TrafficUnitsPerGB int64 `json:"traffic_units_per_gb"`
-}
+// The catalog vocabulary is provider neutral, so it lives in the rental package.
+// Only how a catalog is fetched stays vendor specific.
+type (
+	Image     = rental.Image
+	DiskLimit = rental.DiskLimit
+	Flavor    = rental.Flavor
+	Catalog   = rental.Catalog
+	Spec      = rental.Spec
+	DiskSpec  = rental.DiskSpec
+	Price     = rental.Price
+)
 
 type cachedPrice struct {
 	value   Price

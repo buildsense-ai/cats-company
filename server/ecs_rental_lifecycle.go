@@ -614,7 +614,7 @@ func (h *ECSRentalHandler) releaseRentalMachine(ctx context.Context, m *ecsRenta
 }
 
 func rentalAttachmentInventory(m ecsRentalMachine) bool {
-	return m.Cloud.MatchesDisks(m.Spec.Spec)
+	return ctyunrental.MatchesDisks(m.Cloud, m.Spec.Spec)
 }
 
 // Keep observations already verified for this instance across partial and
