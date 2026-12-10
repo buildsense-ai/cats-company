@@ -812,6 +812,7 @@ jobs:
           deploy/prod/ops/renew-worker.test.mjs
           deploy/prod/ops/status-worker.test.mjs deploy/prod/ops/worker-deployment-profile.test.mjs
           deploy/prod/ops/billing-worker.test.mjs
+          deploy/prod/ops/ecs-bill-reconcile.test.mjs
           deploy/prod/ops/artifact-gateway-route.test.mjs
 
       - name: Test worker artifact cache with Alpine BusyBox
