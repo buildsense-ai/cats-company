@@ -264,6 +264,9 @@ services:
       # CTYUN_AK/SK must be set in prod.env (server-side only, never commit).
       CTYUN_AK: "${CTYUN_AK:-}"
       CTYUN_SK: "${CTYUN_SK:-}"
+      # Aliyun credentials for the GPU provider, server-side only as well.
+      ALIYUN_ACCESS_KEY_ID: "${ALIYUN_ACCESS_KEY_ID:-}"
+      ALIYUN_ACCESS_KEY_SECRET: "${ALIYUN_ACCESS_KEY_SECRET:-}"
       CTYUN_WORKER_REGION_ID: "${CTYUN_WORKER_REGION_ID:-}"
       CTYUN_WORKER_PROJECT_ID: "${CTYUN_WORKER_PROJECT_ID:-0}"
       CTYUN_IMAGE_PROJECT_ID: "${CTYUN_IMAGE_PROJECT_ID:?CTYUN_IMAGE_PROJECT_ID is required}"
