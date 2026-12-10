@@ -53,23 +53,44 @@ type ecsAttachmentRecovery interface {
 }
 
 type ecsRentalConfig struct {
-	Cloud              ctyunrental.Config `json:"cloud"`
-	Accounts           []int64            `json:"accounts"`
-	AllAccounts        bool               `json:"all_accounts,omitempty"`
-	MaxMachines        int                `json:"max_machines"`
-	MaxDurationSeconds int                `json:"max_duration_seconds"`
-	GraceSeconds       int                `json:"grace_seconds"`
+	Cloud ctyunrental.Config `json:"cloud"`
+	// Providers registers additional compute backends by name. "ctyun" always
+	// resolves to Cloud, so an existing single-provider file keeps working and
+	// every rental written before the provider field stays on ctyun.
+	Providers          map[string]json.RawMessage `json:"providers,omitempty"`
+	Accounts           []int64                    `json:"accounts"`
+	AllAccounts        bool                       `json:"all_accounts,omitempty"`
+	MaxMachines        int                        `json:"max_machines"`
+	MaxDurationSeconds int                        `json:"max_duration_seconds"`
+	GraceSeconds       int                        `json:"grace_seconds"`
 }
 
 type ECSRentalHandler struct {
-	store    store.ECSRentalStore
+	store store.ECSRentalStore
+	// cloud is the default backend: catalog and quote always use it, and so does
+	// every machine whose provider field is empty.
 	cloud    ecsCloud
+	clouds   map[string]ecsCloud
 	codec    *botModelSecretCodec
 	cfg      ecsRentalConfig
 	sshReady func(context.Context, string, string, string) error
 	// commandRunner runs agent commands on a delivered rental. It stays nil in
 	// production and falls back to the bastion-aware SSH runner.
 	commandRunner rentalCommandRunner
+}
+
+// cloudFor resolves the backend that serves a machine's provider. An empty name
+// means the configured default, which is what every rental written before the
+// provider field uses.
+func (h *ECSRentalHandler) cloudFor(provider string) ecsCloud {
+	if provider == "" {
+		return h.cloud
+	}
+	if backend, ok := h.clouds[provider]; ok {
+		return backend
+	}
+	log.Printf("ECS rental unknown provider %q, using the default backend", provider)
+	return h.cloud
 }
 
 func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, error) {
@@ -118,7 +139,15 @@ func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, err
 	if err != nil {
 		return nil, err
 	}
-	return &ECSRentalHandler{store: st, cloud: client, codec: codec, cfg: cfg, sshReady: probeRentalSSH}, nil
+	backends := map[string]ecsCloud{"ctyun": client}
+	for name := range cfg.Providers {
+		// Only ctyun has an implementation so far. A configuration that names
+		// another backend must fail at startup instead of routing to nothing.
+		if name != "ctyun" {
+			return nil, fmt.Errorf("ECS rental provider %q is not supported", name)
+		}
+	}
+	return &ECSRentalHandler{store: st, cloud: client, clouds: backends, codec: codec, cfg: cfg, sshReady: probeRentalSSH}, nil
 }
 
 func (h *ECSRentalHandler) allowed(uid int64) bool {
@@ -141,37 +170,40 @@ type ecsRentalMachineSpec struct {
 }
 
 type ecsRentalMachine struct {
-	Spec             ecsRentalMachineSpec `json:"spec"`
-	Price            ctyunrental.Price    `json:"price"`
-	MaxUnits         int64                `json:"max_units"`
-	Name             string               `json:"name"`
-	CreateToken      string               `json:"create_token"`
-	ReleaseToken     string               `json:"release_token"`
-	Ciphertext       string               `json:"ciphertext,omitempty"`
-	State            string               `json:"state"`
-	Order            ctyunrental.Order    `json:"order"`
-	Cloud            ctyunrental.Machine  `json:"cloud"`
-	HostKey          string               `json:"host_key,omitempty"`
-	NextCheck        time.Time            `json:"next_check"`
-	StartedAt        time.Time            `json:"started_at"`
-	ReadyAt          time.Time            `json:"ready_at"`
-	DueAt            time.Time            `json:"due_at"`
-	HardDeadline     time.Time            `json:"hard_deadline"`
-	ReleasedAt       time.Time            `json:"released_at"`
-	CreateUncertain  bool                 `json:"create_uncertain,omitempty"`
-	CleanupNext      bool                 `json:"cleanup_next,omitempty"`
-	LastTrafficBytes int64                `json:"last_traffic_bytes,omitempty"`
-	TrafficThrough   time.Time            `json:"traffic_through,omitzero"`
-	TrafficVerified  bool                 `json:"traffic_verified,omitempty"`
-	Reminded         bool                 `json:"reminded,omitempty"`
-	EarlyReminded    bool                 `json:"early_reminded,omitempty"`
-	RemindAt         time.Time            `json:"remind_at,omitzero"`
-	Delivered        bool                 `json:"delivered,omitempty"`
-	Billed           bool                 `json:"billed,omitempty"`
-	ChargedUnits     int64                `json:"charged_units,omitempty"`
-	Problem          string               `json:"problem,omitempty"`
-	ReviewSince      time.Time            `json:"review_since,omitzero"`
-	ReviewReason     string               `json:"review_reason,omitempty"`
+	Spec     ecsRentalMachineSpec `json:"spec"`
+	Price    ctyunrental.Price    `json:"price"`
+	MaxUnits int64                `json:"max_units"`
+	Name     string               `json:"name"`
+	// Provider selects the compute backend. Empty means the configured default,
+	// which keeps every rental written before this field on the ctyun client.
+	Provider         string              `json:"provider,omitempty"`
+	CreateToken      string              `json:"create_token"`
+	ReleaseToken     string              `json:"release_token"`
+	Ciphertext       string              `json:"ciphertext,omitempty"`
+	State            string              `json:"state"`
+	Order            ctyunrental.Order   `json:"order"`
+	Cloud            ctyunrental.Machine `json:"cloud"`
+	HostKey          string              `json:"host_key,omitempty"`
+	NextCheck        time.Time           `json:"next_check"`
+	StartedAt        time.Time           `json:"started_at"`
+	ReadyAt          time.Time           `json:"ready_at"`
+	DueAt            time.Time           `json:"due_at"`
+	HardDeadline     time.Time           `json:"hard_deadline"`
+	ReleasedAt       time.Time           `json:"released_at"`
+	CreateUncertain  bool                `json:"create_uncertain,omitempty"`
+	CleanupNext      bool                `json:"cleanup_next,omitempty"`
+	LastTrafficBytes int64               `json:"last_traffic_bytes,omitempty"`
+	TrafficThrough   time.Time           `json:"traffic_through,omitzero"`
+	TrafficVerified  bool                `json:"traffic_verified,omitempty"`
+	Reminded         bool                `json:"reminded,omitempty"`
+	EarlyReminded    bool                `json:"early_reminded,omitempty"`
+	RemindAt         time.Time           `json:"remind_at,omitzero"`
+	Delivered        bool                `json:"delivered,omitempty"`
+	Billed           bool                `json:"billed,omitempty"`
+	ChargedUnits     int64               `json:"charged_units,omitempty"`
+	Problem          string              `json:"problem,omitempty"`
+	ReviewSince      time.Time           `json:"review_since,omitzero"`
+	ReviewReason     string              `json:"review_reason,omitempty"`
 
 	ReleaseTrafficChecked bool `json:"release_traffic_checked,omitempty"`
 	// BillSource is "cloud" when ChargedUnits came from the provider bill, and

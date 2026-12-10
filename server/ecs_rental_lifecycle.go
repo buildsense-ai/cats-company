@@ -341,7 +341,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 		m.State, m.NextCheck = "prepared", now
 	case "creating":
-		found, err := h.cloud.Find(ctx, m.Name)
+		found, err := h.cloudFor(m.Provider).Find(ctx, m.Name)
 		if mergeRentalDiscovery(m, found) {
 			m.State, m.NextCheck = "provisioning", now
 			return
@@ -412,7 +412,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 	case "releasing":
 		if !m.Cloud.HasAttachmentInventory(1 + len(m.Spec.DataDisks)) {
-			if attachments, ok := h.cloud.(ecsAttachmentRecovery); ok && !m.CleanupNext {
+			if attachments, ok := h.cloudFor(m.Provider).(ecsAttachmentRecovery); ok && !m.CleanupNext {
 				found, _ := attachments.RefreshAttachments(ctx, m.Cloud)
 				mergeRentalDiscovery(m, found)
 				m.CleanupNext = true
@@ -420,7 +420,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			}
 			m.CleanupNext = false
 			m.Problem = "正在退订已确认的云资源，并核对附件清单。"
-			_ = h.cloud.Release(ctx, m.Cloud, m.ReleaseToken)
+			_ = h.cloudFor(m.Provider).Release(ctx, m.Cloud, m.ReleaseToken)
 			return
 		}
 		if m.Delivered && !m.ReleaseTrafficChecked && m.Cloud.ReleaseRequestedAt.IsZero() &&
@@ -454,7 +454,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 	case "awaiting_bill":
 		m.NextCheck = now.Add(ecsBillInterval)
-		bill, err := h.cloud.Bills(ctx, m.Cloud, m.StartedAt, m.ReadyAt, m.ReleasedAt, now)
+		bill, err := h.cloudFor(m.Provider).Bills(ctx, m.Cloud, m.StartedAt, m.ReadyAt, m.ReleasedAt, now)
 		if err == nil && bill.Complete && bill.Units >= 0 {
 			m.ChargedUnits, m.Billed, m.State = min(bill.Units, m.MaxUnits), true, "done"
 			m.BillSource = ecsBillSourceCloud
@@ -498,7 +498,7 @@ func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m
 		m.Problem = "无法读取租机凭证。"
 		return
 	}
-	order, err := h.cloud.Create(ctx, m.Spec.Spec, m.Name, m.CreateToken, secret.Password, secret.HostPrivateKey)
+	order, err := h.cloudFor(m.Provider).Create(ctx, m.Spec.Spec, m.Name, m.CreateToken, secret.Password, secret.HostPrivateKey)
 	switch {
 	case err == nil:
 		m.Order, m.State, m.NextCheck = order, "provisioning", now
@@ -569,7 +569,7 @@ func rentalLookupOutcome(found ctyunrental.Machine, err error) string {
 func (h *ECSRentalHandler) findRentalMachine(ctx context.Context, m ecsRentalMachine) (ctyunrental.Machine, error, rentalLookupResult) {
 	lookupResult := rentalLookupResult{order: "not_attempted", name: "not_attempted"}
 	if m.Order.ID != "" || m.Order.ResourceID != "" {
-		if lookup, ok := h.cloud.(interface {
+		if lookup, ok := h.cloudFor(m.Provider).(interface {
 			FindByOrder(context.Context, string, ctyunrental.Order) (ctyunrental.Machine, error)
 		}); ok {
 			found, err := lookup.FindByOrder(ctx, m.Name, m.Order)
@@ -579,7 +579,7 @@ func (h *ECSRentalHandler) findRentalMachine(ctx context.Context, m ecsRentalMac
 			}
 		}
 	}
-	found, err := h.cloud.Find(ctx, m.Name)
+	found, err := h.cloudFor(m.Provider).Find(ctx, m.Name)
 	lookupResult.name = rentalLookupOutcome(found, err)
 	return found, err, lookupResult
 }
@@ -588,7 +588,7 @@ func (h *ECSRentalHandler) observeRentalTraffic(ctx context.Context, m *ecsRenta
 	if m.ReadyAt.IsZero() {
 		return false
 	}
-	usage, err := h.cloud.Traffic(ctx, m.Cloud, m.ReadyAt, now)
+	usage, err := h.cloudFor(m.Provider).Traffic(ctx, m.Cloud, m.ReadyAt, now)
 	if err != nil || usage.Through.IsZero() {
 		return false
 	}
@@ -600,12 +600,12 @@ func (h *ECSRentalHandler) observeRentalTraffic(ctx context.Context, m *ecsRenta
 }
 
 func (h *ECSRentalHandler) releaseRentalMachine(ctx context.Context, m *ecsRentalMachine) bool {
-	gone, err := h.cloud.Gone(ctx, &m.Cloud)
+	gone, err := h.cloudFor(m.Provider).Gone(ctx, &m.Cloud)
 	if err != nil || gone {
 		return gone && err == nil
 	}
 	requestedAt := time.Now().UTC()
-	if err := h.cloud.Release(ctx, m.Cloud, m.ReleaseToken); err != nil {
+	if err := h.cloudFor(m.Provider).Release(ctx, m.Cloud, m.ReleaseToken); err != nil {
 		m.Problem = "云主机正在退订，平台会继续核对回收状态。"
 	} else if m.Cloud.GoneAt.IsZero() && m.Cloud.ReleaseRequestedAt.IsZero() {
 		m.Cloud.ReleaseRequestedAt = requestedAt
