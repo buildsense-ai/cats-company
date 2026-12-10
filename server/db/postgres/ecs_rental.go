@@ -67,6 +67,23 @@ func (a *Adapter) CreateECSRentalQuote(ctx context.Context, r store.ECSRental) e
 	return nil
 }
 
+// ExpireECSRentalQuotes marks quotes whose deadline passed without a confirm.
+// Unclaimed quotes keep next_at NULL, so the worker never picks them up.
+func (a *Adapter) ExpireECSRentalQuotes(ctx context.Context, now time.Time) (int, error) {
+	result, err := a.db.ExecContext(ctx, `
+UPDATE ecs_rentals SET state = $2
+WHERE state = $3 AND expires_at <= $1 AND lease_id = ''`,
+		now.UTC(), store.ECSRentalExpired, store.ECSRentalQuoted)
+	if err != nil {
+		return 0, fmt.Errorf("expire ECS rental quotes: %w", err)
+	}
+	expired, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("expire ECS rental quotes: %w", err)
+	}
+	return int(expired), nil
+}
+
 func (a *Adapter) GetECSRental(ctx context.Context, uid int64, id string) (*store.ECSRental, error) {
 	r, err := scanECSRental(a.db.QueryRowContext(ctx, `SELECT `+ecsRentalColumns+` FROM ecs_rentals WHERE id = $1 AND uid = $2`, id, uid))
 	if errors.Is(err, sql.ErrNoRows) {
