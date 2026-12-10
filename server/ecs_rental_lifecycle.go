@@ -27,7 +27,10 @@ const (
 	ecsTrafficInterval = time.Minute
 
 	ecsRecoveryReviewAfter = 15 * time.Minute
-	ecsBillReviewAfter     = 24 * time.Hour
+	// A machine settles from the provider bill when it is published, and from the
+	// quoted price otherwise. The source is recorded so the two can be reconciled.
+	ecsBillSourceCloud = "cloud"
+	ecsBillSourceQuote = "quote"
 	// A provider order that has produced no instance, under both recorded
 	// identities, six hours after submission is treated as never delivered.
 	ecsUndeliveredSettleAfter = 6 * time.Hour
@@ -423,16 +426,41 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 	case "awaiting_bill":
 		m.NextCheck = now.Add(ecsBillInterval)
 		bill, err := h.cloud.Bills(ctx, m.Cloud, m.StartedAt, m.ReadyAt, m.ReleasedAt, now)
-		if err != nil || !bill.Complete || bill.Units < 0 {
-			if now.Sub(m.ReleasedAt) >= ecsBillReviewAfter {
-				m.requireReview(now, "bill_overdue", "资源已回收，账单明细超过 24 小时仍未齐，平台会继续对账。")
-			}
-			return
+		if err == nil && bill.Complete && bill.Units >= 0 {
+			m.ChargedUnits, m.Billed, m.State = min(bill.Units, m.MaxUnits), true, "done"
+			m.BillSource = ecsBillSourceCloud
+		} else {
+			// Provider on-demand usage bills are published days after the machine
+			// is deleted, so waiting for them would hold the customer's credits
+			// for days. Charge the quoted price for the delivered time instead and
+			// mark the source so the cloud bill can be reconciled later.
+			m.ChargedUnits, m.Billed, m.State = min(m.estimatedSettlementUnits(), m.MaxUnits), true, "done"
+			m.BillSource = ecsBillSourceQuote
 		}
-		m.ChargedUnits, m.Billed, m.State = min(bill.Units, m.MaxUnits), true, "done"
 		m.ReviewSince, m.ReviewReason, m.Problem = time.Time{}, "", ""
 	}
 	return recovery
+}
+
+// estimatedSettlementUnits charges the quoted hourly price for the delivered
+// time, plus any observed egress. The provider publishes on-demand bills days
+// after deletion, so a missing bill must not keep the customer's credits held.
+func (m *ecsRentalMachine) estimatedSettlementUnits() int64 {
+	if m.Price.HourlyUnits <= 0 {
+		return 0
+	}
+	from := m.ReadyAt
+	if from.IsZero() {
+		from = m.StartedAt
+	}
+	if m.ReleasedAt.Before(from) {
+		return 0
+	}
+	units := estimatedRentalUnits(int64(m.ReleasedAt.Sub(from)/time.Second), m.Price.HourlyUnits, 3600)
+	if m.LastTrafficBytes > 0 && m.Price.TrafficUnitsPerGB > 0 {
+		units = min(units+estimatedRentalUnits(m.LastTrafficBytes, m.Price.TrafficUnitsPerGB, 1_000_000_000), maxComputeJSONInteger)
+	}
+	return units
 }
 
 func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m *ecsRentalMachine, now time.Time, firstAttempt bool) {

@@ -168,7 +168,7 @@ func TestECSRentalWaitsForCompleteBillAndCapsCharge(t *testing.T) {
 	cloud := &ecsLifecycleCloud{}
 	h := &ECSRentalHandler{store: st, cloud: cloud}
 	writeRentalTestDocument(t, st, ecsRentalDocument{AllowPartial: true, GraceSeconds: 30, Machines: []ecsRentalMachine{
-		{Name: "cats-rent-test-1", State: "verified", Spec: ecsRentalMachineSpec{DurationSeconds: 60}, Ciphertext: "test-secret", MaxUnits: 12_000_000, Cloud: ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}}},
+		{Name: "cats-rent-test-1", State: "verified", Spec: ecsRentalMachineSpec{DurationSeconds: 60}, Ciphertext: "test-secret", MaxUnits: 12_000_000, Price: ctyunrental.Price{HourlyUnits: 40_000_000, TrafficUnitsPerGB: 1}, Cloud: ctyunrental.Machine{ID: "vm", EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}}},
 		{Name: "cats-rent-test-2", State: "done", Billed: true, MaxUnits: 9_000_000},
 	}})
 	advance := func(at time.Time) ecsRentalDocument {
@@ -213,13 +213,8 @@ func TestECSRentalWaitsForCompleteBillAndCapsCharge(t *testing.T) {
 		t.Fatal("verified deletion should move to awaiting bill")
 	}
 	advance(st.next)
-	if st.current.State != store.ECSRentalAwaitingBill || st.current.ChargedUnits != 0 || len(st.receipts) != 2 {
-		t.Fatal("incomplete bill must leave the hold pending")
-	}
-	cloud.bill = ctyunrental.Bill{Complete: true, Units: 15_000_000}
-	advance(st.next)
-	if st.current.State != store.ECSRentalSettled || st.current.ChargedUnits != 12_000_000 || len(st.receipts) != 3 {
-		t.Fatal("terminal settlement did not apply the delivered machine's approved cap")
+	if st.current.State != store.ECSRentalSettled || st.current.ChargedUnits <= 0 || st.current.ChargedUnits > 12_000_000 || len(st.receipts) != 3 {
+		t.Fatalf("unpublished bill did not settle from the quote: %s charged=%d", st.current.State, st.current.ChargedUnits)
 	}
 	ids := map[string]bool{}
 	for _, receipt := range st.receipts {
@@ -515,19 +510,36 @@ func TestECSRentalReviewContinuesDiscoveryAndReleasesLateInstance(t *testing.T) 
 	}
 }
 
-func TestECSRentalOverdueBillRemainsUnsettledUntilComplete(t *testing.T) {
+func TestECSRentalSettlesFromQuoteWhenTheProviderBillIsNotPublished(t *testing.T) {
 	now := time.Now().UTC()
 	cloud := &ecsLifecycleCloud{}
 	h := &ECSRentalHandler{cloud: cloud}
-	m := ecsRentalMachine{State: "awaiting_bill", Delivered: true, ReleasedAt: now.Add(-ecsBillReviewAfter), MaxUnits: 100}
+	m := ecsRentalMachine{
+		State: "awaiting_bill", Delivered: true, ReadyAt: now.Add(-45 * time.Minute), ReleasedAt: now,
+		MaxUnits: 200_000_000,
+		Price:    ctyunrental.Price{HourlyUnits: 40_000_000, TrafficUnitsPerGB: 36_000_000},
+		// Egress is billed pro rata: 2.5 GB at the per-gigabyte rate.
+		LastTrafficBytes: 2_500_000_000,
+	}
 	h.advanceMachine(t.Context(), 38, &m, now)
-	if !m.ReviewSince.Equal(now) || m.ReviewReason != "bill_overdue" || m.State != "awaiting_bill" || m.Billed || !m.NextCheck.Equal(now.Add(ecsReviewInterval)) {
-		t.Fatalf("missing overdue bill review: %+v", m)
+	want := int64(30_000_000 + 90_000_000)
+	if m.State != "done" || !m.Billed || m.ChargedUnits != want || m.BillSource != ecsBillSourceQuote || !m.NextCheck.Equal(now.Add(ecsBillInterval)) {
+		t.Fatalf("quote settlement mismatch: state=%s charged=%d source=%s want=%d", m.State, m.ChargedUnits, m.BillSource, want)
+	}
+	capped := m
+	capped.MaxUnits = 12_345_678
+	capped.State, capped.Billed, capped.ChargedUnits, capped.BillSource = "awaiting_bill", false, 0, ""
+	h.advanceMachine(t.Context(), 38, &capped, now)
+	if capped.ChargedUnits != 12_345_678 {
+		t.Fatalf("settlement must respect the approved cap: %+v", capped)
 	}
 	cloud.bill = ctyunrental.Bill{Complete: true, Units: 150}
-	h.advanceMachine(t.Context(), 38, &m, m.NextCheck)
-	if m.State != "done" || !m.Billed || m.ChargedUnits != 100 || !m.ReviewSince.IsZero() || m.ReviewReason != "" {
-		t.Fatalf("complete bill did not resolve review: %+v", m)
+	billed := m
+	billed.State, billed.Billed, billed.ChargedUnits, billed.BillSource = "awaiting_bill", false, 0, ""
+	billed.MaxUnits = 100
+	h.advanceMachine(t.Context(), 38, &billed, now)
+	if billed.ChargedUnits != 100 || billed.BillSource != ecsBillSourceCloud || billed.State != "done" {
+		t.Fatalf("a published provider bill must win over the estimate: %+v", billed)
 	}
 }
 

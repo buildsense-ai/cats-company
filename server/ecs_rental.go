@@ -173,6 +173,9 @@ type ecsRentalMachine struct {
 	ReviewReason     string               `json:"review_reason,omitempty"`
 
 	ReleaseTrafficChecked bool `json:"release_traffic_checked,omitempty"`
+	// BillSource is "cloud" when ChargedUnits came from the provider bill, and
+	// "quote" when that bill was not published yet and the quote was used.
+	BillSource string `json:"bill_source,omitempty"`
 }
 
 type ecsRentalDocument struct {
