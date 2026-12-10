@@ -116,7 +116,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `remind_before_expiry_seconds` | 可选。到期前多少秒主动提醒一次，取值 0 到 `duration_seconds - 60`。缺省 0 表示只在 `due_at` 提醒 |
 | `egress_budget_gb` | 单台出向预算，用于试算及巡检。监控采样有延迟，实际流量可能先超过预算 |
 
-`rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。每台自动分配公网 IPv4，公网按出向流量计费。
+`rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。平台默认只开内网机器：不分配公网 IPv4，出网走平台共享 NAT，因此**不计公网流量费**，只按算力和云盘的小时费率计费，NAT 由平台承担。若开通了公网，每台自动分配公网 IPv4，公网按出向流量计费。
 
 内网租机没有公网地址，Agent 用 `exec` / `put_file` / `get_file` 通过平台的堡垒通道干活，不需要也不应该把跳板凭证交出去。命令不分配 TTY，单次最多 8192 字节、最长 120 秒；`stdout` 截断到 16KB、`stderr` 截断到 8KB，超出时返回 `output_truncated: true`。非零退出码是正常结果，会原样返回 `exit_code`。`put_file` 会自动建父目录并用 `wc -c` 核对落盘字节数，不一致直接报错，不留半个文件；`get_file` 读回的是 base64，超过 `max_bytes` 时返回 `truncated: true`，需要继续读就换更小的区间。路径只接受绝对路径和字母数字与 `/ . _ - + @ ~`，不允许 `..` 和 `//`。平台只记录订单号、机器下标、退出码、字节数和耗时，不记录命令内容和文件内容。长时间任务应在命令里自行转后台并保存结果，不要塞进一次 `exec`。
 
@@ -126,7 +126,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 交付后的 `status` 逐台返回 `estimated_compute_units`，按正式报价和主机开通至回收的秒数估算。平台核对交付后完整分钟的出向流量样本，返回 `observed_egress_bytes`、样本覆盖至 `egress_observed_through`，以及 `estimated_egress_units` 和 `estimated_units`。出向估算按 1 GB = 10⁹ 字节换算。监控可能迟到或缺分钟，回收后保留最后一次已核对的观测。所有机器都有估算总额时，租约也返回 `estimated_units`。终态以 `charged_units` 和 `released_units` 为准。
 
-回收后按主机、云盘和公网出向流量的实际应付明细结算。用量可能分布在发生账期和下一账期，平台汇总明细并去重。只有已交付机器参与结算，每台实扣受其报价上限约束，未用预占原路退回。账单不齐时状态为 `awaiting_bill`。开通结果持续不明或回收 24 小时后账单仍未齐时，对应机器会在 `status` 返回 `review_since` 和 `review_reason`。平台继续自动查找待回收资源或对账。`1` 积分等于 `1,000,000` units 和 `¥0.01`。
+回收后结算。取到完整用量账单时按实际应付明细结算；账单接口不可用或明细尚未出账时（云端按需账单按天批量出账，通常滞后数天），平台按报价小时费率与实际交付秒数直接结算，结算来源记在 `bill_source`：`cloud` 表示用云端账单，`quote` 表示用报价，便于事后对账。只有已交付机器参与结算，每台实扣受其报价上限约束，未用预占原路退回。`1` 积分等于 `1,000,000` units 和 `¥0.01`。开通结果持续不明时，对应机器会在 `status` 返回 `review_since` 和 `review_reason`。
 
 WebSocket 使用 `compute_task_receipt`，按量云主机事件携带 `kind: "ecs"` 和独立的 `receipt_id`。`event` 为 `ready`、`expiring_soon`、`expiring`、`settled` 或 `failed`。逐台事件携带 `machine_index`。`expiring_soon` 在设了 `remind_before_expiry_seconds` 的机器临近到期时推送一次，用于唤醒 Agent 保存结果或安排续期。密码只通过 `credentials` 返回。
 
