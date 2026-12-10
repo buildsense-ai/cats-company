@@ -220,3 +220,47 @@ func TestPostgresECSRentalSkipsLockedClaimsAndCapsSettlement(t *testing.T) {
 		t.Fatalf("balance after both reservations and capped settlement = %d, want %d", got, 40*unit)
 	}
 }
+
+// TestPostgresECSRentalAdjustAllowsUnclaimedRental covers the state a rental is
+// in before any worker claims it: lease_id empty and lease_expires_at NULL.
+func TestPostgresECSRentalAdjustAllowsUnclaimedRental(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	uid := createCreditTopupTestUser(t, db, "ecs-adjust-unclaimed")
+	grantComputeTaskCredits(t, db, uid, store.ModelCreditBucketPaid, 1000, "topup:ecs-adjust-unclaimed")
+
+	due := now.Add(10 * time.Minute).Format(time.RFC3339Nano)
+	hard := now.Add(11 * time.Minute).Format(time.RFC3339Nano)
+	document := json.RawMessage(`{"machines":[{"state":"ready","delivered":true,"due_at":"` + due +
+		`","hard_deadline":"` + hard + `","spec":{"duration_seconds":600},"max_units":10000000}]}`)
+	quote := store.ECSRental{ID: "ecs_adjust_unclaimed", UID: uid, MaxUnits: 10_000_000,
+		MachineCount: 1, CreatedAt: now, ExpiresAt: now.Add(time.Minute), Document: document}
+	if err := db.CreateECSRentalQuote(ctx, quote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ConfirmECSRental(ctx, uid, quote.ID, quote.MaxUnits, now); err != nil {
+		t.Fatal(err)
+	}
+
+	adjusted, err := db.AdjustECSRental(ctx, uid, quote.ID, 0, 600, 6_666_667, now)
+	if err != nil {
+		t.Fatalf("adjust on an unclaimed rental = %v", err)
+	}
+	if adjusted.MaxUnits != 16_666_667 {
+		t.Fatalf("max units after extend = %d", adjusted.MaxUnits)
+	}
+	var decoded struct {
+		Machines []struct {
+			Spec struct {
+				DurationSeconds int `json:"duration_seconds"`
+			} `json:"spec"`
+		} `json:"machines"`
+	}
+	if err := json.Unmarshal(adjusted.Document, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Machines[0].Spec.DurationSeconds != 1200 {
+		t.Fatalf("duration after extend = %d", decoded.Machines[0].Spec.DurationSeconds)
+	}
+}

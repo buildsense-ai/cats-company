@@ -190,8 +190,10 @@ func (a *Adapter) AdjustECSRental(ctx context.Context, uid int64, id string, ind
 		return nil, store.ErrComputeTaskConflict
 	}
 	var claimed bool
+	// lease_expires_at is NULL until the rental is first claimed, and
+	// "TRUE AND NULL" is NULL, which cannot scan into a bool.
 	if err := tx.QueryRowContext(ctx, `
-SELECT lease_id IS NOT NULL AND lease_expires_at > $2 FROM ecs_rentals WHERE id = $1`,
+SELECT COALESCE(lease_expires_at > $2, FALSE) FROM ecs_rentals WHERE id = $1`,
 		id, now.UTC()).Scan(&claimed); err != nil {
 		return nil, fmt.Errorf("read ECS rental claim: %w", err)
 	}
