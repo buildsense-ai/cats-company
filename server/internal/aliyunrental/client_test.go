@@ -123,3 +123,21 @@ func TestAliyunCreateRejectionIsClassified(t *testing.T) {
 		t.Fatalf("create error = %v, want ErrRejected", err)
 	}
 }
+
+func TestAliyunQuoteDefaultsTheSystemDisk(t *testing.T) {
+	var seen string
+	client, server := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"PriceInfo":{"Price":{"TradePrice":0.202}}}`))
+	})
+	defer server.Close()
+	// Callers that never mention a disk size must not turn into a
+	// DescribePrice error; Create already falls back to the image default.
+	if _, err := client.Quote(context.Background(), rental.Spec{FlavorName: "ecs.t6-c1m1.large"}); err != nil {
+		t.Fatalf("quote: %v", err)
+	}
+	if !strings.Contains(seen, "SystemDisk.Size=40") && !strings.Contains(seen, "SystemDisk.Size%3D40") {
+		t.Fatalf("query = %q, want the default disk size", seen)
+	}
+}
