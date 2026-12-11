@@ -726,6 +726,232 @@ html[data-theme='liquid'] .cc-settings-secondary-surface .oc-btn-primary {
   margin-bottom: 16px;
 }
 
+.oc-modal.oc-referrals-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, calc(100% - 32px));
+  max-width: 680px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.oc-modal.oc-referrals-dialog .cc-settings-secondary-header {
+  min-height: 56px;
+  padding-block: 10px;
+}
+
+.oc-referrals-dialog .oc-modal-body {
+  flex: 1 1 auto;
+  padding: 20px;
+}
+
+.oc-referrals-dialog .oc-referrals-panel {
+  gap: 16px;
+  margin-bottom: 0;
+}
+
+.oc-referrals-overview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--cc-border);
+  border-radius: var(--cc-radius-lg);
+  background: var(--cc-panel-raised);
+}
+
+.oc-referrals-benefit {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 16px;
+}
+
+.oc-referrals-benefit + .oc-referrals-benefit {
+  border-inline-start: 1px solid var(--cc-border);
+}
+
+.oc-referrals-benefit h4,
+.oc-referrals-share > label {
+  font-size: 13px;
+  font-weight: var(--cc-font-weight-semibold);
+}
+
+.oc-referrals-benefit-value {
+  color: var(--cc-text-secondary);
+  font-size: 14px;
+  line-height: 1.1;
+}
+
+.oc-referrals-benefit-value strong {
+  color: var(--cc-text);
+  font-size: 36px;
+  font-weight: var(--cc-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.oc-referrals-benefit-value .oc-referrals-credit-accent {
+  color: var(--cc-accent-text);
+}
+
+.oc-referrals-share,
+.oc-referrals-share-row {
+  display: grid;
+  gap: 8px;
+}
+
+.oc-referrals-share-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.oc-referrals-share-row .oc-btn {
+  min-inline-size: 112px;
+}
+
+.oc-referrals-link-field {
+  position: relative;
+  display: grid;
+  min-inline-size: 0;
+}
+
+.oc-referrals-link {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid var(--cc-border);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-panel);
+  color: var(--cc-text);
+  caret-color: transparent;
+  font: 12px/1.4 var(--cc-font-mono);
+}
+
+.oc-referrals-link-field .oc-referrals-link {
+  padding-inline-end: 38px;
+}
+
+.oc-referrals-link:focus {
+  border-color: color-mix(in srgb, var(--cc-muted) 65%, var(--cc-border));
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  .oc-referrals-link:focus-visible {
+    outline: 1px solid Highlight !important;
+    outline-offset: -1px !important;
+  }
+}
+
+.oc-referrals-link-refresh,
+.oc-referrals-section-trigger,
+.oc-referrals-record-copy {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  border-radius: var(--cc-radius-sm);
+  background: transparent;
+  color: var(--cc-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.oc-referrals-link-refresh {
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-end: 3px;
+  justify-content: center;
+  width: 32px;
+  padding: 0;
+}
+
+.oc-referrals-share-row [aria-disabled="true"] {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.oc-referrals-share-note {
+  min-block-size: 20px;
+}
+
+.oc-referrals-details {
+  border-top: 1px solid var(--cc-border);
+  padding-top: 4px;
+}
+
+.oc-referrals-section-trigger {
+  width: 100%;
+  min-height: 40px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: start;
+}
+
+.oc-referrals-section-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.oc-referrals-section-trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.oc-referrals-record-copy {
+  justify-content: center;
+  min-height: 32px;
+  min-inline-size: 64px;
+  padding: 0 6px;
+  font-size: 13px;
+}
+
+:is(.oc-referrals-link-refresh:not([aria-disabled="true"]), .oc-referrals-section-trigger, .oc-referrals-record-copy):hover {
+  color: var(--cc-text);
+}
+
+.oc-referrals-details-content {
+  max-block-size: 248px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  overflow-anchor: none;
+}
+
+.oc-referrals-details-content > :not([hidden]) {
+  padding: 8px 6px;
+}
+
+.oc-referrals-details-content > :not([hidden]) + :not([hidden]) {
+  border-top: 1px solid var(--cc-border);
+}
+
+.oc-referrals-details .oc-referrals-codes {
+  gap: 0;
+}
+
+.oc-referrals-details .oc-referrals-codes > li {
+  padding: 6px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.oc-referrals-details .oc-referrals-codes > li + li {
+  border-top: 1px solid var(--cc-border);
+}
+
+@media (max-width: 480px) {
+  .oc-referrals-benefit {
+    padding: 12px;
+  }
+
+  .oc-referrals-benefit-value strong {
+    font-size: 30px;
+  }
+}
+
 .oc-referrals-panel :is(p, h4, ul) {
   margin: 0;
 }
@@ -766,8 +992,11 @@ html[data-theme='liquid'] .cc-settings-secondary-surface .oc-btn-primary {
   user-select: all;
 }
 
-.oc-referrals-codes .oc-auth-input {
+.oc-referrals-manual-link {
   width: 100%;
+}
+
+.oc-referrals-codes .oc-referrals-manual-link {
   margin-top: 8px;
 }
 

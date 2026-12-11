@@ -699,6 +699,18 @@ html[data-theme="liquid"] .catsco-brand-mark {
   flex-direction: column;
 }
 
+.v3-sidebar:not(.collapsed) .cc-sidebar-invite {
+  justify-content: flex-start;
+  gap: 8px;
+  width: calc(100% - 16px);
+  height: 36px;
+  min-height: 36px;
+  padding-inline: 10px;
+  border-radius: var(--cc-radius-sm);
+  font-family: inherit;
+  font-size: 13px;
+}
+
 .cc-sidebar-compact-rail {
   flex: 1 1 auto;
   min-height: 0;
@@ -743,6 +755,29 @@ html[data-theme="liquid"] .catsco-brand-mark {
   border-color: var(--cc-border-strong);
   background: var(--cc-hover);
   color: var(--cc-text);
+}
+
+.cc-sidebar-invite {
+  flex: 0 0 auto;
+  align-self: center;
+  margin-bottom: 8px;
+  background-color: color-mix(in srgb, var(--cc-accent-soft) 70%, transparent);
+  color: var(--cc-text);
+  font-weight: var(--cc-font-weight-semibold);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.cc-sidebar-invite > svg {
+  color: var(--cc-accent-text);
+}
+
+.cc-sidebar-invite:is(:hover, :focus-visible) {
+  border-color: var(--cc-border);
+  background-color: var(--cc-accent-soft);
+}
+
+.cc-sidebar-invite:active {
+  background-color: color-mix(in srgb, var(--cc-accent-soft) 72%, var(--cc-pressed));
 }
 
 .cc-compact-history-trigger[aria-expanded="true"] {

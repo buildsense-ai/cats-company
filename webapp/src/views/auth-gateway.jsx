@@ -103,6 +103,7 @@ export function AuthView({
   const [planInviteCode, setPlanInviteCode] = useState('');
   const [referralDraft, setReferralDraft] = useState(null);
   const referralCode = referralDraft?.source === referral ? referralDraft.value : referral;
+  const showReferralWelcome = mode === 'register' && Boolean(referral && referralCode.trim());
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
@@ -214,6 +215,11 @@ export function AuthView({
       <div className="oc-auth-logo" translate="no">
         <span className="oc-auth-wordmark">CatsCo</span>
       </div>
+      {showReferralWelcome && (
+        <p id="registration-referral-benefits" className="oc-settings-secondary">
+          {t('referrals_registration_welcome')}
+        </p>
+      )}
       {error && <InlineFeedback tone="error" className="oc-auth-feedback">{error}</InlineFeedback>}
       {firstVisitDemo && <p className="oc-settings-secondary">点「注册」开始。体验邀请码为 XIAOBA，可在注册时或进入工作台后填写。</p>}
 
@@ -303,9 +309,11 @@ export function AuthView({
             value={referralCode}
             onChange={(event) => setReferralDraft({ source: referral, value: event.target.value })}
           />
-          <p id="registration-referral-benefits" className="oc-settings-secondary">
-            {t('referrals_registration_benefits')}
-          </p>
+          {!showReferralWelcome && (
+            <p id="registration-referral-benefits" className="oc-settings-secondary">
+              {t('referrals_registration_benefits')}
+            </p>
+          )}
         </>
       )}
 
