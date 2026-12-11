@@ -469,8 +469,21 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 	machines := make([]map[string]any, 0, len(doc.Machines))
 	terminal := r.State == store.ECSRentalSettled || r.State == store.ECSRentalFailed
 	estimates, estimatedUnits := 0, int64(0)
+	var reserve ecsRentalReserveBreakdown
+	completeBreakdown := r.State == store.ECSRentalQuoted && len(doc.Machines) > 0
 	for i, m := range doc.Machines {
 		v := map[string]any{"index": i, "spec": m.Spec, "state": m.State, "max_units": m.MaxUnits, "hourly_units": m.Price.HourlyUnits, "traffic_units_per_gb": m.Price.TrafficUnitsPerGB}
+		if r.State == store.ECSRentalQuoted {
+			if parts, ok := ecsQuotedReserveBreakdown(m, doc.GraceSeconds); ok {
+				v["reserve_breakdown"] = parts
+				reserve.RentalUnits += parts.RentalUnits
+				reserve.StartupUnits += parts.StartupUnits
+				reserve.GraceUnits += parts.GraceUnits
+				reserve.EgressUnits += parts.EgressUnits
+			} else {
+				completeBreakdown = false
+			}
+		}
 		if !m.ReadyAt.IsZero() {
 			v["ready_at"], v["due_at"], v["hard_deadline"] = m.ReadyAt, m.DueAt, m.HardDeadline
 			if !r.ConfirmedAt.IsZero() {
@@ -522,6 +535,9 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 		machines = append(machines, v)
 	}
 	out := map[string]any{"mode": "ecs", "state": r.State, "max_units": r.MaxUnits, "units_per_credit": store.ModelCreditUnitsPerCredit, "machines": machines, "allow_partial": doc.AllowPartial, "grace_seconds": doc.GraceSeconds}
+	if completeBreakdown && reserve.total() == r.MaxUnits {
+		out["reserve_breakdown"] = reserve
+	}
 	if r.State == store.ECSRentalQuoted || r.State == store.ECSRentalProvisioning {
 		out["startup"] = ecsRentalStartupWindow(r.ConfirmedAt, now)
 	}
@@ -534,6 +550,36 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 		out["estimated_units"] = estimatedUnits
 	}
 	return out
+}
+
+type ecsRentalReserveBreakdown struct {
+	RentalUnits  int64 `json:"rental_units"`
+	StartupUnits int64 `json:"startup_units"`
+	GraceUnits   int64 `json:"grace_units"`
+	EgressUnits  int64 `json:"egress_units"`
+}
+
+func (b ecsRentalReserveBreakdown) total() int64 {
+	return b.RentalUnits + b.StartupUnits + b.GraceUnits + b.EgressUnits
+}
+
+func ecsQuotedReserveBreakdown(m ecsRentalMachine, graceSeconds int) (ecsRentalReserveBreakdown, bool) {
+	term, startup, grace := int64(m.Spec.DurationSeconds), int64(ecsProvisionTTL/time.Second), int64(graceSeconds)
+	if term <= 0 || grace < 0 || term > math.MaxInt64-startup-grace || m.Spec.EgressBudgetGB <= 0 || m.Price.HourlyUnits <= 0 || m.Price.TrafficUnitsPerGB <= 0 {
+		return ecsRentalReserveBreakdown{}, false
+	}
+	// Take differences of cumulative ceilings so partitioning never adds units
+	// to the single rounded compute amount in the original quote.
+	rent := estimatedRentalUnits(term, m.Price.HourlyUnits, 3600)
+	withStartup := estimatedRentalUnits(term+startup, m.Price.HourlyUnits, 3600)
+	compute := estimatedRentalUnits(term+startup+grace, m.Price.HourlyUnits, 3600)
+	parts := ecsRentalReserveBreakdown{
+		RentalUnits: rent, StartupUnits: withStartup - rent, GraceUnits: compute - withStartup,
+		EgressUnits: estimatedRentalUnits(m.Spec.EgressBudgetGB, m.Price.TrafficUnitsPerGB, 1),
+	}
+	// A historical quote may have used different pricing rules. Do not present
+	// derived amounts that cannot reconcile to its original approved maximum.
+	return parts, m.MaxUnits <= maxComputeJSONInteger && parts.total() == m.MaxUnits
 }
 
 func estimatedRentalUnits(quantity, rate, divisor int64) int64 {
