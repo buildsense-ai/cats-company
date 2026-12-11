@@ -119,18 +119,9 @@ type priceResponse struct {
 // separately, so the total is the sum of the detail lines.
 func (c *Client) Quote(ctx context.Context, spec rental.Spec) (rental.Price, error) {
 	region := c.preferredRegion()
-	// A caller that omits the disk size still gets the image default instead of
-	// a DescribePrice error, which is what Create already assumes below.
-	diskSize := spec.SystemDiskGB
-	if diskSize <= 0 {
-		diskSize = c.defaultDiskGB()
-	}
-	diskType := spec.SystemDiskType
-	if diskType == "" {
-		diskType = c.cfg.SystemDiskCategory
-	}
-	if diskType == "" {
-		diskType = "cloud_essd"
+	diskSize, diskType := c.systemDisk(spec)
+	if len(spec.DataDisks) != 0 || diskSize < c.defaultDiskGB() {
+		return rental.Price{}, errors.New("aliyun rental disk specification is unavailable")
 	}
 	bandwidth := spec.BandwidthMbps
 	if bandwidth <= 0 {

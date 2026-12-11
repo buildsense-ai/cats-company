@@ -399,12 +399,15 @@ func dialRentalSSH(ctx context.Context, ip, password, fingerprint string) (*rent
 	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
 		return nil, errors.New("ECS rental address is invalid")
 	}
-	hops, err := parseRentalSSHHops(os.Getenv(rentalSSHHopsEnv))
-	if err != nil {
-		return nil, err
-	}
-	if addr.IsPrivate() && len(hops) == 0 {
-		return nil, errors.New("ECS private address requires configured SSH hops")
+	var hops []rentalSSHHop
+	if addr.IsPrivate() {
+		hops, err = parseRentalSSHHops(os.Getenv(rentalSSHHopsEnv))
+		if err != nil {
+			return nil, err
+		}
+		if len(hops) == 0 {
+			return nil, errors.New("ECS private address requires configured SSH hops")
+		}
 	}
 	config := rentalTargetSSHConfig(password, fingerprint)
 	endpoint := net.JoinHostPort(ip, "22")

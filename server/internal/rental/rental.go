@@ -119,13 +119,15 @@ type Machine struct {
 	PrivateIP          string    `json:"private_ip,omitempty"`
 	// Region is the provider region the machine lives in, so follow-up calls do not
 	// have to guess. Providers with a single region may leave it empty.
-	Region string `json:"region,omitempty"`
+	// PublicIPAttached means the address is released with the instance, not a separate EIP.
+	PublicIPAttached bool   `json:"public_ip_attached,omitempty"`
+	Region           string `json:"region,omitempty"`
 }
 
 // HasAttachmentInventory reports whether every attached resource was observed:
 // the instance plus the expected number of disks, each with a distinct id.
 func (m Machine) HasAttachmentInventory(disks int) bool {
-	if m.ID == "" || len(m.Disks) != disks || (!m.Internal && m.EIPID == "") {
+	if m.ID == "" || len(m.Disks) != disks || (!m.Internal && !m.PublicIPAttached && m.EIPID == "") {
 		return false
 	}
 	seen := make(map[string]bool, disks)

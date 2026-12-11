@@ -57,6 +57,26 @@ type describeDisksResponse struct {
 	} `json:"Disks"`
 }
 
+func (c *Client) systemDisk(spec rental.Spec) (int, string) {
+	size, category := spec.SystemDiskGB, spec.SystemDiskType
+	if size == 0 {
+		size = c.defaultDiskGB()
+	}
+	if category == "" {
+		category = c.cfg.SystemDiskCategory
+	}
+	if category == "" {
+		category = "cloud_essd"
+	}
+	return size, category
+}
+
+func (c *Client) MatchesDisks(m rental.Machine, spec rental.Spec) bool {
+	size, category := c.systemDisk(spec)
+	return len(spec.DataDisks) == 0 && m.HasAttachmentInventory(1) &&
+		m.Disks[0].System && m.Disks[0].SizeGB == size && m.Disks[0].Type == category
+}
+
 // zoneUnavailableCodes are the answers that mean "this zone cannot sell the
 // instance right now", so Create moves on to the next zone.
 var zoneUnavailableCodes = map[string]bool{
@@ -82,6 +102,7 @@ type createPlan struct {
 	name      string
 	token     string
 	password  string
+	userData  string
 	diskSize  int
 	diskType  string
 	bandwidth int
@@ -93,22 +114,28 @@ type createPlan struct {
 // Nothing pins the rental to one region: the candidates are tried in order, and
 // inside a region the zones that report stock come first. A sold-out zone only
 // costs that zone.
-func (c *Client) Create(ctx context.Context, spec rental.Spec, name, token, password, _ string) (rental.Order, error) {
+func (c *Client) Create(ctx context.Context, spec rental.Spec, name, token, password, hostPrivateKey string) (rental.Order, error) {
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(token) == "" || strings.TrimSpace(spec.FlavorName) == "" {
 		return rental.Order{}, fmt.Errorf("%w: missing name, token or flavor", ErrRejected)
 	}
+	if len(spec.DataDisks) != 0 {
+		return rental.Order{}, fmt.Errorf("%w: data disks are not supported", ErrRejected)
+	}
+	userData := ""
+	if hostPrivateKey != "" {
+		var err error
+		userData, err = rental.PublicSSHUserData(password, hostPrivateKey)
+		if err != nil {
+			return rental.Order{}, fmt.Errorf("%w: %w", ErrRejected, err)
+		}
+	}
+	diskSize, diskType := c.systemDisk(spec)
+	if diskSize < c.defaultDiskGB() {
+		return rental.Order{}, fmt.Errorf("%w: system disk smaller than image minimum", ErrRejected)
+	}
 	plan := createPlan{
-		spec: spec, name: name, token: token, password: password,
-		diskSize: spec.SystemDiskGB, diskType: spec.SystemDiskType, bandwidth: spec.BandwidthMbps,
-	}
-	if plan.diskSize <= 0 {
-		plan.diskSize = c.defaultDiskGB()
-	}
-	if plan.diskType == "" {
-		plan.diskType = c.cfg.SystemDiskCategory
-	}
-	if plan.diskType == "" {
-		plan.diskType = "cloud_essd"
+		spec: spec, name: name, token: token, password: password, userData: userData,
+		diskSize: diskSize, diskType: diskType, bandwidth: spec.BandwidthMbps,
 	}
 	if plan.bandwidth <= 0 {
 		plan.bandwidth = c.cfg.InternetMaxBandwidthOut
@@ -159,10 +186,14 @@ func (c *Client) createIn(ctx context.Context, region string, plan createPlan) (
 			"InstanceName":            plan.name,
 			"Amount":                  "1",
 			"ClientToken":             plan.token,
+			"InstanceChargeType":      "PostPaid",
 			"InternetChargeType":      "PayByTraffic",
 			"InternetMaxBandwidthOut": strconv.Itoa(plan.bandwidth),
 			"SystemDisk.Category":     plan.diskType,
 			"SystemDisk.Size":         strconv.Itoa(plan.diskSize),
+		}
+		if plan.userData != "" {
+			params["UserData"] = plan.userData
 		}
 		if c.cfg.KeyPairName != "" {
 			params["KeyPairName"] = c.cfg.KeyPairName
@@ -172,7 +203,7 @@ func (c *Client) createIn(ctx context.Context, region string, plan createPlan) (
 		var body runInstancesResponse
 		if err := c.callIn(ctx, region, "RunInstances", params, &body); err != nil {
 			var failure *apiError
-			if errors.As(err, &failure) {
+			if errors.As(err, &failure) && failure.Status >= 400 && failure.Status < 500 && failure.Status != 408 && failure.Status != 429 {
 				if zoneUnavailableCodes[failure.Code] {
 					lastErr = fmt.Errorf("%w: region %s zone %s: %w", errZoneUnavailable, region, zone, err)
 					continue
@@ -181,8 +212,8 @@ func (c *Client) createIn(ctx context.Context, region string, plan createPlan) (
 			}
 			return rental.Order{}, err
 		}
-		if len(body.InstanceIDSets.InstanceIDSet) == 0 {
-			return rental.Order{}, fmt.Errorf("%w: no instance was created in %s/%s", ErrRejected, region, zone)
+		if len(body.InstanceIDSets.InstanceIDSet) != 1 || body.InstanceIDSets.InstanceIDSet[0] == "" {
+			return rental.Order{}, errors.New("aliyun create response has no unique instance identity")
 		}
 		first := body.InstanceIDSets.InstanceIDSet[0]
 		// An order carries no machine record: Find searches the candidate
@@ -232,16 +263,13 @@ func (c *Client) findIn(ctx context.Context, region, name string) (rental.Machin
 	}
 	found := body.Instances.Instance[0]
 	machine := rental.Machine{
-		ID:         found.InstanceID,
-		Name:       found.InstanceName,
-		Status:     strings.ToLower(found.Status),
-		ResourceID: found.InstanceID,
-		// A public address is attached to the instance itself, not a separate EIP
-		// resource, so the machine is marked internal for attachment accounting
-		// while IP still carries the address the SSH runner dials.
-		Internal:  true,
-		ProjectID: found.ZoneID,
-		Region:    region,
+		ID:               found.InstanceID,
+		Name:             found.InstanceName,
+		Status:           strings.ToLower(found.Status),
+		ResourceID:       found.InstanceID,
+		PublicIPAttached: true,
+		ProjectID:        found.ZoneID,
+		Region:           region,
 	}
 	if len(found.PublicIPs.IPAddress) > 0 {
 		machine.IP = found.PublicIPs.IPAddress[0]
@@ -268,10 +296,10 @@ func (c *Client) systemDisks(ctx context.Context, region, instanceID string) ([]
 		return nil, err
 	}
 	disks := make([]rental.Disk, 0, len(body.Disks.Disk))
-	for index, item := range body.Disks.Disk {
+	for _, item := range body.Disks.Disk {
 		disks = append(disks, rental.Disk{
 			ID: item.DiskID, ResourceID: item.DiskID, Type: item.Category,
-			SizeGB: item.Size, System: index == 0,
+			SizeGB: item.Size, System: strings.EqualFold(item.Type, "system"),
 		})
 	}
 	return disks, nil
