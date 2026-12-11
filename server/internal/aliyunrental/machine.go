@@ -57,75 +57,174 @@ type describeDisksResponse struct {
 	} `json:"Disks"`
 }
 
+// zoneUnavailableCodes are the answers that mean "this zone cannot sell the
+// instance right now", so Create moves on to the next zone.
+var zoneUnavailableCodes = map[string]bool{
+	"OperationDenied.NoStock":               true,
+	"InvalidResourceType.NotSupported":      true,
+	"InvalidInstanceType.ValueNotSupported": true,
+}
+
+// regionError marks a failure that only affects one region: Create keeps trying
+// the remaining candidates instead of giving up.
+type regionError struct {
+	region string
+	err    error
+}
+
+func (e *regionError) Error() string { return fmt.Sprintf("region %s: %v", e.region, e.err) }
+
+func (e *regionError) Unwrap() error { return e.err }
+
+// createPlan holds what Create settled on before it starts searching regions.
+type createPlan struct {
+	spec      rental.Spec
+	name      string
+	token     string
+	password  string
+	diskSize  int
+	diskType  string
+	bandwidth int
+}
+
 // Create boots one instance. The provider allocates a public IPv4 by default,
 // which is what makes the plain SSH path work without a bastion.
+//
+// Nothing pins the rental to one region: the candidates are tried in order, and
+// inside a region the zones that report stock come first. A sold-out zone only
+// costs that zone.
 func (c *Client) Create(ctx context.Context, spec rental.Spec, name, token, password, _ string) (rental.Order, error) {
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(token) == "" || strings.TrimSpace(spec.FlavorName) == "" {
 		return rental.Order{}, fmt.Errorf("%w: missing name, token or flavor", ErrRejected)
 	}
-	diskSize := spec.SystemDiskGB
-	if diskSize <= 0 {
-		diskSize = c.defaultDiskGB()
+	plan := createPlan{
+		spec: spec, name: name, token: token, password: password,
+		diskSize: spec.SystemDiskGB, diskType: spec.SystemDiskType, bandwidth: spec.BandwidthMbps,
 	}
-	diskType := spec.SystemDiskType
-	if diskType == "" {
-		diskType = c.cfg.SystemDiskCategory
+	if plan.diskSize <= 0 {
+		plan.diskSize = c.defaultDiskGB()
 	}
-	if diskType == "" {
-		diskType = "cloud_essd"
+	if plan.diskType == "" {
+		plan.diskType = c.cfg.SystemDiskCategory
 	}
-	bandwidth := spec.BandwidthMbps
-	if bandwidth <= 0 {
-		bandwidth = c.cfg.InternetMaxBandwidthOut
+	if plan.diskType == "" {
+		plan.diskType = "cloud_essd"
 	}
-	if bandwidth <= 0 {
-		bandwidth = 100
+	if plan.bandwidth <= 0 {
+		plan.bandwidth = c.cfg.InternetMaxBandwidthOut
 	}
-	params := map[string]string{
-		"RegionId":                c.cfg.RegionID,
-		"ZoneId":                  c.cfg.ZoneID,
-		"ImageId":                 c.cfg.ImageID,
-		"InstanceType":            spec.FlavorName,
-		"SecurityGroupId":         c.cfg.SecurityGroupIDs[0],
-		"VSwitchId":               c.cfg.VSwitchID,
-		"InstanceName":            name,
-		"Amount":                  "1",
-		"ClientToken":             token,
-		"InternetChargeType":      "PayByTraffic",
-		"InternetMaxBandwidthOut": strconv.Itoa(bandwidth),
-		"SystemDisk.Category":     diskType,
-		"SystemDisk.Size":         strconv.Itoa(diskSize),
+	if plan.bandwidth <= 0 {
+		plan.bandwidth = 100
 	}
-	if c.cfg.KeyPairName != "" {
-		params["KeyPairName"] = c.cfg.KeyPairName
-	} else if password != "" {
-		params["Password"] = password
+	regions := c.regions()
+	if len(regions) == 0 {
+		return rental.Order{}, fmt.Errorf("%w: no region is configured", ErrRejected)
 	}
-	var body runInstancesResponse
-	if err := c.call(ctx, "RunInstances", params, &body); err != nil {
-		var failure *apiError
-		if errors.As(err, &failure) {
-			return rental.Order{}, fmt.Errorf("%w: %s", ErrRejected, failure.Error())
+	var lastErr error
+	for _, region := range regions {
+		order, err := c.createIn(ctx, region, plan)
+		if err == nil {
+			return order, nil
 		}
-		return rental.Order{}, err
+		var regional *regionError
+		if !errors.As(err, &regional) {
+			return rental.Order{}, err
+		}
+		lastErr = err
 	}
-	if len(body.InstanceIDSets.InstanceIDSet) == 0 {
-		return rental.Order{}, fmt.Errorf("%w: no instance was created", ErrRejected)
-	}
-	first := body.InstanceIDSets.InstanceIDSet[0]
-	return rental.Order{
-		ID: first, Number: first, ResourceID: first, Status: "creating",
-		InstanceIDs: body.InstanceIDSets.InstanceIDSet,
-	}, nil
+	return rental.Order{}, fmt.Errorf("%w: %w", ErrRejected, lastErr)
 }
 
-// Find looks a rental up by instance name.
+// createIn tries every usable zone of one region and reports a regionError when
+// the region cannot serve the request, so Create can pick up the next region.
+func (c *Client) createIn(ctx context.Context, region string, plan createPlan) (rental.Order, error) {
+	network, err := c.network(ctx, region)
+	if err != nil {
+		return rental.Order{}, &regionError{region: region, err: err}
+	}
+	zones := c.zoneOrder(ctx, region, plan.spec.FlavorName, network.switches)
+	if len(zones) == 0 {
+		return rental.Order{}, &regionError{region: region,
+			err: fmt.Errorf("%w: aliyun region %s has no switch", errNoSwitch, region)}
+	}
+	var lastErr error
+	for _, zone := range zones {
+		params := map[string]string{
+			"RegionId":                region,
+			"ZoneId":                  zone,
+			"ImageId":                 c.cfg.ImageID,
+			"InstanceType":            plan.spec.FlavorName,
+			"SecurityGroupId":         network.sgIDs[0],
+			"VSwitchId":               network.switches[zone],
+			"InstanceName":            plan.name,
+			"Amount":                  "1",
+			"ClientToken":             plan.token,
+			"InternetChargeType":      "PayByTraffic",
+			"InternetMaxBandwidthOut": strconv.Itoa(plan.bandwidth),
+			"SystemDisk.Category":     plan.diskType,
+			"SystemDisk.Size":         strconv.Itoa(plan.diskSize),
+		}
+		if c.cfg.KeyPairName != "" {
+			params["KeyPairName"] = c.cfg.KeyPairName
+		} else if plan.password != "" {
+			params["Password"] = plan.password
+		}
+		var body runInstancesResponse
+		if err := c.callIn(ctx, region, "RunInstances", params, &body); err != nil {
+			var failure *apiError
+			if errors.As(err, &failure) {
+				if zoneUnavailableCodes[failure.Code] {
+					lastErr = fmt.Errorf("%w: region %s zone %s: %w", errZoneUnavailable, region, zone, err)
+					continue
+				}
+				return rental.Order{}, fmt.Errorf("%w: %w", ErrRejected, err)
+			}
+			return rental.Order{}, err
+		}
+		if len(body.InstanceIDSets.InstanceIDSet) == 0 {
+			return rental.Order{}, fmt.Errorf("%w: no instance was created in %s/%s", ErrRejected, region, zone)
+		}
+		first := body.InstanceIDSets.InstanceIDSet[0]
+		// An order carries no machine record: Find searches the candidate
+		// regions and records the one the instance actually appeared in.
+		return rental.Order{
+			ID: first, Number: first, ResourceID: first, Status: "creating",
+			InstanceIDs: body.InstanceIDSets.InstanceIDSet,
+		}, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%w: aliyun region %s has no usable zone", errZoneUnavailable, region)
+	}
+	return rental.Order{}, &regionError{region: region, err: lastErr}
+}
+
+// Find looks a rental up by instance name. The name is unique per account, not
+// per region, and the region that accepted Create is not known here, so every
+// candidate region is searched and the machine records where it was found.
 func (c *Client) Find(ctx context.Context, name string) (rental.Machine, error) {
+	var lastErr error
+	for _, region := range c.regions() {
+		machine, err := c.findIn(ctx, region, name)
+		if err == nil {
+			return machine, nil
+		}
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return rental.Machine{}, lastErr
+	}
+	return rental.Machine{}, ErrNotFound
+}
+
+func (c *Client) findIn(ctx context.Context, region, name string) (rental.Machine, error) {
 	var body describeInstancesResponse
 	params := map[string]string{
-		"RegionId": c.cfg.RegionID, "InstanceName": name, "PageSize": "10", "PageNumber": "1",
+		"RegionId": region, "InstanceName": name, "PageSize": "10", "PageNumber": "1",
 	}
-	if err := c.call(ctx, "DescribeInstances", params, &body); err != nil {
+	if err := c.callIn(ctx, region, "DescribeInstances", params, &body); err != nil {
 		return rental.Machine{}, err
 	}
 	if len(body.Instances.Instance) == 0 {
@@ -142,6 +241,7 @@ func (c *Client) Find(ctx context.Context, name string) (rental.Machine, error) 
 		// while IP still carries the address the SSH runner dials.
 		Internal:  true,
 		ProjectID: found.ZoneID,
+		Region:    region,
 	}
 	if len(found.PublicIPs.IPAddress) > 0 {
 		machine.IP = found.PublicIPs.IPAddress[0]
@@ -154,17 +254,17 @@ func (c *Client) Find(ctx context.Context, name string) (rental.Machine, error) 
 			machine.CreatedAt = stamp
 		}
 	}
-	if disks, err := c.systemDisks(ctx, found.InstanceID); err == nil {
+	if disks, err := c.systemDisks(ctx, region, found.InstanceID); err == nil {
 		machine.Disks = disks
 	}
 	return machine, nil
 }
 
 // systemDisks reads the attached volumes so delivery can verify inventory.
-func (c *Client) systemDisks(ctx context.Context, instanceID string) ([]rental.Disk, error) {
+func (c *Client) systemDisks(ctx context.Context, region, instanceID string) ([]rental.Disk, error) {
 	var body describeDisksResponse
-	params := map[string]string{"RegionId": c.cfg.RegionID, "InstanceId": instanceID, "PageSize": "20"}
-	if err := c.call(ctx, "DescribeDisks", params, &body); err != nil {
+	params := map[string]string{"RegionId": region, "InstanceId": instanceID, "PageSize": "20"}
+	if err := c.callIn(ctx, region, "DescribeDisks", params, &body); err != nil {
 		return nil, err
 	}
 	disks := make([]rental.Disk, 0, len(body.Disks.Disk))
@@ -182,10 +282,11 @@ func (c *Client) Release(ctx context.Context, m rental.Machine, _ string) error 
 	if m.ID == "" {
 		return fmt.Errorf("%w: missing instance id", ErrRejected)
 	}
+	region := c.machineRegion(m.Region)
 	params := map[string]string{
-		"RegionId": c.cfg.RegionID, "InstanceId": m.ID, "Force": "true",
+		"RegionId": region, "InstanceId": m.ID, "Force": "true",
 	}
-	if err := c.call(ctx, "DeleteInstance", params, nil); err != nil {
+	if err := c.callIn(ctx, region, "DeleteInstance", params, nil); err != nil {
 		var failure *apiError
 		if errors.As(err, &failure) {
 			return fmt.Errorf("%w: %s", ErrRejected, failure.Error())
@@ -200,9 +301,10 @@ func (c *Client) Gone(ctx context.Context, m *rental.Machine) (bool, error) {
 	if m == nil || m.ID == "" {
 		return true, nil
 	}
+	region := c.machineRegion(m.Region)
 	var body describeInstancesResponse
-	params := map[string]string{"RegionId": c.cfg.RegionID, "InstanceIds": fmt.Sprintf(`["%s"]`, m.ID)}
-	err := c.call(ctx, "DescribeInstances", params, &body)
+	params := map[string]string{"RegionId": region, "InstanceIds": fmt.Sprintf(`["%s"]`, m.ID)}
+	err := c.callIn(ctx, region, "DescribeInstances", params, &body)
 	var failure *apiError
 	if errors.As(err, &failure) && (failure.Code == "InvalidInstanceId.NotFound" || failure.Code == "InvalidInstanceIds.NotFound") {
 		return true, nil

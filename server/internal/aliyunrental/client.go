@@ -23,19 +23,28 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Config is the aliyun backend configuration.
+//
+// Only RegionID and ImageID are required. A rental only needs a public address
+// and a root password, so the switch and the security group are discovered (or
+// created) on first use instead of being pre-built by an operator per region.
 type Config struct {
-	RegionID         string   `json:"region_id"`
-	ZoneID           string   `json:"zone_id,omitempty"`
-	VSwitchID        string   `json:"vswitch_id"`
-	SecurityGroupIDs []string `json:"security_group_ids"`
+	RegionID string `json:"region_id"`
+	// Regions lists the candidate regions, tried in order. Empty means the
+	// single RegionID.
+	Regions []string `json:"regions,omitempty"`
+	ZoneID  string   `json:"zone_id,omitempty"`
+	// VSwitchID and SecurityGroupIDs are optional pins: set them to reuse a
+	// hand-built network, leave them empty to use the region's default one.
+	VSwitchID        string   `json:"vswitch_id,omitempty"`
+	SecurityGroupIDs []string `json:"security_group_ids,omitempty"`
 	ImageID          string   `json:"image_id"`
 	// InstanceTypes restricts the catalog to these ids when set.
 	InstanceTypes []string `json:"instance_types,omitempty"`
-	// SystemDiskCategory and sizes describe what the provider accepts.
 	// SystemDiskCategory and SystemDiskGB describe what the provider accepts.
 	// SystemDiskGB must cover the image size: GPU images are 100 GiB and asking
 	// for less is rejected with InvalidSystemDiskSize.LessThanImageSize.
@@ -61,7 +70,8 @@ var (
 	ErrNotFound = errors.New("aliyun rental resource not found")
 )
 
-// Client talks to one region.
+// Client talks to the ECS API. It starts on the configured region and can reach
+// any other one, which is what lets a rental land wherever there is room.
 type Client struct {
 	cfg        Config
 	accessKey  string
@@ -72,21 +82,43 @@ type Client struct {
 	// baseURL overrides the scheme and host, which tests use to point the client
 	// at a local server. Empty means "https://" + host.
 	baseURL string
+	// mu guards networks, the per-region switch and security-group cache.
+	mu       sync.Mutex
+	networks map[string]*regionNetwork
 }
 
-// endpoint builds the signed request URL.
-func (c *Client) endpoint(query string) string {
+// hostFor returns the ECS endpoint host for region. The configured host is kept
+// for the default region so a single-region client is unchanged.
+func (c *Client) hostFor(region string) string {
+	region = strings.TrimSpace(region)
+	if region == "" || region == strings.TrimSpace(c.cfg.RegionID) {
+		if host := strings.TrimSpace(c.host); host != "" {
+			return host
+		}
+		region = strings.TrimSpace(c.cfg.RegionID)
+	}
+	if region == "" {
+		return c.host
+	}
+	return "ecs." + region + ".aliyuncs.com"
+}
+
+// endpointFor builds the signed request URL for one region.
+func (c *Client) endpointFor(region, query string) string {
 	base := c.baseURL
 	if base == "" {
-		base = "https://" + c.host
+		base = "https://" + c.hostFor(region)
 	}
 	return base + "/?" + query
 }
 
 // New builds a client. Credentials are read from the environment.
+//
+// The switch and the security group are optional: an empty configuration
+// discovers the region's default network on first use, so any region can sell a
+// rental without an operator preparing one.
 func New(cfg Config, accessKeyID, accessKeySecret string) (*Client, error) {
-	if strings.TrimSpace(cfg.RegionID) == "" || strings.TrimSpace(cfg.VSwitchID) == "" ||
-		len(cfg.SecurityGroupIDs) == 0 || strings.TrimSpace(cfg.ImageID) == "" {
+	if strings.TrimSpace(cfg.RegionID) == "" || strings.TrimSpace(cfg.ImageID) == "" {
 		return nil, errors.New("aliyun rental configuration is incomplete")
 	}
 	if strings.TrimSpace(accessKeyID) == "" || strings.TrimSpace(accessKeySecret) == "" {
@@ -117,8 +149,16 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("aliyun %s: %s", e.Code, e.Message)
 }
 
-// call performs one signed OpenAPI request and decodes the JSON body into out.
+// call performs one signed OpenAPI request against the configured region.
 func (c *Client) call(ctx context.Context, action string, params map[string]string, out any) error {
+	return c.callIn(ctx, c.cfg.RegionID, action, params, out)
+}
+
+// callIn performs one signed OpenAPI request against region. Both the endpoint
+// and the signed host header follow the region, so one client can serve every
+// region a rental may land in.
+func (c *Client) callIn(ctx context.Context, region, action string, params map[string]string, out any) error {
+	host := c.hostFor(region)
 	query := map[string]string{"Action": action, "Version": apiVersion, "Format": "JSON"}
 	for key, value := range params {
 		if value != "" {
@@ -132,7 +172,7 @@ func (c *Client) call(ctx context.Context, action string, params map[string]stri
 	}
 	payloadHash := sha256Hex("")
 	headers := map[string]string{
-		"host":                  c.host,
+		"host":                  host,
 		"x-acs-action":          action,
 		"x-acs-content-sha256":  payloadHash,
 		"x-acs-date":            timestamp,
@@ -167,13 +207,16 @@ func (c *Client) call(ctx context.Context, action string, params map[string]stri
 	authorization := fmt.Sprintf("ACS3-HMAC-SHA256 Credential=%s,SignedHeaders=%s,Signature=%s",
 		c.accessKey, signed, signature)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint(canonicalQuery(query)), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpointFor(region, canonicalQuery(query)), nil)
 	if err != nil {
 		return err
 	}
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
+	// The API routes on the Host header, and Go only sends the one in req.Host:
+	// the "host" entry above is signed but never written to the wire.
+	req.Host = host
 	req.Header.Set("Authorization", authorization)
 	req.Header.Set("Content-Type", "application/json")
 
@@ -267,4 +310,42 @@ func (c *Client) defaultDiskGB() int {
 // formatFloat renders a money amount the way the API accepts it.
 func formatFloat(value float64) string {
 	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+// regions is the ordered list of candidate regions, so follow-up calls and
+// creates do not have to guess where a machine lives.
+func (c *Client) regions() []string {
+	out := make([]string, 0, len(c.cfg.Regions)+1)
+	seen := make(map[string]bool, len(c.cfg.Regions))
+	for _, region := range c.cfg.Regions {
+		region = strings.TrimSpace(region)
+		if region == "" || seen[region] {
+			continue
+		}
+		seen[region] = true
+		out = append(out, region)
+	}
+	if len(out) == 0 {
+		if region := strings.TrimSpace(c.cfg.RegionID); region != "" {
+			out = append(out, region)
+		}
+	}
+	return out
+}
+
+// preferredRegion is the region catalog and quote speak to.
+func (c *Client) preferredRegion() string {
+	if regions := c.regions(); len(regions) > 0 {
+		return regions[0]
+	}
+	return c.cfg.RegionID
+}
+
+// machineRegion locates a machine: its own region when known, else the
+// configured one.
+func (c *Client) machineRegion(region string) string {
+	if region = strings.TrimSpace(region); region != "" {
+		return region
+	}
+	return c.cfg.RegionID
 }

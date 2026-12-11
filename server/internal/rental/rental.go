@@ -117,6 +117,9 @@ type Machine struct {
 	ReleaseRequestedAt time.Time `json:"release_requested_at,omitzero"`
 	Internal           bool      `json:"internal,omitempty"`
 	PrivateIP          string    `json:"private_ip,omitempty"`
+	// Region is the provider region the machine lives in, so follow-up calls do not
+	// have to guess. Providers with a single region may leave it empty.
+	Region string `json:"region,omitempty"`
 }
 
 // HasAttachmentInventory reports whether every attached resource was observed:
