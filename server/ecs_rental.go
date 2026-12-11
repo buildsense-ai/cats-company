@@ -305,11 +305,12 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		options := map[string]any{
 			"flavors": catalog.Flavors, "images": catalog.Images, "system_disks": catalog.SystemDisks,
 			"max_data_disks": catalog.MaxDataDisks, "refreshed_at": catalog.RefreshedAt,
+			"purchase_modes": ecsPurchaseOptions(strings.TrimSpace(args.Provider)),
 		}
 		if len(catalog.DataDisks) != 0 {
 			options["data_disks"] = catalog.DataDisks
 		}
-		return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds}, "根据任务需求从目录选择规格、镜像和磁盘，再填写公网峰值、预计使用秒数和出向流量预算。用 preview 试算，或用 quote 获取正式报价。")
+		return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "min_duration_seconds": 60, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds, "startup": ecsRentalStartupWindow(time.Time{}, now)}, "先区分按量付费和可被回收的抢占式实例，再按目录选择厂商、规格、镜像和磁盘。用 preview 试算，或用 quote 获取正式报价。")
 	case "preview", "quote":
 		var request ecsRentalRequest
 		decoder := json.NewDecoder(strings.NewReader(string(args.Rental)))
@@ -317,18 +318,23 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		if len(args.Rental) > 32<<10 || decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
 			return serviceToolError("invalid_compute_rental: rental.machines 必须是租机配置列表"), nil, nil
 		}
+		for i := range request.Machines {
+			if strings.TrimSpace(request.Machines[i].Provider) == "" {
+				request.Machines[i].Provider = strings.TrimSpace(args.Provider)
+			}
+		}
 		rental, doc, err := h.quote(ctx, uid, botUID, request, now)
 		if err != nil {
 			return serviceToolError(publicECSRentalQuoteError(err)), nil, nil
 		}
 		if args.Action == "preview" {
 			rental.ID = ""
-			return computeTaskResult(rentalView(rental, doc, now), "按量云主机试算。主机和云盘按小时费率折算秒数，另加出向流量预算。需要正式报价后才能确认。")
+			return computeTaskResult(rentalView(rental, doc, now), "云主机预占试算。主机和系统盘按该购买模式的小时费率折算，含开通窗口、租期、宽限，另加出向流量预算；试算不扣费，需正式报价后才可确认。")
 		}
 		if err := h.store.CreateECSRentalQuote(ctx, rental); err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
 		}
-		return computeTaskResult(rentalView(rental, doc, now), fmt.Sprintf("按量云主机 %d 台，最高预占 %s 积分。请交由用户确认。资源回收后按实际用量结算，实扣不超过已确认上限。", len(doc.Machines), computeCreditText(rental.MaxUnits)))
+		return computeTaskResult(rentalView(rental, doc, now), fmt.Sprintf("云主机 %d 台，最高预占 %s 积分（含开通窗口、租期、宽限和流量预算，不等于实扣）。请按报价中的购买模式交由用户确认；资源回收后结算，实扣不超过已确认上限。", len(doc.Machines), computeCreditText(rental.MaxUnits)))
 	}
 	if !ecsRentalID.MatchString(args.QuoteID) {
 		return serviceToolError("compute_task_not_found"), nil, nil
@@ -379,7 +385,11 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	if args.Action == "credentials" {
 		return h.credentials(*rental, doc, args.MachineIndex, now)
 	}
-	return computeTaskResult(rentalView(*rental, doc, now), "云主机租用状态："+rental.State)
+	message := "云主机租用状态：" + rental.State
+	if rental.State == store.ECSRentalProvisioning {
+		message += "。" + ecsWaitForReady
+	}
+	return computeTaskResult(rentalView(*rental, doc, now), message)
 }
 
 func ecsRandomHex(size int) (string, error) {
@@ -395,7 +405,13 @@ func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request
 	if len(request.Machines) < 1 || len(request.Machines) > h.cfg.MaxMachines {
 		return rental, doc, fmt.Errorf("invalid_compute_rental: 请输入 1 至 %d 台机器", h.cfg.MaxMachines)
 	}
-	for i, spec := range request.Machines {
+	for i := range request.Machines {
+		spec := &request.Machines[i]
+		mode, err := normalizeECSPurchaseMode(spec.Provider, spec.PurchaseMode)
+		if err != nil {
+			return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] %w", i, err)
+		}
+		spec.PurchaseMode = mode
 		if spec.DurationSeconds < 60 || spec.DurationSeconds > h.cfg.MaxDurationSeconds || spec.EgressBudgetGB < 1 || spec.EgressBudgetGB > 10000 || spec.BandwidthMbps < 1 || spec.BandwidthMbps > 300 {
 			return rental, doc, fmt.Errorf("invalid_compute_rental: machines[%d] 的时长、流量预算或带宽超出范围", i)
 		}
@@ -457,6 +473,9 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 		v := map[string]any{"index": i, "spec": m.Spec, "state": m.State, "max_units": m.MaxUnits, "hourly_units": m.Price.HourlyUnits, "traffic_units_per_gb": m.Price.TrafficUnitsPerGB}
 		if !m.ReadyAt.IsZero() {
 			v["ready_at"], v["due_at"], v["hard_deadline"] = m.ReadyAt, m.DueAt, m.HardDeadline
+			if !r.ConfirmedAt.IsZero() {
+				v["startup_elapsed_seconds"] = int(max(0, m.ReadyAt.Sub(r.ConfirmedAt)) / time.Second)
+			}
 		}
 		if !m.RemindAt.IsZero() {
 			v["remind_at"] = m.RemindAt
@@ -503,6 +522,9 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 		machines = append(machines, v)
 	}
 	out := map[string]any{"mode": "ecs", "state": r.State, "max_units": r.MaxUnits, "units_per_credit": store.ModelCreditUnitsPerCredit, "machines": machines, "allow_partial": doc.AllowPartial, "grace_seconds": doc.GraceSeconds}
+	if r.State == store.ECSRentalQuoted || r.State == store.ECSRentalProvisioning {
+		out["startup"] = ecsRentalStartupWindow(r.ConfirmedAt, now)
+	}
 	if r.ID != "" {
 		out["quote_id"], out["quote_expires_at"] = r.ID, r.ExpiresAt
 	}
@@ -639,14 +661,17 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
 		"gib":  map[string]any{"type": "integer", "minimum": 1},
 	}
+	properties["provider"] = map[string]any{"type": "string", "description": "ECS 的目录厂商（例如 aliyun 或 ctyun），也作为 preview/quote 未指定逐台 provider 时的默认厂商。"}
 	machineProperties := map[string]any{
+		"provider":                     map[string]any{"type": "string", "description": "该机器使用的目录厂商；优先于顶层 provider。"},
+		"purchase_mode":                map[string]any{"type": "string", "enum": []string{"on_demand", "spot"}, "description": "默认 on_demand（按量），适合需要稳定运行的任务。spot（仅阿里云）可能更便宜，但随时可能被抢占回收，只适合可中断重跑的任务，不自动切回按量。"},
 		"flavor":                       map[string]any{"type": "string", "description": "目录中的实例规格"},
 		"image_id":                     map[string]any{"type": "string", "description": "目录中的镜像 ID"},
 		"disk_type":                    map[string]any{"type": "string", "description": "目录中的系统盘类型"},
 		"disk_gib":                     map[string]any{"type": "integer", "minimum": 1, "description": "系统盘容量 GiB"},
 		"data_disks":                   map[string]any{"type": "array", "description": "可选数据盘清单，盘型和容量范围见 catalog。", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": diskProperties, "required": []string{"type", "gib"}}},
 		"bandwidth_mbps":               map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "公网峰值 Mbps。按出向流量计费，峰值限制传输速率。"},
-		"duration_seconds":             map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "预计使用秒数，从该机器交付开始。这就是平台为你保机的时长：要 1 小时就填 3600，要 24 小时就填 86400，到期才提醒并回收，期间即使你不在线也不会提前退订。"},
+		"duration_seconds":             map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "从该机器 ready 开始的预计使用秒数。按量实例通常保留至到期；抢占式实例可能更早被云厂商回收，这个值不是可用时长保证。"},
 		"remind_before_expiry_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxDurationSeconds - 60, "description": "可选。到期前多少秒主动提醒一次（经通知机器人唤起你），用于在长任务被回收前保存结果或安排续期。缺省 0 表示只在到期时提醒。"},
 		"egress_budget_gb":             map[string]any{"type": "integer", "minimum": 1, "maximum": 10000, "description": "出向流量预算 GB，用于预占和巡检。采样有延迟，流量可能超过该预算才开始回收。"},
 	}

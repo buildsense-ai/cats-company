@@ -87,7 +87,11 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 ## 按量云主机
 
-已开通按量云主机的账号可以指定 `mode: "ecs"` 调用。
+已开通云主机租用的账号可以指定 `mode: "ecs"` 调用。
+
+- 用 `provider` 选择目录厂商。报价优先用 `rental.machines[].provider`，未填逐台厂商时继承顶层 `provider`。
+- `rental.machines[].purchase_mode` 可选 `on_demand`（默认，适合稳定运行）或 `spot`（仅阿里云，价格、库存会变，可能提前被回收，仅适合可中断重跑的任务）。抢占式缺货不会自动升级为按量；两种模式分别报价，确认后不切换。
+- 确认后不代表开机成功。开通状态会返回 `startup.deadline_at`、`startup.remaining_seconds` 和 `startup.poll_after_seconds`。最长交付窗口 600 秒，建议每 10 秒查 `status`，逐台等 `ready` 再测 SSH 或 `exec`。租期从交付开始，开通未完成且用户未取消时不要提前 `release` 或重下单。就绪时可用 `startup_elapsed_seconds` 查看本次从确认到就绪实际花了多久。
 
 | `action` | 参数与结果 |
 | --- | --- |

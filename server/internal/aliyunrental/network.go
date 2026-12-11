@@ -295,7 +295,7 @@ func (c *Client) authorize(ctx context.Context, region, securityGroupID, action 
 // and reachable, else the zones the provider reports as in stock, else the rest.
 // A DescribeAvailableResource failure only costs the ordering, so it is not
 // fatal: the instance call still reports a sold-out zone.
-func (c *Client) zoneOrder(ctx context.Context, region, instanceType string, switches map[string]string) []string {
+func (c *Client) zoneOrder(ctx context.Context, region, instanceType, strategy string, switches map[string]string) []string {
 	if configured := strings.TrimSpace(c.cfg.ZoneID); configured != "" && c.usesPrimaryNetwork(region) {
 		if _, ok := switches[configured]; ok {
 			return []string{configured}
@@ -307,6 +307,9 @@ func (c *Client) zoneOrder(ctx context.Context, region, instanceType string, swi
 	params := map[string]string{
 		"RegionId": region, "DestinationResource": "InstanceType",
 		"InstanceChargeType": "PostPaid", "InstanceType": instanceType,
+	}
+	if strategy != "" {
+		params["SpotStrategy"] = strategy
 	}
 	if err := c.callIn(ctx, region, "DescribeAvailableResource", params, &body); err == nil {
 		for _, zone := range body.AvailableZones.AvailableZone {

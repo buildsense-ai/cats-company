@@ -165,11 +165,15 @@ func (c *Client) Create(ctx context.Context, spec rental.Spec, name, token, pass
 // createIn tries every usable zone of one region and reports a regionError when
 // the region cannot serve the request, so Create can pick up the next region.
 func (c *Client) createIn(ctx context.Context, region string, plan createPlan) (rental.Order, error) {
+	strategy, err := purchaseStrategy(plan.spec.PurchaseMode)
+	if err != nil {
+		return rental.Order{}, err
+	}
 	network, err := c.network(ctx, region)
 	if err != nil {
 		return rental.Order{}, &regionError{region: region, err: err}
 	}
-	zones := c.zoneOrder(ctx, region, plan.spec.FlavorName, network.switches)
+	zones := c.zoneOrder(ctx, region, plan.spec.FlavorName, strategy, network.switches)
 	if len(zones) == 0 {
 		return rental.Order{}, &regionError{region: region,
 			err: fmt.Errorf("%w: aliyun region %s has no switch", errNoSwitch, region)}
@@ -191,6 +195,9 @@ func (c *Client) createIn(ctx context.Context, region string, plan createPlan) (
 			"InternetMaxBandwidthOut": strconv.Itoa(plan.bandwidth),
 			"SystemDisk.Category":     plan.diskType,
 			"SystemDisk.Size":         strconv.Itoa(plan.diskSize),
+		}
+		if strategy != "" {
+			params["SpotStrategy"] = strategy
 		}
 		if plan.userData != "" {
 			params["UserData"] = plan.userData

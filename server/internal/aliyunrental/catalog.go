@@ -113,6 +113,19 @@ type priceResponse struct {
 	} `json:"PriceInfo"`
 }
 
+// purchaseStrategy converts the public purchasing mode into Aliyun's strategy.
+// Leaving the strategy unset preserves the existing on-demand request.
+func purchaseStrategy(mode string) (string, error) {
+	switch mode {
+	case "", rental.PurchaseOnDemand:
+		return "", nil
+	case rental.PurchaseSpot:
+		return "SpotAsPriceGo", nil
+	default:
+		return "", fmt.Errorf("%w: unsupported purchase mode", ErrRejected)
+	}
+}
+
 // Quote asks the provider what one hour of this spec costs.
 //
 // Alibaba Cloud prices the instance, the system disk and the public bandwidth
@@ -141,6 +154,13 @@ func (c *Client) Quote(ctx context.Context, spec rental.Spec) (rental.Price, err
 		"InternetMaxBandwidthOut": strconv.Itoa(bandwidth),
 		"SystemDisk.Category":     diskType,
 		"SystemDisk.Size":         strconv.Itoa(diskSize),
+	}
+	strategy, err := purchaseStrategy(spec.PurchaseMode)
+	if err != nil {
+		return rental.Price{}, err
+	}
+	if strategy != "" {
+		params["SpotStrategy"] = strategy
 	}
 	var body priceResponse
 	if err := c.callIn(ctx, region, "DescribePrice", params, &body); err != nil {

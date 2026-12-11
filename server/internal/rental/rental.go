@@ -57,7 +57,13 @@ type Catalog struct {
 }
 
 // Spec is what the caller asks a provider to create.
+const (
+	PurchaseOnDemand = "on_demand"
+	PurchaseSpot     = "spot"
+)
+
 type Spec struct {
+	PurchaseMode   string     `json:"purchase_mode,omitempty"`
 	FlavorName     string     `json:"flavor"`
 	ImageID        string     `json:"image_id"`
 	SystemDiskType string     `json:"disk_type"`
