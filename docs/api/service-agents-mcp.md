@@ -128,6 +128,8 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 通过 `preview` 或 `quote` 查询价格。`hourly_units` 是主机和云盘的每小时费率，逐台按预计使用时长、开通预留和 `grace_seconds` 按秒折算，再加 `traffic_units_per_gb × egress_budget_gb`，得到最高预占 `max_units`。
 
+试算和未确认的正式报价在整单及逐台返回 `reserve_breakdown`：`rental_units` 是从 `ready` 起的租期对应额度，`startup_units` 是开通等待窗口的预留，`grace_units` 是到期后保存结果的宽限额度，`egress_units` 是出向流量预算。各项都是整数 units，合计等于对应的 `max_units`；主机和云盘仍按合并时长向上取整，不因拆分多加积分。Agent 可以用这些金额解释预占，但不要当成实际费用。确认仍须原样提交正式报价的 `quote_id` 和 `max_units`。
+
 交付后的 `status` 逐台返回 `estimated_compute_units`，按正式报价和主机开通至回收的秒数估算。平台核对交付后完整分钟的出向流量样本，返回 `observed_egress_bytes`、样本覆盖至 `egress_observed_through`，以及 `estimated_egress_units` 和 `estimated_units`。出向估算按 1 GB = 10⁹ 字节换算。监控可能迟到或缺分钟，回收后保留最后一次已核对的观测。所有机器都有估算总额时，租约也返回 `estimated_units`。终态以 `charged_units` 和 `released_units` 为准。
 
 回收后结算。取到完整用量账单时按实际应付明细结算；账单接口不可用或明细尚未出账时（云端按需账单按天批量出账，通常滞后数天），平台按报价小时费率与实际交付秒数直接结算，结算来源记在 `bill_source`：`cloud` 表示用云端账单，`quote` 表示用报价，便于事后对账。只有已交付机器参与结算，每台实扣受其报价上限约束，未用预占原路退回。`1` 积分等于 `1,000,000` units 和 `¥0.01`。开通结果持续不明时，对应机器会在 `status` 返回 `review_since` 和 `review_reason`。
