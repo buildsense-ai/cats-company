@@ -1,19 +1,61 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, RefreshCw, X } from 'lucide-react';
 import { InlineFeedback } from '../components/feedback-system';
 import { api } from '../api';
 import t from '../i18n';
 import { REFERRAL_QUERY_PARAM } from '../utils/auth-routes';
+import useDialogBehavior from '../utils/use-dialog-behavior';
 
 const trialDateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 const creditFormat = new Intl.NumberFormat('zh-CN');
+const referralSections = ['history', 'rules'];
 
-export default function UserReferralsPanel() {
+function referralLink(code) {
+  const link = new URL('/', window.location.origin);
+  link.searchParams.set(REFERRAL_QUERY_PARAM, code);
+  return link.href;
+}
+
+export function UserReferralsDialog({ onClose, returnFocusRef }) {
+  const dialogRef = useRef(null);
+  useDialogBehavior(dialogRef, { onClose, returnFocusRef, initialFocus: 'heading' });
+
+  return (
+    <div className="oc-modal-overlay" onClick={onClose}>
+      <section className="oc-modal oc-referrals-dialog cc-settings-secondary-surface"
+        ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true"
+        aria-labelledby="referrals-dialog-title" onClick={(event) => event.stopPropagation()}>
+        <header className="oc-modal-header cc-settings-secondary-header">
+          <div className="cc-settings-secondary-header-copy">
+            <h3 id="referrals-dialog-title" className="cc-dialog-reading-focus"
+              tabIndex={-1} data-cc-focus-group="true">{t('referrals_entry')}</h3>
+          </div>
+          <button type="button" aria-label="关闭" onClick={onClose}><X aria-hidden="true" /></button>
+        </header>
+        <div className="oc-modal-body">
+          <UserReferralsPanel shareFirst />
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export default function UserReferralsPanel({ shareFirst = false } = {}) {
   const [referrals, setReferrals] = useState(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState('');
   const [creating, setCreating] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const [manualLinkCode, setManualLinkCode] = useState('');
+  const [copiedCode, setCopiedCode] = useState('');
+  const [openSections, setOpenSections] = useState([]);
+  const currentLinkRef = useRef(null);
+  const manualLinkRef = useRef(null);
+  const copyTimer = useRef(null);
+  const { codes = [], limit, trial, can_invite: canInvite } = referrals || {};
+  // The server returns codes in slot order. Keep the newest unused link in the main action.
+  const availableCode = codes.findLast(({ redeemed }) => !redeemed)?.code;
+  const atLimit = codes.length >= limit;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -25,23 +67,34 @@ export default function UserReferralsPanel() {
     return () => controller.abort();
   }, [loadAttempt]);
 
-  const reload = () => {
-    setReferrals(null);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
+
+  useEffect(() => {
+    if (shareFirst && manualLinkCode) manualLinkRef.current?.focus();
+  }, [manualLinkCode, shareFirst]);
+
+  const reload = (preservePrevious = false) => {
+    if (!preservePrevious) setReferrals(null);
     setLoadError('');
     setLoadAttempt((attempt) => attempt + 1);
   };
 
   const createCode = async () => {
-    if (creating) return;
+    if (creating || atLimit || !canInvite) return;
     setCreating(true);
     setFeedback(null);
+    setCopiedCode('');
     try {
-      setReferrals(await api.createUserReferralCode());
-      setFeedback({ tone: 'success', message: t('referrals_created') });
+      const updated = await api.createUserReferralCode();
+      setReferrals(updated);
+      setManualLinkCode('');
+      const linkCreatedMessage = updated.codes?.length >= updated.limit
+        ? 'referrals_created_at_limit' : 'referrals_link_created';
+      setFeedback({ tone: 'success', message: t(shareFirst ? linkCreatedMessage : 'referrals_created') });
     } catch (error) {
       if (error.status === 409 || error.status === 403) {
         setFeedback({ tone: 'error', message: t(error.status === 409 ? 'referrals_limit' : 'referrals_unavailable') });
-        reload();
+        reload(shareFirst);
       } else {
         setFeedback({ tone: 'error', message: error.message || t('error_server') });
       }
@@ -50,24 +103,73 @@ export default function UserReferralsPanel() {
     }
   };
 
-  const copyLink = async (code, link) => {
+  const copyLink = async (code) => {
+    const link = referralLink(code);
     try {
       await navigator.clipboard.writeText(link);
       setManualLinkCode('');
-      setFeedback({ tone: 'success', message: t('referrals_link_copied') });
+      if (shareFirst) {
+        clearTimeout(copyTimer.current);
+        setCopiedCode(code);
+        copyTimer.current = setTimeout(() => setCopiedCode(''), 2200);
+        setFeedback(null);
+      } else {
+        setFeedback({ tone: 'success', message: t('referrals_link_copied') });
+      }
     } catch {
-      setManualLinkCode(code);
-      setFeedback({ tone: 'error', message: t('referrals_copy_failed') });
+      setCopiedCode('');
+      if (shareFirst && currentLinkRef.current?.value === link) {
+        currentLinkRef.current.focus({ preventScroll: true });
+        currentLinkRef.current.select();
+        setManualLinkCode('');
+        setFeedback({ tone: 'error', message: t('referrals_copy_failed') });
+      } else {
+        setManualLinkCode(code);
+        if (!shareFirst) setFeedback({ tone: 'error', message: t('referrals_copy_failed') });
+      }
     }
   };
 
-  const { codes = [], limit, trial, can_invite: canInvite } = referrals || {};
   const trialExpiry = Date.parse(trial?.expires_at);
   const trialExpired = trialExpiry <= Date.now();
+  const manualLinkInput = manualLinkCode && (
+    <input className={shareFirst ? 'oc-referrals-link oc-referrals-manual-link' : 'oc-auth-input oc-referrals-manual-link'}
+      ref={shareFirst ? manualLinkRef : undefined} data-cc-focus-group={shareFirst ? 'true' : undefined}
+      aria-label={t('referrals_link_label')} readOnly value={referralLink(manualLinkCode)}
+      onFocus={(event) => event.target.select()} />
+  );
+  const codeList = (
+    <ul className="oc-referrals-codes">
+      {codes.map(({ code, redeemed, reward_credits: rewardCredits }) => {
+        return (
+          <li key={code}>
+            <div className="oc-referrals-actions">
+              <div className="oc-referrals-code-details">
+                <code>{code}</code>
+                <p className="oc-settings-secondary">
+                  {t(redeemed ? 'referrals_code_redeemed' : 'referrals_code_available')}
+                  {rewardCredits > 0 && ` · ${t('referrals_reward_received', { credits: creditFormat.format(rewardCredits) })}`}
+                </p>
+              </div>
+              {(!shareFirst || !redeemed) && (
+                <button type="button" className={shareFirst ? 'oc-referrals-record-copy' : 'oc-btn oc-btn-default'}
+                  disabled={redeemed} aria-label={shareFirst ? t('referrals_copy_record', { code }) : undefined}
+                  onClick={() => copyLink(code)}>
+                  <span aria-live={shareFirst ? 'polite' : undefined}>
+                    {t(copiedCode === code ? 'referrals_copied' : 'referrals_copy_link')}
+                  </span>
+                </button>
+              )}
+            </div>
+            {!redeemed && manualLinkCode === code && manualLinkInput}
+          </li>
+        );
+      })}
+    </ul>
+  );
 
-  return (
-    <div className="oc-referrals-panel">
-      {canInvite && <p className="oc-settings-secondary">{t('referrals_rewards')}</p>}
+  const availability = (
+    <>
       {!canInvite && trial && (
         <div className="oc-referrals-trial">
           <h4 className="oc-settings-section-title">{t('referrals_trial_title')}</h4>
@@ -79,60 +181,120 @@ export default function UserReferralsPanel() {
         </div>
       )}
       {referrals && !canInvite && <p className="oc-settings-secondary">{t('referrals_unavailable')}</p>}
-      {feedback && <InlineFeedback tone={feedback.tone}>{feedback.message}</InlineFeedback>}
       {loadError && (
         <div className="oc-referrals-actions">
           <InlineFeedback tone="error">{loadError}</InlineFeedback>
-          <button type="button" className="oc-btn oc-btn-default" onClick={reload}>{t('retry')}</button>
+          <button type="button" className="oc-btn oc-btn-default" onClick={() => reload()}>{t('retry')}</button>
         </div>
       )}
       {!referrals && !loadError && <p className="oc-settings-secondary" role="status">{t('loading')}</p>}
+    </>
+  );
+  const feedbackMessage = feedback && <InlineFeedback tone={feedback.tone}>{feedback.message}</InlineFeedback>;
+
+  if (shareFirst) {
+    const sectionOrder = [...openSections, ...referralSections.filter((section) => !openSections.includes(section))];
+    const defaultHint = atLimit ? (availableCode ? 'referrals_existing_at_limit' : 'referrals_limit')
+      : 'referrals_link_single_use';
+    const currentLink = availableCode ? referralLink(availableCode) : '';
+    const primaryLabel = availableCode
+      ? (copiedCode === availableCode ? 'referrals_copied' : 'referrals_share_link')
+      : (creating ? 'referrals_link_creating' : 'referrals_create_link');
+    const toggleSection = (section) => setOpenSections((open) => (
+      open.includes(section) ? open.filter((item) => item !== section) : [...open, section]
+    ));
+
+    return (
+      <div className="oc-referrals-panel">
+        <div className="oc-referrals-overview">
+          <div className="oc-referrals-benefit">
+            <h4>{t('referrals_guest_benefit')}</h4>
+            <p className="oc-referrals-benefit-value"><strong className="oc-referrals-credit-accent">400</strong> {t('referrals_credit_unit')}</p>
+            <p className="oc-settings-secondary">{t('referrals_guest_trial')}</p>
+          </div>
+          <div className="oc-referrals-benefit">
+            <h4>{t('referrals_reward_heading')}</h4>
+            <p className="oc-referrals-benefit-value"><strong>10%</strong> {t('referrals_plan_credit_unit')}</p>
+            <p className="oc-settings-secondary">{t('referrals_reward_basis')}</p>
+          </div>
+        </div>
+        {availability}
+        {canInvite && (
+          <div className="oc-referrals-share">
+            <label htmlFor="referrals-current-link">{t('referrals_link_label')}</label>
+            <div className="oc-referrals-share-row">
+              <div className="oc-referrals-link-field">
+                <input id="referrals-current-link" className="oc-referrals-link" ref={currentLinkRef}
+                  readOnly value={currentLink} placeholder={t('referrals_link_placeholder')}
+                  disabled={!availableCode} data-cc-focus-group="true" />
+                {availableCode && (
+                  <button type="button" className="oc-referrals-link-refresh"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      void createCode();
+                    }}
+                    aria-label={t('referrals_refresh_link')}
+                    aria-disabled={creating || atLimit} aria-busy={creating}
+                    data-cc-tooltip={t(atLimit ? 'referrals_limit' : 'referrals_refresh_link')}>
+                    <RefreshCw size={16} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <button type="button" className="oc-btn oc-btn-primary"
+                aria-disabled={!availableCode && (creating || atLimit)}
+                onClick={availableCode ? () => copyLink(availableCode) : createCode}>
+                <span aria-live="polite">{t(primaryLabel)}</span>
+              </button>
+            </div>
+            <p className="oc-settings-secondary oc-referrals-share-note" aria-live="polite">
+              {feedback?.message || t(defaultHint)}
+            </p>
+          </div>
+        )}
+        {!canInvite && feedbackMessage}
+        {canInvite && (
+          <div className="oc-referrals-details">
+            {referralSections.map((section) => (
+              <button type="button" key={section} className="oc-referrals-section-trigger"
+                id={`referrals-section-${section}`} aria-controls={`referrals-content-${section}`}
+                aria-expanded={openSections.includes(section)} onClick={() => toggleSection(section)}>
+                <span>{t(`referrals_${section}`)}</span>
+                <span className="oc-referrals-section-meta">
+                  {section === 'history' && <span>{t('referrals_history_total', { count: codes.length })}</span>}
+                  <ChevronDown size={16} aria-hidden="true" />
+                </span>
+              </button>
+            ))}
+            <div className="oc-referrals-details-content">
+              {sectionOrder.map((section) => (
+                <div key={section} id={`referrals-content-${section}`} role="region"
+                  aria-labelledby={`referrals-section-${section}`} hidden={!openSections.includes(section)}>
+                  {section === 'history' ? (codes.length ? codeList
+                    : <p className="oc-settings-secondary">{t('referrals_no_history')}</p>)
+                    : <p className="oc-settings-secondary">{t('referrals_rewards')}</p>}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="oc-referrals-panel">
+      {canInvite && <p className="oc-settings-secondary">{t('referrals_rewards')}</p>}
+      {availability}
+      {feedbackMessage}
       {canInvite && (
         <>
           <div className="oc-referrals-actions">
             <p className="oc-settings-secondary">{t('referrals_count', { count: codes.length, limit })}</p>
-            <button
-              type="button"
-              className="oc-btn oc-btn-default"
-              disabled={creating || codes.length >= limit}
-              onClick={createCode}
-            >
+            <button type="button" className="oc-btn oc-btn-default" disabled={creating || atLimit} onClick={createCode}>
               {t(creating ? 'referrals_creating' : 'referrals_create')}
             </button>
           </div>
-          {codes.length > 0 && (
-            <ul className="oc-referrals-codes">
-              {codes.map(({ code, redeemed, reward_credits: rewardCredits }) => {
-                const link = new URL('/', window.location.origin);
-                link.searchParams.set(REFERRAL_QUERY_PARAM, code);
-                return (
-                  <li key={code}>
-                    <div className="oc-referrals-actions">
-                      <div className="oc-referrals-code-details">
-                        <code>{code}</code>
-                        <p className="oc-settings-secondary">
-                          {t(redeemed ? 'referrals_code_redeemed' : 'referrals_code_available')}
-                          {rewardCredits > 0 && ` · ${t('referrals_reward_received', { credits: creditFormat.format(rewardCredits) })}`}
-                        </p>
-                      </div>
-                      <button type="button" className="oc-btn oc-btn-default" disabled={redeemed} onClick={() => copyLink(code, link.href)}>
-                        {t('referrals_copy_link')}
-                      </button>
-                    </div>
-                    {!redeemed && manualLinkCode === code && (
-                      <input
-                        className="oc-auth-input"
-                        aria-label={t('referrals_link_label')}
-                        readOnly
-                        value={link.href}
-                        onFocus={(event) => event.target.select()}
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          {codes.length > 0 && codeList}
         </>
       )}
     </div>

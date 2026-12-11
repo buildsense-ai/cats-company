@@ -23,6 +23,7 @@ import SidebarResizeHandle, {
   saveSidebarWidth,
 } from '../widgets/sidebar-resizer';
 import ProfileEditor from '../widgets/profile-editor';
+import { UserReferralsDialog } from '../widgets/user-referrals-panel';
 import AgentSettingsMenu from '../widgets/agent-settings-menu';
 import FeedbackModal from '../widgets/feedback-modal';
 import DesktopConnectModal from '../widgets/desktop-connect-modal';
@@ -121,7 +122,7 @@ import {
   postAuthenticationPathFromSearch,
 } from '../utils/auth-routes';
 import { COMPUTE_CONFIRM_PATH } from './compute-confirm-retired';
-import { ArrowLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, UserRound, Users } from 'lucide-react';
+import { ArrowLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, UserRound, UserRoundPlus, Users } from 'lucide-react';
 import { AppsGrid, Laptop, MoreHorizontal, Package, Plus, Search, Settings, SidebarClose, SidebarOpen } from '../widgets/desktop-icons';
 import './workspace-styles';
 import CloudArtifactsPreview from '../dev/cloud-artifacts-preview';
@@ -639,8 +640,10 @@ function TinodeWebApp({ location }) {
   const [wsStatus, setWsStatus] = useState(user ? 'connecting' : 'disconnected');
   const [showProfileEditor, setShowProfileEditor] = useState(false);
   const [showProfilePopover, setShowProfilePopover] = useState(false);
+  const [showReferralsDialog, setShowReferralsDialog] = useState(false);
   const profilePopoverRef = useRef(null);
   const profileTriggerRef = useRef(null);
+  const referralsTriggerRef = useRef(null);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [showDesktopConnectModal, setShowDesktopConnectModal] = useState(false);
   const [handledDownloadLinkKey, setHandledDownloadLinkKey] = useState('');
@@ -2176,6 +2179,16 @@ function TinodeWebApp({ location }) {
           />
         </div>
         
+        <button type="button" ref={referralsTriggerRef} className="cc-compact-tool cc-sidebar-invite"
+          aria-label={t('referrals_entry')} title={appSidebarCollapsed ? t('referrals_entry') : undefined}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setShowProfilePopover(false);
+            setShowReferralsDialog(true);
+          }}>
+          <UserRoundPlus size={17} aria-hidden="true" />
+          {!appSidebarCollapsed && <span>{t('referrals_entry')}</span>}
+        </button>
         <ProfileFooter
           triggerRef={profileTriggerRef}
           user={user}
@@ -2365,7 +2378,7 @@ function TinodeWebApp({ location }) {
                   <NoActiveTask
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
                     allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
-                      && !showDesktopConnectModal && !showRelayModal && !showProfileEditor}
+                      && !showDesktopConnectModal && !showRelayModal && !showProfileEditor && !showReferralsDialog}
                     libraryGuideTarget={libraryGuideTarget}
                     personalHomeGuideTarget={personalHomeGuideTarget}
                     deviceGuideTarget={deviceGuideTarget}
@@ -2449,6 +2462,10 @@ function TinodeWebApp({ location }) {
           onAddAssistant={() => window.dispatchEvent(new Event('cc:open-add-assistant'))}
           onLogout={handleLogout}
         />
+      )}
+
+      {showReferralsDialog && (
+        <UserReferralsDialog returnFocusRef={referralsTriggerRef} onClose={() => setShowReferralsDialog(false)} />
       )}
 
       {showFeedbackModal && (
