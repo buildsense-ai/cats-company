@@ -229,20 +229,45 @@ func TestAliyunCreateFallsBackToNextRegion(t *testing.T) {
 	var mu sync.Mutex
 	var runRegions, findRegions []string
 	client := newFakeClient(t,
-		Config{RegionID: "cn-hangzhou", Regions: []string{"cn-hangzhou", "cn-beijing"}, ImageID: "img-1"},
+		Config{
+			RegionID: "cn-hangzhou", Regions: []string{"cn-hangzhou", "cn-beijing"}, ImageID: "img-1",
+			ZoneID: "cn-hangzhou-h", VSwitchID: "vsw-primary", SecurityGroupIDs: []string{"sg-primary"},
+		},
 		func(w http.ResponseWriter, r *http.Request, region string) {
+			query := r.URL.Query()
+			if query.Get("Action") == "DescribeVSwitches" {
+				if region == "cn-hangzhou" {
+					if query.Get("VSwitchId") != "vsw-primary" {
+						t.Error("primary region did not use its pinned switch")
+					}
+					writeJSON(w, `{"VSwitches":{"VSwitch":[{"VSwitchId":"vsw-primary","ZoneId":"cn-hangzhou-h","VpcId":"vpc-primary"}]},"TotalCount":1}`)
+					return
+				}
+				if query.Get("VSwitchId") != "" || query.Get("IsDefault") != "true" {
+					t.Error("fallback region did not discover its own default switch")
+				}
+			}
+			if query.Get("Action") == "DescribeSecurityGroups" && (region != "cn-beijing" || query.Get("VpcId") != "vpc-1") {
+				t.Error("security group discovery did not use the fallback VPC")
+			}
 			if defaultNetwork(w, r, region) {
 				return
 			}
-			switch r.URL.Query().Get("Action") {
+			switch query.Get("Action") {
 			case "RunInstances":
 				mu.Lock()
 				runRegions = append(runRegions, region)
 				mu.Unlock()
 				if region == "cn-hangzhou" {
+					if query.Get("VSwitchId") != "vsw-primary" || query.Get("SecurityGroupId") != "sg-primary" || query.Get("ZoneId") != "cn-hangzhou-h" {
+						t.Error("primary create did not use its pinned network")
+					}
 					w.WriteHeader(http.StatusForbidden)
 					writeJSON(w, `{"Code":"OperationDenied.NoStock","Message":"sold out"}`)
 					return
+				}
+				if query.Get("VSwitchId") != "vsw-cn-beijing" || query.Get("SecurityGroupId") != "sg-default" || query.Get("ZoneId") != "cn-beijing-h" {
+					t.Error("fallback create did not use its own network")
 				}
 				writeJSON(w, `{"InstanceIdSets":{"InstanceIdSet":["i-beijing"]}}`)
 			case "DescribeInstances":
