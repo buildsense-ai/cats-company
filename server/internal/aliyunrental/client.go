@@ -42,7 +42,10 @@ type Config struct {
 	// hand-built network, leave them empty to use the region's default one.
 	VSwitchID        string   `json:"vswitch_id,omitempty"`
 	SecurityGroupIDs []string `json:"security_group_ids,omitempty"`
-	ImageID          string   `json:"image_id"`
+	// AllowSameVPCFallback adds existing switches from the pinned switch's VPC.
+	// An explicit ZoneID still restricts the primary region to that zone.
+	AllowSameVPCFallback bool   `json:"allow_same_vpc_fallback,omitempty"`
+	ImageID              string `json:"image_id"`
 	// InstanceTypes restricts the catalog to these ids when set.
 	InstanceTypes []string `json:"instance_types,omitempty"`
 	// SystemDiskCategory and SystemDiskGB describe what the provider accepts.

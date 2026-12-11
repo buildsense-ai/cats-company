@@ -64,12 +64,46 @@ type createSecurityGroupResponse struct {
 
 type availableResourceResponse struct {
 	AvailableZones struct {
-		AvailableZone []struct {
-			ZoneID         string `json:"ZoneId"`
-			Status         string `json:"Status"`
-			StatusCategory string `json:"StatusCategory"`
-		} `json:"AvailableZone"`
+		AvailableZone []availableZone `json:"AvailableZone"`
 	} `json:"AvailableZones"`
+}
+
+type availableZone struct {
+	ZoneID             string `json:"ZoneId"`
+	AvailableResources struct {
+		AvailableResource []struct {
+			SupportedResources struct {
+				SupportedResource []struct {
+					Value          string `json:"Value"`
+					Status         string `json:"Status"`
+					StatusCategory string `json:"StatusCategory"`
+				} `json:"SupportedResource"`
+			} `json:"SupportedResources"`
+		} `json:"AvailableResource"`
+	} `json:"AvailableResources"`
+}
+
+const (
+	skuInStock = iota
+	skuUnknown
+	skuSoldOut
+)
+
+func (z availableZone) stockRank(instanceType string) int {
+	rank := skuUnknown
+	for _, group := range z.AvailableResources.AvailableResource {
+		for _, item := range group.SupportedResources.SupportedResource {
+			if item.Value != instanceType {
+				continue
+			}
+			if item.StatusCategory == "WithoutStock" || item.Status == "SoldOut" {
+				rank = skuSoldOut
+			} else if item.StatusCategory == "WithStock" {
+				return skuInStock
+			}
+		}
+	}
+	return rank
 }
 
 // regionNetwork is the addressing a region offers a rental: one default switch
@@ -151,6 +185,16 @@ func (c *Client) discoverSwitches(ctx context.Context, region string) (map[strin
 		}
 		if len(switches) == 0 {
 			return nil, "", fmt.Errorf("aliyun vswitch %s is not in region %s", configured, region)
+		}
+		if c.cfg.AllowSameVPCFallback && vpcID != "" && strings.TrimSpace(c.cfg.ZoneID) == "" {
+			// A failed listing must not prevent use of the validated pinned switch.
+			if peers, err := c.describeVSwitches(ctx, region, map[string]string{"VpcId": vpcID}); err == nil {
+				for _, item := range peers {
+					if item.VpcID == vpcID && item.ZoneID != "" && item.VSwitchID != "" && switches[item.ZoneID] == "" {
+						switches[item.ZoneID] = item.VSwitchID
+					}
+				}
+			}
 		}
 		return switches, vpcID, nil
 	}
@@ -291,44 +335,48 @@ func (c *Client) authorize(ctx context.Context, region, securityGroupID, action 
 	return nil
 }
 
-// zoneOrder lists the zones Create should try: the pinned zone when configured
-// and reachable, else the zones the provider reports as in stock, else the rest.
-// A DescribeAvailableResource failure only costs the ordering, so it is not
-// fatal: the instance call still reports a sold-out zone.
-func (c *Client) zoneOrder(ctx context.Context, region, instanceType, strategy string, switches map[string]string) []string {
+// zoneOrder ranks stock for the exact SKU, not the zone-wide status. Stock is
+// only a hint: missing or sold-out entries still get a definitive RunInstances
+// attempt after the better candidates, since stock can change between calls.
+func (c *Client) zoneOrder(ctx context.Context, region, instanceType, diskType, strategy string, switches map[string]string) []string {
 	if configured := strings.TrimSpace(c.cfg.ZoneID); configured != "" && c.usesPrimaryNetwork(region) {
 		if _, ok := switches[configured]; ok {
 			return []string{configured}
 		}
+		return nil
 	}
-	stocked := make([]string, 0, len(switches))
-	seen := make(map[string]bool, len(switches))
+	ranks := make(map[string]int, len(switches))
+	zones := make([]string, 0, len(switches))
+	for zone := range switches {
+		zones = append(zones, zone)
+		ranks[zone] = skuUnknown
+	}
 	var body availableResourceResponse
 	params := map[string]string{
 		"RegionId": region, "DestinationResource": "InstanceType",
 		"InstanceChargeType": "PostPaid", "InstanceType": instanceType,
+		"NetworkCategory": "vpc", "SystemDiskCategory": diskType,
 	}
 	if strategy != "" {
 		params["SpotStrategy"] = strategy
 	}
 	if err := c.callIn(ctx, region, "DescribeAvailableResource", params, &body); err == nil {
 		for _, zone := range body.AvailableZones.AvailableZone {
-			if zone.StatusCategory != "WithStock" || seen[zone.ZoneID] {
-				continue
+			if _, ok := switches[zone.ZoneID]; ok {
+				ranks[zone.ZoneID] = zone.stockRank(instanceType)
 			}
-			if _, ok := switches[zone.ZoneID]; !ok {
-				continue
-			}
-			seen[zone.ZoneID] = true
-			stocked = append(stocked, zone.ZoneID)
 		}
 	}
-	rest := make([]string, 0, len(switches))
-	for zone := range switches {
-		if !seen[zone] {
-			rest = append(rest, zone)
+	pinned := strings.TrimSpace(c.cfg.VSwitchID)
+	sort.Slice(zones, func(i, j int) bool {
+		a, b := zones[i], zones[j]
+		if ranks[a] != ranks[b] {
+			return ranks[a] < ranks[b]
 		}
-	}
-	sort.Strings(rest)
-	return append(stocked, rest...)
+		if pinned != "" && c.usesPrimaryNetwork(region) && (switches[a] == pinned) != (switches[b] == pinned) {
+			return switches[a] == pinned
+		}
+		return a < b
+	})
+	return zones
 }

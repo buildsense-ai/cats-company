@@ -147,7 +147,7 @@ func (c *Client) Create(ctx context.Context, spec rental.Spec, name, token, pass
 	if len(regions) == 0 {
 		return rental.Order{}, fmt.Errorf("%w: no region is configured", ErrRejected)
 	}
-	var lastErr error
+	var createFailures, networkFailures []error
 	for _, region := range regions {
 		order, err := c.createIn(ctx, region, plan)
 		if err == nil {
@@ -157,9 +157,15 @@ func (c *Client) Create(ctx context.Context, spec rental.Spec, name, token, pass
 		if !errors.As(err, &regional) {
 			return rental.Order{}, err
 		}
-		lastErr = err
+		if errors.Is(err, errZoneUnavailable) {
+			createFailures = append(createFailures, err)
+		} else {
+			networkFailures = append(networkFailures, err)
+		}
 	}
-	return rental.Order{}, fmt.Errorf("%w: %w", ErrRejected, lastErr)
+	// ErrorCode finds a vendor error in tree order. A RunInstances rejection
+	// explains the failure better than discovery in a region we never tried.
+	return rental.Order{}, fmt.Errorf("%w: %w", ErrRejected, errors.Join(append(createFailures, networkFailures...)...))
 }
 
 // createIn tries every usable zone of one region and reports a regionError when
@@ -173,7 +179,7 @@ func (c *Client) createIn(ctx context.Context, region string, plan createPlan) (
 	if err != nil {
 		return rental.Order{}, &regionError{region: region, err: err}
 	}
-	zones := c.zoneOrder(ctx, region, plan.spec.FlavorName, strategy, network.switches)
+	zones := c.zoneOrder(ctx, region, plan.spec.FlavorName, plan.diskType, strategy, network.switches)
 	if len(zones) == 0 {
 		return rental.Order{}, &regionError{region: region,
 			err: fmt.Errorf("%w: aliyun region %s has no switch", errNoSwitch, region)}
