@@ -273,6 +273,8 @@ type ecsRentalArgs struct {
 	MaxBytes          int             `json:"max_bytes"`
 	AdditionalSeconds int             `json:"additional_seconds"`
 	RemainingSeconds  int             `json:"remaining_seconds"`
+	CatalogQuery      ecsCatalogQuery `json:"catalog_query"`
+	StockQuery        ecsStockQuery   `json:"stock_query"`
 }
 
 func publicECSRentalQuoteError(err error) string {
@@ -294,23 +296,9 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	now := time.Now().UTC()
 	switch args.Action {
 	case "catalog":
-		backend, err := h.backendFor(args.Provider)
-		if err != nil {
-			return serviceToolError(err.Error()), nil, nil
-		}
-		catalog, err := backend.Catalog(ctx)
-		if err != nil {
-			return serviceToolError("compute_rental_unavailable"), nil, nil
-		}
-		options := map[string]any{
-			"flavors": catalog.Flavors, "images": catalog.Images, "system_disks": catalog.SystemDisks,
-			"max_data_disks": catalog.MaxDataDisks, "refreshed_at": catalog.RefreshedAt,
-			"purchase_modes": ecsPurchaseOptions(strings.TrimSpace(args.Provider)),
-		}
-		if len(catalog.DataDisks) != 0 {
-			options["data_disks"] = catalog.DataDisks
-		}
-		return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "min_duration_seconds": 60, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds, "startup": ecsRentalStartupWindow(time.Time{}, now)}, "先区分按量付费和可被回收的抢占式实例，再按目录选择厂商、规格、镜像和磁盘。用 preview 试算，或用 quote 获取正式报价。")
+		return h.publicECSCatalog(ctx, args, now)
+	case "stock":
+		return h.publicECSStock(ctx, args)
 	case "preview", "quote":
 		var request ecsRentalRequest
 		decoder := json.NewDecoder(strings.NewReader(string(args.Rental)))
@@ -346,7 +334,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		rental, err = h.store.ConfirmECSRental(ctx, uid, args.QuoteID, args.MaxUnits, now)
 	case "release":
 		rental, err = h.store.RequestECSRentalRelease(ctx, uid, args.QuoteID, args.MachineIndex, now)
-	case "status", "credentials", "exec", "put_file", "get_file", "extend", "shorten":
+	case "status", "bill_evidence", "credentials", "exec", "put_file", "get_file", "extend", "shorten":
 		rental, err = h.store.GetECSRental(ctx, uid, args.QuoteID)
 	default:
 		return serviceToolError("compute_action_required"), nil, nil
@@ -369,6 +357,9 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	var doc ecsRentalDocument
 	if json.Unmarshal(rental.Document, &doc) != nil {
 		return serviceToolError("compute_rental_unavailable"), nil, nil
+	}
+	if args.Action == "bill_evidence" {
+		return h.publicECSBillEvidence(ctx, *rental, doc, args.MachineIndex)
 	}
 	if args.Action == "extend" || args.Action == "shorten" {
 		return h.adjustTerm(ctx, *rental, doc, args, now)
@@ -438,7 +429,7 @@ func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request
 		}
 		// Include the full approved term, grace and setup window in the maximum.
 		seconds := int64(spec.DurationSeconds + h.cfg.GraceSeconds + int(ecsProvisionTTL/time.Second))
-		if price.HourlyUnits <= 0 || price.TrafficUnitsPerGB <= 0 || price.HourlyUnits > (math.MaxInt64-3599)/seconds || price.TrafficUnitsPerGB > math.MaxInt64/spec.EgressBudgetGB {
+		if price.HourlyUnits <= 0 || !validECSEgressPrice(price) || price.HourlyUnits > (math.MaxInt64-3599)/seconds || price.TrafficUnitsPerGB > math.MaxInt64/spec.EgressBudgetGB {
 			return rental, doc, errors.New("compute_rental_unavailable")
 		}
 		compute := (price.HourlyUnits*seconds + 3599) / 3600
@@ -473,6 +464,12 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 	completeBreakdown := r.State == store.ECSRentalQuoted && len(doc.Machines) > 0
 	for i, m := range doc.Machines {
 		v := map[string]any{"index": i, "spec": m.Spec, "state": m.State, "max_units": m.MaxUnits, "hourly_units": m.Price.HourlyUnits, "traffic_units_per_gb": m.Price.TrafficUnitsPerGB}
+		if m.Price.SharedNAT {
+			v["egress_billing"] = "shared_nat"
+		}
+		if m.BillSource != "" {
+			v["bill_source"] = m.BillSource
+		}
 		if r.State == store.ECSRentalQuoted {
 			if parts, ok := ecsQuotedReserveBreakdown(m, doc.GraceSeconds); ok {
 				v["reserve_breakdown"] = parts
@@ -565,7 +562,7 @@ func (b ecsRentalReserveBreakdown) total() int64 {
 
 func ecsQuotedReserveBreakdown(m ecsRentalMachine, graceSeconds int) (ecsRentalReserveBreakdown, bool) {
 	term, startup, grace := int64(m.Spec.DurationSeconds), int64(ecsProvisionTTL/time.Second), int64(graceSeconds)
-	if term <= 0 || grace < 0 || term > math.MaxInt64-startup-grace || m.Spec.EgressBudgetGB <= 0 || m.Price.HourlyUnits <= 0 || m.Price.TrafficUnitsPerGB <= 0 {
+	if term <= 0 || grace < 0 || term > math.MaxInt64-startup-grace || m.Spec.EgressBudgetGB <= 0 || m.Price.HourlyUnits <= 0 || !validECSEgressPrice(m.Price) {
 		return ecsRentalReserveBreakdown{}, false
 	}
 	// Take differences of cumulative ceilings so partitioning never adds units
@@ -692,7 +689,7 @@ func (h *ECSRentalHandler) machineSecret(uid int64, machine ecsRentalMachine) (e
 func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties := schema["properties"].(map[string]any)
 	properties["mode"] = map[string]any{"type": "string", "enum": []string{"slurm", "ecs"}, "description": "slurm 提交 Slurm 作业，ecs 租用按量云主机。缺省时使用 Slurm。"}
-	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec", "put_file", "get_file", "extend", "shorten"}, "description": "目录、试算、正式报价、经用户同意后确认并预占、查询状态。按量云主机还支持退订、读取 SSH 凭证、在机器上代跑命令和收发文件，以及延长或缩短已交付机器的时长。"}
+	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "stock", "preview", "quote", "confirm", "status", "bill_evidence", "release", "credentials", "exec", "put_file", "get_file", "extend", "shorten"}, "description": "目录、库存提示、试算、正式报价、确认、租机管理和只读账单对账。"}
 	properties["quote_id"] = map[string]any{"type": "string", "description": "正式报价编号。Slurm 使用 hpc_ 前缀，按量云主机使用 ecs_ 前缀。"}
 	properties["machine_index"] = map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxMachines - 1, "description": "按量云主机 release、credentials、exec、put_file 或 get_file 可选，机器下标从 0 开始。省略时作用于整单；有多台时必须指定。"}
 	properties["command"] = map[string]any{"type": "string", "maxLength": 8192, "description": "exec 使用。在机器上执行的非交互 shell 命令，无 TTY、最多 8192 字节。输出 stdout/stderr 各截断到 16KB/8KB。"}
@@ -708,6 +705,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 		"gib":  map[string]any{"type": "integer", "minimum": 1},
 	}
 	properties["provider"] = map[string]any{"type": "string", "description": "ECS 的目录厂商（例如 aliyun 或 ctyun），也作为 preview/quote 未指定逐台 provider 时的默认厂商。"}
+	addECSCatalogSchema(properties)
 	machineProperties := map[string]any{
 		"provider":                     map[string]any{"type": "string", "description": "该机器使用的目录厂商；优先于顶层 provider。"},
 		"purchase_mode":                map[string]any{"type": "string", "enum": []string{"on_demand", "spot"}, "description": "默认 on_demand（按量），适合需要稳定运行的任务。spot（仅阿里云）可能更便宜，但随时可能被抢占回收，只适合可中断重跑的任务，不自动切回按量。"},
@@ -734,14 +732,16 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	for _, branch := range branches {
 		branch.(map[string]any)["properties"].(map[string]any)["mode"] = map[string]any{"const": "slurm"}
 	}
-	for _, action := range []string{"catalog", "preview", "quote", "confirm", "status", "release", "credentials", "exec", "put_file", "get_file", "extend", "shorten"} {
+	for _, action := range []string{"catalog", "stock", "preview", "quote", "confirm", "status", "bill_evidence", "release", "credentials", "exec", "put_file", "get_file", "extend", "shorten"} {
 		required := []string{"mode", "action"}
 		switch action {
+		case "stock":
+			required = append(required, "provider", "stock_query")
 		case "preview", "quote":
 			required = append(required, "rental")
 		case "confirm":
 			required = append(required, "quote_id", "max_units")
-		case "status", "release", "credentials":
+		case "status", "release", "credentials", "bill_evidence":
 			required = append(required, "quote_id")
 		case "exec":
 			required = append(required, "quote_id", "command")

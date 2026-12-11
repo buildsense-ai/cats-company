@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/openchat/openchat/server/internal/rental"
 )
 
 // The platform aggregates and resells compute: a rental only needs a public
@@ -345,10 +347,28 @@ func (c *Client) zoneOrder(ctx context.Context, region, instanceType, diskType, 
 		}
 		return nil
 	}
-	ranks := make(map[string]int, len(switches))
+	ranks := c.skuRanks(ctx, region, instanceType, diskType, strategy, switches)
 	zones := make([]string, 0, len(switches))
 	for zone := range switches {
 		zones = append(zones, zone)
+	}
+	pinned := strings.TrimSpace(c.cfg.VSwitchID)
+	sort.Slice(zones, func(i, j int) bool {
+		a, b := zones[i], zones[j]
+		if ranks[a] != ranks[b] {
+			return ranks[a] < ranks[b]
+		}
+		if pinned != "" && c.usesPrimaryNetwork(region) && (switches[a] == pinned) != (switches[b] == pinned) {
+			return switches[a] == pinned
+		}
+		return a < b
+	})
+	return zones
+}
+
+func (c *Client) skuRanks(ctx context.Context, region, instanceType, diskType, strategy string, switches map[string]string) map[string]int {
+	ranks := make(map[string]int, len(switches))
+	for zone := range switches {
 		ranks[zone] = skuUnknown
 	}
 	var body availableResourceResponse
@@ -367,16 +387,59 @@ func (c *Client) zoneOrder(ctx context.Context, region, instanceType, diskType, 
 			}
 		}
 	}
-	pinned := strings.TrimSpace(c.cfg.VSwitchID)
-	sort.Slice(zones, func(i, j int) bool {
-		a, b := zones[i], zones[j]
-		if ranks[a] != ranks[b] {
-			return ranks[a] < ranks[b]
+	return ranks
+}
+
+// Stock reads SKU availability for the switches that creation may consider.
+// It must never call network(), which can create security groups.
+func (c *Client) Stock(ctx context.Context, spec rental.Spec) (rental.Stock, error) {
+	out := rental.Stock{Status: "unknown"}
+	if err := c.validateRentalSpec(spec); err != nil {
+		return out, err
+	}
+	_, disk := c.systemDisk(spec)
+	strategy, err := purchaseStrategy(spec.PurchaseMode)
+	if err != nil {
+		return out, err
+	}
+	networkUncertain := false
+	for _, region := range c.regions() {
+		switches, _, err := c.discoverSwitches(ctx, region)
+		if err != nil {
+			networkUncertain = true
+			continue
 		}
-		if pinned != "" && c.usesPrimaryNetwork(region) && (switches[a] == pinned) != (switches[b] == pinned) {
-			return switches[a] == pinned
+		if zone := strings.TrimSpace(c.cfg.ZoneID); zone != "" && c.usesPrimaryNetwork(region) {
+			if id := switches[zone]; id != "" {
+				switches = map[string]string{zone: id}
+			} else {
+				continue
+			}
 		}
-		return a < b
-	})
-	return zones
+		if len(switches) == 0 {
+			continue
+		}
+		for _, rank := range c.skuRanks(ctx, region, spec.FlavorName, disk, strategy, switches) {
+			out.Candidates++
+			switch rank {
+			case skuInStock:
+				out.InStock++
+			case skuSoldOut:
+				out.SoldOut++
+			default:
+				out.Unknown++
+			}
+		}
+	}
+	out.CheckedAt = c.now().UTC()
+	switch {
+	case out.InStock > 0:
+		out.Status = "in_stock"
+	case networkUncertain || out.Unknown > 0:
+	case out.Candidates == 0:
+		out.Status = "no_candidate_network"
+	default:
+		out.Status = "sold_out"
+	}
+	return out, nil
 }

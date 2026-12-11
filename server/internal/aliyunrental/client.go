@@ -55,7 +55,8 @@ type Config struct {
 	SystemDiskGB            int    `json:"system_disk_gb,omitempty"`
 	InternetMaxBandwidthOut int    `json:"internet_max_bandwidth_out,omitempty"`
 	// KeyPairName is preferred over a password when set.
-	KeyPairName string `json:"key_pair_name,omitempty"`
+	KeyPairName           string `json:"key_pair_name,omitempty"`
+	EnableTrafficMetering bool   `json:"enable_traffic_metering,omitempty"`
 }
 
 // Credentials come from the environment so no secret lands in the config file.
@@ -177,8 +178,11 @@ func (c *Client) call(ctx context.Context, action string, params map[string]stri
 // and the signed host header follow the region, so one client can serve every
 // region a rental may land in.
 func (c *Client) callIn(ctx context.Context, region, action string, params map[string]string, out any) error {
-	host := c.hostFor(region)
-	query := map[string]string{"Action": action, "Version": apiVersion, "Format": "JSON"}
+	return c.callEndpoint(ctx, c.hostFor(region), apiVersion, action, params, out)
+}
+
+func (c *Client) callEndpoint(ctx context.Context, host, version, action string, params map[string]string, out any) error {
+	query := map[string]string{"Action": action, "Version": version, "Format": "JSON"}
 	method, payload := http.MethodGet, ""
 	fields := make(map[string]string, len(params))
 	for key, value := range params {
@@ -207,7 +211,7 @@ func (c *Client) callIn(ctx context.Context, region, action string, params map[s
 		"x-acs-content-sha256":  payloadHash,
 		"x-acs-date":            timestamp,
 		"x-acs-signature-nonce": nonce,
-		"x-acs-version":         apiVersion,
+		"x-acs-version":         version,
 	}
 	if method == http.MethodPost {
 		headers["content-type"] = "application/x-www-form-urlencoded"
@@ -244,7 +248,11 @@ func (c *Client) callIn(ctx context.Context, region, action string, params map[s
 	if method == http.MethodPost {
 		requestBody = strings.NewReader(payload)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.endpointFor(region, canonicalQuery(query)), requestBody)
+	base := c.baseURL
+	if base == "" {
+		base = "https://" + host
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+"/?"+canonicalQuery(query), requestBody)
 	if err != nil {
 		return err
 	}

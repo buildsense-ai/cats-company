@@ -118,8 +118,8 @@ func (c *Client) Create(ctx context.Context, spec rental.Spec, name, token, pass
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(token) == "" || strings.TrimSpace(spec.FlavorName) == "" {
 		return rental.Order{}, fmt.Errorf("%w: missing name, token or flavor", ErrRejected)
 	}
-	if len(spec.DataDisks) != 0 {
-		return rental.Order{}, fmt.Errorf("%w: data disks are not supported", ErrRejected)
+	if err := c.validateRentalSpec(spec); err != nil {
+		return rental.Order{}, err
 	}
 	userData := ""
 	if hostPrivateKey != "" {
