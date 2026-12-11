@@ -9,8 +9,32 @@ package rental
 
 import (
 	"context"
+	"strings"
 	"time"
 )
+
+func CPUArchitecture(label string) string {
+	label = strings.ToLower(strings.TrimSpace(label))
+	switch {
+	case strings.Contains(label, "hygon"), strings.Contains(label, "海光"):
+		return "hygon"
+	case strings.Contains(label, "arm"), strings.Contains(label, "aarch64"), strings.Contains(label, "鲲鹏"), strings.Contains(label, "kunpeng"), strings.Contains(label, "飞腾"):
+		return "arm"
+	case label == "", strings.Contains(label, "x86"), strings.Contains(label, "intel"), strings.Contains(label, "amd"):
+		return "x86"
+	default:
+		return label
+	}
+}
+
+type Stock struct {
+	Status     string    `json:"status"`
+	CheckedAt  time.Time `json:"checked_at"`
+	Candidates int       `json:"candidate_zones"`
+	InStock    int       `json:"in_stock_zones"`
+	SoldOut    int       `json:"sold_out_zones"`
+	Unknown    int       `json:"unknown_zones"`
+}
 
 // Image is a bootable image a provider offers.
 type Image struct {
@@ -83,6 +107,7 @@ type DiskSpec struct {
 type Price struct {
 	HourlyUnits       int64 `json:"hourly_units"`
 	TrafficUnitsPerGB int64 `json:"traffic_units_per_gb"`
+	SharedNAT         bool  `json:"shared_nat,omitempty"`
 }
 
 // Order is the provider's acknowledgement of a create request.
