@@ -30,17 +30,20 @@ type instanceTypesPage struct {
 	NextToken string `json:"NextToken"`
 }
 
-// Catalog lists what this region sells right now.
+// Catalog lists what this region sells right now. Catalog only talks to the
+// preferred region and never touches the network, so a region whose default
+// switch is missing still advertises its flavors.
 //
 // The image list is the single configured image: Alibaba Cloud publishes
 // hundreds of images per region and a rental only ever boots one.
 func (c *Client) Catalog(ctx context.Context) (rental.Catalog, error) {
+	region := c.preferredRegion()
 	flavors := make([]rental.Flavor, 0, 256)
 	nextToken := ""
 	for page := 0; page < 8; page++ {
 		params := map[string]string{"MaxResults": "1000", "NextToken": nextToken}
 		var body instanceTypesPage
-		if err := c.call(ctx, "DescribeInstanceTypes", params, &body); err != nil {
+		if err := c.callIn(ctx, region, "DescribeInstanceTypes", params, &body); err != nil {
 			return rental.Catalog{}, err
 		}
 		for _, item := range body.InstanceTypes.InstanceType {
@@ -72,7 +75,7 @@ func (c *Client) Catalog(ctx context.Context) (rental.Catalog, error) {
 		category = "cloud_essd"
 	}
 	return rental.Catalog{
-		RegionID: c.cfg.RegionID,
+		RegionID: region,
 		AZName:   c.cfg.ZoneID,
 		Flavors:  flavors,
 		Images: []rental.Image{{
@@ -115,6 +118,7 @@ type priceResponse struct {
 // Alibaba Cloud prices the instance, the system disk and the public bandwidth
 // separately, so the total is the sum of the detail lines.
 func (c *Client) Quote(ctx context.Context, spec rental.Spec) (rental.Price, error) {
+	region := c.preferredRegion()
 	// A caller that omits the disk size still gets the image default instead of
 	// a DescribePrice error, which is what Create already assumes below.
 	diskSize := spec.SystemDiskGB
@@ -136,7 +140,7 @@ func (c *Client) Quote(ctx context.Context, spec rental.Spec) (rental.Price, err
 		bandwidth = 100
 	}
 	params := map[string]string{
-		"RegionId":                c.cfg.RegionID,
+		"RegionId":                region,
 		"ResourceType":            "instance",
 		"InstanceType":            spec.FlavorName,
 		"PriceUnit":               "Hour",
@@ -148,7 +152,7 @@ func (c *Client) Quote(ctx context.Context, spec rental.Spec) (rental.Price, err
 		"SystemDisk.Size":         strconv.Itoa(diskSize),
 	}
 	var body priceResponse
-	if err := c.call(ctx, "DescribePrice", params, &body); err != nil {
+	if err := c.callIn(ctx, region, "DescribePrice", params, &body); err != nil {
 		return rental.Price{}, err
 	}
 	total := body.PriceInfo.Price.TradePrice
