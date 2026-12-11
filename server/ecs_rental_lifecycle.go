@@ -401,6 +401,17 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		}
 	case "ready":
 		m.NextCheck = now.Add(ecsTrafficInterval)
+		if m.Spec.PurchaseMode == "spot" {
+			// A spot instance may disappear long before the approved term ends.
+			m.NextCheck = now.Add(ecsPollInterval)
+			if gone, err := h.cloudFor(m.Provider).Gone(ctx, &m.Cloud); err == nil && gone {
+				// Keep the ordinary release path so network and billing cleanup
+				// use the same checks as an explicit release.
+				m.State, m.NextCheck, m.Ciphertext = "releasing", now, ""
+				m.Problem = "抢占式实例已不可用，正在核对资源与结算。"
+				return
+			}
+		}
 		if m.Cloud.Internal {
 			// Private-only rentals share the resource pool NAT, so the provider
 			// exposes no per-machine EIP sample to meter against.
