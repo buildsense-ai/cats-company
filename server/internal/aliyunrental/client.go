@@ -143,10 +143,26 @@ func NewWithHTTP(cfg Config, accessKeyID, accessKeySecret string, httpClient *ht
 type apiError struct {
 	Code    string
 	Message string
+	Status  int `json:"-"`
 }
 
 func (e *apiError) Error() string {
 	return fmt.Sprintf("aliyun %s: %s", e.Code, e.Message)
+}
+
+// ErrorCode is safe for operational diagnostics. Never log the vendor's
+// message: it can echo the submitted parameters.
+func ErrorCode(err error) string {
+	var failure *apiError
+	if !errors.As(err, &failure) || len(failure.Code) == 0 || len(failure.Code) > 80 {
+		return "unavailable"
+	}
+	for _, ch := range failure.Code {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '_') {
+			return "unavailable"
+		}
+	}
+	return failure.Code
 }
 
 // call performs one signed OpenAPI request against the configured region.
@@ -160,17 +176,28 @@ func (c *Client) call(ctx context.Context, action string, params map[string]stri
 func (c *Client) callIn(ctx context.Context, region, action string, params map[string]string, out any) error {
 	host := c.hostFor(region)
 	query := map[string]string{"Action": action, "Version": apiVersion, "Format": "JSON"}
+	method, payload := http.MethodGet, ""
+	fields := make(map[string]string, len(params))
 	for key, value := range params {
-		if value != "" {
+		if value == "" {
+			continue
+		}
+		if action == "RunInstances" && (key == "Password" || key == "UserData") {
+			fields[key] = value
+		} else {
 			query[key] = value
 		}
+	}
+	if action == "RunInstances" {
+		// Password and cloud-init key material must not appear in URLs.
+		method, payload = http.MethodPost, canonicalQuery(fields)
 	}
 	timestamp := c.now().UTC().Format("2006-01-02T15:04:05Z")
 	nonce, err := randomHex(16)
 	if err != nil {
 		return err
 	}
-	payloadHash := sha256Hex("")
+	payloadHash := sha256Hex(payload)
 	headers := map[string]string{
 		"host":                  host,
 		"x-acs-action":          action,
@@ -178,6 +205,9 @@ func (c *Client) callIn(ctx context.Context, region, action string, params map[s
 		"x-acs-date":            timestamp,
 		"x-acs-signature-nonce": nonce,
 		"x-acs-version":         apiVersion,
+	}
+	if method == http.MethodPost {
+		headers["content-type"] = "application/x-www-form-urlencoded"
 	}
 	signedKeys := make([]string, 0, len(headers))
 	for key := range headers {
@@ -193,7 +223,7 @@ func (c *Client) callIn(ctx context.Context, region, action string, params map[s
 		canonicalHeaders.WriteString("\n")
 	}
 	canonicalRequest := strings.Join([]string{
-		http.MethodGet,
+		method,
 		"/",
 		canonicalQuery(query),
 		canonicalHeaders.String(),
@@ -207,7 +237,11 @@ func (c *Client) callIn(ctx context.Context, region, action string, params map[s
 	authorization := fmt.Sprintf("ACS3-HMAC-SHA256 Credential=%s,SignedHeaders=%s,Signature=%s",
 		c.accessKey, signed, signature)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpointFor(region, canonicalQuery(query)), nil)
+	var requestBody io.Reader
+	if method == http.MethodPost {
+		requestBody = strings.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.endpointFor(region, canonicalQuery(query)), requestBody)
 	if err != nil {
 		return err
 	}
@@ -216,9 +250,11 @@ func (c *Client) callIn(ctx context.Context, region, action string, params map[s
 	}
 	// The API routes on the Host header, and Go only sends the one in req.Host:
 	// the "host" entry above is signed but never written to the wire.
+	if method == http.MethodGet {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Host = host
 	req.Header.Set("Authorization", authorization)
-	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -232,6 +268,7 @@ func (c *Client) callIn(ctx context.Context, region, action string, params map[s
 	if resp.StatusCode != http.StatusOK {
 		var failure apiError
 		if json.Unmarshal(body, &failure) == nil && failure.Code != "" {
+			failure.Status = resp.StatusCode
 			return &failure
 		}
 		return fmt.Errorf("aliyun %s: http %d", action, resp.StatusCode)

@@ -77,7 +77,7 @@ func TestAliyunFindMapsPublicAddressAndDisks(t *testing.T) {
 		case "DescribeInstances":
 			_, _ = w.Write([]byte(`{"Instances":{"Instance":[{"InstanceId":"i-123","InstanceName":"cats-rent-abc","Status":"Running","ZoneId":"cn-hangzhou-h","CreationTime":"2026-12-10T08:00Z","PublicIpAddress":{"IpAddress":["47.1.2.3"]},"VpcAttributes":{"PrivateIpAddress":{"IpAddress":["10.0.0.5"]}}}]},"TotalCount":1}`))
 		case "DescribeDisks":
-			_, _ = w.Write([]byte(`{"Disks":{"Disk":[{"DiskId":"d-1","Category":"cloud_essd","Size":40}]}}`))
+			_, _ = w.Write([]byte(`{"Disks":{"Disk":[{"DiskId":"d-1","Type":"system","Category":"cloud_essd","Size":40}]}}`))
 		default:
 			t.Errorf("unexpected action %q", r.URL.Query().Get("Action"))
 		}

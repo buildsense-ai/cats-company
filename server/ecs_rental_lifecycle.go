@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openchat/openchat/server/internal/aliyunrental"
 	"github.com/openchat/openchat/server/internal/ctyunrental"
 	"github.com/openchat/openchat/server/store"
 	"golang.org/x/crypto/ssh"
@@ -346,7 +347,9 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			m.State, m.NextCheck = "provisioning", now
 			return
 		}
-		if errors.Is(err, ctyunrental.ErrNotFound) && m.Cloud.ID == "" && m.Order.ID == "" && m.Order.ResourceID == "" && ctx.Err() == nil {
+		// An Aliyun create may have reached a different zone; replaying after a
+		// timeout could open a second machine there. Recover by discovery only.
+		if m.Provider != "aliyun" && errors.Is(err, ctyunrental.ErrNotFound) && m.Cloud.ID == "" && m.Order.ID == "" && m.Order.ResourceID == "" && ctx.Err() == nil {
 			h.createRentalMachine(ctx, uid, m, now, false)
 		}
 	case "provisioning", "recovering":
@@ -385,7 +388,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		if m.Cloud.Internal {
 			target = m.Cloud.PrivateIP
 		}
-		if err != nil || !matched || target == "" || !rentalAttachmentInventory(*m) {
+		if err != nil || !matched || target == "" || !h.deliveryInventory(*m) {
 			return
 		}
 		secret, err := h.machineSecret(uid, *m)
@@ -411,7 +414,9 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			m.Problem = "供应商监控显示出向流量达到预估预算，开始回收。"
 		}
 	case "releasing":
-		if !m.Cloud.HasAttachmentInventory(1 + len(m.Spec.DataDisks)) {
+		// Alibaba deletes the instance-owned disk and public IP with the instance.
+		// A failed disk-list call must not prevent polling for its disappearance.
+		if !m.Cloud.PublicIPAttached && !m.Cloud.HasAttachmentInventory(1+len(m.Spec.DataDisks)) {
 			if attachments, ok := h.cloudFor(m.Provider).(ecsAttachmentRecovery); ok && !m.CleanupNext {
 				found, _ := attachments.RefreshAttachments(ctx, m.Cloud)
 				mergeRentalDiscovery(m, found)
@@ -499,13 +504,17 @@ func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m
 		return
 	}
 	order, err := h.cloudFor(m.Provider).Create(ctx, m.Spec.Spec, m.Name, m.CreateToken, secret.Password, secret.HostPrivateKey)
+	rejected := errors.Is(err, ctyunrental.ErrRejected) || errors.Is(err, aliyunrental.ErrRejected)
+	if err != nil && m.Provider == "aliyun" {
+		log.Printf("ECS rental create failed: provider=aliyun rejected=%t code=%s", rejected, aliyunrental.ErrorCode(err))
+	}
 	switch {
 	case err == nil:
 		m.Order, m.State, m.NextCheck = order, "provisioning", now
-	case errors.Is(err, ctyunrental.ErrRejected) && firstAttempt:
+	case rejected && firstAttempt:
 		m.State, m.Ciphertext, m.Billed = "done", "", true
 		m.Problem = "云主机开通失败，未交付、未收费。"
-	case errors.Is(err, ctyunrental.ErrRejected):
+	case rejected:
 		// A replay can be rejected after the original request reached the provider.
 		m.State, m.NextCheck, m.Ciphertext = "recovering", now, ""
 		m.Problem = "开通请求被拒绝，正在核对是否有已开通的云资源。"
@@ -541,7 +550,7 @@ func rentalOrderFailed(lookup rentalLookupResult) bool {
 
 func rentalLookupOutcome(found ctyunrental.Machine, err error) string {
 	switch {
-	case errors.Is(err, ctyunrental.ErrNotFound):
+	case errors.Is(err, ctyunrental.ErrNotFound), errors.Is(err, aliyunrental.ErrNotFound):
 		return "not_found"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
@@ -617,6 +626,15 @@ func rentalAttachmentInventory(m ecsRentalMachine) bool {
 	return ctyunrental.MatchesDisks(m.Cloud, m.Spec.Spec)
 }
 
+func (h *ECSRentalHandler) deliveryInventory(m ecsRentalMachine) bool {
+	if backend, ok := h.cloudFor(m.Provider).(interface {
+		MatchesDisks(ctyunrental.Machine, ctyunrental.Spec) bool
+	}); ok {
+		return backend.MatchesDisks(m.Cloud, m.Spec.Spec)
+	}
+	return rentalAttachmentInventory(m)
+}
+
 // Keep observations already verified for this instance across partial and
 // eventually consistent snapshots. Conflicting identities stop delivery.
 func mergeRentalDiscovery(m *ecsRentalMachine, found ctyunrental.Machine) bool {
@@ -645,6 +663,12 @@ func mergeRentalDiscovery(m *ecsRentalMachine, found ctyunrental.Machine) bool {
 	if !merge(&known.ProjectID, found.ProjectID) || !merge(&known.ResourceID, found.ResourceID) ||
 		!merge(&known.EIPID, found.EIPID) || !merge(&known.EIPResourceID, found.EIPResourceID) || !merge(&known.IP, found.IP) {
 		return false
+	}
+	if !merge(&known.Region, found.Region) || !merge(&known.PrivateIP, found.PrivateIP) {
+		return false
+	}
+	if found.PublicIPAttached {
+		known.PublicIPAttached, known.Internal = true, false
 	}
 	known.Disks = slices.Clone(known.Disks)
 	for _, disk := range found.Disks {
@@ -775,14 +799,14 @@ func probeRentalSSH(ctx context.Context, ip, password, fingerprint string) error
 	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
 		return errors.New("ECS rental address is invalid")
 	}
-	hops, err := parseRentalSSHHops(os.Getenv(rentalSSHHopsEnv))
-	if err != nil {
-		return err
-	}
-	if addr.IsPrivate() && len(hops) == 0 {
-		return errors.New("ECS private address requires configured SSH hops")
-	}
-	if len(hops) != 0 {
+	if addr.IsPrivate() {
+		hops, err := parseRentalSSHHops(os.Getenv(rentalSSHHopsEnv))
+		if err != nil {
+			return err
+		}
+		if len(hops) == 0 {
+			return errors.New("ECS private address requires configured SSH hops")
+		}
 		return probeRentalSSHViaHops(ctx, hops, ip, password, fingerprint)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
