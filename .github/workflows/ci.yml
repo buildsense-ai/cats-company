@@ -523,12 +523,13 @@ jobs:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: go test ./server/db/postgres -run '^TestPostgres(GPT62|MiniMaxM4)' -count=1 -v
 
-      - name: Test PostgreSQL compute task lifecycle and worker
+      - name: Test PostgreSQL compute task and ECS rental lifecycle
         if: matrix.part == 'store'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: |
-          go test ./server/db/postgres -run '^TestPostgresComputeTask' -count=1 -v
+          test -n "$CATS_PG_TEST_DSN"
+          go test ./server/db/postgres -run '^TestPostgres(ComputeTask|ECSRental)' -count=1 -v
           python3 -B -m unittest discover -s cmd/hpc-task-worker -p test_worker.py
 
       - name: Test PostgreSQL startup with a long read transaction
