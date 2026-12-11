@@ -127,12 +127,17 @@ func (c *Client) storeNetwork(region string, network *regionNetwork) {
 	c.networks[region] = network
 }
 
+// Network pins identify resources in RegionID, not in every candidate region.
+func (c *Client) usesPrimaryNetwork(region string) bool {
+	return region == strings.TrimSpace(c.cfg.RegionID)
+}
+
 // discoverSwitches finds one switch per zone: the pinned one when configured,
 // else the region's default switches, else any switch that exists.
 func (c *Client) discoverSwitches(ctx context.Context, region string) (map[string]string, string, error) {
 	switches := make(map[string]string, 3)
 	vpcID := ""
-	if configured := strings.TrimSpace(c.cfg.VSwitchID); configured != "" {
+	if configured := strings.TrimSpace(c.cfg.VSwitchID); configured != "" && c.usesPrimaryNetwork(region) {
 		found, err := c.describeVSwitches(ctx, region, map[string]string{"VSwitchId": configured})
 		if err != nil {
 			return nil, "", err
@@ -219,7 +224,7 @@ func (c *Client) describeVSwitches(ctx context.Context, region string, params ma
 // configured ones, else the VPC default, else a group this client creates with
 // SSH and all egress open.
 func (c *Client) discoverSecurityGroups(ctx context.Context, region, vpcID string) ([]string, error) {
-	if len(c.cfg.SecurityGroupIDs) > 0 {
+	if c.usesPrimaryNetwork(region) && len(c.cfg.SecurityGroupIDs) > 0 {
 		ids := make([]string, 0, len(c.cfg.SecurityGroupIDs))
 		for _, id := range c.cfg.SecurityGroupIDs {
 			if id = strings.TrimSpace(id); id != "" {
@@ -291,7 +296,7 @@ func (c *Client) authorize(ctx context.Context, region, securityGroupID, action 
 // A DescribeAvailableResource failure only costs the ordering, so it is not
 // fatal: the instance call still reports a sold-out zone.
 func (c *Client) zoneOrder(ctx context.Context, region, instanceType string, switches map[string]string) []string {
-	if configured := strings.TrimSpace(c.cfg.ZoneID); configured != "" {
+	if configured := strings.TrimSpace(c.cfg.ZoneID); configured != "" && c.usesPrimaryNetwork(region) {
 		if _, ok := switches[configured]; ok {
 			return []string{configured}
 		}
