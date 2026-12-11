@@ -115,6 +115,12 @@ type priceResponse struct {
 // Alibaba Cloud prices the instance, the system disk and the public bandwidth
 // separately, so the total is the sum of the detail lines.
 func (c *Client) Quote(ctx context.Context, spec rental.Spec) (rental.Price, error) {
+	// A caller that omits the disk size still gets the image default instead of
+	// a DescribePrice error, which is what Create already assumes below.
+	diskSize := spec.SystemDiskGB
+	if diskSize <= 0 {
+		diskSize = 40
+	}
 	diskType := spec.SystemDiskType
 	if diskType == "" {
 		diskType = c.cfg.SystemDiskCategory
@@ -139,7 +145,7 @@ func (c *Client) Quote(ctx context.Context, spec rental.Spec) (rental.Price, err
 		"InternetChargeType":      "PayByTraffic",
 		"InternetMaxBandwidthOut": strconv.Itoa(bandwidth),
 		"SystemDisk.Category":     diskType,
-		"SystemDisk.Size":         strconv.Itoa(spec.SystemDiskGB),
+		"SystemDisk.Size":         strconv.Itoa(diskSize),
 	}
 	var body priceResponse
 	if err := c.call(ctx, "DescribePrice", params, &body); err != nil {
