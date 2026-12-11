@@ -372,10 +372,12 @@ func (a *Adapter) SaveECSRental(ctx context.Context, r store.ECSRental, next tim
 
 	var current store.ECSRental
 	current.ID = r.ID
+	var refunded bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT uid, max_units, release_mask FROM ecs_rentals
+		SELECT uid, max_units, release_mask, machine_count,
+		       document @> '{"undelivered_hold_released":true}'::jsonb FROM ecs_rentals
 		WHERE id = $1 AND lease_id = $2 AND lease_expires_at > clock_timestamp()
-		FOR UPDATE`, r.ID, r.LeaseID).Scan(&current.UID, &current.MaxUnits, &current.ReleaseMask)
+		FOR UPDATE`, r.ID, r.LeaseID).Scan(&current.UID, &current.MaxUnits, &current.ReleaseMask, &current.MachineCount, &refunded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.ErrComputeTaskConflict
 	}
@@ -395,6 +397,27 @@ func (a *Adapter) SaveECSRental(ctx context.Context, r store.ECSRental, next tim
 		return store.ErrComputeTaskConflict
 	}
 
+	// Stop holding credits once every machine is irreversibly off the delivery
+	// path. Do not stop tracking or releasing any late provider resources.
+	undelivered := ecsRentalUndelivered(r, current.MachineCount)
+	if undelivered && !refunded {
+		// A version that predates early refunds can checkpoint cleanup without
+		// preserving the marker. The committed base ledger still proves closure.
+		err := tx.QueryRowContext(ctx, `SELECT
+			COALESCE(SUM(units) FILTER (WHERE event_type = 'reserve'), 0) = $3
+			AND COALESCE(SUM(units) FILTER (WHERE event_type IN ('release', 'expire')), 0) = $3
+			AND COUNT(*) FILTER (WHERE event_type = 'settle') = 0
+			FROM model_credit_ledger_events WHERE uid = $1 AND request_id = $2`,
+			current.UID, ecsRentalHold(&current).RequestID, current.MaxUnits).Scan(&refunded)
+		if err != nil {
+			return fmt.Errorf("check ECS rental hold closure: %w", err)
+		}
+	}
+	if refunded && !undelivered {
+		return store.ErrComputeTaskConflict
+	}
+	refundBeforeCleanup := r.State == store.ECSRentalReleasing && undelivered
+	settleHold := !refunded && (terminal || refundBeforeCleanup)
 	var charged int64
 	if terminal {
 		charged = min(r.ChargedUnits, current.MaxUnits)
@@ -402,19 +425,22 @@ func (a *Adapter) SaveECSRental(ctx context.Context, r store.ECSRental, next tim
 	var savedAt time.Time
 	err = tx.QueryRowContext(ctx, `
 		UPDATE ecs_rentals
-		SET state = $3, document = $4::jsonb, charged_units = $5,
+		SET state = $3,
+		    document = CASE WHEN $9::boolean THEN jsonb_set($4::jsonb, '{undelivered_hold_released}', 'true'::jsonb)
+		                    ELSE $4::jsonb - 'undelivered_hold_released' END,
+		    charged_units = $5,
 		    next_at = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7::timestamptz, clock_timestamp()) END,
 		    lease_id = '', lease_expires_at = NULL
 		WHERE id = $1 AND lease_id = $2 AND lease_expires_at > clock_timestamp() AND release_mask = $8
 		RETURNING clock_timestamp()`, r.ID, r.LeaseID, r.State, string(r.Document), charged, terminal,
-		sql.NullTime{Time: next, Valid: !next.IsZero()}, int64(current.ReleaseMask)).Scan(&savedAt)
+		sql.NullTime{Time: next, Valid: !next.IsZero()}, int64(current.ReleaseMask), refunded || refundBeforeCleanup).Scan(&savedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.ErrComputeTaskConflict
 	}
 	if err != nil {
 		return fmt.Errorf("save ECS rental checkpoint: %w", err)
 	}
-	if terminal {
+	if settleHold {
 		if err := settlePrepaidResourceCredits(ctx, tx, ecsRentalHold(&current), charged, true, savedAt); err != nil {
 			return err
 		}
@@ -433,6 +459,35 @@ func (a *Adapter) SaveECSRental(ctx context.Context, r store.ECSRental, next tim
 		return fmt.Errorf("commit ECS rental checkpoint: %w", err)
 	}
 	return nil
+}
+
+// ecsRentalUndelivered only accepts whole Aliyun rentals with no delivered or
+// chargeable machine, and with all machines off the delivery path.
+func ecsRentalUndelivered(r store.ECSRental, machineCount int) bool {
+	if r.ChargedUnits != 0 || (r.State != store.ECSRentalReleasing && r.State != store.ECSRentalFailed) {
+		return false
+	}
+	var doc struct {
+		Machines []struct {
+			Provider     string `json:"provider"`
+			State        string `json:"state"`
+			Delivered    bool   `json:"delivered"`
+			ChargedUnits int64  `json:"charged_units"`
+		} `json:"machines"`
+	}
+	if json.Unmarshal(r.Document, &doc) != nil || machineCount < 1 || len(doc.Machines) != machineCount {
+		return false
+	}
+	for _, m := range doc.Machines {
+		if m.Provider != "aliyun" || m.Delivered || m.ChargedUnits != 0 {
+			return false
+		}
+		if m.State == "done" || r.State == store.ECSRentalReleasing && (m.State == "recovering" || m.State == "releasing") {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func insertECSRentalReceipt(ctx context.Context, tx *sql.Tx, rentalID string, receipt store.ComputeTaskReceipt, now time.Time) error {
