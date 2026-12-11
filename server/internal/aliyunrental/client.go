@@ -36,9 +36,12 @@ type Config struct {
 	// InstanceTypes restricts the catalog to these ids when set.
 	InstanceTypes []string `json:"instance_types,omitempty"`
 	// SystemDiskCategory and sizes describe what the provider accepts.
-	SystemDiskCategory string `json:"system_disk_category,omitempty"`
-	// InternetMaxBandwidthOut is the public egress cap in Mbit/s.
-	InternetMaxBandwidthOut int `json:"internet_max_bandwidth_out,omitempty"`
+	// SystemDiskCategory and SystemDiskGB describe what the provider accepts.
+	// SystemDiskGB must cover the image size: GPU images are 100 GiB and asking
+	// for less is rejected with InvalidSystemDiskSize.LessThanImageSize.
+	SystemDiskCategory      string `json:"system_disk_category,omitempty"`
+	SystemDiskGB            int    `json:"system_disk_gb,omitempty"`
+	InternetMaxBandwidthOut int    `json:"internet_max_bandwidth_out,omitempty"`
 	// KeyPairName is preferred over a password when set.
 	KeyPairName string `json:"key_pair_name,omitempty"`
 }
@@ -249,6 +252,16 @@ func priceUnits(yuan float64) int64 {
 		return 0
 	}
 	return int64(yuan*1e8 + 0.5)
+}
+
+// defaultDiskGB is the system disk size used when a caller omits one. It has to
+// cover the image: the GPU images Alibaba Cloud publishes are 100 GiB, and
+// asking for less fails with InvalidSystemDiskSize.LessThanImageSize.
+func (c *Client) defaultDiskGB() int {
+	if c.cfg.SystemDiskGB > 0 {
+		return c.cfg.SystemDiskGB
+	}
+	return 40
 }
 
 // formatFloat renders a money amount the way the API accepts it.

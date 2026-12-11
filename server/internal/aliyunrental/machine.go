@@ -65,7 +65,7 @@ func (c *Client) Create(ctx context.Context, spec rental.Spec, name, token, pass
 	}
 	diskSize := spec.SystemDiskGB
 	if diskSize <= 0 {
-		diskSize = 40
+		diskSize = c.defaultDiskGB()
 	}
 	diskType := spec.SystemDiskType
 	if diskType == "" {

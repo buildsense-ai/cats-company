@@ -76,9 +76,9 @@ func (c *Client) Catalog(ctx context.Context) (rental.Catalog, error) {
 		AZName:   c.cfg.ZoneID,
 		Flavors:  flavors,
 		Images: []rental.Image{{
-			ID: c.cfg.ImageID, Name: "configured image", Type: 1, MinDiskGB: 40, CPUType: "x86",
+			ID: c.cfg.ImageID, Name: "configured image", Type: 1, MinDiskGB: c.defaultDiskGB(), CPUType: "x86",
 		}},
-		SystemDisks:  []rental.DiskLimit{{Type: category, MinGB: 40, MaxGB: 500}},
+		SystemDisks:  []rental.DiskLimit{{Type: category, MinGB: c.defaultDiskGB(), MaxGB: 500}},
 		MaxDataDisks: 16,
 	}, nil
 }
@@ -119,7 +119,7 @@ func (c *Client) Quote(ctx context.Context, spec rental.Spec) (rental.Price, err
 	// a DescribePrice error, which is what Create already assumes below.
 	diskSize := spec.SystemDiskGB
 	if diskSize <= 0 {
-		diskSize = 40
+		diskSize = c.defaultDiskGB()
 	}
 	diskType := spec.SystemDiskType
 	if diskType == "" {
