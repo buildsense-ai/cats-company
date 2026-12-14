@@ -320,12 +320,12 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		}
 		if args.Action == "preview" {
 			rental.ID = ""
-			return computeTaskResult(rentalView(rental, doc, now), "云主机预占试算。主机和系统盘按该购买模式的小时费率折算，含开通窗口、租期、宽限，另加出向流量预算；试算不扣费，需正式报价后才可确认。")
+			return computeTaskResult(rentalView(rental, doc, now), "云主机预占试算，不扣费、不锁库存。核实输入和依赖可用性，按工作量估算峰值内存、磁盘和安装、计算、回传所需时间，留出余量；缺依据先做小规模验证。准备好交给用户确认时再 quote。")
 		}
 		if err := h.store.CreateECSRentalQuote(ctx, rental); err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
 		}
-		return computeTaskResult(rentalView(rental, doc, now), fmt.Sprintf("云主机 %d 台，最高预占 %s 积分（含开通窗口、租期、宽限和流量预算，不等于实扣）。请按报价中的购买模式交由用户确认；资源回收后结算，实扣不超过已确认上限。", len(doc.Machines), computeCreditText(rental.MaxUnits)))
+		return ecsQuoteResult(rental, doc, time.Now().UTC())
 	}
 	if !ecsRentalID.MatchString(args.QuoteID) {
 		return serviceToolError("compute_task_not_found"), nil, nil
@@ -389,11 +389,22 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	if args.Action == "credentials" {
 		return h.credentials(*rental, doc, args.MachineIndex, now)
 	}
+	if rental.State == store.ECSRentalQuoted {
+		return ecsQuoteResult(*rental, doc, time.Now().UTC())
+	}
 	message := "云主机租用状态：" + rental.State
 	if rental.State == store.ECSRentalProvisioning {
 		message += "。" + ecsWaitForReady
 	}
 	return computeTaskResult(rentalView(*rental, doc, now), message)
+}
+
+func ecsQuoteResult(r store.ECSRental, doc ecsRentalDocument, now time.Time) (*mcp.CallToolResult, any, error) {
+	view := rentalView(r, doc, now)
+	if view["quote_expired"] == true {
+		return computeTaskResult(view, "报价已过期，未预占积分。重新报价后须由用户重新确认。")
+	}
+	return computeTaskResult(view, fmt.Sprintf("云主机 %d 台，最高预占 %s 积分（含开通窗口、租期、宽限和流量预算，不等于实扣）。按服务器时间报价尚有效，剩余约 %d 秒。立即展示配置、购买模式、估算依据和到期时间；有延迟先查 status，以 quote_expired 为准。只在用户明确同意该报价后确认一次，资源回收后结算。", len(doc.Machines), computeCreditText(r.MaxUnits), view["quote_remaining_seconds"]))
 }
 
 func ecsRandomHex(size int) (string, error) {
@@ -553,6 +564,16 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 	}
 	if r.ID != "" {
 		out["quote_id"], out["quote_expires_at"] = r.ID, r.ExpiresAt
+		if r.State == store.ECSRentalQuoted {
+			// Use the same precision and exclusive deadline as ConfirmECSRental.
+			at := now.UTC().Truncate(time.Microsecond)
+			expires := r.ExpiresAt.UTC().Truncate(time.Microsecond)
+			left := max(time.Duration(0), expires.Sub(at))
+			out["server_time"] = at
+			out["quote_expires_at"] = expires
+			out["quote_expired"] = !at.Before(expires)
+			out["quote_remaining_seconds"] = int64(math.Ceil(left.Seconds()))
+		}
 	}
 	if terminal {
 		out["charged_units"], out["released_units"] = r.ChargedUnits, r.MaxUnits-r.ChargedUnits

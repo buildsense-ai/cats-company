@@ -1781,7 +1781,8 @@ describe('ChatMessage rich file rendering', () => {
     });
 
     expect(container.querySelector('.v3-wpi-plan')).not.toBeNull();
-    expect(container.querySelector('.v3-wpi-plan-title').textContent).toBe('计划');
+    expect(container.querySelector('.v3-wpi-plan-title').textContent).toBe('计划记录');
+    expect(container.querySelector('.v3-wpi-plan-count').textContent).toBe('3 项 · 暂无完成记录');
     expect(container.querySelector('.v3-wpi-plan').textContent).toContain('创建临时工作目录');
     expect(container.querySelector('.v3-wpi-plan').textContent).toContain('设计 analyzeReply 函数');
     expect(container.querySelector('.v3-working-status')).not.toBeNull();
@@ -1789,6 +1790,41 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelector('.v3-working-steps')).toBeNull();
     expect(container.querySelector('.v3-wpi-tool-name')).toBeNull();
     expect(container.querySelector('.v3-message-footer')).toBeNull();
+  });
+
+  it.each([
+    ['running', '正在执行', 0],
+    ['completed', '已完成', 0],
+    ['replied', '已回复', 0],
+    ['failed', '执行失败', 1],
+    ['cancelled', '已停止', 2],
+  ])('counts tool calls independently of plan checkmarks when %s', async (executionState, label, checked) => {
+    const steps = ['读取资料', '整理数据', '生成文件', '校验结果'].map((step, index) => ({
+      step, status: index < checked ? 'completed' : index === checked ? 'in_progress' : 'pending',
+    }));
+    const workingMessages = [
+      { type: 'tool_use', content: 'update_plan', metadata: { id: 'plan', input: { steps } } },
+      { type: 'tool_result', content: '计划已更新', metadata: { tool_use_id: 'plan' } },
+      { type: 'thinking', content: '准备读取资料' },
+      ...Array.from({ length: 23 }, (_, i) => [
+        { type: 'tool_use', content: 'read_file', metadata: { id: `read-${i}`, input: { path: `${i}.txt` } } },
+        { type: 'tool_result', content: '资料', metadata: { tool_use_id: `read-${i}` } },
+      ]).flat(),
+    ];
+    await act(async () => root.render(
+      <ChatMessage message={{ id: 23, from_uid: 2, content: '', created_at: '2026-06-09T00:00:00Z' }}
+        workingOnly workingMessages={workingMessages} executionState={executionState} senderIsBot senderName="CatsCo" />,
+    ));
+
+    const toggle = container.querySelector('.v3-working-toggle');
+    expect(toggle.querySelector('.v3-working-summary').textContent).toBe('23 项');
+    expect(toggle.getAttribute('aria-label')).toBe(`执行详情 23 项，${label}，展开任务步骤`);
+    expect(container.textContent).not.toContain('0/4');
+    await act(async () => Simulate.click(toggle));
+    expect(container.querySelector('.v3-working-steps > h4').textContent).toBe('工具调用 · 23 项');
+    expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(23);
+    expect(container.querySelector('.v3-wpi-plan-count').textContent).toBe(checked ? `${checked}/4 已勾选` : '4 项 · 暂无完成记录');
+    expect(container.querySelectorAll('.v3-wpi-plan-step.completed')).toHaveLength(checked);
   });
 
   it('replaces earlier plan snapshots in place and marks the completed working process once', async () => {
@@ -1863,11 +1899,11 @@ describe('ChatMessage rich file rendering', () => {
     });
 
     expect(container.querySelector('.v3-working-label')?.textContent).toBe('已完成');
-    expect(container.querySelector('.v3-working-summary')?.textContent).toBe('2/2');
+    expect(container.querySelector('.v3-working-summary')?.textContent).toBe('1 项');
     expect(container.querySelector('.v3-message')?.classList.contains('is-working')).toBe(false);
     expect(container.querySelector('.v3-message')?.classList.contains('is-complete')).toBe(true);
     expect(container.querySelectorAll('.v3-wpi-plan')).toHaveLength(1);
-    expect(container.querySelector('.v3-wpi-plan-count')?.textContent).toBe('2/2 已完成');
+    expect(container.querySelector('.v3-wpi-plan-count')?.textContent).toBe('2/2 已勾选');
     expect(container.querySelectorAll('.v3-wpi-plan-step.completed')).toHaveLength(2);
     expect(container.querySelector('.v3-working-steps')).toBeNull();
     expect(container.querySelector('.v3-working-plan')?.classList.contains('is-after-details')).toBe(false);
