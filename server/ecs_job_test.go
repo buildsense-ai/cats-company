@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openchat/openchat/server/store"
 )
 
@@ -75,6 +76,86 @@ func testJobRental(t *testing.T) (*ECSRentalHandler, *testJobStore, ecsRentalArg
 	a.QuoteID = r.ID
 	return h, s, a
 }
+
+func TestECSJobGuidance(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name string
+		wake *bool
+		want bool
+	}{{"default", nil, true}, {"enabled", &on, true}, {"disabled", &off, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h, s, a := testJobRental(t)
+			a.Wake = tc.wake
+			check := func(action, state string, terminal bool) {
+				t.Helper()
+				a.Action = action
+				res, data, err := h.call(ctx, 38, 57, a)
+				if err != nil || res == nil || res.IsError {
+					t.Fatalf("%s: %v %+v", action, err, res)
+				}
+				view := data.(map[string]any)
+				if view["wake_on_finish"] != tc.want || view["state"] != state || view["terminal"] != terminal || view["wake_instruction"] != "verify sum" {
+					t.Fatalf("%s: %+v", action, view)
+				}
+				text := res.Content[0].(*mcp.TextContent).Text
+				if strings.Contains(text, "自动回执") != (!terminal && tc.want) {
+					t.Fatalf("misleading wake guidance: %s", text)
+				}
+				want := []string{"已托管", "不要 sleep", "循环查询 exec_status/exec_logs", "不要重复执行或 release", "按需查"}
+				if terminal {
+					want = []string{"不等于业务成功", "内部失败", "list_artifacts", "聊天交付", "发送附件"}
+				} else if tc.want {
+					want = append(want, "无其他工作", "简短告知用户", "结束当前回合", "quote_id", "job_id", "job_completed", "job_failed")
+				} else {
+					want = append(want, "成功不会自动唤醒", "job_failed", "按需用 exec_status")
+				}
+				if state == "collecting" {
+					want = append(want, "暂不可取不代表永久失败", "本次收集结束后", "发送附件")
+				}
+				for _, part := range want {
+					if !strings.Contains(text, part) {
+						t.Fatalf("%s missing %q: %s", action, part, text)
+					}
+				}
+			}
+			check("exec", "queued", false)
+			// Follow-up requests cannot override the original job's wake policy.
+			opposite := !tc.want
+			a.Wake = &opposite
+			step := func(stdout string) {
+				t.Helper()
+				h.commandRunner = func(context.Context, string, string, string, string, rentalCommandOptions) (rentalCommandResult, error) {
+					return rentalCommandResult{Stdout: stdout}, nil
+				}
+				if err := h.stepJob(ctx, s, s.job, s.job.NextAt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			step("")
+			check("exec_status", "starting", false)
+			step("running -1  \n")
+			check("exec_logs", "running", false)
+			step("completed 0  \n")
+			check("list_artifacts", "collecting", false)
+			step("0\n")
+			check("exec_status", "completed", true)
+			a.Files = []string{"/tmp/result.txt"}
+			check("collect", "collecting", false)
+			a.Action, a.ArtifactID = "get_artifact", "pending"
+			res, _, err := h.call(ctx, 38, 57, a)
+			if err != nil || !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "暂不可取") {
+				t.Fatalf("pending artifact: %v %+v", err, res)
+			}
+			step("0\n")
+			if (tc.want && len(s.receipts) != 2) || (!tc.want && len(s.receipts) != 0) {
+				t.Fatalf("unexpected receipts: %d", len(s.receipts))
+			}
+		})
+	}
+}
+
 func TestECSJobReceiptAndArtifactLifecycle(t *testing.T) {
 	ctx := context.Background()
 	h, s, a := testJobRental(t)
@@ -146,6 +227,9 @@ func TestECSJobReceiptAndArtifactLifecycle(t *testing.T) {
 	if d.State != "collecting" || len(s.receipts) != 1 || s.receipts[0].Status != "job_reminder" {
 		t.Fatal("premature success or missing reminder")
 	}
+	if !strings.Contains(string(s.receipts[0].Payload), "结束当前回合") {
+		t.Fatal("reminder must not invite polling")
+	}
 	step()
 	if d.State != "completed" || len(d.Artifacts) != 1 || len(s.receipts) != 2 || !s.job.NextAt.IsZero() {
 		t.Fatal("missing result")
@@ -166,6 +250,9 @@ func TestECSJobReceiptAndArtifactLifecycle(t *testing.T) {
 	step()
 	if transfers != 1 || len(s.receipts) != 3 || s.receipts[2].ReceiptID == rec.ReceiptID {
 		t.Fatal("collection dedup")
+	}
+	if !strings.Contains(string(s.receipts[2].Payload), "发送附件") || !strings.Contains(string(msg.Progress), "内部失败") {
+		t.Fatal("missing verification or delivery guidance")
 	}
 	s.rental.ReleaseMask = 1
 	s.rental.State = store.ECSRentalSettled
@@ -235,6 +322,9 @@ func TestECSJobFailsClosed(t *testing.T) {
 			var d ecsJobDoc
 			if json.Unmarshal(s.job.Document, &d) != nil || !s.job.NextAt.IsZero() || len(s.receipts) != 1 || s.receipts[0].Status != "job_failed" || len(d.Artifacts) != 0 {
 				t.Fatal("missing failure")
+			}
+			if !strings.Contains(string(s.receipts[0].Payload), "内部失败") || strings.Contains(string(s.receipts[0].Payload), "结束当前回合") {
+				t.Fatal("failure receipt must guide verification, not waiting")
 			}
 			if scenario == "released" && n != 0 || scenario == "timeout" && d.State != "timeout" || scenario == "broken_upload" && d.Problem != "artifacts_incomplete" {
 				t.Fatalf("%s: %s %s", scenario, d.State, d.Problem)
