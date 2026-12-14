@@ -97,6 +97,8 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | --- | --- |
 | `catalog` | 查询可报价规格、镜像、系统盘和数据盘，以及机器数和租期限制 |
 | `preview` | 用 `rental` 试算最高预占积分 |
+| `stock` | 仅阿里云：按精确规格、购买模式和系统盘查候选网络下的库存提示；需要 `provider=aliyun` 和 `stock_query.flavor` |
+| `bill_evidence` | 只读查看本人已结算的阿里云租机账单证据；需要 `quote_id`，多台时指定 `machine_index` |
 | `quote` | 用 `rental` 创建有效期 5 分钟的 `ecs_…` 报价，返回 `max_units` |
 | `confirm` | 用户明确同意后提交原 `quote_id` 和 `max_units`，预占积分并开始开通 |
 | `status` | 用 `quote_id` 查询逐台开通、交付、回收和结算状态 |
@@ -125,6 +127,12 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 内网租机没有公网地址，Agent 用 `exec` / `put_file` / `get_file` 通过平台的堡垒通道干活，不需要也不应该把跳板凭证交出去。命令不分配 TTY，单次最多 8192 字节、最长 120 秒；`stdout` 截断到 16KB、`stderr` 截断到 8KB，超出时返回 `output_truncated: true`。非零退出码是正常结果，会原样返回 `exit_code`。`put_file` 会自动建父目录并用 `wc -c` 核对落盘字节数，不一致直接报错，不留半个文件；`get_file` 读回的是 base64，超过 `max_bytes` 时返回 `truncated: true`，需要继续读就换更小的区间。路径只接受绝对路径和字母数字与 `/ . _ - + @ ~`，不允许 `..` 和 `//`。平台只记录订单号、机器下标、退出码、字节数和耗时，不记录命令内容和文件内容。长时间任务应在命令里自行转后台并保存结果，不要塞进一次 `exec`。
 
 按量云主机是临时算力。平台不保存虚拟机上的任何用户数据，机器退订或到期回收时系统盘和数据盘随实例一起销毁，数据不可恢复。Agent 应把重要结果及时拷回用户自己的机器或对象存储，不要只留在云主机上。任务做完或不再需要时立即用 `release` 退订，按实际用量结算；闲置同样计时扣费。长任务通过 `remind_before_expiry_seconds` 让平台在到期前主动提醒，需要接着使用时提前安排续期或重新报价。
+
+目录的 `flavor_counts` 是平台已配置规格的去重统计，不是云厂商全部型号，也不表示有库存。`catalog_query` 支持 `architecture`（`x86`/`arm`/`hygon`）、`kind`（`cpu`/`gpu`）、`gpu_model`、`image_id`、`offset` 和 `limit`（默认 20，最大 50）。使用 `next_offset` 翻页；默认隐藏没有兼容镜像或 GPU 驱动未验收的规格，`include_incompatible: true` 可查看原因。阿里云租机目前不支持附加数据盘。
+
+阿里云可用 `stock_query` 指定 `flavor`、`purchase_mode` 和可选 `disk_type`。`stock.status` 为 `in_stock`、`sold_out`、`unknown` 或 `no_candidate_network`。结果只反映现有候选交换机里的厂商库存提示，不锁库存，不验证完整开机条件，不自动换购买模式。
+
+使用共享 NAT 的天翼云内网新报价返回 `egress_billing=shared_nat`，不预占流量额度，历史报价和账本不重算。阿里云 `enable_traffic_metering` 默认关闭；启用后仅累计有连续完整样本的公网出向流量，缺样不当成零，也不是硬限额。`bill_evidence` 按实例和 UTC+8 账期匹配 BSS 当日明细，只返回已匹配摘要：`pending` 未匹配到，`partial` 已匹配但未证明账单完整。此操作不修改 `bill_source` 或扣款。
 
 通过 `preview` 或 `quote` 查询价格。`hourly_units` 是主机和云盘的每小时费率，逐台按预计使用时长、开通预留和 `grace_seconds` 按秒折算，再加 `traffic_units_per_gb × egress_budget_gb`，得到最高预占 `max_units`。
 

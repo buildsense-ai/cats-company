@@ -289,21 +289,7 @@ var ErrArchitectureMismatch = errors.New("ctyun rental flavor architecture does 
 // cpuArch folds the provider's labels into x86, arm or hygon. An empty label
 // means x86: that is what the configured images run today.
 func cpuArch(label string) string {
-	normalized := strings.ToLower(strings.TrimSpace(label))
-	switch {
-	case normalized == "":
-		return "x86"
-	case strings.Contains(normalized, "hygon"), strings.Contains(normalized, "海光"):
-		return "hygon"
-	case strings.Contains(normalized, "arm"), strings.Contains(normalized, "aarch64"),
-		strings.Contains(normalized, "鲲鹏"), strings.Contains(normalized, "kunpeng"):
-		return "arm"
-	case strings.Contains(normalized, "x86"), strings.Contains(normalized, "intel"),
-		strings.Contains(normalized, "amd"), strings.Contains(normalized, "amd64"):
-		return "x86"
-	default:
-		return normalized
-	}
+	return rental.CPUArchitecture(label)
 }
 
 func cpuArchMatches(flavorCPU, imageCPU string) bool {
@@ -410,6 +396,9 @@ func (c *Client) fetchQuote(ctx context.Context, spec Spec) (Price, error) {
 		if diskItems < 1+len(spec.DataDisks) {
 			return Price{}, errors.New("ctyun rental quote does not account for all requested disks")
 		}
+	}
+	if c.internal() {
+		return Price{HourlyUnits: hourly, SharedNAT: true}, nil
 	}
 	token, err := randomToken()
 	if err != nil {

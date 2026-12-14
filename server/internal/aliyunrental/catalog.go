@@ -51,21 +51,23 @@ func (c *Client) Catalog(ctx context.Context) (rental.Catalog, error) {
 				continue
 			}
 			flavors = append(flavors, rental.Flavor{
-				ID:           item.InstanceTypeID,
-				Name:         item.InstanceTypeID,
-				VCPU:         item.CPUCoreCount,
-				RAMGB:        int(item.MemorySize + 0.5),
-				GPUCount:     item.GPUAmount,
-				GPUType:      item.GPUSpec,
-				CPUInfo:      item.CpuArchitecture,
-				Series:       item.InstanceTypeFam,
-				MaxDataDisks: 16,
+				ID:       item.InstanceTypeID,
+				Name:     item.InstanceTypeID,
+				VCPU:     item.CPUCoreCount,
+				RAMGB:    int(item.MemorySize + 0.5),
+				GPUCount: item.GPUAmount,
+				GPUType:  item.GPUSpec,
+				CPUInfo:  item.CpuArchitecture,
+				Series:   item.InstanceTypeFam,
 			})
 		}
-		if body.NextToken == "" {
+		nextToken = body.NextToken
+		if nextToken == "" {
 			break
 		}
-		nextToken = body.NextToken
+	}
+	if nextToken != "" {
+		return rental.Catalog{}, errors.New("aliyun rental catalog pagination incomplete")
 	}
 	if len(flavors) == 0 {
 		return rental.Catalog{}, errors.New("aliyun rental catalog is empty")
@@ -81,8 +83,8 @@ func (c *Client) Catalog(ctx context.Context) (rental.Catalog, error) {
 		Images: []rental.Image{{
 			ID: c.cfg.ImageID, Name: "configured image", Type: 1, MinDiskGB: c.defaultDiskGB(), CPUType: "x86",
 		}},
-		SystemDisks:  []rental.DiskLimit{{Type: category, MinGB: c.defaultDiskGB(), MaxGB: 500}},
-		MaxDataDisks: 16,
+		SystemDisks: []rental.DiskLimit{{Type: category, MinGB: c.defaultDiskGB(), MaxGB: 500}},
+		RefreshedAt: c.now().UTC(),
 	}, nil
 }
 
@@ -130,12 +132,21 @@ func purchaseStrategy(mode string) (string, error) {
 //
 // Alibaba Cloud prices the instance, the system disk and the public bandwidth
 // separately, so the total is the sum of the detail lines.
+func (c *Client) validateRentalSpec(spec rental.Spec) error {
+	size, disk := c.systemDisk(spec)
+	_, supportedDisk := c.systemDisk(rental.Spec{})
+	if strings.TrimSpace(spec.FlavorName) == "" || !c.wanted(spec.FlavorName) || (spec.ImageID != "" && spec.ImageID != c.cfg.ImageID) || disk != supportedDisk || size < c.defaultDiskGB() || size > 500 || len(spec.DataDisks) != 0 {
+		return fmt.Errorf("%w: instance, image or disk is not in the rental catalog", ErrRejected)
+	}
+	return nil
+}
+
 func (c *Client) Quote(ctx context.Context, spec rental.Spec) (rental.Price, error) {
+	if err := c.validateRentalSpec(spec); err != nil {
+		return rental.Price{}, err
+	}
 	region := c.preferredRegion()
 	diskSize, diskType := c.systemDisk(spec)
-	if len(spec.DataDisks) != 0 || diskSize < c.defaultDiskGB() {
-		return rental.Price{}, errors.New("aliyun rental disk specification is unavailable")
-	}
 	bandwidth := spec.BandwidthMbps
 	if bandwidth <= 0 {
 		bandwidth = c.cfg.InternetMaxBandwidthOut
