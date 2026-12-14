@@ -116,7 +116,7 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-reply-new-text 
   }
 }
 
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-summary,
+html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-wiki-injection-toggle .v3-working-summary,
 html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-steps > .v3-wpi-narrative.is-assistant_text,
 html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-steps > .v3-wpi-tool-step > .v3-wpi-narrative.is-assistant_text {
   display: none;

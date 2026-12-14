@@ -819,7 +819,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 	}
 	if rentals.allowed(uid) {
 		tool.Description = "mode=ecs 租用按量云主机，支持公网 SSH 和提前退订。先用 action=catalog 查看选项，再根据用户的用途、预算和预计使用时间，为每台机器选择合适的规格、镜像、磁盘和公网配置。" +
-			"用 preview 试算，用 quote 获取正式报价。只在用户明确同意正式报价后，才用原 quote_id 和 max_units 调用 confirm 预占积分并开始开通。交付后可用 credentials 读取 SSH 凭证。" +
+			"先核实输入可用性和依赖来源，按工作量估算峰值内存、磁盘及安装、计算、回传用时，注明依据和余量；不确定时先提小规模验证。调研期间用 preview 试算，准备好立即交给用户确认时才用 quote 获取正式报价。报价有延迟先用 status 查 quote_expired 和 quote_remaining_seconds，别用本地时钟猜测。过期重报须重新获批。只在用户明确同意正式报价后，才用原 quote_id 和 max_units 调用一次 confirm 预占积分并开始开通；受理不明只查原单。交付后可用 credentials 读取 SSH 凭证。" +
 			"内网机器没有公网地址，用 action=exec 直接在机器上跑命令（非交互、无 TTY，输出截断），用 put_file / get_file 收发文件：单次上传最多 4MB、读回最多 1MB。不需要也拿不到可直连的 SSH 凭证；本机不足时主动评估，CPU 优先天翼云，GPU 优先查阿里云 stock。就绪后自行检查并安装依赖。长命令用 exec background=true 和唯一 job_id，命令本身在前台运行，写入 $CATS_OUTPUT_DIR 或指定 result_files / result_dirs，结束默认回执唤醒。" +
 			"云主机是临时算力，预留上传时间。exec_status 确认结果已保存后再 release，回收后可用 list_artifacts / get_artifact 取已保存结果。其他磁盘数据随实例销毁。回执不是新增付费授权。" +
 			"按预计使用秒数计时，任务做完或不再需要就立刻用 release 退订，用多少算多少，闲置会继续计时扣费。需要长任务时可以给每台机器设 remind_before_expiry_seconds，平台会在到期前主动提醒；不设则在到期时提醒一次。" +

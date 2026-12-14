@@ -1125,8 +1125,10 @@ function WorkingPlanCard({ item }) {
     <div className="v3-wpi-plan" role="status">
       <div className="v3-wpi-plan-header">
         <FileText size={14} className="v3-wpi-icon" aria-hidden="true" />
-        <span className="v3-wpi-plan-title">计划</span>
-        <span className="v3-wpi-plan-count">{completed}/{plan.steps.length} 已完成</span>
+        <span className="v3-wpi-plan-title">计划记录</span>
+        <span className="v3-wpi-plan-count">
+          {completed ? `${completed}/${plan.steps.length} 已勾选` : `${plan.steps.length} 项 · 暂无完成记录`}
+        </span>
       </div>
       <div className="v3-wpi-plan-steps">
         {plan.steps.map((step, index) => (
@@ -1180,7 +1182,6 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
     item.type === 'assistant_text' ? [item] : (item.narratives || [])
   )).filter((item) => item.type === 'assistant_text' && item.text?.trim());
   const hasDetails = detailBlocks.length > 0;
-  const completedPlanSteps = plan?.steps?.filter((step) => step.status === 'completed').length || 0;
   const complete = executionState ? ['replied', 'completed'].includes(executionState) : completeOverride || isPlanComplete(plan);
   const finished = complete || stopped || ['failed', 'cancelled'].includes(executionState);
   const statusLabel = replyPending === 'waiting' ? '正在思考'
@@ -1191,7 +1192,7 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
   const sourceOnly = safeBlocks.length > 0 && !hasDetails
     && safeBlocks.every(item => item.type === 'memory_branch' || diaryItems.some(diary => diary.item === item));
   const toolCount = detailBlocks.filter(item => ['tool_pair', 'tool_result_orphan', 'subagent_group'].includes(item.type)).length;
-  const summary = plan ? `${completedPlanSteps}/${plan.steps.length}` : toolCount ? `${toolCount} 项` : '';
+  const summary = toolCount ? `${toolCount} 项` : '';
   const branchActive = (memoryBranchActive ?? running) && !finished && !replyStreaming;
   const branchActiveWithSnapshot = branchActive && memoryEvents.some(event => event.status === 'running');
 
@@ -1313,6 +1314,7 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
           tabIndex={0}
         >
           <div className="v3-working-steps">
+            {planContent && summary && <h4 className="v3-wpi-section-title">工具调用 · {summary}</h4>}
             {detailBlocks.map((item, i) => {
               if (item.type === 'wiki_injection') {
                 const batch = injectionsById.get(item.payload?.event_id);
