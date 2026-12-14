@@ -11374,12 +11374,16 @@ describe('MessagesView composer draft isolation', () => {
       status: 'online',
     };
 
-    it('includes a gateway application in the list the cards match against', async () => {
+    it.each([
+      ['owner window', 'agentWindow', 'resolved'],
+      ['publisher catalog despite a registry error', 'agentCatalog', 'rejected'],
+      ['publisher catalog before other catalogs answer', 'agentCatalog', 'pending'],
+    ])('includes a gateway application from the %s', async (_label, scope, registry) => {
       api.getMessages.mockResolvedValue({
         messages: [{
           id: 720,
           from_uid: 440,
-          content: '已发布应用',
+          content: `已发布应用 ${gatewayApp.url}`,
           created_at: '2026-10-08T00:00:00Z',
         }],
       });
@@ -11396,8 +11400,19 @@ describe('MessagesView composer draft isolation', () => {
           cloud_artifacts_enabled: true,
         }],
       });
-      api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
-      api.listArtifactApps.mockResolvedValue({ apps: [gatewayApp] });
+      let releaseRegistry;
+      if (registry === 'pending') {
+        api.getCloudArtifacts.mockImplementation(() => new Promise((resolve) => { releaseRegistry = resolve; }));
+      } else if (registry === 'rejected') {
+        api.getCloudArtifacts.mockRejectedValue(new Error('registry unavailable'));
+      } else {
+        api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
+      }
+      api.listArtifactApps.mockImplementation((_agent, options) => {
+        if (options[scope]) return Promise.resolve({ apps: [gatewayApp] });
+        if (registry === 'pending') return new Promise(() => {});
+        return Promise.resolve({ apps: [] });
+      });
 
       await mountTopic(root, 'p2p_1_440');
       await act(async () => {
@@ -11405,6 +11420,14 @@ describe('MessagesView composer draft isolation', () => {
       });
 
       expect(container.querySelector('.mock-chat-message')?.dataset.knownArtifactCount).toBe('1');
+      expect(api.listArtifactApps).toHaveBeenCalledWith(440, expect.objectContaining({ [scope]: true }));
+      if (releaseRegistry) {
+        await act(async () => {
+          releaseRegistry({ artifacts: [{ id: 'other', url: 'https://example.test/other/' }] });
+          await flushPromises();
+        });
+        expect(container.querySelector('.mock-chat-message')?.dataset.knownArtifactCount).toBe('2');
+      }
     });
 
     it('opens the application in the sidebar when its card is clicked', async () => {
