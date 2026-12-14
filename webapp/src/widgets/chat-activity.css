@@ -73,7 +73,14 @@
 
 .cc-chat-activity svg { flex-shrink: 0; }
 
-.v3-working-process:has(> .cc-execution-identity) { margin-block-start: 0; }
+/* Use the transcript column even when the theme start-aligns process bubbles. */
+.cc-execution-disclosure {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  min-inline-size: 0;
+}
+.v3-working-process:has(> .cc-execution-disclosure > .cc-execution-identity) { margin-block-start: 0; }
 .cc-execution-identity {
   /* Match the peer avatar column: 36px avatar plus its 10px gap. */
   --cc-execution-avatar-gutter: 46px;
@@ -139,10 +146,14 @@
 .v3-working-process .v3-working-details-inline {
   --cc-scrollbar-size: var(--cc-scrollbar-inline-size);
   --cc-scrollbar-inset: 1.5px;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
   max-block-size: min(560px, 58dvh);
   margin: 3px 0 8px;
   overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior-y: auto;
 }
 .v3-working-process .v3-working-details-inline .v3-working-steps {

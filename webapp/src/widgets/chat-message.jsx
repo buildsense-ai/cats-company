@@ -1279,7 +1279,59 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
 
   return (
     <div data-execution-state={executionState} className={`v3-working-process${planItem ? ' has-persistent-plan' : ''}${finished ? ' is-finished' : running ? ' is-running' : ' is-paused'}`}>
-      {identityAvatar && <ExecutionIdentity avatar={identityAvatar} name={agentName} status={statusControl} hasDetails={hasDetails} />}
+      <div className="cc-execution-disclosure">
+        {identityAvatar && <ExecutionIdentity avatar={identityAvatar} name={agentName} status={statusControl} hasDetails={hasDetails} />}
+        <div className="cc-chat-activity">
+          {!identityAvatar && statusControl}
+          {(memoryEvents.length > 0 || diaryViews.length > 0) && <MemorySources diaryViews={diaryViews} events={memoryEvents} active={branchActive} finished={finished} agentUid={agentUid} agentName={agentName} />}
+          {onWikiInjection && injections.length > 0 && <button type="button" className="v3-working-toggle cc-wiki-injection-toggle"
+            aria-expanded={injectionOpen} onClick={event => onWikiInjection(null, event.currentTarget)}>
+            <BookOpen size={14} aria-hidden="true" />记忆注入
+            {injections.length > 1 && <span className="v3-working-summary">{injections.length} 次</span>}
+          </button>}
+        </div>
+        {open && hasDetails && (
+          <div
+            ref={detailsRef}
+            id={stepsID}
+            className="v3-working-details-inline"
+            role="region"
+            aria-label="过程详情"
+            tabIndex={0}
+          >
+            <div className="v3-working-steps">
+              {detailBlocks.map((item, i) => {
+                if (item.type === 'wiki_injection') {
+                  const batch = injectionsById.get(item.payload?.event_id);
+                  if (!batch || !onWikiInjection) return null;
+                  return <button key={batch.event_id} type="button" className="cc-wiki-injection-step"
+                    aria-current={activeInjection === batch.event_id ? 'true' : undefined}
+                    onClick={event => onWikiInjection(batch.event_id, event.currentTarget)}>
+                    <time dateTime={batch.timestamp}>{batch.time}</time><BookOpen size={14} aria-hidden="true" />{batch.title}
+                  </button>;
+                }
+                if (item.type === 'thinking') {
+                  return <WorkingNarrative key={i} item={item} />;
+                }
+                if (item.type === 'assistant_text') {
+                  return <WorkingNarrative key={i} item={item} />;
+                }
+                if (item.type === 'subagent_group') {
+                  return <SubAgentWorkingGroup key={i} item={item} />;
+                }
+                if (item.type === 'tool_pair') {
+                  return <WorkingToolStep key={i} item={item} showNarratives={showDetails} />;
+                }
+                if (item.type === 'tool_result_orphan') {
+                  return <WorkingToolStep key={i} item={item} orphan />;
+                }
+                return null;
+              })}
+            </div>
+          </div>
+        )}
+        {(!open || hasDetails) && planContent}
+      </div>
       {progressMessages.length > 0 && (
         <div className="cc-working-conversation">
           {progressMessages.map((item, index) => (
@@ -1293,57 +1345,6 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
           ))}
         </div>
       )}
-      <div className="cc-chat-activity">
-        {!identityAvatar && statusControl}
-        {(memoryEvents.length > 0 || diaryViews.length > 0) && <MemorySources diaryViews={diaryViews} events={memoryEvents} active={branchActive} finished={finished} agentUid={agentUid} agentName={agentName} />}
-        {onWikiInjection && injections.length > 0 && <button type="button" className="v3-working-toggle cc-wiki-injection-toggle"
-          aria-expanded={injectionOpen} onClick={event => onWikiInjection(null, event.currentTarget)}>
-          <BookOpen size={14} aria-hidden="true" />记忆注入
-          {injections.length > 1 && <span className="v3-working-summary">{injections.length} 次</span>}
-        </button>}
-      </div>
-      {!open && planContent}
-      {open && hasDetails && (
-        <div
-          ref={detailsRef}
-          id={stepsID}
-          className="v3-working-details-inline"
-          role="region"
-          aria-label="过程详情"
-          tabIndex={0}
-        >
-          <div className="v3-working-steps">
-            {detailBlocks.map((item, i) => {
-              if (item.type === 'wiki_injection') {
-                const batch = injectionsById.get(item.payload?.event_id);
-                if (!batch || !onWikiInjection) return null;
-                return <button key={batch.event_id} type="button" className="cc-wiki-injection-step"
-                  aria-current={activeInjection === batch.event_id ? 'true' : undefined}
-                  onClick={event => onWikiInjection(batch.event_id, event.currentTarget)}>
-                  <time dateTime={batch.timestamp}>{batch.time}</time><BookOpen size={14} aria-hidden="true" />{batch.title}
-                </button>;
-              }
-              if (item.type === 'thinking') {
-                return <WorkingNarrative key={i} item={item} />;
-              }
-              if (item.type === 'assistant_text') {
-                return <WorkingNarrative key={i} item={item} />;
-              }
-              if (item.type === 'subagent_group') {
-                return <SubAgentWorkingGroup key={i} item={item} />;
-              }
-              if (item.type === 'tool_pair') {
-                return <WorkingToolStep key={i} item={item} showNarratives={showDetails} />;
-              }
-              if (item.type === 'tool_result_orphan') {
-                return <WorkingToolStep key={i} item={item} orphan />;
-              }
-              return null;
-            })}
-          </div>
-        </div>
-      )}
-      {open && hasDetails && planContent}
       {executionNote && <div className="v3-message-text cc-execution-note" role="status">{executionNote}</div>}
     </div>
   );

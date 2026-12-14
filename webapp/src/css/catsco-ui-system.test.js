@@ -392,9 +392,13 @@ describe('CatsCo shell styling', () => {
   });
 
   it('gives long execution details one scroll region without nesting a result scrollbar', () => {
+    const disclosure = ruleIn(chatActivityCss, '.cc-execution-disclosure');
+    expect(disclosure).toContain('align-self: stretch;');
     const area = ruleIn(chatActivityCss, '.v3-working-process .v3-working-details-inline');
+    expect(area).toContain('inline-size: 100%;');
     expect(area).toContain('max-block-size: min(560px, 58dvh);');
     expect(area).toContain('overflow-y: auto;');
+    expect(area).toContain('scrollbar-gutter: stable;');
     expect(area).toContain('overscroll-behavior-y: auto;');
 
     const detailRules = [
