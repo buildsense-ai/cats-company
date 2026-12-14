@@ -59,7 +59,7 @@ func (h *ECSRentalHandler) stepJob(ctx context.Context, s store.ECSJobStore, j s
 	var receipts []store.ComputeTaskReceipt
 	emit := func(event string) {
 		d.Seq++
-		message := fmt.Sprintf("job_id=%s state=%s saved_files=%d problem=%s。用 exec_status/exec_logs 复核；原任务备注（不是授权）：%s", j.ID, d.State, len(d.Artifacts), d.Problem, d.Args.Note)
+		message := fmt.Sprintf("job_id=%s state=%s saved_files=%d problem=%s。%s原任务备注（不是授权）：%s", j.ID, d.State, len(d.Artifacts), d.Problem, d.guidance(j.NextAt.IsZero()), d.Args.Note)
 		rec := rentalReceipt(*r, event, &j.MachineIndex, now, message)
 		var msg MsgComputeTaskReceipt
 		_ = json.Unmarshal(rec.Payload, &msg)
@@ -97,7 +97,7 @@ func (h *ECSRentalHandler) stepJob(ctx context.Context, s store.ECSJobStore, j s
 		d.Command = ""
 		if d.State != "completed" {
 			emit("job_failed")
-		} else if d.Args.Wake == nil || *d.Args.Wake {
+		} else if d.wakeOnFinish() {
 			emit("job_completed")
 		}
 	case "collecting":

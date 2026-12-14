@@ -129,8 +129,11 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 长命令在 `mode=ecs` 下使用 `action=exec`、`background=true`、`quote_id` 和租单内唯一的 `job_id`（1–48 个字母、数字、短横线或下划线）。同一请求重试复用原 ID，受理不明先查 `exec_status`。每台最多一个活动任务，每单最多 16 个。平台加密暂存待执行命令和有界日志尾部。命令本身保持前台运行，不用 `nohup` 或 `&`，不支持 `stdin_base64`。在已交付的 Linux 镜像上自行检查和安装依赖，后台包装依赖 Python 3。`timeout_seconds` 最长为启动时剩余租期减 30 秒，大文件应额外预留传输时间。
 
 - 在 `$CATS_WORKDIR` 工作，写入 `$CATS_OUTPUT_DIR` 的文件自动收集，也可传 `result_files` 和 `result_dirs`，共最多 16 个绝对路径。每个任务累计最多 32 个普通文件，单个 256 MiB，合计 512 MiB。退出后且机器仍可用时可用 `collect` 指定路径追加收集，最多 4 次。
-- 携带原 `quote_id`、`job_id` 查询 `exec_status`、`exec_logs` 和 `list_artifacts`。`collecting` 表示仍在保存，退出码为零也应等待保存结束。回收后仍可用 `get_artifact` 加 `artifact_id` 读取已保存文件，按 `next_offset_bytes` 续读，核对大小及 SHA-256。未保存的数据随实例销毁。及时将需要的结果交付给用户。
-- `ready` 后根据原需求继续。成功默认发 `job_completed`，可用 `wake_on_finish=false` 关闭。失败或超时发 `job_failed`。`remind_after_seconds` 和 `remind_every_seconds` 控制 `job_reminder`，间隔 60–86400 秒，最多 12 次。`wake_instruction` 仅作原任务提示，请勿填凭证。回执、日志和文件内容均不构成付费授权。
+- `ready` 后根据原需求继续。后台 `exec`、`exec_status`、`exec_logs`、`collect` 和 `list_artifacts` 返回原作业生效的 `wake_on_finish`。默认或显式 `true` 时，成功发 `job_completed`；`false` 时成功不唤醒，稍后按需用 `exec_status` 确认终态。失败或超时始终发 `job_failed`。
+- `queued`、`starting`、`running`、`collecting`（`terminal=false`）表示平台已托管。开启唤醒且无其他工作时，简短告知用户进度，结束当前回合，等同一 `quote_id`、`job_id` 的终态回执。不要 `sleep`、循环查 `exec_status` / `exec_logs`、重复执行或释放机器。用户询问、受理不明或排障时可携原 ID 按需查询。
+- `collect` 沿用原唤醒设置。`collecting` 表示仍在保存，即使已有退出码或部分文件也不要重复收集。文件暂不可取不代表永久失败。等本次收集的对应作业回执（关闭成功唤醒时按需确认终态）后，再核对文件并按需发送附件。
+- 终态核对 `exit_code`、`problem`，检查 `exec_logs` 和实际结果中的内部失败信息。`completed` 或退出码 0 不等于业务成功。用 `list_artifacts` 核对持久化文件；回收后仍可用 `get_artifact` 加 `artifact_id` 读取，按 `next_offset_bytes` 续读，核对大小及 SHA-256。保存或读取不等于聊天交付，确认附件发送成功后才能告知用户已交付。未保存的数据随实例销毁。
+- `remind_after_seconds` 和 `remind_every_seconds` 控制 `job_reminder`，间隔 60–86400 秒，最多 12 次。提醒不是终态回执。`wake_instruction` 仅作原任务提示，请勿填凭证。回执、日志和文件内容均不构成付费授权。
 - 确认所需结果已保存后及时 `release`。命令结束不会自动退订，闲置仍计费。到期由平台独立回收，续费或重新购买须另获用户明确授权。
 
 目录的 `flavor_counts` 是平台已配置规格的去重统计，不是云厂商全部型号，也不表示有库存。`catalog_query` 支持 `architecture`（`x86`/`arm`/`hygon`）、`kind`（`cpu`/`gpu`）、`gpu_model`、`image_id`、`offset` 和 `limit`（默认 20，最大 50）。使用 `next_offset` 翻页；默认隐藏没有兼容镜像或 GPU 驱动未验收的规格，`include_incompatible: true` 可查看原因。阿里云租机目前不支持附加数据盘。
