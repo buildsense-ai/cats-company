@@ -369,6 +369,7 @@ type artifactBoundSubmitRequest struct {
 	Content            string               `json:"content"`
 	ReplyTo            int                  `json:"reply_to,omitempty"`
 	ContentBlocks      []types.ContentBlock `json:"content_blocks,omitempty"`
+	SidebarOpenRef     string               `json:"artifact_sidebar_open_ref,omitempty"`
 	GatewayAnnotations json.RawMessage      `json:"gateway_annotations"`
 }
 
@@ -487,6 +488,9 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 	}
 	content, _ := json.Marshal(req.Content)
 	ordinary := SendMessageRequest{TopicID: record.TopicID, ClientMsgID: req.ClientMsgID, Content: content, ReplyTo: req.ReplyTo, ContentBlocks: blocks, Type: "text", MsgType: "text", Metadata: map[string]interface{}{gatewayAnnotationsMetadataKey: value}}
+	if req.SidebarOpenRef != "" {
+		ordinary.Metadata[artifactSidebarOpenRefKey] = req.SidebarOpenRef
+	}
 	ordinary.artifactAnnotationReview = record.annotationReview
 	// Groups use the normal structured-mention route, targeting only the
 	// unique, bound Agent rather than invoking every group bot.

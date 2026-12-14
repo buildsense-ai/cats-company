@@ -6742,6 +6742,53 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('.mock-file-preview')?.getAttribute('data-pending-url')).toBe('');
   });
 
+  it('samples the loaded Gateway sidebar at send time, including after attachment preparation', async () => {
+    const topic = 'p2p_1_440';
+    const origin = new URL(promoGatewayApp.url).origin;
+    const openRef = `aob_${'g'.repeat(43)}`;
+    const binding = { contract_version: 'catsco.artifact-open-binding.v1', open_ref: openRef,
+      topic_id: topic, agent_uid: 440, app_id: promoGatewayApp.id, app_origin: origin,
+      expires_at: '2099-01-01T00:00:00Z' };
+    api.getAgents.mockResolvedValue({ agents: [{ uid: 440, is_bot: true, cloud_artifacts_enabled: false }] });
+    api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
+    api.listArtifactApps.mockResolvedValue({ apps: [promoGatewayApp] });
+    api.requestArtifactLaunch.mockResolvedValue({ launch_url: `${origin}/_launch/sidebar`, open_binding: binding });
+    await mountTopic(root, topic, { cloudArtifactsRequest: { agentUid: 440, requestId: 1, initialTab: 'gateway' } });
+    await act(async () => { await flushPromises(); });
+    await act(async () => {
+      Simulate.click(container.querySelector('.cloud-artifact-main'));
+      await flushPromises();
+    });
+    await act(async () => { Simulate.load(activeGatewayFrame(container)); });
+    await act(async () => { typeDraft(container.querySelector('textarea.v3-composer-input'), 'First send'); });
+    await act(async () => { Simulate.click(container.querySelector('button[aria-label="发送"]')); });
+    expect(api.createArtifactContextSnapshot).not.toHaveBeenCalled();
+    expect(api.sendMessage).toHaveBeenCalledWith(topic, {
+      type: 'text', content: 'First send', metadata: { artifact_sidebar_open_ref: openRef },
+    }, undefined);
+    const pendingPoll = deferred();
+    api.createMobileUploadSession.mockResolvedValueOnce({ session_id: 'send-file', upload_url: '/mobile-upload/send-file' });
+    api.getMobileUploadSession.mockReturnValueOnce(pendingPoll.promise);
+    await act(async () => { typeDraft(container.querySelector('textarea.v3-composer-input'), 'Second send'); });
+    await openPhoneUploadFromComposer(container);
+    await vi.waitFor(() => expect(api.getMobileUploadSession).toHaveBeenCalledTimes(1));
+    await act(async () => { Simulate.click(container.querySelector('button[aria-label="发送"]')); });
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      Simulate.click(container.querySelector('button[aria-label="返回应用列表"]'));
+      await flushPromises();
+    });
+    expect(activeGatewayFrame(container)).toBeFalsy();
+    expect(api.revokeArtifactOpenBinding).toHaveBeenCalledWith(openRef);
+    await act(async () => {
+      pendingPoll.resolve({ session_id: 'send-file', files: [] });
+      await flushPromises();
+    });
+    expect(api.createArtifactContextSnapshot).not.toHaveBeenCalled();
+    expect(api.sendMessage).toHaveBeenCalledTimes(2);
+    expect(api.sendMessage).toHaveBeenLastCalledWith(topic, 'Second send', undefined);
+  });
+
   it('stores the visible Artifact snapshot separately and attaches only its opaque ref', async () => {
     const artifact = {
       id: 'lesson-game',

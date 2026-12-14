@@ -1184,6 +1184,7 @@ export default function MessagesView({
   const [gatewayAnnotationCapabilityNote, setGatewayAnnotationCapabilityNote] = useState('');
   const [composerAnnotationBar, setComposerAnnotationBar] = useState(null);
   const gatewayAnnotationPageChangedRef = useRef(false);
+  const gatewaySidebarOpenSampler = useRef(null);
   const gatewayAnnotationBindingRef = useRef(null);
   const pendingGatewayAnnotationStartRef = useRef(null);
   const gatewayAnnotationContextRef = useRef(null);
@@ -2708,10 +2709,8 @@ export default function MessagesView({
       artifactTaskHostRef.current?.deactivate();
       artifactRuntimeHostRef.current?.deactivate();
     }
-    // Gateway applications are task hosts, not chat-message previews. Keep
-    // the message focus empty so an ordinary composer send does not silently
-    // attach the gateway app as Artifact context; getCurrentSession below
-    // still exposes the gateway binding to the task/runtime hosts.
+    // A Gateway frame remains a legacy task host, not a legacy message focus.
+    // Composer context samples the sidebar's authenticated open separately.
     activeArtifactFocusRef.current = null;
     activeArtifactFrameRef.current = sameBinding ? currentBinding : binding;
     artifactRuntimeHostRef.current?.resume();
@@ -5033,9 +5032,7 @@ export default function MessagesView({
             content_blocks: contentBlocks,
           }
         : protocolText;
-      const artifactContext = switchesTopic
-        ? { contextRef: '' }
-        : await captureArtifactMessageContext();
+      const artifactContext = switchesTopic ? { contextRef: '' } : await captureArtifactMessageContext();
       // All annotation inputs come from the frozen snapshot taken before the
       // first await — never from the live refs, which a topic switch, app
       // switch, or relogin may have already moved to another conversation.
@@ -5123,9 +5120,6 @@ export default function MessagesView({
       if (annotationDraftsSnapshotted.length > 0 && !payloadWithAnnotations) {
         throw new Error('应用标注需要与文本消息一起发送');
       }
-      const sendPayload = payloadWithAnnotations
-        ? withArtifactContextRef(payloadWithAnnotations, artifactContext.contextRef)
-        : withArtifactContextRef(payload, artifactContext.contextRef);
 
       // If a newer composer wrote text/mentions while this send was being
       // prepared, leave that draft alone. Attachment polling above is part of
@@ -5239,7 +5233,7 @@ export default function MessagesView({
       }
       const boundPayload = annotationsMetadata ? {
         open_ref: annotationContextSnapshot.openBinding.open_ref,
-        content: typeof sendPayload === 'string' ? sendPayload : sendPayload.content,
+        content: payloadWithAnnotations.content,
         ...(currentReplyTo ? { reply_to: currentReplyTo.id } : {}),
         ...(attachmentsToSend.length ? { content_blocks: contentBlocks } : {}),
         gateway_annotations: annotationsMetadata,
@@ -5256,14 +5250,19 @@ export default function MessagesView({
         if (clientIDs.size >= 100) clientIDs.delete(clientIDs.keys().next().value);
         clientIDs.set(retryKey, `ga_${globalThis.crypto.randomUUID()}`);
       }
-      const result = annotationsMetadata
+      const sendSidebarOpenRef = !switchesTopic && activeTopicRef.current === sendTopic
+        ? gatewaySidebarOpenSampler.current?.()
+        : null;
+      let sendPayload = withArtifactContextRef(payloadWithAnnotations || payload, sendSidebarOpenRef ? '' : artifactContext.contextRef);
+      if (sendSidebarOpenRef) {
+        if (typeof sendPayload === 'string') sendPayload = { type: 'text', content: sendPayload };
+        sendPayload = { ...sendPayload, metadata: { ...sendPayload.metadata, artifact_sidebar_open_ref: sendSidebarOpenRef } };
+      }
+      const result = boundPayload
         ? await api.sendArtifactAnnotations({
-          open_ref: annotationContextSnapshot.openBinding.open_ref,
+          ...boundPayload,
           client_msg_id: clientIDs.get(retryKey),
-          content: typeof sendPayload === 'string' ? sendPayload : sendPayload.content,
-          ...(currentReplyTo ? { reply_to: currentReplyTo.id } : {}),
-          ...(attachmentsToSend.length ? { content_blocks: contentBlocks } : {}),
-          gateway_annotations: annotationsMetadata,
+          ...(sendSidebarOpenRef ? { artifact_sidebar_open_ref: sendSidebarOpenRef } : {}),
         })
         : mentions.length > 0
           ? await api.sendMessage(sendTopic, sendPayload, currentReplyTo ? currentReplyTo.id : undefined, mentions)
@@ -5679,7 +5678,11 @@ export default function MessagesView({
     setIsSendingMessage(true);
     changeQueueItem(id, row => ({ ...row, status: 'sending', sentAfter }));
     try {
-      const result = await api.sendMessage(topic, { content: item.text, client_msg_id: item.clientId });
+      const openRef = gatewaySidebarOpenSampler.current?.();
+      const result = await api.sendMessage(topic, {
+        content: item.text, client_msg_id: item.clientId,
+        ...(openRef ? { metadata: { artifact_sidebar_open_ref: openRef } } : {}),
+      });
       updateQueue(current => ({
         items: current.items.filter(row => row.id !== id),
         waitFor: result?.duplicate ? sentAfter : waitFor,
@@ -9166,6 +9169,7 @@ export default function MessagesView({
                 onPreviewFile={isActive ? previewAgentFile : undefined}
                 // A panel parked in another conversation must not drive this
                 // conversation's annotation session or composer.
+                gatewaySidebarOpenSampler={isVisible ? gatewaySidebarOpenSampler : undefined}
                 onGatewayFrameChange={isActive ? handleGatewayArtifactFrameChange : undefined}
                 annotationCapture={isActive ? gatewayAnnotationCapture : null}
                 onAnnotationScreenshot={isActive ? requestInlineScreenshot : undefined}

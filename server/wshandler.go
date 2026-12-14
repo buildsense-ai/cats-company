@@ -1896,6 +1896,11 @@ func (h *Hub) handlePub(client *Client, msg *MsgClientPub) {
 		return
 	}
 
+	if !result.Duplicate && payload.ArtifactTaskRef == nil && client.hasAuthSessionFingerprint && client.accountType == types.AccountHuman {
+		if sidebar := h.resolveArtifactSidebar(context.Background(), uid, topic, msg.Metadata, client.authSessionFingerprint); sidebar != nil {
+			payload.ArtifactContextRef = sidebar
+		}
+	}
 	if payload.ArtifactTaskRef != nil {
 		if failure := h.deliverPersistedArtifactTaskMessage(
 			uid, topic, msg.ReplyTo, payload, result, client,
@@ -2240,6 +2245,11 @@ func (h *Hub) handleGroupPub(client *Client, msg *MsgClientPub, topic string, pa
 		return
 	}
 
+	if !result.Duplicate && payload.ArtifactTaskRef == nil && client.hasAuthSessionFingerprint && client.accountType == types.AccountHuman {
+		if sidebar := h.resolveArtifactSidebar(context.Background(), uid, topic, msg.Metadata, client.authSessionFingerprint); sidebar != nil {
+			payload.ArtifactContextRef = sidebar
+		}
+	}
 	if payload.ArtifactTaskRef != nil {
 		if failure := h.deliverPersistedArtifactTaskMessage(
 			uid, topic, msg.ReplyTo, payload, result, client,

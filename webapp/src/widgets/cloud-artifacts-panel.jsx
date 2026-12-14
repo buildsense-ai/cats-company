@@ -173,6 +173,7 @@ export default function CloudArtifactsPanel({
   onPreviewArtifact,
   onPreviewFile,
   onGatewayFrameChange,
+  gatewaySidebarOpenSampler,
   workspaceFullscreen = false,
   onToggleWorkspaceFullscreen,
   onWorkspacePreviewChange,
@@ -291,6 +292,23 @@ export default function CloudArtifactsPanel({
   // The live frame element, read at load time instead of from the event object.
   const gatewayFrameElementRef = useRef(null);
   const gatewayLoadedFrameRef = useRef(null);
+  useLayoutEffect(() => {
+    if (!gatewaySidebarOpenSampler || !isActive || tab !== 'gateway') return undefined;
+    const sample = () => {
+      const preview = gatewayPreviewRef.current;
+      const binding = gatewayOpenRef.current;
+      const frame = gatewayFrameElementRef.current;
+      if (!preview || preview.visitor || preview.bindingSignal?.aborted || preview.openBinding !== binding
+        || !frame || gatewayLoadedFrameRef.current !== frame
+        || preview.authRevision !== getAuthRevision() || preview.authToken !== (getToken() || '')
+        || !artifactOpenBindingUsable(binding) || binding.topic_id !== String(topicId || '')) return null;
+      return binding.open_ref;
+    };
+    gatewaySidebarOpenSampler.current = sample;
+    return () => {
+      if (gatewaySidebarOpenSampler.current === sample) gatewaySidebarOpenSampler.current = null;
+    };
+  }, [gatewaySidebarOpenSampler, isActive, tab, topicId]);
   const [gatewayRefreshing, setGatewayRefreshing] = useState(false);
   const [handoffState, setHandoffState] = useState('');
   const handoffStopRef = useRef(null);

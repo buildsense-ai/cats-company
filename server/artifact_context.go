@@ -196,7 +196,7 @@ func metadataWithoutArtifactContext(metadata map[string]interface{}) map[string]
 	for key, value := range metadata {
 		if key == artifactRefMetadataKey || key == artifactContextMetadataKey ||
 			key == artifactPageContextMetadataKey || key == artifactContextRefMetadataKey ||
-			key == artifactTaskRefMetadataKey {
+			key == artifactTaskRefMetadataKey || key == artifactSidebarOpenRefKey || key == artifactSidebarContextKey {
 			continue
 		}
 		next[key] = value
