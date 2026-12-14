@@ -6626,7 +6626,6 @@ export default function MessagesView({
   useEffect(() => {
     let cancelled = false;
     let requestTimer = null;
-    let hadSuccessfulResponse = false;
     const requestID = ++artifactRegistryRequestRef.current;
     if (activeArtifactAgentUID <= 0) return () => {
       cancelled = true;
@@ -6639,6 +6638,33 @@ export default function MessagesView({
     const isCurrentRequest = () => (
       !cancelled && requestID === artifactRegistryRequestRef.current
     );
+    const publishSource = (source, artifacts) => {
+      setArtifactRegistryState((current) => {
+        const sameAgent = current.agentUID === requestAgentUID;
+        const previous = sameAgent ? current : { agentUID: requestAgentUID };
+        if (sameAgent && !previous[source]?.length && artifacts.length === 0) return current;
+        const next = { ...previous, [source]: artifacts };
+        next.artifacts = mergeArtifactSources(next.registryArtifacts, [
+          ...(next.ownerArtifacts || []),
+          ...(next.publisherArtifacts || []),
+        ]);
+        return next;
+      });
+    };
+    const successfulSources = new Set();
+    const loadSource = async (source, fetchArtifacts, finalAttempt) => {
+      try {
+        const artifacts = await fetchArtifacts();
+        if (!isCurrentRequest()) return;
+        successfulSources.add(source);
+        publishSource(source, artifacts);
+        if (source === 'registryArtifacts') setArtifactRegistryRevision((current) => current + 1);
+      } catch {
+        if (isCurrentRequest() && finalAttempt && !successfulSources.has(source)) {
+          publishSource(source, []);
+        }
+      }
+    };
     const loadArtifacts = async (attempt = 0, polling = false) => {
       // A hidden tab has no visible preview to keep in sync; polling there only
       // re-renders a conversation nobody is watching.
@@ -6652,60 +6678,29 @@ export default function MessagesView({
         }, ARTIFACT_REGISTRY_POLL_MS);
         return;
       }
-      try {
-        // Applications published through the gateway live in a different system
-        // from the cloud-artifact registry. Read both, because a card is rendered
-        // by matching a URL in the message text against this list: with only the
-        // registry, a gateway application would never produce a card.
-        //
-        // The registry result is published as soon as it arrives, and the gateway
-        // list is merged in when it arrives, rather than waiting for both. Awaiting
-        // both would make every registry card wait on the gateway — up to the
-        // gateway's bound — for a list that only adds cards. The gateway is the
-        // decoration here, so it must not gate the registry.
-        const registryArtifacts = await api.getCloudArtifacts(requestAgentUID, 'active', {
-          signal: controller.signal,
-        }).then(result => (Array.isArray(result?.artifacts) ? result.artifacts : []));
-        if (!isCurrentRequest()) return;
-        hadSuccessfulResponse = true;
-        setArtifactRegistryState({
-          agentUID: requestAgentUID,
-          registryArtifacts,
-          artifacts: registryArtifacts,
-        });
-        setArtifactRegistryRevision((current) => current + 1);
-
-        // Promise.resolve() first: a caller or test double may return a plain
-        // value rather than a promise, and calling .catch on it would throw.
-        //
-        // The application list for this conversation is that Agent's window: in
-        // the caller's own bot conversations the platform answers with the
-        // caller's whole catalogue, and in a friend's conversation with the
-        // friend's visible one, which is what a card or a mention there can name.
-        // It merges into the state keyed by this conversation's agent because the
-        // registry half of that state is agent-scoped; the key makes switching
-        // conversations refetch rather than reuse a stale registry.
-        const gateway = await Promise.resolve()
-          .then(() => api.listArtifactApps(requestAgentUID, { agentWindow: true, signal: controller.signal }))
-          .catch(() => null);
-        if (!isCurrentRequest()) return;
-        const gatewayArtifacts = gatewayAppsAsArtifacts(gateway?.apps, requestAgentUID);
-        // No early return: the polling and retry scheduling below must still run.
-        // Skipping it would stop the registry from refreshing at all whenever the
-        // gateway had nothing to add, which is the common case.
-        if (gatewayArtifacts.length > 0) {
-          setArtifactRegistryState((current) => (
-            current.agentUID === requestAgentUID
-              ? { ...current, artifacts: mergeArtifactSources(current.registryArtifacts, gatewayArtifacts) }
-              : current
-          ));
-        }
-      } catch {
-        if (!isCurrentRequest()) return;
-        if ((polling || attempt >= retryDelays.length) && !hadSuccessfulResponse) {
-          setArtifactRegistryState({ agentUID: requestAgentUID, registryArtifacts: [], artifacts: [] });
-        }
+      const finalAttempt = polling || attempt >= retryDelays.length;
+      // Each authorized catalog can render its cards as soon as it answers.
+      // The owner window and the sidebar publisher catalog are distinct scopes.
+      const requests = [
+        loadSource('registryArtifacts', async () => {
+          const result = await api.getCloudArtifacts(requestAgentUID, 'active', { signal: controller.signal });
+          return Array.isArray(result?.artifacts) ? result.artifacts : [];
+        }, finalAttempt),
+        loadSource('ownerArtifacts', async () => {
+          const result = await api.listArtifactApps(requestAgentUID, { agentWindow: true, signal: controller.signal });
+          return gatewayAppsAsArtifacts(result?.apps, requestAgentUID);
+        }, finalAttempt),
+      ];
+      if (artifactRegistryRefreshKey) {
+        requests.push(loadSource('publisherArtifacts', async () => {
+          const result = await api.listArtifactApps(requestAgentUID, { agentCatalog: true, signal: controller.signal });
+          return gatewayAppsAsArtifacts(result?.apps, requestAgentUID);
+        }, finalAttempt));
+      } else if (!polling) {
+        publishSource('publisherArtifacts', []);
       }
+      // Only scheduling waits for all sources, not rendering.
+      await Promise.all(requests);
 
       if (!isCurrentRequest()) return;
       if (!polling && attempt < retryDelays.length) {
