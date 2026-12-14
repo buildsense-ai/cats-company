@@ -74,6 +74,7 @@ type artifactContextSnapshotStore struct {
 type artifactContextDeliveryRef struct {
 	Ref      string
 	AgentUID int64
+	Sidebar  *artifactSidebarIdentity
 }
 
 type ArtifactContextSnapshotHandler struct {
@@ -369,12 +370,18 @@ func (h *Hub) extractArtifactContextDelivery(actorUID int64, topicID string, met
 }
 
 func (h *Hub) validatedArtifactContextDeliveryRef(actorUID int64, topicID string, delivery *artifactContextDeliveryRef, recipientUID int64) *artifactContextDeliveryRef {
-	if h == nil || h.artifactContextSnapshots == nil || delivery == nil || recipientUID <= 0 || delivery.AgentUID != recipientUID {
+	if h == nil || delivery == nil || recipientUID <= 0 || delivery.AgentUID != recipientUID {
 		return nil
 	}
 	topicID = strings.TrimSpace(topicID)
 	currentAgentUID, ok := h.artifactAgentForTopic(actorUID, topicID)
 	if !ok || currentAgentUID != delivery.AgentUID {
+		return nil
+	}
+	if delivery.Sidebar != nil {
+		return delivery
+	}
+	if h.artifactContextSnapshots == nil {
 		return nil
 	}
 	current, status := h.artifactContextSnapshots.delivery(delivery.Ref, actorUID, topicID, currentAgentUID)
@@ -392,7 +399,11 @@ func withArtifactContextDeliveryRef(metadata map[string]interface{}, delivery *a
 	for key, value := range metadata {
 		next[key] = value
 	}
-	next[artifactContextRefMetadataKey] = delivery.Ref
+	if delivery.Sidebar != nil {
+		next[artifactSidebarContextKey] = delivery.Sidebar
+	} else {
+		next[artifactContextRefMetadataKey] = delivery.Ref
+	}
 	return next
 }
 

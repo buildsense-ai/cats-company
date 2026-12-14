@@ -2,6 +2,7 @@
 package server
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"log"
@@ -247,6 +248,14 @@ func (h *MessageHandler) sendMessage(w http.ResponseWriter, r *http.Request, req
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to send"})
 		return
+	}
+
+	if h.hub != nil && !result.Duplicate && payload.ArtifactTaskRef == nil && req.Metadata[artifactSidebarOpenRefKey] != nil {
+		if token := extractToken(r); token != "" {
+			if sidebar := h.hub.resolveArtifactSidebar(r.Context(), uid, req.TopicID, req.Metadata, sha256.Sum256([]byte(token))); sidebar != nil {
+				payload.ArtifactContextRef = sidebar
+			}
+		}
 	}
 
 	resp := map[string]interface{}{
