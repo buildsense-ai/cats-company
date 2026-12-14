@@ -292,6 +292,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		// 必须排在 083/085 之后（三张表都已存在）。
 		migrateComputeTaskNotifyBot,
 		createECSRentalTables,
+		createECSJobs,
 		createUsersIndexes,
 		createFriendsIndexes,
 		createTopicsIndexes,

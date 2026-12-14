@@ -29,6 +29,7 @@ func TestBetaOpsSchemaParity(t *testing.T) {
 
 func TestBetaOpsMigrationAfterECSRentalKeepsLegacyReferralCreationUnknown(t *testing.T) {
 	db := commercialPolicyTestDB(t)
+	execRetireV4MigrationFile(t, db, "000101_ecs_jobs.down.sql")
 	execRetireV4MigrationFile(t, db, "000091_beta_ops.down.sql")
 	execRetireV4MigrationFile(t, db, "000090_ecs_rental.down.sql")
 	execRetireV4MigrationFile(t, db, "000090_ecs_rental.up.sql")

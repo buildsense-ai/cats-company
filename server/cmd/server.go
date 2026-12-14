@@ -1189,6 +1189,7 @@ func main() {
 		if ecsRentals != nil {
 			rentalCtx, stopRentals := context.WithCancel(context.Background())
 			defer stopRentals()
+			ecsRentals.SetJobStorage(uploadStorage)
 			serviceAgentsMCPHandler.SetECSRentals(ecsRentals)
 			go ecsRentals.Run(rentalCtx, hub)
 		}

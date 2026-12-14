@@ -1,0 +1,267 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openchat/openchat/server/store"
+)
+
+type testJobStore struct {
+	store.ECSRentalStore
+	store.ECSJobStore
+	rental   store.ECSRental
+	job      store.ECSJob
+	receipts []store.ComputeTaskReceipt
+	creates  int
+}
+
+func (s *testJobStore) GetECSRental(_ context.Context, uid int64, id string) (*store.ECSRental, error) {
+	if uid != s.rental.UID || s.rental.ID != id {
+		return nil, store.ErrComputeTaskNotFound
+	}
+	return &s.rental, nil
+}
+func (s *testJobStore) GetECSJob(_ context.Context, uid int64, rid, id string) (*store.ECSJob, error) {
+	j := s.job
+	if uid != j.UID || rid != j.RentalID || id != j.ID {
+		return nil, store.ErrComputeTaskNotFound
+	}
+	return &j, nil
+}
+func (s *testJobStore) CreateECSJob(_ context.Context, j store.ECSJob) error {
+	s.job = j
+	s.creates++
+	return nil
+}
+func (s *testJobStore) SaveECSJob(_ context.Context, j store.ECSJob, rs []store.ComputeTaskReceipt) error {
+	s.job = j
+	s.receipts = append(s.receipts, rs...)
+	return nil
+}
+func (s *testJobStore) ReopenECSJob(_ context.Context, j store.ECSJob, prev json.RawMessage) error {
+	if string(prev) != string(s.job.Document) {
+		return store.ErrComputeTaskConflict
+	}
+	s.job = j
+	return nil
+}
+
+func testJobRental(t *testing.T) (*ECSRentalHandler, *testJobStore, ecsRentalArgs) {
+	h := newRentalExecTestHandler(t)
+	now := time.Now().UTC()
+	m := rentalExecTestMachine(t, h, "job", now, true)
+	m.DueAt = now.Add(15 * time.Minute)
+	r, doc := rentalExecTestLease(m)
+	r.Document, _ = json.Marshal(doc)
+	r.NotifyBotUID = 57
+	s := &testJobStore{rental: r}
+	h.store = s
+	h.SetJobStorage(NewLocalUploadStorage(t.TempDir()))
+	var a ecsRentalArgs
+	if err := json.Unmarshal([]byte(`{"action":"exec","job_id":"sum-1","background":true,"command":"echo private-command","remind_after_seconds":60,"wake_instruction":"verify sum"}`), &a); err != nil {
+		t.Fatal(err)
+	}
+	a.QuoteID = r.ID
+	return h, s, a
+}
+func TestECSJobReceiptAndArtifactLifecycle(t *testing.T) {
+	ctx := context.Background()
+	h, s, a := testJobRental(t)
+	call := func(uid int64, action string, fail bool) map[string]any {
+		t.Helper()
+		args := a
+		args.Action = action
+		res, v, e := h.call(ctx, uid, 57, args)
+		if e != nil || res == nil || res.IsError != fail {
+			t.Fatalf("%s: %v %+v", action, e, res)
+		}
+		if fail {
+			return nil
+		}
+		return v.(map[string]any)
+	}
+	call(38, "exec", false)
+	call(38, "exec", false)
+	if s.creates != 1 || strings.Contains(string(s.job.Document), a.Command) {
+		t.Fatal("not idempotent or stored plaintext")
+	}
+	a.Command += " changed"
+	call(38, "exec", true)
+	now := s.job.NextAt
+	var d ecsJobDoc
+	step := func() {
+		t.Helper()
+		if err := h.stepJob(ctx, s, s.job, now); err != nil {
+			t.Fatal(err)
+		}
+		if json.Unmarshal(s.job.Document, &d) != nil {
+			t.Fatal("invalid checkpoint")
+		}
+		now = now.Add(7 * time.Second)
+	}
+	body := "sum=42"
+	sha := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	manifest := fmt.Sprintf("1\n%d %s %s\n", len(body), sha, base64.StdEncoding.EncodeToString([]byte("/tmp/sum.txt")))
+	n := 0
+	h.commandRunner = func(_ context.Context, host, pass, fp, script string, _ rentalCommandOptions) (rentalCommandResult, error) {
+		n++
+		if host != "192.168.3.77" || pass == "" || fp == "" {
+			t.Fatal("missing private route")
+		}
+		switch n {
+		case 1:
+			return rentalCommandResult{}, errors.New("lost launch reply")
+		case 2:
+			if script != jobProbeScript(d.Key) {
+				t.Fatal("uncertain launch repeated")
+			}
+			return rentalCommandResult{Stdout: "running -1  \n"}, nil
+		case 3:
+			return rentalCommandResult{Stdout: "completed 0 c3VtPTQy \n"}, nil
+		default:
+			return rentalCommandResult{Stdout: manifest}, nil
+		}
+	}
+	transfers := 0
+	h.jobStream = func(_ context.Context, _ jobTarget, _ string, w io.Writer) error {
+		transfers++
+		_, err := io.WriteString(w, body)
+		return err
+	}
+	step()
+	now = now.Add(time.Minute)
+	step()
+	step()
+	if d.State != "collecting" || len(s.receipts) != 1 || s.receipts[0].Status != "job_reminder" {
+		t.Fatal("premature success or missing reminder")
+	}
+	step()
+	if d.State != "completed" || len(d.Artifacts) != 1 || len(s.receipts) != 2 || !s.job.NextAt.IsZero() {
+		t.Fatal("missing result")
+	}
+	var msg MsgComputeTaskReceipt
+	rec := s.receipts[1]
+	if json.Unmarshal(rec.Payload, &msg) != nil || msg.Kind != "ecs" || msg.Event != "job_completed" || msg.Status != msg.Event || msg.ReceiptID != rec.ReceiptID || rec.NotifyBotUID != 57 || !strings.Contains(string(msg.Progress), "job_id=sum-1") || strings.Contains(string(rec.Payload), d.Key) || strings.Contains(string(rec.Payload), body) {
+		t.Fatal("bad receipt contract")
+	}
+	if msg.JobID != "sum-1" {
+		t.Fatal("missing structured job ID")
+	}
+	if strings.Contains(string(s.job.Document), body) || !strings.Contains(string(call(38, "exec_logs", false)["logs"].(json.RawMessage)), body) {
+		t.Fatal("logs not protected or missing")
+	}
+	a.Files = []string{"/tmp/sum.txt"}
+	call(38, "collect", false)
+	step()
+	if transfers != 1 || len(s.receipts) != 3 || s.receipts[2].ReceiptID == rec.ReceiptID {
+		t.Fatal("collection dedup")
+	}
+	s.rental.ReleaseMask = 1
+	s.rental.State = store.ECSRentalSettled
+	call(38, "collect", true)
+	call(38, "list_artifacts", false)
+	a.ArtifactID = d.Artifacts[0].ID
+	call(39, "get_artifact", true)
+	a.MaxBytes = 4
+	first := call(38, "get_artifact", false)
+	a.Offset = first["next_offset_bytes"].(int64)
+	second := call(38, "get_artifact", false)
+	if first["name"] != "sum.txt" || second["name"] != "sum.txt" {
+		t.Fatal("missing artifact name")
+	}
+	if first["content_base64"] != "c3VtPQ==" || second["content_base64"] != "NDI=" || second["sha256"] != sha || second["next_offset_bytes"] != nil {
+		t.Fatal("corrupt result after release")
+	}
+	upload := NewUploadHandler(t.TempDir(), "")
+	upload.SetStorage(h.jobStorage)
+	rr := httptest.NewRecorder()
+	upload.HandleServeFile(rr, httptest.NewRequest("GET", "/"+jobObjectKey(d, a.ArtifactID), nil))
+	if rr.Code != 404 {
+		t.Fatal("public access to job file")
+	}
+}
+
+func TestECSJobFailsClosed(t *testing.T) {
+	for _, scenario := range []string{"timeout", "broken_upload", "released"} {
+		t.Run(scenario, func(t *testing.T) {
+			h, s, a := testJobRental(t)
+			ctx := context.Background()
+			wake := false
+			a.Wake = &wake
+			res, _, err := h.call(ctx, 38, 57, a)
+			if err != nil || res.IsError {
+				t.Fatal("submit")
+			}
+			n := 0
+			h.commandRunner = func(_ context.Context, _, _, _, _ string, _ rentalCommandOptions) (rentalCommandResult, error) {
+				n++
+				switch n {
+				case 1:
+					return rentalCommandResult{}, nil
+				case 2:
+					if scenario == "timeout" {
+						return rentalCommandResult{Stdout: "timeout 124  \n"}, nil
+					}
+					return rentalCommandResult{Stdout: "completed 0  \n"}, nil
+				}
+				if scenario == "timeout" {
+					return rentalCommandResult{Stdout: "0\n"}, nil
+				}
+				return rentalCommandResult{Stdout: "1\n1 " + strings.Repeat("0", 64) + " L3RtcC94\n"}, nil
+			}
+			h.jobStream = func(_ context.Context, _ jobTarget, _ string, w io.Writer) error {
+				_, err := io.WriteString(w, "x")
+				return err
+			}
+			if scenario == "released" {
+				s.rental.ReleaseMask = 1
+			}
+			for i := 0; i < 6 && !s.job.NextAt.IsZero(); i++ {
+				if err = h.stepJob(ctx, s, s.job, s.job.NextAt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var d ecsJobDoc
+			if json.Unmarshal(s.job.Document, &d) != nil || !s.job.NextAt.IsZero() || len(s.receipts) != 1 || s.receipts[0].Status != "job_failed" || len(d.Artifacts) != 0 {
+				t.Fatal("missing failure")
+			}
+			if scenario == "released" && n != 0 || scenario == "timeout" && d.State != "timeout" || scenario == "broken_upload" && d.Problem != "artifacts_incomplete" {
+				t.Fatalf("%s: %s %s", scenario, d.State, d.Problem)
+			}
+		})
+	}
+}
+
+func TestECSJobZOSRange(t *testing.T) {
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "bytes=4-5" {
+			t.Errorf("unexpected range %q", r.Header.Get("Range"))
+		}
+		w.Header().Set("Last-Modified", "Mon, 09 Nov 2026 00:00:00 GMT")
+		w.Header().Set("Content-Range", "bytes 4-5/6")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "42")
+	}))
+	defer endpoint.Close()
+	storage, err := newZOSUploadStorage(zosUploadConfig{Endpoint: endpoint.URL, Region: "cn-huanan-02", Bucket: "test-bucket", AccessKeyID: "test-key", SecretAccessKey: "test-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &ECSRentalHandler{jobStorage: storage}
+	d := ecsJobDoc{Key: "example", Artifacts: []jobArtifact{{ID: "f", Path: "/tmp/sum.txt", Size: 6}}}
+	result, data, err := h.getJobArtifact(context.Background(), d, ecsRentalArgs{ecsJobArgs: ecsJobArgs{ArtifactID: "f", Offset: 4}})
+	if err != nil || (result != nil && result.IsError) || data.(map[string]any)["content_base64"] != "NDI=" {
+		t.Fatal("range read failed")
+	}
+}
