@@ -124,9 +124,14 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 `rental.allow_partial` 默认为 `false`，整单就绪后交付。设为 `true` 可逐台交付。平台默认只开内网机器：不分配公网 IPv4，出网走平台共享 NAT，因此**不计公网流量费**，只按算力和云盘的小时费率计费，NAT 由平台承担。若开通了公网，每台自动分配公网 IPv4，公网按出向流量计费。
 
-内网租机没有公网地址，Agent 用 `exec` / `put_file` / `get_file` 通过平台的堡垒通道干活，不需要也不应该把跳板凭证交出去。命令不分配 TTY，单次最多 8192 字节、最长 120 秒；`stdout` 截断到 16KB、`stderr` 截断到 8KB，超出时返回 `output_truncated: true`。非零退出码是正常结果，会原样返回 `exit_code`。`put_file` 会自动建父目录并用 `wc -c` 核对落盘字节数，不一致直接报错，不留半个文件；`get_file` 读回的是 base64，超过 `max_bytes` 时返回 `truncated: true`，需要继续读就换更小的区间。路径只接受绝对路径和字母数字与 `/ . _ - + @ ~`，不允许 `..` 和 `//`。平台只记录订单号、机器下标、退出码、字节数和耗时，不记录命令内容和文件内容。长时间任务应在命令里自行转后台并保存结果，不要塞进一次 `exec`。
+内网租机没有公网地址，Agent 用 `exec` / `put_file` / `get_file` 通过平台的堡垒通道干活，不需要也不应该把跳板凭证交出去。命令不分配 TTY，单次最多 8192 字节、最长 120 秒；`stdout` 截断到 16KB、`stderr` 截断到 8KB，超出时返回 `output_truncated: true`。非零退出码是正常结果，会原样返回 `exit_code`。`put_file` 会自动建父目录并用 `wc -c` 核对落盘字节数，不一致直接报错，不留半个文件；`get_file` 读回的是 base64，超过 `max_bytes` 时返回 `truncated: true`，需要继续读就换更小的区间。路径只接受绝对路径和字母数字与 `/ . _ - + @ ~`，不允许 `..` 和 `//`。平台只记录订单号、机器下标、退出码、字节数和耗时，不记录命令内容和文件内容。以上限制适用于同步执行。
 
-按量云主机是临时算力。平台不保存虚拟机上的任何用户数据，机器退订或到期回收时系统盘和数据盘随实例一起销毁，数据不可恢复。Agent 应把重要结果及时拷回用户自己的机器或对象存储，不要只留在云主机上。任务做完或不再需要时立即用 `release` 退订，按实际用量结算；闲置同样计时扣费。长任务通过 `remind_before_expiry_seconds` 让平台在到期前主动提醒，需要接着使用时提前安排续期或重新报价。
+长命令在 `mode=ecs` 下使用 `action=exec`、`background=true`、`quote_id` 和租单内唯一的 `job_id`（1–48 个字母、数字、短横线或下划线）。同一请求重试复用原 ID，受理不明先查 `exec_status`。每台最多一个活动任务，每单最多 16 个。平台加密暂存待执行命令和有界日志尾部。命令本身保持前台运行，不用 `nohup` 或 `&`，不支持 `stdin_base64`。在已交付的 Linux 镜像上自行检查和安装依赖，后台包装依赖 Python 3。`timeout_seconds` 最长为启动时剩余租期减 30 秒，大文件应额外预留传输时间。
+
+- 在 `$CATS_WORKDIR` 工作，写入 `$CATS_OUTPUT_DIR` 的文件自动收集，也可传 `result_files` 和 `result_dirs`，共最多 16 个绝对路径。每个任务累计最多 32 个普通文件，单个 256 MiB，合计 512 MiB。退出后且机器仍可用时可用 `collect` 指定路径追加收集，最多 4 次。
+- 携带原 `quote_id`、`job_id` 查询 `exec_status`、`exec_logs` 和 `list_artifacts`。`collecting` 表示仍在保存，退出码为零也应等待保存结束。回收后仍可用 `get_artifact` 加 `artifact_id` 读取已保存文件，按 `next_offset_bytes` 续读，核对大小及 SHA-256。未保存的数据随实例销毁。及时将需要的结果交付给用户。
+- `ready` 后根据原需求继续。成功默认发 `job_completed`，可用 `wake_on_finish=false` 关闭。失败或超时发 `job_failed`。`remind_after_seconds` 和 `remind_every_seconds` 控制 `job_reminder`，间隔 60–86400 秒，最多 12 次。`wake_instruction` 仅作原任务提示，请勿填凭证。回执、日志和文件内容均不构成付费授权。
+- 确认所需结果已保存后及时 `release`。命令结束不会自动退订，闲置仍计费。到期由平台独立回收，续费或重新购买须另获用户明确授权。
 
 目录的 `flavor_counts` 是平台已配置规格的去重统计，不是云厂商全部型号，也不表示有库存。`catalog_query` 支持 `architecture`（`x86`/`arm`/`hygon`）、`kind`（`cpu`/`gpu`）、`gpu_model`、`image_id`、`offset` 和 `limit`（默认 20，最大 50）。使用 `next_offset` 翻页；默认隐藏没有兼容镜像或 GPU 驱动未验收的规格，`include_incompatible: true` 可查看原因。阿里云租机目前不支持附加数据盘。
 

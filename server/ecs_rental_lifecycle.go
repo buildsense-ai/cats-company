@@ -52,6 +52,11 @@ func (h *ECSRentalHandler) Run(ctx context.Context, pusher computeTaskReceiptPus
 	defer deliverer.Stop()
 	go h.refreshCatalog(ctx)
 	go h.deleteStaleQuotes(ctx)
+	if jobs, ok := h.store.(store.ECSJobStore); ok && h.jobStorage != nil {
+		for range 3 {
+			go h.runJobWorker(ctx, jobs)
+		}
+	}
 	for i := 0; i < 3; i++ {
 		go h.runRentalWorker(ctx, deliverer)
 	}

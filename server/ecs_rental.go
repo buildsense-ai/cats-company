@@ -78,6 +78,8 @@ type ECSRentalHandler struct {
 	// commandRunner runs agent commands on a delivered rental. It stays nil in
 	// production and falls back to the bastion-aware SSH runner.
 	commandRunner rentalCommandRunner
+	jobStorage    UploadStorage
+	jobStream     jobFileStream
 }
 
 // cloudFor resolves the backend that serves a machine's provider. An empty name
@@ -258,6 +260,7 @@ type ecsRentalDocument struct {
 }
 
 type ecsRentalArgs struct {
+	ecsJobArgs
 	Provider          string          `json:"provider,omitempty"`
 	Action            string          `json:"action"`
 	Rental            json.RawMessage `json:"rental"`
@@ -334,6 +337,8 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		rental, err = h.store.ConfirmECSRental(ctx, uid, args.QuoteID, args.MaxUnits, now)
 	case "release":
 		rental, err = h.store.RequestECSRentalRelease(ctx, uid, args.QuoteID, args.MachineIndex, now)
+	case "exec_status", "exec_logs", "collect", "list_artifacts", "get_artifact":
+		rental, err = h.store.GetECSRental(ctx, uid, args.QuoteID)
 	case "status", "bill_evidence", "credentials", "exec", "put_file", "get_file", "extend", "shorten":
 		rental, err = h.store.GetECSRental(ctx, uid, args.QuoteID)
 	default:
@@ -363,6 +368,14 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	}
 	if args.Action == "extend" || args.Action == "shorten" {
 		return h.adjustTerm(ctx, *rental, doc, args, now)
+	}
+	switch args.Action {
+	case "exec_status", "exec_logs", "collect", "list_artifacts", "get_artifact":
+		return h.callJob(ctx, *rental, doc, args, now)
+	case "exec":
+		if args.Background || args.JobID != "" {
+			return h.callJob(ctx, *rental, doc, args, now)
+		}
 	}
 	if args.Action == "exec" {
 		return h.execCommand(ctx, *rental, doc, args, now)
@@ -700,6 +713,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties["max_bytes"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 1048576, "description": "get_file 使用。最多读回多少字节，缺省 262144，上限 1MB。"}
 	properties["additional_seconds"] = map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "extend 使用。往后延长多少秒，按同一小时费率追加预占。"}
 	properties["remaining_seconds"] = map[string]any{"type": "integer", "minimum": 60, "description": "shorten 使用。缩短后还剩多少秒；必须小于当前剩余时间，未用的预占结算时退回。要直接结束用 release。"}
+	addJobSchema(properties)
 	diskProperties := map[string]any{
 		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
 		"gib":  map[string]any{"type": "integer", "minimum": 1},
