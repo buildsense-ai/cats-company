@@ -905,8 +905,19 @@ describe('CatsCo shell styling', () => {
     expect(focusRule).not.toContain('inset');
     expect(focusRule).not.toContain('outline:');
     expect(focusRule).not.toContain('padding:');
-    expect(css).not.toContain('cc-composer-metal-flow');
     expect(ruleFor('.v3-composer-box:has(.v3-composer-input:focus-visible)')).toContain('outline: 1px solid var(--cc-focus-ring);');
+  });
+
+  it('restores the neutral moving edge on pointer focus without covering the input', () => {
+    const motion = css.slice(css.indexOf('@media (prefers-reduced-motion: no-preference)', css.indexOf('@property --cc-composer-metal-angle')),
+      css.indexOf('.v3-composer-box.is-agent-reply-active'));
+    expect(motion).toContain('(forced-colors: none) and (prefers-contrast: no-preference)');
+    expect(motion).toContain('html:not([data-theme="liquid"]) .v3-composer-box::before');
+    expect(motion).toContain('pointer-events: none');
+    expect(motion).toContain('transition: opacity 220ms ease');
+    expect(motion).toContain('.v3-composer-box:has(.v3-composer-input[data-cc-pointer-focus="true"]:focus)::before');
+    expect(motion).toContain('animation: cc-composer-metal-flow 8s linear infinite');
+    expect(motion).not.toContain('var(--cc-accent)');
   });
 
   it('keeps the light liquid composer legible with a single neutral focus border', () => {

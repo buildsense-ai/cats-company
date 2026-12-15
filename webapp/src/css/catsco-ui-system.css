@@ -4653,6 +4653,60 @@ html[data-theme="liquid"] .oc-auth-btn {
   outline-offset: -1px;
 }
 
+@property --cc-composer-metal-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes cc-composer-metal-flow {
+  from { --cc-composer-metal-angle: 0deg; }
+  to { --cc-composer-metal-angle: 360deg; }
+}
+
+/* Textareas also match :focus-visible on mouse clicks. Let the original
+   moving edge replace the static outline only for pointer focus. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) and (prefers-contrast: no-preference) {
+  .v3-composer-box:has(.v3-composer-input[data-cc-pointer-focus="true"]:focus) {
+    outline: 0;
+  }
+
+  html:not([data-theme="liquid"]) .v3-composer-box::before {
+    content: '';
+    position: absolute;
+    inset: -0.35px;
+    padding: 0.35px;
+    border-radius: inherit;
+    background: conic-gradient(
+      from var(--cc-composer-metal-angle),
+      color-mix(in srgb, var(--cc-text) 22%, transparent) 0deg,
+      color-mix(in srgb, var(--cc-text) 24%, transparent) 40deg,
+      color-mix(in srgb, var(--cc-text) 40%, transparent) 68deg,
+      color-mix(in srgb, var(--cc-text) 72%, transparent) 96deg,
+      color-mix(in srgb, var(--cc-text) 42%, transparent) 130deg,
+      color-mix(in srgb, var(--cc-text) 24%, transparent) 165deg,
+      color-mix(in srgb, var(--cc-text) 20%, transparent) 210deg,
+      color-mix(in srgb, var(--cc-text) 34%, transparent) 240deg,
+      color-mix(in srgb, var(--cc-text) 60%, transparent) 270deg,
+      color-mix(in srgb, var(--cc-text) 36%, transparent) 302deg,
+      color-mix(in srgb, var(--cc-text) 22%, transparent) 330deg,
+      color-mix(in srgb, var(--cc-text) 22%, transparent) 360deg
+    );
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 220ms ease;
+  }
+
+  html:not([data-theme="liquid"]) .v3-composer-box:has(.v3-composer-input[data-cc-pointer-focus="true"]:focus)::before {
+    opacity: 0.95;
+    animation: cc-composer-metal-flow 8s linear infinite;
+  }
+}
+
 @media (forced-colors: active), (prefers-contrast: more) {
   .v3-composer-box:has(.v3-composer-input:focus-visible) {
     outline-width: 2px;
