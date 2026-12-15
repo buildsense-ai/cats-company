@@ -582,7 +582,7 @@ describe('CatsCo shell styling', () => {
       'html[data-theme="liquid"][data-liquid-variant="green"] :is(.name-dialog-overlay, .oc-modal-overlay)',
     );
 
-    expect(previewBackdropRule).toContain('background: rgba(0, 0, 0, 0.72);');
+    expect(previewBackdropRule).toContain('background: rgb(16 16 17 / 96%);');
     expect(previewBackdropRule).not.toContain('backdrop-filter:');
     expect(standardLiquidOverlayRule).toContain('backdrop-filter: blur(8px) saturate(108%);');
     expect(greenLiquidOverlayRule).toContain('backdrop-filter: blur(8px) saturate(108%);');
@@ -608,15 +608,16 @@ describe('CatsCo shell styling', () => {
       .toContain('outline: 2px solid var(--cc-focus-ring);');
   });
 
-  it('keeps gallery navigation large, transparent, and low-contrast when unavailable', () => {
+  it('keeps the image canvas and navigation hit areas separate, including when zoomed', () => {
     const galleryRule = ruleIn(openchatCss, '.oc-rich-image-gallery-nav');
-    const disabledRule = ruleIn(openchatCss, '.oc-rich-image-gallery-nav:disabled');
-
-    expect(galleryRule).toContain('width: 128px;');
-    expect(galleryRule).toContain('height: 128px;');
+    const viewer = readFileSync(resolve(process.cwd(), 'src/styles/image-viewport.css'), 'utf8');
+    const viewport = ruleIn(viewer, '.oc-rich-image-gallery-preview .image-viewport');
+    expect(galleryRule).toContain('width: var(--gallery-rail);');
+    expect(galleryRule).toContain('z-index: 1;');
     expect(galleryRule).toContain('background: transparent;');
-    expect(disabledRule).toContain('color: rgba(255, 255, 255, 0.34);');
-    expect(openchatCss).toContain('.oc-rich-image-gallery-nav { width: 112px; height: 112px; }');
+    expect(viewport).toContain('padding: var(--gallery-bar) var(--gallery-rail);');
+    expect(viewport).toContain('background: transparent;');
+    expect(viewer).not.toMatch(/\.image-viewport-scroller\s*\{[^}]*padding:/s);
   });
 
   it('standardizes scrollbar tiers, states, and browser-specific rendering', () => {

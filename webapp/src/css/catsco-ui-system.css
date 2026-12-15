@@ -12869,10 +12869,11 @@ html[data-theme="liquid"] :is(
   transform: translate(-50%, -50%);
 }
 
-/* Image previews keep the blurred backdrop while obscuring underlying dialog surfaces. */
+/* A single neutral backdrop keeps the image separate from the conversation. */
+.oc-modal-overlay.oc-rich-image-preview,
 html[data-theme="liquid"] .oc-modal-overlay.oc-rich-image-preview,
 html[data-theme="liquid"][data-liquid-variant] .oc-modal-overlay.oc-rich-image-preview {
-  background: rgba(0, 0, 0, 0.72);
+  background: rgb(16 16 17 / 96%);
 }
 
 .oc-rich-video-preview {
@@ -13003,29 +13004,26 @@ html[data-theme="liquid"][data-liquid-variant] .oc-modal-overlay.oc-rich-image-p
   color: oklch(0.79 0.14 25);
 }
 
-.oc-rich-image-gallery-preview .oc-rich-media-preview-close {
-  width: 56px;
-  height: 56px;
+.oc-rich-image-gallery-preview .oc-rich-media-preview-close,
+.oc-rich-image-gallery-preview .oc-rich-media-preview-download {
+  top: calc((var(--gallery-bar) - 44px) / 2);
+  right: 10px;
   border: 0;
-  border-radius: 0;
+  border-radius: 6px;
   background: transparent;
-  color: oklch(0.96 0.008 165);
+  color: rgb(255 255 255 / 76%);
+  transition: color 140ms ease;
 }
 
-.oc-rich-image-gallery-preview .oc-rich-media-preview-download {
-  right: 76px;
-  width: 56px;
-  height: 56px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
+.oc-rich-image-gallery-preview .oc-rich-media-preview-download { right: 54px; }
 
 .oc-rich-image-gallery-preview .oc-rich-media-preview-close:hover,
 .oc-rich-image-gallery-preview .oc-rich-media-preview-close:active,
 .oc-rich-image-gallery-preview .oc-rich-media-preview-download:hover,
 .oc-rich-image-gallery-preview .oc-rich-media-preview-download:active {
   background: transparent;
+  color: #fff;
+  transform: none;
 }
 
 .oc-rich-video-preview-close {

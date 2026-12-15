@@ -760,6 +760,8 @@ describe('ImageGalleryPreview', () => {
     await act(async () => render());
     expect(document.querySelector('[aria-label="上一张图片"]')).not.toBeNull();
     expect(document.querySelector('[aria-label="上一张图片"]')?.disabled).toBe(true);
+    expect(document.querySelector('.oc-rich-image-gallery-name').textContent).toBe('one.png');
+    expect(document.querySelector('.image-viewport-toolbar').textContent).toContain('适应窗口');
     expect(document.querySelector('[aria-label="下一张图片"]')).not.toBeNull();
     expect(document.querySelector('[aria-label="下一张图片"]')?.disabled).toBe(false);
     const download = document.querySelector('a.oc-rich-media-preview-download');
@@ -771,6 +773,7 @@ describe('ImageGalleryPreview', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     });
     expect(document.querySelector('.oc-rich-image-preview-media')?.getAttribute('src')).toBe('/uploads/images/two.png');
+    expect(document.querySelector('.oc-rich-image-gallery-name').textContent).toBe('two.png');
     expect(document.querySelector('a.oc-rich-media-preview-download')?.getAttribute('href'))
       .toBe('/uploads/images/two.png?download=1&name=two.png');
     expect(document.querySelector('[aria-label="上一张图片"]')).not.toBeNull();

@@ -15,7 +15,7 @@ function toolbarAxis(offset, room) {
 }
 
 function ImageViewportComponent({ src, alt = '图片预览', annotation = false, wheelZoom = false, compactToolbar = false,
-  dark = false, imageClassName = '', annotationSurface = '', onError, onExpandedChange }) {
+  dark = false, gallery = false, imageClassName = '', annotationSurface = '', onError, onExpandedChange }) {
   const rootRef = useRef(null), scrollerRef = useRef(null), imgRef = useRef(null);
   const toolbarDrag = useRef(null);
   const [toolbarPosition, setToolbarPosition] = useState(DEFAULT_TOOLBAR_POSITION);
@@ -151,7 +151,7 @@ function ImageViewportComponent({ src, alt = '图片预览', annotation = false,
 
   const toggleExpanded = async () => {
     const next = !expanded;
-    const target = rootRef.current.closest('.v3-file-preview-panel') || rootRef.current;
+    const target = rootRef.current.closest('.v3-file-preview-panel, .oc-rich-image-gallery-preview') || rootRef.current;
     if (document.fullscreenElement) await document.exitFullscreen?.();
     else if (next) { try { await target.requestFullscreen?.(); } catch { /* The in-page expanded view remains available. */ } }
     setExpanded(next); onExpandedChange?.(next); changed();
@@ -244,11 +244,15 @@ function ImageViewportComponent({ src, alt = '图片预览', annotation = false,
         {compactToolbar && fit && ready ? '适应窗口' : zoomLabel}
       </output>
       <button type="button" aria-label="放大图片" title="放大图片" disabled={!ready || scale >= 8} onClick={() => zoomTo(scale * 1.25)}><Plus size={17} /></button>
-      <button type="button" aria-label="图片适应窗口" title="适应窗口" disabled={!ready || (compactToolbar && fit)} onClick={reset}>
-        <Scan size={17} />{!compactToolbar && <span>适应</span>}
+      {gallery && <span className="image-viewport-divider" aria-hidden="true" />}
+      <button type="button" aria-label="图片适应窗口" title="适应窗口" aria-pressed={gallery ? ready && fit : undefined}
+        disabled={!ready || (compactToolbar && fit)} onClick={reset}>
+        <Scan size={17} />{!compactToolbar && <span>{gallery ? '适应窗口' : '适应'}</span>}
       </button>
       {!compactToolbar && <>
-        <button type="button" aria-label="图片原尺寸" title="原尺寸（100%）" disabled={!ready} onClick={() => zoomTo(1)}><Maximize2 size={17} /><span>原尺寸</span></button>
+        <button type="button" aria-label="图片原尺寸" title="原尺寸（100%）" aria-pressed={gallery ? ready && !fit && scale === 1 : undefined}
+          disabled={!ready} onClick={() => zoomTo(1)}><Maximize2 size={17} /><span>原尺寸</span></button>
+        {gallery && <span className="image-viewport-divider" aria-hidden="true" />}
         <button type="button" aria-label={expanded ? '退出图片全屏' : '图片全屏'} title={expanded ? '退出全屏' : '全屏'} onClick={toggleExpanded}>{expanded ? <Minimize2 size={17} /> : <Expand size={17} />}</button>
       </>}
     </div>

@@ -107,18 +107,64 @@
 .image-viewport.is-expanded { position: fixed; inset: 0; z-index: 1000; }
 .image-viewport.is-expanded .image-viewport-toolbar { top: 18px; }
 .v3-file-preview-image > .image-viewport { width: 100%; height: 100%; }
-.oc-rich-image-gallery-preview .image-viewport {
-  width: min(100vw, 1440px);
-  height: min(100vh, 960px);
-  max-width: calc(100vw - 136px);
-  max-height: calc(100vh - 48px);
-  border-radius: 8px;
-}
-.oc-rich-image-gallery-preview .image-viewport-scroller { padding: 24px; }
-.oc-rich-image-gallery-preview .image-viewport-toolbar { top: 14px; }
 @media (max-width: 700px) {
   .image-viewport-toolbar button span { display: none; }
   .image-viewport-toolbar { top: 8px; }
-  .oc-rich-image-gallery-preview .image-viewport { max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); }
-  .oc-rich-image-gallery-preview .image-viewport-scroller { padding: 12px; }
+}
+
+/* The scroller's client size is the actual fit canvas. Reserve controls
+   outside it so the same coordinates work for fit, drag and wheel zoom. */
+.oc-rich-image-gallery-preview .image-viewport {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  height: 100%;
+  padding: var(--gallery-bar) var(--gallery-rail);
+  box-sizing: border-box;
+  background: transparent;
+  pointer-events: none;
+}
+/* Outside the fitted image a click dismisses the dialog. When zoomed, the
+   entire scroll area remains draggable, including the edges of the image. */
+.oc-rich-image-gallery-preview .image-viewport-scroller:not([data-fit]),
+.oc-rich-image-gallery-preview .image-viewport-stage > img { pointer-events: auto; }
+.oc-rich-image-gallery-preview .image-viewport-toolbar {
+  pointer-events: auto;
+  top: 0;
+  height: var(--gallery-bar);
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.oc-rich-image-gallery-preview .image-viewport-toolbar button {
+  color: rgb(255 255 255 / 72%);
+  font-size: 13px;
+  min-height: 34px;
+  transition: color 140ms ease;
+}
+.oc-rich-image-gallery-preview .image-viewport-toolbar button:is(:hover, [aria-pressed="true"]):not(:disabled) {
+  color: #fff;
+  background: transparent;
+}
+.oc-rich-image-gallery-preview .image-viewport-toolbar button:focus-visible { outline-color: #fff; }
+.oc-rich-image-gallery-preview .image-viewport-percentage {
+  min-width: 54px;
+  color: #fff;
+  font-size: 13px;
+}
+.image-viewport-divider {
+  width: 1px;
+  height: 14px;
+  margin-inline: 6px;
+  background: rgb(255 255 255 / 20%);
+}
+@media (min-width: 701px) {
+  .oc-rich-image-gallery-preview .image-viewport-toolbar button[aria-pressed] svg { display: none; }
+}
+@media (max-width: 500px) {
+  .oc-rich-image-gallery-preview .image-viewport-toolbar { left: 6px; transform: none; }
+  .image-viewport-divider { margin-inline: 1px; }
+  .oc-rich-image-gallery-preview .image-viewport-toolbar button { min-width: 28px; padding-inline: 4px; }
 }
