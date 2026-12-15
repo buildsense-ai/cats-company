@@ -43,14 +43,22 @@ function catalogAvailability({ rental_enabled: enabled, issue, compatible_image_
   return '开放状态未知';
 }
 
+// Model fields can also contain a cloud SKU, location or diagnostic. Accept
+// hardware model labels only; never derive a model or capacity from a SKU.
+export function gpuModel(value) {
+  if (typeof value !== 'string' || value.length > 64) return '';
+  const model = value.trim().replace(/^(?:NVIDIA|AMD|Intel) +/i, '');
+  return /^(?:(?:GeForce|Tesla|Quadro|Radeon|Instinct|RTX|GTX|PRO|RX|Arc|Ascend) +)*[a-z]{0,3}\d{1,5}[a-z]{0,3}(?:[ -](?:Ti|Super|Ada|Generation|Laptop|GPU|PCIe|SXM\d?|NVL|\d{1,3}G(?:i?B)?))*$/i.test(model)
+    ? model : '';
+}
+
 function catalogSnapshot(catalog) {
   if (catalog?.provider !== 'aliyun' || !Array.isArray(catalog.flavors) || catalog.flavors.length > 50) return null;
   const rows = [];
   for (const item of catalog.flavors) {
     if (typeof item?.id !== 'string' || !/^ecs\.[a-z\d][a-z\d._-]{0,63}$/i.test(item.id)) continue;
     const count = Number.isSafeInteger(item.gpu_count) && item.gpu_count > 0 ? item.gpu_count : null;
-    const model = typeof item.gpu_type === 'string' && /^[a-z\d][a-z\d ._()+-]{0,63}$/i.test(item.gpu_type)
-      ? item.gpu_type : null;
+    const model = gpuModel(item.gpu_type);
     if (model || count) rows.push({
       id: item.id, model, count, availability: catalogAvailability(item),
       hardware: { vcpu: item.vcpu, memory_gib: item.ram_gb, gpu_memory_gib: item.gpu_memory_gib },

@@ -129,17 +129,17 @@ it('merges paginated discovery by ID and does not infer stock, GPU count, capaci
   expect(el.querySelectorAll('.cc-ecs')).toHaveLength(1);
   expect(card.querySelector('details').open).toBe(false);
   expect(card.querySelector('ol')).toBeNull();
-  for (const text of ['阿里云 GPU 目录', '本轮 5 种规格', '非库存', '未返回不代表无货', '扫描不完整', '分页']) {
+  for (const text of ['GPU 算力目录', '本轮 5 种规格', '非库存', '未返回不代表无货', '扫描不完整', '分页']) {
     expect(card.textContent).toContain(text);
   }
   act(() => card.querySelector('summary').click());
   expect(card.querySelector('details').open).toBe(true);
   expect([...card.querySelectorAll('tbody tr')].map(row => [...row.cells].map(cell => cell.textContent))).toEqual([
-    ['NVIDIA A100ecs.a100内存 128.5 GiB', '2', '仅发现'], ['A10ecs.empty', '未知', '无兼容镜像'],
-    ['A10ecs.issue', '未知', '无兼容镜像'], [`A10${enabled.id}`, '未知', '平台开放'], ['型号未知ecs.legacy', '4', '开放状态未知'],
+    ['规格 1 · A100内存 128.5 GiB', '2', '仅发现'], ['规格 2 · A10', '未知', '无兼容镜像'],
+    ['规格 3 · A10', '未知', '无兼容镜像'], ['规格 4 · A10', '未知', '平台开放'], ['规格 5 · 型号未知', '4', '开放状态未知'],
   ]);
   expandTools();
-  expect(el.textContent).not.toMatch(/private|显存|ecs\.cpu|99|工具引导/);
+  expect(el.textContent).not.toMatch(/private|显存|ecs\.|阿里云|aliyun|99|工具引导/i);
 });
 
 it('keeps the trial primary and embeds one closed directory after the comparison', () => {
@@ -149,7 +149,7 @@ it('keeps the trial primary and embeds one closed directory after the comparison
   expect(card.querySelector('[role=status]').textContent).toBe('试算');
   expect(card.querySelector('table').textContent).toContain('409.06484 积分');
   expect(card.querySelectorAll('details')).toHaveLength(2);
-  expect(card.querySelector('details:last-child summary').textContent).toContain('阿里云 GPU 目录 · 本轮 1 种规格');
+  expect(card.querySelector('details:last-child summary').textContent).toContain('GPU 算力目录 · 本轮 1 种规格');
   expect(card.querySelector('details[open]')).toBeNull();
 });
 
@@ -163,7 +163,7 @@ it('handles pending, failed, partial and empty pages without claiming absence or
   expect(card.querySelector('details, ol')).toBeNull();
   const combined = render([catalogUse('a'), result('a', catalog(), true), use('p', 'preview'), result('p', preview)]);
   expect(combined.querySelectorAll('details')).toHaveLength(1);
-  expect(combined.textContent).toContain('阿里云 GPU 目录 · 调用失败');
+  expect(combined.textContent).toContain('GPU 算力目录 · 调用失败');
 });
 
 it('requires an Aliyun ECS call and matching result, ignoring invalid rows and arbitrary output', () => {
@@ -222,14 +222,36 @@ it('shows per-machine resources separately from batch price on preview, quote an
   expect(rows).toHaveLength(2);
   for (const row of rows) {
     expect(row.querySelectorAll('.cc-ecs-machine')).toHaveLength(2);
-    expect(row.textContent).toContain(`${machine.spec.flavor} × 2 台`);
-    expect(row.textContent).toContain('每台 8 核 vCPU · 内存 30.5 GiB · NVIDIA A10 × 2 · 单卡显存 24 GiB');
+    expect(row.textContent).toContain('1、3 号机 × 2 台 · 租期 3 分钟');
+    expect(row.textContent).toContain('2 号机 × 1 台 · 租期 10 分钟');
+    expect(row.textContent).toContain('每台 8 核 vCPU · 内存 30.5 GiB · A10 × 2 · 单卡显存 24 GiB');
     expect(row.textContent).toContain('每台 4 核 vCPU · 内存 16 GiB · 无 GPU');
     expect(row.cells[1].textContent).toBe('不等期');
     expect(row.cells[2].textContent).toBe('900 积分');
   }
   const task = render(status('t', 'active', order, { machines }));
   expect(task.querySelector('details').textContent).toContain('单卡显存 24 GiB');
+  expect(task.querySelector('.cc-ecs-note').textContent).toContain('2 号机 × 1 台 · 租期 10 分钟');
+});
+
+it('keeps lookalike offers separate and never discloses cloud labels in details, errors or tool output', () => {
+  const raw = 'Aliyun ecs.gn7i-c8g1.2xlarge cn-hangzhou 天翼云';
+  const second = { ...machine, spec: { ...machine.spec, provider: 'ctyun', region_id: 'cn-hangzhou', flavor: 'g8.large' } };
+  const machines = [machine, second, { ...second, spec: { ...second.spec, duration_seconds: 3600 } }];
+  const card = render([use('p', 'preview'), result('p', { ...preview, machines }),
+    use('q', 'preview'), result('q', { ...preview, machines: [second] }),
+    catalogUse('c'), result('c', catalog([{ ...gpu, gpu_type: 'Aliyun A100' }])),
+    ...status('s', 'failed', order, { problem: raw, machines: [{ ...second, hardware: { gpu_type: 'cn-hangzhou' } }] }),
+    use('f', 'status', { quote_id: other }), { type: 'tool_result', tool_use_id: 'f', content: raw, is_error: true }]);
+  expect([...card.querySelectorAll('.cc-ecs-comparison tbody strong')].map(n => n.textContent)).toEqual(['方案 1', '方案 2']);
+  expect(card.querySelectorAll('.cc-ecs-comparison tbody tr:first-child .cc-ecs-machine')).toHaveLength(3);
+  expect(card.textContent).toContain('硬件未知');
+  expect(card.textContent).toContain('型号未知');
+  expect(card.textContent).toContain('单机上限 409.06484 积分');
+  expect(el.textContent).toContain('租用失败');
+  expect(el.textContent).toContain('调用失败');
+  expandTools();
+  expect(el.innerHTML).not.toMatch(/aliyun|ctyun|阿里云|天翼云|ecs\.|g8\.large|cn-hangzhou/i);
 });
 
 it('never fills missing resources from a model name, sibling or invalid field', () => {

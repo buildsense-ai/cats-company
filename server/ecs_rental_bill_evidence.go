@@ -16,13 +16,16 @@ type ecsBillEvidenceBackend interface {
 }
 
 func (h *ECSRentalHandler) publicECSBillEvidence(ctx context.Context, r store.ECSRental, doc ecsRentalDocument, index *int) (*mcp.CallToolResult, any, error) {
+	if r.State != store.ECSRentalSettled {
+		return serviceToolError("invalid_compute_rental: 订单尚未结算，结算后可在订单状态中查看实际扣费"), nil, nil
+	}
 	i, ok := rentalExecMachine(doc, index)
-	if !ok || r.State != store.ECSRentalSettled {
-		return serviceToolError("invalid_compute_rental: bill_evidence 需要已结算订单；多台时指定 machine_index"), nil, nil
+	if !ok {
+		return serviceToolError("invalid_compute_rental: 请指定要查询费用明细的机器编号（machine_index）"), nil, nil
 	}
 	m := doc.Machines[i]
 	if m.Provider != "aliyun" || !m.Delivered || m.Cloud.ID == "" || m.ReleasedAt.IsZero() {
-		return serviceToolError("invalid_compute_rental: 此操作仅支持已交付并回收的阿里云机器"), nil, nil
+		return serviceToolError("invalid_compute_rental: 该机器不提供分项明细，请以订单结算金额为准"), nil, nil
 	}
 	backend, ok := h.cloudFor(m.Provider).(ecsBillEvidenceBackend)
 	if !ok {
