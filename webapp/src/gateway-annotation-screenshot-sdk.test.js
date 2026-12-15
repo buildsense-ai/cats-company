@@ -252,6 +252,39 @@ describe('select-mode screenshot capture', () => {
     expect(f.results()[0].warnings).toContain('embedded-content');
   });
 
+  it.each([false, true])('reserves the shared frame budget for the selected area (nested: %s)', async nested => {
+    const f = fixture({ selectionKind: 'region' });
+    function addFrame(doc, bounds, width = bounds.width, height = bounds.height) {
+      const frame = doc.createElement('iframe');
+      doc.body.append(frame);
+      frame.getBoundingClientRect = () => bounds;
+      Object.assign(frame.contentWindow, { innerWidth: width, innerHeight: height });
+      frame.contentDocument.body.textContent = 'Visible app';
+      return frame.contentDocument;
+    }
+    // Selection is (100, 100)–(300, 200). A half-size workbench at (80, 80)
+    // maps this to (40, 40)–(440, 240) in its own viewport, independent of scroll.
+    const doc = nested
+      ? addFrame(f.w.document, { left: 80, top: 80, width: 400, height: 250 }, 800, 500)
+      : f.w.document;
+    if (nested) Object.assign(doc.defaultView, { scrollX: 27, scrollY: 320 });
+    for (let i = 0; i < 8; i++) {
+      addFrame(doc, { left: 100 + 20 * i, top: 160, width: 20, height: 20 });
+    }
+    // Only the correctly translated, scaled rectangle reaches x = 320.
+    const selected = addFrame(doc, nested
+      ? { left: 320, top: 40, width: 120, height: 115 }
+      : { left: 100, top: 100, width: 200, height: 55 });
+    f.request();
+    await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+    expect(f.results()[0].screenshots).toHaveLength(2);
+    expect(f.results()[0].warnings).toContain('embedded-content');
+    expect(f.rendererCalls).toHaveLength(9); // 8 embedded documents plus the root
+    expect(f.rendererCalls.some(call => call.element === selected.documentElement)).toBe(true);
+    if (nested) expect(f.rendererCalls.find(call => call.element === doc.documentElement).options)
+      .toMatchObject({ x: 27, y: 320, width: 800, height: 500 });
+  });
+
   it.each(['scroll', 'move', 'detach'])('drops the pair if an embedded app changes during capture (%s)', async change => {
     const f = fixture({ selectionKind: 'region' });
     const frame = f.w.document.createElement('iframe');

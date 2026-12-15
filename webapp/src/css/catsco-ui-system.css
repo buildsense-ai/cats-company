@@ -5266,6 +5266,13 @@ html[data-theme='liquid'][data-liquid-variant='green'] .v3-composer-notices {
   display: inline-grid; place-items: center; width: 30px; height: 24px; flex: 0 0 auto;
   border-radius: 4px; object-fit: cover; background: var(--cc-hover);
 }
+button.v3-file-annotation-card-thumbnail {
+  display: block; padding: 0; border: 0; overflow: hidden; cursor: zoom-in;
+}
+button.v3-file-annotation-card-thumbnail:disabled { cursor: default; }
+button.v3-file-annotation-card-thumbnail img {
+  display: block; width: 100%; height: 100%; object-fit: cover;
+}
 .v3-file-annotation-card-actions { display: flex; flex: 0 0 auto; gap: 2px; margin-inline-start: auto; }
 .v3-file-annotation-card-actions button {
   display: grid; place-items: center; width: 28px; height: 30px; padding: 0; border: 0; border-radius: 5px;

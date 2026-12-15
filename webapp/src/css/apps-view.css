@@ -908,15 +908,3 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
     animation: none;
   }
 }
-
-.cc-app-review-body button.v3-file-annotation-card-thumbnail {
-  border: 0;
-  padding: 0;
-  overflow: hidden;
-  cursor: zoom-in;
-}
-.cc-app-review-body button.v3-file-annotation-card-thumbnail img {
-  width: 30px;
-  height: 24px;
-  object-fit: cover;
-}

@@ -90,7 +90,6 @@ import {
 import { useDetachSessionConfirm } from '../widgets/detach-session-confirm';
 import { getAuthRevision, getToken } from '../auth-session';
 import {
-  GATEWAY_ANNOTATIONS_CONTRACT,
   buildGatewayAnnotationsMetadata,
   readGatewayAnnotationDrafts,
   sameGatewayAnnotationVersion,
@@ -99,12 +98,12 @@ import {
 import {
   GATEWAY_HOST_MODE_TYPE,
   createGatewayAnnotationHost,
-  normalizeGatewayAnnotations,
   normalizeArtifactOpenBinding,
   artifactOpenBindingUsable,
 } from '../gateway-annotations';
 import { createGatewayWebMcpHost } from '../gateway-webmcp';
-import { screenshotFile, ownedScreenshotBlock } from '../utils/gateway-annotation-screenshots';
+import { screenshotFile } from '../utils/gateway-annotation-screenshots';
+import { useSidebarAnnotationDrafts } from './use-sidebar-annotation-drafts';
 import { useShowThinkingPreference } from '../utils/show-thinking-preference';
 import { CONVERSATION_ACTIVITY_TIMEOUT, EXECUTION_LABELS, isConversationProcessMessage, isLiquidLight, mergeConversationTaskStatus, useLiquidConversation } from '../utils/liquid-conversation';
 import { IMAGE_UPLOAD_ACCEPT, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENT_SIZE_MB, formatUploadErrorMessage, inferAttachmentType, validateImageUpload } from '../utils/upload-rules';
@@ -1246,14 +1245,14 @@ export default function MessagesView({
   const gatewayAnnotationRecoveryRef = useRef(new Map());
   const gatewayAnnotationClientIDsRef = useRef(new Map());
   const inlineAnnotationCaptureRef = useRef(null);
-  const inlineAnnotationInFlightRef = useRef(null);
-  const inlineAnnotationClientIDsRef = useRef(new Map());
+  const inlineAnnotationInFlightRef = useRef(new Set());
   // Parent mount/auth capability map, never serialized by the draft store.
   const gatewayAnnotationDraftCapabilitiesRef = useRef(new Map());
   const gatewayAnnotationClosedOpensRef = useRef(new Set());
   const gatewayAnnotationWatchedSignalsRef = useRef(new WeakSet());
   const detachAnnotationOpen = (openRef) => {
     if (!openRef) return;
+    sidebarAnnotations.forget(openRef);
     gatewayAnnotationClosedOpensRef.current.add(openRef);
     while (gatewayAnnotationClosedOpensRef.current.size > GATEWAY_CLOSED_OPENS_MAX) {
       gatewayAnnotationClosedOpensRef.current.delete(gatewayAnnotationClosedOpensRef.current.values().next().value);
@@ -2301,7 +2300,7 @@ export default function MessagesView({
       gatewayAnnotationDraftsRef.current = [];
       gatewayAnnotationRecoveryRef.current.clear();
       gatewayAnnotationClientIDsRef.current.clear();
-      inlineAnnotationClientIDsRef.current.clear();
+      sidebarAnnotations.forget();
       inlineAnnotationCaptureRef.current = null;
       gatewayAnnotationDraftCapabilitiesRef.current.clear();
       gatewayAnnotationClosedOpensRef.current.clear();
@@ -2398,7 +2397,7 @@ export default function MessagesView({
         return;
       }
     }
-    if (mode === 'select' && inlineAnnotationInFlightRef.current) {
+    if (mode === 'select' && inlineAnnotationInFlightRef.current.has(gatewayAnnotationBindingRef.current?.openBinding?.open_ref)) {
       setGatewayAnnotationCapabilityNote('批注正在发送，请稍候');
       return;
     }
@@ -2486,60 +2485,25 @@ export default function MessagesView({
     return { screenshots: result.screenshots, warnings: result.warnings };
   }, [assertInlineAnnotationCurrent]);
 
-  const sendInlineAnnotation = useCallback(async (capture, comment, screenshotResult) => {
-    if (conversationFork.blocked) throw new Error('新会话尚未就绪');
-    if (inlineAnnotationInFlightRef.current) throw new Error('上一条批注正在发送，请稍候');
-    const open = assertInlineAnnotationCurrent(capture);
-    const metadata = normalizeGatewayAnnotations({
-      contract_version: GATEWAY_ANNOTATIONS_CONTRACT,
-      agent_uid: open.agent_uid, app_id: open.app_id, page: { ...capture.page },
-      annotations: [{ id: capture.id, kind: capture.kind, label: capture.label || '',
-        body: comment, target: JSON.parse(JSON.stringify(capture.target)) }],
-    });
-    if (!metadata) throw new Error('批注内容超出限制，请缩短后重试');
-    inlineAnnotationInFlightRef.current = capture.captureKey;
-    try {
-      const contentBlocks = [];
-      if (screenshotResult) {
-        if (!Array.isArray(screenshotResult.screenshots) || screenshotResult.screenshots.length !== 2) {
-          throw new Error('截图尚未完成，请等待或重试');
-        }
-        // One result owns both images; retain successful owned references in
-        // parent memory so retries never upload a second copy of the same frame.
-        if (capture.uploadedScreenshotSource !== screenshotResult) {
-          capture.uploadedScreenshotSource = screenshotResult;
-          capture.uploadedScreenshotBlocks = new Map();
-        }
-        for (const image of screenshotResult.screenshots) {
-          assertInlineAnnotationCurrent(capture);
-          if (!capture.uploadedScreenshotBlocks.has(image.role)) {
-            const uploaded = await api.uploadFile(screenshotFile(image), 'image');
-            assertInlineAnnotationCurrent(capture);
-            capture.uploadedScreenshotBlocks.set(image.role, ownedScreenshotBlock(uploaded, image));
-          }
-          contentBlocks.push(capture.uploadedScreenshotBlocks.get(image.role));
-        }
-      }
-      assertInlineAnnotationCurrent(capture);
-      const envelope = { open_ref: open.open_ref, content: comment, gateway_annotations: metadata,
-        ...(contentBlocks.length ? { content_blocks: [{ type: 'text', text: comment }, ...contentBlocks] } : {}) };
-      const key = JSON.stringify({ envelope, authRevision: capture.authRevision, document: capture.identity.sessionToken });
-      const IDs = inlineAnnotationClientIDsRef.current;
-      if (!IDs.has(key)) {
-        if (IDs.size >= 100) IDs.delete(IDs.keys().next().value);
-        IDs.set(key, `ga_${globalThis.crypto.randomUUID()}`);
-      }
-      await api.sendArtifactAnnotations({ ...envelope, client_msg_id: IDs.get(key) });
-      if (gatewayAnnotationMountedRef.current && capture.authRevision === getAuthRevision()
-        && capture.token === getToken()) {
-        if (inlineAnnotationCaptureRef.current === capture) cancelInlineAnnotation();
-        feedback.notify({ tone: 'success', message: '已发送至原会话' });
-        window.dispatchEvent(new Event('cc:data-changed'));
-      }
-    } finally {
-      inlineAnnotationInFlightRef.current = null;
-    }
-  }, [conversationFork.blocked, assertInlineAnnotationCurrent, cancelInlineAnnotation, feedback]);
+  const sidebarAnnotations = useSidebarAnnotationDrafts({
+    topic, activeTopicRef, mountedRef: gatewayAnnotationMountedRef,
+    binding: gatewayAnnotationBinding, bindingRef: gatewayAnnotationBindingRef,
+    capture: gatewayAnnotationCapture, captureRef: inlineAnnotationCaptureRef,
+    inFlightRef: inlineAnnotationInFlightRef, assertSelection: assertInlineAnnotationCurrent,
+    feedback, cancelSelection: cancelInlineAnnotation,
+    finishSelection(keepSelecting) {
+      inlineAnnotationCaptureRef.current = null;
+      setGatewayAnnotationCapture(null);
+      // Reset the outline after staging. Leave the next drag available.
+      if (keepSelecting) gatewayAnnotationHostRef.current?.setMode('select');
+      setPreviewComposerMinimized(false);
+    },
+    editSelection(item) {
+      cancelInlineAnnotation();
+      inlineAnnotationCaptureRef.current = item;
+      setGatewayAnnotationCapture(item);
+    },
+  });
 
   const gatewayAnnotationPanelStateSetter = useCallback((state) => {
     if (state === null) {
@@ -2966,9 +2930,8 @@ export default function MessagesView({
         inlineAnnotationCaptureRef.current = capture;
         setGatewayAnnotationCapture(capture);
         // Stay in select while the popover is open: the SDK keeps the live
-        // selection (and its highlight) as the screenshot certificate, and
-        // `off` would invalidate it. Capture mode ends only on send, explicit
-        // cancel, or the SDK reporting off (iframe Escape).
+        // selection (and its highlight) as the screenshot certificate.
+        // Staging clears that highlight without leaving selection mode.
         setGatewayAnnotationMode('select');
         gatewayAnnotationPanelStateRef.current?.setMode('select');
       },
@@ -2982,6 +2945,10 @@ export default function MessagesView({
       },
       onPageChange: (page) => {
         const capture = inlineAnnotationCaptureRef.current;
+        if (capture?.savedEvidence) {
+          gatewayAnnotationApplyFramePage(page);
+          return;
+        }
         if (capture && capture.page?.path === page.path
           && (capture.page?.revision || '') === (page.revision || '')) {
           // Scroll/resize void geometry and screenshots, but not the user's
@@ -3268,7 +3235,9 @@ export default function MessagesView({
     if (!topic || !appId || !appUrl) return;
     writeArtifactPanelEntry(topic, {
       open: true,
-      agentUid: Number(activeArtifactAgentUIDRef.current || 0),
+      // Keep the panel's agent identity even when the chat profile is
+      // unavailable. Reopening as the peer would revoke its draft binding.
+      agentUid: Number(app.agentUid || 0),
       app: { id: appId, url: appUrl, title: String(app?.title || '') },
       tab: 'gateway',
       returnOpen: false,
@@ -5890,7 +5859,8 @@ export default function MessagesView({
   }, [taskControlTarget, topic]);
   const fileDrafts = fileAnnotationDraftSummary?.entries.length && !cloudArtifactsListOpen && !wikiMemoryOpen
     && fileAnnotationDraftSummary?.source === previewFile?.annotation_source
-    ? fileAnnotationDraftSummary : null;
+    ? fileAnnotationDraftSummary
+    : activePanelOpen && activePanelTab === 'gateway' && !wikiMemoryOpen ? sidebarAnnotations.summary : null;
   const composerBlocked = conversationFork.blocked || isSendingMessage || isUploadingAttachment;
   const composerSendDisabled = composerBlocked || recovery.failedFiles.length > 0 || (!input.trim() && pendingAttachments.length === 0);
   const fileAnnotationSendDisabled = composerBlocked || !fileDrafts?.canSend;
@@ -9607,8 +9577,9 @@ export default function MessagesView({
                 gatewaySidebarOpenSampler={isVisible ? gatewaySidebarOpenSampler : undefined}
                 onGatewayFrameChange={isActive ? handleGatewayArtifactFrameChange : undefined}
                 annotationCapture={isActive ? gatewayAnnotationCapture : null}
+                annotationDrafts={isActive ? sidebarAnnotations.summary : null}
                 onAnnotationScreenshot={isActive ? requestInlineScreenshot : undefined}
-                onAnnotationSubmit={isActive ? sendInlineAnnotation : undefined}
+                onAnnotationSubmit={isActive ? sidebarAnnotations.stage : undefined}
                 onAnnotationCancel={isActive ? cancelInlineAnnotation : undefined}
                 onGatewayAnnotationMode={isActive ? handleGatewayAnnotationMode : undefined}
                 onGatewayAnnotationState={isActive ? gatewayAnnotationPanelStateSetter : undefined}

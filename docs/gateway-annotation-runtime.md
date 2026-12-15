@@ -54,7 +54,7 @@ sdk?.setRevision('r8');
 - 最大轴位移 >6px 解析为 region，使用 **mouseup 实际坐标**；先与 viewport 求交。正面积的窄框有效，零面积拖动丢弃，不能退回 element。
 - mouseup 只发布一次，浏览器随后 click 被消费，不追加 element；拦截 document capture 的 pointer down/up、mouse down/move/up、click/dblclick/auxclick，避免 app 元素普通事件/默认操作。SDK 无法撤回在安装前已经运行的 window capture 监听，应用全局监听时序仍需真实浏览器验证。
 - `select` 必须包含合法正面积 `target.rect`、`coordinate_space:'viewport'` 和 `viewport`。element 无 bbox/完全不可见时 fail closed，不捏造点坐标。发布后保留高亮，直到父页面 off/new mode、导航、revision/session 更换或下一次选择。
-- SDK 不创建评论输入框；父页面以 bbox 定位自己的 popover，再用 parent-only open binding 调 annotations API 直接发送。SDK 不接收 open_ref，不读父页面 textarea，也不负责消息正文或发送。
+- SDK 不创建评论输入框；父页面以 bbox 定位自己的 popover，将批注暂存到输入栏。用户点击发送后，父页面使用原会话的 open binding 调用 annotations API。SDK 不接收 open_ref，不读父页面 textarea，也不负责消息正文或发送。
 - capabilities 和机器 kind 仍为 `element/text/region`，没有新的 `kind:'select'`。host 在 select 接受已声明三种 kind，照常验证 frame/origin/session/page，额外要求 bbox。旧 explicit element/text/region 仍精确 kind gate；旧 normalizer 接受无 bbox 锚点的历史文档不变。
 - 本次 select 默认只发 element/region。已有 text Selection 的自动优先级属 optional，未增加，以免 stale Selection 与 click/drag 混淆；旧 explicit text 捕获保留。
 - 选中过程记录 page/revision/session/request，导航/revision/session/off/Escape 取消旧拖动和尾随 click。相同 revision 不取消有效拖动。
@@ -82,7 +82,7 @@ host.setMode('select');
 - 1.6.7 的浏览器包在 UMD 初始化后将 default export 转为 `window.html2canvas` 函数；加载器冻结这个最终函数，而不是根据包头或无 window 的 VM 推断导出形态。
 - 同一 viewport bitmap 生成 full（红框标注目标）和 crop（16 CSSpx 周边）两张 JPEG。DPR 最多2，每边最多2048，每图最多2 MiB。
 - 捕获克隆中排除批注 overlay、遮挡敏感控件并保留布局。可见且可读的同源 iframe 逐层渲染当前文档，保留已打开的弹窗和滚动位置。父文档克隆时跳过 iframe 标签，按原位置插入子页面画布，避免重新加载应用，保留父页面的覆盖关系。子页面切换、位置或视口变化会丢弃在途截图。
-- 子文档沿用控件和 Shadow DOM 遮挡。所有文档及开放的 Shadow DOM 共用 10,000 个节点的预算，最多渲染 8 个子页面、3 层嵌套。跨域、被沙箱隔离、尚未就绪或超过嵌套限制的内容保留占位并返回 `embedded-content`。宿主收到此警告时会检查选区图，遇到白图提示重新截图，也可明确选择只发送评论和定位。
+- 子文档沿用控件和 Shadow DOM 遮挡。所有文档及开放的 Shadow DOM 共用 10,000 个节点的预算，最多渲染 8 个子页面、3 层嵌套。同一层优先处理与选区重叠面积最大的子页面，合成时保持 DOM 顺序。跨域、被沙箱隔离、尚未就绪或超过嵌套限制的内容保留占位并返回 `embedded-content`。宿主收到此警告时会检查选区图，遇到白图提示重新截图，也可明确选择只发送评论和定位。
 - 不支持的颜色/图片函数解析错误仅返回 `unsupported-style`，不传递原始 CSS 或错误正文。宿主显示样式不支持提示；普通 `capture-failed` 不再误归因为资源读取失败。
 - scroll、resize、page/revision/session 变化、off、Escape 或 dispose 作废选区及在途截图；即使已捕获，滚动和尺寸变化也通知宿主撤销旧目标。
 - 图片结果经父页面上传并用 `image` content blocks 发送；不进入 annotation metadata、草稿 storage 或 SDK 的聊天请求。

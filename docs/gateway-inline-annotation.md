@@ -1,13 +1,14 @@
-# Gateway 应用批注：选区旁直接评论
+# Gateway 应用批注与多选区草稿
 
-本轮按用户新 UX 实施：应用 viewer 的刷新按钮旁仅一个 **批注应用** icon button。点击开启，点击元素或拖动画框，选区旁显示父页面 React 评论框；填写评论后直接发送至应用打开时绑定的原会话。无需在聊天 composer 添加批注或输入第二段正文。
+在任务侧栏打开应用，点击「批注」，再点选元素或拖框。「添加批注」只把当前选区放入输入栏，用户可以继续选择其他位置。只有点击输入栏的发送按钮或在输入栏按 Enter 才会提交。
 
 ## 交互与实际发送信息
 
 - 单模式 `select`，kind 是机器字段（element/text/region），不向用户展示模式选择。SDK 的 click 与 >6px drag 区分 element/region；不声称支持触屏或自动理解 canvas 内容。
-- Popover 显示目标摘要、评论 textarea、应用视口与选区及周边两张截图预览，以及发送/取消。截图失败可重新捕获，或明确选择「仅发送评论和定位，不含截图」。Enter 换行，Ctrl/Cmd+Enter 发送；Esc 取消/退出。正在捕获或发送时禁止提交。选区和批注模式保留至发送成功、取消或 Esc，避免提前退出作废截图证书。
+- 选区旁的评论框支持查看截图、取消和添加批注。Enter 换行，Ctrl/Cmd+Enter 添加当前批注或保存修改，Esc 退出。截图失败可以重试，或主动勾选「仅发送评论和定位，不含截图」。添加前不上传图片，也不向助手发消息。
+- 一次最多暂存 20 条。点击卡片缩略图可以查看截图，编辑使用已有选区和截图。输入栏可填写共同要求，原聊天正文、回复对象和附件单独保留。确认放弃后关闭、返回或刷新应用会清空草稿。切换到别的任务时，草稿随仍在内存中的应用保留。
 - SDK 报告 iframe viewport 归一化 rect；父页面用实际 iframe boundingRect 定位并 clamp 屏幕边缘。选区 parent outline 不拦截指针。无 bbox 时可在 iframe 内侧角落 fallback，select host 正常要求合法 bbox。
-- 父页面 resize 重定位、parent scroll 取消；iframe load、page/navigation/invalidation、app close、auth change 取消旧选区。跨域 iframe 内部滚动/resize 依赖 SDK page/invalidation 通知，UI 不读取 app DOM。
+- 父页面滚动或调整大小时重新计算弹窗位置。添加前，应用页面或几何位置变化会使当前截图失效。同页滚动时保留输入，允许重新选择位置。添加后，每张卡片固定使用自己的页面、目标和截图，不再依赖正在选择的位置。
 - 界面说明：发送评论、应用、页面、所选目标位置或文本，并默认附同一次捕获生成的两张 JPEG（带目标红框的应用可见视口、含 16 CSSpx 周边的选区裁图），每图不超过 2 MiB、每边不超过 2048。图片先由父页面上传，再以服务端校验的 full→crop `image` content blocks 发送；二进制不进入 `gateway_annotations` 或草稿 storage。只截图应用，不包含聊天或其他窗口，不上传完整 DOM。敏感控件在克隆中遮挡；跨域图片、背景、视频、嵌套内容或 WebGL 可能缺失，界面说明限制。
 
 ## 冻结 API 与原会话路由
@@ -35,14 +36,14 @@
 }
 ```
 
-content 是非空普通 string；comment 即正文。选区、page、binding、document session、auth revision/token 在父页面捕获，点击发送瞬间复核 open_ref/topic/app/agent、TTL、signal、active frame、host document token/page、当前 auth。失败保留输入，显示错误；完全相同 capture/comment 请求重试复用 client_msg_id，编辑后新 id。client id ≤128。成功关闭 editor 并 toast“已发送至原会话”，普通 server persistence/fanout/聊天历史与 Agent 回复仍沿原路径。
+每条请求包含一处批注。`content` 为该条评论及可选共同要求，`gateway_annotations.annotations[0].body` 只含该条评论。服务端每次只接收一对视口图和裁图，因此一次点击后按顺序逐条提交。每次上传前后及提交前检查登录、原会话、应用、打开凭证与有效期。收到成功回执才移除对应卡片。遇到失败立即停止，保留未确认的草稿和共同要求。重试复用已上传的图片和同一请求的 `client_msg_id`，修改内容后分配新 ID。
 
-`open_ref` 绝不进入 iframe HTML、query、postMessage、annotation metadata、storage 或日志。新 inline capture 不写 composer 草稿条、persistent storage 或 chat capture editor。旧 saved draft 仍可恢复评论并清理，保留原历史兼容代码；旧 capability 不恢复，不能借新 open authority。
+`open_ref` 仅保存在父页面内存中。新批注按本次打开应用的凭证隔离，截图和凭证不写入浏览器存储，也不进入普通聊天草稿。旧版保存的标注仍可查看并清理，不能借用新打开的应用凭证发送。
 
 关闭与 pending 请求仍由 server persistenceGate 决定：revoke先完成则未保存请求被拒绝，保存先完成则只在原 topic 成功。迟到响应不把批注写入另一个 composer。token refresh 即使同UID必须重新打开；restart/otherreplica同样 failclosed。无普通 send/WS fallback。
 
 ## 文件与分工
 
-UI：cloud-artifacts-panel、messages-view、popover CSS、对应测试及本主文档。SDK/sharedhost/public source 由 D 拥有，gateway vendored资源由 C export更新。UI调用 `host.setMode('select')`、消费onSelection(selection,page)以及iframe Escape的onModeChange('off')。服务端协议原样保留。
+`cloud-artifacts-panel` 管理选区弹窗与截图，`messages-view` 绑定任务和输入栏，`use-sidebar-annotation-drafts` 管理草稿和逐条发送。截图脚本由独立网关加载。修改 `webapp/public/catsco-annotations.js` 后需按[网关运行时说明](gateway-annotation-runtime.md)重新导出脚本和清单，并同步网关部署。
 
 实际用户流程与本地 demo 见 [原会话绑定说明](gateway-open-binding.md)，真实 Go handlers 联调见 [服务端 fixture 说明](gateway-open-binding-server.md) 与 [截图 fixture](../server/testdata/README-artifact-screenshot-fixture.md)。UI mock demo 的 payload 记录不代表权限 E2E。核心浏览器验收使用实际 React → 真实 Gateway/Nginx capture → bound Go handlers 保存原 topic → deterministic bot 正常回执；不调用真实 LLM。

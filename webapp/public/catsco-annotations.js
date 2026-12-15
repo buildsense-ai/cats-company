@@ -219,9 +219,17 @@
       && a.scrollY === b.scrollY && a.dpr === b.dpr;
   }
 
-  function screenshotPlan(doc, env, budget, depth) {
+  function frameViewportBox(frame, bounds) {
+    if (!frame.offsetWidth || !frame.offsetHeight) return bounds;
+    var sx = bounds.width / frame.offsetWidth, sy = bounds.height / frame.offsetHeight;
+    return { left: bounds.left + frame.clientLeft * sx, top: bounds.top + frame.clientTop * sy,
+      width: frame.clientWidth * sx, height: frame.clientHeight * sy };
+  }
+
+  function screenshotPlan(doc, env, budget, depth, selection) {
     var warnings = budget.warnings;
     var frames = [];
+    var candidates = [];
     var nodes = Array.from(doc.querySelectorAll('*'));
     // All visible documents and open shadow roots share a single node budget.
     for (var i = 0; i < nodes.length; i++) {
@@ -263,8 +271,15 @@
         if (!view.width || !view.height || view.width > 16384 || view.height > 16384) {
           warnings.add('embedded-content'); return;
         }
-        budget.frames--;
-        frame.child = screenshotPlan(child, view, budget, depth + 1);
+        // Both boxes are viewport-relative. Clip and normalize again at every
+        // frame edge so nested scroll offsets are never applied a second time.
+        var box = frameViewportBox(node, bounds);
+        var target = selection && normalizedViewportRect({
+          left: selection.x * env.width - box.left, top: selection.y * env.height - box.top,
+          width: selection.width * env.width, height: selection.height * env.height,
+        }, box);
+        candidates.push({ frame: frame, doc: child, env: view, target: target,
+          overlap: target ? target.width * box.width * target.height * box.height : 0 });
         return;
       }
       if (!visible) return;
@@ -294,6 +309,13 @@
         if (external(match.slice(4, -1).replace(/^['"]|['"]$/g, ''))) warnings.add('cross-origin-background');
       });
     });
+    // Spend the shared frame budget on the selected area first. Keep the
+    // original frames array in DOM order for compositing and occlusion.
+    for (var candidate of candidates.sort((a, b) => b.overlap - a.overlap)) {
+      if (budget.frames <= 0) { warnings.add('embedded-content'); break; }
+      budget.frames--;
+      candidate.frame.child = screenshotPlan(candidate.doc, candidate.env, budget, depth + 1, candidate.target);
+    }
     return { doc: doc, env: env, frames: frames };
   }
 
@@ -1309,7 +1331,7 @@
       if (!rect || !Number.isFinite(env.width) || !Number.isFinite(env.height) || env.width < 1 || env.height < 1
         || env.width > 16384 || env.height > 16384) { fail('bad-geometry'); return; }
       var plan, budget = { nodes: 10000, frames: 8, warnings: new Set() };
-      try { plan = screenshotPlan(document, env, budget, 0); }
+      try { plan = screenshotPlan(document, env, budget, 0, rect); }
       catch (error) { fail(error.message === 'page-too-large' ? 'page-too-large' : 'capture-failed'); return; }
       state.rendering = true;
       loadRenderer().then(function () {
@@ -1502,10 +1524,7 @@
       var doc;
       try { doc = frame.contentDocument; } catch (error) { return null; }
       if (!doc?.defaultView || !doc.elementFromPoint || !frame.offsetWidth || !frame.offsetHeight) return null;
-      var box = frame.getBoundingClientRect();
-      var sx = box.width / frame.offsetWidth, sy = box.height / frame.offsetHeight;
-      var left = box.left + frame.clientLeft * sx, top = box.top + frame.clientTop * sy;
-      var width = frame.clientWidth * sx, height = frame.clientHeight * sy;
+      var { left, top, width, height } = frameViewportBox(frame, frame.getBoundingClientRect());
       if (x < left || y < top || x >= left + width || y >= top + height) return null;
       var env = screenshotEnvironment(doc.defaultView);
       var cx = (x - left) * env.width / width, cy = (y - top) * env.height / height;
