@@ -16,16 +16,24 @@ export const REQUEST_ERROR_CODE = Object.freeze({
 export async function fetchWithRequestError(url, options = {}) {
   const { signal, timeoutMs = 0, ...fetchOptions } = options;
   const controller = new AbortController();
+  const hasTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0;
+  let requestSignal = controller.signal;
   let timedOut = false;
   let timeoutID = null;
   const abortFromCaller = () => controller.abort(signal?.reason);
 
-  if (signal?.aborted) {
+  // A fetch resolves at headers. Keep caller cancellation connected while
+  // the body is being read, without retaining a listener on every request.
+  if (signal && typeof AbortSignal.any === 'function') {
+    requestSignal = AbortSignal.any([signal, controller.signal]);
+  } else if (signal && !hasTimeout) {
+    requestSignal = signal;
+  } else if (signal?.aborted) {
     abortFromCaller();
   } else if (signal) {
     signal.addEventListener('abort', abortFromCaller, { once: true });
   }
-  if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+  if (hasTimeout) {
     timeoutID = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -35,7 +43,7 @@ export async function fetchWithRequestError(url, options = {}) {
   try {
     return await fetch(url, {
       ...fetchOptions,
-      signal: controller.signal,
+      signal: requestSignal,
     });
   } catch (cause) {
     if (timedOut) {
@@ -61,7 +69,7 @@ export async function fetchWithRequestError(url, options = {}) {
     throw error;
   } finally {
     if (timeoutID) clearTimeout(timeoutID);
-    signal?.removeEventListener('abort', abortFromCaller);
+    if (requestSignal === controller.signal) signal?.removeEventListener('abort', abortFromCaller);
   }
 }
 

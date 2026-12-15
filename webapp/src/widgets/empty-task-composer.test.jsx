@@ -7,6 +7,7 @@ vi.mock('../api', () => ({
     getAgents: vi.fn(),
     getMyBots: vi.fn(),
     getGroups: vi.fn(),
+    getMessages: vi.fn(),
     sendMessage: vi.fn(),
     disbandGroup: vi.fn(),
     uploadFile: vi.fn(),
@@ -56,6 +57,7 @@ describe('EmptyTaskComposer', () => {
     api.getAgents.mockReset().mockResolvedValue({ agents });
     api.getMyBots.mockReset().mockResolvedValue({ bots: [] });
     api.getGroups.mockReset().mockResolvedValue({ groups: [] });
+    api.getMessages.mockReset().mockResolvedValue({ messages: [] });
     api.sendMessage.mockReset().mockResolvedValue({ seq_id: 101 });
     api.disbandGroup.mockReset().mockResolvedValue({});
     api.uploadFile.mockReset();
@@ -1288,7 +1290,7 @@ describe('EmptyTaskComposer', () => {
       expect.objectContaining({ uid: 22 }),
       { text: '整理本周运营数据', attachments: [] },
     );
-    expect(api.sendMessage).toHaveBeenCalledWith('grp_402', '整理本周运营数据');
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_402', { type: 'text', content: '整理本周运营数据', client_msg_id: expect.any(String), metadata: { client_msg_id: expect.any(String) } });
   });
 
   it('selects an adjacent Agent first and opens settings only on the centered Agent', async () => {
@@ -1912,7 +1914,7 @@ describe('EmptyTaskComposer', () => {
     api.sendMessage.mockImplementationOnce(async (topicId, payload) => {
       order.push('send');
       expect(topicId).toBe('grp_401');
-      expect(payload).toBe('检查这段代码');
+      expect(payload.content).toBe('检查这段代码');
       return { seq_id: 102 };
     });
     const onActivateTopic = vi.fn().mockImplementation(async (topic) => {
@@ -1927,7 +1929,7 @@ describe('EmptyTaskComposer', () => {
 
     expect(order).toEqual(['resolve', 'send', 'activate']);
     expect(onResolveAgentTopic).toHaveBeenCalledTimes(1);
-    expect(api.sendMessage).toHaveBeenCalledWith('grp_401', '检查这段代码');
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_401', { type: 'text', content: '检查这段代码', client_msg_id: expect.any(String), metadata: { client_msg_id: expect.any(String) } });
     expect(onActivateTopic).toHaveBeenCalledWith(resolvedTopic, expect.objectContaining({ messageId: 102 }));
   });
 
@@ -2025,7 +2027,7 @@ describe('EmptyTaskComposer', () => {
     expect(onActivateTopic).toHaveBeenCalledWith(resolvedTopic, { agentUid: 21, messageId: 101 });
   });
 
-  it('keeps the draft and rolls back the newly created empty task when sending fails', async () => {
+  it('keeps a potentially delivered first message and retries with one task and one message key', async () => {
     api.sendMessage.mockRejectedValueOnce(new Error('network unavailable'));
     const onResolveAgentTopic = vi.fn().mockResolvedValue({ topicId: 'grp_402', groupId: 402, isGroup: true });
     const onActivateTopic = vi.fn();
@@ -2035,16 +2037,19 @@ describe('EmptyTaskComposer', () => {
     await typeInto(textarea, '不要丢失这段输入');
     await pressEnter(textarea);
 
-    expect(api.sendMessage).toHaveBeenCalledWith('grp_402', '不要丢失这段输入');
-    expect(api.disbandGroup).toHaveBeenCalledWith(402);
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_402', { type: 'text', content: '不要丢失这段输入', client_msg_id: expect.any(String), metadata: { client_msg_id: expect.any(String) } });
+    expect(api.disbandGroup).not.toHaveBeenCalled();
     expect(onActivateTopic).not.toHaveBeenCalled();
     expect(textarea.value).toBe('不要丢失这段输入');
-    expect(container.textContent).toContain('network unavailable');
+    expect(container.textContent).toContain('任务已保留');
+    await pressEnter(textarea);
+    expect(onResolveAgentTopic).toHaveBeenCalledTimes(1);
+    expect(api.sendMessage.mock.calls[1]).toEqual(api.sendMessage.mock.calls[0]);
+    expect(onActivateTopic).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the original send error when empty-task rollback also fails', async () => {
+  it('opens the original task without another POST when history confirms delivery', async () => {
     api.sendMessage.mockRejectedValueOnce(new Error('original send failure'));
-    api.disbandGroup.mockRejectedValueOnce(new Error('rollback failure'));
     const onResolveAgentTopic = vi.fn().mockResolvedValue({ topicId: 'grp_403', groupId: 403, isGroup: true });
     const onActivateTopic = vi.fn();
     await mountComposer({ onResolveAgentTopic, onActivateTopic });
@@ -2053,10 +2058,13 @@ describe('EmptyTaskComposer', () => {
     await typeInto(textarea, '保留原始错误');
     await pressEnter(textarea);
 
-    expect(api.disbandGroup).toHaveBeenCalledWith(403);
-    expect(container.textContent).toContain('original send failure');
-    expect(container.textContent).not.toContain('rollback failure');
+    expect(api.disbandGroup).not.toHaveBeenCalled();
     expect(textarea.value).toBe('保留原始错误');
+    const client_msg_id = api.sendMessage.mock.calls[0][1].client_msg_id;
+    api.getMessages.mockResolvedValueOnce({ messages: [{ metadata: { client_msg_id }, id: 913 }] });
+    await pressEnter(textarea);
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(onActivateTopic).toHaveBeenCalledWith(expect.objectContaining({ topicId: 'grp_403' }), expect.objectContaining({ messageId: 913 }));
   });
 
   it('keeps the first instruction when task creation fails', async () => {

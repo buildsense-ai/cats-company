@@ -499,14 +499,55 @@ describe('AppsView', () => {
     });
     await act(async () => { root.render(<AppsView user={{ uid: 7 }} />); });
     expect(titles()).toEqual(['Saturday 演示应用']);
-    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]').textContent).toContain('列表可能不完整');
     await selectAgent('开发者');
     expect(titles()).toEqual([]);
     expect(container.querySelector('[role="alert"]').textContent).toContain('这个 Agent');
     mocks.listArtifactApps.mockImplementation(original);
     await act(async () => { container.querySelector('[role="alert"] button').click(); });
     expect(titles()).toEqual(['好友应用']);
+    expect(mocks.listArtifactApps.mock.calls.filter(([uid]) => uid === '42')).toHaveLength(1);
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  test('migrates legacy favorites and opens an alias-only app by ID after reversing owner catalogue order', async () => {
+    localStorage.setItem('catsco.apps.favorites.7', JSON.stringify([JSON.stringify(['42', 'user-app'])]));
+    mocks.getMyBots.mockResolvedValue({ bots: [{ uid: 42, relation: 'owner' }, { uid: 44, relation: 'owner' }] });
+    const release = {};
+    mocks.listArtifactApps.mockImplementation(uid => new Promise(resolve => {
+      release[uid] = () => resolve({ apps: [{ id: 'user-app', title: '海报', agent: '7', urls: ['https://artifact.catsco.cc/user-app/'] }] });
+    }));
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    await act(async () => { release['42'](); release['44'](); });
+    await act(async () => container.querySelector('.cc-apps-refresh').click());
+    await act(async () => { release['44'](); release['42'](); });
+    expect(titles()).toEqual(['海报']);
+    expect(container.textContent).toContain('我创建的');
+    expect(container.querySelector('.cc-app-card-favorite').getAttribute('aria-pressed')).toBe('true');
+    await act(async () => container.querySelector('.cc-app-card-button').click());
+    expect(mocks.requestArtifactLaunch).toHaveBeenCalledWith({ app: 'user-app' });
+  });
+
+  test('keeps a second catalogue request alive while saving an edit', async () => {
+    const original = mocks.listArtifactApps.getMockImplementation();
+    let finish;
+    mocks.listArtifactApps.mockImplementation(uid => uid === '43' ? new Promise(resolve => { finish = resolve; }) : original(uid));
+    mocks.updateArtifactApp.mockResolvedValue({ title: '新名字' });
+    const dialog = await openEditor();
+    await act(async () => Simulate.submit(dialog.querySelector('form')));
+    await act(async () => finish(await original('43')));
+    expect(titles()).toEqual(expect.arrayContaining(['新名字', '好友应用']));
+  });
+
+  test.each([false, true])('returns focus to the original window trigger on Esc after retry=%s', async retry => {
+    if (retry) mocks.requestArtifactLaunch.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    const trigger = container.querySelector('[aria-label="在新页面打开 Saturday 演示应用"]');
+    await act(async () => { trigger.focus(); trigger.click(); });
+    if (retry) await act(async () => container.querySelector('.cc-apps-launch-error button').click());
+    expect(document.querySelector('[role="alertdialog"]')).toBeTruthy();
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(document.activeElement).toBe(trigger);
   });
 
   test('silently skips a legacy-only Agent when its new catalog is unavailable', async () => {
@@ -675,7 +716,7 @@ describe('AppsView', () => {
     });
     await act(async () => { container.querySelector('.cc-apps-refresh').click(); });
     expect(titles()).toEqual(['好友应用']);
-    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]').textContent).toContain('列表可能不完整');
     mocks.listArtifactApps.mockRejectedValue(Object.assign(new Error('no access'), { status: 403 }));
     await act(async () => { container.querySelector('.cc-apps-refresh').click(); });
     expect(titles()).toEqual([]);

@@ -12,3 +12,6 @@
 *.py text eol=lf
 *.yml text eol=lf
 *.sql text eol=lf
+
+# The gateway export verifies the exact bytes of each renderer and license.
+webapp/public/catsco-runtime/*.LICENSE text eol=lf

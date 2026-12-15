@@ -197,12 +197,74 @@ describe('single select mode gesture capture', () => {
     expect(highlight.style.display).toBe('none');
     mouse('mousedown', 400, 400, surface); mouse('mouseup', 400, 400, surface); mouse('click', 400, 400, surface);
     expect(targetMessages(posted)).toHaveLength(0);
+    expect(badge.textContent).toContain('这里请拖框选择');
     mouse('mousedown', 400, 400, surface); mouse('mousemove', 470, 470, surface); mouse('mouseup', 500, 510, surface);
     expect(targetMessages(posted).map(message => message.selection.kind)).toEqual(['region']);
     expect(badge.style.display).toBe('none');
 
     surface.remove();
     button.remove();
+  });
+
+  it.each(['button', 'div'])('selects a whole framed date control (%s) without clicking through or leaking the child DOM', tag => {
+    const { posted, mouse } = fixture();
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const original = document.elementFromPoint;
+    try {
+      // Half-size frame, including 2 CSS px borders. The field extends
+      // beyond the right edge of the embedded viewport.
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue({ left: 99, top: 199, width: 402, height: 302 });
+      for (const [name, value] of Object.entries({
+        offsetWidth: 804, offsetHeight: 604, clientWidth: 800, clientHeight: 600, clientLeft: 2, clientTop: 2,
+      })) Object.defineProperty(frame, name, { value });
+      const child = frame.contentDocument;
+      Object.defineProperty(child.defaultView, 'innerWidth', { value: 800 });
+      Object.defineProperty(child.defaultView, 'innerHeight', { value: 600 });
+      const field = child.createElement(tag);
+      if (tag === 'div') field.setAttribute('role', 'button');
+      const label = child.createElement('span');
+      label.textContent = field.id = 'private-date';
+      field.appendChild(label);
+      vi.spyOn(label, 'getBoundingClientRect').mockReturnValue({ left: 685, top: 130, width: 30, height: 20 });
+      field.onclick = vi.fn();
+      child.body.appendChild(field);
+      vi.spyOn(field, 'getBoundingClientRect').mockReturnValue({ left: 640, top: 120, width: 240, height: 40 });
+      document.elementFromPoint = () => frame;
+      child.elementFromPoint = vi.fn(() => label);
+      const gesture = type => mouse(type, 450, 270, document.body);
+      gesture('mousemove');
+      expect(child.elementFromPoint).toHaveBeenCalledWith(700, 140);
+      const highlight = document.querySelector('.catsco-annotation-highlight');
+      expect(highlight.style.left).toBe('420px');
+      expect(highlight.style.width).toBe('80px');
+      gesture('mousedown'); gesture('mouseup'); gesture('click');
+      expect(field.onclick).not.toHaveBeenCalled();
+      expect(document.documentElement.classList.contains('catsco-annotation-probe')).toBe(false);
+      const targets = targetMessages(posted);
+      expect(targets).toHaveLength(1);
+      expect(targets[0].selection).toMatchObject({ kind: 'region', target: {
+        rect: { x: 0.42, y: 0.26, width: 0.08, height: 0.02 }, coordinate_space: 'viewport',
+      } });
+      expect(JSON.stringify(targets)).not.toContain('private-date');
+      expect(normalizeGatewayAnnotationSelection(targets[0].selection)).not.toBeNull();
+
+      label.setAttribute('data-catsco-annotation-sensitive', '');
+      gesture('mousedown'); gesture('mouseup'); gesture('click');
+      expect(targetMessages(posted)).toHaveLength(1);
+      label.removeAttribute('data-catsco-annotation-sensitive');
+      field.setAttribute('data-catsco-annotation-sensitive', '');
+      gesture('mousedown'); gesture('mouseup'); gesture('click');
+      expect(targetMessages(posted)).toHaveLength(1);
+      Object.defineProperty(frame, 'contentDocument', { value: null });
+      gesture('mousedown'); gesture('mouseup'); gesture('click');
+      expect(targetMessages(posted)).toHaveLength(1);
+      expect(document.querySelector('.catsco-annotation-badge').textContent).toContain('这里请拖框选择');
+    } finally {
+      if (original) document.elementFromPoint = original;
+      else delete document.elementFromPoint;
+      frame.remove();
+    }
   });
 
   it('drag resolves to region using mouseup point, without trailing click element or app action', () => {

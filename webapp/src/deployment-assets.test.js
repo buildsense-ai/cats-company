@@ -25,10 +25,14 @@ function nginxLocationBlock(config, path) {
 function expectImmutableAssetLocation(config, path) {
   const block = nginxLocationBlock(config, path);
   expect(block).toContain('try_files $uri =404;');
-  expect(block).toContain('expires 1y;');
-  expect(block).toContain(
-    'add_header Cache-Control "public, max-age=31536000, immutable" always;',
-  );
+  expect(block).toContain('expires off;');
+  expect(block).toContain('add_header Cache-Control $catsco_asset_cache always;');
+  const map = config.match(/map \$status \$catsco_asset_cache\s*\{([^}]+)\}/)?.[1];
+  expect(map).toContain('default "no-store";');
+  for (const status of [200, 206, 304]) {
+    expect(map).toContain(status + ' "public, max-age=31536000, immutable";');
+  }
+  expect(map).not.toMatch(/(?:404|5[0-9]{2})\s/);
 }
 
 function expectPrivateProxyLocation(config, path) {
@@ -56,6 +60,15 @@ describe('production asset caching', () => {
 
     expectImmutableAssetLocation(nginxConfig, `/${assetsDir.replace(/^\/|\/$/g, '')}/`);
     expectImmutableAssetLocation(nginxConfig, '/static/');
+  });
+
+  it.each(['catscompany-app.conf', 'catscompany-app-cn.conf'])('preserves the origin asset policy at %s', file => {
+    const config = readFileSync(resolve(process.cwd(), '../deploy/tencent/nginx', file), 'utf8');
+    for (const path of ['/assets/', '/static/']) {
+      const block = nginxLocationBlock(config, path);
+      expect(block).toContain('proxy_pass http://127.0.0.1:28080;');
+      expect(block).not.toMatch(/add_header Cache-Control|proxy_hide_header Cache-Control/);
+    }
   });
 
   it('does not permit HTTP caching for API responses or uploads', () => {

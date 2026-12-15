@@ -18,6 +18,82 @@ import {
 } from './composer-draft-storage';
 
 describe('composer draft storage', () => {
+  test('independent tabs only write their own topics, including deletes', () => {
+    const one = createComposerDraftStore(74);
+    const two = createComposerDraftStore(74);
+    one.setInputDraft('a', '甲');
+    one.persist();
+    two.setInputDraft('b', '乙');
+    two.persist();
+    sessionStorage.clear();
+    const read = createComposerDraftStore(74);
+    expect(read.getInputDraft('a')).toBe('甲');
+    expect(read.getInputDraft('b')).toBe('乙');
+    one.setInputDraft('a', '');
+    one.persist();
+    two.setInputDraft('b', '新乙');
+    two.persist();
+    sessionStorage.clear();
+    expect(createComposerDraftStore(74).getInputDraft('a')).toBe('');
+    expect(createComposerDraftStore(74).getInputDraft('b')).toBe('新乙');
+    expect(createComposerDraftStore(75).getInputDraft('b')).toBe('');
+  });
+
+  test('restores both conflicting edits in their original windows without mixing files', () => {
+    const key = COMPOSER_DRAFT_STORAGE_PREFIX + '31';
+    const one = createComposerDraftStore(31);
+    const two = createComposerDraftStore(31);
+    one.setInputDraft('a', '第一版');
+    one.setAttachmentDraft('a', [{ name: 'first.txt' }]);
+    one.persist();
+    const firstTab = sessionStorage.getItem(key);
+    two.setInputDraft('a', '第二版');
+    two.persist();
+    expect(createComposerDraftStore(31).getInputDraft('a')).toBe('第二版');
+    sessionStorage.setItem(key, firstTab);
+    expect(createComposerDraftStore(31).getInputDraft('a')).toBe('第一版');
+    expect(createComposerDraftStore(31).getAttachmentDraft('a')).toEqual([{ name: 'first.txt' }]);
+    clearPersistedComposerDrafts();
+    expect(createComposerDraftStore(31).getInputDraft('a')).toBe('');
+  });
+
+  test.each(['topic-a', 'new-task'])('clearing an old %s draft keeps a newer draft from a closed tab', key => {
+    const first = createComposerDraftStore(32);
+    first.setInputDraft(key, '第一版');
+    first.persist();
+    sessionStorage.clear();
+    const second = createComposerDraftStore(32);
+    second.setInputDraft(key, '未发出的第二版');
+    second.setAttachmentDraft(key, [{ name: 'second.txt' }]);
+    second.persist();
+    sessionStorage.clear();
+
+    first.setInputDraft(key, '');
+    first.persist();
+    expect(first.getInputDraft(key)).toBe('');
+    const restored = createComposerDraftStore(32);
+    expect(restored.getInputDraft(key)).toBe('未发出的第二版');
+    expect(restored.getAttachmentDraft(key)).toEqual([{ name: 'second.txt' }]);
+
+    clearPersistedComposerDrafts();
+    const signedInAgain = createComposerDraftStore(32);
+    expect(signedInAgain.getInputDraft(key)).toBe('');
+    expect(signedInAgain.getAttachmentDraft(key)).toEqual([]);
+  });
+
+  test.each(['topic-a', 'new-task'])('can save identical text to %s again after deleting it', key => {
+    const store = createComposerDraftStore(33);
+    store.setInputDraft(key, '重复内容');
+    store.persist();
+    store.setInputDraft(key, '');
+    store.persist();
+    expect(createComposerDraftStore(33).getInputDraft(key)).toBe('');
+    store.setInputDraft(key, '重复内容');
+    store.persist();
+    sessionStorage.clear();
+    expect(createComposerDraftStore(33).getInputDraft(key)).toBe('重复内容');
+  });
+
   afterEach(() => {
     sessionStorage.clear();
     localStorage.clear();

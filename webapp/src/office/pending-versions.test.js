@@ -3,7 +3,7 @@ import {
   collapsePendingVersions, listPendingVersionDocuments, listPendingVersions,
   markVersionSynced, markVersionsSynced, pendingVersionAttachments,
 } from './pending-versions.js';
-import { writeLocalVersionBinding } from './version-binding.js';
+import { clearOfficeVersionsForUser, writeLocalVersionBinding } from './version-binding.js';
 
 const SOURCE_A = {
   topic_id: 'grp_1',
@@ -30,6 +30,25 @@ function entry(name, url, savedAt = 0) {
 
 describe('pending saved versions', () => {
   beforeEach(() => localStorage.clear());
+
+  it('isolates pending documents by account and clears just the account signing out', () => {
+    writeLocalVersionBinding(SOURCE_A, LATEST_A, localStorage, 'alice');
+    writeLocalVersionBinding(SOURCE_A, LATEST_B, localStorage, 'bob');
+    expect(listPendingVersions('grp_1', localStorage, 'bob').map(row => row.latest)).toEqual([LATEST_B]);
+    clearOfficeVersionsForUser('alice');
+    expect(listPendingVersions('grp_1', localStorage, 'alice')).toEqual([]);
+    expect(listPendingVersions('grp_1', localStorage, 'bob')).toHaveLength(1);
+  });
+
+  it('does not consume a newer edit or offer a revision from a server read', () => {
+    writeLocalVersionBinding(SOURCE_A, LATEST_A);
+    const frozen = listPendingVersions('grp_1');
+    writeLocalVersionBinding(SOURCE_A, LATEST_B);
+    expect(markVersionsSynced(frozen)).toBe(0);
+    expect(listPendingVersions('grp_1')[0].latest).toEqual(LATEST_B);
+    writeLocalVersionBinding(SOURCE_B, LATEST_A, localStorage, undefined, false);
+    expect(listPendingVersions('grp_1')).toHaveLength(1);
+  });
 
   it('lists only the versions belonging to the requested conversation', () => {
     writeLocalVersionBinding(SOURCE_A, LATEST_A);
@@ -108,7 +127,7 @@ describe('one document, several saves', () => {
   it('keeps documents with different names apart', () => {
     const { latest } = collapsePendingVersions([
       entry('报告.docx', '/uploads/files/a.docx', 100),
-      entry('鸟类清单.docx', '/uploads/files/b.docx', 200),
+      { ...entry('鸟类清单.docx', '/uploads/files/b.docx', 200), source: SOURCE_B },
     ]);
     expect(latest).toHaveLength(2);
   });
@@ -122,14 +141,11 @@ describe('one document, several saves', () => {
     expect(collapsePendingVersions([nameless, other]).latest).toHaveLength(2);
   });
 
-  it('carries one attachment per document even after repeated saves', () => {
+  it('keeps same-name files in different slots separate', () => {
     writeLocalVersionBinding(SOURCE_A, LATEST_A);
-    // Distinct source attachment indexes are what a second save on a reopened document
-    // looks like: a new immutable attachment, so a new storage key.
     writeLocalVersionBinding({ ...SOURCE_A, source_attachment_index: 1 }, LATEST_B);
-    const attachments = pendingVersionAttachments('grp_1');
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0].content.payload.url).toBe('/uploads/files/b.pptx');
+    expect(pendingVersionAttachments('grp_1').map(row => row.content.payload.url))
+      .toEqual([LATEST_A.url, LATEST_B.url]);
   });
 
   it('clears the replaced saves so they never come back later', () => {

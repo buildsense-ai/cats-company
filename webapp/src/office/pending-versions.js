@@ -8,9 +8,9 @@
 // This module only reads and clears those local records; it never uploads.
 
 import {
-  OFFICE_VERSION_STORAGE_PREFIX, latestVersionFromUpload, localVersionStorageKey,
+  officeUserPrefix, latestVersionFromUpload, localVersionStorageKey,
 } from './version-binding.js';
-import { readStorageValue, removeStorageValue, storageKeys } from '../utils/storage-access';
+import { readStorageValue, writeStorageValue, removeStorageValue, storageKeys } from '../utils/storage-access';
 
 function parseEntry(raw) {
   if (!raw) return null;
@@ -18,7 +18,7 @@ function parseEntry(raw) {
     const parsed = JSON.parse(raw);
     const source = parsed?.source;
     const latest = parsed?.latest;
-    if (!source || !latest?.url) return null;
+    if (!source || !latest?.url || parsed.pending === false) return null;
     return {
       source,
       latest: latestVersionFromUpload(latest),
@@ -30,51 +30,25 @@ function parseEntry(raw) {
 }
 
 /** Every unsent saved version belonging to one conversation, newest last. */
-export function listPendingVersions(topicId, storage = 'localStorage') {
+export function listPendingVersions(topicId, storage = 'localStorage', uid) {
   const topic = String(topicId || '');
   if (!topic) return [];
   const found = [];
   for (const key of storageKeys(storage)) {
-    if (!key.startsWith(OFFICE_VERSION_STORAGE_PREFIX)) continue;
-    const entry = parseEntry(readStorageValue(key, storage));
+    if (!key.startsWith(officeUserPrefix(uid))) continue;
+    const snapshot = readStorageValue(key, storage);
+    const entry = parseEntry(snapshot);
     if (!entry) continue;
     if (String(entry.source.topic_id || '') !== topic) continue;
-    found.push({ ...entry, key });
+    found.push({ ...entry, key, snapshot });
   }
   return found;
 }
 
-/**
- * Name a document as the user would name it.
- *
- * Copy suffixes are stripped because a document that was saved, downloaded and re-edited
- * comes back as "报告(1).docx"; treating that as a different document is how one file turned
- * into four attachments on a single message.
- */
-function normalizedDocumentName(entry) {
-  const raw = String(entry?.latest?.name || entry?.source?.source_file_key || '');
-  const base = raw.split(/[?#]/)[0].split(/[\\/]/).pop() || '';
-  // Strip the extension first. A copy suffix sits before it ("报告(1).docx"), so a rule that
-  // anchors on the end of the string only works once the extension is gone.
-  return base
-    .replace(/\.(docx|pptx)$/i, '')
-    .replace(/[\s_-]*(?:副本|copy)(?:\s*[（(]\d+[)）])?/gi, '')
-    .replace(/\s*[（(]\d+[)）]$/, '')
-    .trim()
-    .toLowerCase();
-}
-
-/**
- * Identity of the document behind a record.
- *
- * Falls back to the storage key when no name survives, so two nameless records are never
- * merged into one and silently lose a file.
- */
+// An immutable source identifies a document, even when names collide.
 function documentIdentity(entry) {
-  const name = normalizedDocumentName(entry);
-  const topic = String(entry?.source?.topic_id || '');
-  if (name) return `${topic}|${name}`;
-  return `${topic}|${localVersionStorageKey(entry?.source)}`;
+  const source = entry?.source;
+  return source ? localVersionStorageKey(source) : entry;
 }
 
 /**
@@ -101,8 +75,8 @@ export function collapsePendingVersions(entries) {
 }
 
 /** The records a message would actually carry: at most one per document. */
-export function listPendingVersionDocuments(topicId, storage = 'localStorage') {
-  return collapsePendingVersions(listPendingVersions(topicId, storage));
+export function listPendingVersionDocuments(topicId, storage = 'localStorage', uid) {
+  return collapsePendingVersions(listPendingVersions(topicId, storage, uid));
 }
 
 /** Drop the record once the file has travelled to the conversation. */
@@ -116,7 +90,9 @@ export function markVersionSynced(source, storage = 'localStorage') {
 export function markVersionsSynced(entries, storage = 'localStorage') {
   let cleared = 0;
   for (const entry of Array.isArray(entries) ? entries : []) {
-    if (markVersionSynced(entry?.source, storage)) cleared += 1;
+    if (!entry?.snapshot || readStorageValue(entry.key, storage) !== entry.snapshot) continue;
+    const saved = JSON.parse(entry.snapshot);
+    if (writeStorageValue(entry.key, JSON.stringify({ ...saved, pending: false }), storage)) cleared += 1;
   }
   return cleared;
 }
@@ -128,14 +104,14 @@ export function markVersionsSynced(entries, storage = 'localStorage') {
  * `buildAtomicContentBlocks` reads. A file the user already attached by hand is skipped so
  * the same bytes are not sent twice.
  */
-export function pendingVersionAttachments(topicId, existing = [], storage = 'localStorage') {
+export function pendingVersionAttachments(topicId, existing = [], storage = 'localStorage', uid) {
   const seen = new Set(
     (existing || [])
       .map(item => String(item?.content?.payload?.url || item?.url || ''))
       .filter(Boolean),
   );
   const attachments = [];
-  const { latest } = listPendingVersionDocuments(topicId, storage);
+  const { latest } = listPendingVersionDocuments(topicId, storage, uid);
   for (const entry of latest) {
     const file = entry.latest;
     if (!file?.url || seen.has(file.url)) continue;

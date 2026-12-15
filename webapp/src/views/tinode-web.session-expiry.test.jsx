@@ -33,7 +33,8 @@ vi.mock('../api', () => {
     setToken: mocks.setToken,
     getToken: () => mocks.token,
     getAuthRevision: () => mocks.sessionRevision,
-    isCurrentAuthSession: () => true,
+    isCurrentAuthSession: (token, revision) => Boolean(token)
+      && token === mocks.token && revision === mocks.sessionRevision,
     getPushCleanupRegistrationIDs: () => [],
     connectWS: mocks.connectWS,
     reconnectWS: vi.fn(),
@@ -98,6 +99,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   container.remove();
   sessionStorage.clear();
   localStorage.clear();
@@ -208,6 +210,60 @@ test('keeps a deep link stable while a missing cached profile is recovered', asy
   });
   expect(`${window.location.pathname}${window.location.search}${window.location.hash}`)
     .toBe('/e/invite-1?source=email#accept');
+});
+
+test('bounds a stalled restore, preserves drafts and ignores a late rejection after retry', async () => {
+  vi.useFakeTimers();
+  sessionStorage.removeItem('oc_user');
+  const draftKey = `${COMPOSER_DRAFT_STORAGE_PREFIX}1`;
+  const draft = JSON.stringify({ inputDrafts: [['p2p_1_2', 'unsent draft']] });
+  sessionStorage.setItem(draftKey, draft);
+  let rejectFirst;
+  mocks.getMe.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+  await act(async () => { root.render(<TinodeWeb />); });
+  const { signal } = mocks.getMe.mock.calls[0][0];
+  expect(container.textContent).toContain('正在恢复登录状态');
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(signal.aborted).toBe(true);
+  expect(container.querySelector('[role="alert"]').textContent).toContain('连接超时');
+  expect(sessionStorage.getItem(draftKey)).toBe(draft);
+  expect(mocks.setToken).not.toHaveBeenCalled();
+
+  await act(async () => { container.querySelector('.cc-workspace-loading-retry').click(); });
+  expect(container.querySelector('[data-testid="agent-entry"]')).toBeTruthy();
+  await act(async () => { rejectFirst(Object.assign(new Error('late rejection'), { status: 401 })); });
+  expect(mocks.getMe).toHaveBeenCalledTimes(2);
+  expect(mocks.setToken).not.toHaveBeenCalled();
+  expect(JSON.parse(sessionStorage.getItem('oc_user')).uid).toBe(1);
+  expect(window.location.href).toContain('/e/invite-1?source=email#accept');
+});
+
+test('restores on reconnect after a service error and stops listening after success', async () => {
+  sessionStorage.removeItem('oc_user');
+  mocks.getMe.mockRejectedValueOnce(Object.assign(new Error('internal detail'), { status: 503 }));
+  await act(async () => { root.render(<TinodeWeb />); });
+  expect(container.querySelector('[role="alert"]').textContent).toContain('服务暂时不可用');
+  expect(container.textContent).not.toContain('internal detail');
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  expect(container.querySelector('[data-testid="agent-entry"]')).toBeTruthy();
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  expect(mocks.getMe).toHaveBeenCalledTimes(2);
+  expect(mocks.setToken).not.toHaveBeenCalled();
+});
+
+test('restarts recovery after a session revision change even if the token is unchanged', async () => {
+  sessionStorage.removeItem('oc_user');
+  let resolveFirst;
+  mocks.getMe.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
+  await act(async () => { root.render(<TinodeWeb />); });
+  const { signal } = mocks.getMe.mock.calls[0][0];
+  mocks.sessionRevision += 1;
+  await act(async () => { root.render(<TinodeWeb />); });
+  expect(signal.aborted).toBe(true);
+  await act(async () => { resolveFirst({ uid: 2, username: 'old' }); });
+  expect(mocks.getMe).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(sessionStorage.getItem('oc_user')).uid).toBe(1);
+  expect(container.querySelector('[data-testid="agent-entry"]')).toBeTruthy();
 });
 
 test('clears a missing-profile session only after the server rejects its token', async () => {

@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { useSessionOperations } from '../utils/session-operations';
+import { reviewAgentFriend, reviewKey } from '../utils/agent-friend-review';
+import React, { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api, onWSMessage, updateTopicSeq } from '../api';
 import t from '../i18n';
@@ -359,6 +361,7 @@ function AccountChatList({
   user,
   onlineUsers,
   compact = false,
+  unsentTopics,
   onManageGroup,
   onStartAgentTask,
   onNewTask,
@@ -378,6 +381,11 @@ function AccountChatList({
   const [pending, setPending] = useState([]);
   const [agents, setAgents] = useState([]);
   const [projects, setProjects] = useState([]);
+  const [projectStatus, setProjectStatus] = useState('loading');
+  const projectRead = useRef(0);
+  const projectWrite = useRef(false);
+  const [createdProject, setCreatedProject] = useState(null);
+  const [pinnedProjects, setPinnedProjects] = useState(false);
   const [search, setSearch] = useState('');
   const [deletingTopicId, setDeletingTopicId] = useState('');
   const [showCreateGroup, setShowCreateGroup] = useState(false);
@@ -398,8 +406,9 @@ function AccountChatList({
   const [mobileLinkGroup, setMobileLinkGroup] = useState(null);
   const [collaborationUpgradeTask, setCollaborationUpgradeTask] = useState(null);
   const [agentActionId, setAgentActionId] = useState('');
-  const [agentPendingRequests, setAgentPendingRequests] = useState([]);
-  const [agentReviewingKey, setAgentReviewingKey] = useState('');
+  const [receivedRequests, setAgentPendingRequests] = useState([]);
+  const operations = useSessionOperations();
+  const agentPendingRequests = receivedRequests.filter(request => !operations.get(reviewKey(request.agent_uid, request))?.reviewed);
   const [pinnedGroupIds, setPinnedGroupIds] = useState(() => loadPinnedGroupIds(user?.uid));
   const [pinnedHistoryIds, setPinnedHistoryIds] = useState(() => loadPinnedHistoryIds(user?.uid));
   const [hiddenHistoryIds, setHiddenHistoryIds] = useState(() => loadHiddenHistoryIds(user?.uid));
@@ -459,6 +468,28 @@ function AccountChatList({
   const projectsSectionRef = useRef(null);
   const conversationsSectionRef = useRef(null);
   const previousSidebarScrollTopRef = useRef(0);
+  const sidebarPosition = useRef(null);
+  const attachSidebarList = useCallback(node => {
+    // Capture before React removes the expanded list. An insertion while
+    // compact can change the offset of the task the user was reading.
+    const list = sidebarListRef.current;
+    if (!node && list) {
+      // Earlier siblings (the toolbar) can already have unmounted, making
+      // the list taller and clamping scrollTop at the end of long histories.
+      const clamped = list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+      const scrollTop = clamped ? Math.max(list.scrollTop, previousSidebarScrollTopRef.current) : list.scrollTop;
+      const top = list.getBoundingClientRect().top + scrollTop - list.scrollTop;
+      const row = Array.from(list.querySelectorAll('[data-history-topic]'))
+        .find(item => scrollTop > 0 && item.getBoundingClientRect().bottom > top);
+      sidebarPosition.current = {
+        uid: user?.uid,
+        scrollTop,
+        topic: row?.dataset.historyTopic,
+        offset: row && row.getBoundingClientRect().top - top,
+      };
+    }
+    sidebarListRef.current = node;
+  }, [user?.uid]);
 
   useEffect(() => {
     const openCloudManager = (event) => {
@@ -517,9 +548,9 @@ function AccountChatList({
   }, [user?.uid]);
 
   useLayoutEffect(() => {
-    scrollCollapsedRef.current = { contacts: false, projects: false };
-    setScrollCollapsed({ contacts: false, projects: false });
     if (compact) {
+      scrollCollapsedRef.current = { contacts: false, projects: false };
+      setScrollCollapsed({ contacts: false, projects: false });
       setHistorySelectionMode(false);
       setSelectedHistoryTopicIds(new Set());
       setShowBatchProjectActions(false);
@@ -527,10 +558,22 @@ function AccountChatList({
       setShowBatchProjectPicker(false);
       lastHistorySelectionTopicIdRef.current = '';
     }
-    previousSidebarScrollTopRef.current = 0;
+    const list = sidebarListRef.current;
+    const saved = sidebarPosition.current;
+    if (!compact && list && saved) {
+      sidebarPosition.current = null;
+      if (saved.uid === user?.uid) {
+        const row = saved.topic && Array.from(list.querySelectorAll('[data-history-topic]'))
+          .find(item => item.dataset.historyTopic === saved.topic);
+        list.scrollTop = row
+          ? list.scrollTop + row.getBoundingClientRect().top - list.getBoundingClientRect().top - saved.offset
+          : saved.scrollTop;
+      }
+    }
+    previousSidebarScrollTopRef.current = list?.scrollTop || 0;
     pendingSidebarScrollAnchorRef.current = null;
     pendingSidebarRevealRef.current = '';
-  }, [compact]);
+  }, [compact, user?.uid]);
 
   useLayoutEffect(() => {
     activeTopicRef.current = activeTopic;
@@ -670,6 +713,21 @@ function AccountChatList({
   }, []);
 
   const toggleCollapsed = (section) => {
+    const list = sidebarListRef.current;
+    if (list && section === 'projects') {
+      const deep = list.clientHeight > 0 && list.scrollTop > list.clientHeight / 2;
+      const expanding = scrollCollapsed.projects || collapsed.projects;
+      setPinnedProjects(expanding && deep);
+      const header = conversationsSectionRef.current?.getBoundingClientRect();
+      const row = Array.from(list.querySelectorAll('.cc-history-item'))
+        .find(item => item.getBoundingClientRect().bottom > (header?.bottom || 0));
+      if (row && (deep || pinnedProjects)) {
+        pendingSidebarScrollAnchorRef.current = {
+          row, top: row.getBoundingClientRect().top,
+          oldPanelHeight: list.querySelector('.cc-project-reveal')?.offsetHeight || 0,
+        };
+      }
+    }
     if (scrollCollapsed[section]) {
       pendingSidebarRevealRef.current = section;
       const nextScrollCollapsed = { ...scrollCollapsedRef.current, [section]: false };
@@ -702,7 +760,7 @@ function AccountChatList({
     });
   };
 
-  const togglePinnedTask = (chat) => {
+  const togglePinnedTask = useCallback((chat) => {
     const key = String(chat?.id || '').trim();
     if (!key) return;
     const isPinned = pinnedHistoryIds.has(key) || (chat?.isGroup && pinnedGroupIds.has(key));
@@ -721,7 +779,14 @@ function AccountChatList({
         return next;
       });
     }
-  };
+    setOpenChatMenuKey('');
+  }, [pinnedHistoryIds, pinnedGroupIds, user?.uid]);
+
+  const toggleTaskMenu = useCallback((menuKey, trigger) => {
+    setOpenFriendMenuId('');
+    if (menuKey) chatMenuTriggerRef.current = trigger;
+    setOpenChatMenuKey(menuKey);
+  }, []);
 
   const hideHistoryTask = (topicId) => {
     setHiddenHistoryIds((prev) => {
@@ -906,9 +971,23 @@ function AccountChatList({
     return result;
   };
 
-  const loadAll = async () => {
+  const loadProjects = async () => {
+    const id = ++projectRead.current;
+    setProjectStatus('loading');
     try {
-      const [resC, resF, resG, resP, resA, resProjects] = await Promise.all([
+      const response = await api.getProjects();
+      if (id !== projectRead.current) return;
+      setProjects(response.projects || []);
+      setProjectStatus('ready');
+    } catch {
+      if (id === projectRead.current) setProjectStatus('failed');
+    }
+  };
+
+  const loadAll = async () => {
+    void loadProjects();
+    try {
+      const [resC, resF, resG, resP, resA] = await Promise.all([
         requestConversations().then(applyConversations).catch((error) => {
           setConversationsLoaded(true);
           setConversationsError(true);
@@ -918,7 +997,6 @@ function AccountChatList({
         api.getGroups().catch(()=>({})),
         api.getPendingRequests().catch(()=>({})),
         api.getAgents().catch(()=>({})),
-        api.getProjects().catch(()=>({})),
       ]);
       const groups = resG.groups || [];
       const friends = resF.friends || [];
@@ -934,7 +1012,6 @@ function AccountChatList({
       setPending(resP.requests || []);
       const nextAgents = resA.agents || [];
       setAgents(nextAgents);
-      setProjects(resProjects.projects || []);
       await loadAgentPendingRequests(nextAgents);
     } catch (e) {
       console.error('Failed to load sidebar data:', e);
@@ -1177,20 +1254,17 @@ function AccountChatList({
       feedback.notify({ tone: 'error', title: '拒绝失败', message: err.message || '请稍后重试' });
     }
   };
-  const groupOwnerById = new Map(groups.map((group) => [String(group.id), String(group.owner_id)]));
+  const groupOwnerById = useMemo(
+    () => new Map(groups.map((group) => [String(group.id), String(group.owner_id)])),
+    [groups],
+  );
 
   const handleReviewAgentRequest = async (request, action) => {
     const agentId = request?.agent_uid;
     const fromUID = request?.from_user_id;
     if (!agentId || !fromUID) return;
-    const key = `${agentId}:${fromUID}`;
     try {
-      setAgentReviewingKey(key);
-      if (action === 'accept') {
-        await api.acceptAgentFriend(agentId, fromUID);
-      } else {
-        await api.rejectAgentFriend(agentId, fromUID);
-      }
+      if (!await reviewAgentFriend(agentId, request, action)) return;
       await loadAll();
       broadcastFriendSync();
       window.dispatchEvent(new Event('cc:data-changed'));
@@ -1200,8 +1274,6 @@ function AccountChatList({
       });
     } catch (err) {
       feedback.notify({ tone: 'error', title: '操作失败', message: err.message || '处理助手好友申请失败' });
-    } finally {
-      setAgentReviewingKey('');
     }
   };
 
@@ -1352,12 +1424,26 @@ function AccountChatList({
     const list = sidebarListRef.current;
     if (!list) return;
 
+    const anchor = pendingSidebarScrollAnchorRef.current;
+    if (anchor?.row?.isConnected) {
+      const height = list.querySelector('.cc-project-reveal')?.offsetHeight || 0;
+      list.style.setProperty('--cc-project-reveal-height', height + 'px');
+      list.scrollTop += anchor.row.getBoundingClientRect().top - anchor.top + anchor.oldPanelHeight - height;
+      previousSidebarScrollTopRef.current = list.scrollTop;
+      pendingSidebarRevealRef.current = '';
+      pendingSidebarScrollAnchorRef.current = null;
+      return;
+    }
+    if (projectsCollapsed || !pinnedProjects) list.style.removeProperty('--cc-project-reveal-height');
     const revealSection = pendingSidebarRevealRef.current;
     if (revealSection) {
-      // A sticky header's offsetTop can reflect its pinned position instead of
-      // its normal-flow position. Returning to the top guarantees that content
-      // restored above the viewport is immediately visible.
-      list.scrollTop = 0;
+      const first = list.querySelector(revealSection === 'projects'
+        ? '.cc-project-row, .cc-project-empty' : '.cc-contact-item, .cc-contacts-empty');
+      const header = revealSection === 'projects' ? projectsSectionRef.current : contactsSectionRef.current;
+      if (first && header) {
+        const offset = first.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
+        if (offset < 0) list.scrollTop = Math.max(0, list.scrollTop + offset);
+      }
       pendingSidebarRevealRef.current = '';
       pendingSidebarScrollAnchorRef.current = null;
       previousSidebarScrollTopRef.current = list.scrollTop;
@@ -1373,7 +1459,18 @@ function AccountChatList({
     list.scrollTop = Math.max(0, pendingAnchor.scrollTop + heightDelta);
     pendingSidebarScrollAnchorRef.current = null;
     previousSidebarScrollTopRef.current = list.scrollTop;
-  }, [contactsCollapsed, projectsCollapsed]);
+  }, [contactsCollapsed, projectsCollapsed, pinnedProjects]);
+
+  useLayoutEffect(() => {
+    const list = sidebarListRef.current;
+    const panel = list?.querySelector('.cc-project-reveal');
+    if (!panel || typeof ResizeObserver === 'undefined') return undefined;
+    const resize = new ResizeObserver(() => {
+      list.style.setProperty('--cc-project-reveal-height', panel.offsetHeight + 'px');
+    });
+    resize.observe(panel);
+    return () => resize.disconnect();
+  }, [pinnedProjects, projectsCollapsed, isSearching, compact]);
 
   useEffect(() => {
     const list = sidebarListRef.current;
@@ -1485,6 +1582,7 @@ function AccountChatList({
 
       if (
         contactsCollapsed
+        && !pinnedProjects
         && !projectsCollapsed
         && conversationsSection
         && projectsRect
@@ -1514,7 +1612,7 @@ function AccountChatList({
       evaluateSidebarScrollSections();
     };
     const onSidebarWheel = (event) => {
-      if (event.ctrlKey || event.metaKey) return;
+      if (event.ctrlKey || event.metaKey || event.target?.closest?.('.cc-project-reveal')) return;
 
       if (event.deltaY < 0 && list.scrollTop <= SIDEBAR_TOP_REVEAL_THRESHOLD) {
         clearAutoCollapseTimer();
@@ -1552,33 +1650,36 @@ function AccountChatList({
     openChatMenuKey,
     openFriendMenuId,
     openProjectMenuId,
+    pinnedProjects,
     projectsCollapsed,
     showContactActions,
   ]);
-  const recentChats = sortConversationsByRecent(chats);
-  const visibleRecentChats = recentChats.filter((chat) => (
+  // The full account history can be much larger than the rendered window.
+  // Changing focus, opening a menu or collapsing a section should not rebuild it.
+  const visibleRecentChats = useMemo(() => sortConversationsByRecent(chats).filter((chat) => (
     !isHistoryTask(chat) || chat.isGroup || !hiddenHistoryIds.has(String(chat.id))
-  ));
-  const filteredChats = visibleRecentChats.filter(c => c.name.toLowerCase().includes(lowerSearch));
-  const directChats = filteredChats.filter(c => !c.isGroup);
-  const mergedGroups = mergeGroupsWithConversations(groups, chats.filter(c => c.isGroup));
-  const filteredFriends = friends.filter(f => userSearchText(f).includes(lowerSearch));
-  const filteredGroups = mergedGroups.filter(g => g.name.toLowerCase().includes(lowerSearch));
-  const filteredAgents = agents.filter(a => userSearchText(a).includes(lowerSearch));
-  const pinnedTaskIds = new Set([...pinnedHistoryIds, ...pinnedGroupIds]);
-  const projectTasksById = visibleRecentChats.reduce((result, chat) => {
+  )), [chats, hiddenHistoryIds]);
+  const mergedGroups = useMemo(
+    () => mergeGroupsWithConversations(groups, chats.filter(chat => chat.isGroup)),
+    [groups, chats],
+  );
+  const pinnedTaskIds = useMemo(
+    () => new Set([...pinnedHistoryIds, ...pinnedGroupIds]),
+    [pinnedHistoryIds, pinnedGroupIds],
+  );
+  const projectTasksById = useMemo(() => visibleRecentChats.reduce((result, chat) => {
     const projectId = projectIdFor(chat);
     if (!isHistoryTask(chat) || !projectId) return result;
     const tasks = result.get(projectId) || [];
     tasks.push(chat);
     result.set(projectId, tasks);
     return result;
-  }, new Map());
-  const filteredProjects = projects.filter((project) => {
+  }, new Map()), [visibleRecentChats]);
+  const filteredProjects = useMemo(() => projects.filter((project) => {
     if (String(project.name || '').toLowerCase().includes(lowerSearch)) return true;
     return (projectTasksById.get(Number(project.id)) || []).some((chat) => chat.name.toLowerCase().includes(lowerSearch));
-  });
-  const projectTaskRowsById = new Map(filteredProjects.map((project) => {
+  }), [projects, lowerSearch, projectTasksById]);
+  const projectTaskRowsById = useMemo(() => new Map(filteredProjects.map((project) => {
     const projectId = Number(project.id);
     const projectNameMatches = String(project.name || '').toLowerCase().includes(lowerSearch);
     const projectTasks = sortConversationsWithPins(
@@ -1596,126 +1697,119 @@ function AccountChatList({
       tasks: previewOnly ? projectTasks.slice(0, PROJECT_TASK_PREVIEW_LIMIT) : projectTasks,
       hiddenTaskCount: previewOnly ? projectTasks.length - PROJECT_TASK_PREVIEW_LIMIT : 0,
     }];
-  }));
+  })), [filteredProjects, lowerSearch, projectTasksById, isSearching, pinnedTaskIds,
+    compact, revealedProjectIds, expandedProjectIds]);
 
-  const taskCandidates = [
-    ...filteredChats.filter((chat) => !chat.isGroup),
-    ...filteredGroups,
-  ];
-  const taskChats = sortConversationsWithPins(
-    taskCandidates.filter((chat) => (
-      isHistoryTask(chat)
-      && !projectIdFor(chat)
-      && (chat.isGroup || !hiddenHistoryIds.has(String(chat.id)))
-    )),
-    pinnedHistoryIds,
-  );
-  const friendChats = directChats.filter(c => !c.isBot);
-  const groupTaskIds = new Set(taskChats.filter((chat) => chat.isGroup).map((chat) => String(chat.id)));
-  const taskConversationIsPinned = (chat) => (
-    pinnedHistoryIds.has(String(chat.id))
-    || (groupTaskIds.has(String(chat.id)) && pinnedGroupIds.has(String(chat.id)))
-  );
-  const sortedConversationChats = taskChats
-    .sort((left, right) => {
-      const pinDifference = Number(taskConversationIsPinned(right)) - Number(taskConversationIsPinned(left));
-      return pinDifference || conversationRecentLess(left, right);
-    });
+  const selectableTaskChats = useMemo(() => sortConversationsByRecent([
+    ...visibleRecentChats.filter((chat) => !chat.isGroup && isHistoryTask(chat)),
+    ...mergedGroups.filter(isHistoryTask),
+  ]), [visibleRecentChats, mergedGroups]);
+  const compactChats = selectableTaskChats.slice(0, 12);
+  const { sortedConversationChats, availableProjectTasks } = useMemo(() => {
+    const available = selectableTaskChats.filter(chat => !projectIdFor(chat));
+    const matches = lowerSearch
+      ? available.filter(chat => chat.name.toLowerCase().includes(lowerSearch))
+      : available;
+    const pinnedGroups = new Set(matches.filter(chat => chat.isGroup && pinnedGroupIds.has(String(chat.id)))
+      .map(chat => String(chat.id)));
+    const pins = new Set([...pinnedHistoryIds, ...pinnedGroups]);
+    const sortedConversationChats = sortConversationsWithPins(matches, pins);
+    return {
+      sortedConversationChats,
+      availableProjectTasks: lowerSearch ? sortConversationsWithPins(available, pins) : sortedConversationChats,
+    };
+  }, [selectableTaskChats, lowerSearch, pinnedHistoryIds, pinnedGroupIds]);
   // Searching must reach every task, so it renders the whole list.
   const { visible: conversationChats, hiddenCount: hiddenConversationCount } = isSearching || compact
     ? { visible: sortedConversationChats, hiddenCount: 0 }
     : conversationChatWindow(sortedConversationChats, chatRenderLimit, activeTopic);
-  const availableProjectTasks = sortConversationsWithPins(
-    [
-      ...visibleRecentChats.filter((chat) => !chat.isGroup),
-      ...mergedGroups,
-    ].filter((chat) => (
-      isHistoryTask(chat)
-      && !projectIdFor(chat)
-      && (chat.isGroup || !hiddenHistoryIds.has(String(chat.id)))
-    )),
-    pinnedHistoryIds,
-  ).sort((left, right) => {
-    const pinDifference = Number(taskConversationIsPinned(right)) - Number(taskConversationIsPinned(left));
-    return pinDifference || conversationRecentLess(left, right);
-  });
-  const agentById = new Map();
-  agents.forEach((agent) => {
-    [agent?.id, agent?.uid].filter(Boolean).forEach((agentId) => {
-      agentById.set(String(agentId), agent);
-    });
-  });
-  const agentContactIds = new Set(agentById.keys());
-  const friendContactMap = new Map();
-  filteredFriends
-    .filter((friend) => {
-      const friendId = friend?.id || friend?.uid;
-      return !isBotContact(friend) && !agentContactIds.has(String(friendId || ''));
-    })
-    .forEach((friend) => {
-      const chat = friendToConversation(user.uid, friend);
-      friendContactMap.set(String(chat.friendId), { ...chat, contact: friend });
-    });
-  friendChats.forEach((chat) => {
-    const key = String(chat.friendId || '');
-    if (!key || agentContactIds.has(key)) return;
-    const existing = friendContactMap.get(key);
-    friendContactMap.set(key, { ...existing, ...chat, contact: existing?.contact || null });
-  });
-  const friendContacts = [...friendContactMap.values()];
-  const hasUnreadFriendMessages = friendContacts.some((chat) => unreadFriendTopicIds.has(chat.id));
-  const contactItems = [
-    ...friendContacts.map((chat) => ({ kind: 'friend', name: chat.name, recentMs: conversationSortTime(chat), pinned: false, item: chat })),
-    ...filteredAgents.map((agent) => ({
-      kind: 'agent',
-      name: agent.display_name || agent.username || '',
-      recentMs: latestAgentTaskTime(taskChats, agent),
-      pinned: false,
-      item: agent,
-    })),
-  ].sort((left, right) => (
-    Number(left.kind === 'agent') - Number(right.kind === 'agent')
-    || Number(right.pinned) - Number(left.pinned)
-    || (right.recentMs || 0) - (left.recentMs || 0)
-    || left.name.localeCompare(right.name, 'zh-CN')
-  ));
-  const hasSearchResults = conversationChats.length > 0 || contactItems.length > 0 || filteredProjects.length > 0;
-  const compactChats = sortConversationsByRecent([
-    ...visibleRecentChats.filter((chat) => !chat.isGroup),
-    ...mergedGroups,
-  ].filter((chat) => (
-    isHistoryTask(chat)
-    && (chat.isGroup || !hiddenHistoryIds.has(String(chat.id)))
-  ))).slice(0, 12);
-  const selectableTaskChats = sortConversationsByRecent([
-    ...visibleRecentChats.filter((chat) => !chat.isGroup && isHistoryTask(chat)),
-    ...mergedGroups.filter(isHistoryTask),
-  ]);
-  const selectableTaskById = new Map(selectableTaskChats.map((chat) => [String(chat.id), chat]));
-  const taskSelectionScopeById = new Map();
-  const addTaskSelectionScope = (chat) => {
-    const topicId = String(chat?.id || '').trim();
-    const selectable = selectableTaskById.get(topicId);
-    if (!topicId || !selectable) return;
-    taskSelectionScopeById.set(topicId, selectable);
-  };
-
-  if (isSearching) {
-    conversationChats.forEach(addTaskSelectionScope);
-    filteredProjects.forEach((project) => {
-      const projectNameMatches = String(project.name || '').toLowerCase().includes(lowerSearch);
-      (projectTasksById.get(Number(project.id)) || []).forEach((chat) => {
-        if (projectNameMatches || chat.name.toLowerCase().includes(lowerSearch)) {
-          addTaskSelectionScope(chat);
-        }
+  const agentById = useMemo(() => {
+    const byId = new Map();
+    agents.forEach((agent) => {
+      [agent?.id, agent?.uid].filter(Boolean).forEach((agentId) => {
+        byId.set(String(agentId), agent);
       });
     });
-  } else {
-    selectableTaskChats.forEach(addTaskSelectionScope);
-  }
+    return byId;
+  }, [agents]);
+  const { friendContacts, contactItems } = useMemo(() => {
+    const filteredFriends = friends.filter(f => userSearchText(f).includes(lowerSearch));
+    const filteredAgents = agents.filter(a => userSearchText(a).includes(lowerSearch));
+    const friendChats = visibleRecentChats.filter(chat => !chat.isGroup && !chat.isBot && chat.name.toLowerCase().includes(lowerSearch));
+    const friendContactMap = new Map();
+    filteredFriends
+      .filter((friend) => {
+        const friendId = friend?.id || friend?.uid;
+        return !isBotContact(friend) && !agentById.has(String(friendId || ''));
+      })
+      .forEach((friend) => {
+        const chat = friendToConversation(user?.uid, friend);
+        friendContactMap.set(String(chat.friendId), { ...chat, contact: friend });
+      });
+    friendChats.forEach((chat) => {
+      const key = String(chat.friendId || '');
+      if (!key || agentById.has(key)) return;
+      const existing = friendContactMap.get(key);
+      friendContactMap.set(key, { ...existing, ...chat, contact: existing?.contact || null });
+    });
+    const friendContacts = [...friendContactMap.values()];
+    const lastTaskByAgent = new Map();
+    for (const chat of sortedConversationChats) {
+      if (chat.isGroup || !chat.friendId) continue;
+      const key = String(chat.friendId);
+      lastTaskByAgent.set(key, Math.max(lastTaskByAgent.get(key) || 0, conversationSortTime(chat)));
+    }
+    const contactItems = [
+      ...friendContacts.map((chat) => ({ kind: 'friend', name: chat.name, recentMs: conversationSortTime(chat), pinned: false, item: chat })),
+      ...filteredAgents.map((agent) => ({
+        kind: 'agent',
+        name: agent.display_name || agent.username || '',
+        recentMs: lastTaskByAgent.get(String(agent.uid || agent.id || '')) || 0,
+        pinned: false,
+        item: agent,
+      })),
+    ].sort((left, right) => (
+      Number(left.kind === 'agent') - Number(right.kind === 'agent')
+      || Number(right.pinned) - Number(left.pinned)
+      || (right.recentMs || 0) - (left.recentMs || 0)
+      || left.name.localeCompare(right.name, 'zh-CN')
+    ));
+    return { friendContacts, contactItems };
+  }, [friends, agents, visibleRecentChats, lowerSearch, agentById, user?.uid, sortedConversationChats]);
+  const hasUnreadFriendMessages = friendContacts.some((chat) => unreadFriendTopicIds.has(chat.id));
+  const hasSearchResults = conversationChats.length > 0 || contactItems.length > 0 || filteredProjects.length > 0;
+  const selectableTaskById = useMemo(
+    () => new Map(selectableTaskChats.map((chat) => [String(chat.id), chat])),
+    [selectableTaskChats],
+  );
+  const taskSelectionScopeChats = useMemo(() => {
+    if (!historySelectionMode) return [];
+    const taskSelectionScopeById = new Map();
+    const addTaskSelectionScope = (chat) => {
+      const topicId = String(chat?.id || '').trim();
+      const selectable = selectableTaskById.get(topicId);
+      if (!topicId || !selectable) return;
+      taskSelectionScopeById.set(topicId, selectable);
+    };
 
-  const taskSelectionScopeChats = sortConversationsByRecent(Array.from(taskSelectionScopeById.values()));
-  const taskSelectionOrderChats = [
+    if (isSearching) {
+      sortedConversationChats.forEach(addTaskSelectionScope);
+      filteredProjects.forEach((project) => {
+        const projectNameMatches = String(project.name || '').toLowerCase().includes(lowerSearch);
+        (projectTasksById.get(Number(project.id)) || []).forEach((chat) => {
+          if (projectNameMatches || chat.name.toLowerCase().includes(lowerSearch)) {
+            addTaskSelectionScope(chat);
+          }
+        });
+      });
+    } else {
+      selectableTaskChats.forEach(addTaskSelectionScope);
+    }
+
+    return sortConversationsByRecent(Array.from(taskSelectionScopeById.values()));
+  }, [historySelectionMode, selectableTaskById, isSearching, sortedConversationChats, filteredProjects,
+    lowerSearch, projectTasksById, selectableTaskChats]);
+  const taskSelectionOrderChats = historySelectionMode ? [
     ...(isSearching || !collapsed.conversations ? conversationChats : []),
     ...(isSearching || !projectsCollapsed
       ? filteredProjects.flatMap((project) => {
@@ -1723,7 +1817,7 @@ function AccountChatList({
         return projectRows?.expanded ? projectRows.tasks : [];
       })
       : []),
-  ];
+  ] : [];
   const selectedHistoryTasks = Array.from(selectedHistoryTopicIds)
     .map((topicId) => selectableTaskById.get(String(topicId)))
     .filter(Boolean);
@@ -1961,6 +2055,8 @@ function AccountChatList({
   };
 
   const closeProjectDialog = () => {
+    if (projectWrite.current) return;
+    setCreatedProject(null);
     setProjectPickerTask(null);
     setShowCreateProject(false);
     setNewProjectName('');
@@ -2124,25 +2220,42 @@ function AccountChatList({
     }
   };
 
+  const submitProjectOnEnter = (event, submit) => {
+    if (event.key !== 'Enter' || event.repeat || event.nativeEvent?.isComposing
+      || event.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return;
+    event.preventDefault();
+    void submit();
+  };
+
   const handleCreateProject = async () => {
     const name = newProjectName.trim();
-    if (!name) return;
+    if (!name || projectWrite.current) return;
+    projectWrite.current = true;
     const pendingTask = projectPickerTask;
     setProjectActionTopicId(pendingTask?.id || 'create-project');
+    let project = createdProject;
     try {
-      const res = await api.createProject(name);
-      const project = res.project;
-      if (pendingTask && project?.id) {
+      if (!project) {
+        const res = await api.createProject(name);
+        project = res.project;
+        if (!project?.id) throw new Error('未收到项目编号，请先查看项目列表。');
+        projectRead.current += 1;
+        setProjectStatus('ready');
+        setProjects(previous => [project, ...previous.filter(item => item.id !== project.id)]);
+        if (pendingTask) setCreatedProject(project);
+      }
+      if (pendingTask) {
         await api.assignProjectTopic(project.id, pendingTask.id);
         expandProject(project.id);
       }
-      await loadAll();
+      projectWrite.current = false;
       closeProjectDialog();
       window.dispatchEvent(new Event('cc:data-changed'));
-      feedback.notify({ tone: 'success', message: `项目“${name}”已创建` });
+      feedback.notify({ tone: 'success', message: '项目“' + name + '”已创建' });
     } catch (err) {
-      feedback.notify({ tone: 'error', title: '创建项目失败', message: err.message || '请稍后重试' });
+      if (!project?.id) feedback.notify({ tone: 'error', title: '创建项目失败', message: err.message || '请稍后重试' });
     } finally {
+      projectWrite.current = false;
       setProjectActionTopicId('');
     }
   };
@@ -2162,7 +2275,8 @@ function AccountChatList({
   const handleRenameProject = async () => {
     const projectId = Number(editingProject?.id);
     const name = projectNameDraft.trim();
-    if (!projectId || !name) return;
+    if (!projectId || !name || name === editingProject.name?.trim() || projectWrite.current) return;
+    projectWrite.current = true;
     setProjectActionId(projectId);
     try {
       await api.renameProject(projectId, name);
@@ -2174,6 +2288,7 @@ function AccountChatList({
     } catch (err) {
       feedback.notify({ tone: 'error', title: '更改名称失败', message: err.message || '更改项目名称失败' });
     } finally {
+      projectWrite.current = false;
       setProjectActionId(null);
     }
   };
@@ -2635,6 +2750,7 @@ function AccountChatList({
         <>
           <span className="cc-chat-row-title">
             <span className="v3-chat-item-label">{chat.name}</span>
+            {unsentTopics?.has(chat.id) && <span className="cc-task-unsent">未发送</span>}
             {renderConversationMutedIndicator(chat)}
             {kindLabel && <span className={`cc-item-kind cc-item-kind-${kindLabel === '群聊' || kindLabel === '群组' ? 'group' : kindLabel === '单聊' ? 'direct' : 'agent'}`}>{kindLabel}</span>}
           </span>
@@ -2651,7 +2767,7 @@ function AccountChatList({
       <button
         type="button"
         className="cc-sidebar-row-main"
-        aria-label={`打开 ${chat.name}`}
+        aria-label={`打开 ${chat.name}${unsentTopics?.has(chat.id) ? '，有未发送内容' : ''}`}
         aria-current={activeTopic === chat.id ? 'page' : undefined}
         onClick={(event) => {
           event.stopPropagation();
@@ -2668,11 +2784,11 @@ function AccountChatList({
     return timestamp ? formatSidebarTime(timestamp, sidebarTimeNowMs) : chat.time || '';
   };
 
-  const taskStatusForDisplay = (chat) => (
-    pageVisible && activeTopic === chat.id && resolvedSidebarTaskStatus(chat)?.state === 'completed'
-      ? null
-      : visibleTaskStatus(resolvedSidebarTaskStatus(chat), dismissedTaskStatuses, chat.id)
-  );
+  const taskStatusForDisplay = (chat) => {
+    const status = resolvedSidebarTaskStatus(chat);
+    if (pageVisible && activeTopic === chat.id && status?.state === 'completed') return null;
+    return visibleTaskStatus(status, dismissedTaskStatuses, chat.id);
+  };
 
   const renderTaskSelectionControl = (chat) => {
     const selected = selectedHistoryTopicIds.has(String(chat.id));
@@ -2708,7 +2824,7 @@ function AccountChatList({
   const renderTaskLeading = (chat) => (
     historySelectionMode
       ? renderTaskSelectionControl(chat)
-      : renderTaskAgentIcon(chat, agentById, onlineUsers)
+      : <TaskAgentIcon chat={chat} agentById={agentById} onlineUsers={onlineUsers} />
   );
 
   const renderTaskControls = (chat, menuKey, { showPin = false, showTime = false } = {}) => {
@@ -2729,50 +2845,9 @@ function AccountChatList({
     }
     return (
       <>
-        <SidebarRowTrailing
-          actions={(
-            <>
-              {showPin && (
-                <button
-                  type="button"
-                  className="v3-chat-item-action v3-history-pin-trigger"
-                  title={isPinned ? '取消置顶任务' : '置顶任务'}
-                  aria-label={`${isPinned ? '取消置顶任务' : '置顶任务'} ${chat.name}`}
-                  aria-pressed={isPinned}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    togglePinnedTask(chat);
-                    setOpenChatMenuKey('');
-                  }}
-                >
-                  <Pin size={14} fill={isPinned ? 'currentColor' : 'none'} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="v3-chat-item-action v3-history-menu-trigger"
-                title="任务操作"
-                aria-label={`${chat.name} 更多操作`}
-                aria-haspopup="menu"
-                aria-expanded={openChatMenuKey === menuKey}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setOpenFriendMenuId('');
-                  if (openChatMenuKey === menuKey) {
-                    setOpenChatMenuKey('');
-                    return;
-                  }
-                  chatMenuTriggerRef.current = event.currentTarget;
-                  setOpenChatMenuKey(menuKey);
-                }}
-              >
-                <MoreHorizontal size={15} />
-              </button>
-            </>
-          )}
-        >
-          <TaskRowStatusIndicator status={visibleStatus} time={displayTime} showTime={showTime} />
-        </SidebarRowTrailing>
+        <TaskRowTrailing chat={chat} menuKey={menuKey} menuOpen={openChatMenuKey === menuKey}
+          isPinned={isPinned} showPin={showPin} showTime={showTime} status={visibleStatus} time={displayTime}
+          onPin={togglePinnedTask} onMenu={toggleTaskMenu} />
         {openChatMenuKey === menuKey && (
           <SidebarFloatingMenu
             anchorRef={chatMenuTriggerRef}
@@ -2858,7 +2933,6 @@ function AccountChatList({
 
   const renderConversationRow = (chat) => {
     const taskKind = conversationKind(chat);
-    const displayTime = displayTimeForChat(chat);
     if (taskKind === 'solo_agent' || taskKind === 'multi_agent') {
       const taskLabel = taskKind === 'multi_agent' ? '协作' : '';
       const menuKey = `task:${chat.id}`;
@@ -2869,6 +2943,7 @@ function AccountChatList({
           className={`cc-history-item cc-conversation-item${historySelectionMode ? ' is-selection-mode' : ''}${selected ? ' is-selected-for-batch' : ''}`}
           active={activeTopic === chat.id}
           data-conversation-kind="agent"
+          data-history-topic={chat.id}
           data-task-kind={taskKind === 'multi_agent' ? 'collaboration' : 'solo'}
           data-selected={historySelectionMode ? selected : undefined}
           {...historyTaskSelectionRowProps(chat, selected)}
@@ -2886,6 +2961,7 @@ function AccountChatList({
       );
     }
 
+    const displayTime = displayTimeForChat(chat);
     if (chat.isGroup && !chat.isAgentTask) {
       const canDelete = groupOwnerById.get(String(chat.groupId)) === String(user.uid);
       const isPinned = pinnedGroupIds.has(String(chat.id));
@@ -3039,7 +3115,7 @@ function AccountChatList({
         data-conversation-kind="agent"
         onClick={() => selectConversation(chat)}
       >
-        {renderConversationMain(chat, <>{renderTaskAgentIcon(chat, agentById, onlineUsers)}{renderTaskCopy(chat, null, '任务')}</>)}
+        {renderConversationMain(chat, <><TaskAgentIcon chat={chat} agentById={agentById} onlineUsers={onlineUsers} />{renderTaskCopy(chat, null, '任务')}</>)}
         {renderTaskControls(chat, menuKey, { showPin: true, showTime: true })}
       </SidebarItemRow>
     );
@@ -3329,18 +3405,18 @@ function AccountChatList({
         <div className="v3-agent-request-panel-title">新的助手好友申请</div>
         {agentPendingRequests.map((request) => {
           const key = `${request.agent_uid}:${request.from_user_id}`;
-          const isReviewing = agentReviewingKey === key;
+          const isReviewing = Boolean(operations.get(reviewKey(request.agent_uid, request))?.pending);
           return (
             <div key={`${key}:${request.created_at || ''}`} className="v3-agent-request-row">
               <div className="v3-agent-request-main">
                 <span className="v3-agent-request-name">{request.display_name || request.from_username || `用户 ${request.from_user_id}`}</span>
-                <span className="v3-agent-request-target">申请添加 {request.agent_name}</span>
+                <span className="v3-agent-request-target">UID {request.from_user_id} · 申请添加 {request.agent_name}</span>
               </div>
               <button
                 type="button"
                 className="v3-agent-request-action"
                 title="拒绝"
-                aria-label="拒绝助手好友申请"
+                aria-label={`拒绝助手好友申请，UID ${request.from_user_id}`}
                 disabled={isReviewing}
                 onClick={() => handleReviewAgentRequest(request, 'reject')}
               >
@@ -3350,7 +3426,7 @@ function AccountChatList({
                 type="button"
                 className="v3-agent-request-action primary"
                 title="通过"
-                aria-label="通过助手好友申请"
+                aria-label={`通过助手好友申请，UID ${request.from_user_id}`}
                 disabled={isReviewing}
                 onClick={() => handleReviewAgentRequest(request, 'accept')}
               >
@@ -3429,7 +3505,7 @@ function AccountChatList({
                     setCompactHistoryPanel(null);
                     selectConversation(chat);
                   }}
-                  aria-label={`打开任务：${chat.name}`}
+                  aria-label={`打开任务：${chat.name}${unsentTopics?.has(chat.id) ? '，有未发送内容' : ''}`}
                   aria-describedby={compactHistoryTooltip?.topicId === chat.id ? 'cc-compact-history-tooltip' : undefined}
                   onMouseEnter={(event) => showCompactHistoryTooltip(event, chat)}
                   onMouseLeave={() => setCompactHistoryTooltip(null)}
@@ -3437,6 +3513,7 @@ function AccountChatList({
                   onBlur={() => setCompactHistoryTooltip(null)}
                 >
                   <span className="cc-compact-history-label">{chat.name}</span>
+                  {unsentTopics?.has(chat.id) && <span className="cc-task-unsent">未发送</span>}
                   <CompactTaskStatusIndicator
                     status={taskStatusForDisplay(chat)}
                     className="cc-compact-history-status"
@@ -3471,7 +3548,18 @@ function AccountChatList({
       </div>}
 
       {!compact && <div
-        ref={sidebarListRef}
+        ref={attachSidebarList}
+        onKeyDown={event => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
+          if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+          const rows = Array.from(event.currentTarget.querySelectorAll('.cc-history-item > button.cc-sidebar-row-main'));
+          const index = rows.indexOf(event.target);
+          if (index < 0) return;
+          event.preventDefault();
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+            : index + (event.key === 'ArrowUp' ? -1 : 1);
+          rows[next]?.focus();
+        }}
         data-loading-region=""
         className={`v3-chat-list${historySelectionMode ? ' is-history-selection-mode' : ''}`}
       >
@@ -3514,7 +3602,7 @@ function AccountChatList({
             {hiddenConversationCount > 0 && (
               <button
                 type="button"
-                className="cc-project-task-more"
+                className="cc-conversation-more"
                 aria-label={`显示其余 ${hiddenConversationCount} 个任务`}
                 onClick={() => setChatRenderLimit((current) => current + SIDEBAR_CHAT_RENDER_STEP)}
               >
@@ -3651,8 +3739,15 @@ function AccountChatList({
             </button>
           )}
         />
+        <div className={pinnedProjects && !projectsCollapsed && !isSearching ? 'cc-project-reveal' : 'cc-project-contents'}>
+        {!projectsCollapsed && projectStatus === 'failed' && (
+          <div className="cc-sidebar-empty cc-project-empty cc-conversation-load-error" role="alert">
+            <span>项目加载失败</span><button type="button" onClick={loadProjects}>重试</button>
+          </div>
+        )}
         {(isSearching || !projectsCollapsed) && (filteredProjects.length === 0 && !isSearching ? (
-          <div className="cc-sidebar-empty cc-project-empty">暂无项目</div>
+          projectStatus === 'failed' ? null :
+            <div className="cc-sidebar-empty cc-project-empty" role="status">{projectStatus === 'loading' ? '正在读取项目…' : '暂无项目'}</div>
         ) : (
           filteredProjects.map((project) => {
             const projectId = Number(project.id);
@@ -3768,6 +3863,7 @@ function AccountChatList({
           })
         ))}
 
+        </div>
         {isSearching && !hasSearchResults && (
           <div className="cc-search-empty" style={{ padding: 40, textAlign: 'center', color: 'var(--v3-text-muted)', fontSize: '13px' }}>没有匹配结果</div>
         )}
@@ -4162,15 +4258,21 @@ function AccountChatList({
                 value={newProjectName}
                 maxLength={128}
                 onChange={(e) => setNewProjectName(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') handleCreateProject(); }}
+                readOnly={Boolean(createdProject || projectActionTopicId)}
+                onKeyDown={event => submitProjectOnEnter(event, handleCreateProject)}
                 placeholder="项目名称"
                 aria-label="项目名称"
               />
+              {createdProject && !projectActionTopicId && (
+                <div role="alert">项目已创建，任务还没移入。可以重试移入，或稍后在项目里添加。</div>
+              )}
               <div className="cc-new-task-actions">
                 <button
                   type="button"
                   className="oc-btn oc-btn-default"
                   onClick={() => {
+                    if (projectWrite.current) return;
+                    setCreatedProject(null);
                     if (projectPickerTask) {
                       setShowCreateProject(false);
                       setNewProjectName('');
@@ -4187,7 +4289,7 @@ function AccountChatList({
                   disabled={!newProjectName.trim() || Boolean(projectActionTopicId)}
                   onClick={handleCreateProject}
                 >
-                  创建
+                  {createdProject ? (projectActionTopicId ? '移入中…' : '重试移入') : '创建'}
                 </button>
               </div>
             </div>
@@ -4212,7 +4314,7 @@ function AccountChatList({
                 value={projectNameDraft}
                 maxLength={128}
                 onChange={(event) => setProjectNameDraft(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Enter') handleRenameProject(); }}
+                onKeyDown={event => submitProjectOnEnter(event, handleRenameProject)}
                 placeholder="项目名称"
                 aria-label="新的项目名称"
               />
@@ -4357,7 +4459,7 @@ function taskAgentOnlineSummary(chat, agentById, onlineUsers) {
   return { agentCount: agentIds.length, onlineCount, isOnline: onlineCount > 0 };
 }
 
-function renderTaskAgentIcon(chat, agentById, onlineUsers) {
+const TaskAgentIcon = React.memo(function TaskAgentIcon({ chat, agentById, onlineUsers }) {
   const status = taskAgentOnlineSummary(chat, agentById, onlineUsers);
   const stateLabel = status.isOnline ? '在线' : '离线';
   const detail = status.agentCount === 0
@@ -4373,7 +4475,49 @@ function renderTaskAgentIcon(chat, agentById, onlineUsers) {
       aria-label={`Agent 任务，${detail}`}
     />
   );
-}
+});
+
+const TaskRowTrailing = React.memo(function TaskRowTrailing({
+  chat, menuKey, menuOpen, isPinned, showPin, showTime, status, time, onPin, onMenu,
+}) {
+  return (
+    <SidebarRowTrailing actions={(
+      <>
+        {showPin && (
+          <button
+            type="button"
+            className="v3-chat-item-action v3-history-pin-trigger"
+            title={isPinned ? '取消置顶任务' : '置顶任务'}
+            aria-label={`${isPinned ? '取消置顶任务' : '置顶任务'} ${chat.name}`}
+            aria-pressed={isPinned}
+            onClick={(event) => {
+              event.stopPropagation();
+              onPin(chat);
+            }}
+          >
+            <Pin size={14} fill={isPinned ? 'currentColor' : 'none'} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="v3-chat-item-action v3-history-menu-trigger"
+          title="任务操作"
+          aria-label={`${chat.name} 更多操作`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={(event) => {
+            event.stopPropagation();
+            onMenu(menuOpen ? '' : menuKey, event.currentTarget);
+          }}
+        >
+          <MoreHorizontal size={15} />
+        </button>
+      </>
+    )}>
+      <TaskRowStatusIndicator status={status} time={time} showTime={showTime} />
+    </SidebarRowTrailing>
+  );
+});
 
 function isOwnedAgent(agent) {
   return agent?.is_owner === true || agent?.relation === 'owner';
@@ -4836,15 +4980,6 @@ function projectIdFor(chat) {
     if (Number.isFinite(projectId) && projectId > 0) return projectId;
   }
   return 0;
-}
-
-function latestAgentTaskTime(tasks, agent) {
-  const agentId = String(agent?.uid || agent?.id || '');
-  if (!agentId) return 0;
-  return (tasks || []).reduce((latest, chat) => {
-    if (chat.isGroup || String(chat.friendId || '') !== agentId) return latest;
-    return Math.max(latest, conversationSortTime(chat));
-  }, 0);
 }
 
 function sortConversationsWithPins(items, pinnedTopicIds) {

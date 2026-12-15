@@ -85,6 +85,44 @@ func (f *openBindingFixture) uploadScreenshot(t *testing.T, token, role string, 
 	return types.ContentBlock{Type: "image", Payload: map[string]interface{}{"url": upload.URL, "file_key": upload.FileKey, "name": upload.Name, "mime_type": upload.MimeType, "size": float64(upload.Size), "width": float64(width), "height": float64(height), "screenshot_role": role}}
 }
 
+func TestArtifactScreenshotReviewCropOnly(t *testing.T) {
+	f, _ := newAnnotationAccessFixture(t)
+	f.request(t, "POST", "/api/artifacts/annotation-access/board", f.token, map[string]any{"action": "grant", "viewer_uid": 8}, 200)
+	opened := f.request(t, "POST", "/api/artifacts/launch", f.otherActor, map[string]any{"app": "board", "annotation_review": true}, 200)
+	raw, _ := json.Marshal(opened["open_binding"])
+	var binding ArtifactOpenBinding
+	if err := json.Unmarshal(raw, &binding); err != nil {
+		t.Fatal(err)
+	}
+	payload := boundPayload(binding, "review-crop")
+	delete(payload, "reply_to")
+	for _, invalid := range []types.ContentBlock{
+		f.uploadScreenshot(t, f.otherActor, "full", 80, 60, false),
+		f.uploadScreenshot(t, f.token, "crop", 32, 24, false),
+	} {
+		payload["content_blocks"] = []types.ContentBlock{invalid}
+		f.request(t, "POST", "/api/artifacts/annotations", f.otherActor, payload, 400)
+	}
+	crop := f.uploadScreenshot(t, f.otherActor, "crop", 32, 24, false)
+	payload["content_blocks"] = []types.ContentBlock{{Type: "text", Text: "Update title"}, crop}
+	f.request(t, "POST", "/api/artifacts/annotations", f.otherActor, payload, 200)
+	if len(f.db.durable) != 1 || f.db.durable[0].TopicID != binding.TopicID {
+		t.Fatal("review was not delivered to its bound conversation")
+	}
+	images := 0
+	for _, block := range f.db.durable[0].ContentBlocks {
+		if block.Type == "image" {
+			images++
+			if block.Payload["screenshot_role"] != "crop" || block.Payload["file_key"] != crop.Payload["file_key"] {
+				t.Fatal("unexpected review screenshot")
+			}
+		}
+	}
+	if images != 1 {
+		t.Fatalf("expected a single crop, got %d screenshots", images)
+	}
+}
+
 func TestArtifactScreenshotOwnedUploadTwoImagesPersistDeliveryHistoryAndDedup(t *testing.T) {
 	f := newOpenBindingFixture(t)
 	binding := f.open(t, "p2p_7_9")

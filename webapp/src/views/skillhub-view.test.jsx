@@ -2314,6 +2314,24 @@ describe('SkillHubView', () => {
     expect(container.querySelector('.cc-skillhub-addition-notice')).toBeNull();
   });
 
+  it('moves the guided visit to the installed skill only after the save succeeds', async () => {
+    const step = vi.fn();
+    const save = deferred();
+    api.updateBotDefinitionSkills.mockReturnValueOnce(save.promise);
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} tourStep="add" onTourStep={step} />));
+    await openCatalogue();
+    await act(async () => Simulate.click(addButton(container)));
+    expect(step).not.toHaveBeenCalled();
+    await act(async () => save.resolve({
+      botId: '42', revision: 4, skills: [
+        { source: 'skillhub', skillId: 'tools/summarize', version: '2.0.0', contentHash: 'b'.repeat(64) },
+      ],
+    }));
+    expect(step.mock.calls).toEqual([['added']]);
+    expect(container.querySelector('#skillhub-added-tab').getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('.cc-skillhub-card h3')?.textContent).toBe('Summarize');
+  });
+
   it('persists successful additions and shows them first after returning to the overview', async () => {
     await act(async () => { root.render(<SkillHubView user={{ uid: 7 }} />); });
     await openCatalogue();
@@ -5372,6 +5390,46 @@ describe('SkillHubView', () => {
       botB.resolve({ revision: 8, skills: [] });
       await Promise.resolve();
     });
+  });
+
+  it('installs once when the device list resolves between the click and the version hash', async () => {
+    const detail = deferred();
+    const devices = deferred();
+    api.getDevices.mockReturnValueOnce(devices.promise);
+    api.searchSkillHubSkills.mockResolvedValueOnce({
+      skills: [{ id: 'tools/detail-required', name: 'Detail required' }, { id: 'tools/other', name: 'Other' }],
+    });
+    api.getSkillHubSkill.mockReturnValueOnce(detail.promise);
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
+    await openCatalogue();
+    const add = [...container.querySelectorAll('.cc-skillhub-card-actions button.primary')];
+    expect(add).toHaveLength(2);
+    await act(async () => add[0].click());
+    expect(add[1].disabled).toBe(true);
+    const id = api.getSkillHubSkill.mock.calls.at(-1)[0];
+    await act(async () => devices.resolve({ devices: [{
+      deviceId: 'desktop', runtimeRole: 'desktop', active: true, routeConnected: true, routable: true,
+      capabilities: ['skillhub.localWorkspace.get', 'skillhub.localWorkspace.pagination.v1', 'skillhub.localSkill.share',
+        'skillhub.localSkill.finalize', 'skillhub.localSkill.delete', 'skillhub.localBot.switch'],
+    }] }));
+    await act(async () => detail.resolve({
+      skill: { id, latestVersion: '1.0.0' },
+      versions: [{ id, version: '1.0.0', contentHash: 'e'.repeat(64) }],
+    }));
+    expect(api.getBotDefinitionSkills).toHaveBeenCalledTimes(1);
+    expect(api.updateBotDefinitionSkills).toHaveBeenCalledTimes(1);
+    expect(api.updateBotDefinitionSkills).toHaveBeenCalledWith('42', 3,
+      expect.arrayContaining([expect.objectContaining({ skillId: id })]));
+  });
+
+  it('distinguishes a roster outage from having no assistants and retries that roster', async () => {
+    api.getMyBots.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { status: 503 }));
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
+    expect(container.textContent).toContain('暂时无法读取助手列表');
+    expect(container.textContent).not.toMatch(/暂无可用助手|请先选择 Agent/);
+    await act(async () => container.querySelector('.cc-recovery-button').click());
+    expect(container.textContent).not.toContain('暂时无法读取助手列表');
+    expect(api.getMyBots).toHaveBeenCalledTimes(2);
   });
 
   it('ignores late Skill details after switching bots', async () => {

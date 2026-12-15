@@ -8,6 +8,7 @@ vi.mock('../api', () => ({
   api: {
     getAgents: vi.fn(),
     getConversations: vi.fn(),
+    getTopicFiles: vi.fn(),
     getCloudArtifacts: vi.fn(),
     listArtifactApps: vi.fn(),
   },
@@ -16,12 +17,11 @@ vi.mock('../api', () => ({
 
 test('combines account publications, assistant publications and older uploads by the current user', async () => {
   api.getConversations.mockResolvedValue({ conversations: [] });
-  api.getAgents.mockResolvedValue({ agents: [{ uid: 20 }, { uid: 30 }, { uid: 40 }] });
+  api.getAgents.mockResolvedValue({ agents: [{ uid: 20, relation: 'owner' }, { uid: 30, relation: 'friend' }, { uid: 40, relation: 'friend' }] });
   api.listArtifactApps.mockImplementation(async agentUid => {
     if (agentUid === '40') throw new Error('catalog unavailable');
     const catalogs = {
-      10: [{ id: 'direct', agent: '10' }],
-      20: [
+      10: [{ id: 'direct', agent: '10' },
         { id: 'historical', agent: '20', creator_uid: '0', can_manage: true, url: 'https://apps.example/historical/' },
         { id: 'other-user-owned-bot', agent: '20', creator_uid: 99, can_manage: true },
       ],
@@ -52,12 +52,60 @@ test('combines account publications, assistant publications and older uploads by
     await act(async () => { root.render(<WorkbenchApps />); });
     const apps = JSON.parse(container.textContent);
     expect(apps).toMatchObject({ loading: false, incomplete: true });
+    expect(api.listArtifactApps).toHaveBeenCalledWith('30', expect.objectContaining({ agentCatalog: true }));
+    expect(api.listArtifactApps.mock.calls.filter(([, options]) => !options.agentCatalog)).toHaveLength(1);
     expect(apps.items.map(item => item.id).sort()).toEqual([
       'app:direct', 'app:historical', 'app:user-created', 'upload:older',
     ]);
     expect(apps.items.find(item => item.id === 'app:historical').appId).toBe('historical');
     expect(apps.items.find(item => item.id === 'upload:older').url).toBe('https://apps.example/older/');
+    expect(apps.shared.map(item => item.appId).sort()).toEqual([
+      'other-user-owned-bot', 'other-user-shared-bot', 'unknown-shared-bot',
+    ]);
   } finally {
     await act(async () => { root.unmount(); });
+  }
+});
+
+test('loads the account once and reads additional files on demand, retaining the snapshot and retrying only failed topics', async () => {
+  vi.clearAllMocks();
+  api.getConversations.mockResolvedValue({ conversations: Array.from({ length: 36 }, (_, i) => ({ topic_id: 'topic' + i })) });
+  api.getAgents.mockResolvedValue({ agents: Array.from({ length: 12 }, (_, i) => ({ uid: i + 100, relation: 'owner' })) });
+  api.listArtifactApps.mockResolvedValue({ apps: Array.from({ length: 48 }, (_, i) => ({ id: 'app' + i, creator_uid: 70 })) });
+  api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
+  const page = topic => ({ files: [{ id: topic, name: topic }] });
+  api.getTopicFiles.mockImplementation(async topic => page(topic));
+  let result;
+  function Probe() { result = usePersonalHomeContent(70); return null; }
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe />));
+    expect(api.listArtifactApps).toHaveBeenCalledTimes(1);
+    expect(result.apps.items).toHaveLength(48);
+    expect(result.files.items).toHaveLength(12);
+    await act(async () => result.more());
+    await act(async () => result.more());
+    expect(result.files.items).toHaveLength(36);
+    expect(api.getTopicFiles).toHaveBeenCalledTimes(36);
+    expect(api.listArtifactApps).toHaveBeenCalledTimes(1);
+    let finish;
+    api.getTopicFiles.mockImplementation(async topic => {
+      if (topic === 'topic33') throw Object.assign(new Error('busy'), { status: 503 });
+      if (topic === 'topic0') return new Promise(resolve => { finish = resolve; });
+      return page(topic);
+    });
+    await act(async () => result.refresh());
+    expect(result.files.items).toHaveLength(36);
+    await act(async () => finish(page('topic0')));
+    expect(result.files.items).toHaveLength(36);
+    expect(result.files.incomplete).toBe(true);
+    api.getTopicFiles.mockClear().mockImplementation(async topic => page(topic));
+    await act(async () => result.retry());
+    expect(api.getTopicFiles.mock.calls.map(([topic]) => topic)).toEqual(['topic33']);
+    expect(result.files.incomplete).toBe(false);
+    expect(result.files.items).toHaveLength(36);
+    expect(api.listArtifactApps).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
   }
 });

@@ -21,6 +21,7 @@ import {
 } from '../artifact-context';
 import {
   artifactPreviewCoordinationID,
+  artifactViewerLoginURL,
   createArtifactPreviewChannel,
   createArtifactPreviewMessage,
   gatewayApplicationShareURL,
@@ -64,6 +65,7 @@ function gatewayAppOrigins(app) {
 
 function viewerErrorMessage(error) {
   const code = String(error?.code || error?.message || error || '');
+  if (code === 'artifact_viewer_login') return '请先登录，再重新验证这个应用的访问权限。';
   if (code.includes('artifact_not_found')) return '这个应用已经不存在或不可访问。';
   if (code.includes('artifact_viewer_forbidden')) {
     return '这个应用可能是私有的，或当前账号没有访问它的权限。';
@@ -117,13 +119,23 @@ export default function ArtifactFullscreenViewer({ location = window.location } 
     () => parseArtifactViewerLocation(location),
     [location.pathname, location.search],
   );
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => setAttempt(value => value + 1);
   if (params?.mode === 'gateway') {
-    return <GatewayApplicationViewer key={`${params.topicId}|${params.agentUid}|${params.artifactId}`} params={params} />;
+    return <GatewayApplicationViewer key={`${params.topicId}|${params.agentUid}|${params.artifactId}|${attempt}`} params={params} retry={retry} />;
   }
-  return <ArtifactFullscreenSession params={params} />;
+  return <ArtifactFullscreenSession key={`${location.search}|${attempt}`} params={params} retry={retry} />;
 }
 
-function GatewayApplicationViewer({ params }) {
+function ViewerRecovery({ error, params, retry }) {
+  return <>
+    {error === 'artifact_viewer_login' && <a href={artifactViewerLoginURL(params)}>登录后返回应用</a>}
+    {params && <button type="button" onClick={retry}>重试</button>}
+    <a href="/?view=apps">返回应用列表</a>
+  </>;
+}
+
+function GatewayApplicationViewer({ params, retry }) {
   const [loaded, setLoaded] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -199,7 +211,7 @@ function GatewayApplicationViewer({ params }) {
         const guest = await loadGuestApplication(params.artifactId, controller.signal);
         if (cancelled) return;
         if (guest) {
-          setLoaded(guest);
+          setLoaded({ ...guest, anonymous: status === 401, restricted: status === 403 });
           return;
         }
         // The guest catalogue is public and excludes private applications, so
@@ -207,7 +219,7 @@ function GatewayApplicationViewer({ params }) {
         // was instead of the generic failure, and do not retry the refused path.
         if (status === 403) setError('artifact_viewer_forbidden');
         else if (notFound) setError('artifact_viewer_unavailable');
-        else setError(String(e?.message || 'artifact_not_found'));
+        else setError('artifact_viewer_login');
         return;
       }
       setError(String(e?.message || 'artifact_not_found'));
@@ -225,24 +237,28 @@ function GatewayApplicationViewer({ params }) {
   if (loaded?.browseURL) return (
     <main className="artifact-fullscreen-viewer artifact-fullscreen-browse-only" aria-label="CatsCo 应用查看器">
       {loaded.guest && (
-        <p role="status">这是分享的应用，以访客方式浏览。登录后可以把它加入自己的会话。</p>
+        <p role="status">
+          {loaded.anonymous
+            ? <>正在以访客方式浏览公开应用。<a href={artifactViewerLoginURL(params)}>登录后返回应用</a></>
+            : <>{loaded.restricted ? '当前账号无权访问原会话' : '当前账号的目录中没有此应用'}，仅以访客方式浏览公开内容。<a href="/?view=apps">返回应用列表</a></>}
+        </p>
       )}
       <iframe className="artifact-fullscreen-viewer-frame" title={loaded.title} src={loaded.browseURL}
         sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads" referrerPolicy="no-referrer" />
     </main>
   );
-  if (loaded) return <ArtifactFullscreenSession params={loaded.params} gatewayFile={loaded.file} />;
+  if (loaded) return <ArtifactFullscreenSession params={loaded.params} gatewayFile={loaded.file} retry={retry} />;
   return (
     <main className="artifact-fullscreen-viewer" aria-label="CatsCo 应用查看器">
       <div className={`artifact-fullscreen-viewer-state${error ? ' is-error' : ''}`} role={error ? 'alert' : 'status'}>
         <strong>{error ? viewerErrorMessage(error) : '正在连接应用…'}</strong>
-        {error && <button type="button" onClick={() => window.location.reload()}>重试</button>}
+        {error && <ViewerRecovery error={error} params={params} retry={retry} />}
       </div>
     </main>
   );
 }
 
-function ArtifactFullscreenSession({ params, gatewayFile = null }) {
+function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
   const feedback = useFeedback();
   const independent = Boolean(gatewayFile);
   const identity = params ? {
@@ -530,14 +546,18 @@ function ArtifactFullscreenSession({ params, gatewayFile = null }) {
     let cancelled = false;
     setLoading(true);
     setError('');
-    api.getCloudArtifacts(identity.agentUid, 'active')
+    const controller = new AbortController();
+    api.getCloudArtifacts(identity.agentUid, 'active', { signal: controller.signal, timeoutMs: VIEWER_CATALOG_TIMEOUT_MS })
       .then((response) => {
         if (cancelled) return;
         const artifact = (Array.isArray(response?.artifacts) ? response.artifacts : [])
           .find((item) => String(item?.id || '') === identity.artifactId);
+        if (artifact?.agent_uid && Number(artifact.agent_uid) !== identity.agentUid) {
+          throw new Error('artifact_viewer_agent_mismatch');
+        }
         const latestVersion = Number(artifact?.publish_version || 0);
         if (!artifact) throw new Error('artifact_not_found');
-        if (latestVersion <= 0 || identity.displayedVersion > latestVersion) {
+        if (!Number.isSafeInteger(latestVersion) || latestVersion <= 0 || identity.displayedVersion > latestVersion) {
           throw new Error('artifact_viewer_version');
         }
         const exactURL = artifactURLForVersion(artifact.url, identity.displayedVersion);
@@ -555,13 +575,16 @@ function ArtifactFullscreenSession({ params, gatewayFile = null }) {
         setFile(previewFile);
       })
       .catch((loadError) => {
-        if (!cancelled) setError(String(loadError?.message || 'artifact_not_found'));
+        if (!cancelled) setError(loadError?.status === 401 ? 'artifact_viewer_login'
+          : loadError?.status === 403 ? 'artifact_viewer_forbidden'
+            : String(loadError?.message || 'artifact_viewer_network'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [gatewayFile, identityKey]);
 
@@ -604,7 +627,7 @@ function ArtifactFullscreenSession({ params, gatewayFile = null }) {
         suspendViewerSession();
         setToken(null);
         clearPersistedComposerDrafts();
-        setError('artifact_viewer_connection');
+        setError('artifact_viewer_login');
         return;
       }
       if (message?._type === 'ws_close' || message?._type === 'ws_connecting') {
@@ -741,6 +764,15 @@ function ArtifactFullscreenSession({ params, gatewayFile = null }) {
     }
   }, []);
 
+  // Keep listening for a late acknowledgement. A timed-out handoff must
+  // never mark this tab ready or take over the caller's session by itself.
+  const [stalled, setStalled] = useState(false);
+  useEffect(() => {
+    if (ready || released || error) { setStalled(false); return; }
+    const timer = window.setTimeout(() => setStalled(true), VIEWER_CATALOG_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [ready, released, error]);
+
   return (
     <main className="artifact-fullscreen-viewer" aria-label="CatsCo 应用查看器">
       {file && !released && (
@@ -754,21 +786,26 @@ function ArtifactFullscreenSession({ params, gatewayFile = null }) {
           onError={() => setError('artifact_viewer_connection')}
         />
       )}
-      {(loading || (file && !ready && !error && !released)) && (
+      {!released && !error && (loading || (file && !ready)) && (
         <div className="artifact-fullscreen-viewer-state" role="status">
           <span className="artifact-fullscreen-viewer-spinner" aria-hidden="true" />
-          <span>正在打开应用…</span>
+          {stalled ? <>
+            <strong>{loading ? '读取应用超时。' : !frameReady || !sessionReady ? '暂时无法建立应用连接。' : '等待原窗口确认超时，请从原会话重新打开。'}</strong>
+            <ViewerRecovery params={params} retry={retry} />
+          </> : <span>正在打开应用…</span>}
         </div>
       )}
       {error && (
         <div className="artifact-fullscreen-viewer-state is-error" role="alert">
           <strong>{viewerErrorMessage(error)}</strong>
+          <ViewerRecovery params={params} error={error} retry={retry} />
           <button type="button" onClick={() => window.close()}>关闭此页</button>
         </div>
       )}
       {released && (
         <div className="artifact-fullscreen-viewer-state" role="status">
           <strong>应用已经回到对话侧边栏。</strong>
+          <a href="/?view=apps">返回应用列表</a>
           <button type="button" onClick={() => window.close()}>关闭此页</button>
         </div>
       )}

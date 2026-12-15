@@ -100,6 +100,10 @@ export default function FileAnnotationEditor({
   const currentRef = useRef(null);
   currentRef.current = current;
   const [body, setBody] = useState('');
+  const [supplement, setSupplement] = useState('');
+  useLayoutEffect(() => {
+    if (!drafts.length) setSupplement('');
+  }, [drafts.length]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [capturing, setCapturing] = useState(false);
@@ -521,11 +525,17 @@ export default function FileAnnotationEditor({
     setSending(true);
     setError('');
     const queue = drafts.filter((draft) => !sentRef.current.has(draft.id));
+    const note = supplement.trim();
+    const comment = draft => note ? `${draft.body}\n\n本批补充说明：${note}` : draft.body;
     const sourceRevision = sourceRevisionRef.current;
     const isCurrentSource = () => mountedRef.current && sourceRevisionRef.current === sourceRevision;
     let attemptedBinding;
     try {
+      if (queue.some(draft => Array.from(comment(draft)).length > COMMENT_LIMIT)) {
+        throw new Error('单条批注与补充说明合计不能超过 2000 字，请缩短后发送。');
+      }
       for (const draft of queue) {
+        const messageBody = comment(draft);
         if (!isCurrentSource()) return;
         const binding = await openBinding();
         if (!isCurrentSource()) return;
@@ -543,12 +553,12 @@ export default function FileAnnotationEditor({
             if (blocks.length !== files.length) throw new Error('截图上传校验失败，请重试');
             draft.uploads = blocks;
           }
-          contentBlocks = [{ type: 'text', text: draft.body }, ...draft.uploads];
+          contentBlocks = [{ type: 'text', text: messageBody }, ...draft.uploads];
         }
         const fileAnnotations = normalizeFileAnnotations({
           contract_version: FILE_ANNOTATIONS_CONTRACT,
           source: binding.source,
-          annotations: [{ id: draft.id, kind: draft.kind, body: draft.body, target: draft.target }],
+          annotations: [{ id: draft.id, kind: draft.kind, body: messageBody, target: draft.target }],
         });
         if (!fileAnnotations) throw new Error('批注内容无效，请检查后重试');
         const envelope = {
@@ -556,7 +566,7 @@ export default function FileAnnotationEditor({
           file_annotations: fileAnnotations,
           ...(contentBlocks ? { content_blocks: contentBlocks } : {}),
         };
-        const key = JSON.stringify({ draft: draft.id, body: draft.body, target: draft.target, capture: Boolean(draft.capture) });
+        const key = JSON.stringify({ draft: draft.id, body: messageBody, target: draft.target, capture: Boolean(draft.capture) });
         const ids = clientIDsRef.current;
         if (!ids.has(key)) {
           if (ids.size >= 100) ids.delete(ids.keys().next().value);
@@ -602,7 +612,7 @@ export default function FileAnnotationEditor({
       sendLockRef.current = false;
       if (mountedRef.current) setSending(false);
     }
-  }, [api, drafts, onSent, openBinding, revokeBinding, visualKind]);
+  }, [api, drafts, onSent, openBinding, revokeBinding, supplement, visualKind]);
 
   // --- selection handlers -------------------------------------------------
 
@@ -899,6 +909,8 @@ export default function FileAnnotationEditor({
       sending,
       canSend: !current && !selecting && !sending,
       error,
+      supplement,
+      setSupplement,
       onSend: send,
       onEdit: openDraftForEditing,
       onRemove: removeDraft,
@@ -1119,6 +1131,9 @@ export default function FileAnnotationEditor({
         </div>)}
       </div>}
 
+      {!sendInChat && drafts.length > 0 && supplement.trim() && (
+        <p className="file-annotation-destination">本批补充说明：{supplement}</p>
+      )}
       {!sendInChat && drafts.length > 0 && !(compactSend && (current || selecting)) && <div className="file-annotation-send-bar">
         {compactSend && error && <p className="file-annotation-error" role="alert">{error}</p>}
         {!compactSend && <button type="button" className="file-annotation-clear" disabled={sending} onClick={clearDrafts}>清除全部</button>}

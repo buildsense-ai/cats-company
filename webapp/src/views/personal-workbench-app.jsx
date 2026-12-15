@@ -6,6 +6,18 @@ import PersonalHome from './personal-home';
 import { workbenchDefinition } from './personal-workbench-definition';
 
 const workbenchCustomizationEnabled = false;
+// Reuse the last confirmed definition while reopening. Never submit the
+// snapshot as a new default, or allow a write until its revision is verified.
+let lastSettings;
+if (typeof window !== 'undefined') {
+  window.addEventListener('cc:auth-changed', () => { lastSettings = undefined; });
+}
+
+function rememberSettings(uid, value) {
+  const app = normalizeApp(value);
+  lastSettings = { uid, auth: getAuthRevision(), definition: app.definition };
+  return app;
+}
 
 function normalizeApp(app) {
   if (!app?.id || !app.definition || !Number.isSafeInteger(app.revision) || app.revision < 1) {
@@ -60,7 +72,8 @@ export default function PersonalWorkbenchApp({ user, ...actions }) {
   const [initial] = useState(() => readInitialDefinition(user));
   const [loadingApp] = useState(() => ({
     id: `workbench-loading-${user.uid}`,
-    definition: initial,
+    definition: lastSettings && lastSettings.uid === user.uid && lastSettings.auth === getAuthRevision()
+      ? lastSettings.definition : initial,
     readOnly: true,
   }));
   const retry = () => setAttempt(value => value + 1);
@@ -78,7 +91,7 @@ export default function PersonalWorkbenchApp({ user, ...actions }) {
       throw error;
     }).then(result => {
       if (!isCurrent()) return;
-      setApp(normalizeApp(result?.app));
+      setApp(rememberSettings(user.uid, result?.app));
       if (attempt) notify('工作台设置已同步', { tone: 'success' });
     }).catch(async error => {
       if (!isCurrent()) return;
@@ -90,7 +103,7 @@ export default function PersonalWorkbenchApp({ user, ...actions }) {
           setError(access.error);
           return;
         }
-        if (import.meta.env.DEV && access.verified) {
+        if (import.meta.env.DEV && access.verified && loadingApp.definition === initial) {
           const localApp = readLocalPreview(user.uid) || {
             id: `workbench-local-${user.uid}`, definition: initial, revision: 1, localPreview: true,
           };
@@ -100,12 +113,12 @@ export default function PersonalWorkbenchApp({ user, ...actions }) {
         }
       }
       setApp(current => current || {
-        id: `workbench-read-only-${user.uid}`, definition: initial, readOnly: true,
+        id: `workbench-read-only-${user.uid}`, definition: loadingApp.definition, readOnly: true,
       });
       if (attempt) notify('暂时无法同步工作台设置', { tone: 'error' });
     }).finally(() => { if (isCurrent()) setOpening(false); });
     return () => controller.abort();
-  }, [attempt, initial, notify, user.uid]);
+  }, [attempt, initial, loadingApp, notify, user.uid]);
 
   async function save(definition, revision) {
     const token = getToken();
@@ -127,10 +140,10 @@ export default function PersonalWorkbenchApp({ user, ...actions }) {
     try {
       const result = await api.savePersonalWorkbench(app.id, { definition, revision });
       if (!isCurrentAuthSession(token, auth)) throw Error('登录状态已变化，请重新打开工作台。');
-      setApp(normalizeApp(result.app));
+      setApp(rememberSettings(user.uid, result.app));
     } catch (error) {
       if (error.status === 409 && error.data?.app?.id === app.id && isCurrentAuthSession(token, auth)) {
-        setApp(normalizeApp(error.data.app));
+        setApp(rememberSettings(user.uid, error.data.app));
       }
       throw error;
     }

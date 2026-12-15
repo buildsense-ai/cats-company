@@ -16,15 +16,6 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-process
   align-items: flex-start;
 }
 
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-process.is-finished > :is(.v3-working-toggle, .v3-working-status) {
-  order: -2;
-  margin-bottom: 8px;
-}
-
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-process.is-finished > :is(.v3-working-details-inline, .v3-working-plan) {
-  order: -1;
-}
-
 html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-working-process.is-running > :is(.v3-working-toggle, .v3-working-status) {
   box-sizing: border-box;
   justify-content: center;
@@ -161,17 +152,8 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message.is-peer
   margin-bottom: 0;
 }
 
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message-text .oc-markdown table {
-  border-color: rgba(112, 119, 139, 0.16);
-  background: transparent;
-}
-
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message-text .oc-markdown :is(th, td) {
-  border-color: rgba(112, 119, 139, 0.16);
-}
-
-html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message-text .oc-markdown th {
-  background: rgba(112, 119, 139, 0.07);
+html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message.is-peer .oc-table-scroll {
+  --oc-table-surface: #fcfcff;
 }
 
 html[data-theme="liquid"]:not([data-liquid-variant="green"]) .v3-message.is-peer .v3-message-footer {

@@ -1155,6 +1155,35 @@ describe('ChatMessage rich file rendering', () => {
     expect(onReply).toHaveBeenLastCalledWith('表格之外的补充说明。', '云准助手', expect.objectContaining({ end: expect.any(Number) }));
   });
 
+  it('keeps the selected text and offsets on a persisted group reply', async () => {
+    const onLocateReply = vi.fn();
+    const excerpt = { start: 3, end: 6, match: '方案乙' };
+    const message = { id: 11, from_uid: 2, reply_to: 10, content: '选这个', metadata: { reply_excerpt: excerpt } };
+    const original = { id: 10, seq_id: 10, content: '方案甲\n\n  方案乙\n\n方案丙' };
+    await act(async () => root.render(<ChatMessage isGroup message={message} replyMessage={original} onLocateReply={onLocateReply} />));
+    const quote = container.querySelector('.v3-inline-reply');
+    expect(quote.textContent).toBe('方案乙');
+    await act(async () => Simulate.click(quote));
+    expect(onLocateReply).toHaveBeenCalledWith(10, excerpt, 10);
+  });
+
+  it('never displays an unverified reply excerpt and rejects a mismatch after loading the original', async () => {
+    const onLocateReply = vi.fn();
+    const excerpt = { start: 3, end: 6, match: '伪造句' };
+    const message = { id: 11, reply_to: 10, content: '选这个', metadata: { reply_excerpt: excerpt } };
+    const original = { id: 10, seq_id: 10, content: '方案甲方案乙方案丙' };
+    await act(async () => root.render(<ChatMessage isGroup message={message} onLocateReply={onLocateReply} />));
+    const quote = container.querySelector('.v3-inline-reply');
+    expect(quote.textContent).toBe('查看引用的原消息');
+    await act(async () => Simulate.click(quote));
+    expect(onLocateReply).toHaveBeenLastCalledWith(10, excerpt, 10);
+    await act(async () => root.render(<ChatMessage isGroup message={message} replyMessage={original} onLocateReply={onLocateReply} />));
+    expect(quote.textContent).toBe(original.content);
+    expect(quote.title).toBe(original.content);
+    await act(async () => Simulate.click(quote));
+    expect(onLocateReply).toHaveBeenLastCalledWith(10, null, 10);
+  });
+
   it('opens the source of a historical attachment quote and retains it on edit and resend', async () => {
     const onLocateReply = vi.fn();
     const onEdit = vi.fn();
@@ -1171,6 +1200,23 @@ describe('ChatMessage rich file rendering', () => {
     expect(onEdit).toHaveBeenCalledWith(message, {
       id: 20, anchorId: 12, author: '助手', excerpt: '[文件] 报告.pdf',
     });
+  });
+
+  it('does not inspect the application catalogue for history without links', async () => {
+    const readURL = vi.fn(() => 'https://example.test/app/');
+    const artifact = { get url() { return readURL(); } };
+    await act(async () => root.render(<ChatMessage
+      message={{ id: 1, content: '历史消息里没有链接。' }}
+      knownArtifacts={[artifact]} />));
+    expect(container.textContent).toContain('历史消息里没有链接。');
+    expect(readURL).not.toHaveBeenCalled();
+  });
+
+  it.each(['2026-06-09T07:08:00Z', 'bad timestamp'])('preserves the local time label for %s', async (created_at) => {
+    await act(async () => root.render(<ChatMessage message={{ id: 1, content: '记录', created_at }} />));
+    expect(container.querySelector('time.v3-msg-time')?.textContent).toBe(
+      new Date(created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    );
   });
 
   it('renders message actions at the lower left and time at the lower right', async () => {
@@ -1909,8 +1955,9 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelector('.v3-working-plan')?.classList.contains('is-after-details')).toBe(false);
     expect(container.querySelector('.v3-working-hint')).toBeNull();
 
+    const processToggle = container.querySelector('.v3-working-toggle');
     await act(async () => {
-      Simulate.click(container.querySelector('.v3-working-toggle'));
+      Simulate.click(processToggle);
       await Promise.resolve();
     });
 
@@ -1918,7 +1965,8 @@ describe('ChatMessage rich file rendering', () => {
     const persistentPlan = container.querySelector('.v3-working-plan');
     const inlineDetails = container.querySelector('.v3-working-details-inline');
     expect(inlineDetails).not.toBeNull();
-    expect(inlineDetails?.parentElement).toBe(container.querySelector('.v3-working-process'));
+    expect(inlineDetails?.parentElement).toBe(processToggle.closest('.cc-execution-disclosure'));
+    expect(processToggle.compareDocumentPosition(inlineDetails) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(inlineDetails?.compareDocumentPosition(persistentPlan) & Node.DOCUMENT_POSITION_FOLLOWING)
       .toBeTruthy();
     expect(persistentPlan?.classList.contains('is-after-details')).toBe(true);
@@ -2015,7 +2063,7 @@ describe('ChatMessage rich file rendering', () => {
     const workingSteps = inlineDetails?.querySelector('.v3-working-steps');
     expect(resultToggle).not.toBeNull();
     expect(workingSteps).not.toBeNull();
-    expect(inlineDetails?.parentElement).toBe(container.querySelector('.v3-working-process'));
+    expect(inlineDetails?.parentElement).toBe(processToggle.closest('.cc-execution-disclosure'));
     expect(inlineDetails?.id).toBe(processToggle.getAttribute('aria-controls'));
     expect(resultToggle.getAttribute('aria-expanded')).toBe('false');
     expect(inlineDetails?.querySelector('.v3-wpi-tool-result')).toBeNull();
@@ -2121,6 +2169,8 @@ describe('ChatMessage rich file rendering', () => {
     expect(conversation.textContent).not.toContain('raw result payload');
     expect(container.querySelector('.v3-working-details-inline')).toBeNull();
     await act(async () => { Simulate.click(container.querySelector('.v3-working-toggle')); });
+    const details = container.querySelector('.v3-working-details-inline');
+    expect(details.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.querySelector('.v3-wpi-tool-name')?.textContent).toBe('apply_fields');
     expect(container.querySelector('.v3-wpi-narrative.is-thinking')?.textContent).toContain('Internal reasoning');
     expect(container.querySelectorAll('.cc-process-message')).toHaveLength(2);

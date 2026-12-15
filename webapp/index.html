@@ -10,7 +10,17 @@
   <title>CatsCo</title>
 </head>
 <body>
-  <div id="root"></div>
+  <style>
+    #boot-recovery { display: grid; min-height: 90vh; place-content: center; text-align: center; font: 15px system-ui; color: #aaa; visibility: hidden; animation: show-recovery 0s 6s forwards; }
+    #boot-recovery a { color: inherit; padding: 8px; }
+    @keyframes show-recovery { to { visibility: visible; } }
+  </style>
+  <div id="root">
+    <div id="boot-recovery" role="status">
+      <p>CatsCo 加载时间较长，请检查网络或重试。</p>
+      <a href="">重新加载</a>
+    </div>
+  </div>
   <script type="module" src="/src/index.jsx"></script>
 </body>
 </html>

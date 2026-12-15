@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { exportRuntime } from './export-gateway-annotation-runtime.mjs';
 
@@ -62,7 +63,7 @@ test('check detects renderer and license drift without silently replacing vendor
 test('real CLI accepts export/check and rejects missing/unknown flags', async () => {
   await fixture(async (outDir) => {
     const script = new URL('./export-gateway-annotation-runtime.mjs', import.meta.url);
-    const run = (...args) => spawnSync(process.execPath, [script.pathname, ...args], { encoding: 'utf8' });
+    const run = (...args) => spawnSync(process.execPath, [fileURLToPath(script), ...args], { encoding: 'utf8' });
     const result = run('--out-dir', outDir);
     assert.equal(result.status, 0, result.stderr);
     const { sha256 } = JSON.parse(result.stdout);

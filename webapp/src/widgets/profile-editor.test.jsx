@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Simulate } from 'react-dom/test-utils';
 
 vi.mock('../api', () => ({
+  resolveMediaURL: url => url,
   api: {
     updateMe: vi.fn(),
     uploadFile: vi.fn(),
@@ -12,6 +13,7 @@ vi.mock('../api', () => ({
 }));
 
 import ProfileEditor from './profile-editor';
+import UserReferralsPanel from './user-referrals-panel';
 import { api } from '../api';
 
 describe('ProfileEditor settings', () => {
@@ -21,6 +23,7 @@ describe('ProfileEditor settings', () => {
   beforeEach(() => {
     global.IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.clear();
+    window.dispatchEvent(new Event('cc:auth-changed'));
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -49,6 +52,56 @@ describe('ProfileEditor settings', () => {
 
   const findButton = (text, scope = container) => [...scope.querySelectorAll('button')]
     .find((button) => button.textContent === text);
+
+  it('blocks stale link copies and recovers a created code after a failed response', async () => {
+    let fail;
+    const response = codes => ({ limit: 12, can_invite: true, codes: codes.map(code => ({ code, redeemed: false })) });
+    api.getUserReferrals.mockResolvedValueOnce(response(['old'])).mockResolvedValueOnce(response(['old', 'new']));
+    api.createUserReferralCode.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await act(async () => root.render(<UserReferralsPanel shareFirst />));
+    await act(async () => container.querySelector('.oc-referrals-link-refresh').click());
+    expect(container.querySelector('.oc-referrals-share-row .oc-btn').disabled).toBe(true);
+    expect(container.querySelector('#referrals-current-link').value).toBe('');
+    await act(async () => fail({ status: 500 }));
+    expect(container.querySelector('#referrals-current-link').value).toContain('new');
+    expect(api.createUserReferralCode).toHaveBeenCalledTimes(1);
+    await act(async () => container.querySelector('#referrals-section-history').click());
+    await act(async () => container.querySelector('#referrals-section-rules').click());
+    expect(container.querySelector('#referrals-content-history').hidden).toBe(true);
+    expect(container.querySelector('#referrals-content-rules').hidden).toBe(false);
+  });
+
+  it('submits only the latest avatar when responses arrive out of order', async () => {
+    let finish;
+    api.uploadFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ url: 'new-avatar' });
+    await renderEditor();
+    const pick = name => act(async () => Simulate.change(container.querySelector('input[type="file"]'),
+      { target: { files: [new File(['data'], name, { type: 'image/png' })] } }));
+    const save = container.querySelector('.oc-profile-editor-actions .oc-btn-primary');
+    await pick('first.png');
+    expect(save.disabled).toBe(true);
+    await pick('second.png');
+    await act(async () => finish({ url: 'old-avatar' }));
+    await act(async () => save.click());
+    expect(api.updateMe).toHaveBeenCalledWith('Bruce', 'new-avatar');
+  });
+
+  it('moves focus with theme arrows and returns to the password after an unsuccessful unlock', async () => {
+    const onThemeChange = vi.fn();
+    await renderEditor({ onThemeChange, onUnlockLiquidTheme: vi.fn().mockRejectedValue(new Error('invalid')) });
+    const radios = container.querySelectorAll('[role="radio"]');
+    expect([...radios].filter(radio => radio.tabIndex === 0)).toHaveLength(1);
+    await act(async () => Simulate.keyDown(radios[0], { key: 'ArrowDown' }));
+    expect(onThemeChange).toHaveBeenCalledWith('dark');
+    expect(document.activeElement).toBe(radios[1]);
+    await act(async () => Simulate.keyDown(radios[1], { key: 'ArrowDown' }));
+    const input = container.querySelector('[aria-label="液态主题密码"]');
+    await act(async () => Simulate.change(input, { target: { value: 'invalid' } }));
+    await act(async () => Simulate.submit(input.form));
+    expect(document.activeElement).toBe(input);
+    expect(radios[2].getAttribute('aria-checked')).toBe('false');
+  });
 
   it('starts at the heading and keeps both Tab directions inside the dialog', async () => {
     await renderEditor();

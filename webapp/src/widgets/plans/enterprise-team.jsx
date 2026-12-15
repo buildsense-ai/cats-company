@@ -11,14 +11,16 @@ const benefits = [
   [ShieldCheck, '团队权限管理', '管理成员权限与团队资源的访问范围'],
 ];
 
-export default function EnterpriseTeam({ onSelectPlan, plan = teamPlanOffer }) {
+export default function EnterpriseTeam({ onSelectPlan, plan = teamPlanOffer, paymentChannel = 'preview' }) {
   return <section className="enterprise-team" aria-labelledby="enterprise-team-title">
     <div className="enterprise-team-offer">
       <span className="enterprise-team-eyebrow">CATSCO TEAM</span>
       <h3 id="enterprise-team-title">团队版</h3>
       <p>适合团队共同使用与管理 AI 员工。</p>
       <div className="enterprise-team-price"><span>{plan.currency === 'USD' ? '$' : '¥'}</span><strong>{(Number(plan.price_fen) / 100).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}</strong><small>{Number(plan.duration_days || 30) === 30 ? '/ 月' : `/ ${plan.duration_days}天`}</small></div>
-      <button type="button" onClick={() => onSelectPlan(plan)}>获取 CatsCo 团队版</button>
+      <button type="button" disabled={plan.catalogUnavailable || !paymentChannel} onClick={() => onSelectPlan(plan)}>
+        {plan.catalogUnavailable ? '暂未开放购买' : !paymentChannel ? '暂无可用支付通道' : '获取 CatsCo 团队版'}
+      </button>
       <dl className="enterprise-team-allowances">
         <div><dt><Users size={16} aria-hidden="true" />团队成员</dt><dd>最多 10 人</dd></div>
         <div><dt><Cpu size={16} aria-hidden="true" />Token 额度</dt><dd>最高 30 亿 <span>Token</span></dd></div>

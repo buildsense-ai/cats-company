@@ -31,6 +31,7 @@ import EnterpriseTeam from './plans/enterprise-team';
 import CatsCoPlansModal from './plans/catsco-plans-modal';
 import { personalPlanOffers, planPresentationOverrides, resolvePlanOffers, salePlansForOffers, teamPlanOffer } from './plans/plan-offers';
 import { creditPlanOffers } from './plans/credit-plan-offers';
+import { enterpriseContactUrl } from './plans/enterprise-contact';
 import EnterpriseServices from './plans/enterprise-services';
 
 // Keep regression coverage for existing Token contracts and their live order
@@ -156,7 +157,65 @@ describe('RelayAccessModal commercial rollout', () => {
     }
   });
 
-  it('shows a loading state until entitlements and orders arrive without flashing the disabled fallback', async () => {
+  it.each([
+    ['app.catsco.cn', '', 'www.catsco.cn'],
+    ['app.catsco.cc', '', 'www.catsco.cc'],
+    ['test.invalid', 'https://public.example', 'public.example'],
+    ['test.invalid', 'bad', 'www.catsco.cn'],
+  ])('routes %s enterprise enquiries to the public origin', (host, override, expected) => {
+    expect(enterpriseContactUrl(host, override)).toBe('https://' + expected + '/contact?topic=enterprise&service=business-start&source=pricing');
+  });
+
+  it('queries orders independently of slow config and retries a failed order list', async () => {
+    api.getRelayConfig.mockReturnValueOnce(new Promise(() => {}));
+    api.getCommercialOrders.mockRejectedValueOnce(new Error('offline'));
+    await renderModal();
+    await act(async () => container.querySelector('#relay-access-orders-tab').click());
+    expect(container.textContent).not.toContain('暂无订单记录');
+    await clickButton('重新读取订单');
+    expect(api.getCommercialOrders).toHaveBeenCalledTimes(2);
+    expect(api.getRelayConfig).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('暂无订单记录');
+  });
+
+  it('disables checkout without a payment channel and consumes the initial plan only once', async () => {
+    api.getCommercialCatalog.mockResolvedValue({ enabled: true, channels: [], plans: [{ ...personalPlanOffers[1], id: 82 }] });
+    await renderModal({ initialPlanSlug: 'personal' });
+    expect(findButton('确认购买').disabled).toBe(true);
+    expect(container.textContent).toContain('暂无可用支付通道');
+    await clickButton('返回');
+    expect(container.querySelector('.relay-access-purchase-confirm')).toBeNull();
+    expect(api.createCommercialOrder).not.toHaveBeenCalled();
+  });
+
+  it('does not reopen a pricing link after Escape, but accepts a new explicit selection', async () => {
+    api.getCommercialCatalog.mockResolvedValue({ enabled: true, channels: [{ id: 'test' }], plans: [{ ...personalPlanOffers[1], id: 82 }] });
+    await renderIntegratedPlans({ initialPlanSlug: personalPlanOffers[1].slug });
+    const purchase = container.querySelector('.relay-access-purchase-confirm');
+    await act(async () => purchase.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(container.querySelector('.relay-access-purchase-confirm')).toBeNull();
+    await openPlanChooser();
+    await clickButton('获取 CatsCo 个人版');
+    expect(findButton('确认购买').disabled).toBe(false);
+  });
+
+  it('keeps polling paid topups and distinguishes credit from plan fulfillment', async () => {
+    vi.useFakeTimers();
+    try {
+      const paid = { order_no: 'topup', kind: 'credit_topup', plan_name: '充值 5000 点', status: 'paid', amount_fen: 5000 };
+      api.getCommercialOrders.mockResolvedValueOnce({ orders: [paid] })
+        .mockResolvedValueOnce({ order: paid }).mockResolvedValueOnce({ order: { ...paid, status: 'fulfilled' } });
+      await renderModal();
+      expect(container.textContent).toContain('充值点数正在到账');
+      await act(async () => vi.advanceTimersByTimeAsync(2600));
+      expect(container.textContent).toContain('充值点数已入账');
+      expect(container.textContent).not.toContain('套餐已生效');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the orders tab usable while entitlements and orders load independently', async () => {
     let finishCommercial;
     let finishOrders;
     api.getRelayCommercial.mockReturnValue(new Promise(resolve => { finishCommercial = resolve; }));
@@ -166,12 +225,12 @@ describe('RelayAccessModal commercial rollout', () => {
     expect(container.textContent).toContain('正在读取套餐与权益');
     expect(container.textContent).not.toContain('内部测试');
     expect(container.textContent).not.toContain('未开放');
-    expect(container.querySelector('.relay-access-billing-tabs')).toBeNull();
+    expect(container.querySelector('.relay-access-billing-tabs')).not.toBeNull();
     await act(async () => {
       finishCommercial({ enabled: true, enforce_enabled: true, summary: { entitlements: [{ id: 1, plan_name: '示例套餐', state: 'active' }] } });
       await Promise.resolve();
     });
-    expect(container.querySelector('.relay-access-billing-tabs')).toBeNull();
+    expect(container.querySelector('.relay-access-billing-tabs')).not.toBeNull();
     await act(async () => {
       finishOrders({ orders: [{ order_no: 'LOADING-TEST', plan_name: '示例套餐', status: 'fulfilled', amount_fen: 5900 }] });
       await Promise.resolve();
@@ -286,8 +345,7 @@ describe('RelayAccessModal commercial rollout', () => {
     expect(chooser.querySelectorAll('.recommended')).toHaveLength(1);
     expect(chooser.querySelectorAll('.relay-access-plan-footnote')).toHaveLength(0);
     await act(async () => chooser.querySelectorAll('button')[1].click());
-    expect(container.querySelector('.relay-access-purchase-confirm').textContent).toContain('按自然月对日计算');
-    expect(container.querySelector('.relay-access-purchase-confirm').textContent).not.toContain('15 天');
+    expect(container.querySelector('.relay-access-purchase-confirm')).toBeNull();
     expect(findButton('暂未开放购买').disabled).toBe(true);
     expect(api.createCommercialOrder).not.toHaveBeenCalled();
     expect(creditPlanOffers.every(plan => !personalPlanOffers.some(old => old.slug === plan.slug))).toBe(true);
@@ -459,8 +517,7 @@ describe('RelayAccessModal commercial rollout', () => {
     expect(container.textContent).toContain('Business Start · 企业落地服务');
     expect(container.querySelector('.enterprise-team')).toBeNull();
     await clickButton('团队');
-    await clickButton('获取 CatsCo 团队版');
-    expect(container.querySelector('.relay-access-purchase-confirm').textContent).toContain('¥599');
+    expect(container.querySelector('.relay-access-purchase-confirm')).toBeNull();
     expect(findButton('暂未开放购买').disabled).toBe(true);
     expect(api.getRelayCommercial).toHaveBeenCalled();
     expect(api.getCommercialOrders).toHaveBeenCalled();
@@ -536,7 +593,6 @@ describe('RelayAccessModal commercial rollout', () => {
     expect(container.querySelector('.relay-access-plan-list-chooser.current-catalog')).not.toBeNull();
     expect(container.querySelectorAll('.relay-access-plan-highlights')).toHaveLength(0);
     expect(container.textContent).not.toContain('Token');
-    await clickButton('获取 CatsCo 个人版');
     expect(findButton('暂未开放购买').disabled).toBe(true);
     await clickButton('暂未开放购买');
     expect(api.createCommercialOrder).not.toHaveBeenCalled();
@@ -574,7 +630,6 @@ describe('RelayAccessModal commercial rollout', () => {
     await openPlanChooser();
     expect(container.querySelectorAll('.relay-access-plan-highlights')).toHaveLength(0);
     expect(container.textContent).not.toContain('Token');
-    await clickButton('获取 CatsCo 基础版');
     expect(findButton('暂未开放购买').disabled).toBe(true);
     expect(api.createCommercialOrder).not.toHaveBeenCalled();
   });
@@ -619,7 +674,6 @@ describe('RelayAccessModal commercial rollout', () => {
     await openPlanChooser();
     expect([...container.querySelectorAll('.relay-access-plan-price > strong')].map(el => el.textContent)).toEqual(['59', '99', '159']);
     expect(container.querySelector('#relay-access-personal-plan-panel').textContent).not.toContain('团队版');
-    await clickButton('获取 CatsCo 基础版');
     expect(findButton('暂未开放购买').disabled).toBe(true);
     expect(api.createCommercialOrder).not.toHaveBeenCalled();
   });
@@ -669,6 +723,7 @@ describe('RelayAccessModal commercial rollout', () => {
   });
 
   it('moves focus into the chooser, traps Tab, and returns focus on close or purchase', async () => {
+    api.getCommercialCatalog.mockResolvedValue({ enabled: true, channels: [{ id: 'test' }], plans: personalPlanOffers.map((plan, index) => ({ ...plan, id: 800 + index })) });
     await renderIntegratedPlans();
     const opener = findButton('升级套餐');
     opener.focus();

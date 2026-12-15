@@ -39,6 +39,27 @@ describe('attach confirmation dialog', () => {
     act(() => root.unmount());
   });
 
+  it('contains keyboard navigation, dismisses on Escape and restores focus', () => {
+    const trigger = document.createElement('button');
+    document.body.appendChild(trigger);
+    trigger.focus();
+    const onDismiss = vi.fn();
+    const { root, container } = mount({ title: '确认', onDismiss, dismissLabel: '返回编辑' });
+    const back = container.querySelector('[data-office-confirm-dismiss]');
+    const submit = container.querySelector('[data-office-confirm-ok]');
+    expect(document.activeElement).toBe(back);
+    expect(trigger.hasAttribute('inert')).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true }));
+    expect(document.activeElement).toBe(submit);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+    expect(document.activeElement).toBe(back);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.hasAttribute('inert')).toBe(false);
+  });
+
   it('reports both answers instead of guessing', () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();

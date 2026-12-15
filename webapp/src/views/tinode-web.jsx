@@ -1,5 +1,8 @@
 import React, { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
+import { isWorkspaceChunkLoadError } from '../utils/chunk-reload-guard';
+import { describeResourceLoadError } from '../utils/request-error';
 import { createComposerQueueStore } from '../widgets/composer-queue';
+import { clearOfficeVersionsForUser } from '../office/version-binding';
 import { trackBetaOpsClick, useBetaOpsPage } from '../utils/beta-ops';
 import { createPortal, flushSync } from 'react-dom';
 import { api, resolveMediaURL, setToken, getToken, getAuthRevision, isCurrentAuthSession, getPushCleanupRegistrationIDs, connectWS, reconnectWS, disconnectWS, sendWSActiveTopic, sendWSPageFocus, sendWSPageVisibility } from '../api';
@@ -28,6 +31,7 @@ import AgentSettingsMenu from '../widgets/agent-settings-menu';
 import FeedbackModal from '../widgets/feedback-modal';
 import DesktopConnectModal from '../widgets/desktop-connect-modal';
 import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
+import { useAppReviewUnload } from '../utils/use-app-review-unload';
 import { hasRoutableDesktopDevice } from '../widgets/catsco-desktop-shared';
 import RelayAccessModal from '../widgets/plans/catsco-plans-modal';
 import CloudArtifactsPanel from '../widgets/cloud-artifacts-panel';
@@ -41,7 +45,7 @@ import LiquidFlowBackground, {
 import { useFeedback } from '../components/feedback-system';
 import ArtifactFullscreenViewer from './artifact-fullscreen-viewer';
 import KnowledgeWikiView from './knowledge-wiki-view';
-import { ARTIFACT_VIEWER_PATH } from '../artifact-preview-coordinator';
+import { ARTIFACT_VIEWER_PATH, artifactViewerReturnURL } from '../artifact-preview-coordinator';
 import Avatar from '../widgets/avatar';
 import LoadingState from '../widgets/loading-state';
 import SlidingSegments from '../widgets/sliding-segments';
@@ -87,6 +91,7 @@ import {
 } from '../utils/theme-access';
 import {
   readStorageValue,
+  removeStorageValue,
   writeStorageValue,
 } from '../utils/storage-access';
 import {
@@ -97,6 +102,7 @@ import {
 import {
   clearPersistedComposerDrafts,
   createComposerDraftStore,
+  firstSendStorageKey,
   NEW_TASK_DRAFT_KEY,
   persistComposerDraftStore,
   invalidateComposerDraftRevision,
@@ -126,6 +132,9 @@ import { ArrowLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, Shiel
 import { AppsGrid, Laptop, MoreHorizontal, Package, Plus, Search, Settings, SidebarClose, SidebarOpen } from '../widgets/desktop-icons';
 import './workspace-styles';
 import CloudArtifactsPreview from '../dev/cloud-artifacts-preview';
+import { isTablePreview, tablePreviewEnabled } from '../dev/table-preview-route';
+
+const TablePreview = tablePreviewEnabled ? lazy(() => import('../dev/table-preview')) : null;
 
 // Keep the active conversation eager; fetch secondary tools only when opened.
 // Chunk failures still use the app's existing WorkspaceLoadErrorBoundary.
@@ -135,6 +144,40 @@ const MobileUploadView = lazy(() => import('./mobile-upload-view'));
 // Old confirmation links still exist in chat history; this page explains where
 // confirmation moved instead of dropping the visitor on an unrelated screen.
 const ComputeConfirmRetired = lazy(() => import('./compute-confirm-retired'));
+const WORKSPACE_VIEWS = ['chats', 'apps', 'skillhub', 'personal-home'];
+function restoredView(uid) {
+  const entry = window.history.state?.ccView;
+  return uid && entry?.uid === uid && WORKSPACE_VIEWS.includes(entry.view) ? entry.view : 'chats';
+}
+
+class FeatureLoadBoundary extends React.Component {
+  state = { failed: false, view: this.props.view };
+  static getDerivedStateFromProps(props, state) {
+    return state.view === props.view ? null : { view: props.view, failed: false };
+  }
+  static getDerivedStateFromError(error) {
+    if (!isWorkspaceChunkLoadError(error)) throw error;
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="cc-workspace-loading cc-workspace-loading-error">
+        <p role="alert">这个页面暂时没加载成功，其他功能仍可使用。</p>
+        <div className="cc-new-task-actions">
+          <button className="oc-btn oc-btn-default" type="button" onClick={this.props.onBack}>返回聊天</button>
+          <button className="oc-btn oc-btn-primary" type="button" onClick={() => window.location.reload()}>重新加载页面</button>
+        </div>
+      </div>
+    );
+  }
+}
+
+function shortcutBlocked(event) {
+  return event.defaultPrevented || event.isComposing || event.keyCode === 229
+    || Boolean(document.querySelector('[aria-modal="true"]:not([hidden]), dialog[open]'));
+}
+
 const SkillHubView = lazy(() => import('./skillhub-view'));
 const AppsView = lazy(() => import('./apps-view'));
 const loadPersonalWorkbench = () => import('./personal-workbench-app');
@@ -245,11 +288,13 @@ function getInitialUser() {
   });
 }
 
+const SESSION_RESTORE_TIMEOUT_MS = 10_000;
+
 function SessionRestoreFallback({ error, onRetry }) {
   if (error) {
     return (
       <main className="cc-workspace-loading cc-workspace-loading-error">
-        <p role="alert">恢复登录状态失败，请检查网络后重试。</p>
+        <p role="alert">{error}</p>
         <button type="button" className="oc-auth-btn cc-workspace-loading-retry" onClick={onRetry}>
           重试
         </button>
@@ -376,6 +421,9 @@ export default function TinodeWeb({ location = window.location } = {}) {
   }
 
   const demoParams = new URLSearchParams(search);
+  if (isTablePreview(location) && !getToken()) {
+    return <Suspense fallback={<SecondaryViewLoading label="正在打开表格" />}><TablePreview /></Suspense>;
+  }
   const showCloudArtifactsDemo = import.meta.env.DEV && demoParams.get('cloud_artifacts_demo') === '1';
   if (showCloudArtifactsDemo) {
     return <CloudArtifactsPreview />;
@@ -442,15 +490,51 @@ function TinodeWebApp({ location }) {
     });
     return () => controller.abort();
   }, [viewerUid]);
+  useEffect(() => {
+    if (!viewerUid || !search.includes('viewer_return=')) return;
+    const destination = artifactViewerReturnURL(search);
+    if (destination) window.location.replace(destination);
+  }, [viewerUid, search]);
+
   const [sessionRestoreError, setSessionRestoreError] = useState('');
   const [sessionRestoreAttempt, setSessionRestoreAttempt] = useState(0);
+  const restoreRevision = viewerUid ? null : getAuthRevision();
+  const retrySessionRestore = useCallback(() => {
+    setSessionRestoreAttempt((attempt) => attempt + 1);
+  }, []);
   const [activeTab, setActiveTab] = useState(TABS.CHATS);
-  const [activeView, setActiveView] = useState(() => {
+  const [activeView, changeView] = useState(() => {
+    if (isTablePreview(location)) return 'table-preview';
     const params = new URLSearchParams(search);
     if (/^[a-z][a-z0-9_-]{0,47}$/.test(params.get('app_review') || '')) return 'apps';
-    return import.meta.env.DEV && import.meta.env.MODE === 'first-visit'
-      && params.get('personal_home_preview') === '1' ? 'personal-home' : 'chats';
+    if (params.get('view') === 'apps') return 'apps';
+    if (import.meta.env.DEV && import.meta.env.MODE === 'first-visit'
+      && params.get('personal_home_preview') === '1') return 'personal-home';
+    return pathname === '/' && !search ? restoredView(viewerUid) : 'chats';
   });
+  // Keep history entries local to this tab. Never store message contents,
+  // tokens or permissions. Explicit deep links own their navigation.
+  const setActiveView = useCallback(view => {
+    if (isTablePreview(window.location)) navigateBrowserPath('/', { replace: true });
+    if (viewerUid && getToken() && window.location.pathname === '/' && !window.location.search) {
+      const history = window.history;
+      const here = history.state?.ccView;
+      if ((here?.uid === viewerUid ? here.view : 'chats') !== view) {
+        try {
+          history.pushState({ ...history.state, ccView: { uid: viewerUid, view } }, '');
+        } catch { /* history may be unavailable in embedded browsers */ }
+      }
+    }
+    changeView(view);
+  }, [viewerUid]);
+  useEffect(() => {
+    const restore = () => {
+      if (isTablePreview(window.location)) changeView('table-preview');
+      if (window.location.pathname === '/' && !window.location.search) changeView(restoredView(viewerUid));
+    };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, [viewerUid]);
   const libraryOpen = activeView === 'apps' || activeView === 'skillhub';
   const betaLibrarySurface = libraryOpen ? (activeView === 'apps' ? 'apps' : 'skills') : null;
   useBetaOpsPage(betaLibrarySurface, viewerUid);
@@ -466,6 +550,7 @@ function TinodeWebApp({ location }) {
   }), [libraryTabKey]);
   const appsViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
   const appReviewDrafts = useMemo(() => new Map(), [user?.uid]);
+  useAppReviewUnload(appReviewDrafts);
   const skillHubViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
   const openLibraryTab = (tab, agent = null) => {
     lastLibraryTabRef.current = tab;
@@ -603,7 +688,18 @@ function TinodeWebApp({ location }) {
   );
   const hasPersistedTaskPayload = hasNewTaskDraftPayload(composerDraftStoreRef.current);
   const draftStore = composerDraftStoreRef.current;
-  const composerQueueStore = useMemo(createComposerQueueStore, [draftStore]);
+  const composerQueueStore = useMemo(() => createComposerQueueStore(user?.uid), [draftStore, user?.uid]);
+  const unsentTopics = useSyncExternalStore(composerQueueStore.subscribe, composerQueueStore.unsentTopics);
+  const previousQueue = useRef(null);
+  useEffect(() => {
+    const uid = String(user?.uid || '');
+    // Only a change of account should discard this tab's pending messages.
+    // Effect cleanup also runs on StrictMode remounts and page transitions.
+    if (previousQueue.current?.uid && previousQueue.current.uid !== uid) {
+      previousQueue.current.store.clear();
+    }
+    previousQueue.current = { uid, store: composerQueueStore };
+  }, [composerQueueStore, user?.uid]);
   const draftDeviceId = useSyncExternalStore(draftStore.subscribe,
     () => readComposerTaskContextDraft(draftStore, NEW_TASK_DRAFT_KEY)?.deviceId || '');
 
@@ -618,10 +714,9 @@ function TinodeWebApp({ location }) {
     if (!user) return undefined;
     const handleGlobalSearchShortcut = (event) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const blocked = shortcutBlocked(event);
       event.preventDefault();
-      // Do not open a second, unrelated modal above an active modal workflow.
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (blocked) return;
       setSearchOpen(true);
     };
     document.addEventListener('keydown', handleGlobalSearchShortcut);
@@ -711,10 +806,18 @@ function TinodeWebApp({ location }) {
     setShowRelayModal(false);
     setOpenRelayPlanChooser(false);
     setRelayLinkHandled(true);
+    if (requestedOpen === 'relay') {
+      const params = new URLSearchParams(search);
+      params.delete('open');
+      params.delete('plan');
+      if (params.get('source') === 'pricing') params.delete('source');
+      const query = params.toString();
+      navigateBrowserPath(pathname + (query ? '?' + query : '') + hash, { replace: true });
+    }
     if (user?.uid && readStorageValue(firstVisitTourStorageKey(user.uid)) === 'welcome') {
       window.dispatchEvent(new Event('cc:data-changed'));
     }
-  }, [user?.uid]);
+  }, [user?.uid, requestedOpen, search, pathname, hash]);
 
   useEffect(() => {
     setRelayLinkHandled(false);
@@ -1018,10 +1121,8 @@ function TinodeWebApp({ location }) {
   }, []);
 
   useEffect(() => {
-    document.documentElement.style.setProperty(
-      '--cc-toast-sidebar-width',
-      `${appSidebarCollapsed ? 64 : appSidebarWidth}px`,
-    );
+    setNotificationPosition('--cc-toast-sidebar-width', `${appSidebarCollapsed ? 64 : appSidebarWidth}px`);
+    return () => setNotificationPosition('--cc-toast-sidebar-width', '');
   }, [appSidebarCollapsed, appSidebarWidth]);
 
   useEffect(() => {
@@ -1218,6 +1319,7 @@ function TinodeWebApp({ location }) {
   useEffect(() => {
     const handleSidebarShortcut = (event) => {
       if (!event.ctrlKey || event.altKey || event.metaKey || event.key.toLowerCase() !== 'b') return;
+      if (shortcutBlocked(event)) return;
       event.preventDefault();
       toggleAppSidebar();
     };
@@ -1267,48 +1369,64 @@ function TinodeWebApp({ location }) {
     setRelayAdminPath(null);
     setShowWorkspaceOnboardingReplay(false);
     setWorkspaceOnboardingDismissedInSession(false);
+    composerQueueStore.clear();
+    clearOfficeVersionsForUser(user?.uid);
     composerDraftStoreRef.current?.clearPersisted?.();
     clearPersistedComposerDrafts();
     resetComposerDraftStore(composerDraftStoreRef);
     composerDraftOwnerRef.current = '';
     setActiveView('chats');
     setActiveTopic(null);
-  }, [setActiveTopic]);
+  }, [composerQueueStore, user?.uid, setActiveTopic]);
 
   useEffect(() => {
-    if (user?.uid) return undefined;
-
+    if (restoreRevision === null) return undefined;
     const requestToken = getToken();
-    const requestSessionRevision = getAuthRevision();
     if (!requestToken) return undefined;
 
-    let cancelled = false;
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted
+      && isCurrentAuthSession(requestToken, restoreRevision);
+    // Bound the entire restore, including stalled response bodies after headers arrive.
+    const deadline = setTimeout(() => {
+      if (!isCurrent()) return;
+      controller.abort();
+      setSessionRestoreError('连接超时，暂时无法读取账号信息。');
+    }, SESSION_RESTORE_TIMEOUT_MS);
     setSessionRestoreError('');
-    api.getMe()
+    api.getMe({ signal: controller.signal })
       .then((profile) => {
-        if (cancelled || !isCurrentAuthSession(requestToken, requestSessionRevision)) return;
+        if (!isCurrent()) return;
         const normalized = normalizeUserProfile(profile);
         if (!normalized) throw new Error('Profile recovery returned no valid user');
         recoveredProfileRef.current = {
           token: requestToken,
-          revision: requestSessionRevision,
+          revision: restoreRevision,
         };
         persistUser(normalized);
       })
       .catch((error) => {
-        if (cancelled || !isCurrentAuthSession(requestToken, requestSessionRevision)) return;
+        if (!isCurrent()) return;
         if (isInvalidSessionError(error)) {
-          clearAuthenticatedSession(requestToken, requestSessionRevision);
+          clearAuthenticatedSession(requestToken, restoreRevision);
           return;
         }
         console.warn('Failed to recover the current user profile:', error);
-        setSessionRestoreError(error?.message || 'Profile recovery failed');
-      });
+        setSessionRestoreError(describeResourceLoadError(error, '账号信息'));
+      })
+      .finally(() => clearTimeout(deadline));
 
     return () => {
-      cancelled = true;
+      clearTimeout(deadline);
+      controller.abort();
     };
-  }, [clearAuthenticatedSession, persistUser, sessionRestoreAttempt, user?.uid]);
+  }, [clearAuthenticatedSession, persistUser, restoreRevision, sessionRestoreAttempt]);
+
+  useEffect(() => {
+    if (!sessionRestoreError || restoreRevision === null) return undefined;
+    window.addEventListener('online', retrySessionRestore);
+    return () => window.removeEventListener('online', retrySessionRestore);
+  }, [restoreRevision, retrySessionRestore, sessionRestoreError]);
 
   // WebSocket message handler
   const handleWSMessage = useCallback((msg) => {
@@ -1708,6 +1826,15 @@ function TinodeWebApp({ location }) {
     persistComposerDraftStore(composerDraftStoreRef.current);
   }, []);
 
+  const handleSidebarTopicSelect = useCallback((topic) => {
+    setTaskDraft(null);
+    setEmptyTaskSelectedAgent(null);
+    setMessageLocationRequest(null);
+    setActiveView('chats');
+    setActiveTopic(topic);
+    setMobileSidebarOpen(false);
+  }, [setActiveView, setActiveTopic]);
+
   const handleNewTask = useCallback(async (options = {}) => {
     const transition = draftTaskCoordinatorRef.current.acquire();
     if (!transition) {
@@ -1735,6 +1862,7 @@ function TinodeWebApp({ location }) {
         if (currentContext.identity !== identity || composerDraftStoreRef.current !== store
           || getAuthRevision() !== authRevision || getToken() !== token) return;
         if (discard) {
+          if (viewerUid) removeStorageValue(firstSendStorageKey(viewerUid), 'sessionStorage');
           // Clear the mounted composer's value before its layout cleanup reads
           // the textarea, so unmounting cannot save the discarded text again.
           flushSync(() => {
@@ -1752,6 +1880,7 @@ function TinodeWebApp({ location }) {
         }
       } else {
         // A file upload may still be pending even when the draft is empty.
+        if (viewerUid) removeStorageValue(firstSendStorageKey(viewerUid), 'sessionStorage');
         invalidateComposerDraftRevision(store, NEW_TASK_DRAFT_KEY);
       }
 
@@ -1771,7 +1900,7 @@ function TinodeWebApp({ location }) {
     } finally {
       transition.release();
     }
-  }, [feedback, setActiveTopic, syncTaskContextDraft]);
+  }, [feedback, setActiveTopic, setActiveView, syncTaskContextDraft, viewerUid]);
 
   const handleStartAgentTask = useCallback((agent, options = {}) => {
     if (!agent?.uid && !agent?.id) return;
@@ -1839,6 +1968,9 @@ function TinodeWebApp({ location }) {
       });
       const topic = {
         ...created,
+        // A task with a possible first message may never be recycled as an
+        // empty draft (including by a later device/annotation rollback).
+        beginSend: () => draftTaskCoordinatorRef.current.forget(),
         rollback: async () => {
           if (!sameSession()) return false;
           try {
@@ -2022,7 +2154,7 @@ function TinodeWebApp({ location }) {
       return (
         <SessionRestoreFallback
           error={sessionRestoreError}
-          onRetry={() => setSessionRestoreAttempt((attempt) => attempt + 1)}
+          onRetry={retrySessionRestore}
         />
       );
     }
@@ -2080,6 +2212,11 @@ function TinodeWebApp({ location }) {
       onTouchEnd={onMobileTouchEnd}
       onTouchCancel={() => { mobileGestureRef.current = null; }}
     >
+      <button type="button" className="cc-skip-main" onClick={() => {
+        const area = document.getElementById('catsco-main-content');
+        const composer = area?.querySelector('textarea.v3-composer-input:not(:disabled)');
+        (composer || area)?.focus({ preventScroll: true });
+      }}>跳到主内容</button>
       {shouldMountLiquidFlowBackground(theme) && <LiquidFlowBackground />}
       {mobileSidebarOpen && (
         <button
@@ -2130,14 +2267,7 @@ function TinodeWebApp({ location }) {
           <SidebarContent
             dialogReturnFocusRef={profileTriggerRef}
             activeTopic={visibleTopicId || null}
-            onSelectTopic={(topic) => {
-              setTaskDraft(null);
-              setEmptyTaskSelectedAgent(null);
-              setMessageLocationRequest(null);
-              setActiveView('chats');
-              setActiveTopic(topic);
-              setMobileSidebarOpen(false);
-            }}
+            onSelectTopic={handleSidebarTopicSelect}
             onOpenSearch={() => setSearchOpen(true)}
             onStartAgentTask={handleStartAgentTask}
             onNewTask={handleNewTask}
@@ -2149,6 +2279,7 @@ function TinodeWebApp({ location }) {
             user={user}
             onlineUsers={onlineUsers}
             compact={appSidebarCollapsed}
+            unsentTopics={unsentTopics}
             additionalSidebarTools={<>
               <LibrarySidebarButton
                 buttonRef={setLibraryGuideTarget}
@@ -2268,11 +2399,18 @@ function TinodeWebApp({ location }) {
         </button>
         <div className="v3-main-body">
           {/* A view owns its loading handoff; navigation must retire that region. */}
-          <div key={libraryOpen ? 'library' : activeView} data-loading-region="" className="v3-main-content">
-            {activeView === 'personal-home' ? (
+          <div id="catsco-main-content" tabIndex={-1} key={libraryOpen ? 'library' : activeView} data-loading-region="" className="v3-main-content">
+            <FeatureLoadBoundary view={activeView} onBack={() => setActiveView('chats')}>
+            {TablePreview && activeView === 'table-preview' ? (
+              <Suspense fallback={<SecondaryViewLoading label="正在打开表格" />}><TablePreview /></Suspense>
+            ) : activeView === 'personal-home' ? (
               <Suspense fallback={<SecondaryViewLoading label="正在打开工作台" kind="apps" />}>
-                <PersonalWorkbenchApp key={user.uid} user={user}
+                <PersonalWorkbenchApp key={user.uid} user={user} reviewDrafts={appReviewDrafts}
                   guidedVisit={guidedPersonalHome}
+                  onFinishGuide={() => {
+                    setGuidedPersonalHome(false);
+                    setActiveView('chats');
+                  }}
                   onResolveAgent={resolveAgentTopic}
                   onOpenTopic={openPersonalHomeTopic}
                   onOpenProfile={() => setShowProfileEditor(true)}
@@ -2301,10 +2439,13 @@ function TinodeWebApp({ location }) {
                         else openApps();
                       }}>应用</button>
                     <button type="button" role="tab" id="cc-library-skills-tab" aria-controls="cc-library-skills-panel"
-                      aria-selected={activeView === 'skillhub'} onClick={() => activeView !== 'skillhub' && openLibraryTab('skillhub')}>SkillHub</button>
+                      aria-selected={activeView === 'skillhub'} onClick={() => {
+                        if (libraryTourStep === 'apps') setLibraryTourStep('catalogue');
+                        if (activeView !== 'skillhub') openLibraryTab('skillhub');
+                      }}>SkillHub</button>
                   </SlidingSegments>
                   {libraryTourStep === 'apps' && <AnchoredGuideLoupe anchorRef={appsTabGuideRef} step="library-apps"
-                    description={activeView === 'apps' ? '点卡片打开应用，常用的可以点星标收藏。' : '「应用」里可以直接打开别人分享的工具。'}
+                    description={activeView === 'apps' ? '创建或收到的应用会出现在这里。下一步去看看能力库。' : '「应用」里可以直接打开别人分享的工具。'}
                     onNext={() => {
                       if (activeView !== 'skillhub') openLibraryTab('skillhub');
                       setLibraryTourStep('catalogue');
@@ -2422,6 +2563,7 @@ function TinodeWebApp({ location }) {
                 )}
               </div>
             )}
+            </FeatureLoadBoundary>
           </div>
           {relayAdminAllowed && relayAdminPath && (
             <Suspense fallback={<SecondaryViewLoading label="用量管理" />}>
@@ -2493,6 +2635,8 @@ function TinodeWebApp({ location }) {
           <WorkspaceOnboardingCard
             userId={user.uid}
             visible
+            checkTrial
+            hasOwnAssistant={draftAgent?.relation === 'owner' || draftAgent?.is_owner}
             onDismiss={dismissAutomaticWorkspaceOnboarding}
             onChoosePlan={() => { setOpenRelayPlanChooser(true); setShowRelayModal(true); }}
             secondaryModalOpen={showDesktopConnectModal || showRelayModal}
@@ -2519,7 +2663,7 @@ function TinodeWebApp({ location }) {
         <RelayAccessModal
           returnFocusRef={profileTriggerRef}
           initialPlanChooserOpen={openRelayPlanChooser}
-          initialPlanSlug={new URLSearchParams(search).get('plan') || ''}
+          initialPlanSlug={requestedOpen === 'relay' && !relayLinkHandled ? new URLSearchParams(search).get('plan') || '' : ''}
           onClose={closeRelayModal}
         />
       )}
@@ -2552,6 +2696,14 @@ function TinodeWebApp({ location }) {
   );
 }
 
+// Updating an inherited property on <html> recalculates the entire transcript
+// and sidebar whenever the top bar mounts or the split view changes width.
+function setNotificationPosition(property, value) {
+  for (const host of document.querySelectorAll('.cc-toast-viewport, .cc-pwa-status')) {
+    host.style.setProperty(property, value);
+  }
+}
+
 export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = activeAgent, deviceButtonRef, currentModelName, onDownload, onOpenCloudArtifacts, topicId = '', groupDeviceSharing = false, onManageGroup, title, onRenameTitle, relayAdminAllowed = false, onOpenRelayAdmin, onOpenServiceAgents, mobileModelInfo = null, onNewTask, conversationActions = null }) {
   const DeviceIcon = groupDeviceSharing ? ShieldCheck : Laptop;
   const deviceLabel = groupDeviceSharing ? '设备与授权' : '电脑';
@@ -2567,10 +2719,7 @@ export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = 
 
     const syncToastAnchor = () => {
       const bounds = bar.getBoundingClientRect();
-      document.documentElement.style.setProperty(
-        '--cc-toast-anchor-x',
-        `${bounds.left + bounds.width / 2}px`,
-      );
+      setNotificationPosition('--cc-toast-anchor-x', `${bounds.left + bounds.width / 2}px`);
     };
 
     syncToastAnchor();
@@ -2582,7 +2731,7 @@ export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = 
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', syncToastAnchor);
-      document.documentElement.style.removeProperty('--cc-toast-anchor-x');
+      setNotificationPosition('--cc-toast-anchor-x', '');
     };
   }, []);
 
@@ -2811,7 +2960,7 @@ function NoActiveTask({
           onActivateTopic={onActivateTopic}
           modelInfo={modelInfo}
         />
-        {guideProgress && (initialAgent?.relation === 'owner' || initialAgent?.is_owner || guideProgress.startsWith('manual:')) &&
+        {guideProgress &&
           <Suspense fallback={null}><FirstVisitSettings key={user.uid} agent={initialAgent} userId={user.uid}
             allowHint={allowFirstVisitHint} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry}
             personalHomeGuideTarget={personalHomeGuideTarget}
@@ -2827,6 +2976,7 @@ function NoActiveTask({
 
 function SidebarContent({
   dialogReturnFocusRef,
+  unsentTopics,
   activeTopic,
   onSelectTopic,
   onOpenSearch,
@@ -2844,6 +2994,7 @@ function SidebarContent({
   return (
     <ChatListView
       dialogReturnFocusRef={dialogReturnFocusRef}
+      unsentTopics={unsentTopics}
       activeTopic={activeTopic}
       onSelectTopic={onSelectTopic}
       onOpenSearch={onOpenSearch}

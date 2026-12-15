@@ -5,6 +5,10 @@
  * so a genuinely missing chunk cannot loop the tab.
  */
 
+export function isWorkspaceChunkLoadError(error) {
+  return /(?:chunkloaderror|loading chunk|failed to fetch dynamically imported module|importing a module script failed|dynamically imported module|unable to preload css)/i.test(String(error?.message || error || ''));
+}
+
 export const CHUNK_RELOAD_STORAGE_KEY = 'cc_workspace_chunk_reload_at';
 export const CHUNK_RELOAD_COOLDOWN_MS = 30000;
 
@@ -27,7 +31,7 @@ export function markChunkReload(store, now) {
   try {
     store?.setItem?.(CHUNK_RELOAD_STORAGE_KEY, String(now));
   } catch {
-    // Private mode or a full quota: the reload still happens, only the guard is lost.
+    // Without a durable guard the caller must offer a manual retry.
   }
 }
 
@@ -37,12 +41,16 @@ export function markChunkReload(store, now) {
  * the caller should show the manual retry instead.
  */
 export function attemptChunkReload({
-  store = globalThis.sessionStorage,
+  store,
   now = Date.now(),
   reload = () => globalThis.location?.reload?.(),
 } = {}) {
+  try {
+    if (store === undefined) store = globalThis.sessionStorage;
+  } catch { return false; }
   if (!shouldReloadForChunkError({ now, lastReloadAt: readChunkReloadAt(store) })) return false;
   markChunkReload(store, now);
+  if (readChunkReloadAt(store) !== now) return false;
   reload();
   return true;
 }

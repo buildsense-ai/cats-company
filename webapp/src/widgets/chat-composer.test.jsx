@@ -1534,7 +1534,7 @@ describe('ChatComposer', () => {
         {
           type: 'image',
           name: 'cat.jpg',
-          content: { payload: { file_key: 'cat', thumbnail: '/uploads/cat.jpg' } },
+          content: { payload: { file_key: 'cat', thumbnail: '/uploads/thumb.jpg', url: '/uploads/cat.jpg' } },
         },
         {
           type: 'file',
@@ -1547,7 +1547,9 @@ describe('ChatComposer', () => {
 
     const box = container.querySelector('.v3-composer-box.has-attachments');
     expect(box?.querySelectorAll('.v3-composer-attachment-chip')).toHaveLength(2);
-    expect(box?.querySelector('.v3-composer-attachment-chip.is-image img')).not.toBeNull();
+    const thumbnail = box.querySelector('.v3-composer-attachment-chip.is-image img');
+    expect(thumbnail.getAttribute('src')).toBe('/uploads/thumb.jpg');
+    expect(thumbnail.hasAttribute('width')).toBe(false);
     expect(box?.textContent).toContain('brief.pdf');
 
     await act(async () => {
@@ -1555,10 +1557,10 @@ describe('ChatComposer', () => {
       previewButton.focus();
       previewButton.click();
     });
-    expect(container.querySelector('[role="dialog"][aria-label="图片预览：cat.jpg"] img')?.getAttribute('src'))
+    expect(document.body.querySelector(':scope > [role="dialog"][aria-label="图片预览：cat.jpg"] img')?.getAttribute('src'))
       .toBe('/uploads/cat.jpg');
 
-    const closePreviewButton = container.querySelector('button[aria-label="关闭图片预览"]');
+    const closePreviewButton = document.querySelector('button[aria-label="关闭图片预览"]');
     expect(document.activeElement).toBe(closePreviewButton);
 
     const tabEvent = new KeyboardEvent('keydown', {
@@ -1591,7 +1593,7 @@ describe('ChatComposer', () => {
         cancelable: true,
       }));
     });
-    expect(container.querySelector('[role="dialog"][aria-label="图片预览：cat.jpg"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"][aria-label="图片预览：cat.jpg"]')).toBeNull();
     expect(document.activeElement).toBe(
       box.querySelector('button[aria-label="预览图片：cat.jpg"]'),
     );
@@ -1600,6 +1602,21 @@ describe('ChatComposer', () => {
       box.querySelector('button[aria-label="移除附件：cat.jpg"]').click();
     });
     expect(onRemoveAttachment).toHaveBeenCalledWith(0);
+    expect(document.querySelector('.v3-composer-image-preview-backdrop')).toBeNull();
+  });
+
+  it('closes the full-size preview when changing drafts and keeps thumbnail-only attachments usable', async () => {
+    const attachment = {
+      type: 'image', name: 'table.png',
+      content: { payload: { thumbnail: '/uploads/table.png' } },
+    };
+    await renderComposer({ attachments: [attachment] });
+    await act(async () => { container.querySelector('.v3-composer-attachment-preview').click(); });
+    expect(document.querySelector('.v3-composer-image-preview img')?.getAttribute('src')).toBe('/uploads/table.png');
+    await renderComposer({ attachments: [] });
+    expect(document.querySelector('.v3-composer-image-preview-backdrop')).toBeNull();
+    await renderComposer({ attachments: [attachment] });
+    expect(document.querySelector('.v3-composer-image-preview-backdrop')).toBeNull();
   });
 
   it.each([

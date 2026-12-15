@@ -15,6 +15,8 @@ export default function GroupSettings({ groupId, currentUser, onClose, onSaved }
   const [members, setMembers] = useState([]);
   const [inviteRequests, setInviteRequests] = useState([]);
   const [friends, setFriends] = useState([]);
+  const [friendsFailed, setFriendsFailed] = useState(false);
+  const loadVersion = useRef(0);
   const [name, setName] = useState('');
   const [editingName, setEditingName] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState('');
@@ -35,7 +37,21 @@ export default function GroupSettings({ groupId, currentUser, onClose, onSaved }
   const canInviteMembers = Boolean(currentRole);
 
   useEffect(() => {
-    loadData();
+    const version = ++loadVersion.current;
+    setGroup(null);
+    setMembers([]);
+    setFriends([]);
+    setInviteRequests([]);
+    setSelected(new Set());
+    setError('');
+    setNotice('');
+    void loadFriends(version);
+    void api.getGroupInfo(groupId).then(result => {
+      if (loadVersion.current === version) applyGroupInfo(result);
+    }).catch(err => {
+      if (loadVersion.current === version) setError(err.message || t('error_server'));
+    });
+    return () => { loadVersion.current++; };
   }, [groupId]);
 
   useEffect(() => {
@@ -56,26 +72,32 @@ export default function GroupSettings({ groupId, currentUser, onClose, onSaved }
     return nextGroup;
   };
 
-  const loadData = async () => {
+  const loadFriends = async (version = loadVersion.current) => {
+    setFriendsFailed(false);
     try {
-      const [groupRes, friendsRes] = await Promise.all([
-        api.getGroupInfo(groupId),
-        api.getFriends(),
-      ]);
-      applyGroupInfo(groupRes);
-      setFriends(friendsRes.friends || []);
-      setSelected(new Set());
-      setError('');
-      setNotice('');
-    } catch (err) {
-      setError(err.message || t('error_server'));
+      const result = await api.getFriends();
+      if (loadVersion.current === version) setFriends(result.friends || []);
+    } catch {
+      if (loadVersion.current === version) setFriendsFailed(true);
     }
   };
 
-  const refreshGroupInfo = async () => {
+  const refreshGroupInfo = async (membersOnly = false) => {
+    const version = loadVersion.current;
     const refreshed = await api.getGroupInfo(groupId);
-    setSelected(new Set());
-    return applyGroupInfo(refreshed);
+    if (loadVersion.current !== version) return;
+    if (!membersOnly) {
+      setSelected(new Set());
+      return applyGroupInfo(refreshed);
+    }
+    const nextMembers = refreshed.members || [];
+    const requests = refreshed.invite_requests || [];
+    setMembers(nextMembers);
+    setInviteRequests(requests);
+    setGroup(refreshed.group);
+    const unavailable = new Set([...nextMembers.map(item => item.user_id), ...requests.map(item => item.invitee_id)]);
+    setSelected(previous => new Set([...previous].filter(id => !unavailable.has(id))));
+    return refreshed.group;
   };
 
   const availableFriends = useMemo(() => {
@@ -180,7 +202,7 @@ export default function GroupSettings({ groupId, currentUser, onClose, onSaved }
     setNotice('');
     try {
       await action();
-      const refreshedGroup = await refreshGroupInfo();
+      const refreshedGroup = await refreshGroupInfo(true);
       if (onSaved) onSaved(refreshedGroup);
       if (successMessage) feedback.notify({ tone: 'success', message: successMessage });
     } catch (err) {
@@ -302,6 +324,9 @@ export default function GroupSettings({ groupId, currentUser, onClose, onSaved }
           </button>
         </header>
         <div className="oc-group-settings-body">
+          {friendsFailed && <div role="alert">好友列表读取失败
+            <button type="button" className="oc-btn oc-btn-default" onClick={() => loadFriends()}>重试</button>
+          </div>}
           <section className="oc-group-summary">
             <Avatar name={name || group?.name || t('contacts_groups')} src={avatarUrl} size={48} isGroup />
             <div className="oc-group-summary-copy">

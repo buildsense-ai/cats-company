@@ -1,3 +1,4 @@
+import useDialogBehavior from '../utils/use-dialog-behavior';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownUp, BookOpen, CloudOff, LoaderCircle, RotateCcw, Search, X } from 'lucide-react';
 import { api, connectWS, disconnectWS, requestSkillHubDeviceTool } from '../api';
@@ -46,6 +47,14 @@ export default function KnowledgeWikiView({ location = window.location } = {}) {
   const [sortDesc, setSortDesc] = useState(true);
   const [searching, setSearching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [pageError, setPageError] = useState(false);
+  const documentRequest = useRef(0);
+  const dialogRef = useRef(null);
+  const closeDocument = () => {
+    documentRequest.current++;
+    setSelected(null);
+  };
+  useDialogBehavior(dialogRef, { open: Boolean(selected), onClose: closeDocument });
   const requestIdRef = useRef(0);
   const baseRef = useRef(null);
 
@@ -86,6 +95,7 @@ export default function KnowledgeWikiView({ location = window.location } = {}) {
   async function runSearch(nextQuery) {
     const base = baseRef.current;
     if (!base) return;
+    setPageError(false);
     setSearching(true);
     setState((current) => ({ ...current, searchError: '' }));
     try {
@@ -163,7 +173,7 @@ export default function KnowledgeWikiView({ location = window.location } = {}) {
           : (error?.message || '暂时无法读取知识库');
         setState({ status: 'error', data: null, error: message });
       });
-    return () => { active = false; disconnectWS(); };
+    return () => { active = false; documentRequest.current++; requestIdRef.current++; disconnectWS(); };
   }, [agentUid]);
 
   useEffect(() => {
@@ -178,6 +188,7 @@ export default function KnowledgeWikiView({ location = window.location } = {}) {
     const next = Number(data?.next_offset ?? NaN);
     if (loadingMore || !Number.isFinite(next) || !baseRef.current) return;
     const requestKey = requestIdRef.current;
+    setPageError(false);
     setLoadingMore(true);
     try {
       const page = await requestSkillHubDeviceTool({
@@ -197,15 +208,18 @@ export default function KnowledgeWikiView({ location = window.location } = {}) {
           next_offset: Number.isFinite(nextAfter) ? nextAfter : null,
         },
       }));
+    } catch {
+      if (requestIdRef.current === requestKey) setPageError(true);
     } finally { setLoadingMore(false); }
   }
 
   async function openDocument(item) {
+    const current = ++documentRequest.current;
     setSelected({ status: 'loading', item });
     try {
       const data = await requestSkillHubDeviceTool({ ownerUserId: state.data.owner_user_id, deviceId: state.data.target_device_id, toolName: 'knowledge.document.read', payload: { bot_uid: agentUid, id: item.id, revision: item.revision } });
-      setSelected({ status: 'ready', item, data });
-    } catch (error) { setSelected({ status: 'error', item, error: error?.message || '无法读取文档' }); }
+      if (current === documentRequest.current) setSelected({ status: 'ready', item, data });
+    } catch (error) { if (current === documentRequest.current) setSelected({ status: 'error', item, error: error?.message || '无法读取文档' }); }
   }
 
   const data = state.data || {};
@@ -283,10 +297,11 @@ export default function KnowledgeWikiView({ location = window.location } = {}) {
             {sortedItems.map((item) => <button type="button" key={`${item.id}:${item.revision}`} className="cc-knowledge-wiki-card" onClick={() => openDocument(item)}><div><h2>{item.title}</h2><p>{item.summary || '暂无摘要'}</p><small>{item.review_status === 'reviewed' ? '已复查' : '待复查'} · {item.updatedAt ? new Date(item.updatedAt).toLocaleDateString() : '时间未知'}</small></div><span>{item.category || '未分类'}</span></button>)}
             {!sortedItems.length && <p className="cc-knowledge-wiki-empty">{query.trim() ? '没有找到匹配的知识，换个关键词试试。' : '当前没有可显示的知识，或知识索引尚未完成。'}</p>}
           </div>
-          {data.next_offset !== null && data.next_offset !== undefined && Number.isFinite(Number(data.next_offset)) && <button type="button" className="oc-btn oc-btn-default cc-knowledge-wiki-more" onClick={loadMore} disabled={loadingMore}>{loadingMore ? '正在加载…' : '加载更多'}</button>}
+          {pageError && <p role="alert">下一页暂时无法读取，请重试。</p>}
+          {data.next_offset !== null && data.next_offset !== undefined && Number.isFinite(Number(data.next_offset)) && <button type="button" className="oc-btn oc-btn-default cc-knowledge-wiki-more" onClick={loadMore} disabled={loadingMore}>{loadingMore ? '正在加载…' : pageError ? '重试加载' : '加载更多'}</button>}
         </section>
       )}
-      {selected && <div className="cc-knowledge-wiki-dialog" role="dialog" aria-modal="true"><div className="cc-knowledge-wiki-dialog-inner"><button type="button" className="cc-knowledge-wiki-close" onClick={() => setSelected(null)} aria-label="关闭"><X size={18} /></button><h2>{selected.item.title}</h2>{selected.status === 'loading' && <p>正在读取正文…</p>}{selected.status === 'error' && <p className="error">{selected.error}</p>}{selected.status === 'ready' && <><p className="cc-knowledge-wiki-review">{selected.data.review_status === 'reviewed' ? '已复查' : '待复查'} · revision {selected.data.revision}</p><pre>{selected.data.body || selected.data.content || '暂无正文'}</pre><h3>来源</h3><ul className="cc-knowledge-wiki-sources">{(selected.data.sources || []).map((source, index) => <li key={`${index}:${source}`}>{source}</li>)}</ul></>}</div></div>}
+      {selected && <div ref={dialogRef} className="cc-knowledge-wiki-dialog" aria-label={selected.item.title} role="dialog" aria-modal="true"><div className="cc-knowledge-wiki-dialog-inner"><button type="button" className="cc-knowledge-wiki-close" onClick={closeDocument} aria-label="关闭"><X size={18} /></button><h2>{selected.item.title}</h2>{selected.status === 'loading' && <p>正在读取正文…</p>}{selected.status === 'error' && <p className="error">{selected.error}</p>}{selected.status === 'ready' && <><p className="cc-knowledge-wiki-review">{selected.data.review_status === 'reviewed' ? '已复查' : '待复查'} · revision {selected.data.revision}</p><pre>{selected.data.body || selected.data.content || '暂无正文'}</pre><h3>来源</h3><ul className="cc-knowledge-wiki-sources">{(selected.data.sources || []).map((source, index) => <li key={`${index}:${source}`}>{source}</li>)}</ul></>}</div></div>}
     </main>
   );
 }

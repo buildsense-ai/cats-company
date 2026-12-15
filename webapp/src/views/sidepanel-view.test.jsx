@@ -1305,6 +1305,68 @@ describe('ChatListView sidebar sections', () => {
     expect(document.querySelector('[aria-label="复制为新会话 Team Task"]')).toBeNull();
   });
 
+  it('keeps the task being read in place on sidebar reopen and marks unsent content independently', async () => {
+    const topic = 'p2p_7_42';
+    api.getConversations.mockResolvedValue({ conversations: [{
+      id: topic, friend_id: 42, name: 'Review Task', is_group: false, is_bot: true,
+    }] });
+    const unsentTopics = new Set([topic]);
+    await mount({ unsentTopics });
+    const list = container.querySelector('.v3-chat-list');
+    const row = list.querySelector('[data-history-topic]');
+    expect(row.querySelector('.cc-task-unsent').textContent).toBe('未发送');
+    list.scrollTop = 215;
+    row.getBoundingClientRect = () => ({ top: -15, bottom: 25 });
+    await mount({ compact: true, unsentTopics });
+    expect(container.querySelector('.v3-chat-list')).toBeNull();
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      if (this.dataset.historyTopic === topic) return { top: 240, bottom: 280 };
+      return originalRect.call(this);
+    });
+    try {
+      await mount({ unsentTopics: new Set() });
+      expect(container.querySelector('.v3-chat-list').scrollTop).toBe(255);
+      expect(container.querySelector('.cc-task-unsent')).toBeNull();
+    } finally { rect.mockRestore(); }
+  });
+
+  it('keeps the end of history even when removing the toolbar temporarily clamps scrollTop', async () => {
+    await mount();
+    const list = container.querySelector('.v3-chat-list');
+    Object.defineProperties(list, { clientHeight: { value: 608 }, scrollHeight: { value: 2954 } });
+    list.scrollTop = 2489;
+    await act(async () => list.dispatchEvent(new Event('scroll')));
+    list.scrollTop = 2346;
+    await mount({ compact: true });
+    await mount();
+    expect(container.querySelector('.v3-chat-list').scrollTop).toBe(2489);
+  });
+
+  it('reuses unchanged group data on task switches while keeping compact history ordered by recency', async () => {
+    const groupName = vi.fn(() => 'Earlier task');
+    api.getGroups.mockResolvedValue({ groups: [{
+      id: 77, get name() { return groupName(); }, is_agent_task: true, created_at: '2026-06-01T08:00:00Z',
+    }] });
+    api.getConversations.mockResolvedValue({ conversations: [{
+      id: 'p2p_7_42', friend_id: 42, name: 'Later task', is_bot: true, last_time: '2026-06-02T08:00:00Z',
+    }] });
+    await mount();
+    expect(groupName).toHaveBeenCalled();
+    groupName.mockClear();
+    await act(async () => Simulate.click(container.querySelector('[aria-label="置顶任务 Earlier task"]')));
+    await mount({ activeTopic: 'grp_77' });
+    const first = container.querySelector('.cc-history-item');
+    expect(first.getAttribute('data-history-topic')).toBe('grp_77');
+    expect(first.querySelector('[aria-current="page"]')).toBeTruthy();
+    expect(first.querySelector('[aria-label="取消置顶任务 Earlier task"]')).toBeTruthy();
+
+    await mount({ compact: true, activeTopic: 'p2p_7_42' });
+    await act(async () => Simulate.focus(container.querySelector('[aria-label="历史任务"]')));
+    expect(document.querySelector('.cc-compact-history-item').getAttribute('aria-label')).toBe('打开任务：Later task');
+    expect(groupName).not.toHaveBeenCalled();
+  });
+
   it('keeps history tasks compact and exposes pin beside the three-dot menu', async () => {
     api.getConversations.mockResolvedValue({
       conversations: [{
@@ -2773,6 +2835,7 @@ describe('ChatListView sidebar sections', () => {
         is_bot: true,
       }],
     });
+    api.assignProjectTopic.mockRejectedValueOnce(new Error('503'));
     api.createProject.mockResolvedValue({ project: { id: 18, name: 'New Workspace', task_count: 0 } });
 
     await mount();
@@ -2796,6 +2859,17 @@ describe('ChatListView sidebar sections', () => {
       await Promise.resolve();
     });
 
+    expect(createDialog.textContent).toContain('项目已创建');
+    await act(async () => {
+      Simulate.keyDown(input, { key: 'Enter', isComposing: true });
+    });
+    expect(api.assignProjectTopic).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      Simulate.keyDown(input, { key: 'Enter' });
+      Simulate.click(createDialog.querySelector('.oc-btn-primary'));
+    });
+    expect(api.assignProjectTopic.mock.calls).toEqual([[18, 'p2p_7_42'], [18, 'p2p_7_42']]);
+    expect(api.createProject).toHaveBeenCalledTimes(1);
     expect(api.createProject).toHaveBeenCalledWith('New Workspace');
     expect(api.assignProjectTopic).toHaveBeenCalledWith(18, 'p2p_7_42');
   });
@@ -3167,7 +3241,10 @@ describe('ChatListView sidebar sections', () => {
     api.getPendingRequests.mockImplementation((agentUid = '') => {
       if (String(agentUid) === '42') {
         return Promise.resolve({
-          requests: [{ id: 9, from_user_id: 88, from_username: 'alice', display_name: 'Alice' }],
+          requests: [
+            { id: 9, from_user_id: 88, from_username: 'alice', display_name: 'Alice' },
+            { id: 10, from_user_id: 89, from_username: 'alice2', display_name: 'Alice' },
+          ],
         });
       }
       return Promise.resolve({ requests: [] });
@@ -3181,7 +3258,7 @@ describe('ChatListView sidebar sections', () => {
     expect(container.textContent).toContain('Alice');
     expect(container.textContent).toContain('申请添加 Dev Agent');
 
-    const rejectButton = container.querySelector('[aria-label="拒绝助手好友申请"]');
+    const rejectButton = container.querySelector('[aria-label="拒绝助手好友申请，UID 88"]');
     await act(async () => {
       Simulate.click(rejectButton);
       await Promise.resolve();
@@ -3191,13 +3268,14 @@ describe('ChatListView sidebar sections', () => {
 
     api.rejectAgentFriend.mockClear();
 
-    const acceptButton = container.querySelector('[aria-label="通过助手好友申请"]');
+    expect(container.textContent).not.toContain('UID 88');
+    const acceptButton = container.querySelector('[aria-label="通过助手好友申请，UID 89"]');
     await act(async () => {
       Simulate.click(acceptButton);
       await Promise.resolve();
     });
 
-    expect(api.acceptAgentFriend).toHaveBeenCalledWith(42, 88);
+    expect(api.acceptAgentFriend).toHaveBeenCalledWith(42, 89);
   });
 
   it('merges group metadata before classifying a multi-participant Agent task', async () => {
@@ -3436,7 +3514,7 @@ describe('ChatListView sidebar sections', () => {
       });
       expect(contactsToggle.getAttribute('aria-expanded')).toBe('true');
       expect(container.querySelector('[data-contact-kind="agent"]')).toBeTruthy();
-      expect(list.scrollTop).toBe(0);
+      expect(list.scrollTop).toBe(184);
       expect(projectsToggle.getAttribute('aria-expanded')).toBe('true');
       expect(localStorage.getItem('cc_sidebar_collapsed_v1:7')).toBeNull();
     } finally {
@@ -3593,7 +3671,7 @@ describe('ChatListView sidebar sections', () => {
     }
   });
 
-  it('returns to the top when manually collapsed contacts or projects are reopened', async () => {
+  it('does not force an unmeasured sidebar to the top when reopening sections', async () => {
     api.getProjects.mockResolvedValue({
       projects: [{ id: 12, name: 'Website', task_count: 0 }],
     });
@@ -3615,7 +3693,7 @@ describe('ChatListView sidebar sections', () => {
     });
     expect(contactsToggle.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('[data-contact-kind="agent"]')).toBeTruthy();
-    expect(list.scrollTop).toBe(0);
+    expect(list.scrollTop).toBe(220);
 
     await act(async () => {
       Simulate.click(projectsToggle);
@@ -3629,7 +3707,7 @@ describe('ChatListView sidebar sections', () => {
     });
     expect(projectsToggle.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('.cc-project-row')).toBeTruthy();
-    expect(list.scrollTop).toBe(0);
+    expect(list.scrollTop).toBe(220);
     expect(JSON.parse(localStorage.getItem('cc_sidebar_collapsed_v1:7'))).toEqual({
       conversations: false,
       contacts: false,

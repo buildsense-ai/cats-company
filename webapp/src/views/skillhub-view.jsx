@@ -1216,6 +1216,7 @@ export default function SkillHubView({
   const [query, setQuery] = useState(restoredView.query || '');
   const [addedSkillQuery, setAddedSkillQuery] = useState(restoredView.addedSkillQuery || '');
   const [catalogue, setCatalogue] = useState(restoredView.catalogue || []);
+  const [botsError, setBotsError] = useState('');
   const [loadingBots, setLoadingBots] = useState(true);
   const [loadingDefinition, setLoadingDefinition] = useState(false);
   const [loadingCatalogue, setLoadingCatalogue] = useState(true);
@@ -1539,6 +1540,7 @@ export default function SkillHubView({
       is_owner: true,
     } : null;
     setLoadingBots(true);
+    setBotsError('');
     try {
       const response = await api.getMyBots();
       if (requestID !== botsRequestRef.current) return;
@@ -1562,7 +1564,7 @@ export default function SkillHubView({
         setBots([requestedAgent]);
         setSelectedBotUID(requestedUID);
       }
-      throw error;
+      setBotsError([401, 403].includes(error?.status) ? '当前账号无法查看助手，请确认登录账号或联系所有者。' : '暂时无法读取助手列表。');
     } finally {
       if (requestID === botsRequestRef.current) setLoadingBots(false);
     }
@@ -1973,7 +1975,7 @@ export default function SkillHubView({
   }, [feedback, loadDefinition, loadLocalWorkspace, localSkills, localWorkspaceRevision, selectedAgent, syncingWorkspace, user?.uid]);
 
   useEffect(() => {
-    loadBots().catch((error) => setDefinitionError(error?.message || '无法读取 Agent 列表'));
+    void loadBots();
     // Publisher calibration is independent of browsing. Start both requests
     // together so the catalogue is not held behind a slow profile sync.
     api.syncSkillHubPublisherProfile().catch(() => {});
@@ -2006,6 +2008,9 @@ export default function SkillHubView({
 
   useEffect(() => {
     loadDefinition(selectedBotUID).catch(() => {});
+  }, [loadDefinition, selectedBotUID]);
+
+  useEffect(() => {
     if (isFriendBotUID(bots, selectedBotUID)) {
       localRequestRef.current += 1;
       setLocalSkills([]);
@@ -2017,7 +2022,7 @@ export default function SkillHubView({
       return;
     }
     loadLocalWorkspace(selectedBotUID, selectedDeviceID).catch(() => {});
-  }, [bots, loadDefinition, loadLocalWorkspace, selectedBotUID, selectedDeviceID]);
+  }, [bots, loadLocalWorkspace, selectedBotUID, selectedDeviceID]);
 
   const saveSkills = async (skills, expected = {}) => {
     const requestedBotUID = expected.botUID || selectedBotUIDRef.current;
@@ -2149,18 +2154,13 @@ export default function SkillHubView({
     try {
       if (!resolved.latestVersion || !isExactHash(resolved.contentHash)) {
         const detail = await api.getSkillHubSkill(targetSkillID);
-        if (
-          initiatingBotUID !== selectedBotUIDRef.current
-          || definitionBotUID !== initiatingBotUID
-          || definitionRequestRef.current !== initiatingDefinitionRequest
-        ) return;
         resolved = resolveSkillHubEntry(skill, detail);
       }
-      if (
-        initiatingBotUID !== selectedBotUIDRef.current
-        || definitionBotUID !== initiatingBotUID
-        || definitionRequestRef.current !== initiatingDefinitionRequest
-      ) return;
+      if (initiatingBotUID !== selectedBotUIDRef.current || skillMutationRef.current !== operationToken) return;
+      if (definitionBotUIDRef.current !== initiatingBotUID || definitionRequestRef.current !== initiatingDefinitionRequest) {
+        setDefinitionError('助手配置已刷新，请核对后重新添加能力。');
+        return;
+      }
       if (
         (requireUpdate && !isPublicSkillHubEntry(resolved, targetSkillID))
         || String(resolved?.skillId || '').trim() !== targetSkillID
@@ -2209,7 +2209,7 @@ export default function SkillHubView({
       ) setDefinitionError(error?.message || '保存失败，未更改 Agent 当前配置。');
     } finally {
       if (skillMutationRef.current === operationToken) skillMutationRef.current = '';
-      if (initiatingBotUID === selectedBotUIDRef.current) setSkillAction(null);
+      if (initiatingBotUID === selectedBotUIDRef.current && !skillMutationRef.current) setSkillAction(null);
     }
   };
 
@@ -2922,6 +2922,8 @@ export default function SkillHubView({
     isLocalEnabled={!selectedAgentIsFriend}
     isReadOnly={selectedAgentIsFriend}
     loadingBots={loadingBots}
+    botsError={botsError}
+    onRetryBots={loadBots}
     loadingCatalogue={loadingCatalogue}
     loadingDefinition={loadingDefinition}
     loadingDevices={loadingDevices}

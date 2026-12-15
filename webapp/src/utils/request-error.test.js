@@ -1,11 +1,29 @@
 import {
   describeResourceLoadError,
+  fetchWithRequestError,
   REQUEST_ERROR_CODE,
   REQUEST_FAILURE_KIND,
   requestFailureKind,
 } from './request-error';
 
 describe('request failure semantics', () => {
+  test('allows aborting the response body after fetch has returned headers', async () => {
+    const controller = new AbortController();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, { signal }) => ({
+      json: () => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }),
+    }));
+    try {
+      const response = await fetchWithRequestError('/api/me', { signal: controller.signal });
+      const body = response.json();
+      controller.abort();
+      await expect(body).rejects.toMatchObject({ name: 'AbortError' });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   test('distinguishes gateway availability from generic server failures', () => {
     expect(requestFailureKind({ status: 502 })).toBe(REQUEST_FAILURE_KIND.SERVICE_UNAVAILABLE);
     expect(requestFailureKind({ status: 503 })).toBe(REQUEST_FAILURE_KIND.SERVICE_UNAVAILABLE);

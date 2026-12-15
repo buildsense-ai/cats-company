@@ -12,7 +12,7 @@ afterEach(async () => {
   container?.remove(); frame?.remove();
 });
 
-async function mountPopover(screenshotResult = Promise.resolve({ screenshots: [] }), destinationLabel) {
+async function mountPopover(screenshotResult = Promise.resolve({ screenshots: [] }), destinationLabel, props = {}) {
   container = document.createElement('div');
   frame = document.createElement('iframe');
   document.body.append(container, frame);
@@ -22,7 +22,7 @@ async function mountPopover(screenshotResult = Promise.resolve({ screenshots: []
   const onCancel = vi.fn();
   const capture = { frame, target: { rect: { x: .1, y: .1, width: .2, height: .2 } } };
   await act(async () => root.render(<StrictMode><GatewayAnnotationPopover capture={capture}
-    onScreenshot={onScreenshot} onSubmit={onSubmit} onCancel={onCancel} destinationLabel={destinationLabel} /></StrictMode>));
+    onScreenshot={onScreenshot} onSubmit={onSubmit} onCancel={onCancel} destinationLabel={destinationLabel} {...props} /></StrictMode>));
   return { onScreenshot, onSubmit, onCancel, capture };
 }
 
@@ -76,6 +76,57 @@ test('explicit text-only choice cancels capture and ignores late screenshot pixe
   expect(document.querySelector('.gateway-annotation-screenshots img')).toBeNull();
   await act(async () => document.querySelector('.gateway-annotation-popover-actions button:last-child').click());
   expect(onSubmit.mock.calls[0].slice(1)).toEqual(['先发送文字', null]);
+});
+
+test.each([true, false])('blocks a white embedded crop and preserves the comment on retry (review=%s)', async review => {
+  const decode = vi.fn().mockResolvedValue(undefined);
+  const getImageData = vi.fn()
+    .mockReturnValueOnce({ data: new Uint8ClampedArray([255, 255, 255, 255]) })
+    .mockReturnValueOnce({ data: new Uint8ClampedArray([32, 45, 65, 255]) });
+  const context = { getImageData, drawImage: vi.fn() };
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
+  vi.stubGlobal('Image', class { decode = decode; naturalWidth = 120; naturalHeight = 64; });
+  try {
+    const screenshots = ['full', 'crop'].map(role => ({ role, data_url: 'data:image/jpeg;base64,' + role }));
+    const { onSubmit } = await mountPopover(Promise.resolve({ screenshots, warnings: ['embedded-content'] }), undefined, { review });
+    const dialog = document.querySelector('.gateway-annotation-popover');
+    const input = dialog.querySelector('textarea');
+    const send = dialog.querySelector('.gateway-annotation-popover-actions button:last-child');
+    await act(async () => { input.value = '点击日期框'; Simulate.change(input); });
+    expect(dialog.querySelector('[role=alert]').textContent).toContain('空白');
+    expect(context.drawImage.mock.calls[0][0].src).toBe(screenshots[1].data_url);
+    expect(send.disabled).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
+    await act(async () => dialog.querySelector('.file-annotation-retry').click());
+    expect(input.value).toBe('点击日期框');
+    expect(send.disabled).toBe(false);
+    await act(async () => send.click());
+    expect(onSubmit.mock.calls[0][2].screenshots).toEqual(review ? screenshots.slice(1) : screenshots);
+  } finally {
+    getContext.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each(['crop', 'pair', 'text'])('app review sends exactly the chosen screenshot scope (%s)', async scope => {
+  const screenshots = ['full', 'crop'].map(role => ({ role, data_url: 'data:image/jpeg;base64,' + role }));
+  const { onSubmit } = await mountPopover(Promise.resolve({ screenshots }), '发给此应用的助手，回复见批注记录',
+    { review: true, draftLabel: '添加批注' });
+  const dialog = document.querySelector('.gateway-annotation-popover');
+  expect(dialog.textContent).toContain('发给此应用的助手，回复见批注记录');
+  const toggle = dialog.querySelector('.gateway-annotation-evidence-toggle');
+  expect(toggle.textContent).toContain('选区截图');
+  await act(async () => toggle.click());
+  const [viewport, textOnly] = dialog.querySelectorAll('input');
+  expect(viewport.checked).toBe(false);
+  if (scope === 'pair') await act(async () => viewport.click());
+  if (scope === 'text') await act(async () => textOnly.click());
+  const input = dialog.querySelector('textarea');
+  await act(async () => { input.value = '修正标题'; Simulate.change(input); });
+  await act(async () => dialog.querySelector('.gateway-annotation-popover-actions button:last-child').click());
+  const submitted = onSubmit.mock.calls[0][2];
+  if (scope === 'text') expect(submitted).toBeNull();
+  else expect(submitted.screenshots).toEqual(scope === 'pair' ? screenshots : screenshots.slice(1));
 });
 
 test('composition Enter does not send even with a ready screenshot', async () => {

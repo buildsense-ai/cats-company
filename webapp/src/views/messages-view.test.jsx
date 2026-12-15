@@ -194,14 +194,19 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
       >
         {file?.name || 'preview'}
         {file?.annotation_source && (
-          <button type="button" className="mock-add-file-annotation" onClick={() => onFileAnnotationDraftSummaryChange?.({
+          <button type="button" className="mock-add-file-annotation" onClick={() => {
+            const showDrafts = supplement => onFileAnnotationDraftSummaryChange?.({
+            supplement,
+            setSupplement: showDrafts,
             source: file.annotation_source,
             entries: [{ id: 'first', body: '把这里的蓝色换浅一点' }, { id: 'second', body: '把标题往上移' }],
             canSend: true,
-            onSend: fileAnnotationSend,
+            onSend: () => fileAnnotationSend(supplement),
             onEdit: fileAnnotationCardEdit,
             onRemove: fileAnnotationCardRemove,
-          })}>add file annotation</button>
+          });
+            showDrafts('');
+          }}>add file annotation</button>
         )}
         {onToggleWorkspaceFullscreen && (
           <button className="cc-workspace-fullscreen-action" type="button"
@@ -362,7 +367,10 @@ import MessagesView, {
   shouldConvertPastedTextToDocument,
 } from './messages-view';
 import { TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
-import { api, onWSMessage, wsSendArtifactResultReceipt, wsSendTaskControl } from '../api';
+import { api, onWSMessage, wsSendArtifactResultReceipt, wsSendTaskControl, updateTopicSeq } from '../api';
+import { createComposerQueueStore } from '../widgets/composer-queue';
+import { writeLocalVersionBinding } from '../office/version-binding';
+import { listPendingVersions } from '../office/pending-versions';
 import { CHAT_ATTACHMENT_DRAG_FALLBACK_TYPE, CHAT_ATTACHMENT_DRAG_TYPE, writeChatAttachmentDrag } from '../chat-attachment-drag';
 import {
   downloadConversationShareImage,
@@ -1193,6 +1201,39 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('.v3-timeline [data-search-message-id="90"]')).not.toBeNull();
     expect(container.querySelector('.cc-workbench-history-latest')).toBeNull();
     expect(container.querySelector('.cc-message-workbench-hit')).toBeNull();
+  });
+
+  it('keeps live deliveries across a delayed jump to latest without leaking the old window', async () => {
+    const topic = 'p2p_1_2';
+    const around = deferred();
+    const latest = deferred();
+    const receive = seq => wsHandler({ data: { topic, from: 'usr2', seq_id: seq, content: '实时' + seq } });
+    const message = id => ({ id, seq_id: id, topic_id: topic, from_uid: 2, type: 'text', content: '历史' + id });
+    const rows = () => [...container.querySelectorAll('.v3-timeline [data-search-message-id]')]
+      .map(node => node.getAttribute('data-search-message-id'));
+    api.getMessages.mockReturnValueOnce(around.promise).mockReturnValueOnce(latest.promise);
+    await mountTopic(root, topic, {
+      messageLocationRequest: { topicId: topic, messageId: 42, requestId: 1, origin: 'personal-home' },
+    });
+    await act(async () => receive(91));
+    await act(async () => { around.resolve({ messages: [message(42)], has_newer: true }); await flushPromises(); });
+    expect(rows()).toEqual(['42']);
+    await act(async () => container.querySelector('.cc-workbench-history-latest button').click());
+    await act(async () => { receive(92); receive(93); });
+    await act(async () => { latest.resolve({ messages: [message(90)] }); await flushPromises(); });
+    expect(rows()).toEqual(['90', '91', '92', '93']);
+  });
+
+  it('retries the same workbench message after a transient history failure', async () => {
+    api.getMessages.mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }))
+      .mockResolvedValueOnce({ messages: [{ id: 42, seq_id: 42, topic_id: 'p2p_1_2', from_uid: 2,
+        type: 'text', content: 'source attachment', created_at: '2026-07-30T12:00:00Z' }], has_newer: true });
+    await mountTopic(root, 'p2p_1_2', {
+      messageLocationRequest: { topicId: 'p2p_1_2', messageId: 42, requestId: 1, origin: 'personal-home' },
+    });
+    await act(async () => container.querySelector('.v3-history-retry').click());
+    expect(api.getMessages.mock.calls.at(-1)[5].aroundId).toBe(42);
+    expect(container.querySelector('.cc-workbench-history-latest')).toBeTruthy();
   });
 
   it('shows the latest history when the original workbench message is missing', async () => {
@@ -2297,7 +2338,7 @@ describe('MessagesView composer draft isolation', () => {
     const sources = container.querySelectorAll('.cc-memory-source');
     expect(sources).toHaveLength(new Set(capture.events.at(-1).nodes.map(node => JSON.stringify(node.reader))).size);
     expect(container.textContent).toContain('回答引用');
-    const dir = '/tmp/catsco-branch-sources';
+    const dir = process.env.BRANCH_ARTIFACT_DIR || '/tmp/catsco-branch-sources';
     mkdirSync(dir, { recursive: true });
     writeFileSync(dir + '/timeline-' + showThinking + '.json', JSON.stringify({ showThinking, sources: sources.length, answerRefs: 1 }));
   });
@@ -2563,8 +2604,349 @@ describe('MessagesView composer draft isolation', () => {
       await Promise.resolve();
     });
 
-    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', '普通好友消息', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', expect.objectContaining({ content: '普通好友消息', client_msg_id: expect.any(String) }), undefined);
     expect(onOpenDesktopConnect).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unconfirmed send visible on its own topic and retries with the same id', async () => {
+    const topic = 'p2p_1_2';
+    const pending = deferred();
+    const composerQueueStore = createComposerQueueStore();
+    const props = { composerQueueStore };
+    const input = () => container.querySelector('textarea.v3-composer-input');
+    await mountTopic(root, topic, props);
+    api.sendMessage.mockReturnValueOnce(pending.promise);
+    await act(async () => typeDraft(input(), '彩排改到周五'));
+    await act(async () => Simulate.keyDown(input(), { key: 'Enter' }));
+    const original = api.sendMessage.mock.calls[0][1];
+    await mountTopic(root, 'p2p_1_3', props);
+    await act(async () => { pending.reject(new Error('503')); await flushPromises(); });
+    expect(composerQueueStore.unsentTopics()).toEqual(new Set([topic]));
+    expect(container.textContent).not.toContain('发送未确认');
+    expect(input().value).toBe('');
+    await mountTopic(root, topic, props);
+    expect(input().value).toBe('彩排改到周五');
+    expect(container.textContent).toContain('发送未确认');
+    expect(container.textContent).toContain('503');
+    await act(async () => Simulate.click(container.querySelector('button[aria-label="重新发送"]')));
+    expect(api.sendMessage.mock.calls[1][1].client_msg_id).toBe(original.client_msg_id);
+    expect(composerQueueStore.unsentTopics().size).toBe(0);
+    expect(container.textContent).not.toContain('发送未确认');
+  });
+
+  it.each([true, false])('matches a late echo by client id and respects edits (%s)', async edited => {
+    const topic = 'p2p_1_2';
+    await mountTopic(root, topic);
+    const input = container.querySelector('textarea.v3-composer-input');
+    api.sendMessage.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => typeDraft(input, '待确认'));
+    await act(async () => Simulate.keyDown(input, { key: 'Enter' }));
+    expect(container.textContent).toContain('发送未确认');
+    if (edited) await act(async () => typeDraft(input, '新的内容'));
+    const body = api.sendMessage.mock.calls[0][1];
+    await act(async () => wsHandler({ data: { topic, from: 'usr1', seq_id: 77, ...body } }));
+    expect(container.textContent).not.toContain('发送未确认');
+    expect(input.value).toBe(edited ? '新的内容' : '');
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('recognizes an echo before an HTTP failure and reuses the ID of an unconfirmed retry', async () => {
+    const topic = 'p2p_1_2';
+    await mountTopic(root, topic);
+    const input = container.querySelector('textarea.v3-composer-input');
+    const send = () => Simulate.keyDown(input, { key: 'Enter' });
+    const first = deferred();
+    api.sendMessage.mockReturnValueOnce(first.promise);
+    await act(async () => typeDraft(input, '已送达'));
+    await act(async () => { send(); await flushPromises(); });
+    const id = api.sendMessage.mock.calls[0][1].client_msg_id;
+    await act(async () => {
+      wsHandler({ data: { topic, from: 'usr1', seq_id: 77, client_msg_id: id, content: '已送达' } });
+      first.reject(new Error('503'));
+      await flushPromises();
+    });
+    expect(container.querySelectorAll('[data-message-content="已送达"]')).toHaveLength(1);
+    expect(input.value).toBe('');
+    expect(container.textContent).not.toContain('发送失败');
+    api.sendMessage.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => typeDraft(input, '再发一条'));
+    await act(async () => { send(); await flushPromises(); });
+    expect(input.value).toBe('再发一条');
+    await act(async () => { send(); await flushPromises(); });
+    expect(api.sendMessage.mock.calls[2][1].client_msg_id).toBe(api.sendMessage.mock.calls[1][1].client_msg_id);
+    expect(api.sendMessage.mock.calls[2][1].client_msg_id).not.toBe(id);
+  });
+
+  it.each(['rejected', 'echoed'])('respects a newer draft cleared during a pending send (%s)', async outcome => {
+    const topic = 'p2p_1_2';
+    const pending = deferred();
+    const file = { name: 'a.png', file_key: 'a.png', url: '/uploads/images/a.png', size: 42 };
+    const attachment = { name: file.name, type: 'image', content: { type: 'image', payload: file } };
+    const composerDraftStore = {
+      inputDrafts: new Map([[topic, '待确认']]),
+      attachmentDrafts: new Map([[topic, [attachment]]]),
+    };
+    const composerQueueStore = createComposerQueueStore(1);
+    await mountTopic(root, topic, { composerDraftStore, composerQueueStore });
+    const input = container.querySelector('textarea.v3-composer-input');
+    api.sendMessage.mockReturnValueOnce(pending.promise);
+    await act(async () => { Simulate.keyDown(input, { key: 'Enter' }); await flushPromises(); });
+    const body = api.sendMessage.mock.calls[0][1];
+    await act(async () => typeDraft(input, '后来写的内容'));
+    await act(async () => typeDraft(input, ''));
+    await act(async () => {
+      if (outcome === 'echoed') {
+        wsHandler({ data: { topic, from: 'usr1', seq_id: 77, ...body } });
+      }
+      pending.reject(new Error('503'));
+      await flushPromises();
+    });
+    expect(input.value).toBe('');
+    expect(container.querySelector('.v3-composer-attachment-chip')).toBeNull();
+    if (outcome === 'echoed') {
+      expect(composerQueueStore.failures()).toEqual([]);
+      expect(container.querySelectorAll('[data-message-content="待确认"]')).toHaveLength(1);
+    } else {
+      expect(composerQueueStore.failures()).toMatchObject([{
+        topic, clientId: body.client_msg_id, input: '待确认', attachments: [attachment],
+      }]);
+      const action = [...container.querySelectorAll('button')].find(btn => btn.textContent === '找回内容');
+      await act(async () => action.click());
+      expect(input.value).toBe('待确认');
+      expect(container.querySelector('.v3-composer-attachment-chip')).toBeTruthy();
+    }
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed send retrievable without replacing newer work across topics', async () => {
+    const topic = 'p2p_1_2';
+    const pending = deferred();
+    const draftStore = createComposerDraftStore('outbox');
+    const props = { composerDraftStore: draftStore, composerQueueStore: createComposerQueueStore(1) };
+    await mountTopic(root, topic, props);
+    const input = container.querySelector('textarea.v3-composer-input');
+    api.sendMessage.mockReturnValueOnce(pending.promise);
+    await act(async () => typeDraft(input, '待确认'));
+    await act(async () => { Simulate.keyDown(input, { key: 'Enter' }); await flushPromises(); });
+    await mountTopic(root, 'p2p_1_3', props);
+    expect(input.disabled).toBe(false);
+    await act(async () => typeDraft(input, '另一会话'));
+    await act(async () => root.render(null));
+    await mountTopic(root, topic, props);
+    const restored = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(restored, '后来写的内容'));
+    await act(async () => { pending.reject(new Error('503')); await flushPromises(); });
+    expect(restored.value).toBe('后来写的内容');
+    const action = [...container.querySelectorAll('button')].find(btn => btn.textContent === '找回内容');
+    await act(async () => action.click());
+    expect(restored.value).toBe('待确认');
+    await act(async () => [...container.querySelectorAll('button')].find(btn => btn.textContent === '取消编辑').click());
+    expect(restored.value).toBe('后来写的内容');
+  });
+
+  it('keeps live deliveries across a stale empty snapshot, a topic switch and a reconnect', async () => {
+    const topic = 'p2p_1_2';
+    const history = deferred();
+    api.getMessages.mockReturnValueOnce(history.promise);
+    await mountTopic(root, topic);
+    await act(async () => wsHandler({ data: { topic, from: 'usr2', seq_id: 19, content: '实时回复' } }));
+    await act(async () => { history.resolve({ messages: [] }); await flushPromises(); });
+    expect(container.querySelector('[data-message-content="实时回复"]')).toBeTruthy();
+    await mountTopic(root, 'p2p_1_3');
+    await mountTopic(root, topic);
+    expect(container.querySelector('[data-message-content="实时回复"]')).toBeTruthy();
+    api.getMessages.mockResolvedValueOnce({ messages: [{ id: 20, seq_id: 20, from_uid: 2, type: 'text', content: '离线回复' }] });
+    await act(async () => { wsHandler({ _type: 'ws_close' }); wsHandler({ _type: 'ws_open' }); await flushPromises(); });
+    expect(container.querySelector('[data-message-content="离线回复"]')).toBeTruthy();
+    expect(updateTopicSeq).toHaveBeenCalledWith(topic, 20);
+  });
+
+  it('seeds replay history from initial REST and ignores the previous turn while awaiting an answer', async () => {
+    const topic = 'p2p_1_2';
+    api.getAgents.mockResolvedValue({ agents: [{ uid: 2, topic_id: topic, is_bot: true }] });
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 30, seq_id: 30, from_uid: 2, type: 'text', content: '上一轮', metadata: { run_id: 'old' },
+    }] });
+    await mountTopic(root, topic);
+    expect(updateTopicSeq).toHaveBeenCalledWith(topic, 30);
+    const input = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(input, '新问题'));
+    await act(async () => { Simulate.keyDown(input, { key: 'Enter' }); await flushPromises(); });
+    await act(async () => wsHandler({ task_status: { topic_id: topic, source_uid: 2, run_id: 'older',
+      state: 'completed', updated_at: new Date(Date.now() - 15_000).toISOString() } }));
+    expect(container.querySelector('.v3-composer-box').getAttribute('aria-busy')).toBe('true');
+    await act(async () => wsHandler({ data: { topic, from: 'usr2', seq_id: 30, content: '上一轮' } }));
+    expect(container.querySelector('.v3-composer-box').getAttribute('aria-busy')).toBe('true');
+    await act(async () => wsHandler({ data: { topic, from: 'usr2', seq_id: 101, content: '本轮回复' } }));
+    expect(container.querySelector('.v3-composer-box').getAttribute('aria-busy')).not.toBe('true');
+  });
+
+  it('restores the reading anchor on topic return and honors explicit jumps', async () => {
+    const topic = 'p2p_1_2';
+    const messages = [40, 41, 42].map(id => ({ id, seq_id: id, from_uid: 2, type: 'text', content: '消息' + id }));
+    api.getMessages.mockImplementation(async request => ({ messages: request === topic ? messages : [] }));
+    await mountTopic(root, topic);
+    const timeline = container.querySelector('.v3-timeline');
+    Object.defineProperties(timeline, {
+      scrollHeight: { configurable: true, value: 1500 },
+      clientHeight: { configurable: true, value: 300 },
+    });
+    timeline.getBoundingClientRect = () => ({ top: 0, bottom: 300 });
+    let layoutShift = 0;
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      const offset = (Number(this.dataset?.searchMessageId || 0) - 40) * 500 - timeline.scrollTop + layoutShift;
+      return { top: offset, bottom: offset + 450 };
+    });
+    try {
+      await act(async () => { timeline.scrollTop = 1200; Simulate.scroll(timeline); });
+      layoutShift = 300; // The first scroll sees estimated row heights.
+      await act(async () => { timeline.scrollTop = 560; Simulate.scroll(timeline); });
+      await nextAnimationFrame();
+      layoutShift = 0; // No second scroll event when the true heights settle.
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      layoutShift = 240; // Child layout can change before the parent cleanup.
+      await mountTopic(root, 'p2p_1_3');
+      layoutShift = 0;
+      await mountTopic(root, topic);
+      expect(timeline.scrollTop).toBe(560);
+      layoutShift = 160; // Skipped rows acquire their actual heights after scrolling.
+      await nextAnimationFrame();
+      expect(timeline.scrollTop).toBe(720);
+      await act(async () => { Simulate.wheel(timeline); timeline.scrollTop = 450; Simulate.scroll(timeline); });
+      await nextAnimationFrame();
+      expect(timeline.scrollTop).toBe(450);
+      await mountTopic(root, 'p2p_1_3');
+      await mountTopic(root, topic, { messageLocationRequest: { topicId: topic, messageId: 42, requestId: 22 } });
+      expect(api.getMessages.mock.calls.at(-1).at(-1).aroundId).toBe(42);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('restores failures per account and topic, removing only the dismissed entry until logout', () => {
+    const store = createComposerQueueStore(1);
+    const attachment = { type: 'image', content: { payload: { file_key: 'cat.png', url: '/uploads/images/cat.png' } } };
+    const first = { topic: 'a', clientId: 'one', fingerprint: 'first', input: '失败草稿', mentions: [], attachments: [attachment] };
+    const second = { ...first, topic: 'b', clientId: 'two' };
+    store.retainFailure(first);
+    store.retainFailure(second);
+    const other = createComposerQueueStore(2);
+    expect(other.failures()).toEqual([]);
+    other.retainFailure({ ...first, clientId: 'other' });
+    const restored = createComposerQueueStore(1);
+    expect(restored.failures()).toEqual(expect.arrayContaining([first, second]));
+    restored.dismissFailure('one');
+    expect(createComposerQueueStore(1).failures()).toEqual([second]);
+    restored.clear();
+    restored.retainFailure(first);
+    expect(createComposerQueueStore(1).failures()).toEqual([]);
+    expect(createComposerQueueStore(2).failures()).toEqual([{ ...first, clientId: 'other' }]);
+  });
+
+  it('restores a tab queue only for its owner and never auto-retries an interrupted send', () => {
+    const topic = 'grp_91';
+    const store = createComposerQueueStore(1);
+    store.update(topic, () => ({ items: [{ text: '队列', id: 'id', clientId: 'id', status: 'sending' }],
+      waitFor: { task: { topic_id: topic, source_uid: 2, run_id: 'run' }, nextRun: false } }));
+    expect(createComposerQueueStore(2).read(topic).items).toEqual([]);
+    expect(createComposerQueueStore(1).read(topic).items[0]).toMatchObject({ status: 'failed', clientId: 'id' });
+    store.clear();
+    expect(createComposerQueueStore(1).read(topic).items).toEqual([]);
+  });
+
+  it('preserves unsent revisions on escape and a text-only confirmation', async () => {
+    const topic = 'p2p_1_2';
+    writeLocalVersionBinding({ topic_id: topic, source_message_id: 23, source_attachment_index: 0 },
+      { url: '/uploads/files/report.docx', name: 'report.docx' }, localStorage, user.uid);
+    await mountTopic(root, topic);
+    const input = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(input, '请只看文字'));
+    const send = () => Simulate.keyDown(input, { key: 'Enter' });
+    await act(async () => { send(); await flushPromises(); });
+    expect(container.querySelector('[data-office-confirm-dismiss]')).toBeTruthy();
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await flushPromises(); });
+    expect(input.value).toBe('请只看文字');
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    await act(async () => { send(); await flushPromises(); });
+    await act(async () => { container.querySelector('[data-office-confirm-cancel]').click(); await flushPromises(); });
+    expect(api.sendMessage.mock.calls[0][1].content_blocks).toBeUndefined();
+    expect(listPendingVersions(topic, localStorage, user.uid)).toHaveLength(1);
+  });
+
+  it('distinguishes selected files from optional revisions in the send confirmation', async () => {
+    const topic = 'p2p_1_2';
+    writeLocalVersionBinding({ topic_id: topic, source_message_id: 23, source_attachment_index: 0 },
+      { url: '/uploads/files/report.docx', name: 'report.docx' }, localStorage, user.uid);
+    const files = ['a.png', 'b.png'].map(name => ({ type: 'image', name,
+      content: { type: 'image', payload: { name, file_key: name, url: '/uploads/images/' + name } } }));
+    await mountTopic(root, topic, { composerDraftStore: { attachmentDrafts: new Map([[topic, files]]) } });
+    await act(async () => { Simulate.click(container.querySelector('button.v3-send')); await flushPromises(); });
+    const dialog = container.querySelector('[data-office-confirm]');
+    expect(dialog.textContent).toContain('已选附件 · a.png');
+    expect(dialog.textContent).toContain('已选附件 · b.png');
+    expect(dialog.textContent).toContain('可选修订版 · report.docx');
+    expect(dialog.textContent).toContain('一起发送（3 个附件）');
+    expect(dialog.textContent).not.toContain('只发文字');
+    await act(async () => { dialog.querySelector('[data-office-confirm-cancel]').click(); await flushPromises(); });
+    expect(api.sendMessage.mock.calls[0][1].content_blocks.filter(block => block.type === 'image')).toHaveLength(2);
+    expect(listPendingVersions(topic, localStorage, user.uid)).toHaveLength(1);
+  });
+
+  it('allows a text send after closing an empty QR session whose poll fails', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await openPhoneUploadFromComposer(container);
+    await act(async () => Simulate.click(container.querySelector('[aria-label="关闭手机上传"]')));
+    api.getMobileUploadSession.mockRejectedValueOnce(new Error('503'));
+    const input = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(input, '纯文字'));
+    await act(async () => { Simulate.keyDown(input, { key: 'Enter' }); await flushPromises(); });
+    expect(api.sendMessage.mock.calls[0][1].content).toBe('纯文字');
+  });
+
+  it('restores the original text and attachment after an edit is cancelled or sent', async () => {
+    const topic = 'p2p_1_2';
+    const file = { name: 'a.png', file_key: 'a.png', url: '/uploads/images/a.png', size: 42 };
+    const draft = { inputDrafts: new Map([[topic, '保留原文']]), attachmentDrafts: new Map([[topic,
+      [{ name: 'a.png', type: 'image', content: { type: 'image', payload: file } }]]]) };
+    api.getMessages.mockResolvedValueOnce({ messages: [{ id: 8, from_uid: 1, content: '历史内容', type: 'text' }] });
+    await mountTopic(root, topic, { composerDraftStore: draft });
+    const input = container.querySelector('textarea.v3-composer-input');
+    for (const send of [false, true]) {
+      await act(async () => Simulate.click(container.querySelector('.mock-edit-message[data-message-id="8"]')));
+      expect(input.value).toBe('历史内容');
+      expect(container.querySelector('.v3-composer-attachment-chip')).toBeNull();
+      await act(async () => {
+        if (send) Simulate.keyDown(input, { key: 'Enter' });
+        else [...container.querySelectorAll('button')].find(button => button.textContent === '取消编辑').click();
+        await flushPromises();
+      });
+      expect(input.value).toBe('保留原文');
+      expect(container.querySelector('.v3-composer-attachment-chip')).toBeTruthy();
+    }
+    expect(api.sendMessage.mock.calls[0][1].content_blocks).toBeUndefined();
+  });
+
+  it('resends a stored group mention, selected quote and image together', async () => {
+    sourceJourney.enabled = true;
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const topic = 'grp_80';
+    const quote = { start: 3, end: 6, match: '方案乙' };
+    const payload = { name: 'cat.png', url: '/uploads/images/cat.png', file_key: 'cat.png', size: 42 };
+    api.getMessages.mockResolvedValueOnce({ messages: [
+      { id: 11, from_uid: 3, type: 'text', content: '方案甲方案乙方案丙' },
+      { id: 12, from_uid: 1, type: 'text', content: '@usr43 请看', reply_to: 11, metadata: { reply_excerpt: quote },
+        content_blocks: [{ type: 'text', text: '@usr43 请看', payload: { mentions: ['usr43'] } }, { type: 'image', payload }] },
+    ] });
+    await mountTopic(root, topic, { isGroup: true, groupId: 80 });
+    const message = container.querySelector('[data-search-message-id="12"]');
+    await act(async () => { message.querySelector('[aria-label="重新发送"]').click(); await flushPromises(); });
+    await act(async () => { message.querySelector('[aria-label="修改后重新发送（原消息保留）"]').click(); await flushPromises(); });
+    await act(async () => { Simulate.keyDown(container.querySelector('textarea.v3-composer-input'), { key: 'Enter' }); await flushPromises(); });
+    expect(api.sendMessage.mock.calls).toHaveLength(2);
+    for (const [, body, reply, mentions] of api.sendMessage.mock.calls) {
+      expect(body.content_blocks[1].payload.file_key).toBe('cat.png');
+      expect(body.metadata.reply_excerpt).toEqual(quote);
+      expect(reply).toBe(11);
+      expect(mentions).toEqual(['usr43']);
+    }
   });
 
   it('places a previous user instruction back into the composer for editing', async () => {
@@ -2889,7 +3271,7 @@ describe('MessagesView composer draft isolation', () => {
     await act(async () => { send(); await flushPromises(); });
     expect(input.value).toBe('第一份草稿');
     expect(container.querySelector('.oc-reply-bar-text').textContent).toBe('消息12');
-    expect(api.sendMessage).toHaveBeenCalledWith(topic, '第一份草稿', 12);
+    expect(api.sendMessage).toHaveBeenCalledWith(topic, expect.objectContaining({ content: '第一份草稿', client_msg_id: expect.any(String) }), 12);
 
     let rejectSend;
     api.sendMessage.mockImplementationOnce(() => new Promise((_, reject) => { rejectSend = reject; }));
@@ -2903,7 +3285,7 @@ describe('MessagesView composer draft isolation', () => {
     await mountTopic(root, topic);
     expect(container.querySelector('.oc-reply-bar-text').textContent).toBe('消息13');
     await act(async () => { send(); await flushPromises(); });
-    expect(api.sendMessage).toHaveBeenCalledWith(topic, '第二份草稿', 13);
+    expect(api.sendMessage).toHaveBeenCalledWith(topic, expect.objectContaining({ content: '第二份草稿', client_msg_id: expect.any(String) }), 13);
     expect(container.querySelector('.oc-reply-bar')).toBeNull();
   });
 
@@ -4255,6 +4637,49 @@ describe('MessagesView composer draft isolation', () => {
     } });
   });
 
+  it('scopes stop feedback to the previous task when the next queued message starts', async () => {
+    const topic = 'p2p_1_2';
+    const stop = deferred();
+    wsSendTaskControl.mockReturnValueOnce(stop.promise);
+    await mountTopic(root, topic);
+    await publishTaskStatus(topic, 2, 'run-a');
+    const input = container.querySelector('.v3-composer-input');
+    await act(async () => typeDraft(input, '做成周报'));
+    await act(async () => Simulate.keyDown(input, { key: 'Enter' }));
+    expect(container.textContent).toContain('排队的消息会继续发送');
+    await act(async () => Simulate.click(container.querySelector('[aria-label="停止当前工作"]')));
+    await publishTaskStatus(topic, 2, 'run-a', 'cancelled');
+    await act(async () => { stop.resolve('cancelled'); await flushPromises(); });
+    await publishTaskStatus(topic, 2, 'run-b');
+    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith(topic, expect.objectContaining({ content: '做成周报' }));
+    expect(container.textContent).not.toContain('任务已停止。');
+    expect(container.textContent).toContain('上一条已停止，正在处理下一条');
+    await publishTaskStatus(topic, 2, 'run-b', 'completed');
+    expect(container.textContent).not.toContain('正在处理下一条');
+  });
+
+  it('reconciles interrupted stop feedback with the connection and late task receipts', async () => {
+    const topic = 'p2p_1_2';
+    const stop = deferred();
+    wsSendTaskControl.mockReturnValueOnce(stop.promise);
+    await mountTopic(root, topic);
+    await publishTaskStatus(topic, 2);
+    await act(async () => Simulate.click(container.querySelector('[aria-label="停止当前工作"]')));
+    await act(async () => {
+      wsHandler({ _type: 'ws_close' });
+      stop.reject(new Error('实时连接已断开，尚未确认停止结果。'));
+      await flushPromises();
+    });
+    expect(container.textContent).toContain('实时连接已断开');
+    await act(async () => wsHandler({ _type: 'ws_open' }));
+    expect(container.textContent).not.toContain('实时连接已断开');
+    expect(container.textContent).toContain('可再次点击停止');
+    expect(container.querySelector('[aria-label="停止当前工作"]').disabled).toBe(false);
+    await publishTaskStatus(topic, 2, 'active-run', 'cancelled');
+    expect(container.textContent).toContain('任务已停止。');
+    expect(container.textContent).not.toContain('可再次点击停止');
+  });
+
   it('keeps a liquid execution active until the targeted run exits', async () => {
     document.documentElement.dataset.theme = 'liquid';
     api.getMessages.mockResolvedValueOnce({ messages: [
@@ -5026,7 +5451,7 @@ describe('MessagesView composer draft isolation', () => {
     const send = container.querySelector('.v3-send[aria-label="发送"]');
     expect(send?.disabled).toBe(false);
     await act(async () => Simulate.click(send));
-    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith('p2p_1_2', '正常发给旧版 Agent', undefined);
+    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith('p2p_1_2', expect.objectContaining({ content: '正常发给旧版 Agent', client_msg_id: expect.any(String) }), undefined);
     expect(wsSendTaskControl).not.toHaveBeenCalled();
   });
 
@@ -5041,7 +5466,7 @@ describe('MessagesView composer draft isolation', () => {
 
     await act(async () => Simulate.keyDown(textarea, { key: 'Enter', shiftKey: false }));
 
-    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_3', '另一个会话的消息', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_3', expect.objectContaining({ content: '另一个会话的消息', client_msg_id: expect.any(String) }), undefined);
     expect(wsSendTaskControl).not.toHaveBeenCalled();
     expect(container.querySelector('.cc-conversation-notice')).toBeNull();
   });
@@ -5589,7 +6014,7 @@ describe('MessagesView composer draft isolation', () => {
 
     expect(api.sendMessage).toHaveBeenCalledWith(
       'grp_80',
-      '@所有人 一起处理',
+      expect.objectContaining({ content: '@所有人 一起处理', client_msg_id: expect.any(String) }),
       undefined,
       ['all'],
     );
@@ -5607,7 +6032,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', '@usr43 请处理', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', expect.objectContaining({ content: '@usr43 请处理', client_msg_id: expect.any(String) }), undefined);
   });
 
   it('filters bot names and inserts the display-name mention with Enter', async () => {
@@ -5648,7 +6073,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', '@usr43 请处理', undefined, ['usr43']);
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', expect.objectContaining({ content: '@usr43 请处理', client_msg_id: expect.any(String) }), undefined, ['usr43']);
   });
 
   it('does not send structured mentions after typing against the picker token boundary', async () => {
@@ -5683,7 +6108,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', '@Wanyux 请处理', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', expect.objectContaining({ content: '@Wanyux 请处理', client_msg_id: expect.any(String) }), undefined);
   });
 
   it('restores picker provenance and original text after a send failure', async () => {
@@ -5721,7 +6146,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenNthCalledWith(1, 'grp_80', '@usr43 请处理', undefined, ['usr43']);
+    expect(api.sendMessage).toHaveBeenNthCalledWith(1, 'grp_80', expect.objectContaining({ content: '@usr43 请处理', client_msg_id: expect.any(String) }), undefined, ['usr43']);
     expect(textarea.value).toBe('  @Wanyu 请处理  ');
 
     await act(async () => {
@@ -5729,7 +6154,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenNthCalledWith(2, 'grp_80', '@usr43 请处理', undefined, ['usr43']);
+    expect(api.sendMessage).toHaveBeenNthCalledWith(2, 'grp_80', expect.objectContaining({ content: '@usr43 请处理', client_msg_id: expect.any(String) }), undefined, ['usr43']);
   });
 
   it('drops structured mention provenance after the picker token is removed', async () => {
@@ -5767,7 +6192,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', '@Wanyu 请处理', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', expect.objectContaining({ content: '@Wanyu 请处理', client_msg_id: expect.any(String) }), undefined);
   });
 
   it('opens the bot picker from the toolbar and inserts at the cursor', async () => {
@@ -5818,6 +6243,7 @@ describe('MessagesView composer draft isolation', () => {
     await mountTopic(root, 'p2p_1_2');
     await act(async () => Simulate.click(container.querySelector('.mock-open-preview')));
     const input = container.querySelector('.v3-composer textarea');
+    await act(async () => typeDraft(input, '原聊天草稿'));
     await act(async () => Simulate.click(container.querySelector('.mock-add-file-annotation')));
     const tray = container.querySelector('.v3-composer-context .v3-file-annotation-cards');
     const cards = tray.querySelectorAll('.v3-file-annotation-card');
@@ -5836,18 +6262,19 @@ describe('MessagesView composer draft isolation', () => {
     expect(input.value).toBe('');
     await act(async () => send.click());
     expect(fileAnnotationSend).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      typeDraft(input, '普通消息草稿');
-      Simulate.keyDown(input, { key: 'Enter' });
-    });
+    expect(fileAnnotationSend).toHaveBeenCalledWith('');
+    await act(async () => typeDraft(input, '只做预览'));
+    await act(async () => Simulate.keyDown(input, { key: 'Enter' }));
     expect(fileAnnotationSend).toHaveBeenCalledTimes(2);
-    expect(input.value).toBe('普通消息草稿');
+    expect(fileAnnotationSend).toHaveBeenLastCalledWith('只做预览');
+    expect(input.value).toBe('只做预览');
     feedbackConfirm.mockResolvedValueOnce(false);
     await act(async () => Simulate.click(container.querySelector('.mock-close-preview')));
     expect(feedbackConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: '放弃未发送的批注？' }));
     expect(container.querySelectorAll('.v3-file-annotation-card')).toHaveLength(2);
     await act(async () => Simulate.click(container.querySelector('.mock-close-preview')));
     expect(container.querySelector('.v3-file-annotation-cards')).toBeNull();
+    expect(input.value).toBe('原聊天草稿');
   });
 
   it('keeps the mounted preview and live composer when expanding and sends from the context view', async () => {
@@ -5885,7 +6312,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('[aria-label="对话上下文"]')).toBe(timeline);
     expect(timeline.querySelector('[data-message-id="30"]').getAttribute('data-message-content')).toBe('report.html');
     await act(async () => Simulate.click(container.querySelector('.v3-send')));
-    await vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', '继续分析这份报告', undefined));
+    await vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', expect.objectContaining({ content: '继续分析这份报告', client_msg_id: expect.any(String) }), undefined));
     expect(textarea.value).toBe('');
     expect(workspace.className).toContain('cc-app-focus');
     expect(container.querySelector('.mock-file-preview')).toBe(preview);
@@ -6765,6 +7192,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(api.createArtifactContextSnapshot).not.toHaveBeenCalled();
     expect(api.sendMessage).toHaveBeenCalledWith(topic, {
       type: 'text', content: 'First send', metadata: { artifact_sidebar_open_ref: openRef },
+      client_msg_id: expect.any(String),
     }, undefined);
     const pendingPoll = deferred();
     api.createMobileUploadSession.mockResolvedValueOnce({ session_id: 'send-file', upload_url: '/mobile-upload/send-file' });
@@ -6786,7 +7214,9 @@ describe('MessagesView composer draft isolation', () => {
     });
     expect(api.createArtifactContextSnapshot).not.toHaveBeenCalled();
     expect(api.sendMessage).toHaveBeenCalledTimes(2);
-    expect(api.sendMessage).toHaveBeenLastCalledWith(topic, 'Second send', undefined);
+    expect(api.sendMessage).toHaveBeenLastCalledWith(topic, {
+      content: 'Second send', client_msg_id: expect.any(String),
+    }, undefined);
   });
 
   it('stores the visible Artifact snapshot separately and attaches only its opaque ref', async () => {
@@ -6851,6 +7281,7 @@ describe('MessagesView composer draft isolation', () => {
       },
     }, { timeoutMs: 2200 });
     expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', {
+      client_msg_id: expect.any(String),
       type: 'text',
       content: '把右边标题改短一点',
       metadata: {
@@ -6980,6 +7411,7 @@ describe('MessagesView composer draft isolation', () => {
     });
     expect(api.createArtifactContextSnapshot).not.toHaveBeenCalled();
     expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', {
+      client_msg_id: expect.any(String),
       type: 'text',
       content: '分析全屏页面',
       metadata: {
@@ -7081,7 +7513,7 @@ describe('MessagesView composer draft isolation', () => {
     });
 
     expect(api.createArtifactContextSnapshot).toHaveBeenCalledTimes(1);
-    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', '正常发送', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', expect.objectContaining({ content: '正常发送', client_msg_id: expect.any(String) }), undefined);
   });
 
   it('invalidates a snapshot that finishes after the preview has closed', async () => {
@@ -7147,7 +7579,7 @@ describe('MessagesView composer draft isolation', () => {
       `acr_${'z'.repeat(43)}`,
       { timeoutMs: 2200 },
     );
-    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', '不要绑定旧页面', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', expect.objectContaining({ content: '不要绑定旧页面', client_msg_id: expect.any(String) }), undefined);
   });
 
   it('stores the latest bounded iframe observation outside the chat message', async () => {
@@ -7250,6 +7682,7 @@ describe('MessagesView composer draft isolation', () => {
       },
     }, { timeoutMs: 2200 });
     expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', {
+      client_msg_id: expect.any(String),
       type: 'text',
       content: '分析这些',
       metadata: {
@@ -7689,7 +8122,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
     expect(api.createArtifactContextSnapshot).not.toHaveBeenCalled();
-    expect(api.sendMessage).toHaveBeenCalledWith(topic, '网关旁的普通消息', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith(topic, expect.objectContaining({ content: '网关旁的普通消息', client_msg_id: expect.any(String) }), undefined);
 
     await act(async () => {
       dispatchFrameMessage(frameWindow, origin, {
@@ -8212,7 +8645,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', '分析这些', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', expect.objectContaining({ content: '分析这些', client_msg_id: expect.any(String) }), undefined);
   });
 
   it('does not rebind an in-flight message when the user switches to another Artifact', async () => {
@@ -8318,7 +8751,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', '把这里改一下', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_440', expect.objectContaining({ content: '把这里改一下', client_msg_id: expect.any(String) }), undefined);
   });
 
   it('drops an in-flight Artifact snapshot when another topic uses the same Agent', async () => {
@@ -8436,7 +8869,7 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(api.sendMessage).toHaveBeenCalledWith('grp_91', '分析这些', undefined);
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_91', expect.objectContaining({ content: '分析这些', client_msg_id: expect.any(String) }), undefined);
   });
 
   it('restores loaded history files and scroll position after previewing an older file', async () => {
@@ -8703,6 +9136,49 @@ describe('MessagesView composer draft isolation', () => {
       .toContain('已添加图片：cat.jpg');
     expect(container.querySelector('[aria-label="预览图片：cat.jpg"]')).not.toBeNull();
     expect(container.querySelectorAll('.v3-composer-box .v3-composer-attachment-chip')).toHaveLength(1);
+  });
+
+  it.each(['retry', 'remove'])('isolates multi-file uploads and blocks partial sends until explicit %s', async action => {
+    const topic = 'p2p_1_2';
+    const composerQueueStore = createComposerQueueStore(1);
+    const props = { composerQueueStore };
+    const input = () => container.querySelector('textarea.v3-composer-input');
+    const first = deferred();
+    const second = deferred();
+    const files = ['a.csv', 'b.csv'].map(name => new File(['a,b'], name, { type: 'text/csv' }));
+    const remote = name => ({ name, file_key: name, url: '/uploads/files/' + name, size: 3 });
+    api.uploadFile.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    if (action === 'retry') api.uploadFile.mockResolvedValueOnce(remote('b.csv'));
+    await mountTopic(root, topic, props);
+    await act(async () => typeDraft(input(), '对比这两份表格'));
+    await act(async () => pasteInto(input(), { files }));
+    expect(container.textContent).toContain('正在上传 a.csv');
+    await mountTopic(root, 'p2p_1_3', props);
+    await act(async () => { first.resolve(remote('a.csv')); await flushPromises(); });
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('b.csv');
+    await act(async () => { second.reject(new Error('413')); await flushPromises(); });
+    expect(container.textContent).not.toContain('上传失败');
+    expect(composerQueueStore.unsentTopics()).toEqual(new Set([topic]));
+    expect(createComposerQueueStore(1).readRecovery(topic).failedFiles).toEqual([
+      { name: 'b.csv', reason: '请重新选择文件' },
+    ]);
+    await mountTopic(root, topic, props);
+    expect(container.textContent).toContain('b.csv');
+    expect(container.querySelector('.v3-send').disabled).toBe(true);
+    await act(async () => Simulate.keyDown(input(), { key: 'Enter' }));
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    const label = action === 'retry' ? '重试上传' : '移除失败项';
+    await act(async () => Simulate.click(container.querySelector(`button[aria-label="${label}"]`)));
+    expect(composerQueueStore.unsentTopics().size).toBe(0);
+    expect(createComposerQueueStore(1).unsentTopics().size).toBe(0);
+    expect(container.querySelector('.v3-send').disabled).toBe(false);
+    await act(async () => Simulate.keyDown(input(), { key: 'Enter' }));
+    const body = JSON.stringify(api.sendMessage.mock.calls[0][1]);
+    expect(body).toContain('a.csv');
+    expect(body.includes('b.csv')).toBe(action === 'retry');
+    expect(api.uploadFile.mock.calls.map(([file]) => file.name)).toEqual(
+      action === 'retry' ? ['a.csv', 'b.csv', 'b.csv'] : ['a.csv', 'b.csv']);
   });
 
   it('continues a multi-image upload after one file fails and keeps successful images removable', async () => {
@@ -10723,7 +11199,9 @@ describe('MessagesView composer draft isolation', () => {
       });
       await flushPromises();
     });
-    expect(scrollTop).toBe(100);
+    // The loading row shifts the original anchor down by 20px.
+    // Compensate as soon as it appears, before the fetch resolves.
+    expect(scrollTop).toBe(120);
 
     scrollTop = 220;
     await act(async () => {
@@ -12664,6 +13142,18 @@ describe('MessagesView gateway annotation flow', () => {
     expect(api.uploadFile).toHaveBeenCalledTimes(1);
     expect(api.sendArtifactAnnotations.mock.calls[0][0].content).toBe('保留这条建议');
     expect(api.sendArtifactAnnotations.mock.calls[0][0].content_blocks).toBeUndefined();
+  });
+
+  test('distinguishes deliberate privacy masks from a failed or incomplete capture', async () => {
+    screenshotRequest.mockResolvedValueOnce({ ...screenshotPair(), warnings: ['sensitive-content-masked'] });
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    await followupCapture(frame, connect, page);
+    const toggle = document.querySelector('.gateway-annotation-evidence-toggle');
+    expect(toggle.textContent).toBe('已遮挡输入内容 · 查看');
+    await act(async () => toggle.click());
+    expect(document.querySelector('.gateway-annotation-screenshots [role="status"]').textContent).toContain('敏感输入');
   });
 
   test('partial capture warnings render human Chinese, never raw codes', async () => {

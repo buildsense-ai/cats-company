@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyOfficeLatestVersion, isOfficeVersionFile, latestVersionFromUpload,
-  localVersionStorageKey, officeVersionSource, performExplicitOfficeSync,
+  clearOfficeVersionsForUser, localVersionStorageKey, officeVersionSource, performExplicitOfficeSync,
   performQuietOfficeSave, readLocalVersionBinding, resolveLatestOfficeVersion,
   writeLocalVersionBinding,
 } from './version-binding.js';
@@ -86,6 +86,13 @@ describe('Office version identity and cache', () => {
     expect(notFound.url).toBe(LATEST.url);
   });
 
+  it('does not recreate the previous account cache on a late binding response', async () => {
+    const resolve = resolveLatestOfficeVersion(SOURCE_FILE, async () => LATEST, localStorage, 42);
+    clearOfficeVersionsForUser(42);
+    expect(await resolve).toBe(SOURCE_FILE);
+    expect(readLocalVersionBinding(SOURCE, localStorage, 42)).toBeNull();
+  });
+
   it('returns the original attachment when both server and local pointers are absent', async () => {
     const original = { ...SOURCE_FILE, office_version_source: SOURCE };
     const resolved = await resolveLatestOfficeVersion(original, vi.fn().mockResolvedValue(null));
@@ -95,6 +102,20 @@ describe('Office version identity and cache', () => {
 
 describe('quiet save and explicit sync', () => {
   beforeEach(() => localStorage.clear());
+
+  it('keeps a newer revision saved during an older send', async () => {
+    const next = { ...LATEST, file_key: 'newer.pptx', url: '/uploads/files/newer.pptx' };
+    await performQuietOfficeSave({
+      file: SOURCE_FILE, bytes: new Uint8Array([1]), fileName: 'source.pptx',
+      family: 'pptx', topicId: 'p2p_7_9', uid: 7, uploadFile: async () => LATEST,
+      requirement: '请看第一版',
+      sendMessage: async () => {
+        writeLocalVersionBinding(SOURCE, next, localStorage, 7);
+        return { id: 500 };
+      },
+    });
+    expect(readLocalVersionBinding(SOURCE, localStorage, 7)).toEqual(next);
+  });
 
   it('uploads and upserts a binding without sending a conversation message', async () => {
     const uploadFile = vi.fn().mockResolvedValue(LATEST);

@@ -41,6 +41,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -51,10 +53,15 @@ test('offers every app entry a user-controlled service worker update', () => {
 
   expect(container.textContent).toBe('');
   act(() => pwaRegistrationMocks.state.refreshListener());
+  const notice = container.querySelector('[aria-label="应用更新"]');
+  expect(notice.querySelector('strong').textContent).toBe('发现新版本');
+  act(() => notice.click());
+  expect(pwaRegistrationMocks.state.updateServiceWorker).not.toHaveBeenCalled();
 
-  const updateButton = Array.from(container.querySelectorAll('button'))
-    .find((button) => button.textContent === '立即更新');
-  expect(updateButton).toBeTruthy();
+  expect(notice.querySelectorAll('button')).toHaveLength(1);
+  const updateButton = notice.querySelector('button');
+  expect(updateButton.textContent).toBe('立即更新');
+  expect(updateButton.title).toContain('重新加载页面');
 
   act(() => {
     updateButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -63,18 +70,61 @@ test('offers every app entry a user-controlled service worker update', () => {
   expect(pwaRegistrationMocks.state.updateServiceWorker).toHaveBeenCalledWith(true);
 });
 
-test('allows the user to defer an update without removing the waiting worker', () => {
-  act(() => {
-    root.render(<PwaUpdateController />);
-  });
+function showTimedNotice() {
+  vi.useFakeTimers();
+  act(() => root.render(<PwaUpdateController />));
   act(() => pwaRegistrationMocks.state.refreshListener());
+  return container.querySelector('[aria-label="应用更新"]');
+}
 
-  const laterButton = Array.from(container.querySelectorAll('button'))
-    .find((button) => button.textContent === '稍后');
-  act(() => {
-    laterButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-  });
+function advance(ms) {
+  act(() => vi.advanceTimersByTime(ms));
+}
 
+test('dismisses the prompt after five seconds without applying the update', () => {
+  expect(document.body.classList.contains('cc-pwa-update-visible')).toBe(false);
+  const notice = showTimedNotice();
+  expect(document.body.classList.contains('cc-pwa-update-visible')).toBe(true);
+  advance(4999);
+  expect(notice.isConnected).toBe(true);
+  advance(1);
   expect(container.textContent).toBe('');
+  expect(document.body.classList.contains('cc-pwa-update-visible')).toBe(false);
   expect(pwaRegistrationMocks.state.updateServiceWorker).not.toHaveBeenCalled();
+
+  act(() => pwaRegistrationMocks.state.refreshListener());
+  advance(4999);
+  expect(container.querySelectorAll('[aria-label="应用更新"]')).toHaveLength(1);
+  act(() => root.render(null));
+  expect(document.body.classList.contains('cc-pwa-update-visible')).toBe(false);
+});
+
+test('only resumes the remaining time once both hover and keyboard focus leave', () => {
+  const notice = showTimedNotice();
+  const button = notice.querySelector('button');
+  advance(3000);
+  act(() => notice.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+  advance(6000);
+  expect(notice.isConnected).toBe(true);
+  act(() => button.focus());
+  act(() => notice.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })));
+  advance(6000);
+  expect(notice.isConnected).toBe(true);
+  act(() => button.blur());
+  advance(1999);
+  expect(notice.isConnected).toBe(true);
+  advance(1);
+  expect(notice.isConnected).toBe(false);
+});
+
+test('does not use up the prompt time while the tab is hidden', () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  const notice = showTimedNotice();
+  advance(6000);
+  hidden.mockReturnValue(false);
+  act(() => document.dispatchEvent(new Event('visibilitychange')));
+  advance(4999);
+  expect(notice.isConnected).toBe(true);
+  advance(1);
+  expect(notice.isConnected).toBe(false);
 });

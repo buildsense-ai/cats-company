@@ -4,12 +4,11 @@ import { authApi, getToken, isTokenExpired, setToken } from '../auth-session';
 import { InlineFeedback, useFeedback } from '../components/feedback-system';
 import AuthFlowBackground from '../components/auth-flow-background';
 import t from '../i18n';
-import { isValidEmailFormat } from '../utils/email-format';
-import { formatSharedAuthError } from '../utils/auth-error';
+import { credentialsError, localizedAuthError, useFormError, useVerificationCode } from '../utils/use-verification-code';
 import { describePlanInviteError, redeemRelayInvite } from '../utils/plan-invite';
 import { normalizeUserProfile, writeStoredUserProfile } from '../utils/user-profile';
 import { writeStorageValue } from '../utils/storage-access';
-import { WORKSPACE_ONBOARDING_INVITE_REDEEMED, workspaceOnboardingStorageKey } from '../utils/workspace-onboarding';
+import { WORKSPACE_ONBOARDING_REFERRED, WORKSPACE_ONBOARDING_INVITE_REDEEMED, workspaceOnboardingStorageKey } from '../utils/workspace-onboarding';
 import {
   authModeForLocation,
   authPathForMode,
@@ -50,9 +49,7 @@ function formatAuthError(message) {
   if (text.includes('invalid email format')) return '邮箱格式无效，请检查域名拼写（如 qq.com）';
   if (text === 'invalid or unavailable referral code') return t('referrals_registration_unavailable');
   if (text === 'could not register with referral code') return t('referrals_registration_retry');
-  const sharedMessage = formatSharedAuthError(message);
-  if (sharedMessage) return sharedMessage;
-  return message || '操作失败，请稍后再试';
+  return localizedAuthError(message);
 }
 
 function PasswordField({ autoComplete, name, placeholder, value, onChange }) {
@@ -86,7 +83,21 @@ function PasswordField({ autoComplete, name, placeholder, value, onChange }) {
   );
 }
 
-export function AuthView({
+export function AuthView(props) {
+  const [account, setAccount] = useState('');
+  const [referralDraft, setReferralDraft] = useState(null);
+  const codeRequests = useRef({ register: new Map(), reset: new Map() });
+  return <AuthForm key={props.mode} {...props} account={account} onResetDone={setAccount}
+    referralDraft={referralDraft} setReferralDraft={setReferralDraft} codeRequests={codeRequests.current} />;
+}
+
+function AuthForm({
+  account,
+  onResetDone,
+  referralDraft,
+  setReferralDraft,
+  codeRequests,
+  registeredEmail,
   mode,
   nextPath = '/',
   referral = '',
@@ -95,80 +106,49 @@ export function AuthView({
   onLogin,
   onRegister,
 }) {
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(account || registeredEmail || '');
   const firstVisitDemo = import.meta.env.DEV && import.meta.env.MODE === 'first-visit' && mode === 'register';
   const [email, setEmail] = useState(firstVisitDemo ? 'guest@example.com' : '');
   const [password, setPassword] = useState(firstVisitDemo ? 'try-catsco' : '');
   const [code, setCode] = useState(firstVisitDemo ? '123456' : '');
   const [planInviteCode, setPlanInviteCode] = useState('');
-  const [referralDraft, setReferralDraft] = useState(null);
   const referralCode = referralDraft?.source === referral ? referralDraft.value : referral;
   const showReferralWelcome = mode === 'register' && Boolean(referral && referralCode.trim());
-  const [error, setError] = useState('');
+  const { formRef, error, setError } = useFormError();
   const [submitting, setSubmitting] = useState(false);
-  const [codeSent, setCodeSent] = useState(false);
-  const [countdown, setCountdown] = useState(0);
-  const [sentHint, setSentHint] = useState('');
-  const [sendingCode, setSendingCode] = useState(false);
-  const sendingCodeRef = useRef(false);
-
+  const { send, sending, countdown, sent, sendError } = useVerificationCode(
+    email, authApi.sendVerificationCode, setError, codeRequests.register,
+  );
   useEffect(() => {
-    if (countdown > 0) {
-      const timer = setTimeout(() => setCountdown(countdown - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [countdown]);
-
-  const handleSendCode = async () => {
-    if (sendingCodeRef.current || countdown > 0) return;
-    if (!email || !isValidEmailFormat(email)) {
-      setError('请输入有效的邮箱地址（请检查域名拼写，如 qq.com）');
-      return;
-    }
-    try {
-      sendingCodeRef.current = true;
-      setSendingCode(true);
-      setError('');
-      setSentHint('');
-      await authApi.sendVerificationCode(email);
-      setCodeSent(true);
-      setCountdown(60);
-      setError('');
-      setSentHint(firstVisitDemo ? '本地体验验证码为 123456' : '验证码已发送，请使用最新邮件中的验证码（旧验证码将失效）');
-    } catch (err) {
-      // A 429 carries how long the bucket needs; mirror it in the button
-      // countdown so the user does not keep clicking into the same rejection.
-      const retrySeconds = Number(err?.data?.retry_after_seconds || 0);
-      if (err?.status === 429 && retrySeconds > 0) {
-        setCountdown(Math.min(Math.max(Math.ceil(retrySeconds), 1), 600));
-      }
-      setSentHint('');
-      setError(err.message || '发送验证码失败，请稍后再试');
-    } finally {
-      sendingCodeRef.current = false;
-      setSendingCode(false);
-    }
-  };
+    if (mode === 'login' && (account || registeredEmail)) formRef.current?.elements.namedItem('password')?.focus();
+  }, [mode, account, registeredEmail, formRef]);
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     if (submitting) return;
-    setError('');
+    const invalid = mode === 'register' && credentialsError(email, code, password);
+    if (invalid) return setError(invalid);
+    setError(null);
     setSubmitting(true);
     try {
+      let result;
       if (mode === 'login') {
         await onLogin(username, password);
       } else {
         const invite = referralCode.trim();
         if (invite) {
-          await onRegister(email, password, code, planInviteCode, invite);
+          result = await onRegister(email.trim(), password, code.trim(), planInviteCode, invite);
         } else {
-          await onRegister(email, password, code, planInviteCode);
+          result = await onRegister(email.trim(), password, code.trim(), planInviteCode);
         }
       }
-      onAuthenticationIntent?.();
+      if (result !== false) onAuthenticationIntent?.();
     } catch (err) {
-      setError(formatAuthError(err.message));
+      const message = formatAuthError(err.message);
+      const field = mode === 'login' ? (/密码/.test(message) ? 'password' : 'username')
+        : /好友邀请码/.test(message) ? 'referralCode' : /验证码/.test(message) ? 'verificationCode'
+          : /密码/.test(message) ? 'newPassword' : 'email';
+      setError({ field, message });
     } finally {
       setSubmitting(false);
     }
@@ -199,7 +179,7 @@ export function AuthView({
         <div className="oc-settings-secondary" style={{ marginBottom: 14 }}>
           输入注册邮箱，验证后设置新密码。
         </div>
-        <PasswordResetForm />
+        <PasswordResetForm onDone={onResetDone} codeRequests={codeRequests.reset} />
         <div className="oc-auth-link">
           <span>
             想起密码了？
@@ -211,7 +191,7 @@ export function AuthView({
   }
 
   return authShell(
-    <form className="oc-auth-card" onSubmit={handleSubmit}>
+    <form ref={formRef} noValidate className="oc-auth-card" onSubmit={handleSubmit}>
       <div className="oc-auth-logo" translate="no">
         <span className="oc-auth-wordmark">CatsCo</span>
       </div>
@@ -220,7 +200,8 @@ export function AuthView({
           {t('referrals_registration_welcome')}
         </p>
       )}
-      {error && <InlineFeedback tone="error" className="oc-auth-feedback">{error}</InlineFeedback>}
+      {registeredEmail && mode === 'login' && <p role="status" className="oc-settings-secondary">注册成功，自动登录未完成。请使用刚注册的邮箱和密码登录。</p>}
+      {(error || sendError) && <InlineFeedback tone="error" className="oc-auth-feedback">{error?.message || sendError}</InlineFeedback>}
       {firstVisitDemo && <p className="oc-settings-secondary">点「注册」开始。体验邀请码为 XIAOBA，可在注册时或进入工作台后填写。</p>}
 
       {mode === 'login' ? (
@@ -230,11 +211,13 @@ export function AuthView({
             type="text"
             placeholder={t('username')}
             aria-label={t('username')}
+            name="username"
             autoComplete="username"
             value={username}
             onChange={(event) => setUsername(event.target.value)}
           />
           <PasswordField
+            name="password"
             autoComplete="current-password"
             placeholder={t('password')}
             value={password}
@@ -252,7 +235,7 @@ export function AuthView({
             autoComplete="email"
             spellCheck={false}
             value={email}
-            onChange={(event) => setEmail(event.target.value)}
+            onChange={(event) => { setEmail(event.target.value); setCode(''); setError(null); }}
           />
           <div className="oc-auth-code-row">
             <input
@@ -269,16 +252,16 @@ export function AuthView({
             <button
               type="button"
               className="oc-auth-btn"
-              onClick={handleSendCode}
-              disabled={sendingCode || countdown > 0}
-              aria-busy={sendingCode}
+              onClick={send}
+              disabled={sending || countdown > 0}
+              aria-busy={sending}
             >
-              {sendingCode ? '发送中...' : countdown > 0 ? `${countdown}秒` : '发送验证码'}
+              {sending ? '发送中...' : countdown > 0 ? `${countdown}秒` : '发送验证码'}
             </button>
           </div>
-          {sentHint && (
-            <div className="oc-auth-hint" style={{ color: '#2e8b57', fontSize: 12, marginTop: 6 }}>{sentHint}</div>
-          )}
+          {sent && <div className="oc-auth-hint oc-settings-secondary" role="status">
+            {firstVisitDemo ? '本地体验验证码为 123456' : '验证码已发送，请使用最新邮件中的验证码（旧验证码将失效）'}
+          </div>}
           <PasswordField
             autoComplete="new-password"
             name="newPassword"
@@ -350,6 +333,7 @@ export function AuthView({
 
 export default function AuthGateway({
   location = window.location,
+  transitioning = false,
   onAuthenticationIntent,
 } = {}) {
   const { pathname = '/', search = '', hash = '' } = location;
@@ -357,14 +341,16 @@ export default function AuthGateway({
   const nextPath = postAuthenticationPathFromSearch(search);
   const referral = referralCodeFromSearch(search);
   const feedback = useFeedback();
+  const [pendingSignup, setPendingSignup] = useState(null);
 
   useEffect(() => {
+    if (transitioning) return;
     const redirectPath = authenticationRedirectPath({
       authenticated: Boolean(getToken()) && !isTokenExpired(),
       location: { pathname, search, hash },
     });
     if (redirectPath) navigateBrowserPath(redirectPath, { replace: true });
-  }, [hash, pathname, search]);
+  }, [hash, pathname, search, transitioning]);
 
   const navigateToAuthMode = (nextMode) => {
     navigateBrowserPath(authPathForMode(nextMode, nextPath, referral));
@@ -391,7 +377,11 @@ export default function AuthGateway({
   };
 
   const handleLogin = async (account, password) => {
-    establishSession(await authenticate(account, password));
+    const session = await authenticate(account.trim(), password);
+    if (pendingSignup && account.trim().toLowerCase() === pendingSignup.email.toLowerCase()) {
+      return finishSignup(session, pendingSignup);
+    }
+    establishSession(session);
     navigateBrowserPath(nextPath, { replace: true });
   };
 
@@ -399,8 +389,21 @@ export default function AuthGateway({
     const registration = { email, password, code };
     if (referralCode) registration.referral_code = referralCode;
     await authApi.register(registration);
-    const session = await authenticate(email, password);
-    const invite = planInviteCode.trim();
+    const signup = { email, invite: planInviteCode.trim(), referred: Boolean(referralCode) };
+    let session;
+    try {
+      session = await authenticate(email, password);
+    } catch {
+      setPendingSignup(signup);
+      navigateBrowserPath(authPathForMode('login', nextPath, referral), { replace: true });
+      return false;
+    }
+    return finishSignup(session, signup);
+  };
+
+  const finishSignup = async (session, { invite, referred }) => {
+    setPendingSignup(null);
+    if (referred) writeStorageValue(workspaceOnboardingStorageKey(session.profile.uid), WORKSPACE_ONBOARDING_REFERRED);
     let inviteFeedback;
     if (invite) {
       try {
@@ -424,9 +427,17 @@ export default function AuthGateway({
     if (inviteFeedback) feedback.notify(inviteFeedback);
   };
 
+  if (transitioning) {
+    return <main className="oc-auth" aria-busy="true">
+      <AuthFlowBackground />
+      <div className="oc-auth-card" role="status">正在进入工作台…</div>
+    </main>;
+  }
+
   return (
     <AuthView
       mode={mode}
+      registeredEmail={pendingSignup?.email}
       nextPath={nextPath}
       referral={referral}
       onAuthenticationIntent={onAuthenticationIntent}

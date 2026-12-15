@@ -239,6 +239,41 @@ describe('select-mode screenshot capture', () => {
     expect(f.results()[0].warnings).not.toContain('cross-origin-image');
   });
 
+  it('omits inaccessible frames from the clone without requesting their URL or claiming them as captured', async () => {
+    const f = fixture({ selectionKind: 'region' });
+    const frame = f.w.document.createElement('iframe');
+    f.w.document.body.append(frame);
+    frame.getBoundingClientRect = () => ({ left: 0, top: 80, width: 500, height: 240 });
+    Object.defineProperty(frame, 'contentDocument', { value: null });
+    f.request();
+    await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+    expect(f.rendererCalls).toHaveLength(1);
+    expect(f.rendererCalls[0].options.ignoreElements(frame)).toBe(true);
+    expect(f.results()[0].warnings).toContain('embedded-content');
+  });
+
+  it.each(['scroll', 'move', 'detach'])('drops the pair if an embedded app changes during capture (%s)', async change => {
+    const f = fixture({ selectionKind: 'region' });
+    const frame = f.w.document.createElement('iframe');
+    f.w.document.body.append(frame);
+    frame.contentDocument.body.innerHTML = '<div>Open calendar</div>';
+    const bounds = { left: 0, top: 80, width: 500, height: 240 };
+    frame.getBoundingClientRect = () => ({ ...bounds });
+    const render = f.renderer.getMockImplementation();
+    f.renderer.mockImplementationOnce(async (element, options) => {
+      expect(element).toBe(frame.contentDocument.documentElement);
+      if (change === 'scroll') frame.contentWindow.scrollY = 200;
+      else if (change === 'move') bounds.left += 80;
+      else frame.remove();
+      return render(element, options);
+    });
+    f.request();
+    await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+    expect(f.results()[0].error?.code).toBe('stale-document');
+    expect(f.results()[0].screenshots).toBeUndefined();
+    expect(f.renderer).toHaveBeenCalledTimes(1);
+  });
+
   it('scroll after a COMPLETED capture notifies the host and refuses further shots', async () => {
     const f = fixture();
     f.request();

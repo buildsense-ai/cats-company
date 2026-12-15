@@ -61,9 +61,89 @@
   row-gap: 10px;
 }
 
-.cc-pwa-prompt--compact,
 .cc-pwa-prompt--error {
   justify-content: space-between;
+}
+
+/* The update is available before the signed-in workspace styles load. */
+.cc-pwa-update {
+  position: fixed;
+  top: max(58px, env(safe-area-inset-top));
+  left: var(--cc-toast-anchor-x, calc(50vw + var(--cc-toast-sidebar-width, 0px) / 2));
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 5px 6px 5px 12px;
+  border: 1px solid light-dark(#dedede, #3d3d3d);
+  border-radius: var(--cc-radius-lg);
+  background: light-dark(#fff, #242424);
+  color: var(--cc-text);
+  color: light-dark(#000, #fff);
+  box-shadow: 0 5px 16px rgb(0 0 0 / 10%);
+  font: 13px/1.4 var(--cc-font-sans);
+  pointer-events: auto;
+  animation: cc-pwa-popup-in 160ms ease-out both;
+}
+
+.cc-pwa-update strong {
+  font-weight: var(--cc-font-weight-medium);
+}
+
+.cc-pwa-update button {
+  display: inline-grid;
+  place-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--cc-radius-md);
+  background: #29bc95;
+  color: #fff;
+  font: inherit;
+  font-weight: var(--cc-font-weight-semibold);
+  cursor: pointer;
+  transition: background-color 140ms ease-out;
+}
+
+.cc-pwa-update button:hover {
+  background-color: #219f7e;
+}
+
+.cc-pwa-update button:focus-visible {
+  outline: 1px solid light-dark(#666, #b3b3b3);
+  outline-offset: 1px;
+}
+
+/* Borrow the space above the first message so dismissal doesn't move the text. */
+body.cc-pwa-update-visible .v3-message-workspace:not(.cc-app-focus) .v3-local-assistant-bar ~ .v3-timeline {
+  --cc-update-offset: 46px;
+  margin-top: var(--cc-update-offset);
+}
+
+body.cc-pwa-update-visible .v3-local-assistant-bar ~ .v3-timeline > .v3-timeline-inner:has(> .v3-date-divider:first-child) {
+  margin-top: calc(-1 * var(--cc-update-offset, 0px));
+}
+
+body.cc-pwa-update-visible .v3-local-assistant-bar ~ .v3-timeline .v3-date-divider:first-child {
+  visibility: hidden;
+}
+
+body.cc-pwa-update-visible .cc-toast-viewport {
+  margin-top: 46px;
+}
+
+/* On smaller desktops the right-hand notification panel can reach the center. */
+@media (max-width: 1240px) {
+  .cc-pwa-status:has(> .cc-pwa-update) {
+    top: 106px;
+  }
+}
+
+@media (max-width: 768px) {
+  .cc-pwa-update { left: 50vw; }
 }
 
 .cc-pwa-prompt--error {
@@ -184,8 +264,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .cc-pwa-update,
   .cc-pwa-offline,
   .cc-pwa-prompt {
     animation: none;
   }
+
+  .cc-pwa-update button { transition: none; }
 }

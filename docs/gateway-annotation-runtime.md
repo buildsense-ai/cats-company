@@ -50,6 +50,7 @@ sdk?.setRevision('r8');
 新版父页面调用 `host.setMode('select')`，用户无需选择 kind。SDK 以一个 mouse gesture 解析：
 
 - 短点击（最大轴位移 ≤6px）捕获起点 element，要求仍在当前 document 且非敏感 subtree。
+- 点击可读的同源 iframe 内控件时，按边框和缩放换算到最外层视口，逐层裁剪后仅提交 `region`，不透传子页面选择器或文字。最多向内定位三层。无法读取的嵌入页面和过大的布局容器会提示用户拖框选择。
 - 最大轴位移 >6px 解析为 region，使用 **mouseup 实际坐标**；先与 viewport 求交。正面积的窄框有效，零面积拖动丢弃，不能退回 element。
 - mouseup 只发布一次，浏览器随后 click 被消费，不追加 element；拦截 document capture 的 pointer down/up、mouse down/move/up、click/dblclick/auxclick，避免 app 元素普通事件/默认操作。SDK 无法撤回在安装前已经运行的 window capture 监听，应用全局监听时序仍需真实浏览器验证。
 - `select` 必须包含合法正面积 `target.rect`、`coordinate_space:'viewport'` 和 `viewport`。element 无 bbox/完全不可见时 fail closed，不捏造点坐标。发布后保留高亮，直到父页面 off/new mode、导航、revision/session 更换或下一次选择。
@@ -80,7 +81,8 @@ host.setMode('select');
 - 固定同源资源 `/_catsco/runtime/html2canvas-pro-1.6.7.min.js`（html2canvas-pro 1.6.7）按需加载并校验 SRI。支持浏览器计算后的 `color()`、`oklab()`、`oklch()`，包括 `color-mix()` 的计算值和伪元素。保留应用原有 global，捕获使用验证后的 renderer；不使用 CDN。
 - 1.6.7 的浏览器包在 UMD 初始化后将 default export 转为 `window.html2canvas` 函数；加载器冻结这个最终函数，而不是根据包头或无 window 的 VM 推断导出形态。
 - 同一 viewport bitmap 生成 full（红框标注目标）和 crop（16 CSSpx 周边）两张 JPEG。DPR 最多2，每边最多2048，每图最多2 MiB。
-- 捕获克隆中排除批注 overlay、遮挡敏感控件并保留布局；保留的 Shadow DOM 根整体遮挡，展开为普通 DOM 的节点继续按控件/敏感 subtree 遮挡。Shadow DOM 节点纳入 10,000 节点预算。风险提示说明跨域图、背景、视频、嵌套内容或 WebGL 可能缺失。
+- 捕获克隆中排除批注 overlay、遮挡敏感控件并保留布局。可见且可读的同源 iframe 逐层渲染当前文档，保留已打开的弹窗和滚动位置。父文档克隆时跳过 iframe 标签，按原位置插入子页面画布，避免重新加载应用，保留父页面的覆盖关系。子页面切换、位置或视口变化会丢弃在途截图。
+- 子文档沿用控件和 Shadow DOM 遮挡。所有文档及开放的 Shadow DOM 共用 10,000 个节点的预算，最多渲染 8 个子页面、3 层嵌套。跨域、被沙箱隔离、尚未就绪或超过嵌套限制的内容保留占位并返回 `embedded-content`。宿主收到此警告时会检查选区图，遇到白图提示重新截图，也可明确选择只发送评论和定位。
 - 不支持的颜色/图片函数解析错误仅返回 `unsupported-style`，不传递原始 CSS 或错误正文。宿主显示样式不支持提示；普通 `capture-failed` 不再误归因为资源读取失败。
 - scroll、resize、page/revision/session 变化、off、Escape 或 dispose 作废选区及在途截图；即使已捕获，滚动和尺寸变化也通知宿主撤销旧目标。
 - 图片结果经父页面上传并用 `image` content blocks 发送；不进入 annotation metadata、草稿 storage 或 SDK 的聊天请求。
@@ -148,5 +150,7 @@ cd ..
 node --test scripts/export-gateway-annotation-runtime.test.mjs
 node --check webapp/public/catsco-annotations.js
 ```
+
+用 `node scripts/gateway-annotation-screenshot-browser.mjs` 启动本地测试，在浏览器打开 `http://127.0.0.1:18762/?nested` 并点击 “Capture in app”。测试会核对全图和选区中的日历、父页面浮层及敏感控件遮挡，并确认子页面滚动位置和原始输入值未变。
 
 当前专项结果：SDK58 + screenshot30 + host54 + bootstrap32 + open-binding3 = **177 个通过**；连同截图 UI 工具和消息流程共 **184 个通过**；export Node tests **4 个通过**。测试执行公共源完整 production bytes + 真实 SDK / host 方法。覆盖首次 ready、双注入、explicit 前后升级、错误 allowlist/source/origin/session、真实 Selection/drag stale 防御、dispose、renderer 来源和遮罩、截图取消及裁图几何，以及 export 真 CLI/hash/byte/manifest 漂移。另有本地 HTTP fixture 经 jsdom 外部资源加载器实际请求两次 SDK，验证 HTML escaped 属性解码、document.currentScript 自动配置、首次 ready 和单个 element target。jsdom 回放跨 realm postMessage（模拟 structured clone），**不等价真实浏览器跨 origin / Nginx / CSP / 服务端落库 E2E**。本地核心浏览器链路另用真实 React、Gateway/Nginx 和 Go handlers 验证了 click、Esc、drag、双 JPEG 预览、发送及原会话回执；完整浏览器负向矩阵和生产环境仍须单独验证。

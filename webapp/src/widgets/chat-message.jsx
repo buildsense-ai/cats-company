@@ -58,6 +58,7 @@ import './chat-activity.css';
 import { diaryAgentUID, diaryToolView } from './diary-sources';
 
 const WORKING_TEXT_PREFIX = 'AI文本:';
+const messageTimeFormat = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
 const HIDDEN_TOOL_PROGRESS_NAMES = new Set([
   'send_text',
   'send_file',
@@ -1272,7 +1273,7 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
     };
   }, [hasDetails, open]);
 
-  if (safeBlocks.length === 0 && !complete && !replyPending && !reserveReplyStatus) return null;
+  if (safeBlocks.length === 0 && !complete && !replyPending && !reserveReplyStatus && executionState !== 'finishing') return null;
 
   const showStatus = !sourceOnly && (!liquidConversation || !streamingNarrative || !running || hasDetails);
   const statusControl = showStatus ? (hasDetails ? (
@@ -1294,7 +1295,61 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
 
   return (
     <div data-execution-state={executionState} className={`v3-working-process${planItem ? ' has-persistent-plan' : ''}${finished ? ' is-finished' : running ? ' is-running' : ' is-paused'}`}>
-      {identityAvatar && <ExecutionIdentity avatar={identityAvatar} name={agentName} status={statusControl} hasDetails={hasDetails} />}
+      <div className="cc-execution-disclosure">
+        {identityAvatar && <ExecutionIdentity avatar={identityAvatar} name={agentName} status={statusControl} hasDetails={hasDetails} />}
+        <div className="cc-chat-activity">
+          {!identityAvatar && statusControl}
+          {(memoryEvents.length > 0 || diaryViews.length > 0) && <MemorySources diaryViews={diaryViews} events={memoryEvents} active={branchActive} finished={finished} agentUid={agentUid} agentName={agentName} />}
+          {onWikiInjection && injections.length > 0 && <button type="button" className="v3-working-toggle cc-wiki-injection-toggle"
+            aria-expanded={injectionOpen} onClick={event => onWikiInjection(null, event.currentTarget)}>
+            <BookOpen size={14} aria-hidden="true" />记忆注入
+            {injections.length > 1 && <span className="v3-working-summary">{injections.length} 次</span>}
+          </button>}
+        </div>
+        {open && hasDetails && (
+          <div
+            ref={detailsRef}
+            id={stepsID}
+            className="v3-working-details-inline"
+            role="region"
+            aria-label="过程详情"
+            tabIndex={0}
+          >
+            <div className="v3-working-steps">
+              {planContent && summary && <h4 className="v3-wpi-section-title">工具调用 · {summary}</h4>}
+              {detailBlocks.map((item, i) => {
+                if (item.type === 'wiki_injection') {
+                  const batch = injectionsById.get(item.payload?.event_id);
+                  if (!batch || !onWikiInjection) return null;
+                  return <button key={batch.event_id} type="button" className="cc-wiki-injection-step"
+                    aria-current={activeInjection === batch.event_id ? 'true' : undefined}
+                    onClick={event => onWikiInjection(batch.event_id, event.currentTarget)}>
+                    <time dateTime={batch.timestamp}>{batch.time}</time><BookOpen size={14} aria-hidden="true" />{batch.title}
+                  </button>;
+                }
+                if (item.type === 'thinking') {
+                  return <WorkingNarrative key={i} item={item} />;
+                }
+                if (item.type === 'assistant_text') {
+                  return <WorkingNarrative key={i} item={item} />;
+                }
+                if (item.type === 'subagent_group') {
+                  return <SubAgentWorkingGroup key={i} item={item} />;
+                }
+                if (item.type === 'tool_pair') {
+                  return <WorkingToolStep key={i} item={item} showNarratives={showDetails} />;
+                }
+                if (item.type === 'tool_result_orphan') {
+                  return <WorkingToolStep key={i} item={item} orphan />;
+                }
+                return null;
+              })}
+            </div>
+          </div>
+        )}
+        {(!open || hasDetails) && planContent}
+      </div>
+      {hasCompute && <EcsTaskCards blocks={safeBlocks} finished={finished} />}
       {progressMessages.length > 0 && (
         <div className="cc-working-conversation">
           {progressMessages.map((item, index) => (
@@ -1308,59 +1363,6 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
           ))}
         </div>
       )}
-      <div className="cc-chat-activity">
-        {!identityAvatar && statusControl}
-        {(memoryEvents.length > 0 || diaryViews.length > 0) && <MemorySources diaryViews={diaryViews} events={memoryEvents} active={branchActive} finished={finished} agentUid={agentUid} agentName={agentName} />}
-        {onWikiInjection && injections.length > 0 && <button type="button" className="v3-working-toggle cc-wiki-injection-toggle"
-          aria-expanded={injectionOpen} onClick={event => onWikiInjection(null, event.currentTarget)}>
-          <BookOpen size={14} aria-hidden="true" />记忆注入
-          {injections.length > 1 && <span className="v3-working-summary">{injections.length} 次</span>}
-        </button>}
-      </div>
-      {!open && planContent}
-      {hasCompute && <EcsTaskCards blocks={safeBlocks} finished={finished} />}
-      {open && hasDetails && (
-        <div
-          ref={detailsRef}
-          id={stepsID}
-          className="v3-working-details-inline"
-          role="region"
-          aria-label="过程详情"
-          tabIndex={0}
-        >
-          <div className="v3-working-steps">
-            {planContent && summary && <h4 className="v3-wpi-section-title">工具调用 · {summary}</h4>}
-            {detailBlocks.map((item, i) => {
-              if (item.type === 'wiki_injection') {
-                const batch = injectionsById.get(item.payload?.event_id);
-                if (!batch || !onWikiInjection) return null;
-                return <button key={batch.event_id} type="button" className="cc-wiki-injection-step"
-                  aria-current={activeInjection === batch.event_id ? 'true' : undefined}
-                  onClick={event => onWikiInjection(batch.event_id, event.currentTarget)}>
-                  <time dateTime={batch.timestamp}>{batch.time}</time><BookOpen size={14} aria-hidden="true" />{batch.title}
-                </button>;
-              }
-              if (item.type === 'thinking') {
-                return <WorkingNarrative key={i} item={item} />;
-              }
-              if (item.type === 'assistant_text') {
-                return <WorkingNarrative key={i} item={item} />;
-              }
-              if (item.type === 'subagent_group') {
-                return <SubAgentWorkingGroup key={i} item={item} />;
-              }
-              if (item.type === 'tool_pair') {
-                return <WorkingToolStep key={i} item={item} showNarratives={showDetails} />;
-              }
-              if (item.type === 'tool_result_orphan') {
-                return <WorkingToolStep key={i} item={item} orphan />;
-              }
-              return null;
-            })}
-          </div>
-        </div>
-      )}
-      {open && hasDetails && planContent}
       {executionNote && <div className="v3-message-text cc-execution-note" role="status">{executionNote}</div>}
     </div>
   );
@@ -1423,19 +1425,40 @@ export function fileAnnotationSourceForPreview(message, payload, topicId = '') {
 }
 
 function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, onWikiInjection, activeInjection }) {
-  const quotedText = useMemo(() => {
-    if (!replyMessage) return '查看引用的原消息';
+  const selectedQuote = message.metadata?.reply_excerpt;
+  const { quotedText, quoteSource } = useMemo(() => {
+    const validRange = Number.isSafeInteger(selectedQuote?.start) && selectedQuote.start >= 0
+      && typeof selectedQuote.match === 'string' && selectedQuote.match.trim()
+      && selectedQuote.end === selectedQuote.start + selectedQuote.match.length;
+    // The sender supplies offsets, not the text we attribute to the original.
+    // For paged-out replies the jump handler verifies the range after loading.
+    const source = validRange ? { start: selectedQuote.start, end: selectedQuote.end, match: selectedQuote.match } : null;
+    if (!replyMessage) return { quotedText: '查看引用的原消息', quoteSource: source };
     const blocks = replyMessage.content_blocks || [];
     const fromBlocks = Array.isArray(blocks) && blocks.filter(block => block?.presentation_role !== 'process')
-      .map(contentBlockCopyText).filter(Boolean).join('\n');
+      .map(contentBlockCopyText).filter(Boolean).join('\n\n');
     const content = replyMessage.content;
     const parsedContent = typeof content === 'string' && content.trimStart().startsWith('{') ? parseToolInput(content) : content;
-    const raw = fromBlocks || contentBlockCopyText(parsedContent) || (typeof content === 'string' && content) || '附件';
-    if (!shouldRenderMarkdown(raw)) return raw;
-    const template = document.createElement('template');
-    template.innerHTML = renderSafeMarkdown(raw);
-    return template.content.textContent.trim() || raw;
-  }, [replyMessage]);
+    const raw = fromBlocks || messageContentText(contentBlockCopyText(parsedContent)) || (typeof content === 'string' && content) || '附件';
+    let rendered = raw;
+    let fallback = raw;
+    const plainTable = !hasRenderableTable(raw) && hasPlainTextTableLikeBlock(raw);
+    if (!plainTable && shouldRenderMarkdown(raw, { plainTextTables: true })) {
+      const template = document.createElement('template');
+      template.innerHTML = renderSafeMarkdown(raw, { plainTextTables: true });
+      rendered = template.content.textContent;
+      fallback = rendered.trim() || raw;
+    } else if (source && !plainTable) {
+      // DOM Range offsets count text nodes without the gaps between paragraphs.
+      rendered = splitPlainTextParagraphs(raw).join('');
+      if (isGroup) rendered = rendered.replace(/@usr(\d+)/g, (token, uid) =>
+        mentionDisplayNames[uid] ? '@' + mentionDisplayNames[uid] : token);
+    }
+    const excerpt = source && rendered.slice(source.start, source.end);
+    return excerpt && excerpt === source.match
+      ? { quotedText: excerpt.trim(), quoteSource: source }
+      : { quotedText: fallback, quoteSource: null };
+  }, [replyMessage, selectedQuote, isGroup, mentionDisplayNames]);
   const liquidConversation = useLiquidConversation();
   const [replyRevealing, setReplyRevealing] = useState(false);
   const softStream = liquidConversation && !isSelf && Boolean(message._streaming) && !message._stopped
@@ -1553,9 +1576,10 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     return null;
   }, [computeOnly, storedBlocks, content]);
 
-  const timeString = useMemo(() => (
-    new Date(message.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  ), [message.created_at]);
+  const timeString = useMemo(() => {
+    const date = new Date(message.created_at || Date.now());
+    return Number.isNaN(date.getTime()) ? date.toString() : messageTimeFormat.format(date);
+  }, [message.created_at]);
   const displayName = senderName || message.from_name || `User ${message.from_uid || ''}`;
   const copyText = useMemo(() => (
     buildMessageCopyText(content, annotationSummaryPrefix ? storedTextBlocks.map(block => block.text).join('\n\n') || content : renderedTextContent, richBlocks, parsed)
@@ -1647,6 +1671,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
         anchorId: replyMessage?.seq_id || replyMessage?.id || message.reply_to,
         author: replyMessage?.from_name || '',
         excerpt: quotedText,
+        ...(quoteSource ? { source: quoteSource } : {}),
       });
     } else onEdit?.(message);
   };
@@ -1771,7 +1796,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   const showsCompletedReply = senderIsBot && !isSelf && !isConsecutive
     && workingBlocks.length === 0 && hasReplyContent && !workingOnly && !replyPending && !replyStreaming
     && !message._pending && !message._streaming && !message._stopped && !isConversationProcessMessage(message)
-    && (!executionState || workingProcessComplete);
+    && (!executionState || workingProcessComplete || executionState === 'finishing');
   const showsWorkingProcess = replyPending || reserveReplyStatus || showsCompletedReply || (!isSelf && workingBlocks.length > 0 && (showThinking || executionState
     || workingBlocks.some(hasEcsCard)
     || latestMemoryBranches(workingBlocks).length > 0 || workingBlocks.some((item) => item.type === 'wiki_injection'
@@ -1794,7 +1819,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       aria-label={replyMessage ? `查看引用的原消息：${quotedText}` : quotedText}
       onClick={event => {
         event.stopPropagation();
-        onLocateReply?.(replyMessage?.seq_id || replyMessage?.id || message.reply_to, null, message.reply_to);
+        onLocateReply?.(replyMessage?.seq_id || replyMessage?.id || message.reply_to, quoteSource, message.reply_to);
       }}
     >
       {quotedText}
@@ -2148,6 +2173,11 @@ const ChatMessage = memo(ChatMessageComponent, chatMessagePropsEqual);
 
 export default ChatMessage;
 
+function splitPlainTextParagraphs(text) {
+  return text.split(/\r?\n(?:[\t \u3000]*\r?\n)+/)
+    .map((paragraph) => paragraph.replace(/^[\t \u3000]+/, ''));
+}
+
 function TextContent({ content, softStream = false, replyArrival, immediateReveal = false, onRevealChange, isGroup, mentionDisplayNames = {}, knownArtifacts = [], onPreviewFile, activePreviewFile, onOpenArtifactApp }) {
   const receivedText = useMemo(() => messageContentText(content), [content]);
   const reveal = useReplyReveal(receivedText, softStream, { arrival: replyArrival, immediate: immediateReveal });
@@ -2181,8 +2211,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
   const plainTextParagraphs = useMemo(() => (
     // Presentation-only normalization: plain-text paragraphs start flush left.
     // Preserve line breaks and whitespace within each paragraph.
-    plainText.split(/\r?\n(?:[\t \u3000]*\r?\n)+/)
-      .map((paragraph) => paragraph.replace(/^[\t \u3000]+/, ''))
+    splitPlainTextParagraphs(plainText)
   ), [plainText]);
 
   const markdownHtml = useMemo(() => {
@@ -2341,9 +2370,11 @@ function trimURLToken(value) {
 }
 
 function findKnownArtifactsInText(text, knownArtifacts) {
+  if (!Array.isArray(knownArtifacts) || !knownArtifacts.length) return [];
   const presentURLs = new Set(extractHTTPURLTokens(text).map((token) => token.normalizedURL));
+  if (!presentURLs.size) return [];
   const seen = new Set();
-  return (Array.isArray(knownArtifacts) ? knownArtifacts : []).filter((artifact) => {
+  return knownArtifacts.filter((artifact) => {
     const normalizedURL = normalizeArtifactURL(artifact?.url);
     if (!normalizedURL || seen.has(normalizedURL) || !presentURLs.has(normalizedURL)) return false;
     seen.add(normalizedURL);
@@ -3396,6 +3427,24 @@ function FileContent({ payload, onPreviewFile, activePreviewFile, inlineMedia = 
   );
 }
 
+function MarkdownFilePreview({ text }) {
+  const [attempt, setAttempt] = useState(0);
+  const [status, setStatus] = useState('loading');
+  useEffect(() => {
+    if (status !== 'loading') return;
+    const timer = window.setTimeout(() => setStatus('failed'), 12000);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+  if (status === 'failed') return <div className="v3-file-preview-state error" role="alert">
+    暂时无法显示文档。
+    <button type="button" onClick={() => { setAttempt(value => value + 1); setStatus('loading'); }}>重试</button>
+  </div>;
+  return <iframe key={attempt} className="v3-file-preview-frame" title="Markdown Preview"
+    sandbox="" referrerPolicy="no-referrer" srcDoc={markdownPreviewDocument(text)}
+    style={{ background: '#111827', visibility: status === 'ready' ? 'visible' : 'hidden' }}
+    onLoad={() => setStatus('ready')} onError={() => setStatus('failed')} />;
+}
+
 export function FilePreviewPanel({
   file,
   onBack,
@@ -3413,6 +3462,7 @@ export function FilePreviewPanel({
   annotationApi,
   onFileAnnotationSent,
   onFileAnnotationDraftSummaryChange,
+  onOpenOfficeRevision,
   fileAnnotationSendInChat = false,
   onOfficeSave,
   onOfficeSync,
@@ -4057,6 +4107,12 @@ export function FilePreviewPanel({
             </div>
           </div>
           <div className="v3-file-preview-actions">
+            {file.office_revision && onOpenOfficeRevision && (
+              <button type="button" title="查看已保存的修订版" aria-label="查看已保存的修订版"
+                onClick={() => onOpenOfficeRevision(file.office_revision)} style={{ width: 'auto', paddingInline: 8 }}>
+                修订版
+              </button>
+            )}
             <div ref={annotationToolbarRef} className="v3-file-annotation-actions" />
             {canWorkspaceFullscreen && (
               <button className="cc-workspace-fullscreen-action" type="button"
@@ -4229,13 +4285,7 @@ export function FilePreviewPanel({
               annotationMode={fileAnnotationMode}
               annotatable={canAnnotateFile} />
           ) : isMarkdown ? (
-            <iframe
-              className="v3-file-preview-frame"
-              title="Markdown Preview"
-              sandbox=""
-              referrerPolicy="no-referrer"
-              srcDoc={markdownPreviewDocument(textContent || '')}
-            />
+            <MarkdownFilePreview key={descriptor.key} text={textContent || ''} />
           ) : isSpreadsheet ? (
             <SpreadsheetPreview buffer={binaryContent} kind={descriptor.spreadsheetKind} />
           ) : (

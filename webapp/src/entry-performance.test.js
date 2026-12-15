@@ -39,7 +39,8 @@ describe('entry bundle split', () => {
     expect(entrySource).toContain('function WorkspaceLoadingFallback()');
     expect(entrySource).toContain('preservePreviousScreen={preserveAuthShell}');
     expect(entrySource).toContain('onRecoverableError={handleWorkspaceLoadError}');
-    expect(entrySource).toContain('function isWorkspaceChunkLoadError(error)');
+    expect(entrySource).toMatch(/import \{[^}]*\bisWorkspaceChunkLoadError\b[^}]*\} from '\.\/utils\/chunk-reload-guard';/);
+    expect(readSource('src/utils/chunk-reload-guard.js')).toContain('export function isWorkspaceChunkLoadError(error)');
     expect(entrySource).toContain('loggedIn: hasUsableSessionToken(token),');
     expect(entrySource).toContain("browserLocation.pathname.startsWith('/mobile-upload/')");
     expect(entrySource).toContain('isKnowledgeWikiPathname(browserLocation.pathname)');

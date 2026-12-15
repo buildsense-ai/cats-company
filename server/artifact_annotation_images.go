@@ -141,14 +141,14 @@ func (h *UploadHandler) ownedArtifactScreenshot(ctx context.Context, uid int64, 
 
 // Canonicalize only bound annotation attachments; ordinary upload/send APIs keep
 // their historical behavior. Text-only remains explicit by omitting images.
-func (h *ArtifactOpenBindingHandler) validatedScreenshotBlocks(ctx context.Context, uid int64, blocks []types.ContentBlock) ([]types.ContentBlock, error) {
+func (h *ArtifactOpenBindingHandler) validatedScreenshotBlocks(ctx context.Context, uid int64, blocks []types.ContentBlock, allowCropOnly bool) ([]types.ContentBlock, error) {
 	imageCount := 0
 	for _, block := range blocks {
 		if block.Type == "image" {
 			imageCount++
 		}
 	}
-	if imageCount != 0 && imageCount != 2 {
+	if imageCount != 0 && imageCount != 2 && !(allowCropOnly && imageCount == 1) {
 		return nil, errors.New("screenshot requires exactly full and crop")
 	}
 	images := make(map[string]types.ContentBlock, 2)
@@ -176,6 +176,11 @@ func (h *ArtifactOpenBindingHandler) validatedScreenshotBlocks(ctx context.Conte
 	}
 	if len(images) == 0 {
 		return result, nil
+	}
+	// A dedicated app review may omit the surrounding viewport. Every
+	// submitted image still needs an owned upload receipt and a valid JPEG.
+	if crop, ok := images["crop"]; allowCropOnly && ok && len(images) == 1 {
+		return append(result, crop), nil
 	}
 	if len(images) != 2 {
 		return nil, errors.New("screenshot requires exactly full and crop")

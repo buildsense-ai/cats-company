@@ -1,3 +1,4 @@
+import { beginOperation, saveDraft, useSessionOperations } from '../utils/session-operations';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import SlidingSegments from './sliding-segments';
 import { createPortal } from 'react-dom';
@@ -575,7 +576,14 @@ export default function AgentStoreModal({
   returnFocusRef,
 }) {
   const feedback = useFeedback();
+  const operations = useSessionOperations();
+  const cloudCreateKey = 'cloud-create:' + user?.uid;
+  const cloudCreate = operations.get(cloudCreateKey);
+  const draftKey = 'assistant-draft:' + user?.uid;
+  const draft = operations.get(draftKey);
   const [bots, setBots] = useState([]);
+  const rosterSources = useRef({ bots: [], agents: [], friends: [] });
+  const [rosterPending, setRosterPending] = useState(false);
   const [rosterFilter, setRosterFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [rosterError, setRosterError] = useState(false);
@@ -602,8 +610,8 @@ export default function AgentStoreModal({
     window.addEventListener('resize', measure);
     return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
   }, [rosterFilter, tab, hubCloudView, loading, bots]);
-  const [createForm, setCreateForm] = useState(initialForm);
-  const [selectedSkills, setSelectedSkills] = useState([]);
+  const [createForm, setCreateForm] = useState(draft?.form || initialForm);
+  const [selectedSkills, setSelectedSkills] = useState(draft?.skills || []);
   const [skillSectionOpen, setSkillSectionOpen] = useState(false);
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const [skillQuery, setSkillQuery] = useState('');
@@ -644,12 +652,11 @@ export default function AgentStoreModal({
   const [manageSaving, setManageSaving] = useState(false);
   const manageSaveRef = useRef(false);
   const [manageSavedId, setManageSavedId] = useState(null);
-  const [visibilityFeedback, setVisibilityFeedback] = useState(null);
-  const visibilityRequestRef = useRef(false);
+  const visibilityKey = 'visibility:' + (editingBot?.id || editingBot?.uid);
+  const visibilityFeedback = operations.get(visibilityKey);
   useEffect(() => {
-    if (visibilityFeedback?.status !== 'saved') return;
-    const timer = setTimeout(() => setVisibilityFeedback(null), 2400);
-    return () => clearTimeout(timer);
+    if (!visibilityFeedback?.saved) return;
+    setEditingBot(prev => prev && { ...prev, visibility: visibilityFeedback.saved });
   }, [visibilityFeedback]);
   const [manageSection, setManageSection] = useState('basic');
   const [managedSkills, setManagedSkills] = useState({ count: 0, skills: [], loading: false, error: '' });
@@ -697,10 +704,13 @@ export default function AgentStoreModal({
         leaveConfirmationRef.current = false;
       }
     }
+    if (destination === 'close' && user?.uid) {
+      saveDraft(draftKey, { form: createForm, skills: selectedSkills });
+    }
     if (typeof destination === 'function') destination();
     else if (destination === 'hub') { setTab('hub'); setError(''); }
     else onClose();
-  }, [feedback, isSubmitting, manageDirty, onClose, tab]);
+  }, [feedback, isSubmitting, manageDirty, onClose, tab, user?.uid, draftKey, createForm, selectedSkills]);
   const botOverview = useMemo(() => {
     const owned = bots.filter(isOwnedBot).length;
     return {
@@ -1195,63 +1205,61 @@ export default function AgentStoreModal({
     const cloudRequest = api.getCloudWorkers
       ? api.getCloudWorkers().then((data) => ({ data })).catch((requestError) => ({ requestError }))
       : Promise.resolve({ data: {} });
-    let manageableBots = null;
-    try {
-      if (!silent) setLoading(true);
-      setRosterError(false);
-      const [botsRes, agentsRes, friendsRes] = await Promise.all([
-        api.getMyBots().catch((err) => {
-          throw err;
-        }),
-        api.getAgents ? api.getAgents().catch(() => ({})) : Promise.resolve({}),
-        api.getFriends ? api.getFriends().catch(() => ({})) : Promise.resolve({}),
-      ]);
-      if (requestId !== rosterRequestRef.current) return;
-      manageableBots = mergeManageableBots(
-        botsRes.bots || [],
-        agentsRes.agents || [],
-        friendsRes.friends || [],
-      );
-      // The roster must not wait for per-assistant invite codes or provider
-      // reconciliation. A slow optional request should only affect its own row.
-      setBots(manageableBots);
-      if (api.getBotInviteCode) {
-        manageableBots.filter(isOwnedBot).forEach((bot) => {
-          const botId = bot?.id || bot?.uid;
-          if (botId) void loadBotInviteCode(botId, requestId);
-        });
-      }
-
-      if (
-        !initialAgentAppliedRef.current
-        && !initialCloudWorker
-        && initialAgentId !== null
-        && initialAgentId !== undefined
-      ) {
-        initialAgentAppliedRef.current = true;
-        const requestedAgentId = String(initialAgentId);
-        const requestedBot = manageableBots.find(
-          (bot) => String(bot.id || bot.uid) === requestedAgentId,
-        );
-        if (requestedBot && isOwnedBot(requestedBot)) {
-          setEditingBot(editableBot(requestedBot));
-          setTab('manage');
-        } else if (requestedBot) {
-          setEditingBot(null);
-          setTab('hub');
-          setHubCloudView(false);
-          setRosterFilter('added');
+    if (!silent && !bots.length) setLoading(true);
+    setRosterError(false);
+    setRosterPending(true);
+    const sources = rosterSources.current;
+    const publishRoster = () => {
+      const rows = mergeManageableBots(sources.bots, sources.agents, sources.friends);
+      setBots(rows);
+      if (rows.length) setLoading(false);
+      return rows;
+    };
+    const loadSource = async (name, fetch) => {
+      if (!fetch) return;
+      try {
+        const result = await fetch();
+        if (requestId !== rosterRequestRef.current) return;
+        sources[name] = result?.[name] || [];
+        const rows = publishRoster();
+        if (name === 'bots' && api.getBotInviteCode) {
+          const queue = rows.filter(isOwnedBot);
+          const readInvites = async () => {
+            while (queue.length && requestId === rosterRequestRef.current) {
+              const bot = queue.shift();
+              await loadBotInviteCode(bot.id || bot.uid, requestId);
+            }
+          };
+          for (let index = 0; index < 3; index++) void readInvites();
         }
+        if (!initialAgentAppliedRef.current && !initialCloudWorker && initialAgentId != null) {
+          const requestedBot = rows.find(bot => String(bot.id || bot.uid) === String(initialAgentId));
+          if (requestedBot && isOwnedBot(requestedBot)) {
+            initialAgentAppliedRef.current = true;
+            setEditingBot(editableBot(requestedBot));
+            setTab('manage');
+          }
+        }
+      } catch {
+        if (requestId === rosterRequestRef.current) setRosterError(true);
       }
-    } catch (e) {
-      if (requestId !== rosterRequestRef.current) return;
-      setRosterError(true);
-      console.error('Load bots error:', e);
-    } finally {
-      if (requestId === rosterRequestRef.current) setLoading(false);
+    };
+    await Promise.all([
+      loadSource('bots', api.getMyBots),
+      loadSource('agents', api.getAgents),
+      loadSource('friends', api.getFriends),
+    ]);
+    if (requestId !== rosterRequestRef.current) return;
+    if (!initialAgentAppliedRef.current && !initialCloudWorker && initialAgentId != null) {
+      const requested = mergeManageableBots(sources.bots, sources.agents, sources.friends)
+        .find(bot => String(bot.id || bot.uid) === String(initialAgentId));
+      if (requested) {
+        initialAgentAppliedRef.current = true;
+        setRosterFilter('added');
+      }
     }
-
-    if (!manageableBots) return;
+    setLoading(false);
+    setRosterPending(false);
     const { data: cloudRes = {}, requestError } = await cloudRequest;
     if (requestId !== rosterRequestRef.current) return;
     if (requestError) {
@@ -1292,6 +1300,15 @@ export default function AgentStoreModal({
         setCloudQuotaError(false);
         setCloudQuota(cloudRes?.quota || null);
         setCloudQueue(cloudRes?.queue || null);
+        if (cloudCreate?.uncertain && (cloudRes?.queue?.queued || cloudRes?.workers?.some(worker => worker.username === cloudCreate.username))) {
+          beginOperation(cloudCreateKey)?.({ created: true, fromDraft: cloudCreate.fromDraft });
+          if (cloudCreate.fromDraft) {
+            saveDraft(draftKey, null);
+            setCreateForm(initialForm);
+            setSelectedSkills([]);
+          }
+          void loadBots({ silent: true });
+        }
         setBots((current) => mergeCloudWorkerFacts(current, cloudRes?.workers || []));
         const running = (cloudRes?.workers || []).find((worker) => worker?.operation_status === 'running');
         if (running?.tenant_name) {
@@ -1341,7 +1358,7 @@ export default function AgentStoreModal({
       active = false;
       if (timer) window.clearTimeout(timer);
     };
-  }, [createMode, hubCloudView, tab]);
+  }, [createMode, hubCloudView, tab, cloudCreate?.uncertain]);
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -1354,7 +1371,7 @@ export default function AgentStoreModal({
     const slug = displayName.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').slice(0, 16);
     const suffix = Math.floor(Math.random() * 9000) + 1000;
     const username = `bot-${slug || 'bot'}-${suffix}`;
-    const isManaged = createMode === CREATE_MODES.MANAGED;
+    if (createMode === CREATE_MODES.MANAGED || isSubmitting) return;
 
     try {
       setError('');
@@ -1364,21 +1381,12 @@ export default function AgentStoreModal({
       setIsSubmitting(true);
 
       const skillRefs = await Promise.all(selectedSkills.map(resolveSkillBindingRef));
-      // Cloud-managed workers go through the cloud control plane (quota-checked,
-      // provisions a Tianyi cloud instance). Self-hosted bots use the normal path.
-      const result = isManaged
-        ? await api.createCloudWorker({
-            username,
-            display_name: displayName,
-            role: createForm.role,
-            description: createForm.description.trim(),
-          })
-        : await api.createBot({
-            username,
-            display_name: displayName,
-            role: createForm.role,
-            description: createForm.description.trim(),
-          });
+      const result = await api.createBot({
+        username,
+        display_name: displayName,
+        role: createForm.role,
+        description: createForm.description.trim(),
+      });
       const fullResult = {
         ...result,
         id: result.uid,
@@ -1388,21 +1396,9 @@ export default function AgentStoreModal({
         visibility: 'public',
       };
 
-      // A full shared fleet answers 202 with no bot: the paid slot is queued and
-      // starts on its own once a peer is destroyed. Rendering the success screen
-      // here would hand out a bot that does not exist, and re-submitting would
-      // queue a second machine.
-      if (isManaged && result?.code === 'cloud_worker_capacity_queued') {
-        await loadBots({ silent: true }).catch(() => {});
-        if (onBotsChanged) onBotsChanged();
-        feedback.notify({ tone: 'info', message: cloudWorkerCreateMessage({ data: result }) });
-        setTab('create');
-        return;
-      }
-
       // [CRITICAL HANDSHAKE]: Automatically force a bidirectional subscription so the bot 
       // instantly appears in both sides' Contact lists, avoiding ghost P2P topics.
-      if (!isManaged && fullResult.api_key && user?.uid) {
+      if (fullResult.api_key && user?.uid) {
         try {
           await api.sendFriendRequest(fullResult.uid);
           await api.acceptFriendAsBot(fullResult.api_key, user.uid);
@@ -1434,6 +1430,10 @@ export default function AgentStoreModal({
         skills: selectedSkills.map((skill) => ({ ...skill })),
       });
       setCreatedMode(createMode);
+      setCreateForm(initialForm);
+      setSelectedSkills([]);
+      setSkillQuery('');
+      saveDraft(draftKey, null);
       setTab('success');
 
       await loadBots({ silent: true });
@@ -1450,7 +1450,9 @@ export default function AgentStoreModal({
   // self-hosted API-key success screen.
   const handleCloudCreate = async (displayName) => {
     const trimmed = displayName.trim();
-    if (!trimmed) return;
+    if (!trimmed || cloudCreate?.pending || cloudCreate?.uncertain) return;
+    const finish = beginOperation(cloudCreateKey, { name: trimmed, fromDraft: tab === 'create' });
+    if (!finish) return;
     const slug = trimmed.toLowerCase()
       .replace(/\s+/g, '-')
       .replace(/[^a-z0-9-]/g, '')
@@ -1462,7 +1464,13 @@ export default function AgentStoreModal({
     const username = `bot-${slug || 'bot'}-${suffix}`;
     try {
       setError('');
-      const created = await api.createCloudWorker({ username, display_name: trimmed });
+      const created = await api.createCloudWorker({
+        username,
+        display_name: trimmed,
+        ...(tab === 'create' ? { role: createForm.role, description: createForm.description.trim() } : {}),
+      });
+      if (!finish({ created: true, fromDraft: tab === 'create' })) return;
+      if (tab === 'create') saveDraft(draftKey, null);
       // 202 = the tier pool is full and the paid slot is queued. There is no bot
       // yet, so the roster upsert and the "已创建" toast would both be lies.
       if (created?.code === 'cloud_worker_capacity_queued') {
@@ -1485,8 +1493,11 @@ export default function AgentStoreModal({
         : '云端实例已创建，正在等待员工连接，请勿重复创建' });
     } catch (e) {
       // 按后端错误码区分提示；具体技术原因（如云资源配额）只进后端日志
-      const message = cloudWorkerCreateMessage(e);
+      const uncertain = cloudWorkerActionMayStillRun(e);
+      const message = uncertain ? '暂时无法确认创建结果，正在核对云端实例。请勿重复创建。' : cloudWorkerCreateMessage(e);
       if (e?.data?.code === 'cloud_worker_capacity_queued') {
+        if (!finish({ created: true, fromDraft: tab === 'create' })) return;
+        if (tab === 'create') saveDraft(draftKey, null);
         // Paid and queued, not failed: keep it out of the red error slot so the
         // buyer does not queue a second machine by clicking create again.
         await loadBots({ silent: true }).catch(() => {});
@@ -1494,10 +1505,20 @@ export default function AgentStoreModal({
         feedback.notify({ tone: 'info', message });
         return;
       }
+      if (!finish({ error: message, name: trimmed, uncertain, username, fromDraft: tab === 'create' })) return;
       setError(message);
       throw new Error(message);
     }
   };
+
+  const pendingCreation = useRef(cloudCreate?.pending);
+  useEffect(() => {
+    if (pendingCreation.current && cloudCreate?.created && cloudCreate.fromDraft) {
+      setCreateForm(initialForm);
+      setSelectedSkills([]);
+    }
+    pendingCreation.current = cloudCreate?.pending;
+  }, [cloudCreate]);
 
   const handleCopy = async (field, value) => {
     try {
@@ -1752,14 +1773,15 @@ export default function AgentStoreModal({
 
   const handleSetVisibility = async (bot, visibility) => {
     const botId = bot?.id || bot?.uid;
-    if (!botId || !isOwnedBot(bot) || visibilityRequestRef.current) return;
+    if (!botId || !isOwnedBot(bot)) return;
     const nextVisibility = normalizeBotVisibility(visibility);
     if (nextVisibility === normalizeBotVisibility(bot.visibility)) return;
-    visibilityRequestRef.current = true;
-    setVisibilityFeedback({ botId, status: 'saving' });
+    const finish = beginOperation('visibility:' + botId);
+    if (!finish) return;
     try {
       setError('');
       await api.setBotVisibility(botId, nextVisibility);
+      if (!finish({ saved: nextVisibility })) return;
       setBots(prev => prev.map(item => (
         (item.id === botId || item.uid === botId)
           ? { ...item, visibility: nextVisibility }
@@ -1771,17 +1793,16 @@ export default function AgentStoreModal({
           : prev
       ));
       if (onBotsChanged) onBotsChanged();
-      setVisibilityFeedback({ botId, status: 'saved' });
-    } catch (e) {
-      setVisibilityFeedback(null);
-      setError(e.message || '更新助手可见性失败');
-    } finally {
-      visibilityRequestRef.current = false;
+    } catch {
+      const error = nextVisibility === BOT_VISIBILITY.PRIVATE
+        ? '未能关闭搜索，助手仍可被找到。'
+        : '未能开启搜索，助手仍不可被搜索。';
+      if (finish({ error })) feedback.notify({ tone: 'error', title: bot.display_name, message: error });
     }
   };
 
   const wsUrl = getWebSocketURL();
-  const currentVisibilityStatus = visibilityFeedback && visibilityFeedback.botId === (editingBot?.id || editingBot?.uid) ? visibilityFeedback.status : '';
+  const currentVisibilityStatus = visibilityFeedback?.pending ? 'saving' : visibilityFeedback?.saved ? 'saved' : '';
 
   return (
     <div className="oc-modal-overlay" onClick={(event) => { if (event.target === event.currentTarget) requestLeave(); }} style={{ zIndex: 1000 }}>
@@ -1844,6 +1865,7 @@ export default function AgentStoreModal({
                   showHostingSwitch={false}
                   focusedWorker={initialCloudWorker}
                   onCreate={handleCloudCreate}
+                  creation={cloudCreate}
                   onUpdate={handleCloudUpdate}
                   onRollback={handleCloudRollback}
                   onReset={handleCloudReset}
@@ -1868,6 +1890,8 @@ export default function AgentStoreModal({
                 </div>
               ) : (
                 <>
+                  {rosterPending && <p role="status">正在读取其他助手…</p>}
+                  {rosterError && <p role="alert">部分助手列表读取失败。<button type="button" className="oc-btn oc-btn-default" onClick={() => loadBots()}>重新加载</button></p>}
                   {/* 云托管管理入口（云员工独有：有配额或已有云托管员工时显示） */}
                   {(cloudQuota?.enabled || cloudWorkers.length > 0) && (
                     <button
@@ -1900,7 +1924,7 @@ export default function AgentStoreModal({
                     <Plus size={15} aria-hidden="true" />创建新助手
                   </button>
                   </div>
-                  {visibleBots.length === 0 && (
+                  {!rosterPending && !rosterError && visibleBots.length === 0 && (
                     <p className="cc-agent-filter-empty" role="status">
                       {rosterFilter === 'owned' ? '还没有创建助手，可点击右上角“创建新助手”。' : '还没有添加好友助手，可从联系人菜单“添加好友/助手”添加。'}
                     </p>
@@ -2074,9 +2098,12 @@ export default function AgentStoreModal({
                 actions={cloudActions}
                 actioning={cloudActioning}
                 onCreate={handleCloudCreate}
+                creation={cloudCreate}
                 onUpdate={handleCloudUpdate}
                 onRollback={handleCloudRollback}
                 onReset={handleCloudReset}
+                draftName={createForm.display_name}
+                onNameChange={display_name => setCreateForm(prev => ({ ...prev, display_name }))}
                 onSwitchMode={() => setCreateMode(CREATE_MODES.SELF_HOSTED)}
               />
             ) : (
@@ -2577,6 +2604,8 @@ export default function AgentStoreModal({
                   <div className="cc-agent-artifact-controls">
                     <div className="cc-agent-artifact-policy-copy">
                       <strong>允许被搜索</strong>
+                      <small>更改即时生效</small>
+                      {visibilityFeedback?.error && <small role="alert">{visibilityFeedback.error}请再次切换重试。</small>}
                       <span id="cc-agent-search-visibility-description">{normalizeBotVisibility(editingBot.visibility) === BOT_VISIBILITY.PUBLIC
                         ? '可通过名字或 UID 搜索并申请添加'
                         : '不出现在搜索结果中，保留已有授权'}</span>

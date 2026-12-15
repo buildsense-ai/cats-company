@@ -68,6 +68,19 @@ describe('WebSocket connection recovery', () => {
     expect(await cancelled).toMatchObject({ code: 'REQUEST_ABORTED' });
   });
 
+  test('retains the timeout and cancellation signal when reading assistant capabilities', async () => {
+    vi.stubGlobal('fetch', vi.fn((_url, { signal }) => new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    })));
+    const timedOut = api.api.getAgentSkills(42, { timeoutMs: 10_000 }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await timedOut).toMatchObject({ code: 'REQUEST_TIMEOUT' });
+    const controller = new AbortController();
+    const cancelled = api.api.getAgentSkills(42, { signal: controller.signal }).catch(error => error);
+    controller.abort();
+    expect(await cancelled).toMatchObject({ code: 'REQUEST_ABORTED' });
+  });
+
   test('reuses an open or connecting socket', () => {
     const onMessage = vi.fn();
 

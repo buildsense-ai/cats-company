@@ -38,10 +38,10 @@ describe('chunk reload guard', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it('still reloads when the storage backend is unavailable', () => {
+  it('does not start an unbounded reload loop when storage is unavailable', () => {
     const store = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
     const reload = vi.fn();
-    expect(attemptChunkReload({ store, now: 7_000, reload })).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(attemptChunkReload({ store, now: 7_000, reload })).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
   });
 });

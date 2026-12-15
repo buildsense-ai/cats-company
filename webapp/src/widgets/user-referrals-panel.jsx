@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, RefreshCw, X } from 'lucide-react';
 import { InlineFeedback } from '../components/feedback-system';
+import { beginOperation, useSessionOperations } from '../utils/session-operations';
 import { api } from '../api';
 import t from '../i18n';
 import { REFERRAL_QUERY_PARAM } from '../utils/auth-routes';
@@ -21,7 +22,7 @@ export function UserReferralsDialog({ onClose, returnFocusRef }) {
   useDialogBehavior(dialogRef, { onClose, returnFocusRef, initialFocus: 'heading' });
 
   return (
-    <div className="oc-modal-overlay" onClick={onClose}>
+    <div className="oc-modal-overlay oc-referrals-backdrop" onClick={onClose}>
       <section className="oc-modal oc-referrals-dialog cc-settings-secondary-surface"
         ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true"
         aria-labelledby="referrals-dialog-title" onClick={(event) => event.stopPropagation()}>
@@ -44,12 +45,15 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
   const [referrals, setReferrals] = useState(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState('');
-  const [creating, setCreating] = useState(false);
+  const creation = useSessionOperations().get('referral-create');
+  const creating = Boolean(creation?.pending);
+  const [checking, setChecking] = useState(true);
   const [feedback, setFeedback] = useState(null);
   const [manualLinkCode, setManualLinkCode] = useState('');
   const [copiedCode, setCopiedCode] = useState('');
-  const [openSections, setOpenSections] = useState([]);
+  const [openSection, setOpenSection] = useState('');
   const currentLinkRef = useRef(null);
+  const createdHere = useRef(false);
   const manualLinkRef = useRef(null);
   const copyTimer = useRef(null);
   const { codes = [], limit, trial, can_invite: canInvite } = referrals || {};
@@ -58,14 +62,19 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
   const atLimit = codes.length >= limit;
 
   useEffect(() => {
+    if (creating) return undefined;
+    if (createdHere.current) { createdHere.current = false; return undefined; }
     const controller = new AbortController();
+    setChecking(true);
     api.getUserReferrals({ signal: controller.signal }).then((state) => {
       if (!controller.signal.aborted) setReferrals(state);
     }).catch((error) => {
       if (!controller.signal.aborted) setLoadError(error.message || t('error_server'));
+    }).finally(() => {
+      if (!controller.signal.aborted) setChecking(false);
     });
     return () => controller.abort();
-  }, [loadAttempt]);
+  }, [loadAttempt, creating]);
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
 
@@ -80,26 +89,30 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
   };
 
   const createCode = async () => {
-    if (creating || atLimit || !canInvite) return;
-    setCreating(true);
+    if (creating || checking || loadError || atLimit || !canInvite) return;
+    const finish = beginOperation('referral-create');
+    if (!finish) return;
     setFeedback(null);
     setCopiedCode('');
     try {
       const updated = await api.createUserReferralCode();
+      if (!Array.isArray(updated?.codes)) throw new Error('Invalid invitation list');
+      if (!finish()) return;
+      createdHere.current = true;
       setReferrals(updated);
       setManualLinkCode('');
       const linkCreatedMessage = updated.codes?.length >= updated.limit
         ? 'referrals_created_at_limit' : 'referrals_link_created';
       setFeedback({ tone: 'success', message: t(shareFirst ? linkCreatedMessage : 'referrals_created') });
     } catch (error) {
+      if (!finish()) return;
       if (error.status === 409 || error.status === 403) {
         setFeedback({ tone: 'error', message: t(error.status === 409 ? 'referrals_limit' : 'referrals_unavailable') });
         reload(shareFirst);
       } else {
-        setFeedback({ tone: 'error', message: error.message || t('error_server') });
+        setFeedback({ tone: 'error', message: '生成结果暂未确认，请先核对最新邀请记录。' });
+        reload(false);
       }
-    } finally {
-      setCreating(false);
     }
   };
 
@@ -193,16 +206,14 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
   const feedbackMessage = feedback && <InlineFeedback tone={feedback.tone}>{feedback.message}</InlineFeedback>;
 
   if (shareFirst) {
-    const sectionOrder = [...openSections, ...referralSections.filter((section) => !openSections.includes(section))];
+    const busy = creating || checking || Boolean(loadError);
     const defaultHint = atLimit ? (availableCode ? 'referrals_existing_at_limit' : 'referrals_limit')
       : 'referrals_link_single_use';
-    const currentLink = availableCode ? referralLink(availableCode) : '';
-    const primaryLabel = availableCode
+    const currentLink = !busy && availableCode ? referralLink(availableCode) : '';
+    const primaryLabel = creating ? 'referrals_link_creating' : availableCode
       ? (copiedCode === availableCode ? 'referrals_copied' : 'referrals_share_link')
-      : (creating ? 'referrals_link_creating' : 'referrals_create_link');
-    const toggleSection = (section) => setOpenSections((open) => (
-      open.includes(section) ? open.filter((item) => item !== section) : [...open, section]
-    ));
+      : 'referrals_create_link';
+    const toggleSection = section => setOpenSection(current => current === section ? '' : section);
 
     return (
       <div className="oc-referrals-panel">
@@ -226,7 +237,7 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
               <div className="oc-referrals-link-field">
                 <input id="referrals-current-link" className="oc-referrals-link" ref={currentLinkRef}
                   readOnly value={currentLink} placeholder={t('referrals_link_placeholder')}
-                  disabled={!availableCode} data-cc-focus-group="true" />
+                  disabled={busy || !availableCode} data-cc-focus-group="true" />
                 {availableCode && (
                   <button type="button" className="oc-referrals-link-refresh"
                     onClick={(event) => {
@@ -234,14 +245,14 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
                       void createCode();
                     }}
                     aria-label={t('referrals_refresh_link')}
-                    aria-disabled={creating || atLimit} aria-busy={creating}
+                    aria-disabled={busy || atLimit} aria-busy={creating}
                     data-cc-tooltip={t(atLimit ? 'referrals_limit' : 'referrals_refresh_link')}>
                     <RefreshCw size={16} aria-hidden="true" />
                   </button>
                 )}
               </div>
               <button type="button" className="oc-btn oc-btn-primary"
-                aria-disabled={!availableCode && (creating || atLimit)}
+                disabled={busy || (!availableCode && atLimit)} aria-disabled={busy || (!availableCode && atLimit)}
                 onClick={availableCode ? () => copyLink(availableCode) : createCode}>
                 <span aria-live="polite">{t(primaryLabel)}</span>
               </button>
@@ -257,7 +268,7 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
             {referralSections.map((section) => (
               <button type="button" key={section} className="oc-referrals-section-trigger"
                 id={`referrals-section-${section}`} aria-controls={`referrals-content-${section}`}
-                aria-expanded={openSections.includes(section)} onClick={() => toggleSection(section)}>
+                aria-expanded={openSection === section} onClick={() => toggleSection(section)}>
                 <span>{t(`referrals_${section}`)}</span>
                 <span className="oc-referrals-section-meta">
                   {section === 'history' && <span>{t('referrals_history_total', { count: codes.length })}</span>}
@@ -265,10 +276,10 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
                 </span>
               </button>
             ))}
-            <div className="oc-referrals-details-content">
-              {sectionOrder.map((section) => (
+            <div key={openSection} className="oc-referrals-details-content">
+              {referralSections.map((section) => (
                 <div key={section} id={`referrals-content-${section}`} role="region"
-                  aria-labelledby={`referrals-section-${section}`} hidden={!openSections.includes(section)}>
+                  aria-labelledby={`referrals-section-${section}`} hidden={openSection !== section}>
                   {section === 'history' ? (codes.length ? codeList
                     : <p className="oc-settings-secondary">{t('referrals_no_history')}</p>)
                     : <p className="oc-settings-secondary">{t('referrals_rewards')}</p>}
@@ -290,7 +301,7 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
         <>
           <div className="oc-referrals-actions">
             <p className="oc-settings-secondary">{t('referrals_count', { count: codes.length, limit })}</p>
-            <button type="button" className="oc-btn oc-btn-default" disabled={creating || atLimit} onClick={createCode}>
+            <button type="button" className="oc-btn oc-btn-default" disabled={creating || checking || !!loadError || atLimit} onClick={createCode}>
               {t(creating ? 'referrals_creating' : 'referrals_create')}
             </button>
           </div>

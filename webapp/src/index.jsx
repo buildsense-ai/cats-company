@@ -23,10 +23,11 @@ import {
 import { applyDocumentTheme, THEME_STORAGE_KEY } from './utils/theme-access';
 import { isKnowledgeWikiPathname, shouldMountPwaForPathname } from './utils/auth-routes';
 import { readStorageValue } from './utils/storage-access';
-import { attemptChunkReload } from './utils/chunk-reload-guard';
+import { attemptChunkReload, isWorkspaceChunkLoadError } from './utils/chunk-reload-guard';
 import { clearPersistedComposerDrafts } from './utils/composer-draft-storage';
 import { clearStoredUserProfile, readStoredUserProfile } from './utils/user-profile';
 import { startPwaInstallLifecycle } from './utils/pwa-install';
+import { isTablePreview } from './dev/table-preview-route';
 import './css/auth-critical.css';
 import './css/motion.css';
 import './css/catsco-focus-policy.css';
@@ -36,7 +37,6 @@ const importWorkspace = () => import('./views/tinode-web');
 const TinodeWeb = lazy(importWorkspace);
 const PwaController = lazy(() => import('./components/pwa-controller'));
 const preloadWorkspace = () => { void importWorkspace().catch(() => undefined); };
-const WORKSPACE_CHUNK_ERROR_PATTERN = /(?:chunkloaderror|loading chunk|failed to fetch dynamically imported module|importing a module script failed|dynamically imported module|unable to preload css)/i;
 const requestedThemePreview = import.meta.env.DEV
   ? new URLSearchParams(window.location.search).get('theme_preview')
   : '';
@@ -79,9 +79,7 @@ function WorkspaceLoadingFallback() {
   );
 }
 
-export function isWorkspaceChunkLoadError(error) {
-  return WORKSPACE_CHUNK_ERROR_PATTERN.test(String(error?.message || error || ''));
-}
+export { isWorkspaceChunkLoadError };
 
 const WORKSPACE_LOAD_FAILURE_KIND = Object.freeze({
   OFFLINE: 'offline',
@@ -167,7 +165,7 @@ export class RecoverableChunkErrorBoundary extends React.Component {
     // opening the view again never retries the fetch and the screen stays empty
     // until a full reload. Recover once automatically; the cooldown keeps a
     // genuinely missing chunk from looping the tab.
-    attemptChunkReload();
+    if (this.props.allowAutoReload) attemptChunkReload();
   }
 
   render() {
@@ -187,6 +185,7 @@ export function WorkspaceLoadErrorBoundary({
 }) {
   return (
     <RecoverableChunkErrorBoundary
+      allowAutoReload={!preservePreviousScreen}
       fallback={preservePreviousScreen ? null : <WorkspaceLoadFailure />}
       onRecoverableError={onRecoverableError}
     >
@@ -257,7 +256,8 @@ export function App() {
   const standaloneRoute = browserLocation.pathname.startsWith('/mobile-upload/')
     || isKnowledgeWikiPathname(browserLocation.pathname)
     || browserLocation.pathname === ARTIFACT_VIEWER_PATH
-    || new URLSearchParams(browserLocation.search).get('workflow_demo') === '1';
+    || new URLSearchParams(browserLocation.search).get('workflow_demo') === '1'
+    || isTablePreview(browserLocation);
   const shouldLoadWorkspace = auth.loggedIn || standaloneRoute || developmentWorkspacePreview;
   const shouldMountPwaController = auth.loggedIn
     && shouldLoadWorkspace
@@ -286,7 +286,7 @@ export function App() {
           </PwaLoadErrorBoundary>
         )}
       </div>
-      {showAuthGateway && <AuthGateway location={browserLocation} onAuthenticationIntent={preloadWorkspace} />}
+      {showAuthGateway && <AuthGateway transitioning={preserveAuthShell} location={browserLocation} onAuthenticationIntent={preloadWorkspace} />}
       {shouldLoadWorkspace && (
         <WorkspaceLoadErrorBoundary
           preservePreviousScreen={preserveAuthShell}

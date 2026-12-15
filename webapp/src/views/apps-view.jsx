@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { AppsGrid, AssistantBadge, ExternalLink, MoreHorizontal, RefreshCw, Star, X } from '../widgets/desktop-icons';
 import { api } from '../api';
+import { appKey, useAppFavorites } from './app-favorites';
 import { gatewayApplicationShareURL } from '../artifact-preview-coordinator';
 import CustomSelect from '../widgets/custom-select';
 import { useDetachSessionConfirm } from '../widgets/detach-session-confirm';
@@ -116,19 +117,6 @@ function appTimestamp(app) {
   return Date.parse(app?.updated_at) || Date.parse(app?.created_at) || 0;
 }
 
-function appKey(app) {
-  return JSON.stringify([agentUID(app.sourceAgent), String(app.id || app.url)]);
-}
-
-function readFavorites(uid) {
-  try {
-    const value = JSON.parse(localStorage.getItem(`catsco.apps.favorites.${uid || 'guest'}`) || '[]');
-    return Array.isArray(value) ? value.filter((key) => typeof key === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
 function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindow, onShare, shared, onEdit, onPermissions, favorite, onToggleFavorite }) {
   const id = String(app?.id || app?.url || appTitle(app));
   const title = appTitle(app);
@@ -139,15 +127,15 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
   // same link only works for the person who copied it.
   const privateApp = app?.visibility === 'private';
   return (
-    <article className={`cc-app-card${app.can_manage === true ? ' is-manageable' : ''}`} key={id}>
-      <button type="button" className="cc-app-card-button" onClick={() => onOpen(app)} disabled={openingID === String(app?.id || '')} aria-label={`打开应用 ${title}`}>
+    <article data-app-id={id} className={`cc-app-card${app.can_manage === true ? ' is-manageable' : ''}`} key={id}>
+      <button type="button" className="cc-app-card-button" onClick={() => onOpen(app)} disabled={!app?.id || openingID === String(app.id)} aria-label={`打开应用 ${title}`}>
         <div className="cc-app-card-heading">
           <span className="cc-app-card-avatar" aria-hidden="true">
             {iconURL ? <img src={iconURL} alt="" /> : <AppsGrid size={22} strokeWidth={1.8} />}
           </span>
           <span className="cc-app-card-heading-copy">
             <strong>{title}</strong>
-            <span>{appSubtitle(app, agent)}</span>
+            <span>{!app.id ? '应用编号缺失，请刷新列表' : appSubtitle(app, agent)}</span>
           </span>
         </div>
         <p className="cc-app-card-description">{appDescription(app)}</p>
@@ -160,7 +148,7 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
         <button type="button" className="cc-app-card-favorite" aria-pressed={favorite} onClick={() => onToggleFavorite(app)} aria-label={`${favorite ? '取消收藏' : '收藏'} ${title}`} title={favorite ? '取消收藏' : '收藏'}>
           <Star size={16} fill={favorite ? 'currentColor' : 'none'} aria-hidden="true" />
         </button>
-        <button type="button" className="cc-app-card-external" onClick={() => onOpenWindow(app)} disabled={Boolean(openingID)} aria-label={`在新页面打开 ${title}`} title="新页面打开">
+        <button type="button" className="cc-app-card-external" onClick={() => onOpenWindow(app)} disabled={!app.id || Boolean(openingID)} aria-label={`在新页面打开 ${title}`} title="新页面打开">
           <ExternalLink size={16} aria-hidden="true" />
         </button>
         <button
@@ -262,17 +250,12 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
   const [manageableOnly, setManageableOnly] = useState(() => Boolean(cachedView?.manageableOnly));
   const [favoritesOnly, setFavoritesOnly] = useState(() => Boolean(cachedView?.favoritesOnly));
   const [query, setQuery] = useState(() => cachedView?.query || '');
-  const [favoriteState, setFavoriteState] = useState(() => ({ uid: user?.uid, keys: readFavorites(user?.uid) }));
-  const favoriteKeys = favoriteState.uid === user?.uid ? favoriteState.keys : readFavorites(user?.uid);
-  const toggleFavorite = (app) => {
-    const key = appKey(app);
-    const keys = favoriteKeys.includes(key) ? favoriteKeys.filter((item) => item !== key) : [...favoriteKeys, key];
-    setFavoriteState({ uid: user?.uid, keys });
-    try { localStorage.setItem(`catsco.apps.favorites.${user?.uid || 'guest'}`, JSON.stringify(keys)); } catch { /* Keep favorites available for this session. */ }
-  };
+  const { favoriteKeys, toggleFavorite } = useAppFavorites(user?.uid);
   const [editingApp, setEditingApp] = useState(null);
   const [sharedAppKey, setSharedAppKey] = useState('');
   const appsRequestRef = useRef(0);
+  const savedDuringLoad = useRef(new Map());
+  const openerId = useRef('');
   const launchRequestRef = useRef(0);
   const listRef = useRef(null);
   const filterTriggerRef = useRef(null);
@@ -341,7 +324,8 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
     return () => window.clearTimeout(timer);
   }, [loading, hasLoaded]);
 
-  const loadApps = useCallback(async () => {
+  const loadApps = useCallback(async (retryAgents = null) => {
+    savedDuringLoad.current.clear();
     const requestID = ++appsRequestRef.current;
     setLoading(true);
     setError('');
@@ -349,14 +333,15 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
     setResolvedAgentCount(0);
     setLoadingAgentCount(0);
     try {
-      const result = await api.getMyBots();
+      const result = retryAgents?.roster ? null : await api.getMyBots();
       if (requestID !== appsRequestRef.current) return;
-      const accessible = [...new Map(normalizeAccessibleAgents(result, user?.uid)
+      const accessible = retryAgents?.roster ? [...retryAgents.roster] : [...new Map(normalizeAccessibleAgents(result, user?.uid)
         .map((agent) => [agentUID(agent), agent])).values()];
       accessible.sort((left, right) => agentTitle(left).localeCompare(agentTitle(right), 'zh-CN'));
       setAgents(accessible);
       setSelectedAgentUID((current) => accessible.some((agent) => agentUID(agent) === current) ? current : '');
-      setLoadingAgentCount(accessible.length);
+      const targets = retryAgents?.uids ? accessible.filter(agent => retryAgents.uids.includes(agentUID(agent))) : accessible;
+      setLoadingAgentCount(targets.length);
       const accessibleUIDs = new Set(accessible.map(agentUID));
       // Remove cards for Agents that are no longer accessible as soon as the
       // fresh roster arrives. Cards for still-loading Agents remain visible.
@@ -380,7 +365,9 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
             const key = String(app?.id || app?.url || '');
             if (!key || claimed.has(key)) return [];
             claimed.add(key);
-            return [{ ...app, sourceAgent: agent }];
+            const direct = publisher === String(user?.uid);
+            return [{ ...app, ...savedDuringLoad.current.get(key), sourceAgent: agent,
+              ...(direct && !app.subtitle ? { subtitle: '我创建的' } : {}) }];
           });
           return [...others, ...nextApps].sort((left, right) => appTimestamp(right) - appTimestamp(left)
             || appTitle(left).localeCompare(appTitle(right), 'zh-CN'));
@@ -411,12 +398,12 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
           if (requestID === appsRequestRef.current) {
             loadedUIDs.add(uid);
             setResolvedAgentCount(loadedUIDs.size);
-            setLoadingAgentCount(Math.max(0, accessible.length - loadedUIDs.size));
+            setLoadingAgentCount(Math.max(0, targets.length - loadedUIDs.size));
             setFailedAgentUIDs([...failed]);
           }
         }
       };
-      await Promise.all(accessible.map(loadAgentApps));
+      await Promise.all(targets.map(loadAgentApps));
       if (requestID !== appsRequestRef.current) return;
     } catch (error) {
       if (requestID !== appsRequestRef.current) return;
@@ -464,16 +451,28 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
       ? (visibleApps.length > 0
         ? failedAgentUIDs.length === agents.length
           ? '应用列表暂时无法刷新，已保留上次加载的应用。'
-          : ''
+          : `${failedAgentUIDs.length} 个 Agent 的应用未能刷新，列表可能不完整。`
         : '共享应用暂时无法加载，请重试。')
       : '');
   const loadingSummary = loading && loadingAgentCount > 0
     ? `已加载 ${resolvedAgentCount} 个 Agent，正在读取 ${loadingAgentCount} 个`
     : '';
 
-  const { requestDetach, dialog: detachDialog } = useDetachSessionConfirm({
+  const { requestDetach, dialog: detachDialog, pending: confirmingWindow } = useDetachSessionConfirm({
     message: '当前页面会保留。',
   });
+
+  const wasConfirmingWindow = useRef(false);
+  useLayoutEffect(() => {
+    if (wasConfirmingWindow.current && !confirmingWindow && listRef.current) {
+      const cards = [...listRef.current.querySelectorAll('[data-app-id]')];
+      const source = cards.find(card => card.dataset.appId === openerId.current);
+      const trigger = source?.querySelector('.cc-app-card-external:enabled')
+        || listRef.current.querySelector('.cc-app-card-external:enabled, .cc-app-card-button:enabled');
+      trigger?.focus({ preventScroll: true });
+    }
+    wasConfirmingWindow.current = confirmingWindow;
+  }, [confirmingWindow]);
 
   const activeOpenRefRef = useRef('');
   const revokeActiveOpenRef = useCallback(() => {
@@ -488,7 +487,8 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
   }, [revokeActiveOpenRef]);
 
   const openApp = useCallback(async (app, target = 'viewer') => {
-    if (!app?.id || !app?.url) return;
+    if (!app?.id) return;
+    if (target === 'window') openerId.current = String(app.id);
     const requestID = ++launchRequestRef.current;
     const id = String(app.id);
     setOpeningID(id);
@@ -638,7 +638,7 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
       {loading && <span className="cc-apps-loading-announcement" role="status">{loadingSummary || '正在加载共享应用…'}</span>}
       {loading && loadingSummary && <div className="cc-apps-loading-progress" aria-hidden="true">{loadingSummary}</div>}
       {loading && !hasLoaded && resolvedAgentCount === 0 && <div className="cc-apps-initial-loading">{showLoadingMotion && <LoadingState kind="apps" label="正在读取应用" announce={false} />}</div>}
-      {!loading && listError && <div className="cc-apps-state is-error" role="alert"><span>{listError}</span><button type="button" className="cc-recovery-button" onClick={loadApps}>重试</button></div>}
+      {!loading && listError && <div className="cc-apps-state is-error" role="alert"><span>{listError}</span><button type="button" className="cc-recovery-button" onClick={() => loadApps(!error && failedAgentUIDs.length ? { roster: agents, uids: failedAgentUIDs } : null)}>重试</button></div>}
       {!loading && !listError && visibleApps.length === 0 && <div className="cc-apps-state is-empty"><AppsGrid size={24} aria-hidden="true" /><strong>{emptyTitle}</strong><span>{emptyCopy}</span></div>}
       {launchNotice}
       {visibleApps.length > 0 && (
@@ -648,9 +648,8 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
       )}
       {editingApp && <AppMetadataEditor key={`${user?.uid}:${editingApp.id}`} app={editingApp} onClose={() => setEditingApp(null)} onSaved={(updated) => {
         // An earlier list refresh must not overwrite the just-saved metadata.
-        appsRequestRef.current += 1;
-        setLoading(false);
-        setApps((current) => current.map((app) => app.id === editingApp.id && agentUID(app.sourceAgent) === agentUID(editingApp.sourceAgent)
+        savedDuringLoad.current.set(String(editingApp.id), updated);
+        setApps((current) => current.map((app) => app.id === editingApp.id
           ? { ...app, ...updated, sourceAgent: app.sourceAgent } : app));
         setEditingApp(null);
       }} />}

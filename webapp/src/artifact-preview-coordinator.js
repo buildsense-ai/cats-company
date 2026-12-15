@@ -129,6 +129,24 @@ export function createGatewayApplicationViewerURL(value, { origin = globalThis.l
   } catch { return ''; }
 }
 
+// Only the viewer's typed parameters can survive a login. Rebuild a
+// same-origin URL so neither arbitrary redirects nor launch tokens pass through.
+export function artifactViewerReturnURL(search) {
+  const query = new URLSearchParams(search).get('viewer_return');
+  if (!query) return '';
+  const target = parseArtifactViewerLocation({ pathname: ARTIFACT_VIEWER_PATH, search: query });
+  if (!target) return '';
+  return target.mode === 'gateway' ? createGatewayApplicationViewerURL(target)
+    : createArtifactViewerURL(target, { handoffId: target.handoffId });
+}
+
+export function artifactViewerLoginURL(params) {
+  const url = params?.mode === 'gateway' ? createGatewayApplicationViewerURL(params)
+    : createArtifactViewerURL(params, { handoffId: params?.handoffId });
+  if (!url) return '/';
+  return '/?' + new URLSearchParams({ viewer_return: new URL(url).search });
+}
+
 // The stateless share address: the gateway's own public URL for the application.
 //
 // Opening it needs no platform identity at all — the gateway serves every

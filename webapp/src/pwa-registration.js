@@ -13,14 +13,27 @@ function handleNeedRefresh() {
   notifyRefreshListeners();
 }
 
-export function registerPwaServiceWorker() {
+export function registerPwaServiceWorker(reload = () => window.location.reload()) {
   if (updateServiceWorker) return updateServiceWorker;
 
-  updateServiceWorker = registerSW({
+  let approved = false;
+  let activated = false;
+  const applyUpdate = registerSW({
     immediate: true,
     onNeedRefresh: handleNeedRefresh,
+    // A controlling event is broadcast to every open page. Only the tab
+    // whose user accepted the prompt may reload and discard its document.
+    onNeedReload() {
+      activated = true;
+      if (approved) reload();
+    },
     onRegisterError: (error) => console.warn('PWA registration failed:', error),
   });
+  updateServiceWorker = (reloadPage = true) => {
+    approved = reloadPage;
+    if (activated && approved) return reload();
+    return applyUpdate(reloadPage);
+  };
   return updateServiceWorker;
 }
 

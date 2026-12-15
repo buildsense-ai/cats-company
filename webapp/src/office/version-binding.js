@@ -1,7 +1,7 @@
 import {
   buildFileVersionBindingRequest, buildOfficeUpdateMessage, officeBytesToFile, OFFICE_SYNC_NOTICE,
 } from './save.js';
-import { readStorageValue, writeStorageValue } from '../utils/storage-access';
+import { readStorageValue, writeStorageValue, storageKeys, removeStorageValue } from '../utils/storage-access';
 
 export const OFFICE_VERSION_STORAGE_PREFIX = 'office.fileVersion.';
 export const OFFICE_LOCAL_SAVE_NOTICE = '已保存最新版，仅本机可见；关掉重开会回到旧版';
@@ -98,17 +98,33 @@ export function latestVersionFromUpload(uploaded) {
   return latest;
 }
 
-export function localVersionStorageKey(source) {
+export function officeUserPrefix(uid) {
+  return `${OFFICE_VERSION_STORAGE_PREFIX}v2.${encodeURIComponent(uid || 'guest').replaceAll('.', '%2E')}.`;
+}
+
+let versionSession = 0;
+
+export function clearOfficeVersionsForUser(uid, storage = 'localStorage') {
+  if (!uid) return;
+  versionSession += 1;
+  const prefix = officeUserPrefix(uid);
+  for (const key of storageKeys(storage)) {
+    if (key.startsWith(prefix)) removeStorageValue(key, storage);
+  }
+}
+
+export function localVersionStorageKey(source, uid) {
   if (!source) return '';
-  return `${OFFICE_VERSION_STORAGE_PREFIX}${encodeURIComponent(source.topic_id)}`
+  return `${officeUserPrefix(uid)}${encodeURIComponent(source.topic_id)}`
     + `.${source.source_message_id}.${source.source_attachment_index}`;
 }
 
-export function writeLocalVersionBinding(source, latest, storage = 'localStorage') {
-  const key = localVersionStorageKey(source);
+export function writeLocalVersionBinding(source, latest, storage = 'localStorage', uid, pending = true) {
+  const key = localVersionStorageKey(source, uid);
   if (!key) return false;
   return writeStorageValue(key, JSON.stringify({
     source,
+    pending,
     latest: latestVersionFromUpload(latest),
     // Stamped so the conversation can keep only the newest save of one document. Without
     // it, saving the same file five times left five records and every later message
@@ -117,8 +133,8 @@ export function writeLocalVersionBinding(source, latest, storage = 'localStorage
   }), storage);
 }
 
-export function readLocalVersionBinding(source, storage = 'localStorage') {
-  const key = localVersionStorageKey(source);
+export function readLocalVersionBinding(source, storage = 'localStorage', uid) {
+  const key = localVersionStorageKey(source, uid);
   if (!key) return null;
   const raw = readStorageValue(key, storage);
   if (!raw) return null;
@@ -167,35 +183,50 @@ export function applyOfficeLatestVersion(file, source, latest) {
   };
 }
 
-export async function resolveLatestOfficeVersion(file, getBinding, storage = 'localStorage') {
+export async function resolveLatestOfficeVersion(file, getBinding, storage = 'localStorage', uid) {
   if (!file || !isOfficeVersionFile(file)) return file;
   const source = officeVersionSource(file);
   if (!source) return file;
+  // A lookup is not a new edit. Never overwrite a pending local revision
+  // with a delayed read of the server's previous version.
+  const key = localVersionStorageKey(source, uid);
+  const initial = readStorageValue(key, storage);
+  const session = versionSession;
   if (typeof getBinding === 'function') {
     try {
       const binding = await getBinding(source);
+      if (session !== versionSession) return file;
       const latest = latestFromBinding(binding);
       if (latest) {
-        writeLocalVersionBinding(source, latest, storage);
+        const current = readStorageValue(key, storage);
+        if (current === initial && !JSON.parse(current || 'null')?.pending) {
+          writeLocalVersionBinding(source, latest, storage, uid, false);
+        } else {
+          const local = readLocalVersionBinding(source, storage, uid);
+          if (local) return applyOfficeLatestVersion(file, source, local);
+        }
         return applyOfficeLatestVersion(file, source, latest);
       }
     } catch {
       // A server outage falls through to the last successful local pointer below.
     }
   }
-  const local = readLocalVersionBinding(source, storage);
+  const local = readLocalVersionBinding(source, storage, uid);
   return local ? applyOfficeLatestVersion(file, source, local) : file;
 }
 
 export async function performQuietOfficeSave({
   file, bytes, fileName, family, topicId, uploadFile, upsertBinding, sendMessage,
-  requirement = '', slideCount, changedParts, storage = 'localStorage',
+  requirement = '', slideCount, changedParts, storage = 'localStorage', uid, isCurrent = () => true,
 }) {
   if (!bytes?.byteLength) throw new Error('没有可保存的内容');
   if (!topicId) throw new Error('缺少会话');
   const source = officeVersionSource(file);
+  const key = localVersionStorageKey(source, uid);
+  const initial = key && readStorageValue(key, storage);
   const wrapped = officeBytesToFile(bytes, fileName, family);
   const uploaded = await uploadFile(wrapped, 'file');
+  if (!isCurrent()) throw new Error('登录已变更，请重新打开文档');
   const latest = latestVersionFromUpload(uploaded);
 
   // When the user typed something to send along, the message itself carries the new file,
@@ -218,7 +249,9 @@ export async function performQuietOfficeSave({
       content_blocks: message.content_blocks,
     });
     if (!result) throw new Error('消息未发送成功');
-    if (source) writeLocalVersionBinding(source, latest, storage);
+    if (source && isCurrent() && readStorageValue(key, storage) === initial) {
+      writeLocalVersionBinding(source, latest, storage, uid, false);
+    }
     return {
       source,
       latest,
@@ -241,7 +274,7 @@ export async function performQuietOfficeSave({
     // back to the original attachment, which is why an edit looked lost even in the same
     // browser. The pointer is cheap to write and is the only thing that makes the new
     // version reachable again.
-    writeLocalVersionBinding(source, latest, storage);
+    writeLocalVersionBinding(source, latest, storage, uid);
     try {
       const request = buildFileVersionBindingRequest(source, latest, topicId);
       binding = await upsertBinding(request);

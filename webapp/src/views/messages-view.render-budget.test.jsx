@@ -137,6 +137,17 @@ describe('messages view render budget', () => {
     expect(rowRenders.count).toBe(0);
   });
 
+  it('does not render outgoing messages under the next topic before its history loads', async () => {
+    fixture.messages = [];
+    rowRenders.count = 0;
+    await act(async () => {
+      root.render(<MessagesView topic="p2p_1_3" topicName="Another" user={user} isGroup={false} groupId={null} topicAvatarUrl="" />);
+      await flush();
+    });
+    expect(container.querySelector('.budget-row')).toBeNull();
+    expect(rowRenders.count).toBe(0);
+  });
+
   it('re-renders only the streaming reply for each streamed chunk', async () => {
     const delta = (content) => ({ data: {
       topic: 'p2p_1_2', from: 'usr2', type: 'stream_delta', metadata: { stream_id: 'budget', turn_id: 'run-live' }, content,

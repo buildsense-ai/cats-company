@@ -44,6 +44,17 @@ function PromptStatus({ state }) {
   );
 }
 
+function withApplication(owner, viewer) {
+  const application = normalizePromptApplication(viewer?.application ? viewer : owner);
+  const target = Number(owner?.revision || 0);
+  if ((application.desiredRevision && application.desiredRevision < target)
+    || (application.status === 'applied' && application.appliedRevision && application.appliedRevision < target)) {
+    application.status = 'pending';
+    application.desiredRevision = target;
+  }
+  return { ...owner, application };
+}
+
 export default function AgentSystemPromptCard({ agent, onAvatarApplied, renderEntry }) {
   const feedback = useFeedback();
   const uid = agentUID(agent);
@@ -84,6 +95,7 @@ export default function AgentSystemPromptCard({ agent, onAvatarApplied, renderEn
     };
   }, []);
 
+  const lastWrite = useRef(null);
   const loadPrompt = useCallback(async ({ silent = false } = {}) => {
     const requestID = requestRef.current + 1;
     requestRef.current = requestID;
@@ -105,12 +117,9 @@ export default function AgentSystemPromptCard({ agent, onAvatarApplied, renderEn
         api.getBotDefinitionPrompt(uid),
       ]);
       if (!mountedRef.current || requestID !== requestRef.current) return null;
-      const response = {
-        ...ownerResponse,
-        application: normalizePromptApplication(
-          viewerResponse?.application ? viewerResponse : ownerResponse,
-        ),
-      };
+      const owner = lastWrite.current?.uid === uid && lastWrite.current.response.revision > ownerResponse?.revision
+        ? lastWrite.current.response : ownerResponse;
+      const response = withApplication(owner, viewerResponse);
       setRemote(response);
       return response;
     } catch (cause) {
@@ -165,15 +174,16 @@ export default function AgentSystemPromptCard({ agent, onAvatarApplied, renderEn
         prompt,
       );
       if (!mountedRef.current || requestID !== requestRef.current) return false;
-      const viewerResponse = await api.getAgentPrompt(uid).catch(() => null);
-      if (!mountedRef.current || requestID !== requestRef.current) return false;
-      const response = {
-        ...ownerResponse,
-        application: normalizePromptApplication(
-          viewerResponse?.application ? viewerResponse : ownerResponse,
-        ),
-      };
-      setRemote(response);
+      const saved = withApplication(ownerResponse);
+      if (saved.application.status === 'saved') saved.application.status = 'pending';
+      lastWrite.current = { uid, response: saved };
+      setRemote(saved);
+      // The write is durable. Runtime acknowledgement can arrive later.
+      api.getAgentPrompt(uid).then(viewer => {
+        if (mountedRef.current && requestID === requestRef.current && viewer?.application) {
+          setRemote(withApplication(ownerResponse, viewer));
+        }
+      }).catch(() => { /* The pending status poll will retry. */ });
       setConflict(null);
       feedback.notify({
         tone: 'success',

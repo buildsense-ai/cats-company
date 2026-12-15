@@ -4,10 +4,12 @@ import AgentProfileView from '../views/agent-profile-view';
 import { CircleAlert, Image, Smartphone } from 'lucide-react';
 import { FileText, Plus, X } from './desktop-icons';
 import { api } from '../api';
+import { readStorageValue, removeStorageValue, writeStorageValue } from '../utils/storage-access';
 import { insertTranscriptAtSelection } from '../utils/composer-transcript';
 import { taskAgentName } from '../utils/empty-task-greeting';
 import { readLastTaskAgent, rememberLastTaskAgent } from '../utils/agent-task-topic';
 import {
+  firstSendStorageKey,
   invalidateComposerDraftRevision,
   isComposerDraftRevisionCurrent,
   markComposerDraftMutation,
@@ -18,6 +20,7 @@ import {
   readComposerDraftMutationRevision,
   readComposerDraftRevision,
   readComposerInputDraft,
+  readComposerTaskContextDraft,
   readComposerPhoneUploadIgnoredFileKeys,
   readComposerPhoneUploadSession,
   subscribeComposerDraftStore,
@@ -164,6 +167,7 @@ export default function EmptyTaskComposer({
   const pendingAttachmentsRef = useRef(initialDraftAttachments);
   const dragDepthRef = useRef(0);
   const sendInFlightRef = useRef(false);
+  const pendingFirstSend = useRef(null);
   const phoneUploadSessionRef = useRef(initialPhoneUploadSession);
   const phoneUploadFileKeysRef = useRef(new Set());
   const phoneUploadSyncRef = useRef(null);
@@ -972,21 +976,50 @@ export default function EmptyTaskComposer({
       );
       const contentBlocks = buildAtomicContentBlocks(text, attachments);
       const displayContent = text || summarizeAttachments(attachments);
-      const payload = attachments.length > 0
-        ? { type: 'text', content: displayContent, content_blocks: contentBlocks }
-        : text;
-
-      resolvedTopic = await onResolveAgentTopic(agent, { text, attachments });
+      const payload = {
+        type: 'text',
+        content: displayContent,
+        ...(attachments.length ? { content_blocks: contentBlocks } : {}),
+      };
+      const context = readComposerTaskContextDraft(composerDraftStore, normalizedDraftKey);
+      const signature = JSON.stringify([userId, normalizedDraftKey, agentKey(agent),
+        context?.projectId, context?.deviceId, payload]);
+      const checkpoint = firstSendStorageKey(userId, normalizedDraftKey);
+      let pending = pendingFirstSend.current;
+      if (!pending && checkpoint) {
+        try { pending = JSON.parse(readStorageValue(checkpoint, 'sessionStorage')); } catch { /* optional */ }
+      }
+      const retry = pending?.signature === signature && pending.clientId && pending.topic?.topicId;
+      resolvedTopic = retry ? pending.topic : await onResolveAgentTopic(agent, { text, attachments });
       const topicId = resolveTopicId(resolvedTopic);
       if (!topicId) throw new Error('任务创建失败，请稍后重试。');
       taskCreated = true;
       if (!mountedRef.current || (transition && !transition.isCurrent())) {
-        await rollbackCreatedTask(resolvedTopic);
+        if (!retry) await rollbackCreatedTask(resolvedTopic);
         return;
       }
 
-      const sent = await api.sendMessage(topicId, payload);
+      // After the POST begins, a lost response is not proof that the task is empty.
+      // Reconcile against history, then use the server's idempotency key if needed.
+      const clientId = retry ? pending.clientId : (globalThis.crypto?.randomUUID?.()
+        || `first-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      const attempt = { signature, clientId, topic: resolvedTopic };
+      pendingFirstSend.current = attempt;
+      if (checkpoint) writeStorageValue(checkpoint, JSON.stringify(attempt), 'sessionStorage');
+      resolvedTopic.beginSend?.();
+      let sent;
+      if (retry && api.getMessages) {
+        const history = await api.getMessages(topicId, 50, 0, false, 0, { timeoutMs: 5000 }).catch(() => null);
+        sent = history?.messages?.find(message => (message.client_msg_id || message.metadata?.client_msg_id) === clientId
+          && (!message.from_uid || String(message.from_uid) === String(userId)));
+        if (!mountedRef.current || (transition && !transition.isCurrent())) return;
+      }
+      sent ||= await api.sendMessage(topicId, { ...payload, client_msg_id: clientId, metadata: { client_msg_id: clientId } });
       messageSent = true;
+      pendingFirstSend.current = null;
+      if (checkpoint && readStorageValue(checkpoint, 'sessionStorage') === JSON.stringify(attempt)) {
+        removeStorageValue(checkpoint, 'sessionStorage');
+      }
       rememberLastTaskAgent(userId, agent);
       // The shared store must be cleared even when navigation already
       // unmounted this view while the request was in flight.
@@ -1005,26 +1038,25 @@ export default function EmptyTaskComposer({
         setAttachmentStatus(null);
       }
 
-      await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId: sent?.seq_id });
+      await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId: sent?.seq_id || sent?.id });
       window.dispatchEvent(new Event('cc:data-changed'));
     } catch (error) {
-      if (taskCreated && !messageSent) {
-        const rolledBack = await rollbackCreatedTask(resolvedTopic);
-        if (rolledBack) window.dispatchEvent(new Event('cc:data-changed'));
-      }
+      if (taskCreated && !messageSent) window.dispatchEvent(new Event('cc:data-changed'));
       if (!mountedRef.current) return;
       setAttachmentStatus({
         tone: 'error',
         message: messageSent
           ? '消息已发送，但暂时无法打开新任务。请从任务列表中重新进入。'
-          : (error?.message || (taskCreated ? '发送失败，请稍后重试。' : '暂时无法创建任务，请稍后重试。')),
+          : taskCreated
+            ? '任务已保留，发送结果还没确认。再次发送会先核对原消息。'
+            : (error?.message || '暂时无法创建任务，请稍后重试。'),
       });
     } finally {
       transition?.release();
       sendInFlightRef.current = false;
       if (mountedRef.current) setIsSubmitting(false);
     }
-  }, [clearDraftAfterSend, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
+  }, [clearDraftAfterSend, composerDraftStore, normalizedDraftKey, revisionStore, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
 
   const handleKeyDown = useCallback((event) => {
     const nativeEvent = event.nativeEvent || event;

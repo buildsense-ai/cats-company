@@ -32,11 +32,19 @@ export function hasMarkdownTable(text) {
   const value = String(text || '');
   if (!value.includes('|') || !value.includes('-')) return false;
   const lines = value.split(/\r?\n/);
+  let fence = '';
   for (let i = 0; i < lines.length - 1; i += 1) {
+    const marker = lines[i].match(/^ {0,3}(`{3,}|~{3,})/);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1].startsWith(fence) && lines[i].trim() === marker[1]) fence = '';
+      continue;
+    }
+    if (fence || isIndentedCodeLine(lines[i])) continue;
     const header = lines[i].trim();
     const separator = lines[i + 1].trim();
     if (!header.includes('|') || !separator.includes('|')) continue;
-    if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(separator)) {
+    if (/^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/.test(separator)) {
       return true;
     }
   }
@@ -100,20 +108,22 @@ export function escapeHtml(text) {
 
 export function renderSafeMarkdown(text, options = {}) {
   const source = String(text ?? '');
+  const chatTables = options?.plainTextTables === true && source.includes('|');
+  const cacheKey = (chatTables ? 'chat:' : 'doc:') + source;
   const canCache = options?.cache !== false
     && source.length <= MARKDOWN_CACHE_MAX_LEN
     && typeof document !== 'undefined';
   if (canCache) {
-    const cached = markdownRenderCache.get(source);
+    const cached = markdownRenderCache.get(cacheKey);
     if (cached !== undefined) {
-      markdownRenderCache.delete(source);
-      markdownRenderCache.set(source, cached);
+      markdownRenderCache.delete(cacheKey);
+      markdownRenderCache.set(cacheKey, cached);
       return cached;
     }
   }
-  const rendered = sanitizeHtml(marked.parse(escapeHtml(source)));
+  const rendered = sanitizeHtml(marked.parse(escapeHtml(source)), chatTables);
   if (canCache) {
-    const entryChars = markdownCacheEntryChars(source, rendered);
+    const entryChars = markdownCacheEntryChars(cacheKey, rendered);
     if (entryChars <= MARKDOWN_CACHE_MAX_TOTAL_CHARS) {
       while (
         markdownRenderCache.size >= MARKDOWN_CACHE_MAX ||
@@ -125,7 +135,7 @@ export function renderSafeMarkdown(text, options = {}) {
         markdownRenderCache.delete(oldestKey);
         markdownRenderCacheChars = Math.max(0, markdownRenderCacheChars - markdownCacheEntryChars(oldestKey, oldestValue));
       }
-      markdownRenderCache.set(source, rendered);
+      markdownRenderCache.set(cacheKey, rendered);
       markdownRenderCacheChars += entryChars;
     }
   }
@@ -143,7 +153,7 @@ export function markdownPreviewDocument(text) {
   <meta charset="utf-8" />
   <base href="about:srcdoc" target="_blank" />
   <style>
-    html { scroll-behavior: smooth; }
+    html { scroll-behavior: smooth; background: #111827; color-scheme: dark; }
     body {
       margin: 0;
       padding: 28px 34px;
@@ -176,11 +186,12 @@ const NEEDS_DOM_SANITIZE_PATTERN = /<(?:a|h[1-6]|img|iframe|svg|math|script|styl
 // Internal helper — callers MUST pass HTML produced by marked.parse(escapeHtml(text)),
 // never raw untrusted HTML. The fast-path pattern relies on user HTML having already
 // been escaped before markdown rendering.
-function sanitizeHtml(html) {
+function sanitizeHtml(html, chatTables) {
   const raw = String(html || '');
+  const wrapTables = chatTables && raw.includes('<table>');
   // Fast path: marked.parse(escapeHtml(text)) output that contains no links,
   // headings, media/interactive tags, or dangerous attributes needs no DOM round-trip.
-  if (!NEEDS_DOM_SANITIZE_PATTERN.test(raw)) {
+  if (!wrapTables && !NEEDS_DOM_SANITIZE_PATTERN.test(raw)) {
     return raw;
   }
   if (typeof document === 'undefined') {
@@ -225,6 +236,29 @@ function sanitizeHtml(html) {
   });
 
   addHeadingAnchors(template.content);
+
+  // Preserve native table selection and keep horizontal scrolling local to
+  // each table. Extra text here would change quote and streaming offsets.
+  if (wrapTables) {
+    template.content.querySelectorAll('table').forEach((table) => {
+      const frame = document.createElement('div');
+      frame.className = 'oc-table-frame';
+      const scroller = document.createElement('div');
+      scroller.className = 'oc-table-scroll';
+      scroller.setAttribute('role', 'group');
+      scroller.setAttribute('aria-label', '表格');
+      table.replaceWith(frame);
+      frame.appendChild(scroller);
+      scroller.appendChild(table);
+      table.querySelectorAll('thead th').forEach((th) => {
+        th.setAttribute('scope', 'col');
+        const label = document.createElement('span');
+        label.className = 'oc-table-heading';
+        label.append(...th.childNodes);
+        th.appendChild(label);
+      });
+    });
+  }
 
   const output = template.innerHTML;
   template.innerHTML = '';
