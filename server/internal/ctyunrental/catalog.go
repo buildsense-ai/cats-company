@@ -140,6 +140,26 @@ func (c *Client) Catalog(ctx context.Context) (Catalog, error) {
 	}
 }
 
+// Quote already validated these names against the cached regional catalog.
+func (c *Client) QuoteHardware(ctx context.Context, names []string) map[string]rental.Hardware {
+	catalog, err := c.Catalog(ctx)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]rental.Hardware)
+	for _, f := range catalog.Flavors {
+		if !slices.Contains(names, f.Name) {
+			continue
+		}
+		hw := rental.Hardware{VCPU: f.VCPU, MemoryGiB: float64(f.RAMGB), GPUType: f.GPUType}
+		if f.GPUCountKnown || f.GPUCount > 0 {
+			hw.GPUCount = &f.GPUCount
+		}
+		out[f.Name] = hw
+	}
+	return out
+}
+
 func (c *Client) refreshCatalog(ctx context.Context) (Catalog, error) {
 	var result struct {
 		Flavors []struct {
@@ -149,7 +169,7 @@ func (c *Client) refreshCatalog(ctx context.Context) (Catalog, error) {
 			Zones     []string `json:"azList"`
 			VCPU      int      `json:"flavorCPU"`
 			RAMGB     int      `json:"flavorRAM"`
-			GPUCount  int      `json:"gpuCount"`
+			GPUCount  *int     `json:"gpuCount"`
 			GPUType   string   `json:"gpuType"`
 			DiskCount int      `json:"diskCount"`
 			CPUInfo   string   `json:"cpuInfo"`
@@ -169,9 +189,13 @@ func (c *Client) refreshCatalog(ctx context.Context) (Catalog, error) {
 		if !f.Available || !slices.Contains(f.Zones, c.cfg.AZName) || f.ID == "" || f.Name == "" || f.VCPU < 1 || f.RAMGB < 1 {
 			continue
 		}
+		count := 0
+		if f.GPUCount != nil {
+			count = *f.GPUCount
+		}
 		catalog.Flavors = append(catalog.Flavors, Flavor{ID: f.ID, Name: f.Name, VCPU: f.VCPU, RAMGB: f.RAMGB,
 			CPUInfo: f.CPUInfo, Series: f.Series,
-			GPUCount: f.GPUCount, GPUType: f.GPUType, MaxDataDisks: max(0, min(f.DiskCount, c.cfg.MaxDataDisks))})
+			GPUCount: count, GPUCountKnown: f.GPUCount != nil, GPUType: f.GPUType, MaxDataDisks: max(0, min(f.DiskCount, c.cfg.MaxDataDisks))})
 	}
 	if len(catalog.Flavors) == 0 {
 		return Catalog{}, errors.New("ctyun rental has no available Foshan 7 stock")

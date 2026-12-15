@@ -23,6 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openchat/openchat/server/internal/aliyunrental"
 	"github.com/openchat/openchat/server/internal/ctyunrental"
+	"github.com/openchat/openchat/server/internal/rental"
 	"github.com/openchat/openchat/server/store"
 	"golang.org/x/crypto/ssh"
 )
@@ -212,6 +213,7 @@ type ecsRentalMachineSpec struct {
 
 type ecsRentalMachine struct {
 	Spec     ecsRentalMachineSpec `json:"spec"`
+	Hardware *rental.Hardware     `json:"hardware,omitempty"`
 	Price    ctyunrental.Price    `json:"price"`
 	MaxUnits int64                `json:"max_units"`
 	Name     string               `json:"name"`
@@ -474,10 +476,41 @@ func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request
 		doc.Machines = append(doc.Machines, ecsRentalMachine{Spec: spec, Price: price, MaxUnits: compute + traffic, Name: name, Provider: provider, CreateToken: createToken, ReleaseToken: releaseToken, State: "planned"})
 		rental.MaxUnits += compute + traffic
 	}
+	h.snapshotHardware(ctx, doc.Machines)
 	rental.CreatedAt = now.Add(time.Since(started))
 	rental.ExpiresAt = rental.CreatedAt.Add(ecsQuoteTTL)
 	rental.Document, err = json.Marshal(doc)
 	return rental, doc, err
+}
+
+// Hardware is optional display metadata, never a pricing input. Resolve each
+// provider's exact names once, and keep the snapshot for subsequent status calls.
+func (h *ECSRentalHandler) snapshotHardware(ctx context.Context, machines []ecsRentalMachine) {
+	type source interface {
+		QuoteHardware(context.Context, []string) map[string]rental.Hardware
+	}
+	groups := make(map[string][]string)
+	for _, m := range machines {
+		name := m.Spec.FlavorName
+		if name != "" && !slices.Contains(groups[m.Provider], name) {
+			groups[m.Provider] = append(groups[m.Provider], name)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for provider, names := range groups {
+		backend, err := h.backendFor(provider)
+		src, ok := backend.(source)
+		if err != nil || !ok {
+			continue
+		}
+		byName := src.QuoteHardware(ctx, names)
+		for i, m := range machines {
+			if hw, found := byName[m.Spec.FlavorName]; m.Provider == provider && found {
+				machines[i].Hardware = &hw
+			}
+		}
+	}
 }
 
 func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[string]any {
@@ -488,6 +521,9 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 	completeBreakdown := r.State == store.ECSRentalQuoted && len(doc.Machines) > 0
 	for i, m := range doc.Machines {
 		v := map[string]any{"index": i, "spec": m.Spec, "state": m.State, "max_units": m.MaxUnits, "hourly_units": m.Price.HourlyUnits, "traffic_units_per_gb": m.Price.TrafficUnitsPerGB}
+		if m.Hardware != nil {
+			v["hardware"] = m.Hardware
+		}
 		if m.Price.SharedNAT {
 			v["egress_billing"] = "shared_nat"
 		}

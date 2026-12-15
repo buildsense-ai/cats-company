@@ -32,6 +32,26 @@ func testClient(t *testing.T, handler http.HandlerFunc) (*Client, *httptest.Serv
 	return client, server
 }
 
+func TestAliyunQuoteHardware(t *testing.T) {
+	client, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("Action") != "DescribeInstanceTypes" || q.Get("InstanceTypes.1") != "ecs.cpu" || q.Get("InstanceTypes.3") != "ecs.unknown" {
+			t.Errorf("unexpected instance type filter")
+		}
+		_, _ = w.Write([]byte(`{"InstanceTypes":{"InstanceType":[
+			{"InstanceTypeId":"ecs.gpu","CpuCoreCount":8,"MemorySize":30.5,"GPUAmount":2,"GPUSpec":"NVIDIA A10","GPUMemorySize":24},
+			{"InstanceTypeId":"ecs.cpu","GPUAmount":0},{"InstanceTypeId":"ecs.unknown"},{"InstanceTypeId":"ecs.extra"}]}}`))
+	})
+	got := client.QuoteHardware(t.Context(), []string{"ecs.cpu", "ecs.gpu", "ecs.unknown"})
+	gpu := got["ecs.gpu"]
+	if len(got) != 3 || gpu.VCPU != 8 || gpu.MemoryGiB != 30.5 || gpu.GPUCount == nil || *gpu.GPUCount != 2 || gpu.GPUType != "NVIDIA A10" || gpu.GPUMemoryGiB != 24 {
+		t.Fatalf("wrong GPU hardware: %#v", got)
+	}
+	if count := got["ecs.cpu"].GPUCount; count == nil || *count != 0 || got["ecs.unknown"].GPUCount != nil {
+		t.Fatal("missing GPU count must differ from explicit zero")
+	}
+}
+
 func TestAliyunSignatureAndQueryEncoding(t *testing.T) {
 	var seen http.Header
 	var seenQuery string

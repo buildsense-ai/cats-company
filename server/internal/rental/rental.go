@@ -53,14 +53,26 @@ type DiskLimit struct {
 	MaxGB int    `json:"max_gb"`
 }
 
+// Hardware is the per-machine snapshot at quote time. A missing count is
+// different from an explicit zero reported by the provider.
+type Hardware struct {
+	VCPU         int     `json:"vcpu,omitempty"`
+	MemoryGiB    float64 `json:"memory_gib,omitempty"`
+	GPUCount     *int    `json:"gpu_count,omitempty"`
+	GPUType      string  `json:"gpu_type,omitempty"`
+	GPUMemoryGiB float64 `json:"gpu_memory_gib,omitempty"`
+}
+
 // Flavor is one instance size a provider sells.
 type Flavor struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	VCPU     int    `json:"vcpu"`
-	RAMGB    int    `json:"ram_gb"`
-	GPUCount int    `json:"gpu_count,omitempty"`
-	GPUType  string `json:"gpu_type,omitempty"`
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	VCPU          int     `json:"vcpu"`
+	RAMGB         int     `json:"ram_gb"`
+	GPUCount      int     `json:"gpu_count,omitempty"`
+	GPUType       string  `json:"gpu_type,omitempty"`
+	GPUMemoryGiB  float64 `json:"gpu_memory_gib,omitempty"`
+	GPUCountKnown bool    `json:"gpu_count_known,omitempty"`
 	// CPUInfo is the provider's architecture label (x86, Hygon, ARM, ...).
 	// Exposing it lets a caller pick a flavor the configured image can boot.
 	CPUInfo      string `json:"cpu_info,omitempty"`

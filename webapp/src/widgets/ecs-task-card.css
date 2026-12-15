@@ -75,6 +75,34 @@
 .cc-ecs-details, .cc-ecs-details section { display: grid; gap: 8px; }
 .cc-ecs-details strong { color: var(--cc-text); }
 .cc-ecs-details section + section { padding-top: 8px; border-top: 1px solid var(--cc-border); }
+.cc-ecs-machine + .cc-ecs-machine { margin-top: 8px; }
+.cc-ecs-hardware {
+  color: var(--cc-text-secondary);
+  font: 400 12px/1.55 var(--cc-font-sans);
+  text-wrap: pretty;
+}
+.cc-ecs .cc-ecs-comparison thead th:first-child { width: 54%; }
+.cc-ecs .cc-ecs-comparison thead th:nth-child(2) { width: 16%; }
+.cc-ecs-comparison tbody :is(th, td) { vertical-align: top; }
+@container (max-width: 440px) {
+  .cc-ecs-comparison, .cc-ecs-comparison tbody { display: block; }
+  .cc-ecs-comparison thead { display: none; }
+  .cc-ecs-comparison tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    padding-block: 8px;
+    gap: 4px;
+  }
+  .cc-ecs-comparison tbody th { grid-column: 1 / -1; }
+  .cc-ecs-comparison tbody :is(th, td) { padding-block: 0; }
+  .cc-ecs-comparison td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--cc-text-secondary);
+    font-size: 12px;
+    font-weight: 400;
+  }
+}
 @container (max-width: 360px) {
   .cc-ecs table { font-size: 12px; }
   .cc-ecs thead th:first-child { width: 40%; }

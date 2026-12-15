@@ -51,7 +51,10 @@ function catalogSnapshot(catalog) {
     const count = Number.isSafeInteger(item.gpu_count) && item.gpu_count > 0 ? item.gpu_count : null;
     const model = typeof item.gpu_type === 'string' && /^[a-z\d][a-z\d ._()+-]{0,63}$/i.test(item.gpu_type)
       ? item.gpu_type : null;
-    if (model || count) rows.push({ id: item.id, model, count, availability: catalogAvailability(item) });
+    if (model || count) rows.push({
+      id: item.id, model, count, availability: catalogAvailability(item),
+      hardware: { vcpu: item.vcpu, memory_gib: item.ram_gb, gpu_memory_gib: item.gpu_memory_gib },
+    });
   }
   // Offsets and totals include CPU rows, and different calls may have different filters.
   const { offset, next_offset, matched_flavors: total } = catalog;
@@ -90,6 +93,23 @@ function readSnapshot(input, result) {
     return { stage: null, label: '作业结束，有异常', data };
   }
   return { stage, label, data };
+}
+
+// Only use the last local probe in this turn. Generic tool pairing can fall
+// back to position, which is not evidence for a hardware comparison.
+function localResources(blocks) {
+  const call = blocks.findLast(block => block.type === 'tool_use' && block.name === 'local_compute_resources');
+  const id = call?.id || call?.tool_use_id;
+  if (typeof id !== 'string' || !id.trim()) return null;
+  if (blocks.filter(b => b.type === 'tool_use' && (b.id || b.tool_use_id) === id).length !== 1) return null;
+  const results = blocks.filter(b => b.type === 'tool_result' && (b.tool_use_id || b.id) === id);
+  if (results.length !== 1 || results[0].is_error) return null;
+  const content = results[0].content ?? results[0].text;
+  const data = typeof content === 'string' ? (content.length <= 65536 && parseJSON(content)) : content;
+  if (data?.scope !== 'agent_runtime' || data.ok === false || data.errorCode || data.error
+    || typeof data.sampledAt !== 'string' || !Number.isFinite(Date.parse(data.sampledAt))
+    || !Number.isSafeInteger(data.cpuLogicalCount) || data.cpuLogicalCount < 1) return null;
+  return data;
 }
 
 function looksLikeEcs(content) {
@@ -148,6 +168,8 @@ export function ecsToolPairs(blocks) {
     call.received = true;
     call.result = result;
   }
+  const preview = [...pairs.values()].find(pair => pair?.input?.action === 'preview' && pair.ecs.snapshot);
+  if (preview) preview.ecs.snapshot.local = localResources(blocks);
   return pairs;
 }
 

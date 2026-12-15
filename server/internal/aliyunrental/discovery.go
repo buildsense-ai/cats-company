@@ -73,7 +73,7 @@ func (c *Client) scanCatalog(ctx context.Context) (Discovery, error) {
 			found := false
 			err := c.visitInstanceTypes(query, region, func(item instanceType) {
 				found = true
-				if item.GPUAmount > 0 || normalizeGPUType(item.GPUSpec) != "" || c.wanted(item.InstanceTypeID) {
+				if (item.GPUAmount != nil && *item.GPUAmount > 0) || normalizeGPUType(item.GPUSpec) != "" || c.wanted(item.InstanceTypeID) {
 					results[i].items = append(results[i].items, item)
 				}
 			})
