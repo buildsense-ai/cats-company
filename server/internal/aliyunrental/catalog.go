@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,7 +16,8 @@ type instanceType struct {
 	InstanceTypeID   string  `json:"InstanceTypeId"`
 	CPUCoreCount     int     `json:"CpuCoreCount"`
 	MemorySize       float64 `json:"MemorySize"`
-	GPUAmount        int     `json:"GPUAmount"`
+	GPUAmount        *int    `json:"GPUAmount"`
+	GPUMemorySize    float64 `json:"GPUMemorySize"`
 	GPUSpec          string  `json:"GPUSpec"`
 	InstanceTypeFam  string  `json:"InstanceTypeFamily"`
 	LocalStorageGB   int     `json:"LocalStorageCapacity"`
@@ -31,12 +33,41 @@ type instanceTypesPage struct {
 }
 
 func (item instanceType) flavor() rental.Flavor {
+	count := 0
+	if item.GPUAmount != nil {
+		count = *item.GPUAmount
+	}
 	return rental.Flavor{
 		ID: item.InstanceTypeID, Name: item.InstanceTypeID,
 		VCPU: item.CPUCoreCount, RAMGB: int(item.MemorySize + 0.5),
-		GPUCount: item.GPUAmount, GPUType: normalizeGPUType(item.GPUSpec),
+		GPUCount: count, GPUType: normalizeGPUType(item.GPUSpec), GPUMemoryGiB: item.GPUMemorySize,
 		CPUInfo: item.CpuArchitecture, Series: item.InstanceTypeFam,
 	}
+}
+
+// QuoteHardware looks up only the quoted types in the pricing region. The
+// DescribeInstanceTypes filter accepts at most ten IDs per request.
+func (c *Client) QuoteHardware(ctx context.Context, names []string) map[string]rental.Hardware {
+	out := make(map[string]rental.Hardware)
+	for batch := range slices.Chunk(names, 10) {
+		params := make(map[string]string)
+		for i, name := range batch {
+			params["InstanceTypes."+strconv.Itoa(i+1)] = name
+		}
+		var body instanceTypesPage
+		if err := c.callIn(ctx, c.preferredRegion(), "DescribeInstanceTypes", params, &body); err != nil {
+			break
+		}
+		for _, item := range body.InstanceTypes.InstanceType {
+			if slices.Contains(batch, item.InstanceTypeID) {
+				out[item.InstanceTypeID] = rental.Hardware{
+					VCPU: item.CPUCoreCount, MemoryGiB: item.MemorySize, GPUCount: item.GPUAmount,
+					GPUType: normalizeGPUType(item.GPUSpec), GPUMemoryGiB: item.GPUMemorySize,
+				}
+			}
+		}
+	}
+	return out
 }
 
 // Visit complete pages as they arrive. Only public discovery may use partial results.

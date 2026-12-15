@@ -135,11 +135,11 @@ it('merges paginated discovery by ID and does not infer stock, GPU count, capaci
   act(() => card.querySelector('summary').click());
   expect(card.querySelector('details').open).toBe(true);
   expect([...card.querySelectorAll('tbody tr')].map(row => [...row.cells].map(cell => cell.textContent))).toEqual([
-    ['NVIDIA A100ecs.a100', '2', '仅发现'], ['A10ecs.empty', '未知', '无兼容镜像'],
+    ['NVIDIA A100ecs.a100内存 128.5 GiB', '2', '仅发现'], ['A10ecs.empty', '未知', '无兼容镜像'],
     ['A10ecs.issue', '未知', '无兼容镜像'], [`A10${enabled.id}`, '未知', '平台开放'], ['型号未知ecs.legacy', '4', '开放状态未知'],
   ]);
   expandTools();
-  expect(el.textContent).not.toMatch(/private|128\.5|显存|ecs\.cpu|99|工具引导/);
+  expect(el.textContent).not.toMatch(/private|显存|ecs\.cpu|99|工具引导/);
 });
 
 it('keeps the trial primary and embeds one closed directory after the comparison', () => {
@@ -209,4 +209,83 @@ it('keeps live progress in a mixed turn with hidden thinking and collapses ECS-o
   render([], { ...props, workingMessages: [...messages, { type: 'tool_use', content: 'read', metadata: { id: 'b' } }] });
   expect(el.querySelector('.cc-process-message').textContent).toBe('后续说明');
   expect(el.textContent).not.toMatch(/冗长|工具引导|catsco_compute/);
+});
+
+it('shows per-machine resources separately from batch price on preview, quote and status', () => {
+  const accelerator = { ...machine, hardware: { vcpu: 8, memory_gib: 30.5, gpu_count: 2, gpu_type: 'NVIDIA A10', gpu_memory_gib: 24 } };
+  const cpu = { spec: { flavor: 'c8.large', duration_seconds: 600 }, hardware: { vcpu: 4, memory_gib: 16, gpu_count: 0 } };
+  const machines = [accelerator, cpu, accelerator];
+  const data = { ...preview, machines, max_units: 900000000 };
+  const card = render([use('p', 'preview'), result('p', data), use('q', 'quote'), result('q', { ...data, quote_id: order })]);
+  expect(card.querySelector('details').open).toBe(false);
+  const rows = card.querySelectorAll('tbody tr');
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.querySelectorAll('.cc-ecs-machine')).toHaveLength(2);
+    expect(row.textContent).toContain(`${machine.spec.flavor} × 2 台`);
+    expect(row.textContent).toContain('每台 8 核 vCPU · 内存 30.5 GiB · NVIDIA A10 × 2 · 单卡显存 24 GiB');
+    expect(row.textContent).toContain('每台 4 核 vCPU · 内存 16 GiB · 无 GPU');
+    expect(row.cells[1].textContent).toBe('不等期');
+    expect(row.cells[2].textContent).toBe('900 积分');
+  }
+  const task = render(status('t', 'active', order, { machines }));
+  expect(task.querySelector('details').textContent).toContain('单卡显存 24 GiB');
+});
+
+it('never fills missing resources from a model name, sibling or invalid field', () => {
+  const machines = [machine, { ...machine, hardware: { vcpu: 8, memory_gib: 16 } },
+    { ...machine, hardware: { vcpu: '8', gpu_type: 'https://private', gpu_count: -1, gpu_memory_gib: 0 } },
+    { ...machine, hardware: { gpu_type: 'A10', gpu_count: 0 } }];
+  const card = render([use('p', 'preview'), result('p', { ...preview, machines })]);
+  expect(card.querySelectorAll('tbody .cc-ecs-hardware')).toHaveLength(1);
+  expect(card.querySelector('tbody .cc-ecs-hardware').textContent).toBe('每台 8 核 vCPU · 内存 16 GiB');
+  expect(card.textContent).not.toMatch(/无 GPU|显存|private|A10/);
+});
+
+it('shows single-card VRAM from its own catalog field only', () => {
+  const card = render([catalogUse('c'), result('c', catalog([{ ...gpu, vcpu: 16, gpu_memory_gib: 40 }]))]);
+  expect(card.textContent).toContain('16 核 vCPU · 内存 128.5 GiB · 单卡显存 40 GiB');
+});
+
+const localCall = { type: 'tool_use', id: 'local', name: 'local_compute_resources', input: {} };
+const sample = { scope: 'agent_runtime', sampledAt: '2026-01-10T10:00:00Z', cpuLogicalCount: 12,
+  totalMemoryBytes: 16 * 1024 ** 3, availableMemoryBytes: 5.5 * 1024 ** 3,
+  nvidiaGpus: Array(2).fill({ name: 'RTX 3090', totalMemoryMiB: 24576, freeMemoryMiB: 4096 }) };
+const localResult = { type: 'tool_result', tool_use_id: 'local', content: JSON.stringify(sample) };
+
+it('compares one paired runtime sample with successful previews in the same turn only', () => {
+  expect(render([localCall, localResult])).toBeNull();
+  const card = render([localCall, use('p', 'preview'), result('p', preview), localResult, use('q', 'preview'), result('q', preview)]);
+  const rows = card.querySelectorAll('tbody tr');
+  expect(rows).toHaveLength(3);
+  expect(rows[0].textContent).toContain('12 逻辑核 · 内存总量 16 GiB · 可用内存 5.5 GiB');
+  expect(rows[0].textContent).toContain('RTX 3090 × 2 · 单卡显存 24 GiB');
+  expect(rows[0].cells[2].textContent).toBe('无需租机');
+  expect(rows[1].textContent).toContain('3 分钟');
+  expect(card.textContent).not.toMatch(/免费|预计耗时|推荐/);
+  expect(render([use('p', 'preview'), result('p', preview)]).textContent).not.toContain('本机');
+  expect(render([localCall, localResult, use('q', 'quote'), result('q', { ...preview, quote_id: order })]).textContent).not.toContain('本机');
+});
+
+it('keeps only trusted fields on a partial local sample, including on live messages', () => {
+  const messages = [
+    { type: 'tool_use', content: localCall.name, metadata: { id: 'local', input: {} } },
+    { type: 'tool_result', content: JSON.stringify({ ...sample, availableMemoryBytes: null, nvidiaGpus: null }), metadata: { tool_use_id: 'local' } },
+    { type: 'tool_use', content: 'catsco_compute', metadata: { id: 'p', input: use('p', 'preview').input } },
+    { type: 'tool_result', content: result('p', preview).content, metadata: { tool_use_id: 'p' } },
+  ];
+  const card = render([], { workingMessages: messages, message: messages[0], showThinking: false });
+  expect(card.textContent).toContain('本机');
+  expect(card.textContent).not.toMatch(/无 GPU|可用内存/);
+});
+
+it('rejects missing, conflicting, failed, mis-scoped and narrative local evidence', () => {
+  for (const local of [[localResult], [localCall], [localCall, localCall, localResult], [localCall, localResult, localResult],
+    [{ ...localCall, name: 'read' }, localResult], [localCall, { ...localResult, tool_use_id: 'wrong' }],
+    [localCall, { ...localResult, is_error: true }], [localCall, { ...localResult, content: `text\n${localResult.content}` }],
+    [localCall, { ...localResult, content: JSON.stringify({ ...sample, scope: 'cloud' }) }]]) {
+    const card = render([...local, use('p', 'preview'), result('p', preview)]);
+    expect(card.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(card.textContent).not.toContain('本机');
+  }
 });

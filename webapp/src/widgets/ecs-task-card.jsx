@@ -28,17 +28,51 @@ function flavor(spec) {
     ? name : '规格未知';
 }
 
-function Batch({ data, label }) {
+const capacity = n => Number.isFinite(n) && n > 0 && n <= Number.MAX_SAFE_INTEGER;
+
+function hardwareText(hw) {
+  if (!hw) return '';
+  const { vcpu, memory_gib: ram, gpu_count: count, gpu_type: type, gpu_memory_gib: vram } = hw;
+  const model = typeof type === 'string' && /^[a-z\d][a-z\d ._()+-]{0,63}$/i.test(type) ? type : '';
+  const parts = [];
+  if (valid(vcpu) && vcpu) parts.push(`${vcpu} 核 vCPU`);
+  if (capacity(ram)) parts.push(`内存 ${ram} GiB`);
+  if (count === 0) {
+    if (!type && !vram) parts.push('无 GPU');
+  } else {
+    const knownCount = valid(count) && count > 0;
+    if (model || knownCount) parts.push(`${model || 'GPU'}${knownCount ? ` × ${count}` : ''}`);
+    if (capacity(vram)) parts.push(`单卡显存 ${vram} GiB`);
+  }
+  return parts.join(' · ');
+}
+
+function MachineSummary({ machines }) {
+  const groups = new Map();
+  for (const machine of machines) {
+    const name = flavor(machine?.spec);
+    const hardware = hardwareText(machine?.hardware);
+    const key = `${name}:${hardware}`;
+    const group = groups.get(key) || { name, hardware, count: 0 };
+    group.count++;
+    groups.set(key, group);
+  }
+  return [...groups].map(([key, { name, hardware, count }]) => <div className="cc-ecs-machine" key={key}>
+    {name} × {count} 台
+    {hardware && <div className="cc-ecs-hardware">每台 {hardware}</div>}
+  </div>);
+}
+
+function Batch({ data, label, compareLocal }) {
   const machines = machinesOf(data);
-  const names = new Set(machines.map(machine => flavor(machine?.spec)));
   const terms = new Set(machines.map(machine => duration(machine?.spec?.duration_seconds)));
   return <>
-    <th scope="row">{names.size === 1 ? [...names][0] : '混合配置'} × {machines.length} 台
+    <th scope="row">{compareLocal && <strong>云主机</strong>}<MachineSummary machines={machines} />
       {label && <small>{label}</small>}
       {machines.some(machine => machine?.spec?.purchase_mode === 'spot') && <small>含抢占式</small>}
     </th>
-    <td>{terms.size === 1 ? [...terms][0] : '不等期'}</td>
-    <td>{credits(data.max_units, data.units_per_credit)}</td>
+    <td data-label="租期">{terms.size === 1 ? [...terms][0] : '不等期'}</td>
+    <td data-label="整批最高预占">{credits(data.max_units, data.units_per_credit)}</td>
   </>;
 }
 
@@ -56,7 +90,7 @@ function Configuration({ data }) {
       const spec = machine?.spec;
       const provider = spec?.provider === 'aliyun' ? '阿里云' : spec?.provider === 'ctyun' ? '天翼云' : '';
       const mode = spec?.purchase_mode === 'spot' ? '抢占式，可被回收' : spec?.purchase_mode === 'on_demand' ? '按量' : '';
-      const fields = [provider, mode, duration(spec?.duration_seconds),
+      const fields = [hardwareText(machine?.hardware), provider, mode, duration(spec?.duration_seconds),
         valid(spec?.disk_gib) && `磁盘 ${spec.disk_gib} GiB`, valid(spec?.bandwidth_mbps) && `带宽 ${spec.bandwidth_mbps} Mbps`,
         valid(spec?.egress_budget_gb) && `出网预算 ${spec.egress_budget_gb} GB`,
         valid(machine?.hourly_units) && `${credits(machine.hourly_units, scale)}/小时`,
@@ -74,15 +108,51 @@ function Details({ title, children }) {
   </details>;
 }
 
+function localMemory(bytes) {
+  const gib = bytes / (1024 ** 3);
+  return gib > 0 && gib < 0.1 ? '< 0.1 GiB' : `${Number(gib.toFixed(1))} GiB`;
+}
+
+function LocalRow({ sample }) {
+  const { cpuLogicalCount, totalMemoryBytes: total, availableMemoryBytes: available, nvidiaGpus } = sample;
+  const parts = [`${cpuLogicalCount} 逻辑核`];
+  const hasTotal = valid(total) && total > 0;
+  if (hasTotal) parts.push(`内存总量 ${localMemory(total)}`);
+  if (valid(available) && (!hasTotal || available <= total)) parts.push(`可用内存 ${localMemory(available)}`);
+  const devices = new Map();
+  if (Array.isArray(nvidiaGpus) && nvidiaGpus.length <= 64) {
+    for (const gpu of nvidiaGpus) {
+      const { name, totalMemoryMiB } = gpu || {};
+      if (typeof name !== 'string' || !/^[a-z\d][a-z\d ._()+-]{0,63}$/i.test(name)) continue;
+      const vram = valid(totalMemoryMiB) && totalMemoryMiB > 0 ? totalMemoryMiB / 1024 : null;
+      const key = `${name}:${vram}`;
+      const group = devices.get(key) || { gpu_type: name, gpu_count: 0, gpu_memory_gib: vram };
+      group.gpu_count++;
+      devices.set(key, group);
+    }
+  }
+  return <tr>
+    <th scope="row"><strong>本机</strong>
+      <div className="cc-ecs-hardware">{parts.join(' · ')}</div>
+      {[...devices].map(([key, gpu]) => <div className="cc-ecs-hardware" key={key}>{hardwareText(gpu)}</div>)}
+    </th>
+    <td data-label="租期">—</td><td data-label="费用">无需租机</td>
+  </tr>;
+}
+
 function Comparison({ estimates }) {
   const validRows = estimates.filter(row => machinesOf(row.data).length);
   const hasQuote = validRows.some(row => row.data.quote_id);
+  const local = validRows.find(row => row.local)?.local;
   return <>
-    {validRows.length > 0 && <table aria-label="云主机方案对比">
+    {validRows.length > 0 && <table className="cc-ecs-comparison" aria-label={local ? '本机与云主机方案对比' : '云主机方案对比'}>
       <thead><tr><th scope="col">机器配置</th><th scope="col">租期</th><th scope="col">整批最高预占</th></tr></thead>
-      <tbody>{validRows.map(({ data, label }, index) => <tr key={index}>
-        <Batch data={data} label={hasQuote && label} />
-      </tr>)}</tbody>
+      <tbody>
+        {local && <LocalRow sample={local} />}
+        {validRows.map(({ data, label }, index) => <tr key={index}>
+          <Batch data={data} label={hasQuote && label} compareLocal={!!local} />
+        </tr>)}
+      </tbody>
     </table>}
     {estimates.length > 1 && estimates.filter(row => !row.data).map((row, i) => <div className="cc-ecs-note" key={i}>其他方案 · {row.label}</div>)}
     {validRows.length > 0 && <div className="cc-ecs-note">{hasQuote ? '报价未下单' : '仅试算，未下单'} · 最高预占不等于实扣</div>}
@@ -127,8 +197,10 @@ function Catalog({ catalog, embedded }) {
   const note = '目录非库存，未返回不代表无货';
   const list = rows.length > 0 && <table aria-label="GPU 规格与平台状态">
     <thead><tr><th scope="col">GPU / 规格</th><th scope="col">张数</th><th scope="col">平台状态</th></tr></thead>
-    <tbody>{rows.map(({ id, model, count, availability }) => <tr key={id}>
-      <th scope="row"><strong>{model || '型号未知'}</strong><div>{id}</div></th>
+    <tbody>{rows.map(({ id, model, count, availability, hardware }) => <tr key={id}>
+      <th scope="row"><strong>{model || '型号未知'}</strong><div>{id}</div>
+        <div className="cc-ecs-hardware">{hardwareText(hardware)}</div>
+      </th>
       <td>{count ?? '未知'}</td><td>{availability}</td>
     </tr>)}</tbody>
   </table>;
