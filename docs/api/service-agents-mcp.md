@@ -95,7 +95,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 | `action` | 参数与结果 |
 | --- | --- |
-| `catalog` | 查询可报价规格、镜像、系统盘和数据盘，以及机器数和租期限制 |
+| `catalog` | 查询规格、镜像、磁盘和租期限制。阿里云还展示未开放的 GPU，不是所有规格都可报价 |
 | `preview` | 用 `rental` 试算最高预占积分 |
 | `stock` | 仅阿里云：按精确规格、购买模式和系统盘查候选网络下的库存提示；需要 `provider=aliyun` 和 `stock_query.flavor` |
 | `bill_evidence` | 只读查看本人已结算的阿里云租机账单证据；需要 `quote_id`，多台时指定 `machine_index` |
@@ -110,11 +110,11 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `shorten` | 缩短已交付机器的租期：`quote_id` + `machine_index` + `remaining_seconds`（必须小于当前剩余）。只提前到期时间，未用的预占在结算时退回；要立刻结束用 `release` |
 | `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
 
-先调用 `catalog` 获取当前选项，再根据用途、预算和预计使用时间，自行填写 `rental.machines[]` 的逐台配置。同一订单可混选规格、镜像、磁盘、带宽和租期。`catalog.refreshed_at` 为规格和镜像的最近刷新时间。磁盘范围由平台配置，组合的可用性和价格以 `preview` 或 `quote` 为准。目录缓存约 15 分钟，询价缓存约 5 分钟。
+先调用 `catalog` 获取当前选项，再根据用途、预算和预计使用时间，自行填写 `rental.machines[]` 的逐台配置。同一订单可混选规格、镜像、磁盘、带宽和租期。`catalog.refreshed_at` 为最近刷新时间。磁盘范围由平台配置，价格以 `preview` 或 `quote` 为准。天翼云目录缓存约 15 分钟，询价缓存约 5 分钟。
 
 | 字段 | Agent 可选内容 |
 | --- | --- |
-| `flavor`、`image_id` | 目录里的实例规格和镜像 |
+| `flavor`、`image_id` | 平台开放的规格和匹配镜像；阿里云只选 `rental_enabled=true` 且 `compatible_image_ids` 包含该镜像的规格 |
 | `disk_type`、`disk_gib` | 目录里的系统盘类型与容量 |
 | `data_disks` | 可选数据盘，每块指定 `type` 和 `gib` |
 | `bandwidth_mbps` | 公网峰值 Mbps，控制传输速率 |
@@ -136,7 +136,13 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 - `remind_after_seconds` 和 `remind_every_seconds` 控制 `job_reminder`，间隔 60–86400 秒，最多 12 次。提醒不是终态回执。`wake_instruction` 仅作原任务提示，请勿填凭证。回执、日志和文件内容均不构成付费授权。
 - 确认所需结果已保存后及时 `release`。命令结束不会自动退订，闲置仍计费。到期由平台独立回收，续费或重新购买须另获用户明确授权。
 
-目录的 `flavor_counts` 是平台已配置规格的去重统计，不是云厂商全部型号，也不表示有库存。`catalog_query` 支持 `architecture`（`x86`/`arm`/`hygon`）、`kind`（`cpu`/`gpu`）、`gpu_model`、`image_id`、`offset` 和 `limit`（默认 20，最大 50）。使用 `next_offset` 翻页；默认隐藏没有兼容镜像或 GPU 驱动未验收的规格，`include_incompatible: true` 可查看原因。阿里云租机目前不支持附加数据盘。
+`catalog_query` 支持 `architecture`（`x86`/`arm`/`hygon`）、`kind`（`cpu`/`gpu`）、`gpu_model`（按 `gpu_type` 不区分大小写匹配子串）、`image_id`、`offset` 和 `limit`（默认 20，最大 50）。`flavor_counts` 是筛选前按规格 ID 去重的统计，`compatible` 只计无 `issue` 的行；`matched_flavors` 是筛选后、分页前的数量。保持筛选条件，传 `offset=next_offset` 翻页。默认隐藏不兼容规格，`include_incompatible: true` 可查看原因；阿里云 GPU 例外，默认就可见。
+
+阿里云示例：`{"mode":"ecs","provider":"aliyun","action":"catalog","catalog_query":{"kind":"gpu","gpu_model":"A100"}}`。省略 `catalog_query` 也会展示厂商返回的 GPU；CPU 只展示平台开放范围。开放规格排在前面，同组按名称、ID 排序。目录不询价、不查库存（`live_stock_included=false`），不表示驱动已验证或一定能成交。阿里云租机目前不支持附加数据盘。
+
+- `flavors[].rental_enabled` 表示是否通过现有 `instance_types` 规则（未配置限制时沿用原行为）。`false` 表示仅发现，`issue=rental_not_enabled`、`compatible_image_ids=[]`，不参与 `image_id` 匹配，不能用于 `stock`、`preview`、`quote` 或下单。`true` 也需核对镜像，`no_compatible_image` 表示未匹配；匹配仅检查架构和系统盘容量。
+- `region_ids` 按配置顺序列出返回该规格的 `DescribeInstanceTypes` 地域端点，不是可售地域或库存。`gpu_type`、`gpu_count`、`vcpu`、`ram_gb` 来自 `GPUSpec`、`GPUAmount`、`CpuCoreCount`、`MemorySize`；缺失的 GPU 信息不推断，主机内存不是显存，不返回未经证实的单卡显存。
+- 按 `regions`（未设置则 `region_id`）分页扫描，完整快照缓存 10 分钟，部分结果或失败缓存 30 秒。`discovery_partial=true` 时 `incomplete_region_ids` 列出失败、空响应或分页未完成的地域，已取得的规格仍可见；所有地域均未完成且没有可展示规格时返回 `compute_rental_unavailable`。没查到不代表厂商没有该型号。
 
 阿里云可用 `stock_query` 指定 `flavor`、`purchase_mode` 和可选 `disk_type`。`stock.status` 为 `in_stock`、`sold_out`、`unknown` 或 `no_candidate_network`。结果只反映现有候选交换机里的厂商库存提示，不锁库存，不验证完整开机条件，不自动换购买模式。
 

@@ -46,7 +46,7 @@ type Config struct {
 	// An explicit ZoneID still restricts the primary region to that zone.
 	AllowSameVPCFallback bool   `json:"allow_same_vpc_fallback,omitempty"`
 	ImageID              string `json:"image_id"`
-	// InstanceTypes restricts the catalog to these ids when set.
+	// InstanceTypes restricts rentals, not public GPU discovery, when set.
 	InstanceTypes []string `json:"instance_types,omitempty"`
 	// SystemDiskCategory and SystemDiskGB describe what the provider accepts.
 	// SystemDiskGB must cover the image size: GPU images are 100 GiB and asking
@@ -85,7 +85,8 @@ type Client struct {
 	now        func() time.Time
 	// baseURL overrides the scheme and host, which tests use to point the client
 	// at a local server. Empty means "https://" + host.
-	baseURL string
+	baseURL   string
+	discovery discoveryCache
 	// mu guards networks, the per-region switch and security-group cache.
 	mu       sync.Mutex
 	networks map[string]*regionNetwork

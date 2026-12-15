@@ -52,6 +52,8 @@ import { gatewayApplicationShareURL } from '../artifact-preview-coordinator';
 import MemorySources from './memory-sources';
 import { latestMemoryBranches } from './memory-branch';
 import { wikiInjectionBatches } from './wiki-injection-panel';
+import { ecsToolPairs, hasEcsCard } from './ecs-compute';
+import EcsTaskCards from './ecs-task-card';
 import './chat-activity.css';
 import { diaryAgentUID, diaryToolView } from './diary-sources';
 
@@ -577,7 +579,8 @@ function groupBlocks(messages) {
 
 function groupContentBlocks(blocks) {
   const items = [];
-  const pendingTools = {};
+  const pendingTools = Object.create(null);
+  const ecsPairs = ecsToolPairs(blocks);
   const hiddenToolIds = new Set();
   let hiddenToolWithoutId = false;
 
@@ -585,6 +588,11 @@ function groupContentBlocks(blocks) {
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
+    if (ecsPairs.has(block)) {
+      const pair = ecsPairs.get(block);
+      if (pair) items.push(pair);
+      continue;
+    }
     if (block.type === 'memory_branch' || block.type === 'wiki_injection') {
       items.push({ type: block.type, payload: block.payload });
       continue;
@@ -678,7 +686,7 @@ function groupContentBlocks(blocks) {
         matched = true;
       } else {
         for (const item of items) {
-          if (item.type === 'tool_pair' && item.result === null && !(toolId && item.name === 'catslog_knowledge_recall')) {
+          if (item.type === 'tool_pair' && !item.ecs && item.result === null && !(toolId && item.name === 'catslog_knowledge_recall')) {
             item.result = resultText;
             item.isError = !!block.is_error;
             matched = true;
@@ -936,6 +944,7 @@ export function workingWikiInjections(messages) {
 export function hasWorkingSources(messages) {
   const blocks = groupWorkingMessages(messages);
   return latestMemoryBranches(blocks).length > 0
+    || blocks.some(hasEcsCard)
     || blocks.some((item) => item.type === 'wiki_injection')
     || blocks.some((item) => item.type === 'tool_pair' && diaryToolView(item));
 }
@@ -1178,7 +1187,12 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
     : showDetails && item.type !== 'memory_branch' && item !== planItem);
   // Only explicit user-facing progress messages become conversation bubbles.
   // Keep reasoning blocks, raw tool outputs and subagent logs in the details.
-  const progressMessages = safeBlocks.filter((item) => item !== planItem).flatMap((item) => (
+  const hasCompute = safeBlocks.some(hasEcsCard);
+  // Narratives belong to the following tool. A plan flushes them into standalone
+  // messages; keep those and unrelated tool progress in mixed turns.
+  const computeTurn = hasCompute && !safeBlocks.some(item => !item.ecs
+    && (item.type === 'tool_pair' || item.type === 'subagent_group'));
+  const progressMessages = computeTurn ? [] : safeBlocks.filter(item => item !== planItem && !(hasCompute && item.ecs)).flatMap((item) => (
     item.type === 'assistant_text' ? [item] : (item.narratives || [])
   )).filter((item) => item.type === 'assistant_text' && item.text?.trim());
   const hasDetails = detailBlocks.length > 0;
@@ -1304,6 +1318,7 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
         </button>}
       </div>
       {!open && planContent}
+      {hasCompute && <EcsTaskCards blocks={safeBlocks} finished={finished} />}
       {open && hasDetails && (
         <div
           ref={detailsRef}
@@ -1463,6 +1478,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     }
     return [];
   }, [effectiveWorkingMessages, storedBlocks]);
+  const computeOnly = workingOnly && workingBlocks.some(item => item.ecs);
   const workingPlanComplete = isPlanComplete(latestWorkingPlan(workingBlocks));
   const fileAnnotationDoc = useMemo(
     () => {
@@ -1505,10 +1521,10 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       .join('\n\n');
   }, [annotationSummaryPrefix, storedBlocks, displayTextBlocks, content]);
   const hasText = useMemo(() => (
-    workingOnly && executionState ? false : typeof renderedTextContent === 'string'
+    computeOnly || (workingOnly && executionState) ? false : typeof renderedTextContent === 'string'
       ? renderedTextContent.trim().length > 0
       : renderedTextContent != null
-  ), [executionState, renderedTextContent, workingOnly]);
+  ), [computeOnly, executionState, renderedTextContent, workingOnly]);
   const workingProcessComplete = executionState ? ['replied', 'completed'].includes(executionState) : workingComplete || workingPlanComplete || (
     workingBlocks.length > 0
     && !workingOnly
@@ -1521,7 +1537,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   );
 
   const parsed = useMemo(() => {
-    if (storedBlocks.length > 0) return null;
+    if (computeOnly || storedBlocks.length > 0) return null;
     if (typeof content === 'object' && content !== null && content.type) {
       return content;
     }
@@ -1535,7 +1551,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       }
     }
     return null;
-  }, [storedBlocks, content]);
+  }, [computeOnly, storedBlocks, content]);
 
   const timeString = useMemo(() => (
     new Date(message.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -1757,6 +1773,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     && !message._pending && !message._streaming && !message._stopped && !isConversationProcessMessage(message)
     && (!executionState || workingProcessComplete);
   const showsWorkingProcess = replyPending || reserveReplyStatus || showsCompletedReply || (!isSelf && workingBlocks.length > 0 && (showThinking || executionState
+    || workingBlocks.some(hasEcsCard)
     || latestMemoryBranches(workingBlocks).length > 0 || workingBlocks.some((item) => item.type === 'wiki_injection'
       || (item.type === 'tool_pair' && diaryToolView(item)))));
   const groupsExecutionIdentity = showsWorkingProcess && senderIsBot && !isConsecutive
