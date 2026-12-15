@@ -54,7 +54,9 @@
 .cc-ecs tbody tr { border-bottom: 1px solid var(--cc-border); }
 .cc-ecs small { display: block; font-size: 12px; }
 .cc-ecs-note, .cc-ecs-details { margin-block-start: 8px; color: var(--cc-text-secondary); font-size: 12px; }
-.cc-ecs details { margin: 4px -4px -8px; }
+.cc-ecs details { margin: 4px -4px 0; }
+.cc-ecs details:last-child { margin-bottom: -8px; }
+.cc-ecs summary svg { flex-shrink: 0; }
 .cc-ecs summary {
   display: flex;
   gap: 4px;

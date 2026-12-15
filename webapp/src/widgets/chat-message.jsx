@@ -1188,7 +1188,11 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
   // Only explicit user-facing progress messages become conversation bubbles.
   // Keep reasoning blocks, raw tool outputs and subagent logs in the details.
   const hasCompute = safeBlocks.some(hasEcsCard);
-  const progressMessages = hasCompute ? [] : safeBlocks.filter((item) => item !== planItem).flatMap((item) => (
+  // Narratives belong to the following tool. A plan flushes them into standalone
+  // messages; keep those and unrelated tool progress in mixed turns.
+  const computeTurn = hasCompute && !safeBlocks.some(item => !item.ecs
+    && (item.type === 'tool_pair' || item.type === 'subagent_group'));
+  const progressMessages = computeTurn ? [] : safeBlocks.filter(item => item !== planItem && !(hasCompute && item.ecs)).flatMap((item) => (
     item.type === 'assistant_text' ? [item] : (item.narratives || [])
   )).filter((item) => item.type === 'assistant_text' && item.text?.trim());
   const hasDetails = detailBlocks.length > 0;

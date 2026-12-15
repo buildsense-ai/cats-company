@@ -35,9 +35,35 @@ function isOrderId(id) {
   return typeof id === 'string' && /^ecs_[a-f0-9]{32}$/.test(id);
 }
 
+function catalogAvailability({ rental_enabled: enabled, issue, compatible_image_ids: images }) {
+  // Discovery-only rows also have an empty image list. Check authorization first.
+  if (enabled === false || issue === 'rental_not_enabled') return '仅发现';
+  if (issue === 'no_compatible_image' || (enabled === true && Array.isArray(images) && !images.length)) return '无兼容镜像';
+  if (enabled === true && !issue && Array.isArray(images) && images.some(id => typeof id === 'string' && id.trim())) return '平台开放';
+  return '开放状态未知';
+}
+
+function catalogSnapshot(catalog) {
+  if (catalog?.provider !== 'aliyun' || !Array.isArray(catalog.flavors) || catalog.flavors.length > 50) return null;
+  const rows = [];
+  for (const item of catalog.flavors) {
+    if (typeof item?.id !== 'string' || !/^ecs\.[a-z\d][a-z\d._-]{0,63}$/i.test(item.id)) continue;
+    const count = Number.isSafeInteger(item.gpu_count) && item.gpu_count > 0 ? item.gpu_count : null;
+    const model = typeof item.gpu_type === 'string' && /^[a-z\d][a-z\d ._()+-]{0,63}$/i.test(item.gpu_type)
+      ? item.gpu_type : null;
+    if (model || count) rows.push({ id: item.id, model, count, availability: catalogAvailability(item) });
+  }
+  // Offsets and totals include CPU rows, and different calls may have different filters.
+  const { offset, next_offset, matched_flavors: total } = catalog;
+  const paged = (Number.isSafeInteger(offset) && offset > 0) || Number.isSafeInteger(next_offset)
+    || (Number.isSafeInteger(total) && total > catalog.flavors.length);
+  return { label: '目录已返回', rows, paged, partial: catalog.discovery_partial === true };
+}
+
 function readSnapshot(input, result) {
   const data = resultView(result);
   const { action, quote_id: order, job_id: job } = input;
+  if (action === 'catalog') return catalogSnapshot(data?.catalog);
   if (!data || typeof data.state !== 'string') return null;
   const isJob = jobActions.has(action);
   if (action === 'preview') {
@@ -81,7 +107,8 @@ export function ecsToolPairs(blocks) {
     if (input?.mode !== 'ecs') continue;
     const id = block.id || block.tool_use_id;
     const action = input.action;
-    const visible = rentalActions.has(action) || (jobActions.has(action) && (action !== 'exec' || Boolean(input.job_id)));
+    const catalog = action === 'catalog' && input.provider === 'aliyun' && input.catalog_query?.kind !== 'cpu';
+    const visible = catalog || rentalActions.has(action) || (jobActions.has(action) && (action !== 'exec' || Boolean(input.job_id)));
     const safeAction = visible || otherActions.has(action) || action === 'exec' ? action : 'unknown';
     const pair = {
       type: 'tool_pair', name: block.name, id, input: { action: safeAction, mode: 'ecs' },
@@ -134,6 +161,7 @@ export function hasEcsCard(item) {
 export function ecsCards(blocks, finished) {
   const estimates = [];
   const orders = new Map();
+  const pages = [];
   for (const item of blocks.filter(hasEcsCard)) {
     const { snapshot, order } = item.ecs;
     const action = item.input.action;
@@ -141,6 +169,10 @@ export function ecsCards(blocks, finished) {
       stage: null,
       label: item.isError ? '调用失败' : (item.result || finished) ? '状态未知' : '等待回执',
     };
+    if (action === 'catalog') {
+      pages.push(status);
+      continue;
+    }
     const key = snapshot?.data.quote_id || order;
     if (!key && (action === 'preview' || action === 'quote')) {
       estimates.push(status);
@@ -159,6 +191,17 @@ export function ecsCards(blocks, finished) {
       estimates.push(card.rental);
     } else cards.push(card);
   }
-  if (estimates.length) cards.unshift({ estimates });
+  if (estimates.length || pages.length) {
+    const rows = new Map();
+    for (const page of pages) {
+      for (const row of page.rows || []) rows.set(row.id, row);
+    }
+    const catalog = pages.length ? {
+      rows: [...rows.values()], partial: pages.some(page => page.partial), paged: pages.some(page => page.paged),
+      notices: [...new Set(pages.filter(page => !page.rows).map(page => page.label))],
+      received: pages.some(page => page.rows),
+    } : null;
+    cards.unshift({ estimates: estimates.length ? estimates : null, catalog });
+  }
   return cards;
 }

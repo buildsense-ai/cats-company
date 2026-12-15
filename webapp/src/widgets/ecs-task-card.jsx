@@ -118,9 +118,40 @@ function Progress({ card }) {
   </>;
 }
 
+function Catalog({ catalog, embedded }) {
+  const { rows, received, partial, paged, notices } = catalog;
+  const title = '阿里云 GPU 目录';
+  const count = rows.length ? `本轮 ${rows.length} 种规格` : '本轮未返回 GPU 规格';
+  const scope = [partial && '扫描不完整', paged && '仅统计已返回分页', ...notices].filter(Boolean);
+  const status = received ? [count, ...scope] : scope;
+  const note = '目录非库存，未返回不代表无货';
+  const list = rows.length > 0 && <table aria-label="GPU 规格与平台状态">
+    <thead><tr><th scope="col">GPU / 规格</th><th scope="col">张数</th><th scope="col">平台状态</th></tr></thead>
+    <tbody>{rows.map(({ id, model, count, availability }) => <tr key={id}>
+      <th scope="row"><strong>{model || '型号未知'}</strong><div>{id}</div></th>
+      <td>{count ?? '未知'}</td><td>{availability}</td>
+    </tr>)}</tbody>
+  </table>;
+  if (embedded) {
+    const summary = `${title} · ${status.join(' · ')}`;
+    if (!list) return <div className="cc-ecs-note">{summary}{received && ` · ${note}`}</div>;
+    return <Details title={summary}><div>{note}</div>{list}</Details>;
+  }
+  return <section className="cc-ecs" aria-label={title}>
+    <div className="cc-ecs-heading">
+      <Cpu aria-hidden="true" size={16} /><strong>{title}</strong>
+      <span role="status" className={rows.length ? '' : 'is-uncertain'}>{status[0]}</span>
+    </div>
+    {received && <div className="cc-ecs-note">{note}</div>}
+    {status.length > 1 && <small>{status.slice(1).join(' · ')}</small>}
+    {list && <Details title="规格与开放状态">{list}</Details>}
+  </section>;
+}
+
 export default function EcsTaskCards({ blocks, finished }) {
   return ecsCards(blocks, finished).map((card, index) => {
-    const estimates = card.estimates;
+    const { estimates, catalog } = card;
+    if (catalog && !estimates) return <Catalog key="catalog" catalog={catalog} />;
     const current = estimates ? estimates.find(row => row.stage === 1) || estimates.find(row => row.data) || estimates.at(-1) : card.current;
     const title = estimates ? '算力方案' : '算力任务';
     return <section className="cc-ecs" key={card.order || index} aria-label={title}>
@@ -132,6 +163,7 @@ export default function EcsTaskCards({ blocks, finished }) {
       {current.stage != null && <ol aria-label="算力阶段">{stages.map((name, i) =>
         <li key={name} aria-current={i === current.stage ? 'step' : undefined}>{name}</li>)}</ol>}
       {estimates ? <Comparison estimates={estimates} /> : <Progress card={card} />}
+      {catalog && <Catalog catalog={catalog} embedded />}
     </section>;
   });
 }
