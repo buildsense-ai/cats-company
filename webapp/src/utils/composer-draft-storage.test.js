@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'vitest';
+import { createComposerQueueStore } from '../widgets/composer-queue';
 import {
   COMPOSER_DRAFT_STORAGE_PREFIX,
   clearPersistedComposerDrafts,
@@ -110,6 +111,31 @@ describe('composer draft storage', () => {
     expect(sessionStorage.getItem(`${COMPOSER_DRAFT_STORAGE_PREFIX}2`)).toBeNull();
     expect(localStorage.getItem(`${COMPOSER_DRAFT_STORAGE_PREFIX}1`)).toBeNull();
     expect(sessionStorage.getItem('unrelated-session-state')).toBe('keep');
+  });
+
+  test('logout clears pending messages and recovery data for inactive accounts in this tab', () => {
+    const topic = 'grp_91';
+    const first = createComposerQueueStore(1);
+    const item = { id: 'one', clientId: 'one', text: '待发送', status: 'queued' };
+    first.update(topic, () => ({ items: [item], waitFor: { task: { topic_id: topic } } }));
+    first.updateRecovery(topic, { failedFiles: [{ name: 'brief.pdf' }] });
+    first.retainFailure({ topic, clientId: 'two', fingerprint: 'two', input: '失败', mentions: [], attachments: [] });
+
+    const current = createComposerQueueStore(2);
+    expect(current.read(topic).items).toEqual([]);
+    const restored = createComposerQueueStore(1);
+    expect(restored.read(topic).items).toEqual([item]);
+    expect(restored.readRecovery(topic).failedFiles).toHaveLength(1);
+    expect(restored.failures()).toHaveLength(1);
+    localStorage.setItem('cc.composerQueue.v1.1', 'shared');
+    current.clear();
+    clearPersistedComposerDrafts();
+
+    const signedInAgain = createComposerQueueStore(1);
+    expect(signedInAgain.read(topic).items).toEqual([]);
+    expect(signedInAgain.readRecovery(topic).failedFiles).toEqual([]);
+    expect(signedInAgain.failures()).toEqual([]);
+    expect(localStorage.getItem('cc.composerQueue.v1.1')).toBe('shared');
   });
 
   test('restores a quote only for its owner and topic, and removes it after cancellation', () => {

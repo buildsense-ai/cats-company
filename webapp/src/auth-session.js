@@ -8,6 +8,7 @@ import {
   REQUEST_FAILURE_KIND,
   requestFailureKind,
 } from './utils/request-error';
+import { clearAccountSessions, consumeAccountSwitch } from './utils/account-sessions';
 
 export const API_BASE = import.meta.env.VITE_API_BASE || '';
 
@@ -25,7 +26,6 @@ function restoreTabToken() {
     : null;
 }
 
-let token = restoreTabToken();
 const PUSH_REGISTRATION_ID_KEY = 'oc_push_registration_id';
 const PUSH_REGISTRATION_OWNER_KEY = 'oc_push_registration_owner';
 // A registration ID guards server deletes. sessionStorage preserves it across
@@ -57,6 +57,18 @@ const pushRegistrationOwnerForToken = (candidate) => {
   const userID = decodeTokenPayload(candidate)?.userId;
   return userID === undefined || userID === null ? null : `user:${userID}`;
 };
+
+export function tokenMatchesAccount(candidate, uid) {
+  if (!uid || typeof candidate !== 'string' || !candidate.trim() || isTokenExpired(candidate)) return false;
+  const owner = decodeTokenPayload(candidate)?.userId;
+  // Opaque tokens are validated by the login / profile endpoints.
+  return owner == null || String(owner) === String(uid);
+}
+
+let token = restoreTabToken();
+if (typeof window !== 'undefined' && window.location) {
+  token = consumeAccountSwitch(token, tokenMatchesAccount) || token;
+}
 
 const readPushRegistration = () => {
   return {
@@ -107,6 +119,7 @@ const clearPushRegistration = () => {
 
 export function setToken(nextToken) {
   const previousToken = token;
+  if (!nextToken || nextToken !== previousToken) clearAccountSessions();
   token = nextToken;
   authRevision += 1;
   const saved = writeStorageValue(TOKEN_STORAGE_KEY, nextToken || '', 'sessionStorage');

@@ -61,6 +61,7 @@ vi.mock('read-excel-file/browser', () => ({
 
 import ChatMessage, { artifactSubtitle, createCloudArtifactPreviewFile, FilePreviewPanel, previewFileDescriptor } from './chat-message';
 import { resolveMediaURL } from '../api';
+import { applyDocumentTheme } from '../utils/theme-access';
 import { markdownPreviewDocument } from './markdown-utils';
 import readExcelFile from 'read-excel-file/browser';
 
@@ -2006,6 +2007,44 @@ describe('ChatMessage rich file rendering', () => {
     await renderPlan('completed', true);
     expect(container.querySelector('.is-just-completed')).toBeNull();
   });
+
+  it.each(['light', 'dark', 'liquid', 'liquid-green'])(
+    'expands a finished turn below the original avatar at full width in %s', async (theme) => {
+      applyDocumentTheme(theme);
+      const styles = ['src/widgets/chat-activity.css', 'src/css/catsco-liquid-messages.css']
+        .map(path => readFileSync(resolve(process.cwd(), path), 'utf8')).join('\n');
+      const blocks = Array.from({ length: 4 }, (_, i) => ({
+        type: 'tool_use', name: 'read_file', id: `read-${i}`, input: { path: `${i}.txt` },
+      }));
+      blocks.push({ type: 'text', text: '处理完成。' });
+      await act(async () => root.render(<>
+        <style>{styles}</style>
+        <ChatMessage message={{ id: 28, content_blocks: blocks }}
+          senderName="Saturday" senderIsBot executionState="replied" />
+      </>));
+
+      const identity = container.querySelector('.cc-execution-identity');
+      const avatar = identity.querySelector('[data-testid="avatar"]');
+      expect(avatar).not.toBeNull();
+      const toggle = identity.querySelector('button[aria-label^="执行详情 4 项"]');
+      await act(async () => Simulate.click(toggle));
+      expect(container.querySelector('[data-testid="avatar"]')).toBe(avatar);
+      const details = document.getElementById(toggle.getAttribute('aria-controls'));
+      const disclosure = identity.closest('.cc-execution-disclosure');
+      expect(disclosure.firstElementChild).toBe(identity);
+      expect(details.parentElement).toBe(disclosure);
+      expect(details.querySelectorAll('.v3-wpi-tool-step')).toHaveLength(4);
+      // A flex parent would let a theme's negative order move the list above the avatar.
+      expect(getComputedStyle(disclosure).display).toBe('flow-root');
+      expect(getComputedStyle(disclosure).inlineSize).toBe('100%');
+      expect(getComputedStyle(details).inlineSize).toBe('100%');
+      expect(details.compareDocumentPosition(container.querySelector('.v3-message-content'))
+        & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await act(async () => Simulate.click(toggle));
+      expect(details.isConnected).toBe(false);
+      expect(container.querySelector('[data-testid="avatar"]')).toBe(avatar);
+    },
+  );
 
   it('summarizes working steps and mounts large tool results only on demand', async () => {
     const longResult = 'result line\n'.repeat(1200);

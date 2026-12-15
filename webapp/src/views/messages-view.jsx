@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { openWithoutSavedAccounts } from '../utils/account-sessions';
 import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, Pencil, Smartphone, Trash2, Users } from 'lucide-react';
 import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
 import { api, resolveMediaURL, wsSendMessage, wsSendTaskControl, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
@@ -3317,7 +3318,7 @@ export default function MessagesView({
 
     let openedWindow = null;
     try {
-      openedWindow = window.open(viewerURL, '_blank');
+      openedWindow = openWithoutSavedAccounts(viewerURL);
     } catch {
       openedWindow = null;
     }
@@ -3327,7 +3328,6 @@ export default function MessagesView({
       return;
     }
     try {
-      openedWindow.opener = null;
       openedWindow.focus?.();
     } catch {
       // The handoff uses BroadcastChannel and does not depend on window.opener.
@@ -11107,6 +11107,7 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
         if (event.target === event.currentTarget) onClose();
       }}
     >
+      {item.payload?.name && <span className="oc-rich-image-gallery-name" title={item.payload.name}>{item.payload.name}</span>}
       <button
         type="button"
         className="oc-rich-image-gallery-nav is-previous"
@@ -11115,18 +11116,19 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
         aria-busy={loadingOlder || undefined}
         onClick={() => index > 0 ? onChange(index - 1) : onLoadOlder?.()}
       >
-        {loadingOlder ? <LoaderCircle size={32} className="is-spinning" aria-hidden="true" />
-          : <ChevronLeft size={56} strokeWidth={1.5} aria-hidden="true" />}
+        {loadingOlder ? <LoaderCircle size={22} className="is-spinning" aria-hidden="true" />
+          : <ChevronLeft size={30} strokeWidth={1.7} aria-hidden="true" />}
       </button>
       {status && <div className="oc-rich-image-gallery-status" role="status">{status}</div>}
       <button
         ref={closeRef}
         type="button"
         aria-label="关闭图片预览"
+        title="关闭（Esc）"
         className="oc-rich-media-preview-close oc-rich-image-preview-close"
         onClick={onClose}
       >
-        <X size={28} aria-hidden="true" />
+        <X size={21} aria-hidden="true" />
       </button>
       <PwaDownloadLink
         aria-label={`下载图片 ${item.payload?.name || ''}`.trim()}
@@ -11138,11 +11140,12 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
         target="_blank"
         title="下载图片"
       >
-        <Download size={24} aria-hidden="true" />
+        <Download size={19} aria-hidden="true" />
       </PwaDownloadLink>
       <ImageViewport
         src={imageURL}
         alt={item.payload?.name ? `${item.payload.name} preview` : 'image preview'}
+        gallery
         wheelZoom
         imageClassName="oc-rich-image-preview-media"
       />
@@ -11153,7 +11156,7 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
         disabled={!hasNext}
         onClick={() => onChange(index + 1)}
       >
-        <ChevronRight size={56} strokeWidth={1.5} aria-hidden="true" />
+        <ChevronRight size={30} strokeWidth={1.7} aria-hidden="true" />
       </button>
     </div>,
     document.body,

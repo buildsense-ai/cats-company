@@ -12,6 +12,7 @@ import { setShowThinkingPreference, useShowThinkingPreference } from '../utils/s
 import useDialogBehavior from '../utils/use-dialog-behavior';
 import {
   ArrowLeft,
+  ArrowRightLeft,
   BellRing,
   BookOpen,
   Compass,
@@ -70,6 +71,7 @@ export default function ProfileEditor({
   onOpenFeatureGuide,
   onOpenAgentManager,
   onAddAssistant,
+  onSwitchAccount,
   onLogout,
 }) {
   const fileInputRef = useRef(null);
@@ -293,6 +295,13 @@ export default function ProfileEditor({
                   <span>账号安全</span>
                   <ChevronRight size={21} aria-hidden="true" />
                 </button>
+                {onSwitchAccount && (
+                  <button type="button" onClick={() => openMobileDestination(onSwitchAccount)}>
+                    <span className="oc-profile-mobile-home-icon" aria-hidden="true"><ArrowRightLeft size={24} /></span>
+                    <span>切换账号</span>
+                    <ChevronRight size={21} aria-hidden="true" />
+                  </button>
+                )}
                 {onOpenRelay && (
                   <button type="button" onClick={() => openMobileDestination(onOpenRelay)}>
                     <span className="oc-profile-mobile-home-icon" aria-hidden="true"><KeyRound size={24} /></span>

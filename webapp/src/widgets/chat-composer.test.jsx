@@ -96,6 +96,24 @@ describe('ChatComposer', () => {
 		expect(box.contains(hint)).toBe(false);
 	});
 
+  it('distinguishes pointer focus from the next keyboard visit without losing draft callbacks', async () => {
+    const textareaProps = { onPointerDown: vi.fn(), onBlur: vi.fn() };
+    await renderComposer({ textareaProps });
+    const input = container.querySelector('.v3-composer-input');
+    await act(async () => {
+      input.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+      input.focus();
+    });
+    expect(input.dataset.ccPointerFocus).toBe('true');
+    expect(textareaProps.onPointerDown).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      input.blur();
+      input.focus();
+    });
+    expect(input.dataset.ccPointerFocus).toBeUndefined();
+    expect(textareaProps.onBlur).toHaveBeenCalledTimes(1);
+  });
+
   it('resizes when the input width changes without changing the draft', async () => {
     let notifyResize;
     let observedWidth = 180;

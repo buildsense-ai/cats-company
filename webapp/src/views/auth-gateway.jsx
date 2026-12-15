@@ -39,7 +39,7 @@ const passwordToggleStyle = {
   userSelect: 'none',
 };
 
-function formatAuthError(message) {
+export function formatAuthError(message) {
   const text = String(message || '').toLowerCase();
   if (text.includes('user not found')) return '账号不存在，请检查用户名或邮箱';
   if (text.includes('password mismatch')) return '密码错误，请重试';
@@ -52,7 +52,7 @@ function formatAuthError(message) {
   return localizedAuthError(message);
 }
 
-function PasswordField({ autoComplete, name, placeholder, value, onChange }) {
+export function PasswordField({ autoComplete, name, placeholder, value, onChange }) {
   const [showPassword, setShowPassword] = useState(false);
   const toggleLabel = showPassword ? '隐藏密码' : '显示密码';
 

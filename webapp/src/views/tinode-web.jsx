@@ -26,6 +26,7 @@ import SidebarResizeHandle, {
   saveSidebarWidth,
 } from '../widgets/sidebar-resizer';
 import ProfileEditor from '../widgets/profile-editor';
+import { otherAccounts, takeSwitchError } from '../utils/account-sessions';
 import { UserReferralsDialog } from '../widgets/user-referrals-panel';
 import AgentSettingsMenu from '../widgets/agent-settings-menu';
 import FeedbackModal from '../widgets/feedback-modal';
@@ -128,7 +129,7 @@ import {
   postAuthenticationPathFromSearch,
 } from '../utils/auth-routes';
 import { COMPUTE_CONFIRM_PATH } from './compute-confirm-retired';
-import { ArrowLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, UserRound, UserRoundPlus, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRightLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, UserRound, UserRoundPlus, Users } from 'lucide-react';
 import { AppsGrid, Laptop, MoreHorizontal, Package, Plus, Search, Settings, SidebarClose, SidebarOpen } from '../widgets/desktop-icons';
 import './workspace-styles';
 import CloudArtifactsPreview from '../dev/cloud-artifacts-preview';
@@ -139,6 +140,7 @@ const TablePreview = tablePreviewEnabled ? lazy(() => import('../dev/table-previ
 // Keep the active conversation eager; fetch secondary tools only when opened.
 // Chunk failures still use the app's existing WorkspaceLoadErrorBoundary.
 const RelayAdminPanel = lazy(() => import('./relay-admin-panel'));
+const AccountSwitcher = lazy(() => import('../widgets/account-switcher'));
 const ServiceAgentsPanel = lazy(() => import('./service-agents-panel'));
 const MobileUploadView = lazy(() => import('./mobile-upload-view'));
 // Old confirmation links still exist in chat history; this page explains where
@@ -461,6 +463,10 @@ function relayReportPathFromLocation(pathname, search) {
 
 function TinodeWebApp({ location }) {
   const feedback = useFeedback();
+  useEffect(() => {
+    const message = takeSwitchError();
+    if (message) feedback.notify({ tone: 'error', message });
+  }, [feedback]);
   const { pathname = '/', search = '', hash = '' } = location;
   // Preview the new-task surface even when this browser restores an old conversation.
   // Keep the saved conversation intact so the regular workspace can resume it.
@@ -735,6 +741,7 @@ function TinodeWebApp({ location }) {
   const [wsStatus, setWsStatus] = useState(user ? 'connecting' : 'disconnected');
   const [showProfileEditor, setShowProfileEditor] = useState(false);
   const [showProfilePopover, setShowProfilePopover] = useState(false);
+  const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
   const [showReferralsDialog, setShowReferralsDialog] = useState(false);
   const profilePopoverRef = useRef(null);
   const profileTriggerRef = useRef(null);
@@ -1337,15 +1344,10 @@ function TinodeWebApp({ location }) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileSidebarOpen]);
 
-  const clearAuthenticatedSession = useCallback((
-    authToken = getToken(),
-    expectedSessionRevision = getAuthRevision(),
-  ) => {
-    if (!isCurrentAuthSession(authToken, expectedSessionRevision)) return;
+  const releaseSessionPush = useCallback((authToken, sessionRevision, signal) => {
     const registrationIDs = getPushCleanupRegistrationIDs();
     const registrationID = registrationIDs[0] || '';
-    const sessionRevision = expectedSessionRevision;
-    enqueuePushOperation(() => cleanupPushForSession({
+    return enqueuePushOperation(() => !signal?.aborted && cleanupPushForSession({
       coordinator: pushTabCoordinator,
       registrationID,
       registrationIDs,
@@ -1356,10 +1358,19 @@ function TinodeWebApp({ location }) {
     })).catch((error) => {
       console.warn('Push subscription cleanup failed while clearing session:', error);
     });
+  }, []);
+
+  const clearAuthenticatedSession = useCallback((
+    authToken = getToken(),
+    expectedSessionRevision = getAuthRevision(),
+  ) => {
+    if (!isCurrentAuthSession(authToken, expectedSessionRevision)) return;
+    void releaseSessionPush(authToken, expectedSessionRevision);
     disconnectWS();
     setToken(null);
     clearStoredUserProfile();
     setUser(null);
+    setShowAccountSwitcher(false);
     setOnlineUsers({});
     setTaskDraft(null);
     setEmptyTaskSelectedAgent(null);
@@ -1377,7 +1388,7 @@ function TinodeWebApp({ location }) {
     composerDraftOwnerRef.current = '';
     setActiveView('chats');
     setActiveTopic(null);
-  }, [composerQueueStore, user?.uid, setActiveTopic]);
+  }, [composerQueueStore, user?.uid, setActiveTopic, releaseSessionPush]);
 
   useEffect(() => {
     if (restoreRevision === null) return undefined;
@@ -1704,8 +1715,34 @@ function TinodeWebApp({ location }) {
     navigateBrowserPath(postAuthenticationPathFromSearch(search), { replace: true });
   };
 
-  const handleLogout = () => {
-    clearAuthenticatedSession();
+  const handleLogout = async () => {
+    const authToken = getToken();
+    const revision = getAuthRevision();
+    if (otherAccounts(user?.uid).length && !await feedback.confirm({
+      title: '退出登录？',
+      message: '当前标签页的所有账号都会退出，未发送的草稿也会清除。',
+      confirmLabel: '退出登录',
+      cancelLabel: '取消',
+      tone: 'danger',
+    })) return;
+    clearAuthenticatedSession(authToken, revision);
+  };
+
+  const openAccountSwitcher = () => {
+    setShowProfilePopover(false);
+    setShowAccountSwitcher(true);
+  };
+
+  const beforeAccountSwitch = async ({ token, revision }, signal) => {
+    persistComposerDraftStore(composerDraftStoreRef.current);
+    // A cancelled browser navigation keeps this document and its original
+    // account alive. Reconcile that account's push registration as well.
+    signal.addEventListener('abort', () => {
+      if (isCurrentAuthSession(token, revision)) {
+        window.dispatchEvent(new Event('cc:account-switch-cancelled'));
+      }
+    }, { once: true });
+    await releaseSessionPush(token, revision, signal);
   };
 
   const handleUserUpdated = (nextUser) => {
@@ -2367,6 +2404,9 @@ function TinodeWebApp({ location }) {
             <button type="button" role="menuitem" className="v3-popover-item" onClick={() => { setShowProfilePopover(false); setShowProfileEditor(true); }}>
               <Settings size={16} style={{marginRight: 10}} /> 设置与资料
             </button>
+            <button type="button" role="menuitem" className="v3-popover-item" aria-haspopup="dialog" onClick={openAccountSwitcher}>
+              <ArrowRightLeft size={16} strokeWidth={1.8} style={{marginRight: 10}} /> 切换账号
+            </button>
           </ProfilePopover>
         )}
 
@@ -2519,7 +2559,7 @@ function TinodeWebApp({ location }) {
                   <NoActiveTask
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
                     allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
-                      && !showDesktopConnectModal && !showRelayModal && !showProfileEditor && !showReferralsDialog}
+                      && !showDesktopConnectModal && !showRelayModal && !showProfileEditor && !showReferralsDialog && !showAccountSwitcher}
                     libraryGuideTarget={libraryGuideTarget}
                     personalHomeGuideTarget={personalHomeGuideTarget}
                     deviceGuideTarget={deviceGuideTarget}
@@ -2602,8 +2642,16 @@ function TinodeWebApp({ location }) {
           onOpenFeatureGuide={replayFeatureGuide}
           onOpenAgentManager={() => window.dispatchEvent(new Event('cc:open-agent-manager'))}
           onAddAssistant={() => window.dispatchEvent(new Event('cc:open-add-assistant'))}
+          onSwitchAccount={openAccountSwitcher}
           onLogout={handleLogout}
         />
+      )}
+
+      {showAccountSwitcher && (
+        <Suspense fallback={null}>
+          <AccountSwitcher key={user.uid} user={user} returnFocusRef={profileTriggerRef}
+            onClose={() => setShowAccountSwitcher(false)} beforeSwitch={beforeAccountSwitch} />
+        </Suspense>
       )}
 
       {showReferralsDialog && (

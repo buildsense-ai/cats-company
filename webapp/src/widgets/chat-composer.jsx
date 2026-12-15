@@ -857,6 +857,14 @@ export default function ChatComposer({
             value={displayedValue}
             disabled={disabled}
             readOnly={showVoicePreview || textareaProps.readOnly}
+            onPointerDown={(event) => {
+              if (event.button === 0) event.currentTarget.dataset.ccPointerFocus = 'true';
+              textareaProps.onPointerDown?.(event);
+            }}
+            onBlur={(event) => {
+              delete event.currentTarget.dataset.ccPointerFocus;
+              textareaProps.onBlur?.(event);
+            }}
             onChange={(event) => {
               if (voiceState === 'error') setVoiceError('');
               if (voiceNotice) setVoiceNotice('');

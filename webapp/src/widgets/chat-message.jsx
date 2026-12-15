@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { openWithoutSavedAccounts } from '../utils/account-sessions';
 import { fullReplyExcerpt, selectedReplyExcerpt } from './reply-excerpt';
 import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight, Terminal, Brain, BookOpen, FilePen, FolderSearch, Globe, Send, Sparkles, GitFork, MessageSquareText, FileCode2, Maximize2, Minimize2, Pencil, Eye, RotateCcw, Check, CheckCircle2, CircleDot, Circle, Play, Volume2, ImageDown, Image as ImageIcon, Share2 } from 'lucide-react';
 import { Copy, CornerUpLeft, Download, ExternalLink, FileText, MoreHorizontal, Search, X } from './desktop-icons';
@@ -3374,7 +3375,7 @@ function FileContent({ payload, onPreviewFile, activePreviewFile, inlineMedia = 
   const subtitle = [meta.label, sizeStr].filter(Boolean).join(' · ');
   const openFile = () => {
     if (canPreview && onPreviewFile) onPreviewFile(payload);
-    else if (url) window.open(url, '_blank');
+    else if (url) openWithoutSavedAccounts(url);
   };
 
   return (
@@ -4389,7 +4390,7 @@ function CardContent({ payload }) {
               key={i}
               className="oc-btn oc-btn-default"
               onClick={() => {
-                if (btn.action === 'url') window.open(btn.value, '_blank');
+                if (btn.action === 'url') openWithoutSavedAccounts(btn.value);
                 if (btn.action === 'copy') navigator.clipboard?.writeText(btn.value);
               }}
               style={{ flex: 1 }}

@@ -1,4 +1,5 @@
 import React from 'react';
+import { COMPOSER_QUEUE_STORAGE_PREFIX, COMPOSER_RECOVERY_STORAGE_PREFIX } from '../utils/composer-draft-storage';
 import { readStorageValue, writeStorageValue, removeStorageValue, storageKeys } from '../utils/storage-access';
 import { ArrowDown, ArrowUp, Check, Pencil, X } from 'lucide-react';
 
@@ -6,7 +7,7 @@ const emptyQueue = { items: [], waitFor: null };
 const emptyRecovery = { upload: '', failedFiles: [], retry: null };
 
 export function createComposerQueueStore(uid) {
-  const key = uid ? `cc.composerQueue.v1.${encodeURIComponent(uid)}` : '';
+  const key = uid ? COMPOSER_QUEUE_STORAGE_PREFIX + encodeURIComponent(uid) : '';
   const queues = new Map();
   // A file handle belongs to the original draft, even when the message view
   // unmounts. Persist only the names so a reload still prevents a partial send.
@@ -14,7 +15,7 @@ export function createComposerQueueStore(uid) {
   const recoveryKey = key && key + '.drafts';
   // A failed send is separate from both a newer draft and the automatic
   // queue. A restored failure always needs an explicit user action.
-  const failurePrefix = uid ? `cc.composerRecovery.v1.${encodeURIComponent(uid).replaceAll('.', '%2E')}.` : '';
+  const failurePrefix = uid ? COMPOSER_RECOVERY_STORAGE_PREFIX + encodeURIComponent(uid).replaceAll('.', '%2E') + '.' : '';
   const failureKey = topic => failurePrefix + encodeURIComponent(topic);
   let failures = [];
   let closed = false;

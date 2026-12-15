@@ -1,3 +1,5 @@
+import { openWithoutSavedAccounts } from './account-sessions';
+
 const DEFAULT_WIDTH = 720;
 const DEFAULT_SCALE = 1.5;
 // Keep long shares within a scanner-friendly page height as well as browser
@@ -809,7 +811,7 @@ function openImageForManualSave(blob) {
 
   let imageWindow;
   try {
-    imageWindow = window.open(objectURL, '_blank');
+    imageWindow = openWithoutSavedAccounts(objectURL);
   } catch {
     URL.revokeObjectURL?.(objectURL);
     return false;
@@ -817,12 +819,6 @@ function openImageForManualSave(blob) {
   if (!imageWindow) {
     URL.revokeObjectURL?.(objectURL);
     return false;
-  }
-  try {
-    imageWindow.opener = null;
-  } catch {
-    // Some browsers expose a cross-origin WindowProxy here. The image is
-    // still open and can be saved with the browser's native controls.
   }
   window.setTimeout(() => URL.revokeObjectURL?.(objectURL), 300_000);
   return true;

@@ -241,6 +241,23 @@ export async function checkStability({page, txt, btn, site, outputDir, theme}) {
       const offset = await pane.locator('.oc-table-scroll').last().evaluate(el => el.scrollLeft);
       assert.equal(offset, table.offset, 'Lost horizontal reading position on task switch');
     };
+    stage = 'composer pointer focus';
+    await input.click();
+    if (theme !== 'liquid') {
+      // Verify the painted edge actually changes after clicking a real textarea.
+      // An animation name by itself won't catch a missing angle registration.
+      const edge = () => input.evaluate(el => {
+        const box = el.closest('.v3-composer-box');
+        const ring = getComputedStyle(box, '::before');
+        return { gradient:ring.backgroundImage, opacity:Number(ring.opacity), outline:getComputedStyle(box).outlineStyle };
+      });
+      const start = await edge();
+      await page.waitForTimeout(350);
+      const focused = await edge();
+      assert(focused.opacity > 0 && focused.gradient !== 'none' && focused.gradient !== start.gradient,
+        'Composer edge did not move after pointer focus');
+      assert.equal(focused.outline, 'none', 'Static outline covers the composer edge');
+    }
     await input.fill(draft);
     await pane.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight - 670; });
     await page.waitForTimeout(350);
