@@ -1,0 +1,88 @@
+.oc-modal.cc-account-switcher {
+  display: flex;
+  flex-direction: column;
+  width: min(400px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  padding: 0;
+  overflow: hidden;
+}
+
+.cc-account-switcher .cc-settings-secondary-header {
+  flex: none;
+  min-height: 60px;
+  padding: 12px 20px;
+}
+
+.cc-account-switcher .oc-modal-body {
+  padding: 12px 20px 20px;
+  margin: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cc-account-switcher .cc-add-account-form { padding-top: 8px; }
+.cc-account-switcher .cc-confirm-actions { margin-top: 8px; }
+.cc-account-switcher .oc-auth-input { width: 100%; }
+.cc-account-switcher .oc-modal-body > p {
+  color: var(--cc-text-secondary);
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.cc-account-row,
+.cc-account-switcher :is(.cc-account-select, .cc-account-add, .cc-account-forget),
+.cc-account-current {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cc-account-row { min-height: 60px; }
+.cc-account-row + .cc-account-row { border-top: 1px solid var(--cc-border); }
+.cc-account-identity {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  text-align: left;
+  line-height: 1.5;
+}
+.cc-account-identity strong,
+.cc-account-identity > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cc-account-identity strong { color: var(--cc-text); font-size: 15px; font-weight: 600; }
+.cc-account-identity > span,
+.cc-account-current,
+.cc-account-select [role='status'] { color: var(--cc-text-secondary); font-size: 13px; }
+.cc-account-current { gap: 4px; }
+.cc-account-switcher :is(.cc-account-select, .cc-account-add, .cc-account-forget) {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: var(--cc-text-secondary);
+  border-radius: 8px;
+  padding: 8px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.cc-account-switcher .cc-account-select { flex: 1; min-width: 0; margin-left: -8px; }
+.cc-account-switcher .cc-account-action { color: var(--cc-text); font-size: 13px; font-weight: 600; }
+.cc-account-switcher .cc-account-forget { margin-right: -6px; font-size: 13px; color: var(--cc-muted); }
+.cc-account-switcher .cc-account-add {
+  width: 100%;
+  justify-content: center;
+  min-height: 40px;
+  border: 1px solid var(--cc-border-strong);
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--cc-text);
+}
+.cc-account-switcher :is(.cc-account-select, .cc-account-add, .cc-account-forget):enabled:is(:hover, :focus-visible) {
+  color: var(--cc-text);
+  background: color-mix(in srgb, var(--cc-text) 6%, transparent);
+}
+.cc-account-switcher button:disabled { cursor: default; }

@@ -8,6 +8,8 @@ import {
 import { clearPersistedGatewayAnnotationDrafts } from './gateway-annotation-drafts';
 
 export const COMPOSER_DRAFT_STORAGE_PREFIX = 'catsco_composer_drafts:v1:';
+export const COMPOSER_QUEUE_STORAGE_PREFIX = 'cc.composerQueue.v1.';
+export const COMPOSER_RECOVERY_STORAGE_PREFIX = 'cc.composerRecovery.v1.';
 export const NEW_TASK_DRAFT_KEY = 'new-task';
 
 export function firstSendStorageKey(uid, draftKey = NEW_TASK_DRAFT_KEY) {
@@ -199,16 +201,18 @@ export function clearPersistedComposerDrafts(storage = 'sessionStorage') {
   const registries = new Set(targets.map((target) => registryFor(target)));
 
   const keys = new Set();
+  const tab = getStorage('sessionStorage');
+  let queueRemoved = 0;
   targetObjects.forEach((target) => {
-    try {
-      for (let index = 0; index < target.length; index += 1) {
-        const key = target.key(index);
-        if (typeof key === 'string' && key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) {
-          keys.add(key);
-        }
+    for (const key of storageKeys(target)) {
+      if (key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) {
+        keys.add(key);
+      } else if (target === tab && (key.startsWith(COMPOSER_QUEUE_STORAGE_PREFIX)
+        || key.startsWith(COMPOSER_RECOVERY_STORAGE_PREFIX))) {
+        // Switched-out accounts have no live queue to clear. A later sign-in
+        // could otherwise resume sending from this tab's persisted queue.
+        if (removeStorageValue(key, target)) queueRemoved += 1;
       }
-    } catch {
-      // A blocked storage target must not prevent another target from clearing.
     }
   });
 
@@ -234,7 +238,7 @@ export function clearPersistedComposerDrafts(storage = 'sessionStorage') {
       if (removeStorageValue(key, target)) removedFromStorage = true;
     });
     return removedFromStorage ? removed + 1 : removed;
-  }, 0) + gatewayRemoved;
+  }, 0) + gatewayRemoved + queueRemoved;
 }
 
 export function createComposerDraftStore(userID, storage = 'sessionStorage') {

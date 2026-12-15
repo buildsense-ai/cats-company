@@ -65,19 +65,23 @@ describe('active topic normalization', () => {
     expect(normalizeActiveTopic(input)).toBeNull();
   });
 
-  test('restores a user-scoped topic before falling back to legacy storage', () => {
+  test('never restores another account’s topic from a legacy key', () => {
     localStorage.setItem('v3_last_topic', JSON.stringify({ topicId: 'grp_1', name: 'legacy' }));
     localStorage.setItem(lastTopicStorageKey(38), JSON.stringify({ topicId: 'grp_891', name: 'current' }));
 
     expect(readStoredTopic(38)).toMatchObject({ topicId: 'grp_891', name: 'current', groupId: 891 });
+    expect(readStoredTopic(39)).toBeNull();
   });
 
-  test('writes and clears both scoped and legacy topic storage', () => {
+  test('writes and clears only the signed-in account’s topic', () => {
     writeStoredTopic(38, { topicId: 'p2p_38_537', name: 'Agent' });
+    expect(localStorage.getItem('v3_last_topic')).toBeNull();
+    writeStoredTopic(39, { topicId: 'grp_2' });
     expect(readStoredTopic(38)).toMatchObject({ topicId: 'p2p_38_537', name: 'Agent' });
 
     writeStoredTopic(38, null);
     expect(localStorage.getItem(lastTopicStorageKey(38))).toBeNull();
+    expect(readStoredTopic(39)).toMatchObject({ topicId: 'grp_2' });
     expect(localStorage.getItem('v3_last_topic')).toBeNull();
   });
 

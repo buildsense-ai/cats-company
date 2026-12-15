@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { openWithoutSavedAccounts } from '../utils/account-sessions';
 import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, Pencil, Smartphone, Trash2, Users } from 'lucide-react';
 import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
 import { api, resolveMediaURL, wsSendMessage, wsSendTaskControl, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
@@ -3317,7 +3318,7 @@ export default function MessagesView({
 
     let openedWindow = null;
     try {
-      openedWindow = window.open(viewerURL, '_blank');
+      openedWindow = openWithoutSavedAccounts(viewerURL);
     } catch {
       openedWindow = null;
     }
@@ -3327,7 +3328,6 @@ export default function MessagesView({
       return;
     }
     try {
-      openedWindow.opener = null;
       openedWindow.focus?.();
     } catch {
       // The handoff uses BroadcastChannel and does not depend on window.opener.

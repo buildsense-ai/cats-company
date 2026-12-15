@@ -32,6 +32,27 @@
   background: color-mix(in srgb, var(--cc-text) 16%, transparent);
 }
 
+/* Leave the whole account menu reachable in a short desktop window. */
+@media (max-height: 480px) {
+  .v3-profile-popover .v3-popover-item {
+    min-height: 34px;
+    padding-block: 6px;
+  }
+}
+@media (max-height: 410px) {
+  .v3-profile-popover[role="menu"] {
+    bottom: 12px;
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .v3-profile-popover .cc-agent-settings-submenu {
+    position: static;
+    width: 100%;
+    box-shadow: none;
+  }
+}
+
 .v3-profile-popover .v3-popover-item.danger {
   margin-top: 0 !important;
   border: 0 !important;

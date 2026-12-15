@@ -51,24 +51,17 @@ export function lastTopicStorageKey(uid) {
 export function readStoredTopic(uid, storage = getStorage()) {
   if (!storage) return null;
   try {
-    const keys = uid ? [lastTopicStorageKey(uid), 'v3_last_topic'] : ['v3_last_topic'];
-    for (const key of keys) {
-      const raw = storage.getItem(key);
-      if (!raw) continue;
-
-      try {
-        const topic = normalizeActiveTopic(JSON.parse(raw));
-        if (topic) return topic;
-      } catch {
-        const topic = normalizeActiveTopic(raw);
-        if (topic) return topic;
-      }
+    // The legacy key has no owner. It may describe a different account's chat.
+    const raw = storage.getItem(lastTopicStorageKey(uid));
+    if (!raw) return null;
+    try {
+      return normalizeActiveTopic(JSON.parse(raw));
+    } catch {
+      return normalizeActiveTopic(raw);
     }
   } catch {
     return null;
   }
-
-  return null;
 }
 
 export function writeStoredTopic(uid, topic, storage = getStorage()) {
@@ -78,13 +71,11 @@ export function writeStoredTopic(uid, topic, storage = getStorage()) {
     const normalized = normalizeActiveTopic(topic);
     if (!normalized) {
       storage.removeItem(key);
-      storage.removeItem('v3_last_topic');
       return;
     }
 
     const serialized = JSON.stringify(normalized);
     storage.setItem(key, serialized);
-    storage.setItem('v3_last_topic', serialized);
   } catch {
     // Stored topics are a convenience and must not interrupt the workspace.
   }

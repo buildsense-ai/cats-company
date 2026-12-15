@@ -91,7 +91,13 @@ export default function PwaController({
       registrationID,
     );
     return () => pushTabCoordinator.setActive(false, registrationID);
-  }, [loggedIn, permission, pushEnabled, sessionRevision]);
+  }, [loggedIn, permission, pushEnabled, sessionRevision, reconcileVersion]);
+
+  useEffect(() => {
+    const resume = () => setReconcileVersion(version => version + 1);
+    window.addEventListener('cc:account-switch-cancelled', resume);
+    return () => window.removeEventListener('cc:account-switch-cancelled', resume);
+  }, []);
 
   useEffect(() => {
     if (!loggedIn || typeof pushTabCoordinator.onReconcile !== 'function') return undefined;

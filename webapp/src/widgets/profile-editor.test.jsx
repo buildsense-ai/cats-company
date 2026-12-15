@@ -191,6 +191,7 @@ describe('ProfileEditor settings', () => {
     const onOpenFeedback = vi.fn();
     const onLogout = vi.fn();
     await renderEditor({
+      onSwitchAccount: vi.fn(),
       onThemeChange: vi.fn(),
       onOpenRelay: vi.fn(),
       onOpenFeedback,
@@ -202,6 +203,7 @@ describe('ProfileEditor settings', () => {
     const dialog = container.querySelector('.oc-profile-editor-modal');
     expect(dialog?.dataset.mobilePane).toBe('home');
     expect(container.querySelector('.oc-profile-mobile-home')?.textContent).toContain('账户');
+    expect(container.querySelector('[aria-labelledby="mobile-settings-account-title"]')?.textContent).toContain('切换账号');
     expect(container.querySelector('.oc-profile-mobile-home')?.textContent).toContain('应用');
     expect(container.querySelector('.oc-profile-mobile-home')?.textContent).toContain('连接与支持');
 

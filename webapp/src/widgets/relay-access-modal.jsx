@@ -1,4 +1,5 @@
 import { enterpriseContactUrl } from './plans/enterprise-contact';
+import { openWithoutSavedAccounts } from '../utils/account-sessions';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import SlidingSegments from './sliding-segments';
 import { AlertTriangle, ArrowUpRight, BadgeCheck, BadgePercent, Check, ChevronDown, Cloud, Copy, Cpu, CreditCard, ExternalLink, Gift, History, KeyRound, Percent, ReceiptText, RotateCcw, Trash2, X } from 'lucide-react';
@@ -1013,9 +1014,8 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
   };
 
   const openRelayPortal = async () => {
-    const portalWindow = window.open('about:blank', '_blank');
+    const portalWindow = openWithoutSavedAccounts('about:blank');
     if (portalWindow) {
-      portalWindow.opener = null;
       portalWindow.document.title = '正在打开开发者接入';
     }
     const navigatePortal = (url) => {
@@ -1359,9 +1359,8 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
     let paymentWindow = null;
     let popupBlocked = false;
     if (paymentChannel === 'alipay_page') {
-      paymentWindow = window.open('about:blank', '_blank');
+      paymentWindow = openWithoutSavedAccounts('about:blank');
       if (paymentWindow) {
-        paymentWindow.opener = null;
         try {
           paymentWindow.document.title = '正在打开支付宝';
           paymentWindow.document.body.textContent = '正在创建订单并打开支付宝官方收银台…';
@@ -1389,9 +1388,8 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
     setPaymentPollError('');
     setCheckoutOrder(order);
     if (order?.checkout_url) {
-      const opened = window.open(order.checkout_url, '_blank');
-      if (opened) opened.opener = null;
-      else setWarning('浏览器拦截了支付宝窗口，请在订单详情中点击付款按钮。');
+      const opened = openWithoutSavedAccounts(order.checkout_url);
+      if (!opened) setWarning('浏览器拦截了支付宝窗口，请在订单详情中点击付款按钮。');
     }
   };
 
