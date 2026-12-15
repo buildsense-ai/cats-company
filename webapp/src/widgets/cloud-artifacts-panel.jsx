@@ -1881,7 +1881,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
       if (!activeRef.current || generation !== screenshotGenerationRef.current) return;
       if (blank) {
         setScreenshotState('failed');
-        setScreenshotError('内嵌页面未能截入，选区截图为空白。请重新截图，或只保留评论和定位。');
+        setScreenshotError('选区截图看起来是空白的。请重新截图，或只保留评论和定位。');
         return;
       }
       const maskedOnly = result.warnings?.length > 0

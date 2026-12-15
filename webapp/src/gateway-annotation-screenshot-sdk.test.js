@@ -261,6 +261,72 @@ describe('select-mode screenshot capture', () => {
     return frame.contentDocument;
   }
 
+  it('does not inspect a frame behind an overflow clip, even when its layout box covers the selection', async () => {
+    const f = fixture({ selectionKind: 'region' });
+    const doc = f.w.document;
+    const viewport = doc.createElement('div');
+    // jsdom does not expand the overflow shorthand into computed longhands.
+    viewport.style.cssText = 'height:0;overflow-y:hidden';
+    viewport.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 0 });
+    doc.body.append(viewport);
+    const hidden = doc.createElement('iframe');
+    viewport.append(hidden);
+    hidden.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 240 });
+    const read = vi.spyOn(hidden, 'contentDocument', 'get');
+    const active = addFrame(doc, { left: 0, top: 0, width: 400, height: 240 });
+    f.request();
+    await vi.waitFor(() => expect(f.results()[0]?.screenshots).toHaveLength(2));
+    expect(read).not.toHaveBeenCalled();
+    expect(f.rendererCalls).toHaveLength(2);
+    expect(f.rendererCalls[0].element).toBe(active.documentElement);
+  });
+
+  it('projects an ancestor clip through a scaled frame before reading nested documents', async () => {
+    const f = fixture({ selectionKind: 'region' });
+    const viewport = f.w.document.createElement('div');
+    viewport.style.overflowY = 'hidden';
+    viewport.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 150 });
+    f.w.document.body.append(viewport);
+    const frame = f.w.document.createElement('iframe');
+    viewport.append(frame);
+    frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 240 });
+    Object.assign(frame.contentWindow, { innerWidth: 800, innerHeight: 480 });
+    // Only the first 300 CSS pixels of the child are visible.
+    const visible = addFrame(frame.contentDocument, { left: 200, top: 240, width: 150, height: 50 });
+    const hidden = addFrame(frame.contentDocument, { left: 200, top: 310, width: 150, height: 50 });
+    const read = vi.spyOn(hidden.defaultView.frameElement, 'contentDocument', 'get');
+    f.request();
+    await vi.waitFor(() => expect(f.results()[0]?.screenshots).toHaveLength(2));
+    expect(read).not.toHaveBeenCalled();
+    expect(f.rendererCalls).toHaveLength(3);
+    expect(f.rendererCalls[0].element).toBe(visible.documentElement);
+  });
+
+  it.each([true, false])('keeps the total node limit when an embedded document is oversized (selected: %s)',
+    { timeout: 15000 }, async selected => {
+      const f = fixture({ selectionKind: 'region' });
+      const doc = f.w.document;
+      // Each document fits by itself, but not together. Skip only the
+      // off-target one and do not restart the budget on the next sibling.
+      const large = addFrame(doc, { left: selected ? 100 : 500, top: 100, width: 100, height: 100 });
+      large.body.innerHTML = '<span></span>'.repeat(9990);
+      const active = addFrame(doc, { left: 100, top: 100, width: 200, height: 100 });
+      const last = addFrame(doc, { left: 700, top: 100, width: 100, height: 100 });
+      const inspect = vi.spyOn(last, 'createTreeWalker');
+      f.request();
+      await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+      expect(inspect).not.toHaveBeenCalled();
+      if (selected) {
+        expect(f.results()[0].error?.code).toBe('page-too-large');
+        expect(f.loader.tags).toHaveLength(0);
+      } else {
+        expect(f.results()[0].warnings).toContain('embedded-content');
+        expect(f.results()[0].screenshots).toHaveLength(2);
+        expect(f.rendererCalls).toHaveLength(2);
+        expect(f.rendererCalls[0].element).toBe(active.documentElement);
+      }
+    });
+
   it('captures selected siblings and their selected children before unrelated descendants', async () => {
     const f = fixture({ selectionKind: 'region' });
     // A overlaps more of the selection (100, 100)–(300, 200), but its
