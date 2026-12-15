@@ -15,8 +15,8 @@ export default function CatsCoPlansModal(props) {
     personalPlanExcludedSlugs={[teamPlanOffer.slug]}
     planPresentationOverrides={{ ...planPresentationOverrides, ...creditPlanPresentation }}
     planChooserNote={creditPlanNote}
-    teamPlanContent={({ onSelectPlan, catalogPlans, catalogEnabled }) =>
-      <EnterpriseTeam onSelectPlan={onSelectPlan} plan={resolvePlanOffers([teamPlanOffer], catalogPlans, catalogEnabled)[0]} />}
+    teamPlanContent={({ onSelectPlan, catalogPlans, catalogEnabled, paymentChannel }) =>
+      <EnterpriseTeam paymentChannel={paymentChannel} onSelectPlan={onSelectPlan} plan={resolvePlanOffers([teamPlanOffer], catalogPlans, catalogEnabled)[0]} />}
     enterprisePlanContent={<EnterpriseServices />}
   />;
 }

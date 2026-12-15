@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, LoaderCircle } from 'lucide-react';
 import { ArrowUp, AssistantBadge, FileText, Mic, Plus, Stop, X } from './desktop-icons';
 
@@ -157,6 +158,9 @@ export default function ChatComposer({
   const previewCloseButtonRef = useRef(null);
   const previewReturnFocusRef = useRef(null);
   const [previewImage, setPreviewImage] = useState(null);
+  useEffect(() => {
+    if (previewImage && !attachments.includes(previewImage.attachment)) setPreviewImage(null);
+  }, [attachments, previewImage]);
   const [voiceState, setVoiceState] = useState('idle');
   const [voicePartial, setVoicePartial] = useState('');
   const [voiceError, setVoiceError] = useState('');
@@ -778,25 +782,25 @@ export default function ChatComposer({
             {attachments.map((attachment, index) => {
               const payload = attachment?.content?.payload || {};
               const name = attachment?.name || payload.name || `附件 ${index + 1}`;
-              const isImage = attachment?.type === 'image';
               const previewUrl = payload.thumbnail || payload.url || '';
+              const isImage = attachment?.type === 'image' && Boolean(previewUrl);
               return (
                 <div
                   className={`v3-composer-attachment-chip${isImage ? ' is-image' : ' is-file'}`}
                   key={payload.file_key || `${name}-${index}`}
                   title={name}
                 >
-                  {isImage && previewUrl ? (
+                  {isImage ? (
                     <button
                       type="button"
                       className="v3-composer-attachment-preview"
                       aria-label={`预览图片：${name}`}
                       onClick={(event) => {
                         previewReturnFocusRef.current = event.currentTarget;
-                        setPreviewImage({ src: payload.url || previewUrl, name });
+                        setPreviewImage({ src: payload.url || previewUrl, name, attachment });
                       }}
                     >
-                      <img src={previewUrl} alt="" width="56" height="56" />
+                      <img src={previewUrl} alt="" height="54" />
                     </button>
                   ) : (
                     <>
@@ -972,7 +976,7 @@ export default function ChatComposer({
           <VoiceHoldWave levelRef={voiceWaveLevelRef} />
         </div>
       )}
-      {previewImage && (
+      {previewImage && createPortal(
         <div
           ref={previewDialogRef}
           className="v3-composer-image-preview-backdrop"
@@ -994,7 +998,8 @@ export default function ChatComposer({
               <X size={20} />
             </button>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

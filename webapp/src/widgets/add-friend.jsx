@@ -40,6 +40,9 @@ export default function AddFriend({ currentUser, onClose, onSent, initialFocus =
   const [message, setMessage] = useState(() => defaultFriendMessage(currentUser));
   const [results, setResults] = useState([]);
   const [pending, setPending] = useState([]);
+  const [pendingError, setPendingError] = useState(false);
+  const sendingRef = useRef(new Set());
+  const [sending, setSending] = useState(new Set());
   const [sent, setSent] = useState(new Set());
   const [loading, setLoading] = useState(false);
   const [searchStatus, setSearchStatus] = useState('idle');
@@ -68,12 +71,13 @@ export default function AddFriend({ currentUser, onClose, onSent, initialFocus =
   }, [searchMode]);
 
   const loadPending = async () => {
+    setPendingError(false);
     setPendingLoading(true);
     try {
       const res = await api.getPendingRequests();
       setPending(res.requests || []);
     } catch (e) {
-      console.error('load pending friend requests:', e);
+      setPendingError(true);
     } finally {
       setPendingLoading(false);
     }
@@ -117,14 +121,19 @@ export default function AddFriend({ currentUser, onClose, onSent, initialFocus =
   };
 
   const handleSend = async (userId) => {
+    if (sendingRef.current.has(userId) || sent.has(userId)) return;
+    sendingRef.current.add(userId);
+    setSending(new Set(sendingRef.current));
     setError('');
     try {
       await api.sendFriendRequest(userId, message.trim());
       setSent((prev) => new Set([...prev, userId]));
       if (onSent) onSent();
     } catch (e) {
-      console.error('send request:', e);
       setError(e.message || t('error_server'));
+    } finally {
+      sendingRef.current.delete(userId);
+      setSending(new Set(sendingRef.current));
     }
   };
 
@@ -282,8 +291,8 @@ export default function AddFriend({ currentUser, onClose, onSent, initialFocus =
                     {sent.has(user.id) ? (
                       <span className="oc-request-sent">已发送</span>
                     ) : (
-                      <button type="button" className="oc-btn oc-btn-default" onClick={() => handleSend(user.id)}>
-                        发送申请
+                      <button type="button" className="oc-btn oc-btn-default" disabled={sending.has(user.id)} onClick={() => handleSend(user.id)}>
+                        {sending.has(user.id) ? '发送中…' : '发送申请'}
                       </button>
                     )}
                   </div>
@@ -313,7 +322,12 @@ export default function AddFriend({ currentUser, onClose, onSent, initialFocus =
                   onReject={() => handleReject(request.from_user_id)}
                 />
               ))}
-              {!pendingLoading && pending.length === 0 && (
+              {pendingError && (
+                <div role="alert" className="oc-collaboration-empty">好友申请读取失败
+                  <button type="button" className="oc-btn oc-btn-default" onClick={loadPending}>重试</button>
+                </div>
+              )}
+              {!pendingError && !pendingLoading && pending.length === 0 && (
                 <div className="oc-collaboration-empty">
                   <strong>暂无好友申请</strong>
                   <span>新的申请会显示在这里</span>

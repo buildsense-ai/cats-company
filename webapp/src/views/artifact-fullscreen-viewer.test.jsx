@@ -1,4 +1,5 @@
 import React, { act } from 'react';
+import { artifactViewerReturnURL } from '../artifact-preview-coordinator';
 import { createRoot } from 'react-dom/client';
 
 const mocks = vi.hoisted(() => ({
@@ -429,6 +430,36 @@ describe('ArtifactFullscreenViewer', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it.each([true, false])('offers login with a validated same-origin return for anonymous users (public=%s)', async visible => {
+    mocks.listArtifactApps.mockRejectedValueOnce(Object.assign(new Error('login'), { status: 401 }));
+    const apps = visible ? [{ id: 'risk-register', url: 'https://artifact.catsco.cc/risk-register/' }] : [];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps }) }));
+    const search = '?mode=gateway&topic=p2p_1_440&agent=440&artifact=risk-register';
+    await act(async () => root.render(<ArtifactFullscreenViewer location={{ ...location, search: search + '&code=secret' }} />));
+    const login = container.querySelector('a[href*="viewer_return"]');
+    expect(login).toBeTruthy();
+    expect(artifactViewerReturnURL(login.search)).toBe(window.location.origin + '/artifact-viewer' + search);
+    expect(mocks.connectWS).not.toHaveBeenCalled();
+  });
+
+  it('retries the exact legacy version on 503 and offers a return when the connection stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.realPreview = true;
+      mocks.getCloudArtifacts.mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }));
+      await act(async () => root.render(<ArtifactFullscreenViewer location={location} />));
+      expect(container.querySelector('a[href="/?view=apps"]')).toBeTruthy();
+      await act(async () => container.querySelector('[role="alert"] button').click());
+      expect(container.querySelector('iframe').src).toContain('/risk-register/v2/');
+      await act(async () => vi.advanceTimersByTimeAsync(8001));
+      expect(container.textContent).toContain('暂时无法建立应用连接');
+      expect(container.querySelector('a[href="/?view=apps"]')).toBeTruthy();
+      expect(mocks.getCloudArtifacts).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('falls back to the guest view when the platform refuses a shared link', async () => {
     // A recipient of a shared link is not in the sharer's conversation, so the
     // authenticated path answers 403. The viewer must still show the
@@ -473,6 +504,8 @@ describe('ArtifactFullscreenViewer', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector('iframe')?.src).toBe('https://artifact.catsco.cc/risk-register/');
     expect(container.textContent).toContain('访客');
+    expect(container.textContent).not.toContain('登录');
+    expect(container.querySelector('a').getAttribute('href')).toBe('/?view=apps');
     expect(mocks.requestArtifactLaunch).not.toHaveBeenCalled();
   });
 
@@ -613,7 +646,7 @@ describe('ArtifactFullscreenViewer', () => {
 
     expect(mocks.setToken).toHaveBeenCalledWith(null);
     expect(mocks.clearPersistedComposerDrafts).toHaveBeenCalledTimes(1);
-    expect(container.textContent).toContain('暂时无法连接');
+    expect(container.textContent).toContain('请先登录');
   });
 
   it('resumes Runtime when the fullscreen iframe binding is recreated', async () => {

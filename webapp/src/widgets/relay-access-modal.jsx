@@ -1,3 +1,4 @@
+import { enterpriseContactUrl } from './plans/enterprise-contact';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import SlidingSegments from './sliding-segments';
 import { AlertTriangle, ArrowUpRight, BadgeCheck, BadgePercent, Check, ChevronDown, Cloud, Copy, Cpu, CreditCard, ExternalLink, Gift, History, KeyRound, Percent, ReceiptText, RotateCcw, Trash2, X } from 'lucide-react';
@@ -719,11 +720,12 @@ function CommercialPlanCards({
               <button
                 type="button"
                 onClick={() => (pendingOrder ? onOpenOrder(pendingOrder) : onSelectPlan(plan))}
-                disabled={(!paymentChannel && !plan.catalogUnavailable) || Boolean(paymentLoading) || purchaseBlocked}
+                disabled={!paymentChannel || plan.catalogUnavailable || Boolean(paymentLoading) || purchaseBlocked}
               >
                 <CreditCard size={15} />
                 {isIncludedPlan ? '已包含' : plan.catalogUnavailable
-                  ? presentation.actionLabel || `获取 CatsCo ${plan.name}`
+                  ? '暂未开放购买'
+                  : !paymentChannel ? '暂无可用支付通道'
                   : isActivePlan
                   ? '续费'
                   : paymentLoading === `create:${plan.id}`
@@ -797,7 +799,7 @@ function EnterprisePlanCard() {
           <strong>4,999</strong>
           <small>/ 月起</small>
         </div>
-        <a href="/contact?topic=enterprise&amp;service=business-start&amp;source=pricing">
+        <a href={enterpriseContactUrl()} target="_blank" rel="noopener noreferrer">
           咨询企业落地
           <ArrowUpRight size={16} />
         </a>
@@ -834,6 +836,10 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
   const [plainKey, setPlainKey] = useState('');
   const [loading, setLoading] = useState(true);
   const [keyLoading, setKeyLoading] = useState(false);
+  const [keyError, setKeyError] = useState(false);
+  const [ordersState, setOrdersState] = useState('loading');
+  const [ordersRevision, setOrdersRevision] = useState(0);
+  const handledPlan = useRef('');
   const [actionLoading, setActionLoading] = useState('');
   const [commercial, setCommercial] = useState(null);
   const [commercialCatalog, setCommercialCatalog] = useState(null);
@@ -887,8 +893,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
     let cancelled = false;
     const controller = new AbortController();
     const requestOptions = { signal: controller.signal, timeoutMs: 20_000 };
-    async function load() {
-      setLoading(true);
+    async function loadConfig() {
       setError('');
       let nextConfig = FALLBACK_CONFIG;
       try {
@@ -913,43 +918,50 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
           const keyData = await api.getRelayKey(requestOptions);
           if (!cancelled) setRelayKey(keyData.key || null);
         } catch {
-          if (!cancelled) setRelayKey(null);
+          if (!cancelled) setKeyError(true);
         } finally {
           if (!cancelled) setKeyLoading(false);
         }
       }
-      const [commercialResult, catalogResult, ordersResult] = await Promise.allSettled([
-        api.getRelayCommercial(requestOptions),
-        api.getCommercialCatalog(requestOptions),
-        api.getCommercialOrders('', requestOptions),
-      ]);
-      if (cancelled) return;
-      setCommercial(commercialResult.status === 'fulfilled' ? commercialResult.value : null);
-      if (catalogResult.status === 'fulfilled') {
-        const catalogData = catalogResult.value;
-        setCommercialCatalog(catalogData);
-        const channels = Array.isArray(catalogData?.channels) ? catalogData.channels : [];
-        setPaymentChannel(channels[0]?.id || '');
-      } else {
-        setCommercialCatalog(null);
-      }
-      if (ordersResult.status === 'fulfilled') {
-        const orders = Array.isArray(ordersResult.value?.orders) ? ordersResult.value.orders : [];
-        setCommercialOrders(orders);
-        reconcileCommercialPaymentRequestIDs(paymentRequestIDs.current, orders);
-        setCheckoutOrder((current) => current || orders.find((order) => ['created', 'pending'].includes(order.status)) || null);
-      } else {
-        setCommercialOrders([]);
-        setError('订单状态读取失败，请关闭后重试。');
-      }
-      if (!cancelled) setLoading(false);
     }
-    load();
+    loadConfig();
+    Promise.allSettled([api.getRelayCommercial(requestOptions), api.getCommercialCatalog(requestOptions)])
+      .then(([entitlements, catalog]) => {
+        if (cancelled) return;
+        if (entitlements.status === 'fulfilled') setCommercial(entitlements.value);
+        if (catalog.status === 'fulfilled') {
+          setCommercialCatalog(catalog.value);
+          setPaymentChannel(catalog.value?.channels?.[0]?.id || '');
+        } else {
+          setError('套餐目录读取失败，请稍后重试。');
+        }
+        setLoading(false);
+      });
     return () => {
       cancelled = true;
       controller.abort();
     };
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setOrdersState('loading');
+    api.getCommercialOrders('', { signal, timeoutMs: 20_000 }).then(data => {
+      if (signal.aborted) return;
+      if (!Array.isArray(data?.orders)) throw new Error('Invalid order list');
+      const orders = data.orders;
+      setCommercialOrders(orders);
+      reconcileCommercialPaymentRequestIDs(paymentRequestIDs.current, orders);
+      setOrdersState('ready');
+      if (!initialPlanSlug && !ordersRevision) {
+        setCheckoutOrder(current => current || orders.find(order => ['created', 'pending', 'paid'].includes(order.status)) || null);
+      }
+    }).catch(() => {
+      if (!signal.aborted) setOrdersState('failed');
+    });
+    return () => controller.abort();
+  }, [ordersRevision]);
 
   // Public pricing links can carry a plan slug through the authenticated
   // workspace. Selecting it here keeps the user on the real payment flow
@@ -962,7 +974,9 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
   // pricing page to a package that is no longer sold.
   useEffect(() => {
     const requestedSlug = String(initialPlanSlug || '').trim();
-    if (!requestedSlug || !Array.isArray(commercialCatalog?.plans) || purchasePlan) return;
+    if (!requestedSlug || handledPlan.current === requestedSlug || !Array.isArray(commercialCatalog?.plans)) return;
+    handledPlan.current = requestedSlug;
+    if (purchasePlan) return;
     const availablePlans = planOffers
       ? salePlansForOffers(planOffers, commercialCatalog.plans, commercialCatalog.enabled === true)
       : commercialCatalog.plans;
@@ -981,10 +995,11 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
       return;
     }
     if (plan) setPurchasePlan(plan);
+    else setPlanChooserOpen(true);
   }, [commercialCatalog?.plans, commercialCatalog?.enabled, commercial?.summary, initialPlanSlug, purchasePlan, planOffers]);
 
   const snippet = useMemo(() => configSnippet(config, plainKey), [config, plainKey]);
-  const stateText = relayStateLabel(relayKey, config.self_service_enabled, keyLoading);
+  const stateText = keyError ? '读取失败' : relayStateLabel(relayKey, config.self_service_enabled, keyLoading);
   const stateClass = relayStateClass(relayKey, config.self_service_enabled);
 
   const copyText = async (key, text) => {
@@ -1128,6 +1143,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
     plan => Number(plan?.duration_days || 30) === 30,
   );
   const paymentChannels = Array.isArray(commercialCatalog?.channels) ? commercialCatalog.channels : [];
+  const topupAvailable = paymentChannels.some(channel => channel.id === 'alipay_page');
   const checkoutPaymentLabel = paymentChannelLabel(paymentChannels, checkoutOrder?.channel);
   const activePackages = activeEntitlements(commercialSummary);
   const activeOfficialPlanTier = activeCommercialPlanTier(activePackages, salePlans);
@@ -1258,10 +1274,13 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
       const channels = Array.isArray(catalogData?.channels) ? catalogData.channels : [];
       setPaymentChannel((current) => channels.some((channel) => channel.id === current) ? current : (channels[0]?.id || ''));
     }
-    if (ordersResult.status === 'fulfilled') {
-      const orders = Array.isArray(ordersResult.value?.orders) ? ordersResult.value.orders : [];
+    if (ordersResult.status === 'fulfilled' && Array.isArray(ordersResult.value?.orders)) {
+      const orders = ordersResult.value.orders;
+      setOrdersState('ready');
       setCommercialOrders(orders);
       reconcileCommercialPaymentRequestIDs(paymentRequestIDs.current, orders);
+    } else if (!options.signal?.aborted) {
+      setOrdersState('failed');
     }
     if (commercialResult.status === 'fulfilled') {
       setUsageRevision((current) => current + 1);
@@ -1335,7 +1354,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
   };
 
   const confirmCommercialPurchase = async () => {
-    if (!purchasePlan || purchasePlan.catalogUnavailable || purchaseIsIncluded || !paymentChannel || purchaseSubmittingRef.current) return;
+    if (ordersState === 'loading' || !purchasePlan || purchasePlan.catalogUnavailable || purchaseIsIncluded || !paymentChannel || purchaseSubmittingRef.current) return;
     purchaseSubmittingRef.current = true;
     let paymentWindow = null;
     let popupBlocked = false;
@@ -1536,10 +1555,11 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
   };
 
   useEffect(() => {
-    if (!checkoutOrder?.order_no || !['created', 'pending', 'closed'].includes(checkoutOrder.status)) return undefined;
+    if (!checkoutOrder?.order_no || !['created', 'pending', 'paid', 'closed'].includes(checkoutOrder.status)) return undefined;
     let cancelled = false;
     let timer = null;
     let failures = 0;
+    let paidAttempts = 0;
     let shouldContinue = true;
     let closedAttemptsRemaining = checkoutOrder.status === 'closed' ? 3 : 0;
     let nextDelayMs = checkoutOrder.status === 'closed' ? 11_000 : 2500;
@@ -1560,7 +1580,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
           shouldContinue = closedAttemptsRemaining > 0;
           nextDelayMs = 11_000;
         } else {
-          shouldContinue = ['created', 'pending'].includes(data.order.status);
+          shouldContinue = ['created', 'pending', 'paid'].includes(data.order.status);
           nextDelayMs = 2500;
         }
         if (!shouldContinue) {
@@ -1578,7 +1598,9 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
           setPaymentPollError('支付状态暂时未更新，订单已保留，正在继续查询。');
         }
       } finally {
-        if (!cancelled && shouldContinue) timer = window.setTimeout(poll, nextDelayMs);
+        if (!cancelled && shouldContinue && checkoutOrder.status === 'paid' && ++paidAttempts >= 24) {
+          setPaymentPollError('支付已确认。到账可能需要几分钟，请稍后刷新状态。');
+        } else if (!cancelled && shouldContinue) timer = window.setTimeout(poll, nextDelayMs);
       }
     };
     poll();
@@ -1683,10 +1705,12 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
         </button>
       )}
       {checkoutOrder.status === 'paid' && (
-        <div className="relay-access-payment-success pending"><RotateCcw size={16} />支付已确认，正在发放套餐权益。</div>
+        <div className="relay-access-payment-success pending"><RotateCcw size={16} />{checkoutOrder.kind === 'credit_topup' ? '支付已确认，充值点数正在到账。' : '支付已确认，正在发放套餐权益。'}</div>
       )}
       {checkoutOrder.status === 'fulfilled' && !checkoutInOrderHistory && (
-        <div className="relay-access-payment-success"><BadgeCheck size={16} />支付成功，套餐已生效。用量数据可能延迟几分钟刷新。</div>
+        <div className="relay-access-payment-success"><BadgeCheck size={16} />{checkoutOrder.kind === 'credit_topup'
+          ? '支付成功，充值点数已入账。如有欠款会先抵扣欠款。'
+          : '支付成功，套餐已生效。用量数据可能延迟几分钟刷新。'}</div>
       )}
       {paymentPollError && <InlineFeedback tone="warning">{paymentPollError}</InlineFeedback>}
       <div className="relay-access-checkout-actions">
@@ -1736,8 +1760,8 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
           {error && <InlineFeedback tone="error">{error}</InlineFeedback>}
           {warning && <InlineFeedback tone="warning">{warning}</InlineFeedback>}
 
-          {!loading && <>
           <section className="relay-access-commerce">
+            {!loading && <>
             <div className="relay-access-section-head">
               <div>
                 <div className="relay-access-title">套餐概览</div>
@@ -1842,6 +1866,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
               )}
             </div>
 
+            </>}
             <div className="relay-access-billing-toolbar">
               <SlidingSegments value={commercialView}
                 className="relay-access-billing-tabs"
@@ -1913,11 +1938,13 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                     : purchaseIsUpgrade
                     ? `${formatPriceFen(purchasePlan.price_fen)}，支付成功后立即切换，旧套餐剩余时间不顺延；新套餐从支付时刻重新计算 ${Number(purchasePlan.duration_days || 30)} 天，额度按新套餐重置。`
                     : `${formatPriceFen(purchasePlan.price_fen)}，每期 ${Number(purchasePlan.duration_days || 30)} 天，不自动续费。${purchaseIncludesCloudWorker ? '已创建的云托管员工以单台机器自己的到期与数据保留截止为准：普通机器到期后通常保留 7 天，期间续费可恢复；存量机器的保留承诺保持不变。' : ''}`}</p>
+                  {ordersState === 'loading' && <p role="status">正在核对已有订单…</p>}
+                  {!paymentChannel && !purchasePlan.catalogUnavailable && <p role="status">暂无可用支付通道，请稍后重试。</p>}
                   {purchasePlan.catalogUnavailable && <p>此套餐暂未开放购买，开放后可在这里完成支付。</p>}
                 </div>
                 <div className="relay-access-purchase-confirm-actions">
                   <button type="button" className="secondary" onClick={returnFromPurchase} disabled={Boolean(paymentLoading)}>返回</button>
-                  <button type="button" onClick={confirmCommercialPurchase} disabled={Boolean(paymentLoading) || purchasePlan.catalogUnavailable || purchaseIsIncluded}>
+                  <button type="button" onClick={confirmCommercialPurchase} disabled={!paymentChannel || ordersState === 'loading' || Boolean(paymentLoading) || purchasePlan.catalogUnavailable || purchaseIsIncluded}>
                     <CreditCard size={15} />
                     {purchaseIsIncluded ? '已包含' : purchasePlan.catalogUnavailable ? '暂未开放购买' : paymentLoading === `create:${purchasePlan.id}` ? '正在打开…' : paymentChannel === 'alipay_page' ? '确认并前往支付宝' : '确认购买'}
                   </button>
@@ -1958,14 +1985,15 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
               </div>
             )}
 
-            {commercialView === 'plans' && (
+            {!loading && commercialView === 'plans' && (
               <div
                 id="relay-access-entitlements-panel"
                 className="relay-access-billing-panel"
                 role="tabpanel"
                 aria-labelledby="relay-access-entitlements-tab"
               >
-                <CreditTopupForm config={commercialCatalog?.credit_topup} disabled={Boolean(paymentLoading)} onSelect={plan => {
+                {commercialCatalog?.credit_topup?.enabled && !topupAvailable && <p>支付宝充值通道暂不可用。</p>}
+                <CreditTopupForm config={commercialCatalog?.credit_topup} disabled={!topupAvailable || Boolean(paymentLoading)} onSelect={plan => {
                   setPaymentChannel('alipay_page');
                   purchaseFromChooserRef.current = false;
                   setCheckoutOrder(null);
@@ -2051,6 +2079,12 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                 role="tabpanel"
                 aria-labelledby="relay-access-orders-tab"
               >
+                {ordersState === 'loading' && <p role="status">正在读取订单…</p>}
+                {ordersState === 'failed' && <div role="alert" className="relay-access-order-empty">
+                  <strong>订单状态读取失败</strong>
+                  {commercialOrders.length > 0 && <span>下方保留了上次读取的订单，状态可能有变。</span>}
+                  <button type="button" onClick={() => setOrdersRevision(value => value + 1)}>重新读取订单</button>
+                </div>}
                 {visibleOrders.length > 0 ? (
                   <div className="relay-access-order-list">
                     {visibleOrders.map((listedOrder) => {
@@ -2105,7 +2139,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                       );
                     })}
                   </div>
-                ) : (
+                ) : ordersState === 'ready' && (
                   <div className="relay-access-order-empty">
                     <strong>{commercialOrders.length > 0 ? '没有符合条件的订单' : '暂无订单记录'}</strong>
                     <span>{commercialOrders.length > 0 ? '可以切换其他状态查看。' : '购买套餐后，订单会显示在这里。'}</span>
@@ -2120,6 +2154,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
             )}
           </section>
 
+          {!loading && <>
           <div className="relay-access-developer-sections">
             <details className="relay-access-tool-disclosure relay-access-key-disclosure" open>
               <summary>
@@ -2151,7 +2186,8 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                   <div className="oc-settings-secondary" role="status" aria-live="polite">正在读取你的 Key…</div>
                 )}
 
-                {config.self_service_enabled && !keyLoading && !relayKey && (
+                {keyError && <InlineFeedback tone="warning">暂时无法读取 API Key，请稍后重新打开。</InlineFeedback>}
+                {config.self_service_enabled && !keyLoading && !keyError && !relayKey && (
                   <div className="relay-access-empty-key">
                     <KeyRound size={18} />
                     <div>
@@ -2391,7 +2427,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                   aria-labelledby="relay-access-team-plan-tab"
                 >
                   {typeof teamPlanContent === 'function'
-                    ? teamPlanContent({ onSelectPlan: selectCommercialPlan, catalogPlans, catalogEnabled: commercialCatalog?.enabled === true })
+                    ? teamPlanContent({ onSelectPlan: selectCommercialPlan, catalogPlans, catalogEnabled: commercialCatalog?.enabled === true, paymentChannel })
                     : teamPlanContent}
                 </div>
               ) : (
@@ -2401,7 +2437,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                   aria-labelledby="relay-access-enterprise-plan-tab"
                 >
                   {typeof enterprisePlanContent === 'function'
-                    ? enterprisePlanContent({ onSelectPlan: selectCommercialPlan, catalogPlans, catalogEnabled: commercialCatalog?.enabled === true })
+                    ? enterprisePlanContent({ onSelectPlan: selectCommercialPlan, catalogPlans, catalogEnabled: commercialCatalog?.enabled === true, paymentChannel })
                     : enterprisePlanContent || <EnterprisePlanCard />}
                 </div>
               )}

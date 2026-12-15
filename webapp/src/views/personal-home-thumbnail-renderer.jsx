@@ -13,6 +13,9 @@ const htmlLimit = 512 * 1024;
 const textLimit = 8192;
 const maxInflatedOfficeBytes = 32 * 1024 * 1024;
 const lanes = {
+  // Keep at most four downloads and their pending buffers (4 × 8 MiB)
+  // alive, while expensive DOM rendering still runs one preview at a time.
+  download: { limit: 4, active: 0, pending: [] },
   document: { limit: 2, active: 0, pending: [] },
   markup: { limit: 1, active: 0, pending: [] },
   video: { limit: 1, active: 0, pending: [] },
@@ -31,12 +34,28 @@ function runPending(lane) {
   }
 }
 
-export function queueFileThumbnail(descriptor, signal) {
-  const lane = descriptor.isVideo ? lanes.video
-    : (descriptor.isHtml || descriptor.isMarkdown || descriptor.isOffice) ? lanes.markup : lanes.document;
+function enqueue(lane, signal, job) {
   return new Promise((resolve, reject) => {
-    lane.pending.push({ job: deadline => renderFileThumbnail(descriptor, deadline), signal, resolve, reject });
+    lane.pending.push({ job, signal, resolve, reject });
     runPending(lane);
+  });
+}
+
+export function queueFileThumbnail(descriptor, signal) {
+  const auth = getAuthRevision();
+  if (descriptor.isVideo) {
+    return enqueue(lanes.video, signal, async deadline => {
+      const { fetchableMediaURL } = await import('../widgets/chat-message');
+      return auth === getAuthRevision() ? captureVideo(fetchableMediaURL(descriptor.url), deadline) : null;
+    });
+  }
+  const lane = (descriptor.isHtml || descriptor.isMarkdown || descriptor.isOffice) ? lanes.markup : lanes.document;
+  return enqueue(lanes.download, signal, async deadline => {
+    if (auth !== getAuthRevision()) return null;
+    const bytes = await downloadThumbnailSource(descriptor, deadline, auth);
+    if (!bytes || auth !== getAuthRevision()) return null;
+    return enqueue(lane, signal, drawSignal =>
+      auth === getAuthRevision() ? renderFileThumbnail(descriptor, bytes, drawSignal) : null);
   });
 }
 
@@ -351,12 +370,10 @@ function captureText(text) {
   return encode(canvas);
 }
 
-async function renderFileThumbnail(descriptor, signal) {
-  const auth = getAuthRevision();
+async function downloadThumbnailSource(descriptor, signal, auth) {
   const { fetchableMediaURL } = await import('../widgets/chat-message');
-  const { url, isHtml, isOffice, isPdf, isVideo, isMarkdown, spreadsheetKind, officeFamily } = descriptor;
+  const { url, isHtml, isOffice, isPdf, isMarkdown, spreadsheetKind } = descriptor;
   const source = fetchableMediaURL(url);
-  if (isVideo) return captureVideo(source, signal);
   const prefixOnly = !isHtml && !isOffice && !isPdf && spreadsheetKind !== 'xlsx';
   const limit = isHtml ? htmlLimit : prefixOnly ? textLimit : thumbnailFileLimit;
   if (!prefixOnly && descriptor.payload?.size > limit) return null;
@@ -366,6 +383,11 @@ async function renderFileThumbnail(descriptor, signal) {
   const bytes = buffered ? new Uint8Array(buffered) : await readBytes(source, limit, signal, prefixOnly);
   if (!bytes) return null;
   if (reusable && !buffered && !signal.aborted) rememberWorkbenchPreview(descriptor, bytes.buffer, auth);
+  return bytes;
+}
+
+async function renderFileThumbnail(descriptor, bytes, signal) {
+  const { isPdf, isOffice, isHtml, isMarkdown, spreadsheetKind, officeFamily } = descriptor;
   if (isPdf) return capturePdf(bytes, signal);
   if (isOffice) return captureOffice(bytes, officeFamily, signal);
   if (spreadsheetKind) return captureSheet(bytes, spreadsheetKind, signal);

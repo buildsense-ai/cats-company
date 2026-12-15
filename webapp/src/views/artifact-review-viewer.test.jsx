@@ -1,0 +1,194 @@
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import ArtifactReviewViewer from './artifact-review-viewer';
+import ArtifactAnnotationPermissions from '../widgets/artifact-annotation-permissions';
+import { api } from '../api';
+import { useAppReviewUnload } from '../utils/use-app-review-unload';
+
+vi.mock('../api', () => ({
+  api: {
+    getArtifactReviewAccess: vi.fn(), getArtifactAnnotationConversation: vi.fn(),
+    getArtifactAnnotationMembers: vi.fn(), changeArtifactAnnotationAccess: vi.fn(),
+    setArtifactAnnotationMode: vi.fn(), requestArtifactLaunch: vi.fn(), revokeArtifactOpenBinding: vi.fn(),
+    sendArtifactAnnotations: vi.fn(), uploadFile: vi.fn(),
+  },
+  getAuthRevision: () => 1,
+  resolveMediaURL: url => url,
+}));
+vi.mock('../gateway-annotations', async importOriginal => ({
+  ...(await importOriginal()),
+  normalizeArtifactOpenBinding: value => value,
+  artifactOpenBindingUsable: value => Boolean(value),
+  normalizeGatewayAnnotations: value => value,
+}));
+const app = { id: 'lesson', title: '课堂', viewerURL: 'https://artifact.catsco.cc/lesson/' };
+let container;
+let root;
+function defer() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+const button = text => [...document.querySelectorAll('button')].find(node => node.textContent === text);
+const click = node => act(async () => node.click());
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  api.getArtifactReviewAccess.mockResolvedValue({ status: 'owner' });
+  api.getArtifactAnnotationConversation.mockResolvedValue({ messages: [] });
+  api.revokeArtifactOpenBinding.mockResolvedValue({});
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.resetAllMocks();
+});
+
+test('ignores a pre-save permission read, including members, and still writes the reverse change', async () => {
+  const stale = defer();
+  api.getArtifactAnnotationMembers.mockResolvedValueOnce({ mode: 'approval', members: [] })
+    .mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ mode: 'open', members: [] })
+    .mockResolvedValueOnce({ mode: 'approval', members: [] });
+  api.setArtifactAnnotationMode.mockResolvedValue({});
+  await act(async () => root.render(<ArtifactAnnotationPermissions app={app} onClose={() => {}} />));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  await click(button('无需审批'));
+  await act(async () => stale.resolve({ mode: 'approval', members: [{ name: 'old', status: 'pending', viewer_uid: 77 }] }));
+  expect(button('无需审批').getAttribute('aria-pressed')).toBe('true');
+  expect(document.body.textContent).not.toContain('old');
+  expect(button('复制批注链接').disabled).toBe(false);
+  await click(button('需要审批'));
+  expect(api.setArtifactAnnotationMode.mock.calls).toEqual([['lesson', 'open'], ['lesson', 'approval']]);
+});
+
+test('joins a slow permission write across dialog close and reopen without stale copy actions', async () => {
+  const write = defer();
+  const lookup = defer();
+  api.getArtifactAnnotationMembers.mockReturnValueOnce(lookup.promise).mockResolvedValue({ mode: 'approval', members: [] });
+  api.setArtifactAnnotationMode.mockReturnValueOnce(write.promise);
+  await act(async () => root.render(<ArtifactReviewViewer app={app} />));
+  await click(button('批注权限'));
+  expect(button('复制链接').disabled).toBe(true);
+  await act(async () => lookup.resolve({ mode: 'open', members: [] }));
+  await click(button('需要审批'));
+  await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await click(button('批注权限'));
+  expect(button('需要审批').disabled).toBe(true);
+  expect(button('复制链接').disabled).toBe(true);
+  await act(async () => write.resolve({ mode: 'approval' }));
+  expect(button('需要审批').getAttribute('aria-pressed')).toBe('true');
+  expect(api.setArtifactAnnotationMode).toHaveBeenCalledTimes(1);
+});
+
+test('allows closing a pending review application without submitting the request twice', async () => {
+  const write = defer();
+  api.getArtifactReviewAccess.mockResolvedValue({ status: 'none' });
+  api.changeArtifactAnnotationAccess.mockReturnValueOnce(write.promise);
+  await act(async () => root.render(<ArtifactReviewViewer app={app} />));
+  await click(button('申请批注'));
+  await click(button('提交申请'));
+  await click(button('关闭'));
+  await click(button('申请提交中…'));
+  expect(button('正在提交…').disabled).toBe(true);
+  await act(async () => write.resolve({ status: 'pending' }));
+  expect(api.changeArtifactAnnotationAccess).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain('待审批');
+});
+
+test('accepts 6.8s conversation reads and retains the reply across a polling error', async () => {
+  vi.useFakeTimers();
+  api.getArtifactAnnotationConversation.mockImplementation(() => new Promise(resolve =>
+    setTimeout(() => resolve({ messages: [{ from_agent: true, id: 5, content: '已经完成' }] }), 6800)));
+  await act(async () => root.render(<ArtifactReviewViewer app={app} />));
+  await click(button('批注记录'));
+  const count = api.getArtifactAnnotationConversation.mock.calls.length;
+  await act(async () => vi.advanceTimersByTimeAsync(6100));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(api.getArtifactAnnotationConversation).toHaveBeenCalledTimes(count);
+  await act(async () => vi.advanceTimersByTimeAsync(701));
+  expect(container.textContent).toContain('已经完成');
+  api.getArtifactAnnotationConversation.mockRejectedValueOnce(new Error('timeout'));
+  await act(async () => vi.advanceTimersByTimeAsync(6100));
+  expect(button('重试读取批注记录')).toBeTruthy();
+  expect(container.textContent).toContain('已经完成');
+});
+
+test('the composer yields its area only while targeting and keeps the same draft on selection and Escape', async () => {
+  const origin = new URL(app.viewerURL).origin;
+  const open = { open_ref: 'abc', app_id: app.id, app_origin: origin, agent_uid: 42, topic_id: 'review' };
+  api.requestArtifactLaunch.mockResolvedValue({ open_binding: open });
+  const sessions = new Map([[app.id, { drafts: [], input: '保留要求', pending: 0 }]]);
+  await act(async () => root.render(<ArtifactReviewViewer app={app} reviewDrafts={sessions} />));
+  const body = container.querySelector('.cc-app-review-body');
+  const dock = body.querySelector('.cc-app-review-dock');
+  const source = body.querySelector('iframe').contentWindow;
+  const posted = vi.spyOn(source, 'postMessage').mockImplementation(() => {});
+  await click(container.querySelector('[aria-label="批注应用"]'));
+  const [{ session_id, request_id, contract_version }] = posted.mock.calls[0];
+  const emit = (type, extra = {}) => act(async () => window.dispatchEvent(new MessageEvent('message', {
+    origin, source, data: { type: 'catsco.gateway.annotation.' + type + '.v1', session_id, contract_version,
+      page: { path: '/lesson/' }, ...extra },
+  })));
+  await emit('ready', { request_id, capabilities: ['region', 'element'] });
+  expect(body.hasAttribute('data-selecting')).toBe(true);
+  await emit('target', { selection: { id: 'target', kind: 'region', label: '日期', target: {
+    rect: { x: 0.3, y: 0.4, width: 0.5, height: 0.5 }, coordinate_space: 'viewport',
+    viewport: { width: 1000, height: 800, scroll_x: 0, scroll_y: 0 },
+  } } });
+  expect(body.hasAttribute('data-selecting')).toBe(false);
+  await click(document.querySelector('[aria-label="取消批注"]'));
+  expect(body.hasAttribute('data-selecting')).toBe(true);
+  await emit('mode', { mode: 'off' });
+  expect(body.hasAttribute('data-selecting')).toBe(false);
+  expect(body.querySelector('.cc-app-review-dock')).toBe(dock);
+  expect(dock.querySelector('textarea').value).toBe('保留要求');
+  posted.mockRestore();
+});
+
+test('warns before reload for unsent app work even after leaving the viewer, scoped to the current account', async () => {
+  function Shell({ sessions }) {
+    useAppReviewUnload(sessions);
+    return null;
+  }
+  const sessions = new Map();
+  const warned = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  await act(async () => root.render(<Shell sessions={sessions} />));
+  sessions.set('sent', { drafts: [], input: '  ', pending: 9 });
+  expect(warned()).toBe(false);
+  sessions.set('second', { comment: '修改日期' });
+  expect(warned()).toBe(true);
+  sessions.set('second', { drafts: [{ body: '修改日期' }] });
+  expect(warned()).toBe(true);
+  sessions.set('second', { input: '其他要求' });
+  expect(warned()).toBe(true);
+  await act(async () => root.render(<Shell sessions={new Map()} />));
+  expect(warned()).toBe(false);
+});
+
+test('retries only the unconfirmed draft, preserving its number, common instruction and message ID', async () => {
+  const origin = 'https://artifact.catsco.cc';
+  const open = { open_ref: 'abc', app_id: app.id, app_origin: origin, agent_uid: 42, topic_id: 'review' };
+  api.requestArtifactLaunch.mockResolvedValue({ open_binding: open });
+  api.sendArtifactAnnotations.mockResolvedValueOnce({ id: 6 })
+    .mockRejectedValueOnce(new Error('发送失败')).mockResolvedValueOnce({ id: 7 });
+  const drafts = [1, 2].map(number => ({ number, id: String(number), body: '位置' + number,
+    selection: { id: String(number), agentUid: 42, topicId: 'review', origin } }));
+  const session = { drafts, input: '一起改', pending: 0 };
+  await act(async () => root.render(<ArtifactReviewViewer app={app} reviewDrafts={new Map([[app.id, session]])} />));
+  const send = container.querySelector('[aria-label="发送批注"]');
+  await click(send);
+  expect(container.textContent).toContain('已发 1 条，还有 1 条未发');
+  expect(container.textContent).toContain('批注 2');
+  expect(session.input).toBe('一起改');
+  await click(button('重试'));
+  const sent = api.sendArtifactAnnotations.mock.calls.map(([body]) => body);
+  expect(sent.map(body => body.gateway_annotations.annotations[0].id)).toEqual(['1', '2', '2']);
+  expect(sent.every(body => body.content.includes('一起改'))).toBe(true);
+  expect(sent[2].client_msg_id).toBe(sent[1].client_msg_id);
+  expect(session.drafts).toEqual([]);
+  expect(session.input).toBe('');
+});

@@ -3,6 +3,18 @@
  * surface can evolve without coupling it to sidebar and dialog work.
  */
 
+.cc-skip-main {
+  position: fixed;
+  inset: 8px auto auto 8px;
+  z-index: 1000;
+  transform: translateY(-160%);
+  padding: 8px 12px;
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-bg);
+  color: var(--cc-text);
+}
+.cc-skip-main:focus { transform: none; }
+
 .v3-local-assistant-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -891,9 +903,6 @@
   color: var(--cc-muted);
 }
 
-.v3-message-workspace.has-preview > .v3-chat-column .v3-shell-actions > :is(.v3-cloud-action, .v3-desktop-action) {
-  display: none;
-}
 
 .v3-local-assistant-status:focus-visible,
 .v3-action-btn:focus-visible {
@@ -927,21 +936,22 @@
 
   @container catsco-chat-column (max-width: 820px) {
     .v3-local-assistant-bar {
-      grid-template-columns: minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(max-content, 1fr);
+      gap: 6px;
     }
-
-    .v3-local-assistant-bar > :is(.v3-model-select, .v3-shell-actions) {
-      display: none;
-    }
-
     .v3-local-assistant-bar > :is(.v3-shell-title, .v3-shell-title-input) {
-      grid-column: 1;
-      justify-self: stretch;
-      width: 100%;
       max-width: 100%;
       min-width: 0;
       box-sizing: border-box;
-      text-align: center;
+    }
+    .v3-local-assistant-bar > .v3-shell-actions { gap: 2px; }
+    .v3-model-menu { max-width: min(410px, calc(100cqw - 24px)); }
+  }
+  @container catsco-chat-column (max-width: 490px) {
+    .v3-local-assistant-bar { grid-template-columns: minmax(0, 1fr) auto; padding: 6px 10px; }
+    .v3-local-assistant-bar > :is(.v3-shell-title, .v3-shell-title-input) {
+      grid-column: 1 / -1;
+      grid-row: 1;
     }
   }
 }

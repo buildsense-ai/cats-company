@@ -5,6 +5,8 @@ import { Simulate } from 'react-dom/test-utils';
 vi.mock('../api', () => ({
   api: {
     redeemBotInviteCode: vi.fn(),
+    getUserReferrals: vi.fn(),
+    getModelCreditAccount: vi.fn(),
     redeemRelayInvite: vi.fn(),
   },
 }));
@@ -60,6 +62,23 @@ describe('WorkspaceOnboardingCard', () => {
       await flushPromises();
     });
   }
+
+  it('checks invited trial status, retries without another redemption and opens the tour', async () => {
+    const onDismiss = vi.fn();
+    localStorage.setItem(workspaceOnboardingStorageKey(42), 'referred');
+    api.getUserReferrals.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ trial: { expires_at: new Date(Date.now() + 900_000).toISOString() } });
+    api.getModelCreditAccount.mockResolvedValueOnce({ spendable_units: 321_000_000 });
+    await mount({ onDismiss });
+    expect(buttonWithText('兑换套餐邀请码')).toBeUndefined();
+    await act(async () => buttonWithText('重新查询').click());
+    expect(document.body.textContent).toContain('好友邀请试用已生效');
+    expect(document.body.textContent).toContain('321 积分');
+    expect(buttonWithText('查看套餐')).toBeUndefined();
+    await act(async () => buttonWithText('开始功能引导').click());
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(api.redeemRelayInvite).not.toHaveBeenCalled();
+  });
 
   it('shows for an eligible new account and remembers dismissal', async () => {
     await mount();

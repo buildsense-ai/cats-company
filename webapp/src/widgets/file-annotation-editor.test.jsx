@@ -48,7 +48,7 @@ describe('FileAnnotationEditor', () => {
   let root;
   let contentRef;
 
-  function mount({ kind = 'image', api = makeApi(), onSent = vi.fn(), onModeChange = vi.fn(), file = FILE, source = SOURCE } = {}) {
+  function mount({ kind = 'image', onDraftSummaryChange, api = makeApi(), onSent = vi.fn(), onModeChange = vi.fn(), file = FILE, source = SOURCE } = {}) {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -56,7 +56,7 @@ describe('FileAnnotationEditor', () => {
     act(() => {
       root.render(
         <FileAnnotationEditor file={file} kind={kind} contentRef={contentRef} source={source}
-          onSent={onSent} api={api} onModeChange={onModeChange} />,
+          onSent={onSent} api={api} onModeChange={onModeChange} onDraftSummaryChange={onDraftSummaryChange} />,
       );
     });
     return { api, onSent, onModeChange };
@@ -205,6 +205,30 @@ describe('FileAnnotationEditor', () => {
     expect(api.uploadImage).toHaveBeenCalledTimes(4);
     expect(container.querySelectorAll('.file-annotation-draft')).toHaveLength(0);
     expect(onSent).toHaveBeenCalledWith({ seq_id: 7 }, 'p2p_7_9');
+  });
+
+  it('attaches the batch note to each independent comment, including on a partial retry', async () => {
+    let summary;
+    const { api } = mount({ onDraftSummaryChange: value => { summary = value; } });
+    imageSurface();
+    for (const text of ['第一条', '第二条']) {
+      await startRegion();
+      dragRegion();
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => typeInto(container.querySelector('textarea'), text));
+      await act(async () => button('添加批注').click());
+    }
+    await act(async () => summary.setSupplement('只作预览'));
+    api.sendFileAnnotations.mockResolvedValueOnce({ seq_id: 1 }).mockRejectedValueOnce(new Error('503'));
+    await act(async () => summary.onSend());
+    expect(summary.supplement).toBe('只作预览');
+    expect(summary.entries).toHaveLength(1);
+    await act(async () => summary.onSend());
+    const sent = api.sendFileAnnotations.mock.calls.map(([request]) => request);
+    expect(sent.map(request => request.file_annotations.annotations[0].body))
+      .toEqual(['第一条', '第二条', '第二条'].map(text => text + '\n\n本批补充说明：只作预览'));
+    expect(sent[2].client_msg_id).toBe(sent[1].client_msg_id);
+    expect(sent[2].content_blocks[0].text).toContain('只作预览');
   });
 
   it('keeps unsent drafts and stable client id when a send fails mid-batch', async () => {

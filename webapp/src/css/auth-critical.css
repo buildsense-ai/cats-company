@@ -105,7 +105,7 @@
   --cc-text: #1f1f1f;
   --cc-text-secondary: #454549;
   --cc-muted: #747479;
-  --cc-placeholder: color-mix(in srgb, var(--cc-text) 46%, transparent);
+  --cc-placeholder: color-mix(in srgb, var(--cc-text) 68%, transparent);
   --cc-accent: #29bc95;
   --cc-accent-hover: #219f7e;
   --cc-accent-soft: rgba(41, 188, 149, 0.16);
@@ -322,6 +322,7 @@ select:disabled {
 }
 
 .oc-auth-card {
+  margin-block: auto;
   position: relative;
   z-index: 1;
   width: min(420px, 100%);
@@ -389,7 +390,7 @@ select:disabled {
 
 .oc-auth-input:focus {
   outline: none !important;
-  border-color: var(--cc-border-strong);
+  border-color: var(--cc-focus-ring);
   box-shadow: none;
 }
 
@@ -402,11 +403,15 @@ select:disabled {
   border: 1px solid transparent;
   border-radius: var(--cc-radius-md);
   background: var(--cc-accent);
-  color: white;
+  color: #061c16;
   font-size: 14px;
   font-weight: 600;
   box-shadow: none;
   transform: none;
+}
+
+html[data-theme="liquid"] .oc-auth-btn {
+  color: white;
 }
 
 .oc-auth-btn:hover:not(:disabled) {
@@ -714,6 +719,14 @@ html[data-theme="liquid"][data-liquid-variant="green"] :is(
   html[data-theme="liquid"][data-liquid-variant="green"] body::after {
     animation: none;
   }
+}
+
+html[data-theme="liquid"][data-liquid-variant="green"] .oc-auth-card .oc-auth-btn {
+  background: #087156 !important;
+}
+
+html[data-theme="liquid"][data-liquid-variant="green"] .oc-auth-card .oc-auth-btn:hover:not(:disabled) {
+  background: #09634d !important;
 }
 
 /* Source: src/css/auth-critical-additions.css */

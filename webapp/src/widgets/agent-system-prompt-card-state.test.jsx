@@ -60,6 +60,21 @@ describe('assistant settings revisions and validation', () => {
     expect(document.querySelector('.cc-inline-feedback-warning').textContent).toContain('草稿已保留');
   }
 
+  it('releases a saved editor before status arrives and ignores older acknowledgements', async () => {
+    let finish;
+    api.getBotDefinitionPrompt.mockResolvedValue(definition(6, '原稿'));
+    api.updateBotDefinitionPrompt.mockResolvedValue(definition(7, '新稿'));
+    await renderCard();
+    await open();
+    await act(async () => Simulate.change(description(), { target: { value: '新稿' } }));
+    api.getAgentPrompt.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await submit();
+    expect(document.querySelector('.cc-agent-prompt-editor-dialog')).toBeNull();
+    await act(async () => finish({ application: { status: 'applied', desired_revision: 6, applied_revision: 6 } }));
+    expect(container.textContent).toContain('等待 Agent 应用');
+    expect(container.textContent).not.toContain('已生效');
+  });
+
   it('keeps polling across an unchanged and a failed read, then stops when the agent applies the settings', async () => {
     vi.useFakeTimers();
     const pending = { application: { status: 'pending' } };

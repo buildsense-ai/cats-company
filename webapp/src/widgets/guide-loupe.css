@@ -102,6 +102,9 @@ html[data-theme="dark"], html[data-theme="liquid"][data-liquid-variant="green"] 
 :is([role="dialog"]:has(.cc-guide-bubble) :is(header, .oc-modal-header) button:is([aria-label="关闭"], [aria-label="关闭设备选择"]),
     .cc-app-focus:has(.cc-app-dock-tip) .v3-file-preview-actions button[aria-label="关闭预览"]) {
   width: auto;
+  flex: 0 0 auto;
+  min-width: max-content;
+  white-space: nowrap;
   padding-inline: 8px;
   font-size: 13px;
   & > svg { display: none; }

@@ -77,6 +77,7 @@ describe('AgentStoreModal', () => {
 
   beforeEach(() => {
     global.IS_REACT_ACT_ENVIRONMENT = true;
+    window.dispatchEvent(new Event('cc:auth-changed'));
     api.createBot.mockReset().mockResolvedValue({ uid: 91 });
     api.createCloudWorker.mockReset().mockResolvedValue({ uid: 92, tenant_name: 'tenant-new' });
     api.getAgents.mockReset().mockResolvedValue({ agents: [] });
@@ -146,6 +147,57 @@ describe('AgentStoreModal', () => {
     document.body.querySelectorAll('.cc-agent-skill-detail-overlay').forEach((node) => node.remove());
     document.body.querySelectorAll('.cc-agent-prompt-editor-overlay').forEach((node) => node.remove());
     container.remove();
+  });
+
+  test('renders owners without waiting for friends and avoids a false empty state after partial failure', async () => {
+    let fail;
+    api.getMyBots.mockResolvedValue({ bots: [{ uid: 47, display_name: '已创建助手', relation: 'owner' }] });
+    api.getFriends.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    await act(async () => root.render(<AgentStoreModal onClose={vi.fn()} user={{ uid: 7 }} />));
+    expect(container.textContent).toContain('已创建助手');
+    await act(async () => fail(new Error('offline')));
+    expect(container.textContent).toContain('部分助手列表读取失败');
+    expect(container.textContent).not.toContain('还没有 AI 助手');
+  });
+
+  test('restores an interrupted creation draft and clears it after success', async () => {
+    const mount = async () => {
+      await act(async () => root.render(<AgentStoreModal onClose={vi.fn()} user={{ uid: 7 }} />));
+      await act(async () => Simulate.click(container.querySelector('[aria-label="创建新助手"]')));
+    };
+    const name = () => container.querySelector('.cc-agent-basic-card input');
+    await mount();
+    await act(async () => Simulate.change(name(), { target: { value: '新草稿' } }));
+    await act(async () => Simulate.click(container.querySelector('.cc-dialog-close')));
+    await act(async () => root.render(null));
+    await mount();
+    expect(name().value).toBe('新草稿');
+    await act(async () => Simulate.submit(container.querySelector('.cc-agent-create-form')));
+    await act(async () => root.render(null));
+    await mount();
+    expect(name().value).toBe('');
+  });
+
+  test('retains cloud provisioning across reopening and does not submit twice', async () => {
+    let finish;
+    api.getMyBots.mockResolvedValue({ bots: [] });
+    api.createCloudWorker.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const mount = async () => {
+      await act(async () => root.render(<AgentStoreModal onClose={vi.fn()} user={{ uid: 7 }} />));
+      await act(async () => Simulate.click(container.querySelector('[aria-label="创建新助手"]')));
+      await selectManagedHosting();
+    };
+    await mount();
+    await act(async () => Simulate.change(container.querySelector('.cc-cloud-create-card input'), { target: { value: '待创建' } }));
+    await act(async () => Simulate.click(container.querySelector('.cc-cloud-create-submit')));
+    await act(async () => root.render(null));
+    await mount();
+    expect(container.querySelector('.cc-cloud-create-submit').disabled).toBe(true);
+    expect(container.querySelector('.cc-cloud-create-card input').value).toBe('待创建');
+    await act(async () => Simulate.click(container.querySelector('.cc-cloud-create-submit')));
+    expect(api.createCloudWorker).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ uid: 92, tenant_name: 'new' }));
+    expect(container.querySelector('.cc-cloud-create-card input').value).toBe('');
   });
 
   test('includes friend assistants, deduplicates owners, filters relations and limits management actions', async () => {
@@ -283,6 +335,23 @@ describe('AgentStoreModal', () => {
     else if (route === 'artifacts') expect(onOpenCloudArtifacts).toHaveBeenCalledTimes(1);
     else expect(onClose).toHaveBeenCalledTimes(1);
     expect(api.updateBot).not.toHaveBeenCalled();
+  });
+
+  test('retains failed visibility feedback when the manager closes during the update', async () => {
+    const openAccess = async () => {
+      await renderOwnedManagement();
+      const trigger = [...container.querySelectorAll('.cc-agent-manage-section-trigger')].find(button => button.textContent.includes('使用与协作'));
+      await act(async () => Simulate.click(trigger));
+    };
+    let fail;
+    api.setBotVisibility.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await openAccess();
+    await act(async () => Simulate.click(container.querySelector('[aria-label="允许被搜索"]')));
+    await act(async () => root.render(null));
+    await act(async () => fail(new Error('503')));
+    await openAccess();
+    expect(container.textContent).toContain('助手仍可被找到');
+    expect(container.querySelector('[aria-label="允许被搜索"]').getAttribute('aria-checked')).toBe('true');
   });
 
   test('updates visibility immediately without marking the form dirty', async () => {

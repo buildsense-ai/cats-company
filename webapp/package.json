@@ -44,6 +44,8 @@
     "prebuild": "node scripts/generate-auth-critical-css.mjs",
     "start": "vite",
     "test": "vitest run",
+    "test:ux": "node scripts/ux/run.mjs",
+    "review:ux": "node scripts/ux/review.mjs",
     "build": "vite build && node scripts/verify-webapp-build.mjs"
   }
 }

@@ -933,3 +933,11 @@ html[data-theme="liquid"][data-liquid-variant="green"] .v3-wpi-plan-count {
 html[data-theme="liquid"][data-liquid-variant="green"] .v3-wpi-plan-step.completed {
   color: rgba(211, 232, 225, 0.76);
 }
+
+html[data-theme="liquid"][data-liquid-variant="green"] .oc-auth-card .oc-auth-btn {
+  background: #087156 !important;
+}
+
+html[data-theme="liquid"][data-liquid-variant="green"] .oc-auth-card .oc-auth-btn:hover:not(:disabled) {
+  background: #09634d !important;
+}

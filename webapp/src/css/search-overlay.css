@@ -38,8 +38,8 @@
   justify-content: center;
   align-items: flex-start;
   padding: min(10vh, 80px) 24px 32px;
-  background: color-mix(in srgb, var(--cc-bg) 64%, transparent);
-  backdrop-filter: blur(6px);
+  /* Dim the transcript without rasterizing a full-window blur on first open. */
+  background: color-mix(in srgb, var(--cc-bg) 76%, transparent);
   overscroll-behavior: none;
 }
 
@@ -76,13 +76,22 @@
   border: 1px solid transparent;
   border-radius: 12px;
   background: var(--cc-control-surface);
-  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color 160ms ease, background-color 160ms ease;
 }
 
 .cc-global-search-field:focus-within {
   border-color: var(--cc-border-strong);
-  background: var(--cc-control-surface);
+  background: color-mix(in srgb, var(--cc-control-surface) 98%, white);
   box-shadow: none;
+}
+
+.cc-global-search-field:has(input:focus-visible) {
+  outline: 2px solid var(--cc-focus-ring);
+  outline-offset: -1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-global-search-field { transition: none; }
 }
 
 .cc-global-search-leading-icon {

@@ -52,7 +52,14 @@ function DevicePicker({ topicId, agentId, agentName, onOpen, embedded, userId, d
   const dialog = useRef(null);
   const titleId = useId();
   const listRef = useRef(null);
-  const guideIconRef = useRef(null);
+  const refreshRef = useRef(null);
+  const restoreAfterRefresh = useRef(false);
+  useEffect(() => {
+    if (!busy && restoreAfterRefresh.current) {
+      restoreAfterRefresh.current = false;
+      (listRef.current?.querySelector('input:checked:enabled') || refreshRef.current)?.focus({ preventScroll: true });
+    }
+  }, [busy]);
   const cloudLabelRef = useRef(null);
   const [guideAvailable, dismissGuide] = useFirstUseTip('task-device', userId);
 
@@ -172,7 +179,7 @@ function DevicePicker({ topicId, agentId, agentName, onOpen, embedded, userId, d
   const content = <>
     <div className="cc-device-selection-heading">
       <span>{snapshot?.agent_name || agentName || '本次任务'}可用的设备</span>
-      <button type="button" className="cc-device-refresh" disabled={busy} aria-label="刷新设备列表" title="刷新设备列表" onClick={() => void load()}><RefreshCw size={16} aria-hidden="true" /></button>
+      <button type="button" ref={refreshRef} className="cc-device-refresh" disabled={busy} aria-label="刷新设备列表" title="刷新设备列表" onClick={() => { restoreAfterRefresh.current = true; void load(); }}><RefreshCw size={16} aria-hidden="true" /></button>
     </div>
     {tourStep === 'connect' && <AnchoredGuideLoupe anchorRef={connectButtonRef} step="device-connect"
       description="想把这台电脑加进列表？从「连接本机」开始。"
@@ -183,20 +190,7 @@ function DevicePicker({ topicId, agentId, agentName, onOpen, embedded, userId, d
         : <div data-loading-content="">
           {snapshot?.status === 'choose_agent' && <p>尚未确定此任务的助手。</p>}
           {error && <p role="alert" className="cc-device-error">{error}</p>}
-          {showGuide && <div className="cc-device-intro" role="group" aria-label="功能引导">
-            <span ref={guideIconRef} className="cc-device-intro-icon" aria-hidden="true"><Laptop size={20} /></span>
-            <div className="cc-guide-bubble cc-device-intro-bubble" data-side="right" data-stop="device-choice">
-              <span id={`${titleId}-device-intro`}>{snapshot.devices?.length
-                ? '选一台电脑，助手就能帮你整理那里的文件。'
-                : '现在可用云端。想整理桌面时，点「连接本机」。'}</span>
-              <div className="cc-guide-bubble-actions"><button type="button" className="cc-guide-primary" onClick={() => {
-                listRef.current?.querySelector('input:checked:enabled')?.focus({ preventScroll: true });
-                dismissGuide();
-              }}>知道了</button></div>
-            </div>
-            <AnchoredGuideLoupe anchorRef={guideIconRef} step="device-choice" />
-          </div>}
-          <div ref={listRef} className="cc-device-list" role="group" aria-label="我的设备" aria-describedby={showGuide ? `${titleId}-device-intro` : undefined}>
+          <div ref={listRef} className="cc-device-list" role="group" aria-label="我的设备">
             {snapshot && snapshot.status !== 'choose_agent' && <label className="cc-device-option">
               <input type="radio" name={titleId} value="" checked={draft === ''}
                 disabled={busy} onChange={() => setDraft('')} />
@@ -221,6 +215,12 @@ function DevicePicker({ topicId, agentId, agentName, onOpen, embedded, userId, d
               </label>;
             })}
           </div>
+          {showGuide && <AnchoredGuideLoupe anchorRef={cloudLabelRef} step="device-choice"
+            description={snapshot.devices?.length ? '默认使用云端。要处理电脑上的文件，请选择对应的电脑。' : '现在可用云端。想整理桌面时，点「连接本机」。'}
+            onDismiss={() => {
+              listRef.current?.querySelector('input:checked:enabled')?.focus({ preventScroll: true });
+              dismissGuide();
+            }} />}
           {tourStep === 'environment' && snapshot && snapshot.status !== 'choose_agent' &&
             <AnchoredGuideLoupe anchorRef={cloudLabelRef} step="device-environment"
               description="用云端就能写文案、做 PPT，需要桌面文件时再选电脑。"

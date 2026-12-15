@@ -1,3 +1,4 @@
+import { enterpriseContactUrl } from './enterprise-contact';
 import React from 'react';
 import { ArrowUpRight, Check, Layers, Settings2, Users, Workflow, Sparkles, MessageSquare } from 'lucide-react';
 import './enterprise-services.css';
@@ -19,7 +20,7 @@ export default function EnterpriseReference() {
       <p>帮助一个团队或一个明确业务场景真正开始使用 AI 员工，从环境准备到首个场景上线。</p>
       <div className="enterprise-reference-purchase">
         <div className="enterprise-reference-price"><span>¥</span><strong>4,999</strong><small>/ 月起</small></div>
-        <a href="/contact?topic=enterprise&amp;service=business-start&amp;source=pricing">咨询企业落地<ArrowUpRight size={16} /></a>
+        <a href={enterpriseContactUrl()} target="_blank" rel="noopener noreferrer">咨询企业落地<ArrowUpRight size={16} /></a>
       </div>
     </div>
     <div className="enterprise-reference-visual">

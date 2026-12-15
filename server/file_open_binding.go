@@ -393,7 +393,7 @@ func (h *FileOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r *htt
 		}
 	}
 	validator := &ArtifactOpenBindingHandler{uploads: h.uploads}
-	blocks, err := validator.validatedScreenshotBlocks(r.Context(), claims.UID, request.ContentBlocks)
+	blocks, err := validator.validatedScreenshotBlocks(r.Context(), claims.UID, request.ContentBlocks, false)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "artifact_screenshots_invalid"})
 		return

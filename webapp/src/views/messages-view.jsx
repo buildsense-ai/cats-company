@@ -5,6 +5,7 @@ import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
 import { api, resolveMediaURL, wsSendMessage, wsSendTaskControl, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
 import t from '../i18n';
 import ChatMessage, { createCloudArtifactPreviewFile, downloadableMediaURL, FilePreviewPanel, hasWorkingSources, workingWikiInjections } from '../widgets/chat-message';
+import { TableReadingContext } from '../widgets/chat-markdown';
 import { clearMarkdownRenderCache } from '../widgets/markdown-utils';
 import { revealReplyExcerpt } from '../widgets/reply-excerpt';
 import WikiInjectionPanel from '../widgets/wiki-injection-panel';
@@ -18,7 +19,7 @@ import { attachmentFromContentBlock, attachmentIdentity, clearChatAttachmentDrag
 import ChatComposer from '../widgets/chat-composer';
 import AnnotationDraftCards from '../widgets/annotation-draft-cards';
 import PreviewComposerToolbar from '../widgets/preview-composer-toolbar';
-import ComposerQueue, { createComposerQueueStore } from '../widgets/composer-queue';
+import ComposerQueue, { ComposerRecovery, createComposerQueueStore } from '../widgets/composer-queue';
 import HistoryLoadingState from '../widgets/history-loading-state';
 import { ConversationForkNotice } from '../widgets/conversation-fork';
 import { canForkConversation, forkAnchorMessageId, forkComposerNotice, forkMidTurnChecker } from '../utils/conversation-fork';
@@ -31,10 +32,10 @@ import {
   countChangedOps,
 } from '../office/save.js';
 import {
-  performExplicitOfficeSync, performQuietOfficeSave, resolveLatestOfficeVersion,
+  localVersionStorageKey, officeVersionSource, performExplicitOfficeSync, performQuietOfficeSave, resolveLatestOfficeVersion,
   OFFICE_SYNC_NOTICE, OFFICE_VERSION_UNSUPPORTED_CODE,
 } from '../office/version-binding.js';
-import { latestNamedAttachment } from '../office/latest-attachment.js';
+import { boundOfficeAlternative } from '../office/latest-attachment.js';
 import ConfirmDialog from '../office/ui/ConfirmDialog.jsx';
 import {
   listPendingVersionDocuments, markVersionsSynced, pendingVersionAttachments,
@@ -102,7 +103,7 @@ import {
   artifactOpenBindingUsable,
 } from '../gateway-annotations';
 import { createGatewayWebMcpHost } from '../gateway-webmcp';
-import { screenshotFile, ownedScreenshotBlock, screenshotWarnings } from '../utils/gateway-annotation-screenshots';
+import { screenshotFile, ownedScreenshotBlock } from '../utils/gateway-annotation-screenshots';
 import { useShowThinkingPreference } from '../utils/show-thinking-preference';
 import { CONVERSATION_ACTIVITY_TIMEOUT, EXECUTION_LABELS, isConversationProcessMessage, isLiquidLight, mergeConversationTaskStatus, useLiquidConversation } from '../utils/liquid-conversation';
 import { IMAGE_UPLOAD_ACCEPT, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENT_SIZE_MB, formatUploadErrorMessage, inferAttachmentType, validateImageUpload } from '../utils/upload-rules';
@@ -764,6 +765,54 @@ export function canonicalizeStructuredMentionText(text, selections = []) {
 
 const SHORTEN_REPLY_REQUEST = '请把引用的这条回复写得简短一点，保留结论、关键依据和必要条件。';
 
+export function replayDraft(message) {
+  const blocks = contentBlocksFromMessage(message) || [];
+  const media = blocks.filter(block => ['image', 'file', 'audio', 'voice'].includes(block.type));
+  const attachments = media.map(attachmentFromContentBlock);
+  if (attachments.some(item => !item)) throw new Error('原消息的附件已不可用，请检查附件后再发送。');
+  const blockText = blocks.filter(block => block.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text).join('\n\n');
+  const legacy = typeof message?.content === 'string' ? message.content : '';
+  const text = blockText || (legacy === summarizeAttachments(attachments) ? '' : legacy);
+  const selections = [];
+  // Only targets recorded on the original message are eligible. Typing a
+  // literal @usr123 in a draft must not cause a new mention.
+  const targets = new Set([message.mentions, message.metadata?.mentions,
+    ...blocks.map(block => block.payload?.mentions)].filter(Array.isArray).flat());
+  for (const target of targets) {
+    if (target !== STRUCTURED_MENTION_ALL && !/^usr\d+$/u.test(target)) continue;
+    const token = structuredMentionToken({ target });
+    for (let start = text.indexOf(token); start !== -1; start = text.indexOf(token, start + token.length)) {
+      const selection = { target, start, end: start + token.length };
+      if (isStructuredMentionSelectionIntact(text, selection)) selections.push(selection);
+    }
+  }
+  return { text, attachments, selections };
+}
+
+const stopResultMessages = {
+  cancelled: '任务已停止。',
+  completed: '该轮任务已完成。',
+  failed: '该轮任务已失败。',
+};
+
+function resolveComposerStatus(status, connection, task) {
+  if (status?.source === 'queue' && status.after && task && task.run_id !== status.after
+    && !['running', 'waiting'].includes(task.state)) return null;
+  if (status?.source !== 'stop') return status;
+  if (task && (status.runId !== task.run_id || !sameUID(status.uid, task.source_uid))) return null;
+  const result = status.result || task?.state;
+  if (stopResultMessages[result]) {
+    return { tone: result === 'failed' ? 'error' : 'info', message: stopResultMessages[result] };
+  }
+  if (status.interrupted && connection !== 'disconnected') {
+    const canRetry = task && ['running', 'waiting'].includes(task.state)
+      && !(Date.parse(task.expires_at) <= Date.now());
+    return { tone: 'info', message: canRetry ? '尚未确认停止结果，可再次点击停止。' : '尚未确认停止结果。' };
+  }
+  return status;
+}
+
 function historyMessageID(message) {
   const id = Number(message?.seq_id || message?.id || 0);
   return Number.isFinite(id) && id > 0 ? id : 0;
@@ -776,6 +825,9 @@ function oldestHistoryMessageID(messages) {
   }
   return 0;
 }
+
+// Only retain reading positions for as long as the signed-in workspace.
+const readingByDraftStore = new WeakMap();
 
 function historyCacheKey(userID, topic) {
   return `${userID || 'anonymous'}:${topic}`;
@@ -1056,6 +1108,7 @@ export default function MessagesView({
 
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([]);
+  const [messagesTopic, setMessagesTopic] = useState(topic);
   const liveTrimBlockedRef = useRef(false);
   useEffect(() => {
     if (
@@ -1124,7 +1177,6 @@ export default function MessagesView({
     latestMessagesRef.current = messages;
   }, [messages]);
   const [pendingAttachments, setPendingAttachments] = useState([]);
-  const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
   const [typingPeerUid, setTypingPeerUid] = useState(null);
   const peerTyping = typingPeerUid !== null;
@@ -1190,7 +1242,6 @@ export default function MessagesView({
   const gatewayAnnotationContextRef = useRef(null);
   const gatewayAnnotationDraftsRef = useRef([]);
   const gatewayAnnotationPageRef = useRef(null);
-  const gatewayAnnotationConsumedRef = useRef(false);
   const gatewayAnnotationRecoveryRef = useRef(new Map());
   const gatewayAnnotationClientIDsRef = useRef(new Map());
   const inlineAnnotationCaptureRef = useRef(null);
@@ -1274,8 +1325,6 @@ export default function MessagesView({
       gatewayAnnotationReadyTimerRef.current = 0;
     }
   };
-  const annotationSnapshotContextRef = useRef(null);
-  const annotationSnapshotDraftsRef = useRef([]);
   const gatewayAnnotationHostRef = useRef(null);
   const gatewayWebMcpHostRef = useRef(null);
   const gatewayAnnotationPanelStateRef = useRef(null);
@@ -1314,8 +1363,32 @@ export default function MessagesView({
   const [historySourceNotice, setHistorySourceNotice] = useState('');
   const historyAroundRef = useRef(0);
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  const { anchors: readingAnchors, tables } = useMemo(() => {
+    const existing = readingByDraftStore.get(composerDraftStore);
+    if (existing) return existing;
+    const positions = { anchors: new Map(), tables: new Map() };
+    if (composerDraftStore) readingByDraftStore.set(composerDraftStore, positions);
+    return positions;
+  }, [composerDraftStore]);
+  const tableReading = useMemo(() => ({
+    positions: tables, key: historyCacheKey(user.uid, messagesTopic),
+  }), [tables, user.uid, messagesTopic]);
+  // Paint the newest rows of a cached conversation first. A saved reading
+  // position or an explicit jump needs its anchor in the very first render.
+  const deferredTopic = React.useDeferredValue(messagesTopic);
+  const openingAtBottom = deferredTopic !== messagesTopic && messagesTopic === topic
+    && messages.length > 24 && !messageLocationRequest && !readingAnchors.has(historyCacheKey(user.uid, topic));
+  const restoringReading = useRef(null);
+  const readingSnapshot = useRef(null);
+  const readingFrame = useRef(null);
+  const cancelReadingFrame = useCallback(() => {
+    if (readingFrame.current != null) cancelAnimationFrame(readingFrame.current);
+    readingFrame.current = null;
+  }, []);
+  const waitingTurn = useRef(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState(0);
   const [refreshingHistory, setRefreshingHistory] = useState(false);
+  const failedHistoryRef = useRef(null);
   const [historyError, setHistoryError] = useState('');
   const [olderHistoryError, setOlderHistoryError] = useState('');
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -1327,7 +1400,7 @@ export default function MessagesView({
     stopRequestRef.current = null;
   }, [topic]);
   const [liveWorkingKey, setLiveWorkingKey] = useState('');
-  const [attachmentStatus, setAttachmentStatus] = useState(null);
+  const [composerStatus, setAttachmentStatus] = useState(null);
   const [phoneUploadDialogOpen, setPhoneUploadDialogOpen] = useState(false);
   const [phoneUploadSession, setPhoneUploadSession] = useState(null);
   const [phoneUploadError, setPhoneUploadError] = useState('');
@@ -1341,12 +1414,22 @@ export default function MessagesView({
   const [availableAgents, setAvailableAgents] = useState([]);
   const [cloudWorkers, setCloudWorkers] = useState([]);
   const [cloudWorkerUpdateVisible, setCloudWorkerUpdateVisible] = useState(false);
-  const [isSendingMessage, setIsSendingMessage] = useState(false);
+  const sendingTopics = useRef(new Set());
+  const [, redrawSendState] = useState(0);
+  const isSendingMessage = sendingTopics.current.has(topic);
+  const setIsSendingMessage = useCallback(sending => {
+    if (sending) sendingTopics.current.add(topic);
+    else sendingTopics.current.delete(topic);
+    redrawSendState(value => value + 1);
+  }, [topic]);
+  const deliveries = useRef(new Map());
   const [awaitingAgentUid, setAwaitingAgentUid] = useState(0);
   const [localQueueStore] = useState(createComposerQueueStore);
   const queueStore = composerQueueStore || localQueueStore;
   const readQueue = useCallback(() => queueStore.read(topic), [queueStore, topic]);
   const composerQueue = useSyncExternalStore(queueStore.subscribe, readQueue);
+  const failedSends = useSyncExternalStore(queueStore.subscribe, queueStore.failures);
+  const failedSend = failedSends.find(row => row.topic === topic);
   const hasQueuedMessages = composerQueue.items.length > 0;
   const sendingQueuedMessage = composerQueue.items.some(item => item.status === 'sending');
   const [activeQuestionKey, setActiveQuestionKey] = useState('');
@@ -1389,7 +1472,7 @@ export default function MessagesView({
       if (summary?.task_status) setConversationTasks(current => pruneConversationTasks(mergeConversationTaskStatus(current, summary.task_status, topic)));
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [reconnectingConversation, topic]);
+  }, [reconnectingConversation, topic, conversationTaskExpiryRevision]);
   const conversationActivityTimers = useRef(new Map());
   const markConversationActivity = useCallback((uid, runId = '') => {
     const key = `${parseUid(uid)}${runId ? `:${runId}` : ''}`;
@@ -1602,7 +1685,25 @@ export default function MessagesView({
   const questionIndexLoadingRef = useRef(false);
   const questionIndexAbortControllerRef = useRef(null);
   const questionJumpAbortControllerRef = useRef(null);
-  const composerDraftStoreRef = useRef(null);
+  const normalDraftStore = useRef(null);
+  // Edit-resend uses a separate memory-backed store. The active conversation's
+  // normal draft remains durable even through a reload or cancelled edit.
+  const [editStores, setEditStores] = useState(() => new Map());
+  const editStore = editStores.get(topic);
+  const composerDraftStoreRef = editStore || normalDraftStore;
+  const recoveryStore = editStore?.recovery || queueStore;
+  const readRecovery = useCallback(() => recoveryStore.readRecovery(topic), [recoveryStore, topic]);
+  const recovery = useSyncExternalStore(recoveryStore.subscribe, readRecovery);
+  const isUploadingAttachment = Boolean(recovery.upload);
+  const closeEdit = useCallback(() => {
+    setEditStores(current => {
+      if (!current.has(topic)) return current;
+      const next = new Map(current);
+      next.delete(topic);
+      return next;
+    });
+    if (activeTopicRef.current === topic) setAttachmentStatus(null);
+  }, [topic]);
   const pendingAttachmentsRef = useRef([]);
   const previewWidthRef = useRef(previewWidth);
   const phoneUploadFileKeysRef = useRef(new Set());
@@ -1685,13 +1786,12 @@ export default function MessagesView({
     });
     return { ok: true };
   };
-  const sendInFlightRef = useRef(false);
   const conversationShareGenerateButtonRef = useRef(null);
   const conversationSharePreviewRef = useRef(null);
   const conversationSharePreviewCloseRef = useRef(null);
 
-  if (composerDraftStoreRef.current === null) {
-    composerDraftStoreRef.current = composerDraftStore || {
+  if (normalDraftStore.current === null) {
+    normalDraftStore.current = composerDraftStore || {
       inputDrafts: new Map(),
       structuredMentionDrafts: new Map(),
       attachmentDrafts: new Map(),
@@ -1699,7 +1799,7 @@ export default function MessagesView({
     };
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const syncDraftFromStore = ({ key } = {}) => {
       if (key !== undefined && key !== topic) return;
       if (activeTopicRef.current !== topic) return;
@@ -1723,7 +1823,7 @@ export default function MessagesView({
 
     syncDraftFromStore();
     return subscribeComposerDraftStore(composerDraftStoreRef.current, syncDraftFromStore);
-  }, [composerDraftStore, topic]);
+  }, [composerDraftStore, composerDraftStoreRef, topic]);
 
   if (artifactTopicRef.current !== topic) {
     artifactTopicRef.current = topic;
@@ -1815,7 +1915,7 @@ export default function MessagesView({
 
   const persistComposerDraftStore = useCallback(() => {
     persistComposerDraftStoreValue(composerDraftStoreRef.current);
-  }, []);
+  }, [composerDraftStoreRef]);
 
   const updateReplyDraft = useCallback((draftTopic, value) => {
     writeComposerReplyDraft(composerDraftStoreRef.current, draftTopic, value);
@@ -2382,7 +2482,7 @@ export default function MessagesView({
       throw new Error('应用未返回完整的视口和选区截图，请重试');
     }
     result.screenshots.forEach(screenshotFile);
-    return { screenshots: result.screenshots, warnings: screenshotWarnings(result.warnings) };
+    return { screenshots: result.screenshots, warnings: result.warnings };
   }, [assertInlineAnnotationCurrent]);
 
   const sendInlineAnnotation = useCallback(async (capture, comment, screenshotResult) => {
@@ -2954,7 +3054,11 @@ export default function MessagesView({
     try {
       const originalName = saved.fileName || previewFile?.name || 'presentation.pptx';
       const family = /\.docx$/i.test(originalName) ? 'docx' : 'pptx';
+      const auth = getAuthRevision();
+      const previewToken = previewResolveTokenRef.current;
       const result = await performQuietOfficeSave({
+        uid: user.uid,
+        isCurrent: () => auth === getAuthRevision(),
         file: previewFile,
         bytes: saved.bytes,
         fileName: originalName,
@@ -2972,9 +3076,12 @@ export default function MessagesView({
         ...(previewFile || {}),
         ...(result.nextFile || {}),
         annotation_source: undefined,
-        office_version_unsynced: Boolean(result.source),
+        office_version_unsynced: Boolean(result.source && !result.messageSent),
       };
-      setPreviewFileWithFocus(nextFile);
+      if (auth !== getAuthRevision()) return null;
+      if (activeTopicRef.current === topic && previewResolveTokenRef.current === previewToken) {
+        setPreviewFileWithFocus(nextFile);
+      }
       feedback.notify({ tone: 'success', message: result.notice || OFFICE_SAVE_NOTICE });
       window.dispatchEvent(new Event('cc:data-changed'));
       return {
@@ -2989,7 +3096,7 @@ export default function MessagesView({
       if (err?.code === OFFICE_VERSION_UNSUPPORTED_CODE) return { unsupported: true };
       return null;
     }
-  }, [feedback, previewFile, setPreviewFileWithFocus]);
+  }, [feedback, previewFile, setPreviewFileWithFocus, user.uid]);
 
   const handleOfficeSync = useCallback(async (request = {}) => {
     const topic = String(activeTopicRef.current || '');
@@ -2999,6 +3106,11 @@ export default function MessagesView({
     const family = /\.docx$/i.test(originalName) || /\.docx$/i.test(latestVersion.name || '')
       ? 'docx' : 'pptx';
     try {
+      const auth = getAuthRevision();
+      const previewToken = previewResolveTokenRef.current;
+      const sourceKey = localVersionStorageKey(officeVersionSource(previewFile), user.uid);
+      const pending = listPendingVersionDocuments(topic, 'localStorage', user.uid).latest
+        .filter(entry => entry.key === sourceKey && entry.latest.url === latestVersion.url);
       const { message, result } = await performExplicitOfficeSync({
         file: previewFile,
         latestVersion,
@@ -3009,7 +3121,8 @@ export default function MessagesView({
         changes: request.changes || [],
       });
       const messageID = historyMessageID(result);
-      if (!messageID) return null;
+      if (!messageID || auth !== getAuthRevision()) return null;
+      markVersionsSynced(pending);
       const { visibleMessages } = normalizeHistoryMessages([{
         ...result,
         created_at: result.created_at || new Date().toISOString(),
@@ -3026,8 +3139,12 @@ export default function MessagesView({
           setMessages(current => mergeMessages(current, visibleMessages));
         }
       }
+      if (activeTopicRef.current !== topic || previewResolveTokenRef.current !== previewToken) {
+        return { ...message.payload, messageId: messageID };
+      }
       setPreviewFileWithFocus({
         ...(previewFile || {}),
+        office_revision: undefined,
         name: message.payload.name,
         url: message.payload.url,
         file_key: message.payload.file_key,
@@ -3110,30 +3227,16 @@ export default function MessagesView({
       return;
     }
 
-    // The thread can hold several attachments with the same name, and the one the user
-    // clicked is often the earliest. Opening those bytes while the real newest version
-    // sits further down reads as "my edit was lost", so jump to the last matching one.
-    const preserveSelectedFile = file.start_annotation || sameSource;
-    const newer = preserveSelectedFile ? null : latestNamedAttachment(latestMessagesRef.current, file);
-    let opened = file.start_annotation ? { ...file, annotation_request: token } : file;
-    if (newer) {
-      const { messageId, ...latest } = newer;
-      opened = {
-        ...file,
-        ...latest,
-        annotation_source: {
-          topic_id: String(activeTopicRef.current || ''),
-          message_id: messageId,
-          attachment_index: 0,
-        },
-      };
-    }
+    // Always open the immutable bytes the user selected. A saved revision is
+    // an explicit alternative only when bound to this exact source.
+    const opened = file.start_annotation ? { ...file, annotation_request: token } : file;
     applyPreviewFileWithFocus(opened);
-    if (preserveSelectedFile) return;
-    const resolved = await resolveLatestOfficeVersion(opened, api.getFileVersionBinding);
+    if (file.start_annotation || sameSource) return;
+    const resolved = await resolveLatestOfficeVersion(opened, api.getFileVersionBinding, 'localStorage', user.uid);
     if (previewResolveTokenRef.current !== token) return;
-    applyPreviewFileWithFocus(resolved);
-  }, [applyPreviewFileWithFocus, confirmLeaveFileAnnotations]);
+    const revision = boundOfficeAlternative(opened, resolved);
+    if (revision) applyPreviewFileWithFocus({ ...opened, office_revision: revision });
+  }, [applyPreviewFileWithFocus, confirmLeaveFileAnnotations, user.uid]);
 
   const closeSidePanel = useCallback(() => {
     previewResolveTokenRef.current += 1;
@@ -3556,10 +3659,11 @@ export default function MessagesView({
     }
   }, [invalidateArtifactSnapshot]);
 
-  // Load message history and group members when topic changes
-  useEffect(() => {
+  // Reset all conversation state before the next title can paint.
+  useLayoutEffect(() => {
     if (!topic) return;
     clearChatAttachmentDrag();
+    setShowCommandPalette(false);
     historyAbortControllerRef.current?.abort();
     olderHistoryAbortControllerRef.current?.abort();
     galleryAbortControllerRef.current?.abort();
@@ -3575,6 +3679,7 @@ export default function MessagesView({
     peerProfileRequestRef.current += 1;
     invalidateArtifactSnapshot();
     activeTopicRef.current = topic;
+    previewResolveTokenRef.current += 1;
     setPendingAppOpenMessage(null);
     activeArtifactFocusRef.current = null;
     activeArtifactFrameRef.current = null;
@@ -3583,6 +3688,7 @@ export default function MessagesView({
     const cachedHistory = historyCacheRef.current.get(cacheKey);
     const cachedQuestionIndex = questionIndexCacheRef.current.get(cacheKey);
     const initialReply = takeInitialAgentReply?.(topic);
+    setMessagesTopic(topic);
     setMessages(cachedHistory?.messages || []);
     setQuestionIndexItems(cachedQuestionIndex?.items || []);
     setQuestionIndexHasMore(Boolean(cachedQuestionIndex?.hasMore));
@@ -3643,12 +3749,16 @@ export default function MessagesView({
     pendingOlderHistoryAnchorRef.current = null;
     loadingOlderRef.current = false;
     questionIndexRequestRef.current += 1;
-    stickToBottomRef.current = true;
+    const explicitTarget = messageLocationRequest?.topicId === topic && Number(messageLocationRequest.messageId) > 0;
+    const reading = !explicitTarget && readingAnchors.get(cacheKey);
+    restoringReading.current = reading || null;
+    stickToBottomRef.current = !reading;
     lastTimelineScrollTopRef.current = 0;
     setHasMoreHistory(Boolean(cachedHistory?.hasMore));
     setLoadingOlder(false);
     setIsStopRequested(false);
     setLiveWorkingKey('');
+    waitingTurn.current = null;
     setAwaitingAgentUid(initialReply && !historyIncludesAgentReply(cachedHistory?.messages, initialReply)
       ? parseUid(initialReply.agentUid) : 0);
     setConversationActivity({});
@@ -3676,20 +3786,46 @@ export default function MessagesView({
       ? Number(messageLocationRequest.messageId) || 0
       : 0;
     setHighlightedMessageId(targetMessageId);
-    loadHistory(topic, targetMessageId, { workbenchSource: fromPersonalHome, initialReply });
+    const readingId = reading && !cachedHistory?.messages?.some(row => String(historyMessageID(row)) === reading.messageID)
+      ? Number(reading.messageID) || 0 : 0;
+    loadHistory(topic, targetMessageId || readingId, { workbenchSource: fromPersonalHome || Boolean(readingId), initialReply });
     if (isGroup && groupId) {
       loadGroupMembers();
     } else {
-      loadPeerProfile();
+      // Keep profile IO behind the roster load while the visible state is
+      // reset in this layout pass.
+      queueMicrotask(() => { if (activeTopicRef.current === topic) loadPeerProfile(); });
     }
+    // Read on navigation intent, after skipped rows have taken their real
+    // heights and before React replaces the outgoing conversation's DOM.
+    const snapshotReading = event => {
+      if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
+      const timeline = timelineRef.current;
+      if (!timeline || stickToBottomRef.current || timeline.contains(event.target)) return;
+      readingSnapshot.current = captureTimelineReadingAnchor(timeline);
+    };
+    document.addEventListener('pointerdown', snapshotReading, true);
+    document.addEventListener('keydown', snapshotReading, true);
     return () => {
+      document.removeEventListener('pointerdown', snapshotReading, true);
+      document.removeEventListener('keydown', snapshotReading, true);
+      cancelReadingFrame();
+      const timeline = timelineRef.current;
+      const saved = readingSnapshot.current;
+      readingSnapshot.current = null;
+      readingAnchors.delete(cacheKey);
+      if (timeline && !stickToBottomRef.current) {
+        // Descendants may have been replaced before the parent cleanup runs.
+        readingAnchors.set(cacheKey, saved || captureTimelineReadingAnchor(timeline));
+        if (readingAnchors.size > 40) readingAnchors.delete(readingAnchors.keys().next().value);
+      }
       historyAbortControllerRef.current?.abort();
       olderHistoryAbortControllerRef.current?.abort();
       galleryAbortControllerRef.current?.abort();
       questionIndexAbortControllerRef.current?.abort();
       questionJumpAbortControllerRef.current?.abort();
     };
-  }, [groupId, invalidateArtifactSnapshot, isGroup, topic, user.uid, messageLocationRequest?.requestId, takeInitialAgentReply]);
+  }, [groupId, invalidateArtifactSnapshot, isGroup, topic, user.uid, messageLocationRequest?.requestId, takeInitialAgentReply, readingAnchors, cancelReadingFrame]);
 
   useEffect(() => {
     const agentUID = Number(cloudArtifactsRequest?.agentUid || 0);
@@ -3929,12 +4065,26 @@ export default function MessagesView({
   // Listen for incoming WebSocket messages
   useEffect(() => {
     const unsub = onWSMessage((msg) => {
+      if (msg.data?.topic && sameUID(msg.data.from, user.uid)) {
+        const delivery = deliveries.current.get(msg.data.topic);
+        const seq = Number(msg.data.seq_id || msg.data.seq);
+        const clientId = msg.data.client_msg_id || msg.data.metadata?.client_msg_id;
+        if (delivery && seq > 0 && (clientId
+          ? delivery.clientId === clientId
+          : seq > delivery.after && delivery.content === getComparableContent(msg.data.content)
+            && delivery.reply === Number(msg.data.reply_to || 0))) {
+          delivery.ack = { seq_id: seq };
+        }
+      }
       const taskStatus = msg.task_status || msg.ctrl?.params?.task_status;
       if (taskStatus?.topic_id === topic && taskStatus.source_uid && taskStatus.run_id
         && ['running', 'waiting', 'completed', 'failed', 'cancelled', 'stale', 'idle'].includes(taskStatus.state)) {
         setConversationTasks(current => pruneConversationTasks(mergeConversationTaskStatus(current, taskStatus, topic)));
         if (['running', 'waiting'].includes(taskStatus.state)) markConversationActivity(taskStatus.source_uid, taskStatus.run_id);
-        else if (taskStatus.state !== 'idle' && Number.isFinite(Date.parse(taskStatus.updated_at))) {
+        else if (taskStatus.state !== 'idle' && Number.isFinite(Date.parse(taskStatus.updated_at))
+          && !(waitingTurn.current && sameUID(waitingTurn.current.uid, taskStatus.source_uid)
+            && (waitingTurn.current.previousRuns.has(taskStatus.run_id)
+              || Date.parse(taskStatus.updated_at) < waitingTurn.current.startedAt))) {
           setAwaitingAgentUid(uid => sameUID(uid, taskStatus.source_uid) ? 0 : uid);
           setTypingPeerUid(uid => sameUID(uid, taskStatus.source_uid) ? null : uid);
         }
@@ -3944,6 +4094,23 @@ export default function MessagesView({
         setConversationActivity({});
       } else if (msg._type === 'ws_open') {
         setConversationConnection(current => current === 'connected' ? current : 'reconnecting');
+        if (!historyAroundRef.current && activeTopicRef.current === topic) {
+          const generation = historyRequestRef.current;
+          api.getMessages(topic, PAGE_SIZE, 0, true, 0, { timeoutMs: HISTORY_REQUEST_TIMEOUT_MS })
+            .then(res => {
+              if (generation !== historyRequestRef.current || activeTopicRef.current !== topic || historyAroundRef.current) return;
+              const { visibleMessages } = normalizeHistoryMessages(res.messages || []);
+              if (!visibleMessages.length) return;
+              const previous = latestMessagesRef.current;
+              const latestId = previous.reduce((id, row) => row._pending ? id : Math.max(id, historyMessageID(row)), 0);
+              const newer = visibleMessages.filter(row => historyMessageID(row) > latestId);
+              if (!newer.length) return;
+              updateTopicSeq(topic, Math.max(...newer.map(historyMessageID)));
+              setMessages(current => mergeMessages(newer, current));
+              setAwaitingAgentUid(uid => newer.some(row => sameUID(row.from_uid, uid) && isDeliveredAgentReply(row)) ? 0 : uid);
+              setConversationConnection('connected');
+            }).catch(() => {}); // WS history replay remains available.
+        }
         gatewayWebMcpHostRef.current?.handleWSOpen();
       }
       if (msg.data?.metadata?.stream_event === 'task_control') return;
@@ -4036,6 +4203,9 @@ export default function MessagesView({
           content: msg.data.content,
           content_blocks: msg.data.content_blocks,
           mode: msg.data.mode,
+          _liveDelivery: true,
+          client_msg_id: msg.data.client_msg_id || msg.data.metadata?.client_msg_id,
+          mentions: msg.data.mentions,
           role: msg.data.role,
           type: msg.data.type,
           metadata: msg.data.metadata || null,
@@ -4076,6 +4246,9 @@ export default function MessagesView({
           }
           return mergeMessages(prev, [serverMsg]);
         });
+        const waiting = waitingTurn.current;
+        if (waiting && sameUID(fromUid, waiting.uid)
+          && (historyMessageID(serverMsg) <= waiting.after || waiting.previousRuns.has(assistantReplyTurnKey(serverMsg)))) return;
         if (sameUID(fromUid, user.uid) && isFinalTextMessage(serverMsg)) {
           clearRuntimePlan();
         } else if (!sameUID(fromUid, user.uid) && isFinalTextMessage(serverMsg)) {
@@ -4083,6 +4256,7 @@ export default function MessagesView({
           clearLiveWorking();
         }
         if (!sameUID(fromUid, user.uid) && isDeliveredAgentReply(serverMsg)) {
+          if (waiting && sameUID(fromUid, waiting.uid)) waitingTurn.current = null;
           setTypingPeerUid(uid => sameUID(uid, fromUid) ? null : uid);
           setAwaitingAgentUid(uid => sameUID(uid, fromUid) ? 0 : uid);
         }
@@ -4166,13 +4340,52 @@ export default function MessagesView({
     return () => unsub();
   }, [clearLiveWorking, flushStreamDeltas, groupId, handleArtifactResultRequest, isGroup, liquidConversation, markConversationActivity, markLiveWorking, queueStreamDelta, topic, user.uid]);
 
+  // The bounded cache follows committed deliveries as well as REST pages.
+  // Skip the transition render, which still holds the former conversation.
+  const committedTopic = useRef(topic);
+  useLayoutEffect(() => {
+    const sameTopic = committedTopic.current === topic;
+    committedTopic.current = topic;
+    if (!sameTopic || !topic || historyAroundRef.current || !messages.length) return;
+    const key = historyCacheKey(user.uid, topic);
+    const cached = historyCacheRef.current.get(key);
+    const confirmed = messages.filter(row => !row._pending && !row._streaming);
+    if (!confirmed.length) return;
+    cacheHistoryPage(historyCacheRef.current, key, {
+      ...cached, messages: confirmed, hasMore: hasMoreHistoryRef.current,
+      nextBeforeID: historyBeforeIDRef.current || oldestHistoryMessageID(confirmed),
+      offset: Math.max(historyOffsetRef.current, confirmed.length),
+    });
+  }, [messages, topic, user.uid]);
+
   // Restore an older-history anchor, or follow updates while the reader
   // remains at the latest position.
   React.useLayoutEffect(() => {
     const timeline = timelineRef.current;
     if (!timeline) return;
 
-    if (previousScrollRef.current) {
+    if (restoringReading.current && messages.length && !stickToBottomRef.current) {
+      const anchor = restoringReading.current;
+      if (historyLoadingRef.current && !refreshingHistory) return;
+      if (messages.some(row => String(historyMessageID(row)) === anchor.messageID) || !refreshingHistory) {
+        // The loading header can still change the offset on the REST commit.
+        if (!refreshingHistory) restoringReading.current = null;
+        cancelReadingFrame();
+        // Off-screen rows use estimated heights. Re-align the same message
+        // as the browser lays out its neighbours after the initial scroll.
+        let remaining = 12;
+        const align = () => {
+          readingFrame.current = null;
+          if (stickToBottomRef.current || timelineRef.current !== timeline) return;
+          restoreTimelineReadingAnchor(timeline, anchor);
+          lastTimelineScrollTopRef.current = timeline.scrollTop;
+          if (remaining-- > 0 && typeof requestAnimationFrame === 'function') {
+            readingFrame.current = requestAnimationFrame(align);
+          }
+        };
+        align();
+      }
+    } else if (previousScrollRef.current) {
       restoreTimelineReadingAnchor(timeline, previousScrollRef.current);
       previousScrollRef.current = null;
       lastTimelineScrollTopRef.current = timeline.scrollTop;
@@ -4180,7 +4393,7 @@ export default function MessagesView({
       timeline.scrollTop = timeline.scrollHeight;
       lastTimelineScrollTopRef.current = timeline.scrollTop;
     }
-  }, [messages, runtimePlan, typingPeerUid, awaitingAgentUid, conversationActivity, conversationConnection, conversationNotice, conversationStops, conversationTasks]);
+  }, [messages, openingAtBottom, runtimePlan, typingPeerUid, awaitingAgentUid, conversationActivity, conversationConnection, conversationNotice, conversationStops, conversationTasks, refreshingHistory, loadingOlder]);
 
   useEffect(() => {
     if (!liquidConversation) return undefined;
@@ -4281,6 +4494,7 @@ export default function MessagesView({
   }, [topic, user.uid]);
 
   const loadHistory = async (targetTopic = topic, aroundId = 0, { workbenchSource = false, toLatest = false, initialReply } = {}) => {
+    failedHistoryRef.current = null;
     const requestID = ++historyRequestRef.current;
     historyAbortControllerRef.current?.abort();
     olderHistoryAbortControllerRef.current?.abort();
@@ -4296,8 +4510,11 @@ export default function MessagesView({
     setRefreshingHistory(true);
     setHistoryError('');
     setHistorySourceNotice('');
-    historyAroundRef.current = 0;
-    if (!toLatest) setHistoryHasNewer(false);
+    // The visible window is still anchored until the latest request succeeds.
+    if (!toLatest) {
+      historyAroundRef.current = 0;
+      setHistoryHasNewer(false);
+    }
     setOlderHistoryError('');
     loadingOlderRef.current = false;
     setLoadingOlder(false);
@@ -4331,6 +4548,7 @@ export default function MessagesView({
       if (sourceMissing) setHistorySourceNotice('原消息已无法定位，已显示最新聊天记录。');
       if (sourceMissing || toLatest) {
         stickToBottomRef.current = true;
+        restoringReading.current = null;
         setHighlightedMessageId(0);
       }
       const rawMessages = res.messages || [];
@@ -4346,11 +4564,23 @@ export default function MessagesView({
         (latestID, message) => Math.max(latestID, historyMessageID(message)),
         0,
       );
-      setMessages((current) => {
-        const newerMessages = rawMessages.length === 0
-          ? current.filter((message) => message._pending)
-          : current.filter((message) => message._pending || historyMessageID(message) > newestHistoryID);
-        return mergeMessages(visibleMessages, newerMessages);
+      if (!anchorId && newestHistoryID > 0) updateTopicSeq(targetTopic, newestHistoryID);
+      const replaceWindow = Boolean(aroundId || toLatest);
+      const reachesLatest = !anchorId || res.has_newer === false;
+      const cachedLatest = historyCacheRef.current.get(cacheKey)?.messages || [];
+      const delivered = new Set(visibleMessages.map(row => row.client_msg_id || row.metadata?.client_msg_id).filter(Boolean));
+      const streams = new Set(visibleMessages.map(getStreamId).filter(Boolean));
+      setMessages(current => {
+        // A location jump replaces the old page. A declared gap keeps live
+        // deliveries out of that page until the reader returns to latest.
+        const candidates = replaceWindow && reachesLatest ? [...cachedLatest, ...current] : current;
+        const retained = candidates.filter(row => {
+          if (row._pending) return !delivered.has(row.client_msg_id);
+          if (row._streaming) return !streams.has(getStreamId(row));
+          if (!replaceWindow) return true;
+          return reachesLatest && row._liveDelivery && historyMessageID(row) > newestHistoryID;
+        });
+        return mergeMessages(retained, visibleMessages);
       });
       historyOffsetRef.current = rawMessages.length;
       historyBeforeIDRef.current = nextBeforeID;
@@ -4381,6 +4611,7 @@ export default function MessagesView({
     } catch (e) {
       if (activeTopicRef.current === targetTopic && historyRequestRef.current === requestID) {
         if (e?.code !== REQUEST_ERROR_CODE.ABORTED) {
+          failedHistoryRef.current = { cacheKey, aroundId, options: { workbenchSource, toLatest, initialReply } };
           setHistoryError(describeResourceLoadError(e, '聊天记录', {
             hasPreviousResult: Boolean(cachedHistory),
             loadedAt: cachedHistory?.loadedAt,
@@ -4397,6 +4628,13 @@ export default function MessagesView({
         setHistoryLoaded(true);
       }
     }
+  };
+
+  const retryHistory = () => {
+    const failed = failedHistoryRef.current;
+    if (failed?.cacheKey === historyCacheKey(user.uid, topic)) {
+      void loadHistory(topic, failed.aroundId, failed.options);
+    } else void loadHistory(topic);
   };
 
   const loadOlderHistory = useCallback(async ({ automatic = false } = {}) => {
@@ -4416,6 +4654,7 @@ export default function MessagesView({
     const controller = new AbortController();
     olderHistoryAbortControllerRef.current = controller;
     pendingOlderHistoryAnchorRef.current = captureTimelineReadingAnchor(timelineRef.current);
+    if (!stickToBottomRef.current) previousScrollRef.current = pendingOlderHistoryAnchorRef.current;
 
     loadingOlderRef.current = true;
     setLoadingOlder(true);
@@ -4647,6 +4886,7 @@ export default function MessagesView({
   const replyAgentUidFor = useCallback((mentions) => {
     if (!isGroup) return parseUid(topicAgent?.uid || topicAgent?.id) || (peerIsBot ? peerUID : 0);
     const candidate = members.find(member => {
+      if (member.muted) return false;
       if (!(member.is_bot || member.account_type === 'bot'
         || availableAgents.some(agent => sameUID(agent.uid || agent.id, member.user_id)))) return false;
       return workingState.exclusiveToCurrentUser || mentions.includes(STRUCTURED_MENTION_ALL)
@@ -4667,16 +4907,20 @@ export default function MessagesView({
       && (!workingState.runId || workingState.runId === activeConversationTask.run_id)))
     ? activeConversationTask : null;
   const canStopActiveBotWorking = Boolean(taskControlTarget) || isStopRequested;
+  // A stop receipt belongs to one run. A status replay on reconnect may
+  // settle it after the original WebSocket request has already failed.
+  const attachmentStatus = resolveComposerStatus(composerStatus, conversationConnection, newestTask);
   const workingForOtherMember = isGroup
     && !workingState.exclusiveToCurrentUser
     && workingState.initiatorUid !== parseUid(user.uid)
     && (workingState.initiatorUid > 0 || workingState.hasOtherHumanMember);
-  const canQueueComposerDraft = Boolean(taskControlTarget && input.trim() && !replyTo
+  const retryingDraft = recovery.retry && recovery.retry.revision === readComposerDraftMutationRevision(composerDraftStoreRef.current, topic);
+  const canQueueComposerDraft = Boolean(!editStore && !retryingDraft && taskControlTarget && input.trim() && !replyTo
     && !input.trimStart().startsWith('/') && !showMentionPicker
     && !readComposerMentionDraft(composerDraftStoreRef.current, topic).length
     && !pendingAttachments.length && !gatewayAnnotationDrafts.length
     && !readComposerPhoneUploadSession(composerDraftStoreRef.current, topic)?.session_id
-    && !listPendingVersionDocuments(topic).latest.length);
+    && !listPendingVersionDocuments(topic, 'localStorage', user.uid).latest.length);
   const isConversationBusy = activeBotWorking || Boolean(activeConversationTask);
   // Consume an Agent's request to open one of its applications.
   //
@@ -4870,12 +5114,15 @@ export default function MessagesView({
     setMessages((prev) => {
       const idx = prev.findIndex((message) => message.id === tempId);
       if (idx === -1) return prev;
+      const confirmedId = result.seq_id || result.id;
+      if (prev.some(row => !row._pending && row.id === confirmedId)) return prev.filter(row => row.id !== tempId);
       const next = [...prev];
       next[idx] = {
         ...next[idx],
         id: result.seq_id || result.id,
         seq_id: result.seq_id || result.id,
         _pending: false,
+        _liveDelivery: true,
       };
       return next.sort((a, b) => (a.seq_id || a.id) - (b.seq_id || b.id));
     });
@@ -4885,23 +5132,37 @@ export default function MessagesView({
     setMessages((prev) => prev.filter((message) => message.id !== tempId));
   }, []);
 
-  /**
-   * Ask before carrying edited documents into an outgoing message.
-   *
-   * Resolves true/false. Two answers mean "do not attach": the user skipped the files and
-   * sent text only, or they abandoned the send entirely. Both leave the local record alone,
-   * so the file is offered again next time rather than silently lost.
-   */
-  const askAttachApproval = useCallback((names) => new Promise((resolve) => {
-    setAttachApproval({ names: Array.isArray(names) ? names : [], resolve });
+  const approvalRef = useRef(null);
+  const approvalOpener = useRef(null);
+  const askAttachApproval = useCallback((names, selected) => new Promise((resolve) => {
+    approvalRef.current = resolve;
+    setAttachApproval({ names, selected });
   }), []);
-
   const settleAttachApproval = useCallback((approved) => {
-    setAttachApproval((current) => {
-      current?.resolve?.(approved);
-      return null;
-    });
+    approvalRef.current?.(approved);
+    approvalRef.current = null;
+    setAttachApproval(null);
   }, []);
+  useLayoutEffect(() => () => settleAttachApproval(null), [topic, settleAttachApproval]);
+
+  // A late echo or history replay can confirm an HTTP request that timed out.
+  // Never match on text or consume a newer draft, even if it looks identical.
+  useEffect(() => {
+    const retry = recovery.retry;
+    if (!retry || editStore || isSendingMessage || activeTopicRef.current !== topic) return;
+    if (!messages.some(row => !row._pending && historyMessageID(row) > 0 && sameUID(row.from_uid, user.uid)
+      && (!row.topic_id || row.topic_id === topic)
+      && (row.client_msg_id || row.metadata?.client_msg_id) === retry.clientId)) return;
+    recoveryStore.updateRecovery(topic, { retry: null });
+    if (retry.revision !== readComposerDraftMutationRevision(composerDraftStoreRef.current, topic)) return;
+    updateComposerDraft(topic, '');
+    updateReplyDraft(topic, null);
+    updateStructuredMentionDraft(topic, []);
+    updateAttachmentDraft(topic, []);
+    setInput('');
+    setAttachmentStatus({ tone: 'info', message: '已确认上一条消息发送成功。' });
+  }, [messages, topic, recovery.retry, recoveryStore, composerDraftStoreRef, editStore, isSendingMessage,
+    updateComposerDraft, updateReplyDraft, updateStructuredMentionDraft, updateAttachmentDraft, user.uid]);
 
   const handleSend = useCallback(async () => {
     if (conversationFork.blocked || activeTopicRef.current !== topic) return;
@@ -4921,9 +5182,10 @@ export default function MessagesView({
       && !storedPhoneUploadSession?.session_id
       && !phoneUploadSessionRef.current?.session_id
     ) return;
-    if (isUploadingAttachment || sendInFlightRef.current) return;
+    const { upload, failedFiles } = readRecovery();
+    if (upload || failedFiles.length || sendingTopics.current.has(topic)) return;
 
-    sendInFlightRef.current = true;
+    approvalOpener.current = document.activeElement;
     setIsSendingMessage(true);
     setConversationNotice('');
     setAttachmentMenuOpen(false);
@@ -4934,20 +5196,18 @@ export default function MessagesView({
     let stateCleared = false;
     // Annotation snapshot restore state: filled when a successful-send clear
     // consumed the draft, read by the catch path if the send then failed.
-    gatewayAnnotationConsumedRef.current = false;
-    annotationSnapshotContextRef.current = null;
-    annotationSnapshotDraftsRef.current = [];
+    let annotationConsumed = false;
+    let consumedContext = null;
+    let consumedDrafts = [];
     let sendClearMutationRevision = null;
     let messageSent = false;
     let optimisticMessageAdded = false;
     let attachmentsToSend = [...initialAttachments];
+    let attachmentsBeforeOffice = attachmentsToSend;
     const text = initialText;
     const originalReplyTo = replyTo;
     const originalStructuredMentions = readComposerMentionDraft(composerDraftStoreRef.current, topic);
-    const originalPhoneUploadSession = readComposerPhoneUploadSession(
-      composerDraftStoreRef.current,
-      topic,
-    );
+    const originalPhoneUploadSession = storedPhoneUploadSession;
     const protocolText = isGroup
       ? canonicalizeStructuredMentionText(originalInput, originalStructuredMentions).trim()
       : text;
@@ -4959,6 +5219,11 @@ export default function MessagesView({
     // Clone the annotation inputs for this send before any await: the frozen
     // snapshot is the only source this request reads annotations from.
     const annotationSendSnapshot = freezeGatewayAnnotationSendSnapshot();
+    if (editStore) {
+      annotationSendSnapshot.drafts = [];
+      annotationSendSnapshot.context = null;
+    }
+    let delivery;
     let retryEnvelope = null;
     let retryEnvelopeKey = '';
 
@@ -4986,8 +5251,17 @@ export default function MessagesView({
       // one's application.
       void openMentionedApplication(text, sendTopic);
 
-      await syncPhoneUploads({ final: true });
+      // Keep collecting actual uploads after the QR overlay closes. An empty
+      // abandoned session must not make ordinary text depend on another poll.
+      try {
+        await syncPhoneUploads({ final: true });
+      } catch (error) {
+        if (phoneUploadDialogOpen || !initialText || initialAttachments.length || annotationSendSnapshot.drafts.length
+          || readComposerAttachmentDraft(composerDraftStoreRef.current, topic).length) throw error;
+      }
+      if (getAuthRevision() !== annotationSendSnapshot.authRevision) return;
       attachmentsToSend = [...readComposerAttachmentDraft(composerDraftStoreRef.current, topic)];
+      attachmentsBeforeOffice = attachmentsToSend;
       if (!text && attachmentsToSend.length === 0) {
         return;
       }
@@ -5007,19 +5281,20 @@ export default function MessagesView({
       // to stale bytes. Two rules keep that from turning into an avalanche of files: only
       // the newest save of each document is carried, and the user is asked before anything
       // is attached. A message that silently grows four attachments reads as a bug.
-      const pendingDocuments = annotationSendSnapshot.drafts.length
+      const pendingDocuments = editStore || annotationSendSnapshot.drafts.length
         ? { latest: [], superseded: [] }
-        : listPendingVersionDocuments(topic);
+        : listPendingVersionDocuments(topic, 'localStorage', user.uid);
       const pendingVersions = pendingDocuments.latest;
       if (pendingVersions.length > 0) {
-        const carry = pendingVersionAttachments(topic, attachmentsToSend);
+        const carry = pendingVersionAttachments(topic, attachmentsToSend, 'localStorage', user.uid);
         if (carry.length > 0) {
           // Asking inside the page rather than with window.confirm: the browser dialog looks
           // like a warning, cannot be styled, and is silently auto-accepted in some webviews,
           // which is how unattended attachments happened in the first place.
-          const approved = await askAttachApproval(carry.map(item => item.name || '未命名文档'));
-          // Declining is not a failure: the record stays, so the file is offered again on
-          // the next message instead of being silently dropped.
+          if (activeTopicRef.current !== topic) return;
+          const approved = await askAttachApproval(carry.map(item => item.name || '未命名文档'),
+            attachmentsToSend.map(item => item.name || item.content?.payload?.name || '未命名附件'));
+          if (approved === null || activeTopicRef.current !== topic) return;
           if (approved) attachmentsToSend = [...attachmentsToSend, ...carry];
         }
       }
@@ -5120,7 +5395,29 @@ export default function MessagesView({
       if (annotationDraftsSnapshotted.length > 0 && !payloadWithAnnotations) {
         throw new Error('应用标注需要与文本消息一起发送');
       }
+      // Sample after asynchronous preparation. A loaded sidebar app wins
+      // over the legacy message context for this send only.
+      const sendSidebarOpenRef = !switchesTopic && activeTopicRef.current === sendTopic
+        ? gatewaySidebarOpenSampler.current?.()
+        : null;
+      const contextPayload = withArtifactContextRef(payloadWithAnnotations || payload,
+        sendSidebarOpenRef ? '' : artifactContext.contextRef);
+      const sendPayload = typeof contextPayload === 'string' ? { content: contextPayload } : { ...contextPayload };
+      if (sendSidebarOpenRef) {
+        sendPayload.type = 'text';
+        sendPayload.metadata = { ...sendPayload.metadata, artifact_sidebar_open_ref: sendSidebarOpenRef };
+      }
+      const quote = currentReplyTo?.source;
+      if (quote?.match && !annotationsMetadata) {
+        sendPayload.metadata = { ...sendPayload.metadata, reply_excerpt: quote };
+      }
+      const fingerprint = JSON.stringify([sendTopic, protocolText, mentions, attachmentsToSend, currentReplyTo]);
+      const retry = readRecovery().retry || editStore?.failedSend;
+      const clientId = retry?.fingerprint === fingerprint && retry?.revision === snapshotMutationRevision
+        ? retry.clientId : globalThis.crypto.randomUUID();
+      sendPayload.client_msg_id = clientId;
 
+      if (getAuthRevision() !== annotationSendSnapshot.authRevision) return;
       // If a newer composer wrote text/mentions while this send was being
       // prepared, leave that draft alone. Attachment polling above is part of
       // the message preparation, so its writes are represented by the
@@ -5146,11 +5443,11 @@ export default function MessagesView({
         writeComposerPhoneUploadSession(composerDraftStoreRef.current, topic, null);
         persistComposerDraftStore();
         if (annotationContextSnapshot && annotationsMetadata
-          && !gatewayAnnotationConsumedRef.current) {
+          && !annotationConsumed) {
           // The annotation draft is consumed atomically with the message it
           // rides on; the storage wipe happens before the request so a later
           // composer write cannot resurrect consumed rows into this draft.
-          annotationSnapshotContextRef.current = annotationContextSnapshot;
+          consumedContext = annotationContextSnapshot;
           const recoveryKey = `${user.uid}|${topic}|${annotationContextSnapshot.agentUid}|${annotationContextSnapshot.appId}`;
           const recovered = gatewayAnnotationRecoveryRef.current.get(recoveryKey);
           const pending = recovered && annotationSessionStillValid(recovered.session)
@@ -5161,7 +5458,7 @@ export default function MessagesView({
           const remaining = pending.filter(row => !removed.includes(row));
           // Restore only rows this request actually removed, never a frozen
           // row the user already deleted while preparation was waiting.
-          annotationSnapshotDraftsRef.current = removed;
+          consumedDrafts = removed;
           const consumed = writeBoundAnnotationDrafts(user.uid, topic,
             Number(annotationContextSnapshot.agentUid), String(annotationContextSnapshot.appId), remaining,
             undefined, { recovery: true });
@@ -5170,7 +5467,7 @@ export default function MessagesView({
             setGatewayAnnotationDrafts(remaining);
             if (!remaining.length) setGatewayAnnotationContext(null);
           }
-          gatewayAnnotationConsumedRef.current = consumed;
+          annotationConsumed = consumed;
         }
         sendClearMutationRevision = readComposerDraftMutationRevision(
           composerDraftStoreRef.current,
@@ -5189,16 +5486,28 @@ export default function MessagesView({
         }
       }
 
-      stickToBottomRef.current = true;
       if (!switchesTopic && activeTopicRef.current === topic) {
+        stickToBottomRef.current = true;
         optimisticMessageAdded = true;
-        if (replyAgentUid) setAwaitingAgentUid(replyAgentUid);
+        if (replyAgentUid) {
+          waitingTurn.current = {
+            uid: replyAgentUid,
+            startedAt: tempId,
+            after: latestMessagesRef.current.reduce((seq, row) => row._pending ? seq : Math.max(seq, historyMessageID(row)), 0),
+            previousRuns: new Set([...Object.values(conversationTasks).map(task => task.run_id),
+              ...latestMessagesRef.current.map(assistantReplyTurnKey)].filter(Boolean)),
+          };
+          setAwaitingAgentUid(replyAgentUid);
+        }
         setMessages((prev) => mergeMessages(prev, [{
           id: tempId,
           seq_id: tempId,
           topic_id: sendTopic,
           from_uid: user.uid,
           content: displayContent,
+          metadata: sendPayload.metadata,
+          client_msg_id: clientId,
+          mentions,
           content_blocks: attachmentsToSend.length > 0 ? contentBlocks : undefined,
           type: 'text',
           msg_type: 'text',
@@ -5233,7 +5542,7 @@ export default function MessagesView({
       }
       const boundPayload = annotationsMetadata ? {
         open_ref: annotationContextSnapshot.openBinding.open_ref,
-        content: payloadWithAnnotations.content,
+        content: sendPayload.content,
         ...(currentReplyTo ? { reply_to: currentReplyTo.id } : {}),
         ...(attachmentsToSend.length ? { content_blocks: contentBlocks } : {}),
         gateway_annotations: annotationsMetadata,
@@ -5250,13 +5559,13 @@ export default function MessagesView({
         if (clientIDs.size >= 100) clientIDs.delete(clientIDs.keys().next().value);
         clientIDs.set(retryKey, `ga_${globalThis.crypto.randomUUID()}`);
       }
-      const sendSidebarOpenRef = !switchesTopic && activeTopicRef.current === sendTopic
-        ? gatewaySidebarOpenSampler.current?.()
-        : null;
-      let sendPayload = withArtifactContextRef(payloadWithAnnotations || payload, sendSidebarOpenRef ? '' : artifactContext.contextRef);
-      if (sendSidebarOpenRef) {
-        if (typeof sendPayload === 'string') sendPayload = { type: 'text', content: sendPayload };
-        sendPayload = { ...sendPayload, metadata: { ...sendPayload.metadata, artifact_sidebar_open_ref: sendSidebarOpenRef } };
+      if (!boundPayload) {
+        delivery = {
+          clientId, fingerprint, content: getComparableContent(sendPayload.content),
+          reply: Number(currentReplyTo?.id || 0),
+          after: latestMessagesRef.current.reduce((seq, row) => row._pending ? seq : Math.max(seq, historyMessageID(row)), 0),
+        };
+        deliveries.current.set(sendTopic, delivery);
       }
       const result = boundPayload
         ? await api.sendArtifactAnnotations({
@@ -5264,14 +5573,23 @@ export default function MessagesView({
           client_msg_id: clientIDs.get(retryKey),
           ...(sendSidebarOpenRef ? { artifact_sidebar_open_ref: sendSidebarOpenRef } : {}),
         })
-        : mentions.length > 0
-          ? await api.sendMessage(sendTopic, sendPayload, currentReplyTo ? currentReplyTo.id : undefined, mentions)
-          : await api.sendMessage(sendTopic, sendPayload, currentReplyTo ? currentReplyTo.id : undefined);
+        : await (mentions.length > 0
+          ? api.sendMessage(sendTopic, sendPayload, currentReplyTo?.id, mentions)
+          : api.sendMessage(sendTopic, sendPayload, currentReplyTo?.id))
+          .catch(error => {
+            if (delivery.ack) return delivery.ack;
+            throw error;
+          });
       messageSent = true;
-      // The newest file is now inside the conversation, so the local "unsent" record has
-      // done its job. Clear the older saves it replaced as well, or they keep their place
-      // in storage and reappear as extra attachments on a later message.
-      markVersionsSynced([...pendingVersions, ...pendingDocuments.superseded]);
+      if (getAuthRevision() !== annotationSendSnapshot.authRevision) return;
+      if (readRecovery().retry) recoveryStore.updateRecovery(topic, { retry: null });
+      if (editStore && stateCleared) {
+        if (editStore.failedSend) queueStore.dismissFailure(editStore.failedSend.clientId);
+        closeEdit();
+      }
+      if (historyMessageID(result)) updateTopicSeq(sendTopic, historyMessageID(result));
+      const sentURLs = new Set(attachmentsToSend.map(item => item.content?.payload?.url).filter(Boolean));
+      markVersionsSynced(pendingVersions.filter(entry => sentURLs.has(entry.latest.url)));
       if (liquidConversation && activeTopicRef.current === topic && replyAgentUid) {
         markConversationActivity(replyAgentUid, 'waiting');
       }
@@ -5307,9 +5625,9 @@ export default function MessagesView({
         writeComposerPhoneUploadSession(composerDraftStoreRef.current, topic, null);
         persistComposerDraftStore();
         if (annotationContextSnapshot && annotationsMetadata
-          && !gatewayAnnotationConsumedRef.current) {
-          annotationSnapshotContextRef.current = annotationContextSnapshot;
-          annotationSnapshotDraftsRef.current = annotationDraftsSnapshotted;
+          && !annotationConsumed) {
+          consumedContext = annotationContextSnapshot;
+          consumedDrafts = annotationDraftsSnapshotted;
           // Ordinary composer cleanup must not clear annotation versions.
           // Annotation consumption below compares the actual sent versions.
         }
@@ -5330,7 +5648,7 @@ export default function MessagesView({
       // a bucket a relogin of the same account has already rewritten.
       if (messageSent && annotationsMetadata && annotationContextSnapshot
         && annotationSessionStillValid(annotationSendSnapshot)
-        && !gatewayAnnotationConsumedRef.current) {
+        && !annotationConsumed) {
         const successAgent = Number(annotationContextSnapshot.agentUid);
         const successApp = String(annotationContextSnapshot.appId);
         const recoveryKey = `${user.uid}|${topic}|${successAgent}|${successApp}`;
@@ -5357,7 +5675,7 @@ export default function MessagesView({
             gatewayAnnotationPageChangedRef.current = false;
           }
         }
-        gatewayAnnotationConsumedRef.current = true;
+        annotationConsumed = true;
       }
       if (switchesTopic) {
         if (activeTopicRef.current === topic) {
@@ -5382,7 +5700,9 @@ export default function MessagesView({
         return;
       }
 
+      if (getAuthRevision() !== annotationSendSnapshot.authRevision) return;
       if (replyAgentUid && optimisticMessageAdded && activeTopicRef.current === topic) {
+        waitingTurn.current = null;
         setAwaitingAgentUid(uid => sameUID(uid, replyAgentUid) ? 0 : uid);
       }
 
@@ -5393,22 +5713,38 @@ export default function MessagesView({
         || readComposerMentionDraft(composerDraftStoreRef.current, topic).length > 0
         || readComposerAttachmentDraft(composerDraftStoreRef.current, topic).length > 0
       );
-      if (
-        stateCleared
+      // An empty composer can also be the result of editing and clearing a newer draft.
+      const canRestore = stateCleared
         && !draftHasChangesAfterClear
         && readComposerDraftMutationRevision(composerDraftStoreRef.current, topic)
-          === sendClearMutationRevision
-      ) {
+          === sendClearMutationRevision;
+      if (canRestore) {
         updateComposerDraft(topic, originalInput);
         updateReplyDraft(topic, originalReplyTo);
         updateStructuredMentionDraft(topic, originalStructuredMentions);
-        updateAttachmentDraft(topic, attachmentsToSend);
+        updateAttachmentDraft(topic, attachmentsBeforeOffice);
         writeComposerPhoneUploadSession(
           composerDraftStoreRef.current,
           topic,
           originalPhoneUploadSession,
         );
         persistComposerDraftStore();
+      }
+      if (delivery && stateCleared && !canRestore) {
+        if (readRecovery().retry) recoveryStore.updateRecovery(topic, { retry: null });
+        queueStore.retainFailure({
+          topic, clientId: delivery.clientId, fingerprint: delivery.fingerprint, revision: 0,
+          input: originalInput, attachments: attachmentsBeforeOffice,
+          mentions: originalStructuredMentions, reply: originalReplyTo,
+        });
+      }
+      if (delivery && canRestore) {
+        recoveryStore.updateRecovery(topic, { retry: {
+          fingerprint: delivery.fingerprint, clientId: delivery.clientId,
+          revision: readComposerDraftMutationRevision(composerDraftStoreRef.current, topic),
+          message: '发送未确认，已恢复草稿。',
+          reason: err?.message,
+        } });
       }
       // Annotation draft restoration is independent of the ordinary composer
       // mutation gate: a user typing a new body while the request hangs must
@@ -5417,19 +5753,19 @@ export default function MessagesView({
       // while the send was pending are preserved, and a topic switch during
       // the send only restores the original storage bucket without touching
       // the now-active conversation's state.
-      if (gatewayAnnotationConsumedRef.current) {
+      if (annotationConsumed) {
         if (!annotationSessionStillValid(annotationSendSnapshot)) {
           // Logout/unmount happened while the request was in flight and the
           // cleanup already ran; a late failure must not resurrect the old
           // login's drafts. Just drop the consumed marker, leaving storage
           // exactly as the cleanup left it.
-          gatewayAnnotationConsumedRef.current = false;
+          annotationConsumed = false;
         }
       }
-      if (gatewayAnnotationConsumedRef.current) {
-        const restoreContext = annotationSnapshotContextRef.current;
-        const restoreDrafts = Array.isArray(annotationSnapshotDraftsRef.current)
-          ? annotationSnapshotDraftsRef.current
+      if (annotationConsumed) {
+        const restoreContext = consumedContext;
+        const restoreDrafts = Array.isArray(consumedDrafts)
+          ? consumedDrafts
           : [];
         if (restoreContext && String(restoreContext.appId)
           && Number(restoreContext.agentUid) > 0) {
@@ -5500,7 +5836,7 @@ export default function MessagesView({
             }
           }
         }
-        gatewayAnnotationConsumedRef.current = false;
+        annotationConsumed = false;
       }
       if (activeTopicRef.current === topic) {
         if (stateCleared) {
@@ -5510,16 +5846,16 @@ export default function MessagesView({
           const pendingInput = readComposerInputDraft(composerDraftStoreRef.current, topic);
           setInput(pendingInput);
         }
-        setAttachmentStatus({
+        if (!delivery || !canRestore) setAttachmentStatus({
           tone: 'error',
           message: err?.message ? `发送失败：${err.message}` : '连接失败，请检查本地模型和网络后重试。',
         });
       }
     } finally {
-      sendInFlightRef.current = false;
+      if (delivery && deliveries.current.get(sendTopic) === delivery) deliveries.current.delete(sendTopic);
       setIsSendingMessage(false);
     }
-  }, [conversationFork.blocked, isConversationBusy, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, isUploadingAttachment, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyAgentUidFor, replyTo, selectedAgent, syncPhoneUploads, topic, updateReplyDraft, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
+  }, [queueStore, recoveryStore, readRecovery, closeEdit, editStore, phoneUploadDialogOpen, conversationTasks, conversationFork.blocked, isConversationBusy, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyAgentUidFor, replyTo, selectedAgent, syncPhoneUploads, topic, updateReplyDraft, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
 
   const handleStopGeneration = useCallback(async () => {
     if (!taskControlTarget || activeTopicRef.current !== topic || stopRequestRef.current) return;
@@ -5528,21 +5864,22 @@ export default function MessagesView({
       return;
     }
     const request = new AbortController();
+    const target = { source: 'stop', runId: taskControlTarget.run_id, uid: taskControlTarget.source_uid };
     stopRequestRef.current = request;
     setIsStopRequested(true);
     setAttachmentStatus(null);
     try {
       const result = await wsSendTaskControl({ ...taskControlTarget, topic }, 'stop_task', { signal: request.signal });
       if (activeTopicRef.current !== topic || request.signal.aborted) return;
-      const message = { cancelled: '任务已停止。', completed: '该轮任务已完成。', failed: '该轮任务已失败。' }[result];
-      if (message) {
+      if (stopResultMessages[result]) {
         setAwaitingAgentUid(uid => sameUID(uid, taskControlTarget.source_uid) ? 0 : uid);
         setTypingPeerUid(uid => sameUID(uid, taskControlTarget.source_uid) ? null : uid);
-        setAttachmentStatus({ tone: result === 'failed' ? 'error' : 'info', message });
+        setAttachmentStatus({ ...target, result });
       }
     } catch (error) {
       if (activeTopicRef.current === topic && !request.signal.aborted) {
-        setAttachmentStatus({ tone: 'error', message: error?.message || '停止请求失败。' });
+        setAttachmentStatus({ ...target, tone: 'error', message: error?.message || '停止请求失败。',
+          interrupted: !isWSConnected() || error?.message?.includes('实时连接已断开') });
       }
     } finally {
       if (stopRequestRef.current === request) {
@@ -5555,11 +5892,11 @@ export default function MessagesView({
     && fileAnnotationDraftSummary?.source === previewFile?.annotation_source
     ? fileAnnotationDraftSummary : null;
   const composerBlocked = conversationFork.blocked || isSendingMessage || isUploadingAttachment;
-  const composerSendDisabled = composerBlocked || (!input.trim() && pendingAttachments.length === 0);
+  const composerSendDisabled = composerBlocked || recovery.failedFiles.length > 0 || (!input.trim() && pendingAttachments.length === 0);
   const fileAnnotationSendDisabled = composerBlocked || !fileDrafts?.canSend;
   const handleComposerSend = () => {
     if (fileDrafts) {
-      if (!fileAnnotationSendDisabled && !sendInFlightRef.current && activeTopicRef.current === topic) {
+      if (!fileAnnotationSendDisabled && !sendingTopics.current.has(topic) && activeTopicRef.current === topic) {
         return fileDrafts.onSend();
       }
       return;
@@ -5569,12 +5906,22 @@ export default function MessagesView({
 
   const handleRepeatMessage = useCallback(async (message, textToResend) => {
     if (conversationFork.blocked) throw new Error('新会话尚未就绪');
-    if (sendInFlightRef.current) {
+    if (sendingTopics.current.has(topic)) {
       throw new Error('当前有消息正在发送');
     }
 
     const resend = typeof textToResend === 'string';
     let taskText = textToResend;
+    let replay;
+    if (resend) {
+      try {
+        replay = replayDraft(message);
+        taskText = replay.text || summarizeAttachments(replay.attachments);
+      } catch (error) {
+        setAttachmentStatus({ tone: 'error', message: error.message });
+        throw error;
+      }
+    }
     if (resend) {
       if (!sameUID(message.from_uid, user.uid) || !taskText.trim() || message._pending) throw new Error('消息尚不可重发');
     } else {
@@ -5588,9 +5935,11 @@ export default function MessagesView({
       if (!taskText) throw new Error('没有找到可以重新发送的上一条任务');
     }
 
-    sendInFlightRef.current = true;
     setIsSendingMessage(true);
-    const mentions = resend && isGroup && Array.isArray(message.mentions) ? message.mentions : [];
+    const mentions = resend && isGroup ? collectStructuredMentionTargets(replay.text, replay.selections) : [];
+    const replyId = resend ? message.reply_to || undefined : undefined;
+    const blocks = replay?.attachments.length ? buildAtomicContentBlocks(replay.text, replay.attachments) : undefined;
+    const metadata = replyId && message.metadata?.reply_excerpt ? { reply_excerpt: message.metadata.reply_excerpt } : undefined;
     const replyAgentUid = (!resend && parseUid(message.from_uid)) || replyAgentUidFor(mentions);
     if (replyAgentUid) {
       setAwaitingAgentUid(replyAgentUid);
@@ -5604,6 +5953,7 @@ export default function MessagesView({
       topic_id: topic,
       from_uid: user.uid,
       content: taskText,
+      content_blocks: blocks, reply_to: replyId, metadata,
       ...(mentions.length ? { mentions } : {}),
       type: 'text',
       msg_type: 'text',
@@ -5612,14 +5962,16 @@ export default function MessagesView({
     }]));
 
     try {
-      let sendPayload = taskText;
+      let sendPayload = blocks || metadata
+        ? { type: 'text', content: taskText, ...(blocks ? { content_blocks: blocks } : {}), ...(metadata ? { metadata } : {}) }
+        : taskText;
       if (!resend) {
         const artifactContext = await captureArtifactMessageContext();
         sendPayload = withArtifactContextRef(taskText, artifactContext.contextRef);
       }
       const result = mentions.length
-        ? await api.sendMessage(topic, sendPayload, undefined, mentions)
-        : await api.sendMessage(topic, sendPayload, undefined);
+        ? await api.sendMessage(topic, sendPayload, replyId, mentions)
+        : await api.sendMessage(topic, sendPayload, replyId);
       if (activeTopicRef.current !== topic) return;
       finalizeOptimisticMessage(tempId, result);
     } catch (error) {
@@ -5632,7 +5984,6 @@ export default function MessagesView({
       });
       throw error;
     } finally {
-      sendInFlightRef.current = false;
       setIsSendingMessage(false);
     }
   }, [conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, isGroup, removeOptimisticMessage, replyAgentUidFor, topic, user.uid]);
@@ -5645,6 +5996,7 @@ export default function MessagesView({
   const enqueueComposerDraft = () => {
     if (!canQueueComposerDraft || composerSendDisabled || activeTopicRef.current !== topic
       || readComposerInputDraft(composerDraftStoreRef.current, topic) !== input) return;
+    if (readRecovery().retry) recoveryStore.updateRecovery(topic, { retry: null });
     const id = globalThis.crypto.randomUUID();
     updateQueue(queue => ({
       items: [...queue.items, { id, clientId: id, text: input.trim() }],
@@ -5664,7 +6016,7 @@ export default function MessagesView({
   const sendQueuedMessage = useCallback(async id => {
     const queue = readQueue();
     const item = queue.items.find(row => row.id === id);
-    if (!item || item.editText !== undefined || queueSendDisabled || sendInFlightRef.current
+    if (!item || item.editText !== undefined || queueSendDisabled || sendingTopics.current.has(topic)
       || queue.items.some(row => row.status === 'sending')
       || activeTopicRef.current !== topic || !isWSConnected()) return;
 
@@ -5674,7 +6026,10 @@ export default function MessagesView({
     // task boundary as well as the message ID when retrying that request.
     const waitFor = { task: previousTask, nextRun: true };
     const sentAfter = item.sentAfter || waitFor;
-    sendInFlightRef.current = true;
+    const stopped = previousTask.state === 'cancelled';
+    if (stopped) {
+      setAttachmentStatus({ source: 'queue', tone: 'info', message: '上一条已停止，正在发送下一条。' });
+    }
     setIsSendingMessage(true);
     changeQueueItem(id, row => ({ ...row, status: 'sending', sentAfter }));
     try {
@@ -5688,21 +6043,31 @@ export default function MessagesView({
         waitFor: result?.duplicate ? sentAfter : waitFor,
       }));
       if (activeTopicRef.current !== topic || getAuthRevision() !== authRevision) return;
+      if (stopped) setAttachmentStatus(current => current?.source === 'queue'
+        ? { ...current, message: '上一条已停止，正在处理下一条。', after: previousTask.run_id } : current);
       const seq = result?.seq_id || result?.id;
       if (seq) {
         setMessages(current => current.some(message => message.id === seq) ? current : mergeMessages(current, [{
-          id: seq, seq_id: seq, topic_id: topic, from_uid: user.uid,
+          id: seq, seq_id: seq, topic_id: topic, from_uid: user.uid, _liveDelivery: true,
           content: item.text, type: 'text', msg_type: 'text', created_at: new Date().toISOString(),
         }]));
       }
       if (liquidConversation) markConversationActivity(previousTask.source_uid, 'waiting');
     } catch {
       changeQueueItem(id, row => ({ ...row, status: 'failed' }));
+      if (stopped && activeTopicRef.current === topic) {
+        setAttachmentStatus(current => current?.source === 'queue' ? null : current);
+      }
     } finally {
-      sendInFlightRef.current = false;
       setIsSendingMessage(false);
     }
   }, [changeQueueItem, liquidConversation, markConversationActivity, queueSendDisabled, queuedTask, readQueue, topic, updateQueue, user.uid]);
+
+  useEffect(() => {
+    if (composerStatus?.source !== 'queue' || !composerStatus.after) return;
+    const timer = setTimeout(() => setAttachmentStatus(current => current === composerStatus ? null : current), 5000);
+    return () => clearTimeout(timer);
+  }, [composerStatus]);
 
   const head = composerQueue.items[0];
   const waitFor = composerQueue.waitFor;
@@ -5756,6 +6121,13 @@ export default function MessagesView({
       || e.keyCode === 229
       || e.nativeEvent?.keyCode === 229
     ) return;
+    if (fileDrafts) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        handleComposerSend();
+      }
+      return;
+    }
     if (showMentionPicker && mentionableBots.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -5947,6 +6319,7 @@ export default function MessagesView({
     requestedType,
     uploadTopic = activeTopicRef.current,
     uploadRevision = readComposerDraftRevision(composerDraftStoreRef.current, uploadTopic),
+    onFailure,
   ) => {
     if (!isComposerDraftRevisionCurrent(
       composerDraftStoreRef.current,
@@ -5956,12 +6329,12 @@ export default function MessagesView({
     const type = inferAttachmentType(file, requestedType);
     const validationError = validateAttachmentBeforeUpload(file, type);
     if (validationError) {
-      setAttachmentStatus({ tone: 'error', message: validationError });
+      onFailure(validationError, false);
       return null;
     }
 
     try {
-      setAttachmentStatus({ tone: 'info', message: `正在上传 ${file.name || '附件'}...` });
+      recoveryStore.updateRecovery(uploadTopic, { upload: `正在上传 ${file.name || '附件'}...` });
       const data = await api.uploadFile(file, type);
 
       const content = {
@@ -5992,28 +6365,22 @@ export default function MessagesView({
       if (!updated) return null;
       if (activeTopicRef.current === uploadTopic) {
         setAttachmentStatus({ tone: 'success', source: 'attachment', message: `已添加${type === 'image' ? '图片' : '文件'}：${data.name}` });
-        setTimeout(() => textareaRef.current?.focus(), 0);
+        setTimeout(() => {
+          if (activeTopicRef.current === uploadTopic) textareaRef.current?.focus();
+        }, 0);
       }
       return attachment;
     } catch (err) {
-      if (
-        activeTopicRef.current === uploadTopic
-        && isComposerDraftRevisionCurrent(
-          composerDraftStoreRef.current,
-          uploadTopic,
-          uploadRevision,
-        )
-      ) {
-        setAttachmentStatus({ tone: 'error', message: formatUploadError(err) });
-      }
+      onFailure(formatUploadError(err), true);
       return null;
     }
   };
 
-  const uploadAttachmentFiles = async (files, requestedType, expectedRevision) => {
+  const uploadAttachmentFiles = async (files, requestedType, expectedRevision, retrying = false) => {
     const fileList = Array.from(files || []).filter(Boolean);
-    if (fileList.length === 0 || sendInFlightRef.current) return;
-    const uploadTopic = activeTopicRef.current;
+    if (fileList.length === 0 || sendingTopics.current.has(topic) || readRecovery().upload
+      || activeTopicRef.current !== topic) return;
+    const uploadTopic = topic;
     const uploadRevision = expectedRevision ?? readComposerDraftRevision(
       composerDraftStoreRef.current,
       uploadTopic,
@@ -6024,34 +6391,35 @@ export default function MessagesView({
       uploadRevision,
     )) return;
     let uploadedCount = 0;
-    let failedCount = 0;
-    setIsUploadingAttachment(true);
+    const batch = fileList.slice(0, MAX_DROPPED_FILES);
+    const previousFailures = readRecovery().failedFiles.filter(row => !retrying || !batch.includes(row));
+    const failures = [];
+    setAttachmentStatus(null);
     try {
-      for (const file of fileList.slice(0, MAX_DROPPED_FILES)) {
-        const uploaded = await uploadAttachmentFile(file, requestedType, uploadTopic, uploadRevision);
+      for (const entry of batch) {
+        const file = retrying ? entry.file : entry;
+        const type = retrying ? entry.requestedType : requestedType;
+        const uploaded = await uploadAttachmentFile(file, type, uploadTopic, uploadRevision,
+          (reason, retryable) => failures.push({
+            name: file.name || '附件', reason, requestedType: type, file: retryable ? file : null,
+          }));
+        if (!isComposerDraftRevisionCurrent(composerDraftStoreRef.current, uploadTopic, uploadRevision)) return;
         if (uploaded) {
           uploadedCount += 1;
-        } else {
-          if (!isComposerDraftRevisionCurrent(
-            composerDraftStoreRef.current,
-            uploadTopic,
-            uploadRevision,
-          )) return;
-          failedCount += 1;
+          // A reselected file after a reload replaces its name-only warning.
+          const replaced = previousFailures.findIndex(row => !row.file && row.name === file.name);
+          if (replaced !== -1) previousFailures.splice(replaced, 1);
         }
       }
+      if (!retrying && fileList.length > MAX_DROPPED_FILES) {
+        failures.push({ name: `另有 ${fileList.length - MAX_DROPPED_FILES} 个文件`, reason: '超过单次上传数量限制，请分批上传' });
+      }
+      recoveryStore.updateRecovery(uploadTopic, { failedFiles: [...previousFailures, ...failures] });
     } finally {
-      setIsUploadingAttachment(false);
+      recoveryStore.updateRecovery(uploadTopic, { upload: '' });
     }
 
-    if (failedCount > 0 && fileList.length > 1 && activeTopicRef.current === uploadTopic) {
-      setAttachmentStatus({
-        tone: 'error',
-        message: uploadedCount > 0
-          ? `已添加 ${uploadedCount} 个附件，另有 ${failedCount} 个上传失败。`
-          : `${failedCount} 个附件上传失败，请检查格式、大小或网络后重试。`,
-      });
-    } else if (uploadedCount > 1 && activeTopicRef.current === uploadTopic) {
+    if (uploadedCount > 1 && activeTopicRef.current === uploadTopic) {
       setAttachmentStatus({ tone: 'success', source: 'attachment', message: `已添加 ${uploadedCount} 个附件，发送后对方可见。` });
     }
   };
@@ -6064,7 +6432,7 @@ export default function MessagesView({
   };
 
   const openAttachmentPicker = (inputRef) => {
-    if (isUploadingAttachment || sendInFlightRef.current) return;
+    if (isUploadingAttachment || sendingTopics.current.has(topic)) return;
     setAttachmentStatus(null);
     if (inputRef.current) {
       inputRef.current.value = '';
@@ -6073,7 +6441,7 @@ export default function MessagesView({
   };
 
   const openPhoneUploadDialog = async () => {
-    if (!topic || phoneUploadDialogOpen || sendInFlightRef.current) return;
+    if (!topic || phoneUploadDialogOpen || sendingTopics.current.has(topic)) return;
     const sessionTopic = topic;
     setPhoneUploadDialogOpen(true);
     setPhoneUploadError('');
@@ -6229,7 +6597,7 @@ export default function MessagesView({
 
     const pastedText = e.clipboardData?.getData?.('text/plain') || '';
     if (!shouldConvertPastedTextToDocument(pastedText)) return;
-    if (isUploadingAttachment || sendInFlightRef.current) {
+    if (isUploadingAttachment || sendingTopics.current.has(topic)) {
       setAttachmentStatus({ tone: 'info', message: '附件仍在处理中，长文本已保留在输入框中。' });
       return;
     }
@@ -6247,12 +6615,13 @@ export default function MessagesView({
 
     e.preventDefault();
     e.stopPropagation();
-    setIsUploadingAttachment(true);
     let uploaded = null;
+    let uploadError = '';
     try {
-      uploaded = await uploadAttachmentFile(documentFile, 'file', pasteTopic, pasteRevision);
+      uploaded = await uploadAttachmentFile(documentFile, 'file', pasteTopic, pasteRevision,
+        reason => { uploadError = reason; });
     } finally {
-      setIsUploadingAttachment(false);
+      recoveryStore.updateRecovery(pasteTopic, { upload: '' });
     }
 
     if (uploaded) {
@@ -6292,10 +6661,10 @@ export default function MessagesView({
     updateStructuredMentionDraft(pasteTopic, restoredMentions);
     if (activeTopicRef.current === pasteTopic) {
       setInput(restoredText);
-      setAttachmentStatus((current) => ({
+      setAttachmentStatus({
         tone: 'error',
-        message: `${current?.message || '长文本文档上传失败。'} 原文已恢复到输入框，可直接发送或稍后重试。`,
-      }));
+        message: `${uploadError || '长文本文档上传失败。'} 原文已恢复到输入框，可直接发送或稍后重试。`,
+      });
       setTimeout(() => {
         const activeTextarea = textareaRef.current;
         if (!activeTextarea) return;
@@ -6316,7 +6685,7 @@ export default function MessagesView({
 
 
   const groupBots = members.filter((m) => {
-    if (sameUID(m.user_id, user.uid)) return false;
+    if (sameUID(m.user_id, user.uid) || m.muted) return false;
     return m.is_bot === true || m.account_type === 'bot';
   });
   const mentionDisplayNames = useMemo(() => {
@@ -7037,6 +7406,9 @@ export default function MessagesView({
 
   // Group messages into working areas and text messages with consecutive checking
   const groupedMessages = useMemo(() => {
+    // Topic props change before the layout effect swaps in the next history.
+    // Never re-render outgoing rows with the next topic's actions and sender.
+    if (messagesTopic !== topic) return [];
     const groups = [];
     const workingByExplicitTurn = new Map();
     const workingByFallbackTurn = new Map();
@@ -7257,6 +7629,7 @@ export default function MessagesView({
     memberMap,
     messageById,
     messages,
+    messagesTopic,
     liquidConversation,
     waitingAgentUid,
     workingState.active,
@@ -7636,24 +8009,28 @@ export default function MessagesView({
     }, 0);
   };
 
+  const openEdit = useCallback(({ input, attachments, mentions, reply, failedSend }) => {
+    const buffer = { failedSend, recovery: createComposerQueueStore(), current: {
+      inputDrafts: new Map([[topic, input]]),
+      structuredMentionDrafts: new Map([[topic, mentions]]),
+      attachmentDrafts: new Map([[topic, attachments]]),
+      replyDrafts: new Map([[topic, reply]]),
+      phoneUploadSessions: new Map(),
+    } };
+    setEditStores(current => new Map(current).set(topic, buffer));
+  }, [topic]);
   const handleEditMessage = useCallback((message, originalReply = null) => {
-    const contentBlocks = Array.isArray(message?.content_blocks) ? message.content_blocks : [];
-    const blockText = contentBlocks
-      .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-      .map((block) => block.text)
-      .join('\n\n');
-    const restoredAttachments = contentBlocks
-      .map(attachmentFromContentBlock)
-      .filter(Boolean);
-    const legacyContent = typeof message?.content === 'string' ? message.content : '';
-    const attachmentSummary = summarizeAttachments(restoredAttachments);
-    const originalText = blockText || (legacyContent === attachmentSummary ? '' : legacyContent);
+    if (sendingTopics.current.has(topic) || isUploadingAttachment) return;
+    let replay;
+    try {
+      replay = replayDraft(message);
+    } catch (error) {
+      setAttachmentStatus({ tone: 'error', message: error.message });
+      return;
+    }
+    const { text: originalText, attachments: restoredAttachments, selections } = replay;
     if (!originalText.trim() && restoredAttachments.length === 0) return;
-    setInput(originalText);
-    updateComposerDraft(topic, originalText);
-    updateStructuredMentionDraft(topic, []);
-    updateAttachmentDraft(topic, restoredAttachments);
-    updateReplyDraft(topic, originalReply);
+    openEdit({ input: originalText, attachments: restoredAttachments, mentions: selections, reply: originalReply });
     setAttachmentStatus({
       tone: 'success',
       source: 'edit-resend',
@@ -7667,13 +8044,7 @@ export default function MessagesView({
       textarea.focus();
       textarea.setSelectionRange(originalText.length, originalText.length);
     }, 0);
-  }, [
-    topic,
-    updateAttachmentDraft,
-    updateComposerDraft,
-    updateStructuredMentionDraft,
-    updateReplyDraft,
-  ]);
+  }, [topic, isUploadingAttachment, openEdit]);
 
   const questionNavigationItems = useMemo(
     () => mergeQuestionNavigationItems(
@@ -7897,6 +8268,12 @@ export default function MessagesView({
     };
   }, [historyLoaded, messageLocationRequest?.requestId, refreshingHistory, topic, revealTimelineMessage]);
 
+  const handleTimelineInteraction = () => {
+    cancelReadingFrame();
+    restoringReading.current = null;
+    clearPendingQuestionJump();
+  };
+
   const handleTimelineScroll = (e) => {
     if (previewExpanded && !previewContextOpen) return;
     const el = e.target;
@@ -7910,6 +8287,7 @@ export default function MessagesView({
     } else if (isTimelineAtBottom(el)) {
       stickToBottomRef.current = true;
     }
+    if (scrollPositionChanged) readingSnapshot.current = null;
     if (scrollPositionChanged
       && loadingOlderRef.current
       && pendingOlderHistoryAnchorRef.current) {
@@ -8354,11 +8732,27 @@ export default function MessagesView({
     <>
       {attachApproval ? (
         <ConfirmDialog
-          title={`这条消息会带上 ${attachApproval.names.length} 个改过的文档`}
-          lines={attachApproval.names}
-          hint="一起发送，小八下一步读到的就是你改后的版本；只发文字的话，文档留在本地，下次再问还会提示。"
-          confirmLabel="一起发送"
-          cancelLabel="只发文字"
+          title={`要追加 ${attachApproval.names.length} 个文档修订版吗？`}
+          lines={[
+            ...attachApproval.selected.map(name => `已选附件 · ${name}`),
+            ...attachApproval.names.map(name => `可选修订版 · ${name}`),
+          ]}
+          hint={attachApproval.selected.length
+            ? '跳过修订版仍会发送已选附件。未发送的修订版会保留到下次。'
+            : '选择只发文字会保留修订版，下次发送仍会提示。'}
+          confirmLabel={attachApproval.selected.length
+            ? `一起发送（${attachApproval.selected.length + attachApproval.names.length} 个附件）` : '一起发送'}
+          cancelLabel={attachApproval.selected.length ? '跳过修订版' : '只发文字'}
+          dismissLabel="返回编辑"
+          onDismiss={() => {
+            const opener = approvalOpener.current;
+            settleAttachApproval(null);
+            requestAnimationFrame(() => {
+              if (activeTopicRef.current !== topic) return;
+              const target = opener?.isConnected && opener !== document.body && !opener.disabled ? opener : textareaRef.current;
+              target?.focus({ preventScroll: true });
+            });
+          }}
           onConfirm={() => settleAttachApproval(true)}
           onCancel={() => settleAttachApproval(false)}
         />
@@ -8420,9 +8814,10 @@ export default function MessagesView({
             aria-label={previewExpanded && previewContextOpen ? '对话上下文' : undefined}
             ref={timelineRef}
             onScroll={handleTimelineScroll}
-            onWheel={clearPendingQuestionJump}
-            onTouchStart={clearPendingQuestionJump}
-            onPointerDown={clearPendingQuestionJump}
+            onWheel={handleTimelineInteraction}
+            onTouchStart={handleTimelineInteraction}
+            onPointerDown={handleTimelineInteraction}
+            onKeyDown={handleTimelineInteraction}
             onDragEnter={handleDragEnter}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
@@ -8479,7 +8874,7 @@ export default function MessagesView({
         {historyLoaded && historyError && messages.length === 0 && (
           <div className="v3-history-state" role="alert">
             <span>{historyError}</span>
-            <button type="button" className="v3-history-retry" onClick={() => loadHistory(topic)}>
+            <button type="button" className="v3-history-retry" onClick={retryHistory}>
               <RefreshCw size={15} aria-hidden="true" />
               重新加载
             </button>
@@ -8489,7 +8884,7 @@ export default function MessagesView({
         {historyLoaded && historyError && messages.length > 0 && (
           <div className="v3-history-state is-compact" role="status">
             <span>{historyError}</span>
-            <button type="button" className="v3-history-retry" onClick={() => loadHistory(topic)}>
+            <button type="button" className="v3-history-retry" onClick={retryHistory}>
               <RefreshCw size={14} aria-hidden="true" />
               重试
             </button>
@@ -8526,7 +8921,9 @@ export default function MessagesView({
           <TutorialEmptyState tasks={tutorialTasks} onSelectTask={openTutorialTask} onDismiss={dismissTutorialEmptyState} />
         )}
 
+        <TableReadingContext.Provider value={tableReading}>
         {groupedMessages.map((group, i) => {
+          if (openingAtBottom && i < groupedMessages.length - 12) return null;
           if (group.type === 'pending') return historyLoaded && (
             <div key={group.renderKey} className="cc-message-anchor cc-conversation-waiting">
               <ChatMessage key="message" message={group.message} isSelf={false} senderIsBot
@@ -8630,6 +9027,12 @@ export default function MessagesView({
                 senderAvatarUrl={group.sender.avatarUrl}
                 senderIsBot={group.sender.isBot}
                 replyArriving={group.keepsReplyIdentity}
+                executionState={group.assistantAuthored && activeConversationTask
+                  && sameUID(group.message.from_uid, activeConversationTask.source_uid)
+                  && (group.message.metadata?.run_id || group.message.metadata?.turn_id
+                    ? assistantReplyTurnKey(group.message) === activeConversationTask.run_id
+                    : conversationMessageOrder.get(group.message.id) > conversationMessageOrder.get(latestHumanMessage?.id))
+                  && isDeliveredAgentReply(group.message) ? 'finishing' : undefined}
                 mentionDisplayNames={mentionDisplayNames}
                 replyMessage={group.replyMessage}
                 onLocateReply={jumpToQuote}
@@ -8680,6 +9083,7 @@ export default function MessagesView({
             </div>
           );
         })}
+        </TableReadingContext.Provider>
           {runtimePlan && !hasPersistedRuntimePlan && <RuntimePlanCard plan={runtimePlan} />}
           {conversationNotice && (
             <div className="cc-conversation-notice" role="status">{conversationNotice}</div>
@@ -8806,19 +9210,19 @@ export default function MessagesView({
           onDrop: handleDrop,
         }}
         textareaRef={textareaRef}
-        value={input}
-        placeholder={composerPlaceholder}
-        disabled={conversationFork.blocked || (isSendingMessage && !sendingQueuedMessage)}
-        onChange={handleInputChange}
+        value={fileDrafts ? (fileDrafts.supplement || '') : input}
+        placeholder={fileDrafts ? '本批批注的补充说明（可选）' : composerPlaceholder}
+        disabled={conversationFork.blocked || fileDrafts?.sending || (isSendingMessage && !sendingQueuedMessage)}
+        onChange={fileDrafts ? event => fileDrafts.setSupplement(event.target.value) : handleInputChange}
         onKeyDown={event => {
           if (previewExpanded && event.altKey && event.key === 'ArrowUp') {
             event.preventDefault(); openPreviewContext();
             requestAnimationFrame(() => previewContextCloseRef.current?.focus({ preventScroll: true }));
           } else handleKeyDown(event);
         }}
-        onPaste={handlePaste}
+        onPaste={fileDrafts ? undefined : handlePaste}
         onVoiceFinal={handleVoiceFinal}
-        voiceInputDisabled={conversationFork.blocked || isSendingMessage || isUploadingAttachment}
+        voiceInputDisabled={Boolean(fileDrafts) || conversationFork.blocked || isSendingMessage || isUploadingAttachment}
         voiceSessionKey={topic}
         textareaProps={{
           title: previewExpanded ? '双击查看上下文 · Alt+↑ 打开上下文' : undefined,
@@ -8837,7 +9241,7 @@ export default function MessagesView({
               : undefined,
         }}
         attachmentOpen={attachmentMenuOpen}
-        attachmentDisabled={conversationFork.blocked || isUploadingAttachment || isSendingMessage}
+        attachmentDisabled={Boolean(fileDrafts) || conversationFork.blocked || isUploadingAttachment || isSendingMessage}
         onAttachmentToggle={() => {
           setAttachmentMenuOpen((open) => !open);
         }}
@@ -8858,7 +9262,7 @@ export default function MessagesView({
         queue={hasQueuedMessages && (
           <ComposerQueue
             items={composerQueue.items}
-            agentWorking={Boolean(activeConversationTask)}
+            allowImmediate={Boolean(activeConversationTask || !waitFor?.nextRun || !queuedTask)}
             sendDisabled={queueSendDisabled}
             onSend={sendQueuedMessage}
             onMove={moveQueueItem}
@@ -8875,7 +9279,7 @@ export default function MessagesView({
         sendDisabled={fileDrafts ? fileAnnotationSendDisabled : composerSendDisabled}
         stop={canStopActiveBotWorking && !fileDrafts && !input.trim() && pendingAttachments.length === 0}
         separateStop={canStopActiveBotWorking && Boolean(fileDrafts || input.trim() || pendingAttachments.length)}
-        stopDisabled={isStopRequested}
+        stopDisabled={isStopRequested || conversationConnection === 'disconnected'}
         stopPending={isStopRequested}
         onStop={handleStopGeneration}
         onCloseMenus={() => {
@@ -8884,14 +9288,36 @@ export default function MessagesView({
         }}
         context={(() => {
           const hasAnnotationBar = Boolean(
-            gatewayAnnotationDrafts.length > 0,
+            !editStore && !fileDrafts && gatewayAnnotationDrafts.length > 0,
           );
-          if (!hasAnnotationBar && !replyTo && !fileDrafts) return null;
+          if (!hasAnnotationBar && !replyTo && !fileDrafts && !editStore && !failedSend) return null;
           return (
           <>
+            {failedSend && !editStore && !fileDrafts && (
+              <div className="v3-composer-queue-row" role="status">
+                <span className="v3-composer-queue-text" title={failedSend.input}>发送未确认（{failedSend.attachments.length} 个附件）{failedSend.input}</span>
+                <button type="button" className="v3-composer-queue-action" disabled={isSendingMessage || isUploadingAttachment}
+                  onClick={() => openEdit({ ...failedSend, failedSend })}>找回内容</button>
+                <button type="button" className="v3-composer-queue-action" onClick={() => queueStore.dismissFailure(failedSend.clientId)}>移除</button>
+              </div>
+            )}
+            {editStore && !fileDrafts && (
+              <div className="v3-composer-queue-row">
+                <span className="v3-composer-queue-text">正在编辑旧消息，原草稿已保留</span>
+                <button type="button" className="v3-composer-queue-action" disabled={isSendingMessage || isUploadingAttachment} onClick={closeEdit}>取消编辑</button>
+              </div>
+            )}
             {fileDrafts?.error && <p className="v3-file-annotation-send-error" role="alert">{fileDrafts.error}</p>}
-            {fileDrafts && <AnnotationDraftCards {...fileDrafts} />}
-            {gatewayAnnotationCapabilityNote && (
+            {fileDrafts && <>
+              <AnnotationDraftCards {...fileDrafts} />
+              <div className="v3-gateway-annotation-notice" role="status">
+                {fileDrafts.supplement?.trim()
+                  ? `补充说明会附在每条批注中（共 ${fileDrafts.entries.length} 条）`
+                  : '本次仅发送批注，可在下方补充共同要求。'}
+                {(input || replyTo || pendingAttachments.length > 0) && '原聊天草稿已保留。'}
+              </div>
+            </>}
+            {!fileDrafts && !editStore && gatewayAnnotationCapabilityNote && (
               <div
                 className="v3-gateway-annotation-notice"
                 role={gatewayAnnotationCapture ? 'alert' : (gatewayAnnotationDrafts.length > 0 ? 'group' : 'status')}
@@ -8899,14 +9325,14 @@ export default function MessagesView({
                 {gatewayAnnotationCapabilityNote}
               </div>
             )}
-            {!gatewayAnnotationCapture && gatewayAnnotationDrafts.length > 0 && (
+            {hasAnnotationBar && !gatewayAnnotationCapture && (
               <div className="v3-gateway-annotation-notice" role="group">
                 {null}
               </div>
             )}
             <GatewayAnnotationDraftBar
-              context={gatewayAnnotationContext}
-              drafts={gatewayAnnotationDrafts}
+              context={hasAnnotationBar ? gatewayAnnotationContext : null}
+              drafts={hasAnnotationBar ? gatewayAnnotationDrafts : []}
               page={gatewayAnnotationDraftPage}
               capture={null}
               disabled={isSendingMessage}
@@ -8916,7 +9342,7 @@ export default function MessagesView({
               onCaptureConfirm={handleGatewayAnnotationCaptureConfirm}
               onCaptureCancel={() => setGatewayAnnotationCapture(null)}
             />
-            {replyTo && (
+            {!fileDrafts && replyTo && (
               <div className="oc-reply-bar">
                 <button type="button" className="oc-reply-bar-content" aria-label={replyTo.author ? `定位到${replyTo.author}的原消息` : '定位到引用的原消息'}
                   onClick={() => {
@@ -8945,7 +9371,7 @@ export default function MessagesView({
           </>
           );
         })()}
-        attachments={pendingAttachments}
+        attachments={fileDrafts ? [] : pendingAttachments}
         attachmentRemovalDisabled={isUploadingAttachment || isSendingMessage}
         onRemoveAttachment={(index) => {
           const current = readComposerAttachmentDraft(composerDraftStoreRef.current, topic);
@@ -9027,12 +9453,25 @@ export default function MessagesView({
         )}
         notices={(
           <>
-            {activeBotWorking && (
+            {canStopActiveBotWorking && hasQueuedMessages && !sendingQueuedMessage && (
+              <div className="v3-live-input-status" role="status">停止只影响当前工作，排队的消息会继续发送。</div>
+            )}
+            {activeBotWorking && !(canStopActiveBotWorking && hasQueuedMessages) && (
               <div className="v3-live-input-status" role="status">
                 {canStopActiveBotWorking
                   ? (isStopRequested ? '已请求 CatsCo 停止当前工作。' : 'CatsCo 正在处理，可点击红色按钮停止。')
                   : (workingForOtherMember ? 'CatsCo 正在回复其他成员。' : 'CatsCo 正在处理。')}
               </div>
+            )}
+            {!fileDrafts && !isUploadingAttachment && !isSendingMessage && (
+              <ComposerRecovery
+                recovery={recovery}
+                attachmentCount={pendingAttachments.length}
+                onRetryFiles={files => uploadAttachmentFiles(files, undefined, undefined, true)}
+                onRemoveFiles={() => recoveryStore.updateRecovery(topic, { failedFiles: [] })}
+                onRetrySend={!retryingDraft || composerSendDisabled ? null : handleComposerSend}
+                onDismiss={() => recoveryStore.updateRecovery(topic, { retry: { ...recovery.retry, message: '' } })}
+              />
             )}
             {(attachmentStatus?.message || isUploadingAttachment || pendingAttachments.length > 0) && (
               <div
@@ -9043,14 +9482,10 @@ export default function MessagesView({
                 role="status"
               >
                 <span>
-                  {attachmentStatus?.tone === 'error'
-                    ? attachmentStatus.message
-                    : isUploadingAttachment
-                      ? (attachmentStatus?.message || '正在上传附件...')
-                      : attachmentStatus?.message
-                        || (pendingAttachments.length > 0
-                          ? `${pendingAttachments.length} 个附件待发送${pendingAttachments.length === 1 ? `：${pendingAttachments[0].name}` : ''}`
-                          : '')}
+                  {recovery.upload || attachmentStatus?.message
+                    || (pendingAttachments.length > 0
+                      ? `${pendingAttachments.length} 个附件待发送${pendingAttachments.length === 1 ? `：${pendingAttachments[0].name}` : ''}`
+                      : '')}
                 </span>
               </div>
             )}
@@ -9239,6 +9674,9 @@ export default function MessagesView({
               onFileAnnotationDraftSummaryChange={updateFileAnnotationDraftSummary}
               fileAnnotationSendInChat={!previewExpanded || !previewComposerMinimized}
               onBeforeLeave={confirmLeaveFileAnnotations}
+              onOpenOfficeRevision={async revision => {
+                if (await confirmLeaveFileAnnotations()) setPreviewFileWithFocus(revision);
+              }}
               onOfficeSave={handleOfficeSave}
               onOfficeSync={handleOfficeSync}
             />
@@ -10585,8 +11023,9 @@ export function mergeOwnServerEcho(messages, serverMessage, ownUID) {
   if (!sameUID(serverMessage?.from_uid, ownUID)) return null;
   const serverContentKey = getComparableContent(serverMessage?.content);
   const pendingIdx = messages.findIndex((message) => (
-    message._pending && (
-      getComparableContent(message.content) === serverContentKey
+    message._pending && (serverMessage.client_msg_id && message.client_msg_id
+      ? serverMessage.client_msg_id === message.client_msg_id
+      : getComparableContent(message.content) === serverContentKey
       || getComparableContent(message._canonical_content) === serverContentKey
     )
   ));

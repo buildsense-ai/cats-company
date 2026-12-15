@@ -1,3 +1,5 @@
+import { useSessionOperations } from '../utils/session-operations';
+import { reviewAgentFriend, reviewKey } from '../utils/agent-friend-review';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { UsersRound } from 'lucide-react';
 import { api } from '../api';
@@ -40,7 +42,9 @@ const statusNames = { approved: '已绑定', active: '已绑定', rejected: '未
 export default function AgentFriendAccess({ botId, onAccessChanged, channelLabel, children }) {
   const feedback = useFeedback();
   const friends = useDirectoryList(botId, SOURCES.friends);
-  const requests = useDirectoryList(botId, SOURCES.requests);
+  const operations = useSessionOperations();
+  const incoming = useDirectoryList(botId, SOURCES.requests);
+  const requests = { ...incoming, rows: incoming.rows.filter(person => !operations.get(reviewKey(botId, person))?.reviewed) };
   const bindings = useDirectoryList(botId, SOURCES.bindings);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -60,7 +64,7 @@ export default function AgentFriendAccess({ botId, onAccessChanged, channelLabel
     const state = item.status || item.binding?.status;
     return channelLabel(item.channel || item.binding?.channel) + ' · ' + (statusNames[state] || state || '状态未知');
   }
-  async function update(action, uid, name) {
+  async function update(action, person, name) {
     if (busy) return;
     if (action === 'remove' && !await feedback.confirm({
       title: `移除“${name}”的使用权限？`, message: '移除后，该用户将失去这个助手的好友访问权限。', confirmLabel: '移除权限', tone: 'danger',
@@ -68,9 +72,8 @@ export default function AgentFriendAccess({ botId, onAccessChanged, channelLabel
     setBusy(true);
     setError('');
     try {
-      if (action === 'remove') await api.removeBotFriend(botId, uid);
-      else if (action === 'accept') await api.acceptAgentFriend(botId, uid);
-      else await api.rejectAgentFriend(botId, uid);
+      if (action === 'remove') await api.removeBotFriend(botId, person.id || person.uid);
+      else if (!await reviewAgentFriend(botId, person, action)) return;
       await Promise.all([friends.refresh(), requests.refresh(), bindings.refresh()]);
       onAccessChanged?.();
     } catch (err) {
@@ -93,10 +96,10 @@ export default function AgentFriendAccess({ botId, onAccessChanged, channelLabel
         <h4>好友申请</h4>
         <ListStatus list={requests} name="好友申请" empty="暂无待处理申请" />
         {requests.rows.map(person => <div className="cc-friend-row" key={person.from_user_id}>
-          <span>{person.display_name || person.from_username || `用户 ${person.from_user_id}`}</span>
+          <div className="cc-friend-identity"><span>{person.display_name || person.from_username || '用户'}</span><small>UID {person.from_user_id}</small></div>
           <div className="cc-friend-actions">
-            <button type="button" className="oc-btn oc-btn-default" disabled={busy} onClick={() => update('reject', person.from_user_id)}>拒绝</button>
-            <button type="button" className="oc-btn oc-btn-primary" disabled={busy} onClick={() => update('accept', person.from_user_id)}>通过</button>
+            <button type="button" className="oc-btn oc-btn-default" aria-label={`拒绝助手好友申请，UID ${person.from_user_id}`} disabled={busy || !!operations.get(reviewKey(botId, person))?.pending} onClick={() => update('reject', person)}>拒绝</button>
+            <button type="button" className="oc-btn oc-btn-primary" aria-label={`通过助手好友申请，UID ${person.from_user_id}`} disabled={busy || !!operations.get(reviewKey(botId, person))?.pending} onClick={() => update('accept', person)}>通过</button>
           </div>
         </div>)}
       </section>}
@@ -111,7 +114,7 @@ export default function AgentFriendAccess({ botId, onAccessChanged, channelLabel
               <div className="cc-friend-identity"><span>{name}</span><small>UID {uid}</small></div>
               {channels.length > 0 && <small>{channels.join(' / ')}</small>}
             </div>
-            <button type="button" className="cc-collaboration-text-action" aria-label={`移除 ${name}`} disabled={busy} onClick={() => update('remove', uid, name)}>移除</button>
+            <button type="button" className="cc-collaboration-text-action" aria-label={`移除 ${name}`} disabled={busy} onClick={() => update('remove', person, name)}>移除</button>
           </div>;
         })}
       </section>

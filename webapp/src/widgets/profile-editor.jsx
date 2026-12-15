@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { saveDraft, useSessionOperations } from '../utils/session-operations';
 import { api } from '../api';
 import t from '../i18n';
 import Avatar from './avatar';
@@ -74,8 +75,14 @@ export default function ProfileEditor({
   const fileInputRef = useRef(null);
   const modalRef = useRef(null);
   const mobileBackRef = useRef(null);
-  const [displayName, setDisplayName] = useState(user?.display_name || '');
-  const [avatarUrl, setAvatarUrl] = useState(user?.avatar_url || '');
+  const draftKey = 'profile-draft:' + (user?.uid || user?.id);
+  const draft = useSessionOperations().get(draftKey);
+  const [displayName, setDisplayName] = useState(draft?.displayName ?? user?.display_name ?? '');
+  const [avatarUrl, setAvatarUrl] = useState(draft?.avatarUrl ?? user?.avatar_url ?? '');
+  const [uploading, setUploading] = useState(false);
+  const [failedAvatar, setFailedAvatar] = useState(null);
+  const uploadId = useRef(0);
+  const unlockInput = useRef(null);
   const showThinking = useShowThinkingPreference();
   const [preferenceError, setPreferenceError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -94,7 +101,12 @@ export default function ProfileEditor({
   const userUID = user?.uid || user?.id || '';
   const currentThemeLabel = THEME_OPTIONS.find(({ id }) => id === theme)?.label || '浅色';
 
-  useDialogBehavior(modalRef, { onClose, returnFocusRef, initialFocus: 'heading' });
+  const closeEditor = () => {
+    if (saving || uploading) return;
+    saveDraft(draftKey, null);
+    onClose();
+  };
+  useDialogBehavior(modalRef, { onClose: closeEditor, returnFocusRef, initialFocus: 'heading' });
 
   useEffect(() => {
     if (window.matchMedia?.('(max-width: 768px)').matches) {
@@ -103,26 +115,34 @@ export default function ProfileEditor({
     }
   }, [mobilePane]);
 
-  const handleSelectAvatar = async (event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
+  const uploadAvatar = async (file) => {
+    if (!file || saving) return;
     const validationError = validateImageUpload(file);
     if (validationError) {
       setError(validationError);
-      event.target.value = '';
       return;
     }
-
+    const id = ++uploadId.current;
     setError('');
+    setFailedAvatar(null);
+    setUploading(true);
     try {
       const uploaded = await api.uploadFile(file, 'image');
-      setAvatarUrl(uploaded.url || '');
+      if (!uploaded?.url) throw new Error('未收到头像地址，请重试。');
+      if (id === uploadId.current) setAvatarUrl(uploaded.url);
     } catch (err) {
+      if (id !== uploadId.current) return;
+      setFailedAvatar(file);
       setError(err.message || t('error_server'));
     } finally {
-      event.target.value = '';
+      if (id === uploadId.current) setUploading(false);
     }
+  };
+
+  const handleSelectAvatar = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    void uploadAvatar(file);
   };
 
   const handleCopyUID = async () => {
@@ -139,10 +159,12 @@ export default function ProfileEditor({
   };
 
   const handleSave = async () => {
+    if (saving || uploading || failedAvatar) return;
     setSaving(true);
     setError('');
     try {
       const updated = await api.updateMe(displayName.trim(), avatarUrl || '');
+      saveDraft(draftKey, null);
       if (onSaved) onSaved(updated);
       onClose();
     } catch (err) {
@@ -164,7 +186,25 @@ export default function ProfileEditor({
       setLiquidPasswordError('');
       return;
     }
+    setShowLiquidUnlock(false);
+    setLiquidPassword('');
     onThemeChange?.(nextTheme);
+  };
+
+  useEffect(() => {
+    if (showLiquidUnlock && !liquidPasswordLoading) unlockInput.current?.focus();
+  }, [showLiquidUnlock, liquidPasswordLoading, liquidPasswordError, pendingLiquidTheme]);
+
+  const navigateThemes = event => {
+    const movement = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+    if (!(event.key in movement) && !['Home', 'End'].includes(event.key)) return;
+    const choices = [...event.currentTarget.querySelectorAll('[role="radio"]:not(:disabled)')];
+    if (!choices.length) return;
+    event.preventDefault();
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1
+      : (choices.indexOf(event.target) + movement[event.key] + choices.length) % choices.length;
+    choices[index].focus();
+    choices[index].click();
   };
 
   const handleLiquidUnlock = async (event) => {
@@ -182,6 +222,7 @@ export default function ProfileEditor({
       await onUnlockLiquidTheme(password, pendingLiquidTheme);
       setLiquidPassword('');
       setShowLiquidUnlock(false);
+      modalRef.current?.querySelector('[data-theme-choice="' + pendingLiquidTheme + '"]')?.focus();
     } catch (err) {
       setLiquidPasswordError(err.message || '密码验证失败，请稍后重试。');
     } finally {
@@ -190,12 +231,14 @@ export default function ProfileEditor({
   };
 
   const openMobileDestination = (callback) => {
+    if (saving || uploading) return;
+    saveDraft(draftKey, { displayName, avatarUrl });
     onClose();
     callback?.();
   };
 
   return (
-    <div className="oc-modal-overlay oc-profile-editor-overlay" onClick={onClose}>
+    <div className="oc-modal-overlay oc-profile-editor-overlay" onClick={closeEditor}>
       <div
         ref={modalRef}
         className="oc-modal oc-profile-editor-modal cc-settings-secondary-surface"
@@ -215,7 +258,7 @@ export default function ProfileEditor({
           <button
             type="button"
             className="oc-profile-editor-close"
-            onClick={onClose}
+            onClick={closeEditor} disabled={saving || uploading}
             aria-label="关闭"
           >
             <X size={18} strokeWidth={1.8} />
@@ -357,6 +400,7 @@ export default function ProfileEditor({
                 <button
                   type="button"
                   className="oc-profile-avatar-edit"
+                  disabled={saving}
                   onClick={() => fileInputRef.current?.click()}
                   aria-label="选择头像"
                 >
@@ -368,10 +412,10 @@ export default function ProfileEditor({
                 className="oc-btn oc-btn-default oc-profile-avatar-desktop-action"
                 onClick={() => fileInputRef.current?.click()}
               >
-                {t('me_avatar_pick')}
+                {uploading ? '头像上传中…' : t('me_avatar_pick')}
               </button>
               <input
-                ref={fileInputRef}
+                ref={fileInputRef} disabled={saving}
                 type="file"
                 accept={IMAGE_UPLOAD_ACCEPT}
                 style={{ display: 'none' }}
@@ -413,7 +457,7 @@ export default function ProfileEditor({
             <div className="oc-settings-section oc-profile-theme-section oc-profile-mobile-pane oc-profile-mobile-pane-appearance">
               <div className="oc-settings-section-title">外观</div>
               <p className="oc-settings-secondary">选择后即时生效，关闭设置不会撤回。</p>
-              <div className="oc-theme-picker" role="radiogroup" aria-label="界面主题">
+              <div className="oc-theme-picker" role="radiogroup" onKeyDown={navigateThemes} aria-label="界面主题">
                 {THEME_OPTIONS.map(({ id, label, description, Icon }) => {
                   const locked = isLiquidThemeOption(id) && !liquidThemeAccess.unlocked;
                   const selected = theme === id;
@@ -423,6 +467,8 @@ export default function ProfileEditor({
                       type="button"
                       className={`oc-theme-option${selected ? ' is-selected' : ''}${locked ? ' is-locked' : ''}`}
                       role="radio"
+                      data-theme-choice={id}
+                      tabIndex={selected ? 0 : -1}
                       aria-checked={selected}
                       aria-label={`${label}主题${locked ? '，需要密码' : ''}`}
                       disabled={isLiquidThemeOption(id) && liquidThemeAccess.loading}
@@ -454,6 +500,7 @@ export default function ProfileEditor({
                   <div className="oc-liquid-unlock-row">
                     <input
                       type="password"
+                      ref={unlockInput}
                       value={liquidPassword}
                       onChange={(event) => setLiquidPassword(event.target.value)}
                       placeholder="输入液态主题密码"
@@ -498,10 +545,8 @@ export default function ProfileEditor({
                   <button
                     type="button"
                     className="oc-settings-list-item oc-settings-list-button"
-                    onClick={() => {
-                      onClose();
-                      onOpenRelay();
-                    }}
+                    disabled={saving || uploading}
+                    onClick={() => openMobileDestination(onOpenRelay)}
                   >
                     <span className="oc-profile-mobile-row-icon" aria-hidden="true"><CreditCard size={22} /></span>
                     <div className="oc-settings-list-text">
@@ -560,12 +605,14 @@ export default function ProfileEditor({
             </div>
             {preferenceError && <div className="oc-form-error" role="alert">{preferenceError}</div>}
           </div>
-          {error && <div className="oc-form-error">{error}</div>}
+          {error && <div className="oc-form-error" role="alert">{error}
+            {failedAvatar && <button type="button" className="oc-btn oc-btn-default" onClick={() => uploadAvatar(failedAvatar)}>重新上传头像</button>}
+          </div>}
         </div>
         <div className="oc-settings-actions oc-profile-editor-actions">
-          <button className="oc-btn oc-btn-default" onClick={onClose}>关闭</button>
-          <button className="oc-btn oc-btn-primary" onClick={handleSave} disabled={saving}>
-            {saving ? '保存中…' : '保存资料'}
+          <button className="oc-btn oc-btn-default" onClick={closeEditor} disabled={saving || uploading}>关闭</button>
+          <button className="oc-btn oc-btn-primary" onClick={handleSave} disabled={saving || uploading || !!failedAvatar}>
+            {saving ? '保存中…' : uploading ? '头像上传中…' : '保存资料'}
           </button>
         </div>
       </div>

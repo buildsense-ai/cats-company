@@ -138,13 +138,19 @@ export default function CloudWorkerPanel({
   focusedWorker = null,
   showHostingSwitch = true,
   onCreate,
+  creation,
+  draftName,
+  onNameChange,
   onUpdate,
   onRollback,
   onReset,
   onSwitchMode,
 }) {
-  const [name, setName] = useState('');
-  const [creating, setCreating] = useState(false);
+  const [localName, setLocalName] = useState('');
+  const name = creation?.pending ? creation.name : draftName ?? localName;
+  const setName = onNameChange || setLocalName;
+  const [submitting, setCreating] = useState(false);
+  const creating = submitting || !!creation?.pending;
   const [createError, setCreateError] = useState('');
   const [updateSelections, setUpdateSelections] = useState({});
   const [rollbackSelections, setRollbackSelections] = useState({});
@@ -167,7 +173,7 @@ export default function CloudWorkerPanel({
   // during a rolling web/server deployment. Explicit false always disables.
   const actionAvailable = (action) => actions?.[action] !== false;
   const canCreate = Boolean(
-    quota && quota.enabled && quota.remaining > 0 && actionAvailable('create'),
+    quota && quota.enabled && quota.remaining > 0 && actionAvailable('create') && !queue?.queued && !creation?.uncertain,
   );
   const usedPct = quota && quota.total > 0
     ? Math.min(100, Math.round((quota.used / quota.total) * 100))
@@ -222,7 +228,7 @@ export default function CloudWorkerPanel({
     setCreateError('');
     try {
       await onCreate(displayName);
-      setName('');
+      if (!onNameChange) setLocalName('');
     } catch (e) {
       // 显示按错误码分类后的提示（具体技术原因只在后端日志）
       setCreateError(e?.message || '云端资源创建失败，请稍后重试或联系管理员');
@@ -287,7 +293,7 @@ export default function CloudWorkerPanel({
     <div className="cc-cloud-panel">
       {/* 部署方式：云托管面板自带切换入口，切回自托管恢复原表单（管理视图可隐藏） */}
       {showHostingSwitch && (
-        <fieldset className="cc-agent-hosting">
+        <fieldset className="cc-agent-hosting" disabled={creating}>
           <legend><span><Zap size={16} /></span>部署方式 <small>高级设置</small></legend>
           <label>
             <input
@@ -315,6 +321,8 @@ export default function CloudWorkerPanel({
       )}
 
       {/* 配额与说明 */}
+      {showHostingSwitch && <p className="cc-cloud-create-hint">云托管沿用名称、角色和用途。请在创建后为云端助手添加技能。</p>}
+      {creation?.error && (!createError || !canCreate) && <p role="alert" className="cc-cloud-create-error">{creation.error}</p>}
       <section className="cc-cloud-quota" aria-label="云托管创建权益">
         <div className="cc-cloud-quota-head">
           <div><Cloud size={16} /> <strong>云托管创建权益</strong></div>
@@ -364,8 +372,9 @@ export default function CloudWorkerPanel({
           </>
         ) : (
           <p className={hasPendingWorker ? 'cc-cloud-quota-wait' : 'cc-cloud-quota-err'}>
-            {quotaError
-              ? '云端状态查询失败，暂时无法创建。'
+            {creation?.uncertain ? '正在核对创建状态，请稍后查看列表。'
+              : queue?.queued ? '已加入创建队列。'
+              : quotaError ? '云端状态查询失败，暂时无法创建。'
               : (!actionAvailable('create')
                   ? '云端创建服务尚未配置，请联系管理员。'
                   : hasPendingWorker

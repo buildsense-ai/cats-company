@@ -77,6 +77,7 @@ export const EXECUTION_LABELS = {
   'stop-requested': '停止请求已送达，等待 Agent 确认',
   interrupted: '回复已中断，执行结果待确认',
   replied: '已回复',
+  finishing: '已回复，正在收尾',
   completed: '已完成',
   failed: '执行失败',
   cancelled: '已停止',

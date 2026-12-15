@@ -30,52 +30,97 @@ function mergeById(items) {
   return [...new Map(items.map(item => [item.id, item])).values()];
 }
 
-async function loadFiles(options, onFiles) {
-  const result = await api.getConversations(options);
-  const topics = new Map();
-  for (const row of result.conversations || []) {
-    const id = row.topic_id || row.topic || row.id;
-    if (id) topics.set(id, {
-      topicId: id, name: row.name || row.title || id, isGroup: row.is_group,
-      groupId: row.group_id, friendId: row.friend_id, avatar_url: row.avatar_url, isBot: row.is_bot, hasBot: row.has_bot,
-    });
+const topicBatch = 12;
+const accessLost = error => [401, 403, 404].includes(Number(error?.status));
+
+async function loadFiles(options, previous, action, onFiles) {
+  const extending = action === 'more';
+  const retrying = action === 'retry' && previous?.failed?.length;
+  const files = new Map((previous?.items || []).map(item => [item.id, item]));
+  let pending = [...(previous?.pending || [])];
+  let failed = extending ? [...(previous?.failed || [])] : [];
+  let visited = new Set(previous?.visited || []);
+  let jobs;
+  if (retrying) {
+    jobs = [...previous.failed];
+  } else if (extending) {
+    jobs = pending.splice(0, topicBatch);
+  } else {
+    const result = await api.getConversations(options);
+    const topics = new Map();
+    for (const row of result.conversations || []) {
+      const id = row.topic_id || row.topic || row.id;
+      if (id) topics.set(id, {
+        topicId: id, name: row.name || row.title || id, isGroup: row.is_group,
+        groupId: row.group_id, friendId: row.friend_id, avatar_url: row.avatar_url, isBot: row.is_bot, hasBot: row.has_bot,
+      });
+    }
+    for (const [key, file] of files) if (!topics.has(file.topic.topicId)) files.delete(key);
+    // Refresh previously visible topics together. Defer older conversations
+    // and subsequent pages until scrolling or a full search requests them.
+    pending = [];
+    jobs = [];
+    for (const topic of topics.values()) {
+      const job = { topic, cursor: {}, seen: new Set() };
+      if (jobs.length < topicBatch || visited.has(topic.topicId)) jobs.push(job);
+      else pending.push(job);
+    }
+    visited = new Set();
   }
 
-  const pending = [...topics.values()].map(topic => ({ topic, cursor: {}, seen: new Set() }));
   let next = 0;
-  let incomplete = false;
+  const replacements = new Map();
+  const publish = () => ({ items: [...files.values()], pending, failed, visited, incomplete: failed.length > 0 });
   async function readTopics() {
-    while (next < pending.length && !options.signal.aborted) {
-      const { topic, cursor, seen } = pending[next++];
+    while (next < jobs.length && !options.signal.aborted) {
+      const job = jobs[next++];
+      const { topic, cursor, seen } = job;
       const { topicId, name: source } = topic;
+      visited.add(topicId);
       try {
         const page = await api.getTopicFiles(topicId, { ...options, ...cursor, limit: cursor.beforeId ? 100 : 24 });
-        onFiles((page.files || []).map(file => ({
-          id: `file:${topicId}:${file.id}`,
-          title: file.name || '未命名文件',
-          section: file.type === 'image' || file.mime_type?.startsWith('image/') ? 'image' : 'file',
-          topic, source, messageId: Number(file.message_id) || 0, updatedAt: file.created_at,
-          attachmentIndex: file.block_index,
-          url: homeURL(file.url), thumbnail: homeURL(file.thumbnail),
-          mimeType: file.mime_type, size: file.size, fileKey: file.file_key,
-        })));
+        if (options.signal.aborted) return;
+        if (!cursor.beforeId) replacements.set(topicId, new Set());
+        for (const file of page.files || []) {
+          const id = `file:${topicId}:${file.id}`;
+          replacements.get(topicId)?.add(id);
+          files.set(id, {
+            id, title: file.name || '未命名文件',
+            section: file.type === 'image' || file.mime_type?.startsWith('image/') ? 'image' : 'file',
+            topic, source, messageId: Number(file.message_id) || 0, updatedAt: file.created_at,
+            attachmentIndex: file.block_index,
+            url: homeURL(file.url), thumbnail: homeURL(file.thumbnail),
+            mimeType: file.mime_type, size: file.size, fileKey: file.file_key,
+          });
+        }
         if (page.has_more) {
           const key = `${page.next_before_id}:${page.next_before_created_at || ''}`;
           if (!page.next_before_id || seen.has(key)) {
-            incomplete = true;
+            failed.push({ topic, cursor: {}, seen: new Set() });
             continue;
           }
-          seen.add(key);
-          pending.push({ topic, cursor: { beforeId: page.next_before_id, beforeCreatedAt: page.next_before_created_at }, seen });
+          const older = { topic, cursor: { beforeId: page.next_before_id, beforeCreatedAt: page.next_before_created_at },
+            seen: new Set([...seen, key]) };
+          if (previous?.visited?.has(topicId) && !extending) jobs.push(older);
+          else pending.push(older);
+        } else if (replacements.has(topicId)) {
+          const current = replacements.get(topicId);
+          for (const [key, file] of files) {
+            if (file.topic.topicId === topicId && !current.has(key)) files.delete(key);
+          }
         }
-      } catch {
-        if (!options.signal.aborted) incomplete = true;
+        if (!previous?.items?.length && files.size) onFiles(publish());
+      } catch (error) {
+        if (options.signal.aborted) return;
+        if (accessLost(error)) {
+          for (const [key, file] of files) if (file.topic.topicId === topicId) files.delete(key);
+        }
+        failed.push({ topic, cursor: {}, seen: new Set() });
       }
     }
   }
-  // Read the first page of each chat before continuing into older pages.
-  await Promise.all(Array.from({ length: Math.min(topics.size, 4) }, readTopics));
-  return incomplete;
+  await Promise.all(Array.from({ length: Math.min(jobs.length, 4) }, readTopics));
+  return publish();
 }
 
 function isUserUploadedApp(artifact, userId) {
@@ -84,18 +129,27 @@ function isUserUploadedApp(artifact, userId) {
   return artifact.uploaded_by_me === true || (artifact.creator_type === 'user' && String(artifact.creator_uid) === userId);
 }
 
-async function loadApps(userId, rosterRequest, options, onItems) {
+async function loadApps(userId, rosterRequest, options, onItems, previous, retry) {
   const uid = String(userId);
   const { signal } = options;
   let incomplete = false;
+  const failed = new Set();
   const registeredByPublisher = new Map();
   const uploadsByAgent = new Map();
+  const reuse = (key, agentUid, map, prior, failure) => {
+    if (!failure && (!retry || !prior || previous.failed?.has(key))) return false;
+    if (failure) { failed.add(key); incomplete = true; }
+    if (prior?.has(agentUid) && !accessLost(failure)) map.set(agentUid, prior.get(agentUid));
+    return true;
+  };
+  const catalogue = () => [...registeredByPublisher.entries()]
+    .sort(([a], [b]) => a.localeCompare(b)).flatMap(([, rows]) => rows);
   const items = () => {
-    const fromCatalogue = mergeById([...registeredByPublisher.values()].flat());
+    const fromCatalogue = mergeById(catalogue().filter(app => !app.shared));
     const knownURLs = new Set(fromCatalogue.map(app => app.url).filter(Boolean));
     const knownIds = new Set(fromCatalogue.map(app => app.id));
     const uploaded = [];
-    for (const [agentUid, uploads] of uploadsByAgent) {
+    for (const [agentUid, uploads] of [...uploadsByAgent].sort(([a], [b]) => a.localeCompare(b))) {
       for (const artifact of uploads) {
         const url = homeURL(artifact.url);
         if (!url || knownURLs.has(url)) continue;
@@ -104,7 +158,7 @@ async function loadApps(userId, rosterRequest, options, onItems) {
         const id = knownIds.has(legacyId) ? `upload:${agentUid}:${artifact.id}` : legacyId;
         knownIds.add(id);
         uploaded.push({
-          id, title: artifact.title || '未命名应用', section: 'app', source: '上传的应用', url,
+          id, favoriteId: `upload:${agentUid}:${artifact.id}`, title: artifact.title || '未命名应用', section: 'app', source: '上传的应用', url,
           updatedAt: artifact.updated_at || artifact.created_at,
         });
       }
@@ -113,33 +167,36 @@ async function loadApps(userId, rosterRequest, options, onItems) {
   };
 
   const listRegistered = async (agentUid) => {
+    const key = 'apps:' + (agentUid ?? uid);
+    if (reuse(key, agentUid ?? uid, registeredByPublisher, previous?.registeredByPublisher)) return;
     try {
-      const result = await api.listArtifactApps(agentUid, options);
+      const result = await api.listArtifactApps(agentUid, agentUid ? { ...options, agentCatalog: true } : options);
       if (signal.aborted) return;
-      const registered = (result.apps || []).filter(app => {
-        if (!app.id) return false;
+      const registered = (result.apps || []).filter(app => app.id).map(app => {
         const creator = String(app.creator_uid ?? '').trim();
-        if (creator && creator !== '0') return creator === uid;
-        return String(app.agent) === uid || app.can_manage === true;
-      })
-        .map(app => ({ id: `app:${app.id}`, appId: app.id, title: app.title || '未命名应用',
-          section: 'app', source: '我的应用', url: homeURL(app.url), updatedAt: app.updated_at || app.created_at }));
+        const mine = creator && creator !== '0' ? creator === uid : String(app.agent) === uid || app.can_manage === true;
+        return { id: `app:${app.id}`, appId: app.id, title: app.title || '未命名应用',
+          section: 'app', shared: !mine, source: mine ? '我的应用' : '共享应用',
+          url: homeURL(app.url || app.urls?.[0]), updatedAt: app.updated_at || app.created_at };
+      });
       registeredByPublisher.set(agentUid ?? uid, registered);
-      if (registered.length) onItems(items());
-    } catch {
-      incomplete = true;
+      if (registered.some(app => !app.shared)) onItems(items());
+    } catch (error) {
+      reuse(key, agentUid ?? uid, registeredByPublisher, previous?.registeredByPublisher, error);
     }
   };
 
   const listUploads = async (agentUid) => {
+    const key = 'uploads:' + agentUid;
+    if (reuse(key, agentUid, uploadsByAgent, previous?.uploadsByAgent)) return;
     try {
       const result = await api.getCloudArtifacts(agentUid, 'active', options);
       if (signal.aborted) return;
       const uploads = (result.artifacts || []).filter(artifact => isUserUploadedApp(artifact, uid));
       uploadsByAgent.set(agentUid, uploads);
       if (uploads.length) onItems(items());
-    } catch {
-      incomplete = true;
+    } catch (error) {
+      reuse(key, agentUid, uploadsByAgent, previous?.uploadsByAgent, error);
     }
   };
 
@@ -156,8 +213,10 @@ async function loadApps(userId, rosterRequest, options, onItems) {
     if (signal.aborted) return;
     const agentUids = [...new Set(agents.map(agent => String(agent.uid || agent.id || '').trim()))]
       .filter(agentUid => /^[1-9]\d*$/.test(agentUid) && agentUid !== uid);
+    const owned = new Set(agents.filter(agent => agent.relation === 'owner' || agent.is_owner === true)
+      .map(agent => String(agent.uid || agent.id)));
     const requests = agentUids.flatMap(agentUid => [
-      () => listRegistered(agentUid),
+      ...(!owned.has(agentUid) ? [() => listRegistered(agentUid)] : []),
       () => listUploads(agentUid),
     ]);
     let next = 0;
@@ -169,14 +228,19 @@ async function loadApps(userId, rosterRequest, options, onItems) {
     await Promise.all(Array.from({ length: Math.min(requests.length, 4) }, readCatalogs));
   };
 
-  // The account catalog only returns direct publications. Each assistant also
-  // has a publication catalog and a separate catalog of older uploads.
+  // One account request covers direct and owned-assistant publications.
+  // A friend's publisher-scoped catalogue can contain our own creations.
   await Promise.all([listRegistered(), listAssistantApps()]);
-  return { items: items(), incomplete };
+  // Keep shared catalogue entries out of personal results and exports. Only
+  // explicitly starred, still accessible apps can appear in the favorites tab.
+  const personal = items();
+  const personalIds = new Set(personal.map(item => item.id));
+  const shared = mergeById(catalogue().filter(app => app.shared && !personalIds.has(app.id)));
+  return { items: personal, shared, incomplete, registeredByPublisher, uploadsByAgent, failed };
 }
 
 export function usePersonalHomeContent(userId) {
-  const [attempt, setAttempt] = useState(0);
+  const [action, setAction] = useState(null);
   const [files, setFiles] = useState(() => currentSnapshot(userId)?.files || { items: [], loading: true });
   const [apps, setApps] = useState(() => currentSnapshot(userId)?.apps || { items: [], loading: true });
   const [roster, setRoster] = useState(() => currentSnapshot(userId)?.roster || { agents: null, agentError: false });
@@ -184,7 +248,7 @@ export function usePersonalHomeContent(userId) {
     let timer;
     const refresh = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setAttempt(value => value + 1), 150);
+      timer = window.setTimeout(() => setAction({ type: 'refresh' }), 150);
     };
     window.addEventListener('cc:data-changed', refresh);
     window.addEventListener('cc:cloud-artifacts-changed', refresh);
@@ -196,55 +260,65 @@ export function usePersonalHomeContent(userId) {
   }, []);
   useEffect(() => {
     const snapshot = currentSnapshot(userId);
-    if (attempt === 0 && snapshot && Date.now() - snapshot.loadedAt < contentFreshnessMs) return;
+    if (!action && snapshot && Date.now() - snapshot.loadedAt < contentFreshnessMs) return;
     const controller = new AbortController();
     const { signal } = controller;
     const auth = getAuthRevision();
     const isCurrent = () => !signal.aborted && auth === getAuthRevision();
     const options = { signal, timeoutMs: 12000 };
-    setFiles({ items: snapshot?.files.items || [], loading: true });
-    setApps({ items: snapshot?.apps.items || [], loading: true });
-    setRoster(current => ({ ...current, agentError: false }));
-    const rosterRequest = api.getAgents(options).then(({ agents }) => {
+    const more = action?.type === 'more' && Boolean(snapshot);
+    const retry = action?.type === 'retry' && Boolean(snapshot);
+    const readFiles = !retry || snapshot.files.incomplete;
+    const readApps = !more && (!retry || snapshot.apps.incomplete || snapshot.roster.agentError);
+    if (readFiles) setFiles({ ...snapshot?.files, items: snapshot?.files.items || [], loading: true });
+    if (readApps) setApps({ ...snapshot?.apps, items: snapshot?.apps.items || [], loading: true });
+    const reuseRoster = more || (retry && !snapshot.roster.agentError);
+    const rosterRequest = reuseRoster ? Promise.resolve(snapshot.roster.agents || []) : api.getAgents(options).then(({ agents }) => {
       if (!Array.isArray(agents)) throw new Error('Invalid assistant list');
       return agents.filter(agent => agent?.uid || agent?.id);
     });
-    const rosterResult = rosterRequest.then(agents => ({ agents, agentError: false }),
-      () => ({ agents: snapshot?.roster.agents || null, agentError: true }));
+    const rosterResult = reuseRoster ? Promise.resolve(snapshot.roster) : rosterRequest.then(
+      agents => ({ agents, agentError: false }),
+      error => ({ agents: accessLost(error) ? null : snapshot?.roster.agents || null, agentError: true }));
     rosterResult.then(result => { if (isCurrent()) setRoster(result); });
 
-    // Merge each page once and publish a single update per frame. Large
-    // histories may finish several requests before the next paint.
-    const filesById = new Map();
     let frame = 0;
-    const updateFiles = (loading, incomplete) => {
-      if (frame) window.cancelAnimationFrame(frame);
-      frame = 0;
-      const result = { items: [...filesById.values()], loading, incomplete };
-      if (isCurrent()) setFiles(result);
-      return result;
-    };
-    const filesResult = loadFiles(options, items => {
-      if (!isCurrent() || !items.length) return;
-      for (const item of items) filesById.set(item.id, item);
-      if (!frame) frame = window.requestAnimationFrame(() => updateFiles(true));
-    }).then(incomplete => updateFiles(false, incomplete), () => updateFiles(false, true));
-    const appsResult = loadApps(userId, rosterRequest, options, items => {
-      if (isCurrent()) setApps({ items, loading: true });
-    }).catch(() => ({ items: [], incomplete: true })).then(result => {
-      const next = { ...result, loading: false };
-      if (isCurrent()) setApps(next);
-      return next;
-    });
+    let latest;
+    const filesResult = !readFiles ? Promise.resolve(snapshot.files)
+      : loadFiles(options, snapshot?.files, action?.type, partial => {
+        if (!isCurrent()) return;
+        latest = partial;
+        if (!frame) frame = window.requestAnimationFrame(() => {
+          frame = 0;
+          if (isCurrent()) setFiles({ ...latest, loading: true });
+        });
+      }).catch(error => ({
+        ...(accessLost(error) ? { items: [] } : snapshot?.files || { items: [] }),
+        incomplete: true,
+      })).then(result => {
+        if (frame) window.cancelAnimationFrame(frame);
+        return { ...result, loading: false };
+      });
+    const appsResult = !readApps ? Promise.resolve(snapshot.apps)
+      : loadApps(userId, rosterRequest, options, items => {
+        if (isCurrent() && !snapshot?.apps.items.length) setApps({ items, loading: true });
+      }, snapshot?.apps, retry)
+        .catch(() => ({ items: [], incomplete: true })).then(result => ({ ...result, loading: false }));
     void Promise.all([filesResult, appsResult, rosterResult]).then(([files, apps, roster]) => {
-      if (isCurrent() && !files.incomplete && !apps.incomplete && !roster.agentError) {
-        contentSnapshot = { userId, auth, files, apps, roster, loadedAt: Date.now() };
-      }
+      if (!isCurrent()) return;
+      const incomplete = files.incomplete || apps.incomplete || roster.agentError;
+      contentSnapshot = { userId, auth, files, apps, roster, loadedAt: incomplete ? 0 : Date.now() };
+      setFiles(files);
+      setApps(apps);
     });
     return () => {
       controller.abort();
       if (frame) window.cancelAnimationFrame(frame);
     };
-  }, [attempt, userId]);
-  return { files, apps, ...roster, refresh: () => setAttempt(value => value + 1) };
+  }, [action, userId]);
+  return { files, apps, ...roster,
+    refresh: () => setAction({ type: 'refresh' }),
+    retry: () => setAction({ type: 'retry' }),
+    more: () => setAction({ type: 'more' }),
+  };
 }

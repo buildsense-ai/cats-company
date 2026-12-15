@@ -18,19 +18,17 @@ export default function PersonalHomeFileThumbnail({ Icon, thumbnail, descriptor,
   const needsPreview = Boolean(!image && !preview && showFilePreview && descriptor?.canPreview && !descriptor.isImage);
 
   useEffect(() => {
-    if (!needsPreview || visible || !surface.current) return;
+    if (!needsPreview || !surface.current) return;
     if (typeof IntersectionObserver !== 'function') {
       setVisible(true);
       return;
     }
     const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
-      setVisible(true);
-      observer.disconnect();
+      setVisible(entry.isIntersecting);
     }, { rootMargin: '32px' });
     observer.observe(surface.current);
     return () => observer.disconnect();
-  }, [needsPreview, visible]);
+  }, [needsPreview]);
 
   useEffect(() => {
     if (!needsPreview || !visible) return;

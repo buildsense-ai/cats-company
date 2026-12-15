@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#111827" />
-  <title>CatsCo 离线</title>
+  <title>CatsCo 暂时无法连接</title>
   <style>
     :root { color-scheme: light dark; font-family: Inter, "Noto Sans SC", system-ui, sans-serif; }
     body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #111827; color: #f9fafb; }
@@ -18,9 +18,20 @@
 <body>
   <main>
     <img src="/pwa-192x192.png" alt="CatsCo" />
-    <h1>当前处于离线状态</h1>
-    <p>连接网络后重试。消息、接口响应和附件不会保存在离线缓存中。</p>
+    <h1>暂时无法连接 CatsCo</h1>
+    <p>请检查网络或稍后重试。</p>
     <button type="button" onclick="location.reload()">重新连接</button>
   </main>
+  <script>
+    function showConnection() {
+      document.querySelector('h1').textContent = navigator.onLine
+        ? 'CatsCo 暂时没有响应' : '当前处于离线状态';
+      document.querySelector('p').textContent = navigator.onLine
+        ? '连接可能较慢，请稍后重试。' : '连接网络后，请重新加载页面。';
+    }
+    showConnection();
+    window.addEventListener('online', showConnection);
+    window.addEventListener('offline', showConnection);
+  </script>
 </body>
 </html>

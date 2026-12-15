@@ -66,7 +66,11 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url, options) => { requests.push({ url: String(url), query: JSON.parse(options.body), auth: options.headers.Authorization }); return new Response(JSON.stringify(document), { status: 200 }); }));
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); setToken(null); vi.unstubAllGlobals(); });
-afterAll(() => { mkdirSync('/tmp/catsco-branch-sources', { recursive: true }); writeFileSync('/tmp/catsco-branch-sources/ui-journey.json', JSON.stringify({ evidence }, null, 2)); });
+afterAll(() => {
+  const dir = process.env.BRANCH_ARTIFACT_DIR || '/tmp/catsco-branch-sources';
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(dir + '/ui-journey.json', JSON.stringify({ evidence }, null, 2));
+});
 
 it('archive read is owner-scoped on click and only the matching pin renders', async () => {
   const reader = {kind:'archive_turn', archive:{day:'2026-11-18',offset:123,digest:revision}};

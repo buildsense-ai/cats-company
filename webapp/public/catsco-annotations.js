@@ -209,9 +209,9 @@
         || element.classList.contains('catsco-annotation-badge'))));
   }
 
-  function screenshotEnvironment() {
-    return { width: window.innerWidth, height: window.innerHeight, scrollX: window.scrollX || 0,
-      scrollY: window.scrollY || 0, dpr: window.devicePixelRatio || 1 };
+  function screenshotEnvironment(view = window) {
+    return { width: view.innerWidth, height: view.innerHeight, scrollX: view.scrollX || 0,
+      scrollY: view.scrollY || 0, dpr: view.devicePixelRatio || 1 };
   }
 
   function sameEnvironment(a, b) {
@@ -219,40 +219,69 @@
       && a.scrollY === b.scrollY && a.dpr === b.dpr;
   }
 
-  function screenshotRisks() {
-    var warnings = new Set();
-    var nodes = Array.from(document.querySelectorAll('*'));
-    // Count open shadow roots within the same 10,000-node budget.
+  function screenshotPlan(doc, env, budget, depth) {
+    var warnings = budget.warnings;
+    var frames = [];
+    var nodes = Array.from(doc.querySelectorAll('*'));
+    // All visible documents and open shadow roots share a single node budget.
     for (var i = 0; i < nodes.length; i++) {
-      if (nodes.length > 10000) throw new Error('page-too-large');
+      if (nodes.length > budget.nodes) throw new Error('page-too-large');
       if (nodes[i].shadowRoot) {
         var children = nodes[i].shadowRoot.querySelectorAll('*');
-        if (nodes.length + children.length > 10000) throw new Error('page-too-large');
+        if (nodes.length + children.length > budget.nodes) throw new Error('page-too-large');
         Array.prototype.push.apply(nodes, children);
       }
     }
+    budget.nodes -= nodes.length;
     function external(value) {
       try {
-        var url = new URL(value, window.location.href);
+        var url = new URL(value, doc.baseURI);
         return !['data:', 'blob:'].includes(url.protocol) && url.origin !== window.location.origin;
       } catch (error) { return true; }
     }
-    Array.from(nodes).forEach(function (node) {
-      if (runtimeOverlay(node) || !normalizedViewportRect(node.getBoundingClientRect())) return;
+    nodes.forEach(function (node) {
+      if (runtimeOverlay(node)) return;
+      var bounds = node.getBoundingClientRect();
+      var visible = normalizedViewportRect(bounds, env);
+      if (node.tagName === 'IFRAME') {
+        if (!bounds.width || !bounds.height || node.getRootNode() !== doc || node.closest('[data-html2canvas-ignore]')) return;
+        var frame = { element: node, bounds: bounds, child: null };
+        frames.push(frame);
+        if (!visible || node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return;
+        var frameStyle = doc.defaultView.getComputedStyle(node);
+        if (frameStyle.visibility === 'hidden' || frameStyle.opacity === '0') return;
+        if (isSensitiveSubtreeRoot(node)) { warnings.add('sensitive-content-masked'); return; }
+        // contentDocument is null for foreign or sandbox-isolated documents.
+        // Never fetch the frame URL or relax its sandbox to obtain a picture.
+        var child;
+        try { child = node.contentDocument; } catch (error) { child = null; }
+        if (!child?.body || !child.defaultView || child.readyState === 'loading'
+          || (child.URL === 'about:blank' && !child.body.hasChildNodes()) || depth >= 3 || budget.frames <= 0) {
+          warnings.add('embedded-content'); return;
+        }
+        var view = screenshotEnvironment(child.defaultView);
+        if (!view.width || !view.height || view.width > 16384 || view.height > 16384) {
+          warnings.add('embedded-content'); return;
+        }
+        budget.frames--;
+        frame.child = screenshotPlan(child, view, budget, depth + 1);
+        return;
+      }
+      if (!visible) return;
       if (node.shadowRoot) {
         warnings.add('embedded-content'); warnings.add('sensitive-content-masked'); return;
       }
       if (isSensitiveSubtreeRoot(node) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName)) {
         warnings.add('sensitive-content-masked'); return;
       }
-      var style = window.getComputedStyle(node);
+      var style = doc.defaultView.getComputedStyle(node);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return;
       if (node.tagName === 'IMG') {
         if (external(node.currentSrc || node.src)) warnings.add('cross-origin-image');
         if (!node.complete || !node.naturalWidth) warnings.add('unloaded-image');
       }
       if (node.tagName === 'VIDEO') warnings.add('video');
-      if (node.tagName === 'IFRAME' || node.tagName === 'OBJECT' || node.tagName === 'EMBED') warnings.add('embedded-content');
+      if (node.tagName === 'OBJECT' || node.tagName === 'EMBED') warnings.add('embedded-content');
       if (node.tagName === 'CANVAS') {
         try {
           node.toDataURL();
@@ -265,7 +294,7 @@
         if (external(match.slice(4, -1).replace(/^['"]|['"]$/g, ''))) warnings.add('cross-origin-background');
       });
     });
-    return Array.from(warnings);
+    return { doc: doc, env: env, frames: frames };
   }
 
   function screenshotAnchorShape(node, selector) {
@@ -282,9 +311,9 @@
     return shape.join('/');
   }
 
-  function screenshotShadowBoundaries() {
+  function screenshotShadowBoundaries(doc) {
     // Mask the outermost host, which also covers nested and slotted roots.
-    return Array.from(document.querySelectorAll('*')).filter(function (node) {
+    return Array.from(doc.querySelectorAll('*')).filter(function (node) {
       if (!node.shadowRoot) return false;
       for (var parent = node.parentElement; parent; parent = parent.parentElement) {
         if (parent.shadowRoot) return false;
@@ -292,9 +321,9 @@
       return true;
     }).map(function (host) {
       var anchors = [];
-      for (var node = host; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+      for (var node = host; node && node !== doc.body && node !== doc.documentElement; node = node.parentElement) {
         var selector = selectorFor(node);
-        if (selector && document.querySelectorAll(selector).length === 1) {
+        if (selector && doc.querySelectorAll(selector).length === 1) {
           anchors.push({ selector: selector, tag: node.tagName, rect: node.getBoundingClientRect(),
             shape: screenshotAnchorShape(node, selector) });
         }
@@ -354,6 +383,107 @@
     });
   }
 
+  function sameFrameBox(element, bounds) {
+    var rect = element.getBoundingClientRect();
+    return ['left', 'top', 'width', 'height'].every(key => Math.abs(rect[key] - bounds[key]) <= 1);
+  }
+
+  function checkFramePlan(plan) {
+    for (var frame of plan.frames) {
+      var element = frame.element, child = frame.child;
+      if (!element.isConnected || !sameFrameBox(element, frame.bounds)
+        || (child && (element.contentDocument !== child.doc || !child.doc.defaultView
+          || !sameEnvironment(child.env, screenshotEnvironment(child.doc.defaultView))))) {
+        throw new Error('stale-document');
+      }
+      if (child) checkFramePlan(child);
+    }
+  }
+
+  // html2canvas would reload the iframe src, losing the active tab, scroll
+  // and dialogs. Omit frames from its clone and reinsert the frozen bitmaps
+  // *in the clone*, so clipping, transforms and overlays still paint in order.
+  function restoreFrameBitmaps(clone, plan) {
+    if (!plan.frames.length) return;
+    var body = clone.querySelector('body');
+    var scroll = new Map();
+    function kept(node) {
+      if (node.nodeType !== 1) return node.nodeType === 3;
+      return !['SCRIPT', 'STYLE', 'IFRAME', 'HTML2CANVASPSEUDOELEMENT'].includes(node.tagName)
+        && !runtimeOverlay(node) && !node.hasAttribute('data-html2canvas-ignore');
+    }
+    // Resolve every insertion point before inserting any canvas. The renderer
+    // adds its own style/pseudo nodes and skips scripts and ignored siblings.
+    var slots = plan.frames.map(function (frame) {
+      var path = [];
+      for (var node = frame.element; node && node !== plan.doc.body; node = node.parentElement) path.push(node);
+      if (node !== plan.doc.body || !body) throw new Error('capture-failed');
+      var parent = body;
+      for (var source of path.reverse()) {
+        var index = 0;
+        for (var previous = source.previousSibling; previous; previous = previous.previousSibling) {
+          if (kept(previous)) index++;
+        }
+        var next = Array.from(parent.childNodes).filter(kept)[index];
+        if (source.parentElement.scrollTop || source.parentElement.scrollLeft) scroll.set(parent, source.parentElement);
+        if (source === frame.element) return { parent: parent, next: next || null };
+        if (!next || next.tagName !== source.tagName) throw new Error('capture-failed');
+        parent = next;
+      }
+    });
+    plan.frames.forEach(function (frame, i) {
+      var canvas = frame.bitmap || body.ownerDocument.createElement('canvas');
+      var style = plan.doc.defaultView.getComputedStyle(frame.element);
+      for (var j = 0; j < style.length; j++) {
+        var key = style[j];
+        canvas.style.setProperty(key, style.getPropertyValue(key), 'important');
+      }
+      if (!frame.bitmap) canvas.style.setProperty('visibility', 'hidden', 'important');
+      slots[i].parent.insertBefore(canvas, slots[i].next);
+    });
+    scroll.forEach(function (source, target) {
+      target.scrollTop = source.scrollTop;
+      target.scrollLeft = source.scrollLeft;
+    });
+    var view = body.ownerDocument.defaultView;
+    if (view.scrollX !== plan.env.scrollX || view.scrollY !== plan.env.scrollY) view.scrollTo(plan.env.scrollX, plan.env.scrollY);
+    for (var frame of plan.frames) {
+      if (frame.bitmap && !sameFrameBox(frame.bitmap, frame.bounds)) throw new Error('bad-geometry');
+    }
+  }
+
+  async function renderScreenshot(plan, renderer, current) {
+    var env = plan.env;
+    var scale = Math.min(Math.max(1, Math.min(env.dpr, 2)), 2048 / Math.max(env.width, env.height));
+    for (var frame of plan.frames) {
+      if (frame.child) frame.bitmap = await renderScreenshot(frame.child, renderer, current);
+    }
+    if (!current()) throw new Error('stale-document');
+    checkFramePlan(plan);
+    var shadowBoundaries = screenshotShadowBoundaries(plan.doc);
+    var bitmap = await renderer(plan.doc.documentElement, {
+      x: env.scrollX, y: env.scrollY, width: env.width, height: env.height,
+      windowWidth: env.width, windowHeight: env.height, scrollX: env.scrollX, scrollY: env.scrollY,
+      scale: scale, backgroundColor: '#ffffff', allowTaint: false, useCORS: false,
+      logging: false, imageTimeout: 5000, removeContainer: true,
+      ignoreElements: function (node) { return runtimeOverlay(node) || node.tagName === 'IFRAME'; },
+      onclone: function (clone) {
+        try {
+          restoreFrameBitmaps(clone, plan);
+          maskScreenshotClone(clone, shadowBoundaries);
+        } catch (error) {
+          // The renderer removes its helper iframe only after a successful render.
+          var helper = clone.defaultView?.frameElement;
+          if (helper?.classList.contains('html2canvas-container') && helper.ownerDocument === plan.doc) helper.remove();
+          throw error;
+        }
+      },
+    });
+    if (!bitmap || bitmap.width !== Math.floor(env.width * scale) || bitmap.height !== Math.floor(env.height * scale)
+      || bitmap.width < 1 || bitmap.height < 1 || bitmap.width > 2048 || bitmap.height > 2048) throw new Error('bad-geometry');
+    return bitmap;
+  }
+
   function imageEvidence(canvas, role) {
     var data = canvas.toDataURL('image/jpeg', 0.85);
     if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error('encode-failed');
@@ -392,9 +522,9 @@
     return Math.min(1, Math.max(0, value));
   }
 
-  function normalizedViewportRect(domRect) {
-    var width = window.innerWidth || 1;
-    var height = window.innerHeight || 1;
+  function normalizedViewportRect(domRect, env) {
+    var width = (env ? env.width : window.innerWidth) || 1;
+    var height = (env ? env.height : window.innerHeight) || 1;
     // Intersect the DOM rect with the viewport FIRST, then derive the
     // normalized geometry: a partially visible element (e.g. left=900 in a
     // 1000px viewport with width=200) must yield x+w ≤ 1 instead of
@@ -536,21 +666,22 @@
   function selectorMatchesElement(selector, element) {
     if (!selector) return false;
     try {
-      return document.querySelector(selector) === element;
+      return element.ownerDocument.querySelector(selector) === element;
     } catch (error) {
       return false;
     }
   }
 
   function selectorFor(element) {
-    if (!element || element.nodeType !== 1 || element === document.documentElement) return null;
+    if (!element || element.nodeType !== 1 || element === element.ownerDocument.documentElement) return null;
+    var doc = element.ownerDocument;
     var segments = [];
     var node = element;
     var depth = 0;
-    while (node && node.nodeType === 1 && node !== document.body && node !== document.documentElement && depth < 6) {
+    while (node && node.nodeType === 1 && node !== doc.body && node !== doc.documentElement && depth < 6) {
       var segment = node.tagName.toLowerCase();
       var elementId = node.id ? cssEscapeFragment(node.id) : '';
-      if (elementId && document.getElementById(elementId) === node) {
+      if (elementId && doc.getElementById(elementId) === node) {
         segments.unshift('#' + elementId);
         break;
       }
@@ -902,7 +1033,7 @@
     style.textContent = [
       '.catsco-annotation-select-surface{touch-action:none!important;}',
       '.catsco-annotation-select-surface,.catsco-annotation-select-surface *{cursor:crosshair!important;user-select:none!important;}',
-      '.catsco-annotation-select-surface iframe{pointer-events:none!important;}',
+      '.catsco-annotation-select-surface:not(.catsco-annotation-probe) iframe{pointer-events:none!important;}',
       '.catsco-annotation-overlay{position:fixed;inset:0;z-index:2147483646;pointer-events:none;}',
       '.catsco-annotation-highlight{position:fixed;pointer-events:none;border:2px solid #6366f1;',
       'background:rgba(99,102,241,0.15);border-radius:3px;z-index:2147483647;}',
@@ -1177,9 +1308,9 @@
       if (!current()) { cancelScreenshot('stale-document'); return; }
       if (!rect || !Number.isFinite(env.width) || !Number.isFinite(env.height) || env.width < 1 || env.height < 1
         || env.width > 16384 || env.height > 16384) { fail('bad-geometry'); return; }
-      var scale = Math.min(Math.max(1, Math.min(env.dpr, 2)), 2048 / Math.max(env.width, env.height));
-      var warnings;
-      try { warnings = screenshotRisks(); } catch (error) { fail('page-too-large'); return; }
+      var plan, budget = { nodes: 10000, frames: 8, warnings: new Set() };
+      try { plan = screenshotPlan(document, env, budget, 0); }
+      catch (error) { fail(error.message === 'page-too-large' ? 'page-too-large' : 'capture-failed'); return; }
       state.rendering = true;
       loadRenderer().then(function () {
         if (!current()) throw new Error('stale-document');
@@ -1187,25 +1318,17 @@
         // The verified bundle is called directly; the application global is
         // irrelevant here (and may be absent, which is the normal case).
         if (typeof renderer !== 'function') throw new Error('renderer-unavailable');
-        var shadowBoundaries = screenshotShadowBoundaries();
-        return renderer(document.documentElement, {
-          x: env.scrollX, y: env.scrollY, width: env.width, height: env.height,
-          windowWidth: env.width, windowHeight: env.height, scrollX: env.scrollX, scrollY: env.scrollY,
-          scale: scale, backgroundColor: '#ffffff', allowTaint: false, useCORS: false,
-          logging: false, imageTimeout: 5000, removeContainer: true,
-          ignoreElements: runtimeOverlay, onclone: function (clone) { maskScreenshotClone(clone, shadowBoundaries); },
-        });
+        checkFramePlan(plan);
+        return renderScreenshot(plan, renderer, current);
       }).then(function (bitmap) {
         if (!current()) throw new Error('stale-document');
-        var expectedWidth = Math.floor(env.width * scale), expectedHeight = Math.floor(env.height * scale);
-        if (!bitmap || bitmap.width !== expectedWidth || bitmap.height !== expectedHeight
-          || bitmap.width < 1 || bitmap.height < 1 || bitmap.width > 2048 || bitmap.height > 2048) throw new Error('bad-geometry');
+        checkFramePlan(plan);
         var screenshots = screenshotPair(bitmap, rect, env);
         if (!current()) throw new Error('stale-document');
         state.screenshotJob = null;
         post({ type: TYPE_SCREENSHOT_RESULT, contract_version: BRIDGE_CONTRACT,
           session_id: job.session, request_id: job.request, selection_id: selected.id, page: selected.page,
-          screenshots: screenshots, warnings: warnings });
+          screenshots: screenshots, warnings: Array.from(budget.warnings) });
       }).catch(function (error) {
         var message = error && typeof error.message === 'string' ? error.message : '';
         var allowed = ['renderer-unavailable', 'stale-document', 'bad-geometry', 'image-too-large', 'encode-failed', 'canvas-unavailable'];
@@ -1348,13 +1471,71 @@
       event.stopImmediatePropagation();
     }
 
-    function selectableElementBounds(element) {
-      if (!(element instanceof Element) || !element.isConnected || isSensitiveSubtreeRoot(element)
+    function selectableElementBounds(element, env) {
+      if (element?.nodeType !== 1 || !element.isConnected || isSensitiveSubtreeRoot(element)
         || ['HTML', 'BODY', 'IFRAME', 'FRAME', 'EMBED', 'OBJECT'].includes(element.tagName)) return null;
       var bounds = element.getBoundingClientRect();
-      var visible = normalizedViewportRect(bounds);
+      var visible = normalizedViewportRect(bounds, env);
       // Large layout surfaces can still be marked with an explicit drag.
       return visible && visible.width * visible.height < 0.65 ? bounds : null;
+    }
+
+    // Only the outer document receives gestures. Probe the actual stacking
+    // order synchronously so a dialog above a frame always wins. Never forward
+    // events to the app, including when the embedded document is inaccessible.
+    function frameAtPoint(x, y) {
+      if (!document.getElementsByTagName('iframe').length || !document.elementFromPoint) return null;
+      document.documentElement.classList.add('catsco-annotation-probe');
+      try {
+        var hit = document.elementFromPoint(x, y);
+        return hit?.tagName === 'IFRAME' ? hit : null;
+      } finally {
+        document.documentElement.classList.remove('catsco-annotation-probe');
+      }
+    }
+
+    // A child's selector does not identify anything in the outer document.
+    // Return only the visible rectangle in the parent's coordinates, clipping
+    // at every frame edge. Match the depth limit used by screenshotPlan.
+    function embeddedBounds(frame, x, y, depth) {
+      if (depth >= 3 || isSensitiveSubtreeRoot(frame)) return null;
+      var doc;
+      try { doc = frame.contentDocument; } catch (error) { return null; }
+      if (!doc?.defaultView || !doc.elementFromPoint || !frame.offsetWidth || !frame.offsetHeight) return null;
+      var box = frame.getBoundingClientRect();
+      var sx = box.width / frame.offsetWidth, sy = box.height / frame.offsetHeight;
+      var left = box.left + frame.clientLeft * sx, top = box.top + frame.clientTop * sy;
+      var width = frame.clientWidth * sx, height = frame.clientHeight * sy;
+      if (x < left || y < top || x >= left + width || y >= top + height) return null;
+      var env = screenshotEnvironment(doc.defaultView);
+      var cx = (x - left) * env.width / width, cy = (y - top) * env.height / height;
+      var hit = doc.elementFromPoint(cx, cy);
+      // A date picker often has separate text and SVG children. Match the
+      // whole interactive control, without promoting sensitive descendants.
+      if (isSensitiveSubtreeRoot(hit)) return null;
+      if (hit && hit.tagName !== 'IFRAME') {
+        var control = hit.closest('button, [role="button"], [role="combobox"]');
+        if (control && control !== hit && selectableElementBounds(control, env)) hit = control;
+      }
+      var bounds = hit?.tagName === 'IFRAME' ? embeddedBounds(hit, cx, cy, depth + 1) : selectableElementBounds(hit, env);
+      var visible = bounds && normalizedViewportRect(bounds, env);
+      return visible && { left: left + visible.x * width, top: top + visible.y * height,
+        width: visible.width * width, height: visible.height * height };
+    }
+
+    function selectAtPoint(element, x, y, hover) {
+      var frame = frameAtPoint(x, y);
+      var bounds = frame ? embeddedBounds(frame, x, y, 0) : selectableElementBounds(element);
+      if (hover) {
+        state.overlay.setHighlight(bounds);
+        return;
+      }
+      if (bounds) {
+        var rect = frame && normalizedViewportRect(bounds);
+        if (frame ? rect && emitRegion(rect) : emitElement(element)) return;
+      }
+      activeOverlay().setHighlight(null);
+      activeOverlay().setBadge(isSensitiveSubtreeRoot(element) ? '敏感控件不可标注' : '这里请拖框选择，Esc 退出');
     }
 
     var suppressCompatibilityMouse = false;
@@ -1402,7 +1583,13 @@
     }
 
     function onSelectMove(event) {
-      if (state.mode !== 'select' || !state.selectGesture) return;
+      if (state.mode !== 'select') return;
+      if (!state.selectGesture) {
+        // Moving between embedded controls does not fire a new mouseover on
+        // the outer document, since the frame itself is pointer-transparent.
+        if (document.getElementsByTagName('iframe').length) onHover(event);
+        return;
+      }
       consumeGestureEvent(event);
       var gesture = state.selectGesture;
       if (Math.max(Math.abs(event.clientX - gesture.startX), Math.abs(event.clientY - gesture.startY)) <= MIN_REGION_PX) return;
@@ -1433,8 +1620,7 @@
         if (rect) emitRegion(rect); // a zero-area drag is not an element click
         return;
       }
-      if (selectableElementBounds(gesture.element)) emitElement(gesture.element);
-      else activeOverlay().setHighlight(null);
+      selectAtPoint(gesture.element, gesture.startX, gesture.startY, false);
     }
 
     function onPointerControl(event) {
@@ -1486,7 +1672,11 @@
         state.lastElement = null;
         return;
       }
-      var bounds = state.mode === 'select' ? selectableElementBounds(element) : element.getBoundingClientRect();
+      if (state.mode === 'select') {
+        selectAtPoint(element, event.clientX, event.clientY, true);
+        return;
+      }
+      var bounds = element.getBoundingClientRect();
       state.lastElement = bounds ? element : null;
       state.overlay.setHighlight(bounds);
     }
@@ -1508,7 +1698,10 @@
         state.overlay.setBadge('敏感控件不可标注');
         return;
       }
-      if (state.mode === 'select' && !selectableElementBounds(event.target)) return;
+      if (state.mode === 'select') {
+        selectAtPoint(event.target, event.clientX, event.clientY, false);
+        return;
+      }
       emitElement(event.target);
     }
 

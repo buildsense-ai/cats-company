@@ -279,7 +279,7 @@ export function useConversationFork({ topic, userId, onActivateTopic }) {
     operation, error: sourceState.error || '', errorStatus: sourceState.errorStatus || 0, busy: sourceState.busy || false,
     provenance: targetState.record || null, targetError: targetState.error || '',
     checking: needsTargetCheck && (!targetState.checked || targetState.checking),
-    blocked: Boolean(blocked), create, open, cancel, checkTarget,
+    blocked: Boolean(blocked), create, open, cancel, canCancel: Boolean(owner.payload?.request_id), checkTarget,
     noticeDismissed, dismissNotice,
   };
 }

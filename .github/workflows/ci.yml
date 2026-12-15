@@ -725,6 +725,43 @@ jobs:
         working-directory: webapp
         run: npm run build
 
+      # Compare both builds using the same Chromium, runner and fixtures.
+      - name: Checkout the previous webapp for interaction tests
+        id: ux-base
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.created && !github.event.forced && !github.event.deleted)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          path: ux-base
+          sparse-checkout: webapp
+          persist-credentials: false
+
+      - name: Build comparison webapp
+        if: steps.ux-base.outcome == 'success'
+        working-directory: ux-base/webapp
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run build
+
+      - name: Measure interactions and check visual stability
+        id: ux
+        working-directory: webapp
+        run: |
+          if ! command -v google-chrome >/dev/null; then
+            npx --no-install playwright-core install --with-deps chromium
+          fi
+          args=()
+          if [[ -f ../ux-base/webapp/build/index.html ]]; then args+=(--baseline ../ux-base/webapp/build); fi
+          npm run test:ux -- "${args[@]}"
+
+      - name: Keep UX samples and screenshots
+        if: always() && (steps.ux.outcome == 'success' || steps.ux.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: webapp-ux
+          path: webapp/ux-results/
+          retention-days: 7
+
   dependency_review:
     name: Dependency review
     if: ${{ github.event_name == 'pull_request' }}

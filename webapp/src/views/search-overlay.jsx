@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import SlidingSegments from '../widgets/sliding-segments';
 import { FileText, LoaderCircle, MessageSquareText } from 'lucide-react';
 import { Search, X } from '../widgets/desktop-icons';
@@ -251,8 +251,9 @@ export default function SearchOverlay({ open, onClose, onSelectResult }) {
     };
   }, [onClose, onSelectResult, open, results, updateActiveResult]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const keyword = query.trim();
+    setResults([]);
     updateActiveResult(-1);
     resultRefs.current = [];
     if (keyword.length < 2) {
@@ -264,9 +265,9 @@ export default function SearchOverlay({ open, onClose, onSelectResult }) {
     }
     const requestId = ++requestRef.current;
     const controller = new AbortController();
+    setLoading(true);
+    setError('');
     const timer = window.setTimeout(async () => {
-      setLoading(true);
-      setError('');
       try {
         const response = await api.getMessageSearch(keyword, category, { signal: controller.signal });
         if (requestRef.current !== requestId) return;

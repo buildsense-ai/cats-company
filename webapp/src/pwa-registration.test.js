@@ -37,7 +37,7 @@ test('shares one PWA registration between anonymous and authenticated entry path
   const first = registerPwaServiceWorker();
   const second = registerPwaServiceWorker();
 
-  expect(first).toBe(mocks.updateServiceWorker);
+  expect(first).toBeTypeOf('function');
   expect(second).toBe(first);
   expect(getPwaUpdateServiceWorker()).toBe(first);
   expect(mocks.registerSW).toHaveBeenCalledTimes(1);
@@ -50,6 +50,26 @@ test('shares one PWA registration between anonymous and authenticated entry path
   expect(isPwaRefreshPending()).toBe(true);
 
   unsubscribe();
+});
+
+test('activation by another tab waits for this tab to accept', () => {
+  const reload = vi.fn();
+  const accept = registerPwaServiceWorker(reload);
+  const options = mocks.registerSW.mock.calls[0][0];
+  options.onNeedRefresh();
+  options.onNeedReload();
+  expect(reload).not.toHaveBeenCalled();
+  accept(true);
+  expect(reload).toHaveBeenCalledTimes(1);
+});
+
+test('the accepting tab reloads on activation', () => {
+  const reload = vi.fn();
+  registerPwaServiceWorker(reload)(true);
+  expect(mocks.updateServiceWorker).toHaveBeenCalledWith(true);
+  expect(reload).not.toHaveBeenCalled();
+  mocks.registerSW.mock.calls[0][0].onNeedReload();
+  expect(reload).toHaveBeenCalledTimes(1);
 });
 
 test('keeps a waiting worker pending until a controller can present the update', () => {

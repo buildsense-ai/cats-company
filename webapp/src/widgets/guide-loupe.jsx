@@ -107,7 +107,7 @@ function GuideBubble({ position, description, onNext, onDismiss }) {
   </div>, dialog || position.host);
 }
 
-export function AnchoredGuideLoupe({ anchorRef, target, selector, step, description, onNext, onDismiss }) {
+export function AnchoredGuideLoupe({ anchorRef, target, layoutRef, selector, step, description, onNext, onDismiss }) {
   const [position, setPosition] = useState(null);
   const previousStop = useRef(step);
   useLayoutEffect(() => {
@@ -146,6 +146,10 @@ export function AnchoredGuideLoupe({ anchorRef, target, selector, step, descript
     if (anchor.parentElement) resize?.observe(anchor.parentElement);
     const control = anchor.closest('button, label, [role="group"]');
     if (control) resize?.observe(control);
+    // A notice above the anchor can move it without resizing the control.
+    const layout = layoutRef?.current;
+    const changes = layout && typeof MutationObserver === 'function' ? new MutationObserver(schedule) : null;
+    changes?.observe(layout, { childList: true });
     window.addEventListener('resize', schedule);
     window.addEventListener('scroll', schedule, true);
     document.addEventListener('transitionend', schedule, true);
@@ -155,6 +159,7 @@ export function AnchoredGuideLoupe({ anchorRef, target, selector, step, descript
     return () => {
       cancelAnimationFrame(frame);
       resize?.disconnect();
+      changes?.disconnect();
       window.removeEventListener('resize', schedule);
       window.removeEventListener('scroll', schedule, true);
       document.removeEventListener('transitionend', schedule, true);
@@ -162,7 +167,7 @@ export function AnchoredGuideLoupe({ anchorRef, target, selector, step, descript
       document.removeEventListener('click', schedule, true);
       document.removeEventListener('keyup', schedule, true);
     };
-  }, [anchorRef, target, selector, step]);
+  }, [anchorRef, target, layoutRef, selector, step]);
 
   const active = position?.step === step && position.size >= 20 ? position : null;
   const anchor = active?.anchor;

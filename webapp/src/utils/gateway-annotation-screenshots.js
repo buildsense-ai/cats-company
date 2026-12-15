@@ -20,6 +20,29 @@ export function screenshotWarnings(value) {
   return [...new Set(value.map(screenshotWarningText))];
 }
 
+// Older gateways can return two valid JPEGs even when the entire embedded
+// application is missing. Inspect the unmarked crop, never the red-framed full.
+export async function isBlankEmbeddedCrop(result) {
+  if (!result?.warnings?.some(code => code === 'embedded-content' || code === 'embedded-frame')) return false;
+  const crop = result.screenshots?.find(image => image.role === 'crop');
+  if (!crop?.data_url?.startsWith('data:image/jpeg;base64,')) return false;
+  const image = new Image();
+  image.src = crop.data_url;
+  try { await image.decode(); }
+  catch { throw new Error('无法读取选区截图，请重新截图。'); }
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.min(256, image.naturalWidth);
+  canvas.height = Math.min(256, image.naturalHeight);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('无法检查选区截图，请重新截图。');
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i] < 248 || pixels[i + 1] < 248 || pixels[i + 2] < 248) return false;
+  }
+  return true;
+}
+
 export function screenshotFile(image) {
   if (!image || !['full', 'crop'].includes(image.role) || image.mime_type !== 'image/jpeg'
     || !Number.isInteger(image.width) || !Number.isInteger(image.height)

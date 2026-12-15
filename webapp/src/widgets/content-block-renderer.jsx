@@ -1,5 +1,6 @@
 import React from 'react';
 import CollapsibleBlock from './collapsible-block';
+import ChatMarkdown from './chat-markdown';
 import {
   hasPlainTextTableLikeBlock,
   hasRenderableTable,
@@ -18,7 +19,7 @@ function TextBlock({ block }) {
     try {
       const html = renderSafeMarkdown(text, { plainTextTables: true });
       const className = `oc-text-block oc-markdown${renderableTable ? ' oc-markdown-table' : ''}`;
-      return <div className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+      return <ChatMarkdown className={className} html={html} />;
     } catch (e) { /* fall through */ }
   }
   return <div className="oc-text-block" style={{ whiteSpace: 'pre-wrap' }}>{text}</div>;

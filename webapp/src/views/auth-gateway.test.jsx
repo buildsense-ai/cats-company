@@ -80,6 +80,45 @@ describe('AuthGateway login', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   };
 
+  const fillRegistration = () => act(async () => {
+    setInputValue('邮箱地址', 'new@example.com');
+    setInputValue('邮箱验证码', '123456');
+    setInputValue('设置密码（至少6位）', 'secret123');
+  });
+
+  test('rejects blank signup locally and focuses the invalid field', async () => {
+    await act(async () => root.render(<AuthGateway location={{ pathname: '/register' }} />));
+    await act(async () => container.querySelector('button[type=submit]').click());
+    expect(mocks.register).not.toHaveBeenCalled();
+    expect(document.activeElement.name).toBe('email');
+    expect(container.textContent).toContain('请输入邮箱地址');
+  });
+
+  test('continues a registered account through a failed automatic login without repeating registration', async () => {
+    const renderPath = (pathname, transitioning) => act(async () => {
+      root.render(<AuthGateway location={{ pathname }} transitioning={transitioning} />);
+    });
+    mocks.register.mockResolvedValue({});
+    mocks.login.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ token: 'token', uid: 100, username: 'new' });
+    await renderPath('/register');
+    await fillRegistration();
+    await act(async () => setInputValue('套餐邀请码（可选）', 'plan'));
+    await act(async () => container.querySelector('button[type=submit]').click());
+    expect(mocks.navigateBrowserPath).toHaveBeenCalledWith('/login', { replace: true });
+    await renderPath('/login');
+    expect(container.textContent).toContain('注册成功');
+    expect(container.querySelector('[name=username]').value).toBe('new@example.com');
+    expect(document.activeElement.name).toBe('password');
+    expect(document.activeElement.value).toBe('');
+    await act(async () => setInputValue('密码', 'secret123'));
+    await act(async () => container.querySelector('button[type=submit]').click());
+    expect(mocks.register).toHaveBeenCalledTimes(1);
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    expect(mocks.navigateBrowserPath).toHaveBeenLastCalledWith('/onboarding/name', { replace: true });
+    await renderPath('/onboarding/name', true);
+    expect(container.querySelector('form')).toBeNull();
+  });
+
   test('establishes a valid session when the profile cache cannot be written', async () => {
     storageWrite = vi.spyOn(globalThis.sessionStorage, 'setItem')
       .mockImplementation((key) => {
@@ -208,12 +247,13 @@ describe('AuthGateway login', () => {
     expect(container.querySelector('a[href^="/login"]').getAttribute('href')).toBe(`/login${search}`);
     await renderPath('/register');
     expect(referralInput().value).toBe(edit ?? 'FRIEND+123');
+    await fillRegistration();
 
     await act(async () => {
       container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     expect(mocks.register).toHaveBeenCalledExactlyOnceWith({
-      email: '', password: '', code: '', ...(code ? { referral_code: code } : {}),
+      email: 'new@example.com', password: 'secret123', code: '123456', ...(code ? { referral_code: code } : {}),
     });
     expect(mocks.request).not.toHaveBeenCalled();
     expect(mocks.navigateBrowserPath).toHaveBeenLastCalledWith('/onboarding/name', { replace: true });
@@ -228,12 +268,13 @@ describe('AuthGateway login', () => {
     const submit = () => act(async () => {
       container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
+    await fillRegistration();
     await submit();
     expect(container.querySelector('[role="alert"]').textContent).toContain('好友邀请码无效或已使用');
     expect(mocks.login).not.toHaveBeenCalled();
     await act(async () => setInputValue('好友邀请码（可选）', ''));
     await submit();
-    expect(mocks.register).toHaveBeenLastCalledWith({ email: '', password: '', code: '' });
+    expect(mocks.register).toHaveBeenLastCalledWith({ email: 'new@example.com', password: 'secret123', code: '123456' });
     expect(mocks.navigateBrowserPath).toHaveBeenCalledWith('/onboarding/name', { replace: true });
   });
 });

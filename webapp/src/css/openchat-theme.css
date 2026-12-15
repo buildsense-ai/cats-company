@@ -8542,50 +8542,248 @@ button.catsco-download-action:disabled {
   display: block;
   text-indent: 0;
 }
-.oc-markdown-table {
-  display: block;
+.oc-text-block.oc-markdown {
+  white-space: normal;
+}
+.oc-markdown .oc-table-frame {
+  position: relative;
+  margin-block: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+.oc-markdown .oc-table-frame:first-child {
+  margin-top: 0;
+}
+.oc-markdown .oc-table-frame:last-child {
+  margin-bottom: 0;
+}
+.oc-markdown .oc-table-scroll {
+  --oc-table-surface: var(--cc-main-header-bg);
+  min-width: 0;
   max-width: 100%;
   overflow-x: auto;
-  padding-bottom: 4px;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cc-border-strong) transparent;
+}
+.oc-markdown .oc-table-scroll:focus-visible {
+  outline: 1px solid var(--cc-focus-ring);
+  outline-offset: -1px;
 }
 .oc-markdown table {
-  width: max-content;
-  min-width: min(720px, 100%);
-  max-width: none;
-  margin: 14px 0;
+  --oc-table-divider: 1px solid color-mix(in srgb, var(--cc-text) 11%, transparent);
+  width: auto;
+  min-width: min(100%, 25em);
+  max-width: 100%;
+  margin: 0;
+  table-layout: auto;
   border-collapse: separate;
   border-spacing: 0;
-  border: 1px solid rgba(148, 163, 184, 0.58);
-  border-radius: 6px;
-  overflow: hidden;
-  background: rgba(15, 23, 42, 0.2);
+  color: var(--cc-text);
   font-size: 0.94em;
-  line-height: 1.52;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
 }
 .oc-markdown th,
 .oc-markdown td {
-  min-width: 132px;
-  max-width: 340px;
-  padding: 12px 16px;
-  border-right: 1px solid rgba(148, 163, 184, 0.46);
-  border-bottom: 1px solid rgba(148, 163, 184, 0.46);
-  text-align: left;
+  /* Leave room for a four-character label before wrapping a column. */
+  min-width: 6.25em;
+  padding: 9px 12px;
+  border-bottom: var(--oc-table-divider);
   vertical-align: top;
+  word-break: normal;
   overflow-wrap: anywhere;
 }
-.oc-markdown tr > :last-child {
-  border-right: 0;
+.oc-markdown :is(th, td):not(:first-child) {
+  border-inline-start: var(--oc-table-divider);
+  padding-inline-start: 11px;
 }
-.oc-markdown tbody tr:last-child td {
-  border-bottom: 0;
+.oc-markdown :is(th, td)[align="right"] {
+  min-width: 5em;
+}
+.oc-markdown :is(th, td):first-child:has(~ :nth-child(3)) {
+  text-wrap: balance;
+}
+.oc-markdown :is(th, td):not([align]) {
+  text-align: start;
 }
 .oc-markdown th {
-  color: var(--v3-text-main);
-  background: rgba(148, 163, 184, 0.2);
-  font-weight: 700;
+  color: var(--cc-text-secondary);
+  background: color-mix(in srgb, var(--cc-text) 4%, transparent);
+  font-weight: 600;
+  text-wrap: balance;
 }
-.oc-markdown tbody tr:nth-child(even) td {
-  background: rgba(255, 255, 255, 0.035);
+.oc-markdown th:first-child {
+  border-start-start-radius: 8px;
+}
+.oc-markdown th:last-child {
+  border-start-end-radius: 8px;
+}
+.oc-markdown table :is(code, a) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.oc-markdown table img {
+  max-width: 100%;
+  height: auto;
+}
+/* Keep short labels together. Long headings wrap at a readable width and
+   stay selectable in full, including links, code and numeric alignment. */
+.oc-markdown .oc-table-scroll tr:has(> :nth-child(6)) > :first-child {
+  min-width: 7em;
+}
+.oc-markdown tr:has(> th:nth-child(4)) .oc-table-heading {
+  display: inline-block;
+  width: max-content;
+  max-width: 12em;
+  vertical-align: top;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.oc-table-scroll.has-right {
+  mask-image: linear-gradient(to left, transparent, black 26px);
+}
+.oc-table-scroll.is-pinned.has-left tr > :first-child::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: calc(100% + 1px);
+  width: 16px;
+  background: linear-gradient(to right, var(--oc-table-surface), transparent);
+  pointer-events: none;
+}
+.oc-markdown .oc-table-scroll.is-pinned tr > :first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: var(--oc-table-surface);
+  border-inline-end: var(--oc-table-divider);
+  padding-inline-end: 11px;
+}
+.oc-markdown .oc-table-scroll.is-pinned tr > :nth-child(2) {
+  border-inline-start: 0;
+  padding-inline-start: 12px;
+}
+.oc-markdown .oc-table-scroll.is-pinned tr > th:first-child,
+.oc-table-dialog .oc-table-scroll th {
+  background: color-mix(in srgb, var(--cc-text) 4%, var(--oc-table-surface));
+}
+.oc-table-frame > .oc-table-scroll.is-wide {
+  margin-inline-end: 36px;
+}
+.oc-table-frame:has(> .oc-table-rail:not([hidden])) {
+  padding-top: 16px;
+}
+.oc-table-frame:has(> .oc-table-rail:not([hidden])) > .oc-table-expand {
+  inset-block-start: 21px;
+}
+.oc-table-frame > input.oc-table-rail:not([hidden]) {
+  --oc-rail-thumb: color-mix(in srgb, var(--cc-text) 29%, transparent);
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: calc(100% - 36px);
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  border: 0;
+  background: linear-gradient(var(--cc-border), var(--cc-border)) center / 100% 3px no-repeat;
+  cursor: pointer;
+}
+.oc-table-frame > input.oc-table-rail:is(:hover, :focus-visible, :active) {
+  --oc-rail-thumb: var(--cc-muted);
+}
+.oc-table-rail::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--oc-thumb);
+  height: 6px;
+  border-radius: 4px;
+  background: var(--oc-rail-thumb);
+  cursor: ew-resize;
+}
+.oc-table-rail::-moz-range-thumb {
+  width: var(--oc-thumb);
+  height: 6px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--oc-rail-thumb);
+  cursor: ew-resize;
+}
+.oc-table-frame > .oc-table-expand {
+  display: none;
+  position: absolute;
+  inset-block-start: 5px;
+  inset-inline-end: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  place-items: center;
+  color: var(--cc-icon-action-text);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+.oc-table-scroll.is-wide + .oc-table-expand {
+  display: grid;
+}
+.oc-table-frame:is(:hover, :focus-within) > .oc-table-expand {
+  opacity: 1;
+}
+.oc-table-frame > .oc-table-expand:is(:hover, :focus-visible) {
+  color: var(--cc-text);
+}
+@media (hover: none) {
+  .oc-table-frame > .oc-table-expand { opacity: 1; }
+}
+.oc-table-dialog {
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  max-width: 100%;
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+  border: 1px solid var(--cc-border);
+  border-radius: var(--cc-radius-lg);
+  background: var(--cc-bg);
+  color: var(--cc-text);
+  box-shadow: 0 22px 60px rgb(0 0 0 / 25%);
+}
+.oc-table-dialog .oc-modal-header {
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 12px 16px 12px 20px;
+  border: 0;
+}
+.oc-table-dialog .oc-modal-header span {
+  font-size: 13px;
+  color: var(--cc-muted);
+}
+.oc-table-dialog .oc-modal-close {
+  margin-inline-start: auto;
+}
+.oc-table-dialog .oc-markdown {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0 20px 20px;
+  font-size: 16px;
+}
+.oc-table-dialog .oc-table-scroll {
+  --oc-table-surface: var(--cc-bg);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.oc-table-dialog .oc-table-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  border-radius: 0;
+}
+.oc-table-dialog .oc-table-scroll.is-pinned tr > th:first-child {
+  z-index: 3;
 }
 .oc-plain-text-table {
   display: block;
@@ -8593,10 +8791,10 @@ button.catsco-download-action:disabled {
   margin: 14px 0;
   padding: 14px 16px;
   overflow-x: auto;
-  border: 1px solid rgba(148, 163, 184, 0.58);
+  border: 1px solid var(--cc-border);
   border-radius: 6px;
-  background: rgba(15, 23, 42, 0.2);
-  color: var(--v3-text-main);
+  background: var(--cc-code);
+  color: var(--cc-text);
   font-family: var(--cc-font-mono);
   font-size: 0.94em;
   line-height: 1.75;

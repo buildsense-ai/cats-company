@@ -273,7 +273,7 @@ function ReplySettingsEntry({ userId, agentName, allowHint, firstTaskStarted, di
 
 export default function FirstVisitSettings({ userId, agent, allowHint, onUseExample, libraryGuideTarget, personalHomeGuideTarget, deviceGuideTarget, setGuideEntry }) {
   const renderEntry = props => (
-    <ReplySettingsEntry {...props} userId={userId} agentName={agent ? taskAgentName(agent) : ''} allowHint={allowHint} firstTaskStarted={agent?.first_task_started}
+    <ReplySettingsEntry {...props} userId={userId} agentName={agent ? taskAgentName(agent) : ''} allowHint={allowHint} firstTaskStarted={props?.onClick && agent?.first_task_started}
       onUseExample={onUseExample} libraryGuideTarget={libraryGuideTarget} personalHomeGuideTarget={personalHomeGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry} />
   );
   return agent?.relation === 'owner' || agent?.is_owner

@@ -1,4 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import ChatMarkdown from './chat-markdown';
 
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 const characters = text => segmenter ? Array.from(segmenter.segment(text), part => part.segment) : Array.from(text);
@@ -51,11 +52,18 @@ function useReducedMotion() {
 // replies never do, and holding one string per character for each of them was
 // most of the timeline's retained memory, so the split happens on first use.
 const SETTLED = -1;
-function lazyGraphemes(text) {
+function lazyGraphemes(source, extractText) {
+  // Keep settled Markdown as HTML. Only a live reveal needs a second DOM
+  // parse to extract its visible text, including when an old reply resumes.
+  let text;
   let parts = null;
   return {
+    get text() {
+      if (text === undefined) text = extractText ? extractText(source) : source;
+      return text;
+    },
     get parts() {
-      if (!parts) parts = characters(text);
+      if (!parts) parts = characters(this.text);
       return parts;
     },
     get length() {
@@ -69,38 +77,37 @@ function lazyGraphemes(text) {
 const seenArrivals = new WeakSet();
 const NORMAL_RATE = 24;
 
-export function useReplyReveal(text, streaming, { arrival, immediate = false } = {}) {
+export function useReplyReveal(source, streaming, { arrival, immediate = false, extractText } = {}) {
   const reduced = useReducedMotion();
-  const graphemes = useMemo(() => lazyGraphemes(text), [text]);
-  // `SETTLED` stands for "every character of `current.text` is shown"; it is
+  const graphemes = useMemo(() => lazyGraphemes(source, extractText), [source, extractText]);
+  // `SETTLED` stands for "every character is shown"; it is
   // resolved to a number only when an animation needs one.
   const [progress, setProgress] = useState(() => {
     const active = !reduced && !immediate && (streaming || (arrival && !seenArrivals.has(arrival)));
     return { count: active ? 0 : SETTLED, active: Boolean(active) };
   });
-  const model = useRef({ text, graphemes, ...progress, arrival });
+  const model = useRef({ graphemes, ...progress, arrival });
   useLayoutEffect(() => {
     const current = model.current;
     const fresh = arrival && arrival !== current.arrival && !seenArrivals.has(arrival);
     if (arrival) seenArrivals.add(arrival);
-    if (reduced || immediate) {
+    if (reduced || immediate || !(streaming || fresh || current.active)) {
       current.count = SETTLED;
       current.active = false;
-    } else if (fresh && !text.startsWith(current.text)) {
-      current.count = 0;
-      current.active = true;
-    } else if (!text.startsWith(current.text)) {
+    } else if (!graphemes.text.startsWith(current.graphemes.text)) {
       // A correction is authoritative, not another copy of the reply to replay.
-      current.count = SETTLED;
-      current.active = false;
-    } else if (streaming || fresh || current.active) {
+      current.count = fresh ? 0 : SETTLED;
+      current.active = Boolean(fresh);
+    } else {
       // A settled reply that keeps growing reveals only the new part.
       if (current.count === SETTLED) current.count = current.graphemes.length;
       current.active = Boolean(streaming || current.count < graphemes.length);
-    } else current.count = SETTLED;
-    Object.assign(current, { text, graphemes, arrival });
-    setProgress({ count: current.count, active: current.active });
-  }, [text, graphemes, streaming, arrival, immediate, reduced]);
+    }
+    Object.assign(current, { graphemes, arrival });
+    const { count, active } = current;
+    setProgress(previous => previous.count === count && previous.active === active
+      ? previous : { count, active });
+  }, [graphemes, streaming, arrival, immediate, reduced]);
   const animate = !reduced && !immediate && progress.active;
   useLayoutEffect(() => {
     if (!animate) return undefined;
@@ -163,14 +170,28 @@ function htmlText(html) {
   return template.content.textContent || '';
 }
 
+const tableStructure = new Set(['TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR']);
+
 function progressiveHtml(html, visibleCount) {
   const template = document.createElement('template');
   template.innerHTML = html;
-  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+  const hasTables = html.includes('<table');
+  const walker = document.createTreeWalker(template.content, hasTables
+    ? NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT : NodeFilter.SHOW_TEXT);
   const nodes = [];
+  const futureRows = [];
   let offset = 0;
   while (walker.nextNode()) {
     const node = walker.currentNode;
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      // Generated line breaks between cells count toward the reveal cursor,
+      // but the row should not occupy space until its first visible character.
+      if (node.tagName === 'TR' && (offset >= visibleCount
+        || offset + characters(node.textContent.match(/^\s*/)[0]).length >= visibleCount)) {
+        futureRows.push(node);
+      }
+      continue;
+    }
     const parts = characters(node.nodeValue);
     nodes.push({ node, parts, offset });
     offset += parts.length;
@@ -180,6 +201,12 @@ function progressiveHtml(html, visibleCount) {
   const newest = visibleCount - 1;
   for (const { node, parts, offset: start } of nodes) {
     const end = Math.max(0, Math.min(parts.length, visibleCount - start));
+    // A span between table rows or cells would be moved before the table
+    // by the HTML parser, changing the offsets used by quoted selections.
+    if (hasTables && tableStructure.has(node.parentNode.tagName)) {
+      node.nodeValue = parts.slice(0, end).join('');
+      continue;
+    }
     const stable = Math.max(0, Math.min(end, visibleCount - TAIL_CHARS - start));
     const fragment = document.createDocumentFragment();
     fragment.appendChild(document.createTextNode(parts.slice(0, stable).join('')));
@@ -195,29 +222,37 @@ function progressiveHtml(html, visibleCount) {
     }
     node.replaceWith(fragment);
   }
-  // Future paragraphs/list items must not reserve empty rows in the growing bubble.
+  if (visibleCount < offset) futureRows.forEach(row => row.remove());
+  // Prune future blocks, keeping the column positions of every revealed row.
   for (const element of Array.from(template.content.querySelectorAll('*')).reverse()) {
+    if (hasTables) {
+      if (element.tagName === 'TH' || element.tagName === 'TD' || element.tagName === 'TR') continue;
+      if (tableStructure.has(element.tagName) || element.classList.contains('oc-table-scroll')) {
+        if (!element.querySelector('tr')) element.remove();
+        continue;
+      }
+    }
     if (!element.textContent && !element.querySelector('img, hr')) element.remove();
   }
   return template.innerHTML;
 }
 
 export function FadingMarkdown({ html, enabled, receivedVisible = false, visibleCount = null, className }) {
-  const text = useMemo(() => htmlText(html), [html]);
-  const reveal = useReplyReveal(text, enabled && !receivedVisible);
+  const reveal = useReplyReveal(html, enabled && !receivedVisible, { extractText: htmlText });
   const { animate } = reveal;
   const count = animate ? reveal.count : null;
+  const total = enabled && (visibleCount != null || receivedVisible) ? reveal.parts.length : null;
   // `visibleCount` lets the caller own how much is drawn while the HTML itself
   // comes from the complete reply. The render branch then never changes as the
   // reply arrives; only the number of characters inside it grows.
   const decorated = useMemo(() => {
     if (visibleCount != null && enabled) {
-      return progressiveHtml(html, Math.max(0, Math.min(visibleCount, characters(text).length)));
+      return progressiveHtml(html, Math.max(0, Math.min(visibleCount, total)));
     }
-    return receivedVisible && enabled ? progressiveHtml(html, characters(text).length)
+    return receivedVisible && enabled ? progressiveHtml(html, total)
       : animate ? progressiveHtml(html, count) : html;
-  }, [animate, count, enabled, receivedVisible, text, html, visibleCount]);
-  return <div className={className} dangerouslySetInnerHTML={{ __html: decorated }} />;
+  }, [animate, count, enabled, receivedVisible, total, html, visibleCount]);
+  return <ChatMarkdown className={className} html={decorated} revealing={enabled || animate} />;
 }
 
 export function LiquidReplySurface({ children, enabled, streaming, waiting, contentKey, className = '', ...props }) {

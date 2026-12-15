@@ -726,6 +726,12 @@ html[data-theme='liquid'] .cc-settings-secondary-surface .oc-btn-primary {
   margin-bottom: 16px;
 }
 
+/* Keep the theme's scrim without blurring every layer behind this dialog. */
+html:root .oc-modal-overlay.oc-referrals-backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 .oc-modal.oc-referrals-dialog {
   display: flex;
   flex-direction: column;
@@ -923,8 +929,25 @@ html[data-theme='liquid'] .cc-settings-secondary-surface .oc-btn-primary {
   padding: 8px 6px;
 }
 
-.oc-referrals-details-content > :not([hidden]) + :not([hidden]) {
-  border-top: 1px solid var(--cc-border);
+@media (min-width: 769px) {
+  .oc-modal-overlay.oc-referrals-backdrop {
+    align-items: flex-start;
+    padding-block-start: max(16px, calc((100dvh - 760px) / 2));
+  }
+
+  .oc-modal.oc-referrals-dialog {
+    max-height: calc(100dvh - 32px);
+  }
+
+  .oc-referrals-details-content {
+    max-block-size: clamp(64px, calc(100dvh - 490px), 248px);
+  }
+}
+
+@media (min-width: 769px) and (max-height: 680px) {
+  .oc-referrals-dialog .oc-modal-body { padding-block: 12px; }
+  .oc-referrals-dialog .oc-referrals-panel { gap: 10px; }
+  .oc-referrals-dialog .oc-referrals-benefit { padding-block: 10px; }
 }
 
 .oc-referrals-details .oc-referrals-codes {

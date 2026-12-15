@@ -29,6 +29,7 @@ vi.mock('../api', () => {
     getRelayAdminAccess: vi.fn().mockResolvedValue({ allowed: false }),
     getServiceAgentsCatalogAccess: vi.fn().mockResolvedValue({ allowed: false }),
     getRelayConfig: vi.fn().mockResolvedValue({}),
+    getUserReferrals: vi.fn().mockResolvedValue({ codes: [] }),
     getRelayUsage: vi.fn().mockResolvedValue({ summary: null }),
     login: vi.fn(),
     openAgent: vi.fn(),
@@ -352,6 +353,8 @@ test.each([
 ])('keeps the original draft context until discarding through %s', async (entry, destination) => {
   const key = 'new-task';
   const originalAgent = { uid: 99, display_name: '旧草稿助手' };
+  const firstSend = 'catsco_composer_drafts:v1:first:1:new-task';
+  sessionStorage.setItem(firstSend, 'pending');
   const attachments = [{ name: 'draft.pdf', type: 'file' }];
   const phoneUploadSession = { session_id: 'existing-upload' };
   sessionStorage.setItem('catsco_composer_drafts:v1:1', JSON.stringify({
@@ -376,6 +379,7 @@ test.each([
   expect(readComposerPhoneUploadSession(store, key)).toEqual(phoneUploadSession);
   expect(readComposerTaskContextDraft(store, key)).toMatchObject({ agent: originalAgent, projectId: 95 });
   expect(readComposerDraftRevision(store, key)).toBe(oldRevision);
+  expect(sessionStorage.getItem(firstSend)).toBe('pending');
 
   mocks.confirm.mockResolvedValueOnce(true);
   await act(async () => openNewTask());
@@ -383,6 +387,7 @@ test.each([
   expect(readComposerAttachmentDraft(store, key)).toEqual([]);
   expect(readComposerPhoneUploadSession(store, key)).toBeNull();
   expect(readComposerTaskContextDraft(store, key)).toMatchObject(destination);
+  expect(sessionStorage.getItem(firstSend)).toBeNull();
   expect(readComposerDraftRevision(store, key)).toBeGreaterThan(oldRevision);
   expect(api.createGroup).not.toHaveBeenCalled();
   expect(api.sendMessage).not.toHaveBeenCalled();

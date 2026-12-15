@@ -2,12 +2,17 @@ import {
   getStorage,
   readStorageValue,
   removeStorageValue,
+  storageKeys,
   writeStorageValue,
 } from './storage-access';
 import { clearPersistedGatewayAnnotationDrafts } from './gateway-annotation-drafts';
 
 export const COMPOSER_DRAFT_STORAGE_PREFIX = 'catsco_composer_drafts:v1:';
 export const NEW_TASK_DRAFT_KEY = 'new-task';
+
+export function firstSendStorageKey(uid, draftKey = NEW_TASK_DRAFT_KEY) {
+  return uid ? `${COMPOSER_DRAFT_STORAGE_PREFIX}first:${uid}:${draftKey}` : '';
+}
 
 // Async upload callbacks can outlive the composer that created them. Keep a
 // process-local revision per store/key so a sent or explicitly replaced draft
@@ -132,25 +137,54 @@ function readDraftSnapshot(storageKey, storage) {
   }
 }
 
-function readDraftSnapshots(storageKey, storage) {
-  let selected = null;
-  let selectedUpdatedAt = -1;
-  let selectedIndex = Number.POSITIVE_INFINITY;
-  storageTargets(storage).forEach((target, index) => {
-    const candidate = readDraftSnapshot(storageKey, target);
-    if (!candidate) return;
-    const candidateUpdatedAt = Number(candidate.updatedAt) || 0;
-    if (
-      selected === null
-      || candidateUpdatedAt > selectedUpdatedAt
-      || (candidateUpdatedAt === selectedUpdatedAt && index < selectedIndex)
-    ) {
-      selected = candidate;
-      selectedUpdatedAt = candidateUpdatedAt;
-      selectedIndex = index;
+const fields = ['inputDrafts', 'replyDrafts', 'structuredMentionDrafts', 'attachmentDrafts',
+  'phoneUploadSessions', 'taskContextDrafts'];
+
+// Keep all parts of a message together. Two tabs must never combine one's
+// text with the other's attachments, quote or mentions.
+function byTopic(snapshot) {
+  const topics = new Map();
+  for (const field of fields) {
+    for (const [key, value] of draftEntries(snapshot?.[field], () => true)) {
+      if (!topics.has(key)) topics.set(key, {});
+      topics.get(key)[field] = value;
     }
-  });
-  return selected || {};
+  }
+  return topics;
+}
+
+function asSnapshot(topics) {
+  const result = {};
+  for (const [key, record] of topics) {
+    for (const field of fields) {
+      if (record[field] != null) (result[field] ||= []).push([key, record[field]]);
+    }
+  }
+  return result;
+}
+
+function readDraftSnapshots(storageKey, storage) {
+  if (!storageKey) return {};
+  const tab = readDraftSnapshot(storageKey, storage);
+  if (storage !== 'sessionStorage') return tab || {};
+  const shared = readDraftSnapshot(storageKey, 'localStorage');
+  const topics = byTopic(shared);
+  const prefix = storageKey + ':topic:';
+  for (const key of storageKeys()) {
+    if (!key.startsWith(prefix)) continue;
+    const record = readDraftSnapshot(key, 'localStorage');
+    if (record) topics.set(key.slice(prefix.length), record);
+  }
+  // A private edit takes precedence in the tab that wrote it, even if a
+  // different tab has since saved a conflicting edit to the same topic.
+  const own = new Set(Array.isArray(tab?.editedTopics) ? tab.editedTopics : []);
+  for (const [key, record] of byTopic(tab)) {
+    if (own.has(key) || (!tab?.editedTopics && (!topics.has(key) || tab.updatedAt >= (shared?.updatedAt || 0)))) {
+      topics.set(key, record);
+      own.add(key);
+    }
+  }
+  return { ...asSnapshot(topics), editedTopics: [...own] };
 }
 
 export function composerDraftStorageKey(userID) {
@@ -208,6 +242,8 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
   const registry = storageKey ? registryFor(storage) : null;
   const previousStore = registry?.get(storageKey);
   const snapshot = readDraftSnapshots(storageKey, storage);
+  const editedTopics = new Set(snapshot.editedTopics || []);
+  let previousTopics = byTopic(snapshot);
   const inputDrafts = new Map(draftEntries(
     snapshot.inputDrafts,
     (value) => typeof value === 'string' && value,
@@ -374,17 +410,8 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
       // Keep inactive stores writable until logout closes them so a replacement
       // store can hydrate the late result from either persisted storage copy.
       if (closed || !storageKey) return;
-      if (inputDrafts.size === 0
-        && replyDrafts.size === 0
-        && structuredMentionDrafts.size === 0
-        && attachmentDrafts.size === 0
-        && phoneUploadSessions.size === 0
-        && taskContextDrafts.size === 0) {
-        storageTargets(storage).forEach((target) => removeStorageValue(storageKey, target));
-        return;
-      }
       try {
-        const serialized = JSON.stringify({
+        const next = {
           inputDrafts: [...inputDrafts],
           ...(replyDrafts.size ? { replyDrafts: [...replyDrafts] } : {}),
           structuredMentionDrafts: [...structuredMentionDrafts],
@@ -392,12 +419,51 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
           phoneUploadSessions: [...phoneUploadSessions],
           taskContextDrafts: [...taskContextDrafts],
           updatedAt: Date.now(),
-        });
-        storageTargets(storage).forEach((target) => writeStorageValue(
-          storageKey,
-          serialized,
-          target,
-        ));
+        };
+        const topics = byTopic(next);
+        if (storage === 'sessionStorage') {
+          // Independent shared keys avoid a read/modify/write race between
+          // windows. Keep the original key for new-task and unmigrated v1 data.
+          const legacy = byTopic(readDraftSnapshot(storageKey, 'localStorage'));
+          let updateLegacy = false;
+          for (const key of new Set([...topics.keys(), ...previousTopics.keys()])) {
+            const record = topics.get(key);
+            const serialized = JSON.stringify(record);
+            const previous = JSON.stringify(previousTopics.get(key));
+            if (serialized === previous) continue;
+            const id = storageKey + ':topic:' + key;
+            if (record) {
+              editedTopics.add(key);
+            } else {
+              editedTopics.delete(key);
+              // Sending or clearing this tab's draft must not delete a different
+              // draft saved by another tab, even if that tab has since closed.
+              const shared = key === NEW_TASK_DRAFT_KEY
+                ? legacy.get(key)
+                : readDraftSnapshot(id, 'localStorage') ?? legacy.get(key);
+              if (JSON.stringify(shared) !== previous) continue;
+            }
+            if (key === NEW_TASK_DRAFT_KEY) {
+              if (record) legacy.set(key, record);
+              else legacy.delete(key);
+              updateLegacy = true;
+            } else {
+              const ok = record
+                ? writeStorageValue(id, serialized, 'localStorage')
+                : removeStorageValue(id, 'localStorage');
+              if (ok && legacy.delete(key)) updateLegacy = true;
+            }
+          }
+          if (updateLegacy) {
+            if (legacy.size) writeStorageValue(storageKey, JSON.stringify({
+              ...asSnapshot(legacy), updatedAt: next.updatedAt,
+            }), 'localStorage');
+            else removeStorageValue(storageKey, 'localStorage');
+          }
+          previousTopics = topics;
+        }
+        if (!topics.size) removeStorageValue(storageKey, storage);
+        else writeStorageValue(storageKey, JSON.stringify({ ...next, editedTopics: [...editedTopics] }), storage);
       } catch {
         // Keep the in-memory draft when a browser cannot serialize or store it.
       }
@@ -415,6 +481,10 @@ export function createComposerDraftStore(userID, storage = 'sessionStorage') {
       close();
       if (storageKey) {
         storageTargets(storage).forEach((target) => removeStorageValue(storageKey, target));
+        if (storage === 'sessionStorage') {
+          storageKeys().filter(key => key.startsWith(storageKey + ':topic:'))
+            .forEach(key => removeStorageValue(key, 'localStorage'));
+        }
       }
     },
     close,

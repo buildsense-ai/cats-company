@@ -1,3 +1,4 @@
+export const WORKSPACE_ONBOARDING_REFERRED = 'referred';
 export const WORKSPACE_ONBOARDING_DISMISSED_VALUE = 'dismissed';
 export const WORKSPACE_ONBOARDING_INVITE_REDEEMED = 'invite-redeemed';
 

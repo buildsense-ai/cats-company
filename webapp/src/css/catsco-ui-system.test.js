@@ -200,6 +200,12 @@ describe('CatsCo shell styling', () => {
     expect(css).toContain('html[data-theme="liquid"] .v3-chat-item.active {\n  border-color: var(--cc-liquid-edge);\n  background: rgba(73, 86, 168, 0.12);');
   });
 
+  it('keeps update notices independent of unrelated workspace mutations', () => {
+    const notices = readFileSync(resolve(process.cwd(), 'src/components/pwa-controller.css'), 'utf8');
+    expect(notices).not.toMatch(/\b(?:body|html|:root):has\(/);
+    expect(notices).toContain('body.cc-pwa-update-visible .cc-toast-viewport');
+  });
+
   it('shares the existing floating-menu layer above the mobile sidebar', () => {
     const menu = ruleFor('.cc-sidebar-floating-menu,\n.cc-agent-action-menu');
     expect(menu).toContain('z-index: 2600;');
@@ -223,7 +229,7 @@ describe('CatsCo shell styling', () => {
     expect(ruleFor(':root')).toContain('--cc-control-surface: #f2f2f4;');
     expect(ruleFor(':root')).toContain('--cc-input-surface: var(--cc-code);');
     expect(ruleFor(':root')).toContain('--cc-helper-text: color-mix(in srgb, var(--cc-text) 58%, transparent);');
-    expect(ruleFor(':root')).toContain('--cc-placeholder: color-mix(in srgb, var(--cc-text) 46%, transparent);');
+    expect(ruleFor(':root')).toContain('--cc-placeholder: color-mix(in srgb, var(--cc-text) 68%, transparent);');
     expect(ruleFor(':root')).toContain('--cc-focus-ring: #656a73;');
     expect(ruleFor(':root')).toContain('--cc-focus-border: color-mix(in srgb, var(--cc-text) 34%, var(--cc-border));');
     expect(ruleFor('html[data-theme="dark"]')).toContain('--cc-border: #2d2d2f;');
@@ -392,9 +398,13 @@ describe('CatsCo shell styling', () => {
   });
 
   it('gives long execution details one scroll region without nesting a result scrollbar', () => {
+    const disclosure = ruleIn(chatActivityCss, '.cc-execution-disclosure');
+    expect(disclosure).toContain('align-self: stretch;');
     const area = ruleIn(chatActivityCss, '.v3-working-process .v3-working-details-inline');
+    expect(area).toContain('inline-size: 100%;');
     expect(area).toContain('max-block-size: min(560px, 58dvh);');
     expect(area).toContain('overflow-y: auto;');
+    expect(area).toContain('scrollbar-gutter: stable;');
     expect(area).toContain('overscroll-behavior-y: auto;');
 
     const detailRules = [
@@ -886,9 +896,6 @@ describe('CatsCo shell styling', () => {
   it('keeps the composer border faint while using its surface for focus feedback', () => {
     const composerRule = ruleFor('.v3-composer-box');
     const focusRule = ruleFor(composerFocusSelector);
-    const metalRule = ruleFor('html:not([data-theme="liquid"]) .v3-composer-box::before');
-    const metalFocusRule = ruleFor('html:not([data-theme="liquid"]) ' + composerFocusSelector + '::before');
-
     expect(composerRule).toContain('border: 1px solid color-mix(in srgb, var(--cc-text) 2%, transparent);');
     expect(composerRule).toContain('background-color 160ms ease');
     expect(focusRule).toContain('background-color: color-mix(in srgb, var(--cc-panel) 98%, white);');
@@ -897,18 +904,8 @@ describe('CatsCo shell styling', () => {
     expect(focusRule).not.toContain('inset');
     expect(focusRule).not.toContain('outline:');
     expect(focusRule).not.toContain('padding:');
-    expect(metalRule).toContain('padding: 0.35px;');
-    expect(metalRule).toContain('border-radius: inherit;');
-    expect(metalRule).toContain('mask-composite: exclude;');
-    expect(metalRule).toContain('pointer-events: none;');
-    expect(metalRule).not.toContain('box-shadow:');
-    expect(metalRule).toContain('opacity: 0;');
-    expect(metalRule).not.toContain('animation:');
-    expect(metalRule).toContain('background: conic-gradient(');
-    expect(metalFocusRule).toContain('animation: cc-composer-metal-flow 8s linear infinite;');
-    expect(css).toMatch(
-      /@media \(prefers-reduced-motion: reduce\) \{[^}]*\}[^}]*\.v3-composer-box:focus-within::before \{[^}]*animation: none;/,
-    );
+    expect(css).not.toContain('cc-composer-metal-flow');
+    expect(ruleFor('.v3-composer-box:has(.v3-composer-input:focus-visible)')).toContain('outline: 1px solid var(--cc-focus-ring);');
   });
 
   it('keeps the light liquid composer legible with a single neutral focus border', () => {
@@ -1347,6 +1344,11 @@ describe('CatsCo shell styling', () => {
     expect(css).not.toContain('.v3-chat-section:focus-within > .cc-section-add');
     expect(nestedHoverRule).toContain('background: var(--cc-hover);');
     expect(css).not.toContain('.v3-chat-section:hover {\n  background: var(--cc-hover);');
+  });
+
+  it('keeps the history pagination button after history rows, separate from project tasks', () => {
+    expect(css).toMatch(/\.v3-chat-list > \.cc-conversation-item,[^{}]*\.v3-chat-list > \.cc-conversation-more\s*\{\s*order: 30;/);
+    expect(css).toMatch(/\.cc-project-contents > \.cc-project-task-more,[^{}]*\{\s*order: 20;/);
   });
 
   it('stacks sidebar section titles while their content scrolls underneath', () => {
@@ -1894,7 +1896,10 @@ describe('CatsCo shell styling', () => {
     expect(ruleFor('.v3-attachment-notice > span')).toContain('text-overflow: ellipsis;');
     expect(ruleFor('.v3-composer-attachment-tray')).toContain('overflow-x: auto;');
     expect(ruleFor('.v3-composer-attachment-chip')).toContain('height: 56px;');
-    expect(ruleFor('.v3-composer-attachment-chip.is-image')).toContain('width: 56px;');
+    expect(ruleFor('.v3-composer-attachment-chip.is-image')).toContain('max-width: min(264px, 100%);');
+    expect(ruleFor('.v3-composer-attachment-preview img')).toContain('width: auto;');
+    expect(ruleFor('.v3-composer-attachment-preview img')).toContain('object-fit: contain;');
+    expect(ruleFor('.v3-composer-attachment-chip.is-image .v3-composer-attachment-remove')).toContain('position: static;');
     expect(ruleFor('.v3-composer-attachment-remove')).toContain('position: absolute;');
     expect(ruleFor('.v3-composer-attachment-preview')).toContain('cursor: zoom-in;');
     expect(ruleFor('.v3-composer-image-preview-backdrop')).toContain('position: fixed;');

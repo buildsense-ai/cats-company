@@ -177,6 +177,9 @@ export function describeModelApplyError(rawError) {
 export default function BotModelSelector({ currentModelName, agentModelState, activeAgent }) {
   const menuRef = useRef(null);
   const activeBotUIDRef = useRef(0);
+  const selectionVersion = useRef(0);
+  const reading = useRef(0);
+  const saving = useRef(false);
   const activeBotUID = Number(activeAgent?.uid) || 0;
   const isModelOwner = activeBotUID > 0 && activeAgent?.isOwner === true;
   const [modelConfig, setModelConfig] = useState(null);
@@ -195,27 +198,34 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     && modelConfig?.management_enabled !== false && modelConfig?.runtime_supported === true;
 
   const loadConfig = async (uid, includeUsage, action = '加载') => {
+    if (saving.current) return null;
+    const version = selectionVersion.current;
+    const id = ++reading.current;
+    const current = () => activeBotUIDRef.current === uid
+      && version === selectionVersion.current && id === reading.current;
     try {
       if (!modelConfig) setLoading(true);
       if (includeUsage) setUsageState('loading');
       const config = await api.getBotModelConfig(uid, { includeUsage });
-      if (activeBotUIDRef.current !== uid) return null;
+      if (!current()) return null;
       setModelConfig(config);
       if (includeUsage) setUsageState('loaded');
       setError('');
       return config;
     } catch (requestError) {
-      if (activeBotUIDRef.current === uid) {
+      if (current()) {
         if (includeUsage) setUsageState('error');
         setError(describeModelConfigRequestError(requestError, action));
       }
       return null;
     } finally {
-      if (activeBotUIDRef.current === uid) setLoading(false);
+      if (current()) setLoading(false);
     }
   };
 
   useEffect(() => {
+    selectionVersion.current += 1;
+    saving.current = false;
     activeBotUIDRef.current = activeBotUID;
     setMenuOpen(false);
     setExpandedModelID('');
@@ -317,22 +327,34 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
   if (!display) return null;
 
   const saveSelection = async (payload, key) => {
-    if (!canManageModel || transitioning || !key) return;
+    if (!canManageModel || transitioning || !key || saving.current) return;
+    const version = ++selectionVersion.current;
+    saving.current = true;
+    setLoading(false);
+    setUsageState('idle');
     const uid = activeBotUID;
     setError('');
     setSavingKey(key);
     try {
       const config = await api.updateBotModelConfig(uid, payload);
       if (activeBotUIDRef.current !== uid) return;
+      if (version !== selectionVersion.current) {
+        // The same owner was reopened while this write was in flight.
+        if (!saving.current) void loadConfig(uid, false);
+        return;
+      }
       setModelConfig(config);
       setMenuOpen(false);
       setExpandedModelID('');
       setCustomEditorOpen(false);
       setCustomDraft((current) => ({ ...current, api_key: '' }));
     } catch (requestError) {
-      if (activeBotUIDRef.current === uid) setError(describeModelConfigRequestError(requestError));
+      if (activeBotUIDRef.current === uid && selectionVersion.current === version) setError(describeModelConfigRequestError(requestError));
     } finally {
-      if (activeBotUIDRef.current === uid) setSavingKey('');
+      if (activeBotUIDRef.current === uid && selectionVersion.current === version) {
+        saving.current = false;
+        setSavingKey('');
+      }
     }
   };
 

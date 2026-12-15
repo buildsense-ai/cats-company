@@ -38,6 +38,24 @@ function excerptRange(body, excerpt) {
   return null;
 }
 
+function revealTableCell(range, first) {
+  const cell = range.startContainer.parentElement?.closest('td, th');
+  const scroller = cell?.closest('.oc-table-scroll');
+  if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return;
+
+  const pinned = scroller.classList.contains('is-pinned') ? cell.parentElement.firstElementChild : null;
+  if (cell === pinned) return;
+  const viewport = scroller.getBoundingClientRect();
+  const left = pinned?.getBoundingClientRect().right ?? viewport.left;
+  const width = viewport.right - left;
+  // Keep the whole cell readable when it fits. In a very wide cell, reveal
+  // the quoted text itself, without moving the timeline or sibling tables.
+  const bounds = cell.getBoundingClientRect();
+  const target = bounds.width <= width ? bounds : first;
+  if (target.left < left || target.width > width) scroller.scrollLeft += target.left - left;
+  else if (target.right > viewport.right) scroller.scrollLeft += target.right - viewport.right;
+}
+
 export function revealReplyExcerpt(timeline, message, excerpt) {
   const body = message.querySelector('.v3-message-content');
   const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
@@ -49,6 +67,7 @@ export function revealReplyExcerpt(timeline, message, excerpt) {
     message.scrollIntoView({ behavior, block: 'center' });
     return;
   }
+  revealTableCell(range, first);
 
   const registry = window.CSS?.highlights;
   const name = 'cc-quoted-text';

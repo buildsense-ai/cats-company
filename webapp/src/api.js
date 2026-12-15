@@ -517,8 +517,8 @@ async function uploadRawFile(path, file, { authToken = '' } = {}) {
 export const api = {
   ...authApi,
   getMe: options => request('GET', '/api/me', undefined, options),
-  getUserReferrals: ({ signal } = {}) => request('GET', '/api/user-referrals', undefined, { signal }),
-  createUserReferralCode: () => request('POST', '/api/user-referrals/codes'),
+  getUserReferrals: ({ signal } = {}) => request('GET', '/api/user-referrals', undefined, { signal, timeoutMs: 15_000 }),
+  createUserReferralCode: () => request('POST', '/api/user-referrals/codes', undefined, { timeoutMs: 20_000 }),
   getWikiMemoryAvailability: ({ signal } = {}) => request('GET', '/api/memories/availability', undefined, { signal }),
   getWikiInjection: (agentUid, eventId, signal) => request(
     'GET', `/api/agents/${encodeURIComponent(agentUid)}/wiki-injections/${encodeURIComponent(eventId)}`,
@@ -962,13 +962,13 @@ export const api = {
     request('GET', `/api/bots/model-config?uid=${uid}${includeUsage ? '&include_usage=1' : ''}`),
   updateBotModelConfig: (uid, modelConfig) => request('PATCH', `/api/bots/model-config?uid=${uid}`, modelConfig),
   getBotDefinitionSkills: (uid) => request('GET', `/api/bots/definition/skills?uid=${encodeURIComponent(uid)}`),
-  getBotDefinitionPrompt: (uid) => request(
+  getBotDefinitionPrompt: (uid, options = {}) => request(
     'GET',
-    `/api/bots/definition?uid=${encodeURIComponent(uid)}`,
+    `/api/bots/definition?uid=${encodeURIComponent(uid)}`, undefined, { timeoutMs: 10_000, ...options },
   ),
-  getAgentPrompt: (uid) => request(
+  getAgentPrompt: (uid, options = {}) => request(
     'GET',
-    `/api/agents/prompt?uid=${encodeURIComponent(uid)}`,
+    `/api/agents/prompt?uid=${encodeURIComponent(uid)}`, undefined, { timeoutMs: 10_000, ...options },
   ),
   previewBotPrompt: (uid, prompt, question, signal) => request('POST',
     `/api/bots/definition/prompt-preview?uid=${encodeURIComponent(uid)}`, { prompt, question }, { signal }),
@@ -982,7 +982,7 @@ export const api = {
     `/api/bots/definition/prompt-visibility?uid=${encodeURIComponent(uid)}`,
     { prompt_visibility: visibility },
   ),
-  getAgentSkills: (uid) => request('GET', `/api/agents/skills?uid=${encodeURIComponent(uid)}`),
+  getAgentSkills: (uid, options = {}) => request('GET', `/api/agents/skills?uid=${encodeURIComponent(uid)}`, undefined, options),
   getAgentSkillVersions: (uid, skillId, { limit = 20, beforeRevision = 0 } = {}) => {
     const params = new URLSearchParams({
       uid: String(uid),
@@ -1287,7 +1287,7 @@ export const api = {
       friend_uid: friendUID, granted,
     }),
   setArtifactAnnotationMode: (id, mode) =>
-    request('PUT', `/api/artifacts/annotation-access?app=${encodeURIComponent(id)}`, { mode }),
+    request('PUT', `/api/artifacts/annotation-access?app=${encodeURIComponent(id)}`, { mode }, { timeoutMs: 15000 }),
   // Ask the platform for a one-time Artifact code. Opening the returned
   // launch_url makes the gateway set its session cookie on the way in, so the
   // application can recognise the viewer (and the conversation it came from).
@@ -1324,10 +1324,10 @@ export const api = {
   getArtifactAnnotationConversation: (id, options) =>
     request('GET', `/api/artifacts/annotation-access/${encodeURIComponent(id)}/conversation`, undefined, options),
   changeArtifactAnnotationAccess: (id, body) =>
-    request('POST', `/api/artifacts/annotation-access/${encodeURIComponent(id)}`, body),
+    request('POST', `/api/artifacts/annotation-access/${encodeURIComponent(id)}`, body, { timeoutMs: 15000 }),
   sendArtifactAnnotations: async (payload) => {
     try {
-      return await request('POST', '/api/artifacts/annotations', payload);
+      return await request('POST', '/api/artifacts/annotations', payload, { timeoutMs: 20000 });
     } catch (error) {
       if ((error?.data?.code || error?.data?.error) === 'artifact_annotation_permission_required') {
         error.message = '批注需要 Agent 所有者授权。';

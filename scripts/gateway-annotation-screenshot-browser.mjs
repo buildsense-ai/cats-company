@@ -6,6 +6,7 @@
 // then inspect window.result or the status text. Background tabs can throttle
 // capture timers and font/iframe readiness. Nothing is uploaded or sent to an Agent.
 // Append ?clipped or ?scaled to run the annotation text visibility regression.
+// Append ?nested and click "Capture in app" to select a live calendar in an iframe.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +38,16 @@ const appHTML = `<!doctype html><html><head><meta charset="utf-8"><title>Modern 
 ${targetHTML}<div id="pseudo"></div>
 <div id="flow"><div id="scaled-flow-shadow"></div><div id="flow-sibling"></div></div>
 </body></html>`;
+const nestedAppHTML = appHTML.slice(0, appHTML.indexOf('<body>')) + `<body>
+<nav style="height:48px;background:#234;color:white">Workbench / Orders</nav>
+<iframe id="panel" title="Orders" src="/orders" style="display:block;border:0;width:100%;height:252px"></iframe>
+<div style="position:absolute;z-index:1;left:252px;top:168px;width:80px;height:48px;background:#fc0"></div>
+</body></html>`;
+const ordersHTML = `<!doctype html><style>
+body{margin:0;height:700px;background:white}
+#calendar{position:absolute;top:220px;left:96px;width:200px;height:112px;background:#369;color:white}
+input{position:absolute;top:236px;left:340px;width:120px;height:48px;background:magenta}
+</style><div hidden id="calendar">December</div><input value="fixture-input-secret">`;
 const appCSS = `body{margin:0;background:white;font:16px sans-serif}
 .card{position:absolute;width:100px;height:60px;top:20px;box-sizing:border-box}
 #srgb{left:20px;background:color(srgb 0.2 0.4 0.6)}
@@ -60,6 +71,11 @@ const appCSS = `body{margin:0;background:white;font:16px sans-serif}
 #pseudo:before{content:'probe';display:block;width:100px;height:60px;background:color(srgb 0.6 0.2 0.4);color:oklch(90% 0.01 100)}`;
 const appJS = `window.html2canvas = window.appRendererSentinel = { marker: 'app-owned' };
 window.addEventListener('DOMContentLoaded', () => {
+  const panel=document.querySelector('#panel');
+  if (panel) {
+    window.addEventListener('load',()=>panel.contentWindow.scrollTo(0,160));
+    return;
+  }
   const shadow = document.querySelector('#shadow').attachShadow({mode:'open'});
   shadow.innerHTML = '<div data-catsco-annotation-sensitive style="height:60px;background:magenta"><input value="shadow-fixture-secret"></div>';
   const preserved=document.querySelector('#preserved-shadow').attachShadow({mode:'open',clonable:true});
@@ -69,12 +85,26 @@ window.addEventListener('DOMContentLoaded', () => {
 });
 window.addEventListener('message', event => {
   if(event.origin !== ${JSON.stringify(hostOrigin)} || event.source !== parent) return;
+  const panel = document.querySelector('#panel')?.contentWindow;
+  if (panel && event.data?.type === 'fixture.capture') {
+    // Reloading the iframe URL loses both the open calendar and the scroll offset.
+    panel.document.querySelector('#calendar').hidden=false;
+    for (const [type,clientX,clientY] of [['mousedown',80,88],['mousemove',540,240],['mouseup',540,240]]) {
+      document.elementFromPoint(clientX,clientY).dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX,clientY}));
+    }
+    return;
+  }
   if(event.data?.type === 'fixture.capture') {
     const target=document.querySelector('#target'),rect=target.getBoundingClientRect();
     for(const type of ['mousedown','mouseup','click']) target.dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:rect.left+10,clientY:rect.top+10}));
     return;
   }
   if(event.data?.type !== 'fixture.audit.request') return;
+  if (panel) {
+    parent.postMessage({type:'fixture.audit.result',scrollY:panel.scrollY,open:!panel.document.querySelector('#calendar').hidden,
+      inputPreserved:panel.document.querySelector('input').value==='fixture-input-secret'},event.origin);
+    return;
+  }
   const flowSibling=document.querySelector('#flow-sibling').getBoundingClientRect().toJSON();
   parent.postMessage({type:'fixture.audit.result',mode:window.CatsCoAnnotations.create({parentOrigin:${JSON.stringify(hostOrigin)}})?.mode(),globalRestored:window.html2canvas===window.appRendererSentinel,
     flowSibling,
@@ -91,11 +121,12 @@ const assert=(condition,message)=>{if(!condition)throw new Error(message)};
 const near=(actual,expected)=>actual.slice(0,3).every((v,i)=>Math.abs(v-expected[i])<=8);
 const decode=async image=>{const img=new Image();img.src=image.data_url;await img.decode();const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);return {img,ctx};};
 let auditResolve;
+const auditApp=()=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('audit timeout')),3000);auditResolve=value=>{clearTimeout(timer);resolve(value)};frame.contentWindow.postMessage({type:'fixture.audit.request'},${JSON.stringify(appOrigin)})});
 window.addEventListener('message', event=>{
   if(event.origin===${JSON.stringify(appOrigin)} && event.source===frame.contentWindow && event.data?.type==='fixture.audit.result') auditResolve?.(event.data);
 });
 const host=createGatewayAnnotationHost({getBinding:()=>binding,
-  onReady(){host.setMode('select');window.result={status:'ready'};status.textContent='Click Capture in the frame';},
+  onReady(){host.setMode('select');window.result={status:'ready'};status.textContent=new URLSearchParams(location.search).has('nested')?'Click Capture in app':'Click Capture in the frame';},
   async onSelection(selection,page){
     window.result={status:'capturing'};status.textContent='Capturing…';
     try{
@@ -113,6 +144,22 @@ const host=createGatewayAnnotationHost({getBinding:()=>binding,
       const full=await decode(result.screenshots[0]),crop=await decode(result.screenshots[1]);
       const image=result.screenshots[0];const sx=image.width/640,sy=image.height/300;
       const pixel=(x,y)=>Array.from(full.ctx.getImageData(Math.floor(x*sx),Math.floor(y*sy),1,1).data);
+      if(query.has('nested')){
+        assert(selection.kind==='region' && near(pixel(510,24),[34,51,68]),'workbench header and region');
+        // Selection starts at (80, 88) with 16 CSS pixels of crop padding.
+        const cropped=(x,y)=>Array.from(crop.ctx.getImageData(Math.floor((x-64)*sx),Math.floor((y-72)*sy),1,1).data);
+        for(const [label,x,y,rgb] of [['calendar',176,166,[51,102,153]],['masked input',392,148,[255,255,255]],['parent overlay',274,185,[255,204,0]]]){
+          assert(near(pixel(x,y),rgb),label+' missing in full: '+pixel(x,y));
+          assert(near(cropped(x,y),rgb),label+' missing in crop: '+cropped(x,y));
+        }
+        assert(result.warnings.includes('sensitive-content-masked') && !result.warnings.includes('embedded-content'),'nested warnings');
+        const audit=await auditApp();
+        assert(audit.scrollY===160 && audit.open && audit.inputPreserved,'live orders state was changed');
+        window.result={status:'passed',warnings:result.warnings,audit};
+        document.querySelector('#previews').replaceChildren(full.img,crop.img);
+        status.textContent='PASS: nested calendar, scroll, masking and layering';
+        return;
+      }
       const samples={srgb:pixel(30,30),mix:pixel(150,30),oklab:pixel(270,30),oklch:pixel(390,30),pseudo:pixel(30,250),
         sensitive:pixel(30,150),input:pixel(150,150),shadow:pixel(270,150),preservedShadow:pixel(150,240),editable:pixel(390,150)};
       for(const [key,expected] of Object.entries({srgb:[51,102,153],mix:[0,128,128],oklab:[212,136,114],oklch:[99,179,118],pseudo:[153,51,102],sensitive:[255,255,255],input:[255,255,255],shadow:[255,255,255],preservedShadow:[255,255,255],editable:[255,255,255]})) assert(near(samples[key],expected),key+' pixels: '+samples[key]);
@@ -128,7 +175,7 @@ const host=createGatewayAnnotationHost({getBinding:()=>binding,
       const red=pixel(501,135);assert(red[0]>190 && red[1]<100,'red target frame');
       const cropEdge=Array.from(crop.ctx.getImageData(Math.round(17*sx),Math.round(31*sy),1,1).data);
       assert(near(cropEdge,[51,102,153]),'crop must not contain the full-image red frame');
-      const audit=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('audit timeout')),3000);auditResolve=value=>{clearTimeout(timer);resolve(value)};frame.contentWindow.postMessage({type:'fixture.audit.request'},${JSON.stringify(appOrigin)})});
+      const audit=await auditApp();
       assert(audit.globalRestored && audit.inputPreserved && audit.shadowPreserved,'original application state');
       const {left:flowX,top:flowY}=audit.flowSibling;
       assert(near(pixel(flowX+6,flowY+4),[25,122,56]),'in-flow sibling must keep its original position');
@@ -147,6 +194,7 @@ const inline = new Map([
   ['/', ['text/html', hostHTML]], ['/app', ['text/html', appHTML]],
   ['/app.css', ['text/css', appCSS]], ['/app.js', ['application/javascript', appJS]],
   ['/host.js', ['application/javascript', hostJS]],
+  ['/orders', ['text/html', ordersHTML]],
 ]);
 const server = http.createServer(async (req, res) => {
   try {
@@ -159,6 +207,7 @@ const server = http.createServer(async (req, res) => {
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' ${appOrigin}` });
     let body = entry?.[1] || await readFile(file);
+    if (path === '/app' && url.searchParams.has('nested')) body = nestedAppHTML;
     if (path === '/app' && url.searchParams.has('clipped')) body = body.replace(targetHTML, clippedTargetHTML);
     if (path === '/app' && url.searchParams.has('scaled')) body = body.replace(targetHTML, scaledTargetHTML);
     if (url.searchParams.has('plain')) {

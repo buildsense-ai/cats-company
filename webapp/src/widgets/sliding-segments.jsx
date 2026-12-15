@@ -13,10 +13,12 @@ const SlidingSegments = forwardRef(function SlidingSegments({ children, classNam
       const active = Array.from(container.children).find(child => child.matches(
         'button[aria-selected="true"], button[aria-pressed="true"], button.active, button[aria-checked="true"]',
       ));
-      indicator.hidden = !active || active.offsetWidth === 0;
-      if (!active) return;
-      indicator.style.width = `${active.offsetWidth}px`;
-      indicator.style.transform = `translateX(${active.offsetLeft}px)`;
+      const width = active?.offsetWidth || 0;
+      const left = width ? active.offsetLeft : 0;
+      indicator.hidden = !width;
+      if (!width) return;
+      indicator.style.width = `${width}px`;
+      indicator.style.transform = `translateX(${left}px)`;
     };
     measure();
     const readyFrame = requestAnimationFrame(() => { container.dataset.segmentsReady = 'true'; });

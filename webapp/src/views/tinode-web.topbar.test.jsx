@@ -225,11 +225,11 @@ describe('narrow conversation top bar', () => {
     );
   });
 
-  it('limits narrow-pane action hiding to desktop previews', () => {
+  it('retains desktop actions when the chat column narrows', () => {
     expect(topbarCss).toMatch(
       /\.v3-chat-column\s*\{[^}]*container-name:\s*catsco-chat-column;[^}]*container-type:\s*inline-size;/s,
     );
-    expect(topbarCss).toMatch(
+    expect(topbarCss).not.toMatch(
       /@media\s*\(min-width:\s*769px\)[\s\S]*?@container catsco-chat-column \(max-width: 820px\)[\s\S]*?\.v3-local-assistant-bar > :is\(\.v3-model-select, \.v3-shell-actions\)\s*\{[^}]*display:\s*none;/,
     );
     expect(topbarCss).toMatch(
@@ -475,6 +475,28 @@ describe('LocalAssistantBar model selector', () => {
       await Promise.resolve();
     });
   };
+
+  it('only updates notification hosts when the chat column moves', async () => {
+    const hosts = ['cc-pwa-status', 'cc-toast-viewport'].map(className => {
+      const host = document.createElement('div');
+      host.className = className;
+      document.body.appendChild(host);
+      return host;
+    });
+    const property = '--cc-toast-anchor-x';
+    try {
+      await renderBar();
+      const bar = container.querySelector('.v3-local-assistant-bar');
+      bar.getBoundingClientRect = () => ({ left: 240, width: 800 });
+      window.dispatchEvent(new Event('resize'));
+      for (const host of hosts) expect(host.style.getPropertyValue(property)).toBe('640px');
+      expect(document.documentElement.style.getPropertyValue(property)).toBe('');
+      await act(async () => root.render(null));
+      for (const host of hosts) expect(host.style.getPropertyValue(property)).toBe('');
+    } finally {
+      hosts.forEach(host => host.remove());
+    }
+  });
 
   it('shows the relay admin button when the parent grants access', async () => {
     await renderBar({ relayAdminAllowed: true });

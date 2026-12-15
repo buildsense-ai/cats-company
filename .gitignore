@@ -4,6 +4,7 @@ vendor/
 
 # Build output
 webapp/build/
+webapp/ux-results/
 *.exe
 *.exe~
 openchat-server
