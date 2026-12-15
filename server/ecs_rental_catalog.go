@@ -170,7 +170,7 @@ func (h *ECSRentalHandler) publicECSCatalog(ctx context.Context, args ecsRentalA
 	if len(c.DataDisks) != 0 {
 		options["data_disks"] = c.DataDisks
 	}
-	return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "min_duration_seconds": 60, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds, "startup": ecsRentalStartupWindow(time.Time{}, now)}, "总量看 flavor_counts，筛选结果看 matched_flavors，按 next_offset 翻页。阿里云 region_ids 只表示发现来源，不代表有货、已验证或能成交；discovery_partial=true 表示扫描不完整。仅对 rental_enabled=true 且镜像匹配的规格用 stock 查库存提示、preview 试算。")
+	return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "min_duration_seconds": 60, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds, "startup": ecsRentalStartupWindow(time.Time{}, now)}, "总量看 flavor_counts，筛选结果看 matched_flavors，按 next_offset 翻页。region_ids 只表示发现来源，不代表有货、已验证或能成交；discovery_partial=true 表示扫描不完整。仅对 rental_enabled=true 且镜像匹配的规格用 stock 查库存提示、preview 试算。")
 }
 
 func (h *ECSRentalHandler) publicECSStock(ctx context.Context, args ecsRentalArgs) (*mcp.CallToolResult, any, error) {
@@ -196,7 +196,7 @@ func (h *ECSRentalHandler) publicECSStock(ctx context.Context, args ecsRentalArg
 	defer cancel()
 	result, err := stock.Stock(ctx, rental.Spec{FlavorName: q.Flavor, PurchaseMode: mode, SystemDiskType: q.DiskType})
 	if err != nil {
-		return serviceToolError("invalid_compute_rental: 规格或系统盘未开放阿里云租机"), nil, nil
+		return serviceToolError("invalid_compute_rental: 该规格或系统盘暂不支持租用，请更换配置"), nil, nil
 	}
 	return computeTaskResult(map[string]any{"mode": "ecs", "provider": provider, "flavor": q.Flavor, "purchase_mode": mode, "stock": result, "guaranteed": false}, "库存是配置网络下的只读提示，不锁库存，也不保证成交。抢占缺货不会切换到按量。")
 }
