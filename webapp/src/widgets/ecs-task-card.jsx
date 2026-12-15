@@ -1,6 +1,6 @@
 import React from 'react';
 import { ChevronRight, Cpu } from 'lucide-react';
-import { ecsCards } from './ecs-compute';
+import { ecsCards, gpuModel } from './ecs-compute';
 import './ecs-task-card.css';
 
 const stages = ['评估', '确认', '开通', '运行', '交付 / 结算'];
@@ -22,18 +22,12 @@ function machinesOf(data) {
   return Array.isArray(data?.machines) && data.machines.length <= 32 ? data.machines : [];
 }
 
-function flavor(spec) {
-  const name = spec?.flavor;
-  return typeof name === 'string' && /^[a-z\d][a-z\d._-]{0,63}$/i.test(name) && /\d/.test(name)
-    ? name : '规格未知';
-}
-
 const capacity = n => Number.isFinite(n) && n > 0 && n <= Number.MAX_SAFE_INTEGER;
 
 function hardwareText(hw) {
   if (!hw) return '';
   const { vcpu, memory_gib: ram, gpu_count: count, gpu_type: type, gpu_memory_gib: vram } = hw;
-  const model = typeof type === 'string' && /^[a-z\d][a-z\d ._()+-]{0,63}$/i.test(type) ? type : '';
+  const model = gpuModel(type);
   const parts = [];
   if (valid(vcpu) && vcpu) parts.push(`${vcpu} 核 vCPU`);
   if (capacity(ram)) parts.push(`内存 ${ram} GiB`);
@@ -47,27 +41,29 @@ function hardwareText(hw) {
   return parts.join(' · ');
 }
 
-function MachineSummary({ machines }) {
+function MachineSummary({ machines, showTerms }) {
   const groups = new Map();
-  for (const machine of machines) {
-    const name = flavor(machine?.spec);
+  machines.forEach((machine, index) => {
+    // Keep distinct offers apart even if their public hardware labels match.
+    const spec = machine?.spec;
     const hardware = hardwareText(machine?.hardware);
-    const key = `${name}:${hardware}`;
-    const group = groups.get(key) || { name, hardware, count: 0 };
-    group.count++;
+    const key = JSON.stringify([machine?.provider, spec, hardware, machine?.hourly_units, machine?.max_units]);
+    const group = groups.get(key) || { hardware, term: duration(spec?.duration_seconds), numbers: [] };
+    group.numbers.push(index + 1);
     groups.set(key, group);
-  }
-  return [...groups].map(([key, { name, hardware, count }]) => <div className="cc-ecs-machine" key={key}>
-    {name} × {count} 台
-    {hardware && <div className="cc-ecs-hardware">每台 {hardware}</div>}
+  });
+  return [...groups.values()].map(({ hardware, term, numbers }) => <div className="cc-ecs-machine" key={numbers[0]}>
+    {numbers.join('、')} 号机 × {numbers.length} 台{showTerms && ` · 租期 ${term}`}
+    {hardware ? <div className="cc-ecs-hardware">每台 {hardware}</div> : ' · 硬件未知'}
   </div>);
 }
 
-function Batch({ data, label, compareLocal }) {
+function Batch({ data, number, label, compareLocal }) {
   const machines = machinesOf(data);
   const terms = new Set(machines.map(machine => duration(machine?.spec?.duration_seconds)));
   return <>
-    <th scope="row">{compareLocal && <strong>云主机</strong>}<MachineSummary machines={machines} />
+    <th scope="row"><strong>{compareLocal && '云主机 · '}方案 {number}</strong>
+      <MachineSummary machines={machines} showTerms={terms.size > 1} />
       {label && <small>{label}</small>}
       {machines.some(machine => machine?.spec?.purchase_mode === 'spot') && <small>含抢占式</small>}
     </th>
@@ -88,14 +84,13 @@ function Configuration({ data }) {
     {data.state === 'quoted' && Number.isFinite(expiry) && <div>报价到期 · {new Date(expiry).toLocaleString('zh-CN')}（本地时间）</div>}
     {machinesOf(data).map((machine, i) => {
       const spec = machine?.spec;
-      const provider = spec?.provider === 'aliyun' ? '阿里云' : spec?.provider === 'ctyun' ? '天翼云' : '';
       const mode = spec?.purchase_mode === 'spot' ? '抢占式，可被回收' : spec?.purchase_mode === 'on_demand' ? '按量' : '';
-      const fields = [hardwareText(machine?.hardware), provider, mode, duration(spec?.duration_seconds),
+      const fields = [hardwareText(machine?.hardware) || '硬件未知', mode, `租期 ${duration(spec?.duration_seconds)}`,
         valid(spec?.disk_gib) && `磁盘 ${spec.disk_gib} GiB`, valid(spec?.bandwidth_mbps) && `带宽 ${spec.bandwidth_mbps} Mbps`,
         valid(spec?.egress_budget_gb) && `出网预算 ${spec.egress_budget_gb} GB`,
         valid(machine?.hourly_units) && `${credits(machine.hourly_units, scale)}/小时`,
         valid(machine?.max_units) && `单机上限 ${credits(machine.max_units, scale)}`];
-      return <div key={i}><strong>{i + 1} 号机 · {flavor(spec)}</strong><div>{fields.filter(Boolean).join(' · ')}</div></div>;
+      return <div key={i}><strong>{i + 1} 号机</strong><div>{fields.filter(Boolean).join(' · ')}</div></div>;
     })}
     {reconciles && <div>整批预占构成 · {breakdown.map(([name, value]) => `${name} ${credits(value, scale)}`).join(' / ')}</div>}
   </>;
@@ -123,7 +118,7 @@ function LocalRow({ sample }) {
   if (Array.isArray(nvidiaGpus) && nvidiaGpus.length <= 64) {
     for (const gpu of nvidiaGpus) {
       const { name, totalMemoryMiB } = gpu || {};
-      if (typeof name !== 'string' || !/^[a-z\d][a-z\d ._()+-]{0,63}$/i.test(name)) continue;
+      if (!gpuModel(name)) continue;
       const vram = valid(totalMemoryMiB) && totalMemoryMiB > 0 ? totalMemoryMiB / 1024 : null;
       const key = `${name}:${vram}`;
       const group = devices.get(key) || { gpu_type: name, gpu_count: 0, gpu_memory_gib: vram };
@@ -150,7 +145,7 @@ function Comparison({ estimates }) {
       <tbody>
         {local && <LocalRow sample={local} />}
         {validRows.map(({ data, label }, index) => <tr key={index}>
-          <Batch data={data} label={hasQuote && label} compareLocal={!!local} />
+          <Batch data={data} number={index + 1} label={hasQuote && label} compareLocal={!!local} />
         </tr>)}
       </tbody>
     </table>}
@@ -172,6 +167,7 @@ function Progress({ card }) {
       {machinesOf(data).length > 0 && `${data.machines.length} 台 · `}
       {terminal && valid(data.charged_units) ? `实扣 ${credits(data.charged_units, data.units_per_credit)}`
         : `整批最高预占 ${credits(data.max_units, data.units_per_credit)}（非实扣）`}
+      <MachineSummary machines={machinesOf(data)} showTerms />
     </div>}
     {[...jobs.values()].filter(job => jobs.size > 1 || current !== job || job.data.artifacts?.length).map(({ data: job, label }, i) => <div className="cc-ecs-note" key={job.job_id}>
       作业 {i + 1} · {label}
@@ -190,15 +186,15 @@ function Progress({ card }) {
 
 function Catalog({ catalog, embedded }) {
   const { rows, received, partial, paged, notices } = catalog;
-  const title = '阿里云 GPU 目录';
+  const title = 'GPU 算力目录';
   const count = rows.length ? `本轮 ${rows.length} 种规格` : '本轮未返回 GPU 规格';
   const scope = [partial && '扫描不完整', paged && '仅统计已返回分页', ...notices].filter(Boolean);
   const status = received ? [count, ...scope] : scope;
   const note = '目录非库存，未返回不代表无货';
   const list = rows.length > 0 && <table aria-label="GPU 规格与平台状态">
     <thead><tr><th scope="col">GPU / 规格</th><th scope="col">张数</th><th scope="col">平台状态</th></tr></thead>
-    <tbody>{rows.map(({ id, model, count, availability, hardware }) => <tr key={id}>
-      <th scope="row"><strong>{model || '型号未知'}</strong><div>{id}</div>
+    <tbody>{rows.map(({ id, model, count, availability, hardware }, i) => <tr key={id}>
+      <th scope="row"><strong>规格 {i + 1} · {model || '型号未知'}</strong>
         <div className="cc-ecs-hardware">{hardwareText(hardware)}</div>
       </th>
       <td>{count ?? '未知'}</td><td>{availability}</td>
