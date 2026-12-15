@@ -184,7 +184,7 @@ export default function CloudArtifactsPanel({
   onApplicationOpened,
   onApplicationClosed,
   annotationCapture,
-  annotationDrafts,
+  canLeaveApp,
   onAnnotationSubmit,
   onAnnotationScreenshot,
   onAnnotationCancel,
@@ -296,24 +296,10 @@ export default function CloudArtifactsPanel({
   const gatewayLoadedFrameRef = useRef(null);
   const frameChangeRef = useRef(onGatewayFrameChange);
   frameChangeRef.current = onGatewayFrameChange;
-  const confirmLeaveRef = useRef(false);
-  const beforeLeavingApp = useCallback((leave) => {
-    if (confirmLeaveRef.current) return;
-    if (annotationDrafts?.sending) {
-      feedback.notify({ message: '正在发送批注，请等发送完成。' });
-      return;
-    }
-    if (!annotationDrafts?.entries.length && !annotationCapture?.body?.trim()) return leave();
-    const frame = gatewayFrameElementRef.current;
-    confirmLeaveRef.current = true;
-    return feedback.confirm({
-      title: '放弃未发送的批注？',
-      message: '离开或刷新应用会清除这次的批注草稿。',
-      confirmLabel: '放弃批注', cancelLabel: '继续批注', tone: 'danger',
-    }).then(confirmed => {
-      if (confirmed && frame?.isConnected && gatewayFrameElementRef.current === frame && frameChangeRef.current) leave();
-    }).finally(() => { confirmLeaveRef.current = false; });
-  }, [annotationDrafts, annotationCapture, feedback]);
+  const beforeLeavingApp = useCallback(async (leave) => {
+    const allowed = canLeaveApp?.(topicId) ?? true;
+    if (allowed === true || await allowed) return leave();
+  }, [canLeaveApp, topicId]);
   const closePanel = useCallback(() => beforeLeavingApp(onClose), [beforeLeavingApp, onClose]);
   useLayoutEffect(() => {
     if (!gatewaySidebarOpenSampler || !isActive || tab !== 'gateway') return undefined;
@@ -476,6 +462,12 @@ export default function CloudArtifactsPanel({
     setError('');
     onApplicationClosed?.();
   };
+
+  // The cloud picker can change the controlled tab without using selectTab.
+  // Once approved, retire the binding along with the unmounted iframe.
+  useEffect(() => {
+    if (tab !== 'gateway' && gatewayPreviewRef.current) returnToGatewayList();
+  }, [tab]);
 
   const focusHeaderNavigation = () => {
     window.requestAnimationFrame(() => {

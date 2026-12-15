@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { getAuthRevision, getToken } from '../auth-session';
 import { artifactOpenBindingUsable, normalizeGatewayAnnotations } from '../gateway-annotations';
@@ -16,23 +16,51 @@ function metadataFor(item, body) {
   return metadata;
 }
 
+function draftEnvelope(openRef, content, metadata, blocks) {
+  return { open_ref: openRef, content, gateway_annotations: metadata,
+    ...(blocks.length ? { content_blocks: [{ type: 'text', text: content }, ...blocks] } : {}) };
+}
+
+// Match artifactBoundSubmitMaxBody. Size the actual JSON shape, including the
+// second copy of the comment in screenshot messages and all UTF-8/JSON escapes.
+const MAX_REQUEST_BYTES = 64 * 1024;
+const MAX_IMAGE_KEY = `00000000_${'0'.repeat(32)}.jpeg`; // server/upload.go generateFileKey
+function checkRequestSize(envelope) {
+  const json = JSON.stringify({ ...envelope, client_msg_id: `ga_${'0'.repeat(36)}` });
+  if (new TextEncoder().encode(json).byteLength > MAX_REQUEST_BYTES) {
+    throw new Error('批注内容过长，请缩短补充说明后重试。');
+  }
+}
+
+function prepareDraft(entry, extra, openRef) {
+  const content = extra ? `${entry.body}\n\n共同要求：${extra}` : entry.body;
+  // Before uploading, reserve the largest valid JPEG receipt for each missing
+  // image. No pixel data or provisional receipt enters the actual request.
+  const blocks = (entry.capture?.screenshots || []).map(image => entry.receipts.images.get(image.role)
+    || ownedScreenshotBlock({ file_key: MAX_IMAGE_KEY, url: `/uploads/images/${MAX_IMAGE_KEY}`, size: 2 * 1024 * 1024 }, image));
+  checkRequestSize(draftEnvelope(openRef, content, entry.metadata, blocks));
+  return { entry, content };
+}
+
 // Each request owns exactly one full/crop pair. Keep receipts with that pair
 // so retrying a partial upload or a lost response never duplicates a message.
-async function sendDraft(entry, content, assertCurrent) {
+async function sendDraft({ entry, content }, assertCurrent, assertLiveDraft) {
   const { metadata, capture, receipts } = entry;
   const blocks = [];
   for (const image of capture?.screenshots || []) {
-    assertCurrent();
+    assertCurrent(entry);
     if (!receipts.images.has(image.role)) {
       const uploaded = await api.uploadFile(screenshotFile(image), 'image');
-      assertCurrent();
+      // A parked task can keep its receipt. Starting another upload or
+      // submitting the message still requires the original task to be active.
+      assertLiveDraft(entry);
       receipts.images.set(image.role, ownedScreenshotBlock(uploaded, image));
     }
     blocks.push(receipts.images.get(image.role));
   }
-  const open = assertCurrent();
-  const envelope = { open_ref: open.open_ref, content, gateway_annotations: metadata,
-    ...(blocks.length ? { content_blocks: [{ type: 'text', text: content }, ...blocks] } : {}) };
+  const open = assertCurrent(entry);
+  const envelope = draftEnvelope(open.open_ref, content, metadata, blocks);
+  checkRequestSize(envelope);
   const key = JSON.stringify(envelope);
   if (receipts.key !== key) {
     receipts.key = key;
@@ -52,7 +80,64 @@ export function useSidebarAnnotationDrafts({
   const key = open?.open_ref;
   const batch = open && open.topic_id === topic && !binding.signal?.aborted ? batches.get(key) : null;
 
+  // A file card, the cloud picker and the application toolbar can all replace
+  // the same iframe. Consult committed drafts even from a late agent callback.
+  const batchesRef = useRef(batches);
+  useLayoutEffect(() => { batchesRef.current = batches; }, [batches]);
+  const parkedEditors = useRef(new Map());
+  useLayoutEffect(() => {
+    const item = captureRef.current;
+    const origin = item?.openBinding?.topic_id;
+    if (!origin || origin === topic) return;
+    if (!item.signal?.aborted && item.frame?.isConnected && (item.body?.trim() || item.savedEvidence)) {
+      parkedEditors.current.set(origin, item);
+    }
+    captureRef.current = null;
+  }, [captureRef, topic]);
+
+  const resumeEditor = useCallback(current => {
+    const { topic_id: origin, open_ref: ref } = current.openBinding;
+    const item = parkedEditors.current.get(origin);
+    if (!item || item.openBinding.open_ref !== ref || item.frame !== current.frame) return null;
+    parkedEditors.current.delete(origin);
+    if (item.savedEvidence) {
+      return batchesRef.current.get(ref)?.entries.includes(item.savedEvidence) ? item : null;
+    }
+    if (item.authRevision !== getAuthRevision() || item.token !== getToken()) return null;
+    // The old frame session no longer certifies this target. Recover only
+    // the writing and let a fresh selection supply the location and images.
+    return { ...item, invalidated: true, restored: true };
+  }, []);
+
+  const leaving = useRef(false);
+  const { confirm, notify } = feedback;
+  const canLeaveApp = useCallback((targetTopic = activeTopicRef.current) => {
+    const current = bindingRef.current;
+    const selection = parkedEditors.current.get(targetTopic) ?? captureRef.current;
+    const pending = [...batchesRef.current.values()].find(value => value.topic === targetTopic);
+    if (!pending && !(selection?.openBinding?.topic_id === targetTopic && selection?.body?.trim())) return true;
+    // Background arrivals must not ask the user to discard another task's work.
+    if (targetTopic !== activeTopicRef.current || leaving.current) return false;
+    const openRef = current?.openBinding?.open_ref;
+    if (pending?.sending || inFlightRef.current.has(openRef)) {
+      notify({ message: '正在发送批注，请等发送完成。' });
+      return false;
+    }
+    leaving.current = true;
+    return confirm({
+      title: '放弃未发送的批注？',
+      message: '离开或刷新应用会清除这次的批注草稿。',
+      confirmLabel: '放弃批注', cancelLabel: '继续批注', tone: 'danger',
+    }).then(confirmed => confirmed && mountedRef.current && activeTopicRef.current === targetTopic
+      && bindingRef.current === current && !current?.signal?.aborted && captureRef.current === selection
+      && !inFlightRef.current.has(openRef) && (!pending || batchesRef.current.get(openRef) === pending))
+      .finally(() => { leaving.current = false; });
+  }, [activeTopicRef, bindingRef, captureRef, confirm, inFlightRef, mountedRef, notify]);
+
   function forget(openRef) {
+    for (const [origin, item] of parkedEditors.current) {
+      if (!openRef || item.openBinding.open_ref === openRef) parkedEditors.current.delete(origin);
+    }
     setBatches(current => {
       if (!openRef) return new Map();
       if (!current.has(openRef)) return current;
@@ -74,12 +159,23 @@ export function useSidebarAnnotationDrafts({
     });
   }
 
-  function assertCurrent() {
-    const current = bindingRef.current;
+  function assertLiveDraft(entry) {
     if (!mountedRef.current || !batch || batch.authRevision !== getAuthRevision() || batch.token !== getToken()
-      || !artifactOpenBindingUsable(open) || binding.signal?.aborted || current?.signal?.aborted
+      || !artifactOpenBindingUsable(open) || binding.signal?.aborted
+      || (entry && !batchesRef.current.get(key)?.entries.includes(entry))) {
+      throw new Error('应用或会话已失效，请回到原任务重新打开应用并批注');
+    }
+  }
+
+  function assertCurrent(entry) {
+    assertLiveDraft(entry);
+    const current = bindingRef.current;
+    if (activeTopicRef.current !== open.topic_id) {
+      throw new Error('切换任务后已暂停发送，请在原任务中继续发送。');
+    }
+    if (current?.signal?.aborted
       || current?.openBinding?.open_ref !== key || current.appId !== open.app_id
-      || current.agentUid !== open.agent_uid || activeTopicRef.current !== open.topic_id) {
+      || current.agentUid !== open.agent_uid) {
       throw new Error('应用或会话已失效，请回到原任务重新打开应用并批注');
     }
     return open;
@@ -103,7 +199,7 @@ export function useSidebarAnnotationDrafts({
     const rows = editing ? entries.map(row => row === editing ? entry : row) : [...entries, entry];
     if (batch) update({ entries: rows, error: '' });
     else setBatches(current => new Map(current).set(key, {
-      entries: rows, supplement: '', sent: 0, authRevision: item.authRevision, token: item.token,
+      topic, entries: rows, supplement: '', sent: 0, authRevision: item.authRevision, token: item.token,
     }));
     finishSelection(!editing);
   }
@@ -131,9 +227,11 @@ export function useSidebarAnnotationDrafts({
     const extra = batch.supplement.trim();
     let sent = 0;
     try {
-      for (const entry of batch.entries) {
-        const content = extra ? `${entry.body}\n\n共同要求：${extra}` : entry.body;
-        await sendDraft(entry, content, assertCurrent);
+      // Check the whole batch before the first upload, even if only a later
+      // annotation is too large for the shared note.
+      const drafts = batch.entries.map(entry => prepareDraft(entry, extra, key));
+      for (const draft of drafts) {
+        await sendDraft(draft, assertCurrent, assertLiveDraft);
         if (!mountedRef.current || batch.authRevision !== getAuthRevision() || batch.token !== getToken()) return;
         sent++;
         update({ entries: batch.entries.slice(sent), sent: batch.sent + sent });
@@ -154,7 +252,7 @@ export function useSidebarAnnotationDrafts({
     }
   }
 
-  return { forget, stage, summary: batch && {
+  return { forget, stage, canLeaveApp, resumeEditor, summary: batch && {
     entries: batch.entries, supplement: batch.supplement, sending: Boolean(batch.sending),
     error: batch.error, previewEvidence: true, hasUnsavedComment: Boolean(capture),
     editingId: capture?.savedEvidence?.id, canSend: !batch.sending && !capture,

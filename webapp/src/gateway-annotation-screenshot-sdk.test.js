@@ -252,16 +252,36 @@ describe('select-mode screenshot capture', () => {
     expect(f.results()[0].warnings).toContain('embedded-content');
   });
 
+  function addFrame(doc, bounds, width = bounds.width, height = bounds.height) {
+    const frame = doc.createElement('iframe');
+    doc.body.append(frame);
+    frame.getBoundingClientRect = () => bounds;
+    Object.assign(frame.contentWindow, { innerWidth: width, innerHeight: height });
+    frame.contentDocument.body.textContent = 'Visible app';
+    return frame.contentDocument;
+  }
+
+  it('captures selected siblings and their selected children before unrelated descendants', async () => {
+    const f = fixture({ selectionKind: 'region' });
+    // A overlaps more of the selection (100, 100)–(300, 200), but its
+    // seven children are all below it. B and the child of B are selected.
+    const a = addFrame(f.w.document, { left: 100, top: 100, width: 120, height: 240 });
+    for (let i = 0; i < 7; i++) addFrame(a, { left: 15 * i, top: 130, width: 12, height: 12 });
+    const b = addFrame(f.w.document, { left: 220, top: 100, width: 80, height: 240 });
+    const child = addFrame(b, { left: 10, top: 5, width: 40, height: 60 });
+    f.request();
+    await vi.waitFor(() => expect(f.results()[0]?.screenshots).toHaveLength(2));
+    expect(f.results()[0].warnings).toContain('embedded-content');
+    const rendered = f.rendererCalls.map(call => call.element.ownerDocument);
+    expect(rendered).toHaveLength(9);
+    expect(rendered.at(-4)).toBe(a);
+    expect(rendered.at(-3)).toBe(child);
+    expect(rendered.at(-2)).toBe(b);
+    expect(rendered.at(-1)).toBe(f.w.document);
+  });
+
   it.each([false, true])('reserves the shared frame budget for the selected area (nested: %s)', async nested => {
     const f = fixture({ selectionKind: 'region' });
-    function addFrame(doc, bounds, width = bounds.width, height = bounds.height) {
-      const frame = doc.createElement('iframe');
-      doc.body.append(frame);
-      frame.getBoundingClientRect = () => bounds;
-      Object.assign(frame.contentWindow, { innerWidth: width, innerHeight: height });
-      frame.contentDocument.body.textContent = 'Visible app';
-      return frame.contentDocument;
-    }
     // Selection is (100, 100)–(300, 200). A half-size workbench at (80, 80)
     // maps this to (40, 40)–(440, 240) in its own viewport, independent of scroll.
     const doc = nested
@@ -305,6 +325,77 @@ describe('select-mode screenshot capture', () => {
     expect(f.results()[0].error?.code).toBe('stale-document');
     expect(f.results()[0].screenshots).toBeUndefined();
     expect(f.renderer).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates an in-flight selection when a nested list scrolls without moving the child window', async () => {
+    const f = fixture({ selectionKind: 'region' });
+    const frame = f.w.document.createElement('iframe');
+    f.w.document.body.append(frame);
+    frame.getBoundingClientRect = () => ({ left: 0, top: 80, width: 500, height: 240 });
+    frame.contentDocument.body.innerHTML = '<div>Orders</div>';
+    const list = frame.contentDocument.querySelector('div');
+    f.request();
+    list.scrollTop = 60;
+    list.dispatchEvent(new frame.contentWindow.Event('scroll'));
+    await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+    expect(f.results()[0].error?.code).toBe('stale-document');
+    expect(f.results()[0].screenshots).toBeUndefined();
+    expect(f.pages()).toHaveLength(1);
+    expect(f.sdk.mode()).toBe('select');
+  });
+
+  it.each(['size', 'position'])('ignores a redundant child resize during capture but invalidates a real change in %s', async change => {
+    const f = fixture({ selectionKind: 'region' });
+    const frame = f.w.document.createElement('iframe');
+    f.w.document.body.append(frame);
+    const bounds = { left: 0, top: 59.39, width: 639, height: 788.61 };
+    frame.getBoundingClientRect = () => ({ ...bounds });
+    frame.contentDocument.body.innerHTML = '<div>Orders</div>';
+    const view = frame.contentWindow;
+    Object.assign(view, { innerWidth: 639, innerHeight: 789 });
+    const resize = () => view.dispatchEvent(new view.Event('resize'));
+    f.request();
+    resize();
+    await vi.waitFor(() => expect(f.results()[0]?.screenshots).toHaveLength(2));
+    resize();
+    expect(f.pages()).toHaveLength(0);
+    if (change === 'size') view.innerHeight -= 10;
+    else bounds.top += 20;
+    resize();
+    expect(f.pages()).toHaveLength(1);
+  });
+
+  it('watches only selected child frames and releases listeners on invalidation, reselection and disposal', async () => {
+    const f = fixture({ selectionKind: 'region' });
+    const makeFrame = (left) => {
+      const frame = f.w.document.createElement('iframe');
+      f.w.document.body.append(frame);
+      frame.getBoundingClientRect = () => ({ left, top: 80, width: 350, height: 240 });
+      frame.contentDocument.body.innerHTML = '<div>Orders</div>';
+      return frame.contentWindow;
+    };
+    const first = makeFrame(0), other = makeFrame(500);
+    const scroll = view => view.document.body.firstChild.dispatchEvent(new view.Event('scroll'));
+    f.request();
+    await vi.waitFor(() => expect(f.results()[0]?.screenshots).toHaveLength(2));
+    scroll(other);
+    expect(f.pages()).toHaveLength(0);
+    scroll(first);
+    scroll(first);
+    expect(f.pages()).toHaveLength(1);
+    async function reselect(x, n) {
+      f.mouse('mousedown', x, 100); f.mouse('mouseup', x + 100, 200); f.mouse('click', x + 100, 200);
+      const selection = f.posted.filter(m => m.type === f.types.target).at(-1).selection;
+      f.request({ selection_id: selection.id, request_id: 'rq' + n });
+      await vi.waitFor(() => expect(f.results()[n - 1]?.screenshots).toHaveLength(2));
+    }
+    await reselect(100, 2);
+    await reselect(550, 3);
+    scroll(first);
+    expect(f.pages()).toHaveLength(1);
+    f.sdk.dispose();
+    scroll(other);
+    expect(f.pages()).toHaveLength(1);
   });
 
   it('scroll after a COMPLETED capture notifies the host and refuses further shots', async () => {

@@ -7,6 +7,7 @@
 // capture timers and font/iframe readiness. Nothing is uploaded or sent to an Agent.
 // Append ?clipped or ?scaled to run the annotation text visibility regression.
 // Append ?nested and click "Capture in app" to select a live calendar in an iframe.
+// Append ?nested&budget to also select a second iframe beside seven unrelated descendants.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -40,15 +41,19 @@ ${targetHTML}<div id="pseudo"></div>
 </body></html>`;
 const nestedAppHTML = appHTML.slice(0, appHTML.indexOf('<body>')) + `<body>
 <nav style="height:48px;background:#234;color:white">Workbench / Orders</nav>
-<iframe id="panel" title="Orders" src="/orders" style="display:block;border:0;width:100%;height:252px"></iframe>
-<div style="position:absolute;z-index:1;left:252px;top:168px;width:80px;height:48px;background:#fc0"></div>
+<iframe id="panel" title="Orders" src="/orders" style="display:block;position:relative;z-index:1;border:0;width:100%;height:252px"></iframe>
+<div class="overlay" style="position:absolute;left:252px;top:168px;width:80px;height:48px"></div>
 </body></html>`;
+const budgetAppHTML = nestedAppHTML.replace('/orders"', '/orders?budget"').replace('width:100%', 'width:500px')
+  .replace('</body>', '<iframe id="summary" src="/summary" style="position:absolute;top:48px;left:500px;width:140px;height:252px;border:0"></iframe></body>');
 const ordersHTML = `<!doctype html><style>
 body{margin:0;height:700px;background:white}
 #calendar{position:absolute;top:220px;left:96px;width:200px;height:112px;background:#369;color:white}
 input{position:absolute;top:236px;left:340px;width:120px;height:48px;background:magenta}
 </style><div hidden id="calendar">December</div><input value="fixture-input-secret">`;
 const appCSS = `body{margin:0;background:white;font:16px sans-serif}
+iframe + .overlay{z-index:2}
+body:has(> iframe) > .overlay{background:#fc0}
 .card{position:absolute;width:100px;height:60px;top:20px;box-sizing:border-box}
 #srgb{left:20px;background:color(srgb 0.2 0.4 0.6)}
 #mix{left:140px;background:color-mix(in srgb,rgb(0 255 0) 50%,rgb(0 0 255))}
@@ -102,6 +107,7 @@ window.addEventListener('message', event => {
   if(event.data?.type !== 'fixture.audit.request') return;
   if (panel) {
     parent.postMessage({type:'fixture.audit.result',scrollY:panel.scrollY,open:!panel.document.querySelector('#calendar').hidden,
+      overlayOnTop:document.elementFromPoint(274,185)?.classList.contains('overlay'),
       inputPreserved:panel.document.querySelector('input').value==='fixture-input-secret'},event.origin);
     return;
   }
@@ -148,12 +154,15 @@ const host=createGatewayAnnotationHost({getBinding:()=>binding,
         assert(selection.kind==='region' && near(pixel(510,24),[34,51,68]),'workbench header and region');
         // Selection starts at (80, 88) with 16 CSS pixels of crop padding.
         const cropped=(x,y)=>Array.from(crop.ctx.getImageData(Math.floor((x-64)*sx),Math.floor((y-72)*sy),1,1).data);
-        for(const [label,x,y,rgb] of [['calendar',176,166,[51,102,153]],['masked input',392,148,[255,255,255]],['parent overlay',274,185,[255,204,0]]]){
+        const checks=[['calendar',176,166,[51,102,153]],['masked input',392,148,[255,255,255]],['parent overlay',274,185,[255,204,0]]];
+        if(query.has('budget')) checks.unshift(['second selected frame',518,166,[17,102,68]]);
+        for(const [label,x,y,rgb] of checks){
           assert(near(pixel(x,y),rgb),label+' missing in full: '+pixel(x,y));
           assert(near(cropped(x,y),rgb),label+' missing in crop: '+cropped(x,y));
         }
-        assert(result.warnings.includes('sensitive-content-masked') && !result.warnings.includes('embedded-content'),'nested warnings');
+        assert(result.warnings.includes('sensitive-content-masked') && result.warnings.includes('embedded-content')===query.has('budget'),'nested warnings');
         const audit=await auditApp();
+        assert(audit.overlayOnTop,'live overlay is not above the frame');
         assert(audit.scrollY===160 && audit.open && audit.inputPreserved,'live orders state was changed');
         window.result={status:'passed',warnings:result.warnings,audit};
         document.querySelector('#previews').replaceChildren(full.img,crop.img);
@@ -195,6 +204,7 @@ const inline = new Map([
   ['/app.css', ['text/css', appCSS]], ['/app.js', ['application/javascript', appJS]],
   ['/host.js', ['application/javascript', hostJS]],
   ['/orders', ['text/html', ordersHTML]],
+  ['/summary', ['text/html', '<!doctype html><body style="background:#164">']],
 ]);
 const server = http.createServer(async (req, res) => {
   try {
@@ -207,7 +217,12 @@ const server = http.createServer(async (req, res) => {
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' ${appOrigin}` });
     let body = entry?.[1] || await readFile(file);
-    if (path === '/app' && url.searchParams.has('nested')) body = nestedAppHTML;
+    if (path === '/app' && url.searchParams.has('nested')) body = url.searchParams.has('budget') ? budgetAppHTML : nestedAppHTML;
+    if (path === '/orders' && url.searchParams.has('budget')) {
+      // At scrollY 160 these seven child frames are visible but below the selected area.
+      body += '<div style="position:absolute;top:366px;left:4px">' +
+        '<iframe style="width:20px;height:20px;border:0" srcdoc="<p>tile</p>"></iframe>'.repeat(7) + '</div>';
+    }
     if (path === '/app' && url.searchParams.has('clipped')) body = body.replace(targetHTML, clippedTargetHTML);
     if (path === '/app' && url.searchParams.has('scaled')) body = body.replace(targetHTML, scaledTargetHTML);
     if (url.searchParams.has('plain')) {

@@ -12642,19 +12642,21 @@ describe('MessagesView gateway annotation flow', () => {
   // posted by the host on frame load is captured (session_id + request_id);
   // ready echoes both, and the target arrives in the same session with the
   // capture page attached (matching B's four-gate target validation).
-  async function followupReady(frame, page = { path: '/board' }) {
-    const posted = [];
-    const contentWindow = frame.contentWindow;
-    const original = contentWindow.postMessage.bind(contentWindow);
-    contentWindow.postMessage = (data, targetOrigin) => {
-      posted.push(data);
-      return original(data, targetOrigin);
-    };
-    await act(async () => {
-      Simulate.load(frame);
-      await Promise.resolve();
-    });
-    const connect = posted.filter((m) => m?.type === 'catsco.gateway.annotation.connect.v1').at(-1);
+  const lastConnect = new WeakMap();
+  async function followupReady(frame, page = { path: '/board' }, reconnected = false) {
+    if (!reconnected) {
+      const contentWindow = frame.contentWindow;
+      const original = contentWindow.postMessage.bind(contentWindow);
+      contentWindow.postMessage = (data, targetOrigin) => {
+        if (data?.type === 'catsco.gateway.annotation.connect.v1') lastConnect.set(frame, data);
+        return original(data, targetOrigin);
+      };
+      await act(async () => {
+        Simulate.load(frame);
+        await Promise.resolve();
+      });
+    }
+    const connect = lastConnect.get(frame);
     expect(connect).toBeTruthy();
     await act(async () => {
       sdkMessage(frame, {
@@ -12998,6 +13000,35 @@ describe('MessagesView gateway annotation flow', () => {
     expect(api.sendArtifactAnnotations.mock.calls[0][0].content).toBe('上次的建议');
   });
 
+  test.each([false, true])('returning to a parked app restores the unfinished editor (editing: %s)', async editing => {
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    await followupCapture(frame, connect, page, 'original', editing ? '原建议' : '');
+    if (editing) await act(async () => container.querySelector('[aria-label="编辑批注 1"]').click());
+    const editor = () => document.querySelector('.gateway-annotation-popover textarea');
+    await act(async () => typeDraft(editor(), '还没有保存的评论'));
+    await mountTopic(root, 'p2p_1_3');
+    expect(editor()).toBeNull();
+    await mountTopic(root, 'p2p_1_2');
+    expect(activeGatewayFrame(container)).toBe(frame);
+    const next = await followupReady(frame, page, true);
+    expect(next.session_id).not.toBe(connect.session_id);
+    expect(editor()?.value).toBe('还没有保存的评论');
+    if (!editing) {
+      expect(document.querySelector('.gateway-annotation-popover-actions button:last-child').disabled).toBe(true);
+      await followupCapture(frame, next, page, 'fresh');
+      expect(editor().value).toBe('还没有保存的评论');
+    }
+    await act(async () => document.querySelector('.gateway-annotation-popover-actions button:last-child').click());
+    expect(draftCards()).toHaveLength(1);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    await sendAnnotationDrafts();
+    expect(api.sendArtifactAnnotations.mock.calls[0][0].gateway_annotations.annotations[0]).toMatchObject({
+      id: editing ? 'original' : 'fresh', body: '还没有保存的评论',
+    });
+  });
+
   test('a slow upload in another task cannot lock the current application or send to it', async () => {
     let complete;
     api.uploadFile.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
@@ -13019,6 +13050,150 @@ describe('MessagesView gateway annotation flow', () => {
       content: '任务 B', open_ref: 'aob_B'.padEnd(40, 'x'),
     });
     expect(draftCards()).toHaveLength(0);
+    expect(api.uploadFile).toHaveBeenCalledTimes(3);
+    await mountTopic(root, 'p2p_1_2');
+    await sendAnnotationDrafts();
+    expect(api.uploadFile.mock.calls.map(([file]) => file.name)).toEqual([
+      'gateway-full.jpg', 'gateway-full.jpg', 'gateway-crop.jpg', 'gateway-crop.jpg',
+    ]);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
+    expect(api.sendArtifactAnnotations.mock.calls[1][0]).toMatchObject({
+      content: '任务 A', open_ref: 'aob_A'.padEnd(40, 'x'),
+      content_blocks: [{ type: 'text' }, { payload: { file_key: 'old.jpg' } }, { payload: { screenshot_role: 'crop' } }],
+    });
+  });
+
+  test.each([['a', 33000], ['中', 11000], ['"', 16500]])('checks the whole batch before uploading or submitting a long note (%s)', async (char, count) => {
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    await followupCapture(frame, connect, page, 'text');
+    await act(async () => document.querySelector('.gateway-annotation-evidence-toggle').click());
+    await act(async () => document.querySelector('.gateway-annotation-screenshots input[type="checkbox"]').click());
+    await submitInline('第一条仅文字');
+    await followupCapture(frame, connect, page, 'photo', '第二条有截图');
+    await act(async () => typeDraft(composerInput(), char.repeat(count)));
+    await sendAnnotationDrafts(2);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    expect(container.querySelector('.v3-composer [role="alert"]').textContent).toContain('缩短');
+    expect(draftCards()).toHaveLength(2);
+    await act(async () => typeDraft(composerInput(), '短说明'));
+    await sendAnnotationDrafts(2);
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
+  });
+
+  test('opening a different application card asks before retiring a draft and keeps A on cancel', async () => {
+    const other = { id: 'other', title: '应用 B', url: APP_ORIGIN + '/other/', agent_uid: 2, status: 'ready' };
+    api.getAgents.mockResolvedValue({ agents: [{ uid: 2, topic_id: 'p2p_1_2', relation: 'friend',
+      is_bot: true, account_type: 'bot', cloud_artifacts_enabled: true }] });
+    api.getMessages.mockResolvedValue({ messages: [{
+      id: 722, from_uid: 2, content: other.url, created_at: '2026-10-08T00:00:00Z',
+    }] });
+    const list = api.listArtifactApps.getMockImplementation();
+    api.listArtifactApps.mockImplementation((uid, options) => uid === 2
+      ? Promise.resolve({ apps: [other] }) : list(uid, options));
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    await followupCapture(frame, await followupReady(frame, page), page, 'stay', '先改标题');
+    const clickCard = () => act(async () => {
+      container.querySelector('.mock-open-artifact-app').click();
+      await flushPromises();
+    });
+    feedbackConfirm.mockResolvedValueOnce(false);
+    await clickCard();
+    expect(feedbackConfirm).toHaveBeenCalledTimes(1);
+    expect(api.requestArtifactLaunch).toHaveBeenCalledTimes(1);
+    expect(api.revokeArtifactOpenBinding).not.toHaveBeenCalled();
+    expect(activeGatewayFrame(container)).toBe(frame);
+    expect(draftCards()[0].textContent).toContain('先改标题');
+    feedbackConfirm.mockResolvedValueOnce(true);
+    api.requestArtifactLaunch.mockResolvedValueOnce({ launch_url: other.url });
+    await clickCard();
+    expect(api.requestArtifactLaunch).toHaveBeenLastCalledWith({ app: 'other', topic_id: 'p2p_1_2' });
+    expect(activeGatewayFrame(container).src).toBe(other.url);
+    expect(api.revokeArtifactOpenBinding).toHaveBeenCalledTimes(1);
+    expect(draftCards()).toHaveLength(0);
+  });
+
+  async function openAppWithDraftAndFile() {
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 30, from_uid: 2, content: 'report.html', created_at: '2026-06-12T00:00:00Z',
+      content_blocks: [{ type: 'file', payload: { name: 'report.html', url: '/uploads/files/report.html', mime_type: 'text/html' } }],
+    }] });
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    await followupCapture(frame, await followupReady(frame, page), page, 'stay', '保留这条批注');
+    return frame;
+  }
+
+  const openFile = () => act(async () => {
+    container.querySelector('.mock-open-preview').click();
+    await flushPromises();
+  });
+
+  test('opening a chat file must not discard application annotations without confirmation', async () => {
+    const frame = await openAppWithDraftAndFile();
+    feedbackConfirm.mockResolvedValueOnce(false);
+    await openFile();
+    expect(frame.isConnected).toBe(true);
+    expect(draftCards()[0].textContent).toContain('保留这条批注');
+    expect(feedbackConfirm).toHaveBeenCalledTimes(1);
+    feedbackConfirm.mockResolvedValueOnce(true);
+    await openFile();
+    expect(container.querySelector('.mock-file-preview')).not.toBeNull();
+    expect(frame.isConnected).toBe(false);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+  });
+
+  test('a late confirmation cannot replace another conversation or discard the parked draft', async () => {
+    const frame = await openAppWithDraftAndFile();
+    let answer;
+    feedbackConfirm.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await openFile();
+    await mountTopic(root, 'p2p_1_3');
+    await act(async () => { answer(true); await flushPromises(); });
+    expect(container.querySelector('.mock-file-preview')).toBeNull();
+    await mountTopic(root, 'p2p_1_2');
+    expect(activeGatewayFrame(container)).toBe(frame);
+    expect(draftCards()[0].textContent).toContain('保留这条批注');
+  });
+
+  test('a chat file cannot replace the app during an upload', async () => {
+    const frame = await openAppWithDraftAndFile();
+    let fail;
+    api.uploadFile.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await sendAnnotationDrafts();
+    await openFile();
+    expect(activeGatewayFrame(container)).toBe(frame);
+    expect(feedbackConfirm).not.toHaveBeenCalled();
+    expect(feedbackNotify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('正在发送批注') }));
+    await act(async () => { fail(new Error('断开')); await flushPromises(); });
+    expect(draftCards()[0].textContent).toContain('保留这条批注');
+  });
+
+  test('the cloud picker waits before changing apps or switching to the file list', async () => {
+    const frame = await openAppWithDraftAndFile();
+    const pick = (requestId, app) => mountTopic(root, 'p2p_1_2', {
+      cloudArtifactsRequest: { agentUid: 7, requestId, initialTab: app ? 'gateway' : 'files', app },
+    });
+    await pick(1, { id: 'saturday-demo', url: APP_ORIGIN + '/saturday-demo/' });
+    expect(feedbackConfirm).not.toHaveBeenCalled();
+    feedbackConfirm.mockResolvedValueOnce(false);
+    await pick(2, { id: 'other', url: APP_ORIGIN + '/other/' });
+    expect(feedbackConfirm).toHaveBeenCalledTimes(1);
+    expect(api.requestArtifactLaunch).toHaveBeenCalledTimes(1);
+    expect(activeGatewayFrame(container)).toBe(frame);
+    expect(draftCards()).toHaveLength(1);
+    feedbackConfirm.mockResolvedValueOnce(true);
+    await pick(3);
+    expect(frame.isConnected).toBe(false);
+    expect(api.revokeArtifactOpenBinding).toHaveBeenCalledTimes(1);
+    expect(draftCards()).toHaveLength(0);
+    await act(async () => container.querySelector('[aria-label="关闭侧栏"]').click());
+    expect(container.querySelector('.cloud-artifacts-panel')).toBeNull();
+    expect(feedbackConfirm).toHaveBeenCalledTimes(2);
   });
 
   test('return, refresh and close all guard unsent application drafts', async () => {

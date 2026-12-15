@@ -212,11 +212,16 @@ describe('single select mode gesture capture', () => {
     document.body.appendChild(frame);
     const original = document.elementFromPoint;
     try {
-      // Half-size frame, including 2 CSS px borders. The field extends
-      // beyond the right edge of the embedded viewport.
-      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue({ left: 99, top: 199, width: 402, height: 302 });
+      // Half-size frame with 2px borders. Both content boxes start at
+      // (100, 200) and the field extends beyond the embedded viewport.
+      const padded = tag === 'div';
+      if (padded) frame.style.padding = '10px 8px 6px 16px';
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(padded
+        ? { left: 91, top: 194, width: 414, height: 310 }
+        : { left: 99, top: 199, width: 402, height: 302 });
       for (const [name, value] of Object.entries({
-        offsetWidth: 804, offsetHeight: 604, clientWidth: 800, clientHeight: 600, clientLeft: 2, clientTop: 2,
+        offsetWidth: padded ? 828 : 804, offsetHeight: padded ? 620 : 604,
+        clientWidth: padded ? 824 : 800, clientHeight: padded ? 616 : 600, clientLeft: 2, clientTop: 2,
       })) Object.defineProperty(frame, name, { value });
       const child = frame.contentDocument;
       Object.defineProperty(child.defaultView, 'innerWidth', { value: 800 });

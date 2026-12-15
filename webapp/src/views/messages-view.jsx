@@ -1557,27 +1557,24 @@ export default function MessagesView({
   // "conversation 2 shows application 1". A record per conversation removes the
   // possibility instead of trying to keep two copies in sync.
   //
-  // The one exception is a request that is opening a panel right now: its record
-  // is written synchronously by `openArtifactApp`, so the record already carries
-  // the request's own application and the exception only matters for the very
-  // first render after the click.
+  // A pending request can open a new panel immediately. Keep an existing
+  // panel on its own tab until the replacement has been approved.
   const pendingPanelRequest = Boolean(cloudArtifactsRequest?.requestId)
     && (!cloudArtifactsRequest.topicId || cloudArtifactsRequest.topicId === topic);
   const ownPanelRecord = readArtifactPanel(artifactPanelStoreRef.current, topic);
-  const ownPanelIsAuthoritative = !pendingPanelRequest;
   // A file preview takes the panel's place; the record still remembers which
   // application was open so it comes back when the preview is dismissed. A
   // request that is opening this panel counts as open from the first render,
   // before its record has been written.
   const activePanelOpen = !previewFile
     && (cloudArtifactsListOpen || Boolean(ownPanelRecord.open) || pendingPanelRequest);
-  const activePanelTab = ownPanelIsAuthoritative && ownPanelRecord.open
+  const activePanelTab = ownPanelRecord.open
     ? ownPanelRecord.tab
     : cloudArtifactsTab;
   // Navigation records intentionally exclude commands. Merge only the live
   // request for this exact conversation/application; never write it to the store.
   const activePanelApp = useMemo(() => {
-    const app = ownPanelIsAuthoritative && ownPanelRecord.open
+    const app = ownPanelRecord.open
       ? ownPanelRecord.app
       : cloudArtifactsInitialApp;
     const request = cloudArtifactsInitialApp?.handoff;
@@ -1586,7 +1583,7 @@ export default function MessagesView({
       && app?.url === cloudArtifactsInitialApp?.url
       ? { ...app, handoff: request }
       : app;
-  }, [ownPanelIsAuthoritative, ownPanelRecord.open, ownPanelRecord.app?.id,
+  }, [ownPanelRecord.open, ownPanelRecord.app?.id,
     ownPanelRecord.app?.url, cloudArtifactsInitialApp, topic]);
   // Panels of other conversations stay mounted while the user works elsewhere:
   // an application's own process only survives if its iframe is never torn down.
@@ -2263,6 +2260,15 @@ export default function MessagesView({
       giveUp();
       return;
     }
+    const editor = sidebarAnnotations.resumeEditor(binding);
+    if (editor) {
+      inlineAnnotationCaptureRef.current = editor;
+      setGatewayAnnotationCapture(editor);
+      if (!editor.savedEvidence && host.setMode('select')) {
+        setGatewayAnnotationMode('select');
+        gatewayAnnotationPanelStateRef.current?.setMode('select');
+      }
+    }
     scheduleStep(0);
   }, [cloudArtifactsAgentUID, resetGatewayAnnotationBinding, topic]);
 
@@ -2903,6 +2909,9 @@ export default function MessagesView({
       onSelection: (selection, page) => {
         const binding = gatewayAnnotationBindingRef.current;
         if (!binding || binding.signal?.aborted || !artifactOpenBindingUsable(binding.openBinding)) return;
+        const previous = inlineAnnotationCaptureRef.current;
+        const carryBody = previous?.identity?.sessionToken === String(host.sessionToken || '')
+          || (previous?.restored && previous.openBinding.open_ref === binding.openBinding.open_ref);
         const capture = {
           captureKey: globalThis.crypto.randomUUID(),
           frame: binding.frame,
@@ -2910,10 +2919,7 @@ export default function MessagesView({
           authRevision: getAuthRevision(), token: getToken(),
           openBinding: { ...binding.openBinding },
           ...selection,
-          // Keep the user's text when adjusting a target in this same frame
-          // session. A different open/session starts with an empty comment.
-          body: inlineAnnotationCaptureRef.current?.identity?.sessionToken === String(host.sessionToken || '')
-            ? inlineAnnotationCaptureRef.current.body || '' : '',
+          body: carryBody ? previous.body || '' : '',
           target: JSON.parse(JSON.stringify(selection.target)),
           page: page ? { ...page } : null,
           // Identity certificate: the capture is only confirmable while the
@@ -2945,7 +2951,7 @@ export default function MessagesView({
       },
       onPageChange: (page) => {
         const capture = inlineAnnotationCaptureRef.current;
-        if (capture?.savedEvidence) {
+        if (capture?.savedEvidence || capture?.restored) {
           gatewayAnnotationApplyFramePage(page);
           return;
         }
@@ -3178,7 +3184,17 @@ export default function MessagesView({
     });
   }, [feedback]);
 
+  const { canLeaveApp } = sidebarAnnotations;
+  const canReplaceApp = useCallback((panelTopic, app, agentUid) => {
+    const panel = readArtifactPanel(artifactPanelStoreRef.current, panelTopic);
+    if (app && panel.app && panel.agentUid === agentUid && panel.app.id === String(app.id)
+      && panel.app.url === app.url) return true;
+    return canLeaveApp(panelTopic);
+  }, [canLeaveApp]);
+
   const openFilePreview = useCallback(async (file) => {
+    const allowed = canLeaveApp();
+    if (allowed !== true && !await allowed) return;
     const previousSource = fileAnnotationDraftSummaryRef.current?.source;
     const nextSource = file?.annotation_source;
     const sameSource = previousSource && nextSource && previousSource.topic_id === nextSource.topic_id
@@ -3204,7 +3220,7 @@ export default function MessagesView({
     if (previewResolveTokenRef.current !== token) return;
     const revision = boundOfficeAlternative(opened, resolved);
     if (revision) applyPreviewFileWithFocus({ ...opened, office_revision: revision });
-  }, [applyPreviewFileWithFocus, confirmLeaveFileAnnotations, user.uid]);
+  }, [applyPreviewFileWithFocus, canLeaveApp, confirmLeaveFileAnnotations, user.uid]);
 
   const closeSidePanel = useCallback(() => {
     previewResolveTokenRef.current += 1;
@@ -3373,6 +3389,8 @@ export default function MessagesView({
       requestDetach(artifact, () => window.open(destination, '_blank', 'noopener,noreferrer'));
       return;
     }
+    const allowed = canReplaceApp(panelTopic, artifact, agentUid);
+    if (allowed !== true && !await allowed) return;
     // The record always goes to the conversation the application belongs to.
     // Requests can arrive late (an answer to a message sent before the user
     // switched away), and writing them against whatever conversation is on
@@ -3398,7 +3416,7 @@ export default function MessagesView({
     setCloudArtifactsInitialApp({ ...artifact });
     setCloudArtifactsReturnOpen(false);
     setCloudArtifactsListOpen(true);
-  }, [clearActiveArtifactFocus, feedback, requestDetach, topic, writeArtifactPanelEntry]);
+  }, [canReplaceApp, clearActiveArtifactFocus, feedback, requestDetach, topic, writeArtifactPanelEntry]);
 
   // Open the application the user just named, right away.
   //
@@ -3796,10 +3814,7 @@ export default function MessagesView({
     };
   }, [groupId, invalidateArtifactSnapshot, isGroup, topic, user.uid, messageLocationRequest?.requestId, takeInitialAgentReply, readingAnchors, cancelReadingFrame]);
 
-  useEffect(() => {
-    const agentUID = Number(cloudArtifactsRequest?.agentUid || 0);
-    if (!cloudArtifactsRequest?.requestId) return;
-    if (cloudArtifactsRequest.topicId && cloudArtifactsRequest.topicId !== topic) return;
+  const openPanelRequest = useCallback((cloudArtifactsRequest, agentUID) => {
     clearActiveArtifactFocus();
     setPreviewFile(null);
     setCloudArtifactsAgentUID(agentUID);
@@ -3825,15 +3840,19 @@ export default function MessagesView({
         returnOpen: false,
       });
     }
+  }, [clearActiveArtifactFocus, previewAgentFile, topic, writeArtifactPanelEntry]);
+
+  useEffect(() => {
+    if (!cloudArtifactsRequest?.requestId) return;
+    if (cloudArtifactsRequest.topicId && cloudArtifactsRequest.topicId !== topic) return;
+    const agentUID = Number(cloudArtifactsRequest.agentUid || 0);
+    const allowed = canReplaceApp(topic, cloudArtifactsRequest.app, agentUID);
     onCloudArtifactsRequestConsumed?.(cloudArtifactsRequest.requestId);
-  }, [
-    clearActiveArtifactFocus,
-    cloudArtifactsRequest,
-    onCloudArtifactsRequestConsumed,
-    previewAgentFile,
-    topic,
-    writeArtifactPanelEntry,
-  ]);
+    if (allowed === true) openPanelRequest(cloudArtifactsRequest, agentUID);
+    else if (allowed) void allowed.then(confirmed => {
+      if (confirmed) openPanelRequest(cloudArtifactsRequest, agentUID);
+    });
+  }, [canReplaceApp, cloudArtifactsRequest, onCloudArtifactsRequestConsumed, openPanelRequest, topic]);
 
   useEffect(() => {
     const preventBrowserFileOpen = (event) => {
@@ -9576,8 +9595,9 @@ export default function MessagesView({
                 // conversation's annotation session or composer.
                 gatewaySidebarOpenSampler={isVisible ? gatewaySidebarOpenSampler : undefined}
                 onGatewayFrameChange={isActive ? handleGatewayArtifactFrameChange : undefined}
-                annotationCapture={isActive ? gatewayAnnotationCapture : null}
-                annotationDrafts={isActive ? sidebarAnnotations.summary : null}
+                annotationCapture={isActive && gatewayAnnotationCapture?.openBinding?.topic_id === panelTopic
+                  ? gatewayAnnotationCapture : null}
+                canLeaveApp={isActive ? canLeaveApp : undefined}
                 onAnnotationScreenshot={isActive ? requestInlineScreenshot : undefined}
                 onAnnotationSubmit={isActive ? sidebarAnnotations.stage : undefined}
                 onAnnotationCancel={isActive ? cancelInlineAnnotation : undefined}
