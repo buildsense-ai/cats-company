@@ -30,48 +30,60 @@ type instanceTypesPage struct {
 	NextToken string `json:"NextToken"`
 }
 
-// Catalog lists what this region sells right now. Catalog only talks to the
-// preferred region and never touches the network, so a region whose default
-// switch is missing still advertises its flavors.
-//
-// The image list is the single configured image: Alibaba Cloud publishes
-// hundreds of images per region and a rental only ever boots one.
-func (c *Client) Catalog(ctx context.Context) (rental.Catalog, error) {
-	region := c.preferredRegion()
-	flavors := make([]rental.Flavor, 0, 256)
-	nextToken := ""
+func (item instanceType) flavor() rental.Flavor {
+	return rental.Flavor{
+		ID: item.InstanceTypeID, Name: item.InstanceTypeID,
+		VCPU: item.CPUCoreCount, RAMGB: int(item.MemorySize + 0.5),
+		GPUCount: item.GPUAmount, GPUType: normalizeGPUType(item.GPUSpec),
+		CPUInfo: item.CpuArchitecture, Series: item.InstanceTypeFam,
+	}
+}
+
+// Visit complete pages as they arrive. Only public discovery may use partial results.
+func (c *Client) visitInstanceTypes(ctx context.Context, region string, visit func(instanceType)) error {
+	seen := make(map[string]bool)
+	params := map[string]string{"MaxResults": "1000"}
 	for page := 0; page < 8; page++ {
-		params := map[string]string{"MaxResults": "1000", "NextToken": nextToken}
 		var body instanceTypesPage
 		if err := c.callIn(ctx, region, "DescribeInstanceTypes", params, &body); err != nil {
-			return rental.Catalog{}, err
+			return err
 		}
 		for _, item := range body.InstanceTypes.InstanceType {
-			if !c.wanted(item.InstanceTypeID) {
-				continue
+			if strings.TrimSpace(item.InstanceTypeID) != "" {
+				visit(item)
 			}
-			flavors = append(flavors, rental.Flavor{
-				ID:       item.InstanceTypeID,
-				Name:     item.InstanceTypeID,
-				VCPU:     item.CPUCoreCount,
-				RAMGB:    int(item.MemorySize + 0.5),
-				GPUCount: item.GPUAmount,
-				GPUType:  item.GPUSpec,
-				CPUInfo:  item.CpuArchitecture,
-				Series:   item.InstanceTypeFam,
-			})
 		}
-		nextToken = body.NextToken
-		if nextToken == "" {
+		if body.NextToken == "" {
+			return nil
+		}
+		if seen[body.NextToken] {
 			break
 		}
+		seen[body.NextToken] = true
+		params["NextToken"] = body.NextToken
 	}
-	if nextToken != "" {
-		return rental.Catalog{}, errors.New("aliyun rental catalog pagination incomplete")
+	return errors.New("aliyun rental catalog pagination incomplete")
+}
+
+// Catalog is the preferred-region rental selection, never the public discovery list.
+func (c *Client) Catalog(ctx context.Context) (rental.Catalog, error) {
+	region := c.preferredRegion()
+	var flavors []rental.Flavor
+	err := c.visitInstanceTypes(ctx, region, func(item instanceType) {
+		if c.wanted(item.InstanceTypeID) {
+			flavors = append(flavors, item.flavor())
+		}
+	})
+	if err != nil {
+		return rental.Catalog{}, err
 	}
 	if len(flavors) == 0 {
 		return rental.Catalog{}, errors.New("aliyun rental catalog is empty")
 	}
+	return c.catalogOptions(region, flavors), nil
+}
+
+func (c *Client) catalogOptions(region string, flavors []rental.Flavor) rental.Catalog {
 	category := c.cfg.SystemDiskCategory
 	if category == "" {
 		category = "cloud_essd"
@@ -85,7 +97,7 @@ func (c *Client) Catalog(ctx context.Context) (rental.Catalog, error) {
 		}},
 		SystemDisks: []rental.DiskLimit{{Type: category, MinGB: c.defaultDiskGB(), MaxGB: 500}},
 		RefreshedAt: c.now().UTC(),
-	}, nil
+	}
 }
 
 // wanted applies the optional instance type filter.

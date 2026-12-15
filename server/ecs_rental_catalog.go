@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/openchat/openchat/server/internal/aliyunrental"
 	"github.com/openchat/openchat/server/internal/rental"
 )
 
@@ -30,14 +31,21 @@ type ecsStockBackend interface {
 	Stock(context.Context, rental.Spec) (rental.Stock, error)
 }
 
+type ecsDiscoveryBackend interface {
+	DiscoverCatalog(context.Context) (aliyunrental.Discovery, error)
+}
+
 type ecsCatalogFlavor struct {
 	rental.Flavor
+	RAMGB              float64  `json:"ram_gb"`
+	RegionIDs          []string `json:"region_ids,omitempty"`
+	RentalEnabled      *bool    `json:"rental_enabled,omitempty"`
 	Architecture       string   `json:"architecture"`
 	CompatibleImageIDs []string `json:"compatible_image_ids"`
 	Issue              string   `json:"issue,omitempty"`
 }
 
-func catalogFlavors(c rental.Catalog, provider string, q ecsCatalogQuery) ([]ecsCatalogFlavor, map[string]int) {
+func catalogFlavors(c rental.Catalog, provider string, q ecsCatalogQuery, discovery map[string]aliyunrental.DiscoveryInfo) ([]ecsCatalogFlavor, map[string]int) {
 	rows := make([]ecsCatalogFlavor, 0, len(c.Flavors))
 	counts := map[string]int{"total": 0, "cpu": 0, "gpu": 0, "compatible": 0}
 	seen := make(map[string]bool, len(c.Flavors))
@@ -56,9 +64,19 @@ func catalogFlavors(c rental.Catalog, provider string, q ecsCatalogQuery) ([]ecs
 			kind = "gpu"
 		}
 		counts[kind]++
-		item := ecsCatalogFlavor{Flavor: f, Architecture: rental.CPUArchitecture(f.CPUInfo), CompatibleImageIDs: []string{}}
+		item := ecsCatalogFlavor{Flavor: f, RAMGB: float64(f.RAMGB), Architecture: rental.CPUArchitecture(f.CPUInfo), CompatibleImageIDs: []string{}}
+		if discovery != nil {
+			info := discovery[id]
+			item.RegionIDs, item.RentalEnabled, item.RAMGB = info.RegionIDs, &info.RentalEnabled, info.MemoryGB
+			if strings.TrimSpace(f.CPUInfo) == "" {
+				item.Architecture = "unknown"
+			}
+			if !info.RentalEnabled {
+				item.Issue = "rental_not_enabled"
+			}
+		}
 		for _, image := range c.Images {
-			if architecture := rental.CPUArchitecture(image.CPUType); architecture != item.Architecture {
+			if item.Issue != "" || rental.CPUArchitecture(image.CPUType) != item.Architecture {
 				continue
 			}
 			for _, disk := range c.SystemDisks {
@@ -71,13 +89,16 @@ func catalogFlavors(c rental.Catalog, provider string, q ecsCatalogQuery) ([]ecs
 		if provider == "ctyun" && kind == "gpu" {
 			// The configured generic Linux image is not validated for GPU workloads.
 			item.Issue = "gpu_driver_unverified"
-		} else if len(item.CompatibleImageIDs) == 0 {
+		} else if item.Issue == "" && len(item.CompatibleImageIDs) == 0 {
 			item.Issue = "no_compatible_image"
 		}
 		if item.Issue == "" {
 			counts["compatible"]++
 		}
-		if !q.IncludeIncompatible && item.Issue != "" || q.Kind != "" && q.Kind != kind || q.Architecture != "" && q.Architecture != item.Architecture || q.GPUModel != "" && !strings.Contains(strings.ToLower(f.GPUType), strings.ToLower(q.GPUModel)) {
+		showGPU := discovery != nil && kind == "gpu"
+		if !q.IncludeIncompatible && !showGPU && item.Issue != "" ||
+			q.Kind != "" && q.Kind != kind || q.Architecture != "" && q.Architecture != item.Architecture ||
+			q.GPUModel != "" && !strings.Contains(strings.ToLower(f.GPUType), strings.ToLower(q.GPUModel)) {
 			continue
 		}
 		if q.ImageID != "" {
@@ -92,6 +113,9 @@ func catalogFlavors(c rental.Catalog, provider string, q ecsCatalogQuery) ([]ecs
 		rows = append(rows, item)
 	}
 	sort.Slice(rows, func(i, j int) bool {
+		if discovery != nil && *rows[i].RentalEnabled != *rows[j].RentalEnabled {
+			return *rows[i].RentalEnabled
+		}
 		if rows[i].Name == rows[j].Name {
 			return rows[i].ID < rows[j].ID
 		}
@@ -113,11 +137,18 @@ func (h *ECSRentalHandler) publicECSCatalog(ctx context.Context, args ecsRentalA
 	if err != nil {
 		return serviceToolError(err.Error()), nil, nil
 	}
-	c, err := backend.Catalog(ctx)
+	var c rental.Catalog
+	var discovery aliyunrental.Discovery
+	if source, ok := backend.(ecsDiscoveryBackend); ok && provider == "aliyun" {
+		discovery, err = source.DiscoverCatalog(ctx)
+		c = discovery.Catalog
+	} else {
+		c, err = backend.Catalog(ctx)
+	}
 	if err != nil {
 		return serviceToolError("compute_rental_unavailable"), nil, nil
 	}
-	rows, counts := catalogFlavors(c, provider, q)
+	rows, counts := catalogFlavors(c, provider, q, discovery.ByID)
 	if q.Limit == 0 {
 		q.Limit = 20
 	}
@@ -129,13 +160,17 @@ func (h *ECSRentalHandler) publicECSCatalog(ctx context.Context, args ecsRentalA
 		"flavor_counts": counts, "matched_flavors": len(rows), "offset": q.Offset, "limit": q.Limit,
 		"live_stock_included": false,
 	}
+	if discovery.ByID != nil {
+		options["discovery_partial"] = len(discovery.IncompleteRegionIDs) > 0
+		options["incomplete_region_ids"] = discovery.IncompleteRegionIDs
+	}
 	if end < len(rows) {
 		options["next_offset"] = end
 	}
 	if len(c.DataDisks) != 0 {
 		options["data_disks"] = c.DataDisks
 	}
-	return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "min_duration_seconds": 60, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds, "startup": ecsRentalStartupWindow(time.Time{}, now)}, "规格总数看 flavor_counts，筛选结果看 matched_flavors；有 next_offset 可继续翻页。阿里云用 stock 查指定规格和购买模式的库存提示，再用 preview 试算。")
+	return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "min_duration_seconds": 60, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds, "startup": ecsRentalStartupWindow(time.Time{}, now)}, "总量看 flavor_counts，筛选结果看 matched_flavors，按 next_offset 翻页。阿里云 region_ids 只表示发现来源，不代表有货、已验证或能成交；discovery_partial=true 表示扫描不完整。仅对 rental_enabled=true 且镜像匹配的规格用 stock 查库存提示、preview 试算。")
 }
 
 func (h *ECSRentalHandler) publicECSStock(ctx context.Context, args ecsRentalArgs) (*mcp.CallToolResult, any, error) {
@@ -161,7 +196,7 @@ func (h *ECSRentalHandler) publicECSStock(ctx context.Context, args ecsRentalArg
 	defer cancel()
 	result, err := stock.Stock(ctx, rental.Spec{FlavorName: q.Flavor, PurchaseMode: mode, SystemDiskType: q.DiskType})
 	if err != nil {
-		return serviceToolError("invalid_compute_rental: 规格或系统盘不在阿里云租机目录"), nil, nil
+		return serviceToolError("invalid_compute_rental: 规格或系统盘未开放阿里云租机"), nil, nil
 	}
 	return computeTaskResult(map[string]any{"mode": "ecs", "provider": provider, "flavor": q.Flavor, "purchase_mode": mode, "stock": result, "guaranteed": false}, "库存是配置网络下的只读提示，不锁库存，也不保证成交。抢占缺货不会切换到按量。")
 }
@@ -175,11 +210,11 @@ func validECSEgressPrice(p rental.Price) bool {
 
 func addECSCatalogSchema(properties map[string]any) {
 	properties["catalog_query"] = map[string]any{
-		"type": "object", "additionalProperties": false, "description": "catalog 筛选与分页。缺省只列有匹配镜像的推荐规格，每页 20 条；总量看 flavor_counts。",
+		"type": "object", "additionalProperties": false, "description": "catalog 筛选与分页，每页默认 20 条。阿里云默认也展示动态发现的 GPU；rental_enabled=false 仅供查看，禁止查库存、报价或下单。目录不含库存、价格或验收结论。",
 		"properties": map[string]any{
 			"architecture":         map[string]any{"type": "string", "enum": []string{"x86", "arm", "hygon"}},
 			"kind":                 map[string]any{"type": "string", "enum": []string{"cpu", "gpu"}},
-			"gpu_model":            map[string]any{"type": "string", "maxLength": 80},
+			"gpu_model":            map[string]any{"type": "string", "maxLength": 80, "description": "按厂商 gpu_type 做不区分大小写的子串匹配，例如 A100。"},
 			"image_id":             map[string]any{"type": "string", "maxLength": 128},
 			"include_incompatible": map[string]any{"type": "boolean"},
 			"offset":               map[string]any{"type": "integer", "minimum": 0},
