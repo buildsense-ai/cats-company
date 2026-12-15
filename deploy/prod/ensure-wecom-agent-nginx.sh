@@ -7,6 +7,12 @@ target_config="/etc/nginx/sites-available/catsco-wecom"
 enabled_link="/etc/nginx/sites-enabled/catsco-wecom"
 certificate="/etc/letsencrypt/live/wecom.catsco.cn/fullchain.pem"
 upstream_health="${WECOM_AGENT_HEALTH_URL:-http://10.254.0.2:12345/health}"
+# Set CATSCO_WECOM_AGENT_ENABLED=0 once the WeCom middleware is retired: the
+# vhost is then left untouched instead of failing the whole rollout.
+if [ "${CATSCO_WECOM_AGENT_ENABLED:-1}" = "0" ]; then
+  echo "WeCom nginx routing disabled by CATSCO_WECOM_AGENT_ENABLED=0; keeping current nginx config"
+  exit 0
+fi
 
 if [ ! -s "$source_config" ]; then
   echo "WeCom nginx source config is missing: $source_config" >&2
@@ -19,8 +25,12 @@ if ! sudo test -s "$certificate"; then
 fi
 
 if ! curl -fsS -m 10 "$upstream_health" >/dev/null; then
-  echo "WeCom middleware health check failed; keeping current nginx config" >&2
-  exit 1
+  # The WeCom middleware is an optional side service on its own host. A retired
+  # or temporarily unreachable backend keeps the current vhost and must not fail
+  # the production stack rollout; re-running the deploy once it answers again
+  # refreshes the routing.
+  echo "WeCom middleware is unreachable ($upstream_health); keeping current nginx config"
+  exit 0
 fi
 
 backup_config="${target_config}.codex-backup.$$"
