@@ -73,11 +73,12 @@
 
 .cc-chat-activity svg { flex-shrink: 0; }
 
-/* Use the transcript column even when the theme start-aligns process bubbles. */
+/* Block flow keeps the avatar before its steps even when a theme sets flex
+ * order on completed details. Use the full transcript column in every theme. */
 .cc-execution-disclosure {
-  display: flex;
-  flex-direction: column;
+  display: flow-root;
   align-self: stretch;
+  inline-size: 100%;
   min-inline-size: 0;
 }
 .v3-working-process:has(> .cc-execution-disclosure > .cc-execution-identity) { margin-block-start: 0; }
