@@ -281,6 +281,42 @@ describe('select-mode screenshot capture', () => {
     expect(f.rendererCalls[0].element).toBe(active.documentElement);
   });
 
+  it('keeps both overflow axes when a partially visible iframe becomes a canvas in the clone', async () => {
+    const f = fixture({ selectionKind: 'region' });
+    const doc = f.w.document;
+    const style = doc.createElement('style');
+    style.textContent = '.panel:has(> iframe) { overflow-x: hidden; overflow-y: auto }';
+    doc.head.append(style);
+    const panel = doc.createElement('div');
+    panel.className = 'panel';
+    panel.getBoundingClientRect = () => ({ left: 100, top: 100, width: 100, height: 50 });
+    doc.body.append(panel);
+    const frame = doc.createElement('iframe');
+    frame.getBoundingClientRect = () => ({ left: 100, top: 100, width: 100, height: 100 });
+    panel.append(frame);
+    frame.contentDocument.body.textContent = 'Partially clipped';
+    const render = f.renderer.getMockImplementation();
+    let copy;
+    f.renderer.mockImplementation(async (element, options) => {
+      const bitmap = await render(element, options);
+      if (element === frame.contentDocument.documentElement) {
+        bitmap.getBoundingClientRect = frame.getBoundingClientRect;
+      } else {
+        const clone = element.cloneNode(true);
+        copy = clone.querySelector('.panel');
+        copy.querySelector('iframe').remove();
+        options.onclone(clone);
+      }
+      return bitmap;
+    });
+    f.request();
+    await vi.waitFor(() => expect(f.results()[0]?.screenshots).toHaveLength(2));
+    expect(copy.firstElementChild.tagName).toBe('CANVAS');
+    expect(copy.style.overflowX).toBe('hidden');
+    expect(copy.style.overflowY).toBe('auto');
+    expect(panel.style.cssText).toBe('');
+  });
+
   it('projects an ancestor clip through a scaled frame before reading nested documents', async () => {
     const f = fixture({ selectionKind: 'region' });
     const viewport = f.w.document.createElement('div');

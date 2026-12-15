@@ -156,4 +156,6 @@ node --check webapp/public/catsco-annotations.js
 
 再打开 `http://127.0.0.1:18762/?nested&budget`，重复同一操作。第一个子页面里有七个与选区无关的内嵌页面。测试会检查选区覆盖的第二个子页面是否仍出现在全图和裁图里，并核对未捕获内容的提示。
 
+打开 `http://127.0.0.1:18762/?nested&overflow` 并点击 “Capture in app”。父容器用 `.panel:has(> iframe)` 裁掉红色子页面的下半部分。测试会核对全图和选区图，上半部分应为红色，下半部分应为白色，子页面应只加载一次。
+
 当前专项结果：SDK58 + screenshot30 + host54 + bootstrap32 + open-binding3 = **177 个通过**；连同截图 UI 工具和消息流程共 **184 个通过**；export Node tests **4 个通过**。测试执行公共源完整 production bytes + 真实 SDK / host 方法。覆盖首次 ready、双注入、explicit 前后升级、错误 allowlist/source/origin/session、真实 Selection/drag stale 防御、dispose、renderer 来源和遮罩、截图取消及裁图几何，以及 export 真 CLI/hash/byte/manifest 漂移。另有本地 HTTP fixture 经 jsdom 外部资源加载器实际请求两次 SDK，验证 HTML escaped 属性解码、document.currentScript 自动配置、首次 ready 和单个 element target。jsdom 回放跨 realm postMessage（模拟 structured clone），**不等价真实浏览器跨 origin / Nginx / CSP / 服务端落库 E2E**。本地核心浏览器链路另用真实 React、Gateway/Nginx 和 Go handlers 验证了 click、Esc、drag、双 JPEG 预览、发送及原会话回执；完整浏览器负向矩阵和生产环境仍须单独验证。

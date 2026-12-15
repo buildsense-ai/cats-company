@@ -503,11 +503,12 @@
   }
 
   // Replacing an iframe changes selectors such as iframe + .overlay and
-  // .panel:has(iframe). Keep the live stacking and placement of the affected
+  // .panel:has(iframe). Keep the live stacking, clipping and placement of the affected
   // ancestors and siblings. Batch reads before writes to avoid layout churn.
   function restoreFrameContext(pairs) {
     var keys = ['display', 'position', 'z-index', 'visibility', 'opacity', 'transform',
-      'top', 'right', 'bottom', 'left', 'width', 'height', 'background-color', 'background-image'];
+      'top', 'right', 'bottom', 'left', 'width', 'height', 'overflow-x', 'overflow-y',
+      'background-color', 'background-image'];
     var patches = [];
     pairs.forEach(function (target, source) {
       var before = source.ownerDocument.defaultView.getComputedStyle(source);

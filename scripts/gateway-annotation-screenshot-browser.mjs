@@ -8,6 +8,7 @@
 // Append ?clipped or ?scaled to run the annotation text visibility regression.
 // Append ?nested and click "Capture in app" to select a live calendar in an iframe.
 // Append ?nested&budget to also select a second iframe beside seven unrelated descendants.
+// Append ?nested&overflow to verify a parent clip that depends on the iframe tag.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -46,12 +47,17 @@ const nestedAppHTML = appHTML.slice(0, appHTML.indexOf('<body>')) + `<body>
 </body></html>`;
 const budgetAppHTML = nestedAppHTML.replace('/orders"', '/orders?budget"').replace('width:100%', 'width:500px')
   .replace('</body>', '<iframe id="summary" src="/summary" style="position:absolute;top:48px;left:500px;width:140px;height:252px;border:0"></iframe></body>');
+const overflowAppHTML = appHTML.slice(0, appHTML.indexOf('<body>')) + `<body>
+<div class="panel" style="position:absolute;left:130px;top:112px;width:100px;height:50px">
+  <iframe id="panel" title="Red tile" src="/red-tile" style="display:block;border:0;width:100px;height:100px"></iframe>
+</div></body></html>`;
 const ordersHTML = `<!doctype html><style>
 body{margin:0;height:700px;background:white}
 #calendar{position:absolute;top:220px;left:96px;width:200px;height:112px;background:#369;color:white}
 input{position:absolute;top:236px;left:340px;width:120px;height:48px;background:magenta}
 </style><div hidden id="calendar">December</div><input value="fixture-input-secret">`;
 const appCSS = `body{margin:0;background:white;font:16px sans-serif}
+.panel:has(> iframe){overflow:hidden}
 iframe + .overlay{z-index:2}
 body:has(> iframe) > .overlay{background:#fc0}
 .card{position:absolute;width:100px;height:60px;top:20px;box-sizing:border-box}
@@ -78,7 +84,7 @@ const appJS = `window.html2canvas = window.appRendererSentinel = { marker: 'app-
 window.addEventListener('DOMContentLoaded', () => {
   const panel=document.querySelector('#panel');
   if (panel) {
-    window.addEventListener('load',()=>panel.contentWindow.scrollTo(0,160));
+    if(!panel.closest('.panel')) window.addEventListener('load',()=>panel.contentWindow.scrollTo(0,160));
     return;
   }
   const shadow = document.querySelector('#shadow').attachShadow({mode:'open'});
@@ -93,7 +99,8 @@ window.addEventListener('message', event => {
   const panel = document.querySelector('#panel')?.contentWindow;
   if (panel && event.data?.type === 'fixture.capture') {
     // Reloading the iframe URL loses both the open calendar and the scroll offset.
-    panel.document.querySelector('#calendar').hidden=false;
+    const calendar=panel.document.querySelector('#calendar');
+    if(calendar) calendar.hidden=false;
     for (const [type,clientX,clientY] of [['mousedown',80,88],['mousemove',540,240],['mouseup',540,240]]) {
       document.elementFromPoint(clientX,clientY).dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX,clientY}));
     }
@@ -105,6 +112,19 @@ window.addEventListener('message', event => {
     return;
   }
   if(event.data?.type !== 'fixture.audit.request') return;
+  if (panel?.frameElement.closest('.panel')) {
+    const tile=panel.frameElement;
+    // Measure actual visibility without changing the SDK's pointer-event rules.
+    const observer=new IntersectionObserver(([entry])=>{
+      observer.disconnect();
+      const {boundingClientRect:box,intersectionRect:visible}=entry;
+      parent.postMessage({type:'fixture.audit.result',clipped:getComputedStyle(tile.parentElement).overflow==='hidden'
+        && box.width===100 && box.height===100 && visible.width===100 && visible.height===50
+        && visible.top===box.top && getComputedStyle(panel.document.body).backgroundColor==='rgb(255, 0, 0)'},event.origin);
+    },{root:tile.parentElement});
+    observer.observe(tile);
+    return;
+  }
   if (panel) {
     parent.postMessage({type:'fixture.audit.result',scrollY:panel.scrollY,open:!panel.document.querySelector('#calendar').hidden,
       overlayOnTop:document.elementFromPoint(274,185)?.classList.contains('overlay'),
@@ -127,8 +147,10 @@ const assert=(condition,message)=>{if(!condition)throw new Error(message)};
 const near=(actual,expected)=>actual.slice(0,3).every((v,i)=>Math.abs(v-expected[i])<=8);
 const decode=async image=>{const img=new Image();img.src=image.data_url;await img.decode();const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);return {img,ctx};};
 let auditResolve;
+let tileLoads=0;
 const auditApp=()=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('audit timeout')),3000);auditResolve=value=>{clearTimeout(timer);resolve(value)};frame.contentWindow.postMessage({type:'fixture.audit.request'},${JSON.stringify(appOrigin)})});
 window.addEventListener('message', event=>{
+  if(event.origin===${JSON.stringify(appOrigin)} && event.data?.type==='fixture.tile.loaded') tileLoads++;
   if(event.origin===${JSON.stringify(appOrigin)} && event.source===frame.contentWindow && event.data?.type==='fixture.audit.result') auditResolve?.(event.data);
 });
 const host=createGatewayAnnotationHost({getBinding:()=>binding,
@@ -151,9 +173,21 @@ const host=createGatewayAnnotationHost({getBinding:()=>binding,
       const image=result.screenshots[0];const sx=image.width/640,sy=image.height/300;
       const pixel=(x,y)=>Array.from(full.ctx.getImageData(Math.floor(x*sx),Math.floor(y*sy),1,1).data);
       if(query.has('nested')){
-        assert(selection.kind==='region' && near(pixel(510,24),[34,51,68]),'workbench header and region');
         // Selection starts at (80, 88) with 16 CSS pixels of crop padding.
         const cropped=(x,y)=>Array.from(crop.ctx.getImageData(Math.floor((x-64)*sx),Math.floor((y-72)*sy),1,1).data);
+        if(query.has('overflow')){
+          const audit=await auditApp();
+          assert(audit.clipped,'the live parent must show only the upper half of the red tile');
+          assert(tileLoads===1,'red tile loaded '+tileLoads+' times');
+          const upper=[pixel(180,137),cropped(180,137)],lower=[pixel(180,187),cropped(180,187)];
+          assert(upper.every(rgb=>near(rgb,[255,0,0])),'visible half missing (full / crop): '+upper.join(' / '));
+          assert(lower.every(rgb=>near(rgb,[255,255,255])),'clipped half leaked (full / crop): '+lower.join(' / '));
+          window.result={status:'passed',audit,tileLoads,upper,lower};
+          document.querySelector('#previews').replaceChildren(full.img,crop.img);
+          status.textContent='PASS: iframe-dependent parent clipping in both images';
+          return;
+        }
+        assert(selection.kind==='region' && near(pixel(510,24),[34,51,68]),'workbench header and region');
         const checks=[['calendar',176,166,[51,102,153]],['masked input',392,148,[255,255,255]],['parent overlay',274,185,[255,204,0]]];
         if(query.has('budget')) checks.unshift(['second selected frame',518,166,[17,102,68]]);
         for(const [label,x,y,rgb] of checks){
@@ -205,6 +239,8 @@ const inline = new Map([
   ['/host.js', ['application/javascript', hostJS]],
   ['/orders', ['text/html', ordersHTML]],
   ['/summary', ['text/html', '<!doctype html><body style="background:#164">']],
+  ['/red-tile', ['text/html', '<!doctype html><body style="margin:0;background:red"><script src="/red-tile.js"></script>']],
+  ['/red-tile.js', ['application/javascript', `top.postMessage({type:'fixture.tile.loaded'},${JSON.stringify(hostOrigin)})`]],
 ]);
 const server = http.createServer(async (req, res) => {
   try {
@@ -217,7 +253,9 @@ const server = http.createServer(async (req, res) => {
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' ${appOrigin}` });
     let body = entry?.[1] || await readFile(file);
-    if (path === '/app' && url.searchParams.has('nested')) body = url.searchParams.has('budget') ? budgetAppHTML : nestedAppHTML;
+    if (path === '/app' && url.searchParams.has('nested')) {
+      body = url.searchParams.has('overflow') ? overflowAppHTML : url.searchParams.has('budget') ? budgetAppHTML : nestedAppHTML;
+    }
     if (path === '/orders' && url.searchParams.has('budget')) {
       // At scrollY 160 these seven child frames are visible but below the selected area.
       body += '<div style="position:absolute;top:366px;left:4px">' +
