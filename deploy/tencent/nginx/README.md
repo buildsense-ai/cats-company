@@ -47,6 +47,13 @@ callback authenticates with the WeCom signature protocol; Agent endpoints
 still require their API key. Traffic reaches the Foshan middleware over the
 WireGuard address `10.254.0.2:12345`.
 
+The middleware is optional for a stack rollout: when the backend does not
+answer its health probe the helper keeps the current vhost and exits 0 instead
+of failing the deployment. The deploy workflow runs the helper on the host via
+`sudo -n`, so to retire the vhost completely either run
+`sudo -n CATSCO_WECOM_AGENT_ENABLED=0 <root>/compose/ensure-wecom-agent-nginx.sh <root>`
+once, or remove `/etc/nginx/sites-enabled/catsco-wecom` from the host.
+
 The deployment helper leaves the existing routing unchanged until the
 `catsco.cn` certificate exists and covers `www.catsco.cn`, the `catsco.cc`
 certificate exists, and `127.0.0.1:28081/health` succeeds.
