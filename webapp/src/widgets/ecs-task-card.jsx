@@ -1,0 +1,137 @@
+import React from 'react';
+import { ChevronRight, Cpu } from 'lucide-react';
+import { ecsCards } from './ecs-compute';
+import './ecs-task-card.css';
+
+const stages = ['评估', '确认', '开通', '运行', '交付 / 结算'];
+const valid = value => Number.isSafeInteger(value) && value >= 0;
+
+function credits(value, scale) {
+  if (!valid(value) || !valid(scale) || !scale) return '未知';
+  return `${(value / scale).toLocaleString('zh-CN', { maximumFractionDigits: 9 })} 积分`;
+}
+
+function duration(seconds) {
+  if (!valid(seconds) || !seconds) return '未知';
+  if (seconds % 3600 === 0) return `${seconds / 3600} 小时`;
+  if (seconds % 60 === 0) return `${seconds / 60} 分钟`;
+  return `${seconds} 秒`;
+}
+
+function machinesOf(data) {
+  return Array.isArray(data?.machines) && data.machines.length <= 32 ? data.machines : [];
+}
+
+function flavor(spec) {
+  const name = spec?.flavor;
+  return typeof name === 'string' && /^[a-z\d][a-z\d._-]{0,63}$/i.test(name) && /\d/.test(name)
+    ? name : '规格未知';
+}
+
+function Batch({ data, label }) {
+  const machines = machinesOf(data);
+  const names = new Set(machines.map(machine => flavor(machine?.spec)));
+  const terms = new Set(machines.map(machine => duration(machine?.spec?.duration_seconds)));
+  return <>
+    <th scope="row">{names.size === 1 ? [...names][0] : '混合配置'} × {machines.length} 台
+      {label && <small>{label}</small>}
+      {machines.some(machine => machine?.spec?.purchase_mode === 'spot') && <small>含抢占式</small>}
+    </th>
+    <td>{terms.size === 1 ? [...terms][0] : '不等期'}</td>
+    <td>{credits(data.max_units, data.units_per_credit)}</td>
+  </>;
+}
+
+function Configuration({ data }) {
+  const scale = data.units_per_credit;
+  const parts = data.reserve_breakdown;
+  const breakdown = [['租期', parts?.rental_units], ['开通', parts?.startup_units], ['宽限', parts?.grace_units], ['流量', parts?.egress_units]];
+  const reconciles = breakdown.every(([, value]) => valid(value))
+    && breakdown.reduce((sum, [, value]) => sum + value, 0) === data.max_units;
+  const expiry = typeof data.quote_expires_at === 'string' && Date.parse(data.quote_expires_at);
+  return <>
+    {data.quote_id && <div>报价编号 · {data.quote_id}</div>}
+    {data.state === 'quoted' && Number.isFinite(expiry) && <div>报价到期 · {new Date(expiry).toLocaleString('zh-CN')}（本地时间）</div>}
+    {machinesOf(data).map((machine, i) => {
+      const spec = machine?.spec;
+      const provider = spec?.provider === 'aliyun' ? '阿里云' : spec?.provider === 'ctyun' ? '天翼云' : '';
+      const mode = spec?.purchase_mode === 'spot' ? '抢占式，可被回收' : spec?.purchase_mode === 'on_demand' ? '按量' : '';
+      const fields = [provider, mode, duration(spec?.duration_seconds),
+        valid(spec?.disk_gib) && `磁盘 ${spec.disk_gib} GiB`, valid(spec?.bandwidth_mbps) && `带宽 ${spec.bandwidth_mbps} Mbps`,
+        valid(spec?.egress_budget_gb) && `出网预算 ${spec.egress_budget_gb} GB`,
+        valid(machine?.hourly_units) && `${credits(machine.hourly_units, scale)}/小时`,
+        valid(machine?.max_units) && `单机上限 ${credits(machine.max_units, scale)}`];
+      return <div key={i}><strong>{i + 1} 号机 · {flavor(spec)}</strong><div>{fields.filter(Boolean).join(' · ')}</div></div>;
+    })}
+    {reconciles && <div>整批预占构成 · {breakdown.map(([name, value]) => `${name} ${credits(value, scale)}`).join(' / ')}</div>}
+  </>;
+}
+
+function Details({ title, children }) {
+  return <details onClick={event => event.stopPropagation()}>
+    <summary><ChevronRight size={14} aria-hidden="true" />{title}</summary>
+    <div className="cc-ecs-details">{children}</div>
+  </details>;
+}
+
+function Comparison({ estimates }) {
+  const validRows = estimates.filter(row => machinesOf(row.data).length);
+  const hasQuote = validRows.some(row => row.data.quote_id);
+  return <>
+    {validRows.length > 0 && <table aria-label="云主机方案对比">
+      <thead><tr><th scope="col">机器配置</th><th scope="col">租期</th><th scope="col">整批最高预占</th></tr></thead>
+      <tbody>{validRows.map(({ data, label }, index) => <tr key={index}>
+        <Batch data={data} label={hasQuote && label} />
+      </tr>)}</tbody>
+    </table>}
+    {estimates.length > 1 && estimates.filter(row => !row.data).map((row, i) => <div className="cc-ecs-note" key={i}>其他方案 · {row.label}</div>)}
+    {validRows.length > 0 && <div className="cc-ecs-note">{hasQuote ? '报价未下单' : '仅试算，未下单'} · 最高预占不等于实扣</div>}
+    {validRows.length > 0 && <Details title="配置与预占明细">
+      {validRows.map(({ data, label }, i) => <section key={i}><strong>方案 {i + 1} · {label}</strong><Configuration data={data} /></section>)}
+    </Details>}
+  </>;
+}
+
+function Progress({ card }) {
+  const { rental, jobs, current } = card;
+  const data = rental?.data;
+  const terminal = ['settled', 'failed'].includes(data?.state);
+  return <>
+    {rental && <div className="cc-ecs-note">
+      {current !== rental && `租约回执：${rental.label} · `}
+      {machinesOf(data).length > 0 && `${data.machines.length} 台 · `}
+      {terminal && valid(data.charged_units) ? `实扣 ${credits(data.charged_units, data.units_per_credit)}`
+        : `整批最高预占 ${credits(data.max_units, data.units_per_credit)}（非实扣）`}
+    </div>}
+    {[...jobs.values()].filter(job => jobs.size > 1 || current !== job || job.data.artifacts?.length).map(({ data: job, label }, i) => <div className="cc-ecs-note" key={job.job_id}>
+      作业 {i + 1} · {label}
+      {Array.isArray(job.artifacts) && job.artifacts.length > 0 && ` · 已归档 ${job.artifacts.length} 个文件，交付待核验`}
+    </div>)}
+    {(rental || jobs.size > 0) && <Details title="任务详情">
+      {rental ? <Configuration data={data} /> : <div>报价编号 · {card.order}</div>}
+      {terminal && valid(data.released_units) && <div>释放预占 · {credits(data.released_units, data.units_per_credit)}</div>}
+      {[...jobs.values()].map(({ data: job, label }, i) => <div key={job.job_id}>
+        作业 {i + 1} · {label}{valid(job.machine_index) && ` · ${job.machine_index + 1} 号机`}
+        {job.terminal === true && valid(job.exit_code) && ` · 退出码 ${job.exit_code}`}
+      </div>)}
+    </Details>}
+  </>;
+}
+
+export default function EcsTaskCards({ blocks, finished }) {
+  return ecsCards(blocks, finished).map((card, index) => {
+    const estimates = card.estimates;
+    const current = estimates ? estimates.find(row => row.stage === 1) || estimates.find(row => row.data) || estimates.at(-1) : card.current;
+    const title = estimates ? '算力方案' : '算力任务';
+    return <section className="cc-ecs" key={card.order || index} aria-label={title}>
+      <div className="cc-ecs-heading">
+        <Cpu aria-hidden="true" size={16} /><strong>{title}</strong>
+        {card.order && <span>#{card.order.slice(-6)}</span>}
+        <span role="status" className={current.stage == null ? 'is-uncertain' : ''}>{current.label}</span>
+      </div>
+      {current.stage != null && <ol aria-label="算力阶段">{stages.map((name, i) =>
+        <li key={name} aria-current={i === current.stage ? 'step' : undefined}>{name}</li>)}</ol>}
+      {estimates ? <Comparison estimates={estimates} /> : <Progress card={card} />}
+    </section>;
+  });
+}
