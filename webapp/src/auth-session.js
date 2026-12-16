@@ -236,6 +236,7 @@ export async function request(method, path, body, options = {}) {
     // not make it the default user-facing diagnosis.
     const error = new Error(responseErrorMessage(res.status, data.error));
     error.status = res.status;
+    if (res.status === 429) error.retryAfter = res.headers?.get?.('Retry-After');
     error.data = data;
     error.code = data?.error?.code || data?.code;
     throw error;

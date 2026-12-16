@@ -169,6 +169,33 @@ test('warns before reload for unsent app work even after leaving the viewer, sco
   expect(warned()).toBe(false);
 });
 
+test('automatically resumes a 429 upload in the review viewer without resending an acknowledged draft', async () => {
+  vi.useFakeTimers();
+  const origin = new URL(app.viewerURL).origin;
+  const open = { open_ref: 'abc', app_id: app.id, app_origin: origin, agent_uid: 42, topic_id: 'review' };
+  api.requestArtifactLaunch.mockResolvedValue({ open_binding: open });
+  api.sendArtifactAnnotations.mockResolvedValueOnce({ id: 6 }).mockResolvedValueOnce({ id: 7 });
+  const screenshot = { role: 'crop', mime_type: 'image/jpeg', width: 20, height: 10, data_url: 'data:image/jpeg;base64,/9j/2Q==' };
+  const drafts = [1, 2].map(number => ({ number, id: String(number), body: '位置' + number,
+    selection: { id: String(number), agentUid: 42, topicId: 'review', origin } }));
+  drafts[1].capture = { screenshots: [screenshot] };
+  const session = { drafts, input: '一起改', pending: 0 };
+  api.uploadFile.mockRejectedValueOnce({ status: 429, data: { retry_after_seconds: 1 } })
+    .mockResolvedValueOnce({ file_key: 'crop.jpg', url: '/uploads/images/crop.jpg', size: 4 });
+  await act(async () => root.render(<ArtifactReviewViewer app={app} reviewDrafts={new Map([[app.id, session]])} />));
+  await click(container.querySelector('[aria-label="发送批注"]'));
+  await act(async () => vi.advanceTimersByTimeAsync(999));
+  expect(api.uploadFile).toHaveBeenCalledTimes(1);
+  expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+  expect(session.drafts.map(draft => draft.id)).toEqual(['2']);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(api.uploadFile).toHaveBeenCalledTimes(2);
+  const sent = api.sendArtifactAnnotations.mock.calls.map(([body]) => body);
+  expect(sent.map(body => body.gateway_annotations.annotations[0].id)).toEqual(['1', '2']);
+  expect(sent[1].content_blocks[1].payload.file_key).toBe('crop.jpg');
+  expect(session.drafts).toEqual([]);
+});
+
 test('retries only the unconfirmed draft, preserving its number, common instruction and message ID', async () => {
   const origin = 'https://artifact.catsco.cc';
   const open = { open_ref: 'abc', app_id: app.id, app_origin: origin, agent_uid: 42, topic_id: 'review' };

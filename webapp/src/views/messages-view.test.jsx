@@ -13463,6 +13463,25 @@ describe('MessagesView gateway annotation flow', () => {
     expect(api.sendArtifactAnnotations.mock.calls[1][0]).toEqual(first);
   });
 
+  test('automatically resumes a 429 upload in the sidebar, retaining the full screenshot receipt', async () => {
+    api.uploadFile.mockResolvedValueOnce({ file_key: 'full.jpg', url: '/uploads/images/full.jpg', size: 4 })
+      .mockRejectedValueOnce({ status: 429, data: { retry_after_seconds: 1 } });
+    const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
+    const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
+    await submitInline('调整侧栏');
+    vi.useFakeTimers();
+    await sendAnnotationDrafts();
+    await act(async () => vi.advanceTimersByTimeAsync(999));
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    expect(draftCards()).toHaveLength(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(api.uploadFile.mock.calls.map(([file]) => file.name)).toEqual(['gateway-full.jpg', 'gateway-crop.jpg', 'gateway-crop.jpg']);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    expect(api.sendArtifactAnnotations.mock.calls[0][0].content_blocks[1].payload.file_key).toBe('full.jpg');
+    expect(draftCards()).toHaveLength(0);
+  });
+
   test('partial upload failure caches full and retries only crop', async () => {
     api.uploadFile.mockResolvedValueOnce({ file_key: 'full.jpg', url: '/uploads/images/full.jpg', size: 4, mime_type: 'image/jpeg' });
     api.uploadFile.mockRejectedValueOnce(new Error('crop upload failed'));

@@ -8,6 +8,7 @@ import {
 } from '../gateway-annotations';
 import useDialogBehavior from '../utils/use-dialog-behavior';
 import { ownedScreenshotBlock, screenshotFile } from '../utils/gateway-annotation-screenshots';
+import { createAnnotationUploader, retryAnnotationRequest } from '../utils/annotation-send';
 import { GatewayAnnotationPopover } from '../widgets/cloud-artifacts-panel';
 import ArtifactAnnotationPermissions from '../widgets/artifact-annotation-permissions';
 import ArtifactReviewDock from '../widgets/artifact-review-dock';
@@ -469,8 +470,9 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
     }
   }
 
-  async function send(item, text, screenshots, content, open) {
-    assertDraftDestination(item, open);
+  async function send(item, text, screenshots, content, open, uploadScreenshot) {
+    const assertCurrent = () => assertDraftDestination(item, open);
+    assertCurrent();
     const metadata = normalizeGatewayAnnotations({
       contract_version: GATEWAY_ANNOTATIONS_CONTRACT, app_id: id, agent_uid: open.agent_uid, page: item.page,
       annotations: [{ id: item.id, kind: item.kind, label: item.label || '', body: text, target: item.target }],
@@ -481,7 +483,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
     for (const image of screenshots?.screenshots || []) {
       assertDraftDestination(item, open);
       if (!item.uploads.has(image.data_url)) {
-        const upload = await api.uploadFile(screenshotFile(image), 'image');
+        const upload = await uploadScreenshot(screenshotFile(image), assertCurrent);
         item.uploads.set(image.data_url, ownedScreenshotBlock(upload, image));
       }
       blocks.push(item.uploads.get(image.data_url));
@@ -492,8 +494,9 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
       item.clientMessage = { text, content, evidence, id: globalThis.crypto.randomUUID() };
     }
     try {
-      return await api.sendArtifactAnnotations({ open_ref: open.open_ref, content, client_msg_id: item.clientMessage.id,
-        gateway_annotations: metadata, ...(blocks.length ? { content_blocks: [{ type: 'text', text: content }, ...blocks] } : {}) });
+      const request = { open_ref: open.open_ref, content, client_msg_id: item.clientMessage.id,
+        gateway_annotations: metadata, ...(blocks.length ? { content_blocks: [{ type: 'text', text: content }, ...blocks] } : {}) };
+      return await retryAnnotationRequest(() => api.sendArtifactAnnotations(request), assertCurrent);
     } catch (error) {
       const code = error.data?.code || error.data?.error;
       if (['artifact_annotation_approval_required', 'artifact_annotation_permission_required'].includes(code)) void loadAccess();
@@ -571,10 +574,11 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
     const extra = input.trim();
     try {
       const open = await getOpenBinding();
+      const uploadScreenshot = createAnnotationUploader(file => api.uploadFile(file, 'image'));
       for (const draft of drafts) {
         const label = drafts.length + sentCount > 1 ? `批注 ${draft.number}（本批共 ${drafts.length + sentCount} 条）\n` : '';
         const content = label + (extra ? `${draft.body}\n\n共同要求：${extra}` : draft.body);
-        const result = await send(draft.selection, draft.body, draft.capture, content, open);
+        const result = await send(draft.selection, draft.body, draft.capture, content, open, uploadScreenshot);
         if (!active.current) return;
         session.pending = Number(result.id || result.seq_id) || session.pending;
         setPendingReply(session.pending);
@@ -663,7 +667,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
           attachmentPickerVisible={false} voiceInputAvailable={false}
           context={(drafts.length > 0 || sendError) ? <>
             {drafts.length > 0 && <small role="status">发给此应用的助手，回复见批注记录 · {drafts.length} 条 · {drafts.reduce((total, item) => total + (item.capture?.screenshots.length || 0), 0)} 张截图</small>}
-            {sending && <small role="status">正在发送批注 {drafts[0]?.number}…</small>}
+            {sending && drafts.length > 0 && <small role="status">正在发送批注 {sentCount + 1}/{sentCount + drafts.length}…</small>}
             {sendError && <p className="v3-file-annotation-send-error" role="alert">已发 {sentCount} 条，还有 {drafts.length} 条未发。{sendError}
               <button type="button" disabled={Boolean(capture)} onClick={() => void sendDrafts()}>重试</button>
             </p>}

@@ -1335,6 +1335,15 @@ describe('upload transport', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
+  test('preserves Retry-After on 429 without retrying ordinary uploads', async () => {
+    global.fetch = vi.fn().mockResolvedValue(new Response('Too many requests', {
+      status: 429, headers: { 'Retry-After': '4' },
+    }));
+    const file = new File(['paper'], 'paper.jpg', { type: 'image/jpeg' });
+    await expect(apiModule.api.uploadImage(file)).rejects.toMatchObject({ status: 429, retryAfter: '4' });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
   test('rides out a deploy-length transport outage for a composer upload', async () => {
     vi.useFakeTimers();
     global.fetch = vi.fn()

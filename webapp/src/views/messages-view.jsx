@@ -3137,7 +3137,7 @@ export default function MessagesView({
     }
   }, [feedback, previewFile, setPreviewFileWithFocus, user.uid]);
 
-  const handleFileAnnotationSent = useCallback((result, sourceTopic) => {
+  const handleFileAnnotationSent = useCallback((result, sourceTopic, batchComplete) => {
     if (!result || !historyMessageID(result) || result.topic_id !== sourceTopic
       || !sameUID(result.from_uid, user.uid)) return;
     const { visibleMessages } = normalizeHistoryMessages([{ ...result,
@@ -3150,9 +3150,8 @@ export default function MessagesView({
     });
     if (activeTopicRef.current === sourceTopic) {
       setMessages(current => mergeMessages(current, visibleMessages));
+      if (batchComplete) feedback.notify({ tone: 'success', message: '文件批注已发送至原会话' });
     }
-    feedback.notify({ tone: 'success', message: '文件批注已发送至原会话' });
-    window.dispatchEvent(new Event('cc:data-changed'));
   }, [feedback, user.uid]);
 
   const updateFileAnnotationDraftSummary = useCallback(summary => {
@@ -9300,7 +9299,7 @@ export default function MessagesView({
             {fileDrafts && <>
               <AnnotationDraftCards {...fileDrafts} />
               <div className="v3-gateway-annotation-notice" role="status">
-                {fileDrafts.supplement?.trim()
+                {fileDrafts.sending ? fileDrafts.progress : fileDrafts.supplement?.trim()
                   ? `补充说明会附在每条批注中（共 ${fileDrafts.entries.length} 条）`
                   : '本次仅发送批注，可在下方补充共同要求。'}
                 {(input || replyTo || pendingAttachments.length > 0) && '原聊天草稿已保留。'}

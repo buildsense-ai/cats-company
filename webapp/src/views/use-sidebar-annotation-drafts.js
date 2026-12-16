@@ -4,6 +4,7 @@ import { getAuthRevision, getToken } from '../auth-session';
 import { artifactOpenBindingUsable, normalizeGatewayAnnotations } from '../gateway-annotations';
 import { GATEWAY_ANNOTATIONS_CONTRACT } from '../utils/gateway-annotation-drafts';
 import { ownedScreenshotBlock, screenshotFile } from '../utils/gateway-annotation-screenshots';
+import { createAnnotationUploader, retryAnnotationRequest } from '../utils/annotation-send';
 
 function metadataFor(item, body) {
   const { openBinding, page, id, kind, label, target } = item;
@@ -44,13 +45,13 @@ function prepareDraft(entry, extra, openRef) {
 
 // Each request owns exactly one full/crop pair. Keep receipts with that pair
 // so retrying a partial upload or a lost response never duplicates a message.
-async function sendDraft({ entry, content }, assertCurrent, assertLiveDraft) {
+async function sendDraft({ entry, content }, assertCurrent, assertLiveDraft, upload) {
   const { metadata, capture, receipts } = entry;
   const blocks = [];
   for (const image of capture?.screenshots || []) {
     assertCurrent(entry);
     if (!receipts.images.has(image.role)) {
-      const uploaded = await api.uploadFile(screenshotFile(image), 'image');
+      const uploaded = await upload(screenshotFile(image), () => assertCurrent(entry));
       // A parked task can keep its receipt. Starting another upload or
       // submitting the message still requires the original task to be active.
       assertLiveDraft(entry);
@@ -66,7 +67,8 @@ async function sendDraft({ entry, content }, assertCurrent, assertLiveDraft) {
     receipts.key = key;
     receipts.id = `ga_${globalThis.crypto.randomUUID()}`;
   }
-  await api.sendArtifactAnnotations({ ...envelope, client_msg_id: receipts.id });
+  const request = { ...envelope, client_msg_id: receipts.id };
+  await retryAnnotationRequest(() => api.sendArtifactAnnotations(request), () => assertCurrent(entry));
 }
 
 // Drafts live only as long as the corresponding application open. A panel
@@ -230,8 +232,9 @@ export function useSidebarAnnotationDrafts({
       // Check the whole batch before the first upload, even if only a later
       // annotation is too large for the shared note.
       const drafts = batch.entries.map(entry => prepareDraft(entry, extra, key));
+      const upload = createAnnotationUploader(file => api.uploadFile(file, 'image'));
       for (const draft of drafts) {
-        await sendDraft(draft, assertCurrent, assertLiveDraft);
+        await sendDraft(draft, assertCurrent, assertLiveDraft, upload);
         if (!mountedRef.current || batch.authRevision !== getAuthRevision() || batch.token !== getToken()) return;
         sent++;
         update({ entries: batch.entries.slice(sent), sent: batch.sent + sent });
@@ -253,7 +256,9 @@ export function useSidebarAnnotationDrafts({
   }
 
   return { forget, stage, canLeaveApp, resumeEditor, summary: batch && {
-    entries: batch.entries, supplement: batch.supplement, sending: Boolean(batch.sending),
+    entries: batch.entries.map((entry, index) => ({ ...entry, number: batch.sent + index + 1 })),
+    supplement: batch.supplement, sending: Boolean(batch.sending),
+    progress: `正在发送批注 ${batch.sent + 1}/${batch.sent + batch.entries.length}…`,
     error: batch.error, previewEvidence: true, hasUnsavedComment: Boolean(capture),
     editingId: capture?.savedEvidence?.id, canSend: !batch.sending && !capture,
     setSupplement: supplement => update({ supplement }), onEdit, onRemove, onSend,

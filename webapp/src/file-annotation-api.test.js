@@ -10,6 +10,15 @@ const response = data => ({ ok: true, status: 200, json: async () => data });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('file annotation API session ownership', () => {
+  it('keeps the server wait time when a refused annotation has no JSON response', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', {
+      status: 429, headers: { 'Retry-After': '3' },
+    })));
+    const { api } = await import('./api');
+    await expect(api.sendFileAnnotations({ client_msg_id: 'fa_wait' }))
+      .rejects.toMatchObject({ status: 429, retryAfter: '3' });
+  });
+
   it('uses dedicated binding and submit endpoints and revokes with the original auth token', async () => {
     vi.resetModules();
     const fetch = vi.fn(async url => response(url.endsWith('/open-bindings') ? binding() : { id: 99 }));

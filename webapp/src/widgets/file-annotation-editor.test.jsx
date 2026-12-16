@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Simulate } from 'react-dom/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FileAnnotationEditor from './file-annotation-editor';
+import { setToken } from '../auth-session';
 import { captureFilePreviewDOM } from '../utils/file-preview-dom-screenshots';
 
 vi.mock('../utils/file-preview-dom-screenshots', () => ({
@@ -155,6 +156,7 @@ describe('FileAnnotationEditor', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     act(() => root?.unmount());
     container?.remove();
     vi.restoreAllMocks();
@@ -204,7 +206,104 @@ describe('FileAnnotationEditor', () => {
     expect(first.content_blocks[1].payload.file_key).not.toBe(second.content_blocks[1].payload.file_key);
     expect(api.uploadImage).toHaveBeenCalledTimes(4);
     expect(container.querySelectorAll('.file-annotation-draft')).toHaveLength(0);
-    expect(onSent).toHaveBeenCalledWith({ seq_id: 7 }, 'p2p_7_9');
+    expect(onSent).toHaveBeenNthCalledWith(1, { seq_id: 7 }, 'p2p_7_9', false);
+    expect(onSent).toHaveBeenNthCalledWith(2, { seq_id: 7 }, 'p2p_7_9', true);
+  });
+
+  async function stageRegions(count) {
+    imageSurface();
+    for (let i = 1; i <= count; i++) {
+      await startRegion();
+      dragRegion();
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => typeInto(container.querySelector('textarea'), '建议 ' + i));
+      await act(async () => button('添加批注').click());
+    }
+  }
+
+  const limited = () => Object.assign(new Error('操作太频繁，请稍后再试'), {
+    status: 429, data: { retry_after_seconds: 2 },
+  });
+
+  it('finishes eight annotations in one click with the 10-image burst and one refill every two seconds', async () => {
+    let summary;
+    const { api, onSent } = mount({ onDraftSummaryChange: value => { summary = value; } });
+    await stageRegions(8);
+    vi.useFakeTimers();
+    const start = Date.now();
+    const upload = api.uploadImage.getMockImplementation();
+    const receipts = [];
+    api.uploadImage.mockImplementation(async file => {
+      if (receipts.length >= 10 + Math.floor((Date.now() - start) / 2000)) throw limited();
+      const result = await upload(file);
+      receipts.push(result.file_key);
+      return result;
+    });
+    await act(async () => button('发送 8 条批注').click());
+    expect(summary.entries).toHaveLength(3);
+    expect(summary.entries.map(item => item.number)).toEqual([6, 7, 8]);
+    expect(summary.sending).toBe(true);
+    expect(summary.error).toBe('');
+    expect(summary.progress).toContain('6/8');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1999); });
+    expect(api.uploadImage).toHaveBeenCalledTimes(11);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10001); });
+    expect(summary).toBeNull();
+    expect(api.uploadImage).toHaveBeenCalledTimes(17);
+    expect(api.uploadImage.mock.calls[10][0]).toBe(api.uploadImage.mock.calls[11][0]);
+    const requests = api.sendFileAnnotations.mock.calls.map(([item]) => item);
+    expect(requests.map(item => item.file_annotations.annotations[0].body))
+      .toEqual(Array.from({ length: 8 }, (_, index) => '建议 ' + (index + 1)));
+    expect(requests.flatMap(item => item.content_blocks.slice(1).map(block => block.payload.file_key))).toEqual(receipts);
+    expect(new Set(requests.map(item => item.client_msg_id)).size).toBe(8);
+    expect(onSent.mock.calls.filter(([, , complete]) => complete)).toHaveLength(1);
+  });
+
+  it('reuses the full image if the crop exhausts retries and the user resumes later', async () => {
+    const { api } = mount();
+    await stageRegions(1);
+    vi.useFakeTimers();
+    const upload = api.uploadImage.getMockImplementation();
+    api.uploadImage.mockImplementationOnce(upload).mockRejectedValue(limited());
+    await act(async () => button('发送 1 条批注').click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(api.uploadImage).toHaveBeenCalledTimes(5);
+    expect(api.sendFileAnnotations).not.toHaveBeenCalled();
+    expect(container.querySelector('.file-annotation-draft').textContent).toContain('建议 1');
+    api.uploadImage.mockImplementation(upload);
+    await act(async () => button('发送 1 条批注').click());
+    expect(api.uploadImage).toHaveBeenCalledTimes(6);
+    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
+    expect(api.sendFileAnnotations.mock.calls[0][0].content_blocks[1].payload.file_key)
+      .toBe((await api.uploadImage.mock.results[0].value).file_key);
+  });
+
+  it.each(['close', 'account switch'])('does not start a delayed upload after %s', async action => {
+    const { api } = mount();
+    await stageRegions(1);
+    vi.useFakeTimers();
+    api.uploadImage.mockRejectedValueOnce(limited());
+    await act(async () => button('发送 1 条批注').click());
+    if (action === 'close') await act(async () => root.render(null));
+    else setToken('another-session');
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    if (action !== 'close') setToken('');
+    expect(api.uploadImage).toHaveBeenCalledTimes(1);
+    expect(api.sendFileAnnotations).not.toHaveBeenCalled();
+  });
+
+  it('retries a refused message with the original ID and the same two screenshot receipts', async () => {
+    const { api } = mount();
+    await stageRegions(1);
+    vi.useFakeTimers();
+    api.sendFileAnnotations.mockRejectedValueOnce(limited());
+    await act(async () => button('发送 1 条批注').click());
+    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(2);
+    expect(api.sendFileAnnotations.mock.calls[1][0]).toEqual(api.sendFileAnnotations.mock.calls[0][0]);
+    expect(api.uploadImage).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.file-annotation-draft')).toBeNull();
   });
 
   it('attaches the batch note to each independent comment, including on a partial retry', async () => {
