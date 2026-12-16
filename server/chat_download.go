@@ -35,6 +35,7 @@ type chatDownload struct {
 }
 
 type chatLinks struct {
+	direct  chatDirectSessions
 	z       *zosUploadStorage
 	allowed func(int64, string) bool
 	seal    cipher.AEAD
@@ -162,6 +163,7 @@ func (l *chatLinks) cleanup(ctx context.Context) {
 	for ctx.Err() == nil {
 		scan, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		l.sweep(scan, time.Now())
+		l.sweepDirect(scan, time.Now())
 		cancel()
 		select {
 		case <-ctx.Done():
