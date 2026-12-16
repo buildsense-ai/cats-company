@@ -21,7 +21,7 @@ func TestJobRemoteParsers(t *testing.T) {
 			t.Errorf("accepted invalid probe: %.50q", s)
 		}
 	}
-	record := func(size int, p string) string {
+	record := func(size int64, p string) string {
 		return fmt.Sprintf("%d %064x %s\n", size, 1, base64.StdEncoding.EncodeToString([]byte(p)))
 	}
 	one := record(0, "/one")
@@ -198,9 +198,9 @@ func TestJobRemoteManifestLimits(t *testing.T) {
 	s.wait("completed", 0)
 	manifest := jobManifestScript(remoteTestKey, nil, nil)
 	setup := "set -eu\ncd .cats-jobs/" + remoteTestKey + "/output\n"
-	s.must(setup + "truncate -s 268435457 big")
+	s.must(setup + fmt.Sprintf("truncate -s %d big", jobRemoteFileMax+1))
 	s.reject(manifest)
-	s.must(setup + "truncate -s 256M big second; truncate -s 1 third")
+	s.must(setup + fmt.Sprintf("truncate -s %d big second; truncate -s 1 third", jobRemoteFileMax))
 	s.reject(manifest)
 	s.must(setup + "rm big second third; touch $(seq 1 32)")
 	if files, err := parseJobManifest(s.must(manifest)); err != nil || len(files) != 32 {
