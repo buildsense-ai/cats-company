@@ -169,7 +169,7 @@ else:
 if len(reply) > args[1]:
     sys.exit('invalid job status')
 if not active and reply.startswith(b'running '):
-    sys.exit('job supervisor lost')
+    reply = b'lost -1  \n'
 sys.stdout.buffer.write(reply)
 `, key, jobRemoteReplyMax)
 }
@@ -191,7 +191,7 @@ func parseJobProbe(stdout string) (state string, exit int, out, errTail string, 
 		return "", -1, "", "", invalid
 	}
 	switch {
-	case state == "missing" && exit == -1 && fields[2] == "" && fields[3] == "":
+	case (state == "missing" || state == "lost") && exit == -1 && fields[2] == "" && fields[3] == "":
 	case state == "running" && exit == -1:
 	case state == "completed" && exit == 0:
 	case state == "failed" && exit > 0 && exit <= 255:

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -43,6 +44,15 @@ func (s *testJobStore) GetECSJob(_ context.Context, uid int64, rid, id string) (
 func (s *testJobStore) CreateECSJob(_ context.Context, j store.ECSJob) error {
 	s.job = j
 	s.creates++
+	return nil
+}
+func (s *testJobStore) StartECSJob(_ context.Context, j store.ECSJob) error {
+	var d ecsJobDoc
+	if string(j.Document) != string(s.job.Document) || json.Unmarshal(j.Document, &d) != nil || d.State != "queued" {
+		return store.ErrComputeTaskConflict
+	}
+	d.State, d.Command = "starting", ""
+	s.job.Document, _ = json.Marshal(d)
 	return nil
 }
 func (s *testJobStore) SaveECSJob(_ context.Context, j store.ECSJob, rs []store.ComputeTaskReceipt) error {
@@ -353,5 +363,128 @@ func TestECSJobZOSRange(t *testing.T) {
 	result, data, err := h.getJobArtifact(context.Background(), d, ecsRentalArgs{ecsJobArgs: ecsJobArgs{ArtifactID: "f", Offset: 4}})
 	if err != nil || (result != nil && result.IsError) || data.(map[string]any)["content_base64"] != "NDI=" {
 		t.Fatal("range read failed")
+	}
+}
+
+type heartbeatJobStore struct {
+	*testJobStore
+	renew func(context.Context) error
+	saves int
+}
+
+func (s *heartbeatJobStore) RenewECSJob(ctx context.Context, j store.ECSJob, lease time.Duration) error {
+	if lease != time.Minute || j.LeaseID != s.job.LeaseID || j.ID != s.job.ID {
+		return errors.New("wrong claim")
+	}
+	return s.renew(ctx)
+}
+
+func (s *heartbeatJobStore) SaveECSJob(ctx context.Context, j store.ECSJob, rs []store.ComputeTaskReceipt) error {
+	s.saves++
+	return s.testJobStore.SaveECSJob(ctx, j, rs)
+}
+
+func TestECSJobHeartbeatCollection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, base, _ := testJobRental(t)
+		exit := 0
+		base.job = store.ECSJob{UID: base.rental.UID, RentalID: base.rental.ID, ID: "job", LeaseID: "owner", NextAt: time.Now()}
+		base.job.Document, _ = json.Marshal(ecsJobDoc{Key: remoteTestKey, State: "collecting", Exit: &exit})
+		renewed := 0
+		s := &heartbeatJobStore{testJobStore: base, renew: func(context.Context) error {
+			renewed++
+			return nil
+		}}
+		h.commandRunner = func(ctx context.Context, _, _, _, script string, opt rentalCommandOptions) (rentalCommandResult, error) {
+			deadline, _ := ctx.Deadline()
+			if time.Until(deadline) != 45*time.Minute || opt.Timeout != 10*time.Minute || script != jobManifestScript(remoteTestKey, nil, nil) {
+				t.Fatal("collection deadline or command changed")
+			}
+			time.Sleep(76 * time.Second)
+			return rentalCommandResult{Stdout: "0\n"}, ctx.Err()
+		}
+		if err := h.stepJob(t.Context(), s, s.job, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		if renewed != 5 || s.saves != 1 || !s.job.NextAt.IsZero() || len(s.receipts) != 1 || s.receipts[0].Status != "job_completed" {
+			t.Fatalf("renewals=%d saves=%d receipts=%d", renewed, s.saves, len(s.receipts))
+		}
+	})
+}
+
+func TestECSJobLeaseLossAndRecovery(t *testing.T) {
+	for _, failure := range []error{store.ErrComputeTaskConflict, errors.New("database unavailable"), context.DeadlineExceeded} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h, base, a := testJobRental(t)
+				ctx := t.Context()
+				if res, _, err := h.call(ctx, 38, 57, a); err != nil || res.IsError {
+					t.Fatal("submit")
+				}
+				s := &heartbeatJobStore{testJobStore: base, renew: func(ctx context.Context) error {
+					if failure == context.DeadlineExceeded {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return failure
+				}}
+				s.job.LeaseID = "old"
+				var d ecsJobDoc
+				h.commandRunner = func(step context.Context, _, _, _, _ string, _ rentalCommandOptions) (rentalCommandResult, error) {
+					if json.Unmarshal(s.job.Document, &d) != nil || d.State != "starting" || d.Command != "" {
+						t.Fatal("launch not durably fenced")
+					}
+					<-step.Done()
+					return rentalCommandResult{}, nil // late SSH success must not be saved
+				}
+				start := time.Now()
+				err := h.stepJob(ctx, s, s.job, start)
+				if !errors.Is(err, failure) || time.Since(start) >= time.Minute || s.saves != 0 || len(s.receipts) != 0 {
+					t.Fatalf("loss: %v after %v, saves=%d", err, time.Since(start), s.saves)
+				}
+				time.Sleep(time.Minute)
+				s.job.LeaseID = "successor"
+				for _, reply := range []string{"running -1  \n", "completed 0  \n", "0\n"} {
+					h.commandRunner = func(_ context.Context, _, _, _, script string, _ rentalCommandOptions) (rentalCommandResult, error) {
+						want := jobProbeScript(d.Key)
+						if reply == "0\n" {
+							want = jobManifestScript(d.Key, nil, nil)
+						}
+						if script != want {
+							t.Fatal("replayed command or wrong recovery phase")
+						}
+						return rentalCommandResult{Stdout: reply}, nil
+					}
+					if err := h.stepJob(ctx, s, s.job, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !s.job.NextAt.IsZero() || s.saves != 3 || s.receipts[len(s.receipts)-1].Status != "job_completed" {
+					t.Fatal("recovery incomplete")
+				}
+			})
+		})
+	}
+}
+
+func TestECSJobProcessLost(t *testing.T) {
+	for _, reply := range []string{"missing -1  \n", "lost -1  \n"} {
+		h, s, _ := testJobRental(t)
+		s.job = store.ECSJob{UID: s.rental.UID, RentalID: s.rental.ID, ID: "job", LeaseID: "owner", NextAt: time.Now()}
+		s.job.Document, _ = json.Marshal(ecsJobDoc{Key: remoteTestKey, State: "running", Logs: "previous"})
+		h.commandRunner = func(_ context.Context, _, _, _, script string, _ rentalCommandOptions) (rentalCommandResult, error) {
+			if script != jobProbeScript(remoteTestKey) {
+				t.Fatal("replayed command")
+			}
+			return rentalCommandResult{Stdout: reply}, nil
+		}
+		if err := h.stepJob(t.Context(), s, s.job, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var d ecsJobDoc
+		if json.Unmarshal(s.job.Document, &d) != nil || d.State != "failed" || d.Exit != nil || d.Logs != "previous" || !s.job.NextAt.IsZero() || len(s.receipts) != 1 || s.receipts[0].Status != "job_failed" || !strings.Contains(string(s.receipts[0].Payload), "process_lost") {
+			t.Fatalf("lost process not reported: %s", s.job.Document)
+		}
 	}
 }

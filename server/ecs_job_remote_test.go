@@ -142,7 +142,10 @@ printf '\377err' >&2`, 15)
 		t.Fatalf("ran more than once: %q", got)
 	}
 	s.must("rm .cats-jobs/" + remoteTestKey + "/status")
-	s.reject(jobProbeScript(remoteTestKey))
+	s.wait("lost", -1)
+	// After a reboot the last running snapshot can survive without its lock.
+	s.must("printf 'running -1  \\n' > .cats-jobs/" + remoteTestKey + "/status")
+	s.wait("lost", -1)
 }
 
 func TestJobRemoteExitAndTimeout(t *testing.T) {
