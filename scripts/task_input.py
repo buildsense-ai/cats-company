@@ -127,13 +127,39 @@ def main():
     if args.action == 'pull':
         if not ready:
             raise SystemExit('请先用 upload --resume 完成上传。')
-        for n in range(1, count + 1):
-            started = time.monotonic()
-            reply = api('pull', id=args.id, quote_id=args.quote_id, machine_index=args.machine_index, part=n)
-            print(f'机器已校验 {n}/{count}', flush=True)
-            if n < count:
-                time.sleep(max(0, started + 0.55 - time.monotonic()))
-        print('机器路径:', reply['path'])
+        pull_verified(lambda n: api('pull', id=args.id, quote_id=args.quote_id,
+                                    machine_index=args.machine_index, part=n), count)
+
+
+def pull_verified(fetch, count):
+    repairs = set()
+    verified = 0
+    part = 1
+    while part <= count:
+        started = time.monotonic()
+        reply = fetch(part)
+        if part < count:
+            print(f'机器已校验分片 {part}/{count}', flush=True)
+            part = count if part in repairs else part + 1
+        elif reply.get('path'):
+            print('机器路径:', reply['path'])
+            return
+        elif 'repair_part' in reply:
+            part = reply['repair_part']
+            if not 1 <= part <= count or part in repairs:
+                raise SystemExit('输入反复损坏，请检查机器磁盘及并发写入后重试。')
+            repairs.add(part)
+            verified = 0
+            print(f'终检发现第 {part} 片损坏，正在单独修复。', flush=True)
+        elif verified < reply.get('verified_parts', 0) < count:
+            verified = reply['verified_parts']
+            print(f'机器正在终检 {verified}/{count}', flush=True)
+        else:
+            raise SystemExit('机器终检未完成，请重试原 pull 命令。')
+        remaining = reply.get('lease_remaining_seconds')
+        if remaining is not None and remaining < 120:
+            print(f'租期剩余约 {remaining} 秒，请留足终检时间。', flush=True)
+        time.sleep(max(0, started + 0.55 - time.monotonic()))
 
 
 if __name__ == '__main__':

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ var taskInputPython []byte
 
 // One bounded Range per request. Re-resolve ownership, host identity, release
 // mask and deadline on every range, including retries. No URL in argv or logs.
-func (h *ECSRentalHandler) pullTaskInput(ctx context.Context, z *zosUploadStorage, uid int64, key string, q taskInputRequest, m taskInputManifest) error {
+func (h *ECSRentalHandler) pullTaskInput(ctx context.Context, z *zosUploadStorage, uid int64, key string, q taskInputRequest, m taskInputManifest, reply map[string]any) error {
 	r, err := h.store.GetECSRental(ctx, uid, q.Quote)
 	var doc ecsRentalDocument
 	if err != nil || r == nil || r.UID != uid || r.ID != q.Quote || r.State != store.ECSRentalActive || json.Unmarshal(r.Document, &doc) != nil {
@@ -41,7 +42,14 @@ func (h *ECSRentalHandler) pullTaskInput(ctx context.Context, z *zosUploadStorag
 	if err != nil || u.Scheme != "https" || u.Query().Get("X-Amz-SignedHeaders") != "host;range" {
 		return errTaskInput
 	}
-	stdin, err := json.Marshal([]any{taskInputDir, q.ID, m.Size, start, end, m.Digests[q.Part-1][32:], u.String()})
+	var hashes []string
+	if q.Part == len(m.Digests) {
+		for _, d := range m.Digests {
+			hashes = append(hashes, d[32:])
+		}
+	}
+	budget := min(60, max(0, int(ttl/time.Second)-10))
+	stdin, err := json.Marshal([]any{taskInputDir, q.ID, m.Size, start, end, m.Digests[q.Part-1][32:], u.String(), taskInputPart, hashes, budget})
 	if err != nil {
 		return errTaskInput
 	}
@@ -51,7 +59,32 @@ func (h *ECSRentalHandler) pullTaskInput(ctx context.Context, z *zosUploadStorag
 		runner = runBoundedSSHCommand
 	}
 	out, err := runner(ctx, host, secret.Password, machine.HostKey, cmd, rentalCommandOptions{Stdin: stdin, Timeout: ttl, MaxStdout: 128, MaxStderr: 256})
-	if err != nil || out.Truncated || out.ExitCode != 0 || strings.TrimSpace(out.Stdout) != m.Digests[q.Part-1][32:] {
+	if err != nil || out.Truncated || out.ExitCode != 0 {
+		return errTaskInput
+	}
+	reply["lease_remaining_seconds"] = max(0, int(time.Until(machine.DueAt)/time.Second))
+	return taskPullReceipt(strings.TrimSpace(out.Stdout), q, m, reply)
+}
+
+func taskPullReceipt(receipt string, q taskInputRequest, m taskInputManifest, reply map[string]any) error {
+	last := q.Part == len(m.Digests)
+	if receipt == m.Digests[q.Part-1][32:] {
+		if last {
+			reply["path"] = taskInputDir + "/" + q.ID
+		}
+		return nil
+	}
+	kind, value, ok := strings.Cut(receipt, " ")
+	n, err := strconv.Atoi(value)
+	if !last || !ok || err != nil || n < 1 || n > q.Part || strconv.Itoa(n) != value {
+		return errTaskInput
+	}
+	switch {
+	case kind == "verify" && n < q.Part:
+		reply["verified_parts"] = n
+	case kind == "repair":
+		reply["repair_part"] = n
+	default:
 		return errTaskInput
 	}
 	return nil

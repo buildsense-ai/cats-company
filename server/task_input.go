@@ -178,12 +178,9 @@ func (h *ECSRentalHandler) HandleTaskInput(w http.ResponseWriter, r *http.Reques
 			fail(409, "input not ready")
 			return
 		}
-		if err := h.pullTaskInput(ctx, z, uid, key, q, m); err != nil {
+		if err := h.pullTaskInput(ctx, z, uid, key, q, m, reply); err != nil {
 			fail(409, "target unavailable or transfer failed")
 			return
-		}
-		if q.Part == len(m.Digests) {
-			reply["path"] = taskInputDir + "/" + q.ID
 		}
 	default:
 		fail(400, "invalid action")
