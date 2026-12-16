@@ -2,6 +2,36 @@ import { api } from '../api';
 import { REQUEST_ERROR_CODE, retryAfterMs } from '../utils/request-error';
 
 const MAX_CONCURRENT = 4;
+const MAX_RETRY_MS = 10000;
+
+// A missing body (including a broken JSON response) is not an empty list.
+function requireList(value) {
+  if (!Array.isArray(value)) throw new Error('invalid_catalog_response');
+  return value;
+}
+
+export async function loadAppRoster(signal) {
+  const read = async () => {
+    const result = await api.getMyBots({ signal, timeoutMs: 15000 });
+    return requireList(Array.isArray(result) ? result : result?.agents ?? result?.bots);
+  };
+  try {
+    return await read();
+  } catch (error) {
+    const delay = retryDelay(error);
+    if (signal.aborted || !delay || delay > MAX_RETRY_MS) throw error;
+    await sleep(delay, signal);
+    if (signal.aborted) throw error;
+    return read();
+  }
+}
+
+// An owned Agent already covers the signed-in user's directory. A friend
+// never does. Include the account even after its last Agent is removed.
+export function catalogSources(agents, uid) {
+  if (!/^[1-9]\d*$/.test(uid) || agents.some(agent => agent.relation === 'owner' || agent.uid === uid)) return agents;
+  return [{ uid, relation: 'self', display_name: '我的应用' }, ...agents];
+}
 
 function ownerID(agent) {
   const value = String(agent.owner_id ?? agent.owner_uid ?? '').trim();
@@ -73,17 +103,18 @@ export async function loadAppCatalogs(agents, signal, onResult) {
         let result;
         let failure;
         try {
-          result = await api.listArtifactApps(agent.uid, publisherOnly
-            ? { agentCatalog: true, signal } : { agentWindow: true, signal });
+          const scope = agent.relation === 'self' ? {} : publisherOnly ? { agentCatalog: true } : { agentWindow: true };
+          result = await api.listArtifactApps(agent.uid, { ...scope, signal });
+          requireList(Array.isArray(result) ? result : result?.apps);
         } catch (error) {
           if (signal.aborted) return;
           const delay = retryDelay(error);
           if (error?.status === 429) {
             // Do not keep launching requests during a long rate limit.
-            if (delay > 10000) throttled = error;
+            if (delay > MAX_RETRY_MS) throttled = error;
             else resumeAt = Math.max(resumeAt, Date.now() + delay);
           }
-          if (attempt === 0 && delay > 0 && delay <= 10000) {
+          if (attempt === 0 && delay > 0 && delay <= MAX_RETRY_MS) {
             publisherOnly = canReadPublisher(agent, error);
             if (error.status !== 429) await sleep(delay, signal);
             continue;

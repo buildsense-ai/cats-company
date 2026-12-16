@@ -1277,7 +1277,7 @@ export const api = {
     } catch (error) {
       // Older development backends can still browse the public catalog. Never
       // infer management rights or bypass an authentication/permission failure.
-      if (!import.meta.env.DEV || ![404, 405, 501].includes(error.status)) throw error;
+      if (!import.meta.env.DEV || error.data?.error === 'agent_forbidden' || ![404, 405, 501].includes(error.status)) throw error;
       return publicCatalog();
     }
   },

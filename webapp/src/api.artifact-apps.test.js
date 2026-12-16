@@ -111,13 +111,13 @@ describe('shared app list transport', () => {
     await expect(api.listArtifactApps('42', { agentWindow: true })).resolves.toEqual({ apps: [], agentScoped: true });
   });
 
-  test('does not fall back when the backend denies access', async () => {
+  test.each([403, 404])('does not fall back when the backend denies access (%s)', async status => {
     vi.stubEnv('DEV', true);
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403, json: async () => ({ error: 'forbidden' }) });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status, json: async () => ({ error: 'agent_forbidden' }) });
     vi.stubGlobal('fetch', fetchMock);
     const { api, setToken } = await import('./api');
     setToken('test-token');
-    await expect(api.listArtifactApps(42)).rejects.toMatchObject({ status: 403 });
+    await expect(api.listArtifactApps(42, { agentWindow: true })).rejects.toMatchObject({ status });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { AppsGrid, AssistantBadge, ExternalLink, MoreHorizontal, RefreshCw, Star, X } from '../widgets/desktop-icons';
 import { api } from '../api';
-import { loadAppCatalogs } from './app-catalogs';
+import { catalogSources, loadAppCatalogs, loadAppRoster } from './app-catalogs';
 import { appKey, useAppFavorites } from './app-favorites';
 import { gatewayApplicationShareURL } from '../artifact-preview-coordinator';
 import CustomSelect from '../widgets/custom-select';
@@ -93,7 +93,7 @@ export function isNewApplication(app) {
 }
 
 function isLegacyApplicationCatalogUnavailable(error) {
-  return [404, 405, 501].includes(Number(error?.status));
+  return error?.data?.error !== 'agent_forbidden' && [404, 405, 501].includes(Number(error?.status));
 }
 
 export function normalizeAccessibleAgents(response, userUID) {
@@ -118,7 +118,7 @@ function appTimestamp(app) {
   return Date.parse(app?.updated_at) || Date.parse(app?.created_at) || 0;
 }
 
-function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindow, onShare, shared, onEdit, onPermissions, favorite, onToggleFavorite }) {
+function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindow, onEdit, onPermissions, favorite, onToggleFavorite }) {
   const id = String(app?.id || app?.url || appTitle(app));
   const title = appTitle(app);
   const iconURL = appIconURL(app) || String(agent?.avatar_url || '').trim();
@@ -127,6 +127,39 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
   // recipient. A private application asks for its owner on every request, so the
   // same link only works for the person who copied it.
   const privateApp = app?.visibility === 'private';
+  const [shared, setShared] = useState(false);
+  const [manualURL, setManualURL] = useState(null);
+  const shareButton = useRef(null);
+  const copyAttempt = useRef(0);
+  useEffect(() => {
+    if (!shared) return undefined;
+    const timer = window.setTimeout(() => setShared(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [shared]);
+
+  const closeShare = () => {
+    copyAttempt.current++;
+    setManualURL(null);
+    shareButton.current?.focus({ preventScroll: true });
+  };
+  const shareApp = async () => {
+    const attempt = ++copyAttempt.current;
+    // Both clipboard and manual copy use only the catalogue's gateway address.
+    const url = gatewayApplicationShareURL(app);
+    setShared(false);
+    if (!url) {
+      setManualURL('');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      if (attempt !== copyAttempt.current) return;
+      if (manualURL !== null) closeShare();
+      setShared(true);
+    } catch {
+      if (attempt === copyAttempt.current) setManualURL(url);
+    }
+  };
   return (
     <article data-app-id={id} className={`cc-app-card${app.can_manage === true ? ' is-manageable' : ''}`} key={id}>
       <button type="button" className="cc-app-card-button" onClick={() => onOpen(app)} disabled={!app?.id || openingID === String(app.id)} aria-label={`打开应用 ${title}`}>
@@ -155,7 +188,9 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
         <button
           type="button"
           className="cc-app-card-external"
-          onClick={() => onShare(app)}
+          ref={shareButton}
+          onClick={shareApp}
+          onBlur={() => { copyAttempt.current++; }}
           aria-label={shared ? `已复制 ${title} 的分享链接` : `复制 ${title} 的分享链接`}
           title={shared
             ? (privateApp ? '已复制（私有应用，只有你自己能打开）' : '已复制（对方无需账号即可打开）')
@@ -164,6 +199,30 @@ function AppCard({ app, agent, openingID, showOpeningStatus, onOpen, onOpenWindo
           {shared ? <Check size={16} aria-hidden="true" /> : <Share2 size={16} aria-hidden="true" />}
         </button>
       </div>
+      {manualURL !== null && (
+        <div className="cc-app-card-share" onMouseDown={event => {
+          // Keep the link selected while clicking retry, including on Safari.
+          if (event.target.tagName !== 'INPUT') event.preventDefault();
+        }} onKeyDown={event => {
+          if (event.key !== 'Escape') return;
+          event.stopPropagation();
+          closeShare();
+        }} onBlur={event => {
+          if (event.currentTarget.contains(event.relatedTarget)) return;
+          copyAttempt.current++;
+          setManualURL(null);
+        }}>
+          <span role="alert">{manualURL ? '复制失败，可手动复制' : '暂无可分享的链接'}</span>
+          <button type="button" aria-label="关闭分享提示" autoFocus={!manualURL} onClick={closeShare}>
+            <X size={15} aria-hidden="true" />
+          </button>
+          {manualURL && <>
+            <input aria-label={`${title} 的分享链接`} value={manualURL} readOnly autoFocus
+              onFocus={event => event.currentTarget.select()} />
+            <button type="button" onClick={shareApp}>重试复制</button>
+          </>}
+        </div>
+      )}
       {(app.can_manage === true || app.can_manage_annotations === true) && (
         <details className="cc-app-card-menu" onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -234,7 +293,6 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
   const [selectedAgentUID, setSelectedAgentUID] = useState(() => cachedView?.selectedAgentUID || '');
   const [apps, setApps] = useState(() => cachedView?.apps || []);
   const [loading, setLoading] = useState(true);
-  const [hasLoaded, setHasLoaded] = useState(() => Boolean(cachedView?.hasLoaded));
   const [showLoadingMotion, setShowLoadingMotion] = useState(false);
   const [failedAgentUIDs, setFailedAgentUIDs] = useState([]);
   const [resolvedAgentCount, setResolvedAgentCount] = useState(0);
@@ -253,7 +311,6 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
   const [query, setQuery] = useState(() => cachedView?.query || '');
   const { favoriteKeys, toggleFavorite } = useAppFavorites(user?.uid);
   const [editingApp, setEditingApp] = useState(null);
-  const [sharedAppKey, setSharedAppKey] = useState('');
   const appsRequestRef = useRef(null);
   const savedDuringLoad = useRef(new Map());
   const openerId = useRef('');
@@ -261,6 +318,17 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
   const listRef = useRef(null);
   const filterTriggerRef = useRef(null);
   const listScrollTopRef = useRef(cachedView?.scrollTop || 0);
+  const scope = JSON.stringify([query.trim(), selectedAgentUID, manageableOnly, favoritesOnly]);
+  const lastScope = useRef(scope);
+
+  // A new search or filter starts at the first match. Loading more cards,
+  // reopening the library and coming back from a viewer keep the read position.
+  useLayoutEffect(() => {
+    if (lastScope.current === scope) return;
+    lastScope.current = scope;
+    listScrollTopRef.current = 0;
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [scope]);
 
   // Keep only catalogue data and browsing choices. Viewer URLs carry short-lived
   // launch credentials and must never be restored when returning to this page.
@@ -270,14 +338,13 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
       uid: userUID,
       agents,
       apps,
-      hasLoaded,
       selectedAgentUID,
       manageableOnly,
       favoritesOnly,
       query,
       scrollTop: listScrollTopRef.current,
     };
-  }, [viewStateRef, userUID, agents, apps, hasLoaded, selectedAgentUID, manageableOnly, favoritesOnly, query]);
+  }, [viewStateRef, userUID, agents, apps, selectedAgentUID, manageableOnly, favoritesOnly, query]);
 
   const rememberListScroll = useCallback(() => {
     if (!listRef.current) return;
@@ -293,37 +360,13 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
   }, [selectedApp]);
 
   useEffect(() => {
-    if (!sharedAppKey) return undefined;
-    const timer = window.setTimeout(() => setSharedAppKey(''), 1500);
-    return () => window.clearTimeout(timer);
-  }, [sharedAppKey]);
-
-  // Share the gateway's own public address, not the viewer URL. The viewer URL
-  // carries this conversation and the application's owner, so a recipient is
-  // either refused or would join a session that is not theirs. The gateway
-  // address needs no identity, so a recipient without an account still opens it.
-  const shareApp = async (app) => {
-    const shareURL = gatewayApplicationShareURL(app);
-    if (!shareURL) {
-      setError('这个应用暂时没有可分享的地址。');
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(shareURL);
-      setSharedAppKey(appKey(app));
-    } catch {
-      setError(`复制失败，请手动复制：${shareURL}`);
-    }
-  };
-
-  useEffect(() => {
-    if (!loading || hasLoaded) {
+    if (!loading) {
       setShowLoadingMotion(false);
       return undefined;
     }
     const timer = window.setTimeout(() => setShowLoadingMotion(true), 150);
     return () => window.clearTimeout(timer);
-  }, [loading, hasLoaded]);
+  }, [loading]);
 
   const loadApps = useCallback(async (retryAgents = null) => {
     savedDuringLoad.current.clear();
@@ -337,22 +380,26 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
     setResolvedAgentCount(0);
     setLoadingAgentCount(0);
     try {
-      const result = retryAgents?.roster ? null : await api.getMyBots({ signal, timeoutMs: 15000 });
+      const result = retryAgents?.roster ? null : await loadAppRoster(signal);
       if (signal.aborted) return;
-      const accessible = retryAgents?.roster ? [...retryAgents.roster] : [...new Map(normalizeAccessibleAgents(result, user?.uid)
+      const accessible = retryAgents?.roster ? [...retryAgents.roster] : [...new Map(normalizeAccessibleAgents(result, userUID)
         .map((agent) => [agentUID(agent), agent])).values()];
       accessible.sort((left, right) => agentTitle(left).localeCompare(agentTitle(right), 'zh-CN'));
       setAgents(accessible);
       setSelectedAgentUID((current) => accessible.some((agent) => agentUID(agent) === current) ? current : '');
-      const targets = retryAgents?.uids ? accessible.filter(agent => retryAgents.uids.includes(agentUID(agent))) : accessible;
+      const sources = catalogSources(accessible, userUID);
+      const targets = retryAgents?.uids ? sources.filter(agent => retryAgents.uids.includes(agentUID(agent))) : sources;
       setLoadingAgentCount(targets.length);
-      const byUID = new Map(accessible.map(agent => [agentUID(agent), agent]));
+      const byUID = new Map(sources.map(agent => [agentUID(agent), agent]));
       // Remove cards for Agents that are no longer accessible as soon as the
       // fresh roster arrives. Cards for still-loading Agents remain visible.
       setApps(previous => previous.filter(app => byUID.has(agentUID(app.sourceAgent))
         && byUID.has(app.catalogUID ?? agentUID(app.sourceAgent))));
       let resolved = 0;
       const failed = [];
+      // Deduplicate this refresh only. An older copy in a different window
+      // must not block a fresh result if that window is later revoked.
+      const refreshed = new Set();
       await loadAppCatalogs(targets, signal, (group, result, reason) => {
         const members = new Map(group.map(agent => [agentUID(agent), agent]));
         if (reason && !isLegacyApplicationCatalogUnavailable(reason)) {
@@ -360,27 +407,26 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
         }
         // Keep previously loaded cards on a temporary failure, never after a
         // loss of access or a move to the legacy-only catalogue.
-        if (!reason || isLegacyApplicationCatalogUnavailable(reason) || [401, 403].includes(reason.status)) {
-          setApps((previous) => {
-            const others = previous.filter(app => !members.has(app.catalogUID ?? agentUID(app.sourceAgent)));
-            if (reason) return others;
-            const claimed = new Set(others.map(app => String(app.id || app.url || '')));
-            const nextApps = normalizeApps(result).filter(isNewApplication).flatMap(app => {
-              const publisher = String(app.agent ?? '');
-              const key = String(app.id || app.url || '');
-              if (!key || claimed.has(key)) return [];
-              claimed.add(key);
-              // Publishing credit follows the Agent, but an application stays
-              // in its original owner's directory if the Agent changes hands.
-              const sourceAgent = byUID.get(publisher) || group[0];
-              const catalogUID = agentUID(members.get(publisher) || group[0]);
-              const direct = publisher === String(user?.uid);
-              return [{ ...app, ...savedDuringLoad.current.get(key), sourceAgent, catalogUID,
-                ...(direct && !app.subtitle ? { subtitle: '我创建的' } : {}) }];
-            });
-            return [...others, ...nextApps].sort((left, right) => appTimestamp(right) - appTimestamp(left)
-              || appTitle(left).localeCompare(appTitle(right), 'zh-CN'));
-          });
+        if (!reason || isLegacyApplicationCatalogUnavailable(reason) || [401, 403].includes(reason.status)
+          || reason.data?.error === 'agent_forbidden') {
+          const incoming = new Map();
+          for (const app of normalizeApps(result).filter(isNewApplication)) {
+            const publisher = String(app.agent ?? '');
+            const key = String(app.id || app.url || '');
+            if (!key || (refreshed.has(key) && !members.has(publisher))) continue;
+            refreshed.add(key);
+            // Publishing credit follows the Agent, but an application stays
+            // in its original owner's directory if the Agent changes hands.
+            const sourceAgent = byUID.get(publisher) || group[0];
+            const catalogUID = agentUID(members.get(publisher) || group[0]);
+            incoming.set(key, { ...app, ...(publisher === userUID && !app.subtitle ? { subtitle: '我创建的' } : {}),
+              ...savedDuringLoad.current.get(key), sourceAgent, catalogUID });
+          }
+          setApps(previous => [
+            ...previous.filter(app => !members.has(app.catalogUID ?? agentUID(app.sourceAgent))
+              && !incoming.has(String(app.id || app.url || ''))),
+            ...incoming.values(),
+          ]);
         }
         resolved += group.length;
         setResolvedAgentCount(resolved - failed.length);
@@ -398,12 +444,9 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
       setLoadingAgentCount(0);
       setError('Agent 列表暂时无法加载，请稍后重试。');
     } finally {
-      if (!signal.aborted) {
-        setLoading(false);
-        setHasLoaded(true);
-      }
+      if (!signal.aborted) setLoading(false);
     }
-  }, [user?.uid]);
+  }, [userUID]);
 
   useEffect(() => {
     loadApps();
@@ -433,19 +476,20 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
     : apps.length > 0;
   const failedNames = useMemo(() => {
     const failed = new Set(failedAgentUIDs);
-    return agents.filter(agent => failed.has(agentUID(agent))).map(agentTitle).join('、');
-  }, [agents, failedAgentUIDs]);
-  let listError = error;
+    return catalogSources(agents, userUID).filter(agent => failed.has(agentUID(agent))).map(agentTitle).join('、');
+  }, [agents, failedAgentUIDs, userUID]);
+  let listError = error && apps.length ? '列表未刷新，已保留上次结果' : error;
   if (!error && selectedFailed) {
     listError = hasCatalog ? '这个 Agent 的应用未刷新，已保留上次结果' : '这个 Agent 的应用暂时无法加载，请重试。';
   } else if (!error && !selectedAgentUID && failedAgentUIDs.length) {
     if (!hasCatalog) listError = '共享应用暂时无法加载，请重试。';
-    else if (failedAgentUIDs.length === agents.length) listError = '刷新失败，已保留上次的应用列表';
+    else if (failedAgentUIDs.length === catalogSources(agents, userUID).length) listError = '刷新失败，已保留上次的应用列表';
+    else if (failedAgentUIDs.includes(userUID)) listError = failedAgentUIDs.length === 1
+      ? '我的应用未刷新' : '部分应用未刷新，列表可能不完整';
     else listError = `${failedAgentUIDs.length} 个助手未刷新，列表可能不完整`;
   }
   const loadingSummary = loading && loadingAgentCount > 0
-    ? `已加载 ${resolvedAgentCount} 个 Agent，正在读取 ${loadingAgentCount} 个`
-    : '';
+    ? `已加载 ${resolvedAgentCount} 个目录，正在读取 ${loadingAgentCount} 个` : '';
 
   const { requestDetach, dialog: detachDialog, pending: confirmingWindow } = useDetachSessionConfirm({
     message: '当前页面会保留。',
@@ -540,13 +584,20 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
   );
 
   const pageTitle = selectedAgent ? `${agentTitle(selectedAgent)}的应用` : '应用';
-  const compact = hasCatalog && !error;
-  const inToolbar = compact && embedded && headerControlsContainer;
+  const compact = error ? apps.length > 0 : hasCatalog;
+  const inToolbar = (compact || loading) && embedded && headerControlsContainer;
+  const shortError = error || selectedFailed || failedAgentUIDs.includes(userUID)
+    ? '列表未刷新' : `${failedAgentUIDs.length} 个助手未刷新`;
   const listNotice = loading ? (
-    loadingSummary && <div className="cc-apps-loading-progress" aria-hidden="true">{loadingSummary}</div>
+    (inToolbar ? showLoadingMotion && apps.length > 0 : loadingSummary) && (
+      <div className="cc-apps-loading-progress" aria-hidden="true">{inToolbar ? '正在刷新…' : loadingSummary}</div>
+    )
   ) : listError && (
     <div className={compact ? 'cc-apps-refresh-notice' : 'cc-apps-state is-error'} role="alert">
-      <span title={!error && failedNames ? failedNames : undefined}>{listError}</span>
+      <span title={failedNames || undefined}>
+        <span className="cc-apps-notice-full">{listError}</span>
+        {inToolbar && <span className="cc-apps-notice-short" aria-hidden="true">{shortError}</span>}
+      </span>
       <button type="button" className={compact ? 'cc-apps-retry' : 'cc-recovery-button'}
         onClick={() => loadApps(!error && failedAgentUIDs.length ? { roster: agents, uids: failedAgentUIDs } : null)}>
         {compact && <RefreshCw size={14} aria-hidden="true" />}重试
@@ -642,12 +693,12 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
 
       {loading && <span className="cc-apps-loading-announcement" role="status">{loadingSummary || '正在加载共享应用…'}</span>}
       {!inToolbar && listNotice}
-      {loading && !hasLoaded && resolvedAgentCount === 0 && <div className="cc-apps-initial-loading">{showLoadingMotion && <LoadingState kind="apps" label="正在读取应用" announce={false} />}</div>}
+      {loading && apps.length === 0 && <div className="cc-apps-initial-loading">{showLoadingMotion && <LoadingState kind="apps" label="正在读取应用" announce={false} />}</div>}
       {!loading && (!listError || compact) && visibleApps.length === 0 && <div className="cc-apps-state is-empty"><AppsGrid size={24} aria-hidden="true" /><strong>{emptyTitle}</strong><span>{emptyCopy}</span></div>}
       {launchNotice}
       {visibleApps.length > 0 && (
         <div className="cc-apps-grid cc-apps-results">
-          {visibleApps.map((app) => <AppCard key={appKey(app)} app={app} agent={app.sourceAgent} openingID={openingID} showOpeningStatus={!launchFailure} onOpen={openApp} onOpenWindow={(nextApp) => openApp(nextApp, 'window')} onShare={shareApp} shared={sharedAppKey === appKey(app)} onEdit={setEditingApp} onPermissions={setPermissionApp} favorite={favoriteKeys.includes(appKey(app))} onToggleFavorite={toggleFavorite} />)}
+          {visibleApps.map((app) => <AppCard key={appKey(app)} app={app} agent={app.sourceAgent} openingID={openingID} showOpeningStatus={!launchFailure} onOpen={openApp} onOpenWindow={(nextApp) => openApp(nextApp, 'window')} onEdit={setEditingApp} onPermissions={setPermissionApp} favorite={favoriteKeys.includes(appKey(app))} onToggleFavorite={toggleFavorite} />)}
         </div>
       )}
       {editingApp && <AppMetadataEditor key={`${user?.uid}:${editingApp.id}`} app={editingApp} onClose={() => setEditingApp(null)} onSaved={(updated) => {

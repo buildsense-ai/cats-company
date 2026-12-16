@@ -357,6 +357,48 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
   gap: 6px;
 }
 
+.cc-app-card-share {
+  position: absolute;
+  inset: auto 16px 51px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 6px 10px;
+  background: var(--cc-panel);
+  border: 1px solid var(--cc-border);
+  border-radius: 10px;
+  box-shadow: var(--cc-app-card-shadow);
+  color: var(--cc-text-secondary);
+  font-size: 13px;
+}
+.cc-app-card-share input {
+  min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
+  border: 1px solid var(--cc-border);
+  border-radius: 6px;
+  padding: 0 6px;
+  background: transparent;
+  color: var(--cc-text);
+  font: inherit;
+}
+.cc-app-card-share button {
+  display: grid;
+  place-items: center;
+  justify-self: end;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.cc-app-card-share button:hover { color: var(--cc-text); }
+.cc-app-card-share :focus-visible { outline: 1px solid var(--cc-border-strong); }
+
 .cc-app-card {
   position: relative;
   box-sizing: border-box;
