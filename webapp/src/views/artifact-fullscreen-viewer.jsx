@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
   connectWS,
@@ -271,6 +271,7 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
     ? `${identity.topicId}|${identity.agentUid}|${identity.artifactId}|${identity.displayedVersion}`
     : '';
   const viewerIdRef = useRef(artifactPreviewCoordinationID('viewer'));
+  const viewerRef = useRef(null);
   const channelRef = useRef(null);
   const bindingRef = useRef(null);
   const fileRef = useRef(null);
@@ -290,8 +291,11 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
   const [loading, setLoading] = useState(Boolean(params));
   const [error, setError] = useState(params ? '' : 'artifact_viewer_invalid');
   const [frameReady, setFrameReady] = useState(false);
-  const [sessionReady, setSessionReady] = useState(false);
-  const [ready, setReady] = useState(false);
+  // A close and a new session can arrive in one render while the sidebar
+  // is still acknowledging the last snapshot. Each needs its own handshake.
+  const [sessionEpoch, setSessionEpoch] = useState(null);
+  const [viewerPhase, setViewerPhase] = useState('opening');
+  const ready = viewerPhase === 'ready';
   const [released, setReleased] = useState(false);
   fileRef.current = file;
   taskFeedbackRef.current = feedback;
@@ -384,8 +388,8 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
     sessionEpochRef.current += 1;
     readyAttemptRef.current = false;
     readyRef.current = false;
-    setReady(false);
-    setSessionReady(false);
+    setViewerPhase('opening');
+    setSessionEpoch(null);
     setError('');
     setReleased(true);
     taskHostRef.current?.deactivate();
@@ -501,10 +505,13 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
         || !readyAttemptRef.current
         || !snapshotRef.current
         || !bindingRef.current
+        || snapshotRef.current.binding !== bindingRef.current
+        // Older sidebar tabs can acknowledge without echoing a snapshot.
+        || (message.contextRef && message.contextRef !== snapshotRef.current.contextRef)
         || !hasArtifactPreviewSession()) return;
       readyAttemptRef.current = false;
       readyRef.current = true;
-      setReady(true);
+      setViewerPhase('ready');
       taskHostRef.current?.resume();
       runtimeHostRef.current?.resume();
       taskHostRef.current?.connect(bindingRef.current);
@@ -615,8 +622,10 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
       sessionEpochRef.current += 1;
       readyAttemptRef.current = false;
       readyRef.current = false;
-      setReady(false);
-      setSessionReady(false);
+      // A socket interruption suspends the hosts, but the accepted document
+      // stays mounted. Repeated connection attempts must not cover it again.
+      setViewerPhase(phase => phase === 'ready' ? 'reconnecting' : phase);
+      setSessionEpoch(null);
       taskHostRef.current?.suspend();
       runtimeHostRef.current?.suspend();
       invalidateCurrentSnapshot();
@@ -633,7 +642,7 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
       if (message?._type === 'ws_close' || message?._type === 'ws_connecting') {
         suspendViewerSession();
       } else if (hasArtifactPreviewSession()) {
-        setSessionReady(true);
+        setSessionEpoch(sessionEpochRef.current);
       }
       if (message?.artifact_result) {
         void resultHandlerRef.current?.(message.artifact_result);
@@ -679,9 +688,8 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
   }, [identityKey, invalidateCurrentSnapshot, postCoordination]);
 
   useEffect(() => {
-    if (!identity || !file || !frameReady || !sessionReady || error
+    if (!identity || !file || !frameReady || sessionEpoch !== sessionEpochRef.current || error
       || released || readyAttemptRef.current || readyRef.current) return;
-    const sessionEpoch = sessionEpochRef.current;
     readyAttemptRef.current = true;
     void captureSnapshot().then((contextRef) => {
       if (sessionEpochRef.current !== sessionEpoch) return;
@@ -696,7 +704,7 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
         // no opener/sidebar acknowledgement is required.
         readyAttemptRef.current = false;
         readyRef.current = true;
-        setReady(true);
+        setViewerPhase('ready');
         taskHostRef.current?.resume();
         runtimeHostRef.current?.resume();
         taskHostRef.current?.connect(bindingRef.current);
@@ -705,7 +713,7 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
         setError('artifact_viewer_connection');
       }
     });
-  }, [captureSnapshot, error, file, frameReady, identityKey, independent, postCoordination, released, sessionReady]);
+  }, [captureSnapshot, error, file, frameReady, identityKey, independent, postCoordination, released, sessionEpoch]);
 
   useEffect(() => {
     if (!ready || released || !identity || independent) return undefined;
@@ -724,8 +732,8 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
         captureQueueRef.current = Promise.resolve();
         readyAttemptRef.current = false;
         readyRef.current = false;
-        setReady(false);
-        setSessionReady(false);
+        setViewerPhase('opening');
+        setSessionEpoch(null);
         taskHostRef.current?.suspend();
         runtimeHostRef.current?.suspend();
         postCoordination('viewer_closed', { error: 'bfcache' });
@@ -773,24 +781,42 @@ function ArtifactFullscreenSession({ params, gatewayFile = null, retry }) {
     return () => window.clearTimeout(timer);
   }, [ready, released, error]);
 
+  const reconnecting = viewerPhase === 'reconnecting' && frameReady && !stalled && !loading && !error && !released;
+  const interactive = ready && !error;
+  useLayoutEffect(() => {
+    // An already focused cross-origin frame can keep receiving keystrokes
+    // after its container becomes inert. Leave other controls' focus alone.
+    const focused = document.activeElement;
+    if (!interactive && focused?.tagName === 'IFRAME' && viewerRef.current?.contains(focused)) {
+      viewerRef.current.focus({ preventScroll: true });
+    }
+  }, [interactive]);
+
   return (
-    <main className="artifact-fullscreen-viewer" aria-label="CatsCo 应用查看器">
+    <main ref={viewerRef} tabIndex={-1} className="artifact-fullscreen-viewer" aria-label="CatsCo 应用查看器">
       {file && !released && (
-        <ControlledArtifactPreview
-          file={file}
-          descriptor={descriptor}
-          allowDownloads={Boolean(gatewayFile)}
-          className="artifact-fullscreen-viewer-frame"
-          title={file.name || 'CatsCo Artifact'}
-          onBindingChange={handleBindingChange}
-          onError={() => setError('artifact_viewer_connection')}
-        />
+        <div className="artifact-fullscreen-document" inert={interactive ? undefined : ''}>
+          <ControlledArtifactPreview
+            file={file}
+            descriptor={descriptor}
+            allowDownloads={Boolean(gatewayFile)}
+            className="artifact-fullscreen-viewer-frame"
+            title={file.name || 'CatsCo Artifact'}
+            onBindingChange={handleBindingChange}
+            onError={() => setError('artifact_viewer_connection')}
+          />
+        </div>
       )}
-      {!released && !error && (loading || (file && !ready)) && (
+      {reconnecting && (
+        <div className="artifact-fullscreen-reconnecting" role="status">
+          <span>正在重连，暂时无法操作</span>
+        </div>
+      )}
+      {!released && !error && (loading || (file && !ready && !reconnecting)) && (
         <div className="artifact-fullscreen-viewer-state" role="status">
           <span className="artifact-fullscreen-viewer-spinner" aria-hidden="true" />
           {stalled ? <>
-            <strong>{loading ? '读取应用超时。' : !frameReady || !sessionReady ? '暂时无法建立应用连接。' : '等待原窗口确认超时，请从原会话重新打开。'}</strong>
+            <strong>{loading ? '读取应用超时。' : !frameReady || sessionEpoch === null ? '暂时无法建立应用连接。' : '等待原窗口确认超时，请从原会话重新打开。'}</strong>
             <ViewerRecovery params={params} retry={retry} />
           </> : <span>正在打开应用…</span>}
         </div>

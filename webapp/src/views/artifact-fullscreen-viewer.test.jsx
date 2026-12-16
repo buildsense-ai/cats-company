@@ -208,6 +208,7 @@ async function acceptLatestViewer(channel = channels[0]) {
     channel.receive(createArtifactPreviewMessage('viewer_accepted', identity, {
       viewer_id: ready.viewer_id,
       handoff_id: ready.handoff_id,
+      context_ref: ready.context_ref,
     }));
     await flushPromises();
   });
@@ -334,12 +335,16 @@ describe('ArtifactFullscreenViewer', () => {
       type: 'catsco.artifact.task.accepted.v1', request_id: 'gateway-independent-task',
     }), 'https://artifacts.example.test');
 
+    const frame = container.querySelector('iframe');
     await act(async () => {
       mocks.sessionReady = false;
       mocks.wsHandler({ _type: 'ws_close' });
       await flushPromises();
     });
     expect(mocks.runtimeSuspend).toHaveBeenCalled();
+    expect(container.querySelector('[role="status"]').textContent).toContain('正在重连');
+    expect(frame.closest('[inert]')).not.toBeNull();
+    expect(container.querySelector('iframe')).toBe(frame);
     mocks.framePostMessage.mockClear();
     await act(async () => {
       mocks.sessionReady = true;
@@ -348,6 +353,9 @@ describe('ArtifactFullscreenViewer', () => {
     });
     expect(channels).toHaveLength(0);
     expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(frame.closest('[inert]')).toBeNull();
+    expect(mocks.requestArtifactLaunch).toHaveBeenCalledTimes(1);
     expect(mocks.framePostMessage).toHaveBeenCalledWith({ type: 'catsco.artifact.host.connect.v1' }, 'https://artifacts.example.test');
   });
 
@@ -625,6 +633,7 @@ describe('ArtifactFullscreenViewer', () => {
       'https://artifacts.example.test',
     );
 
+    expect(container.textContent).toContain('正在打开应用');
     await acceptLatestViewer();
 
     expect(mocks.framePostMessage).toHaveBeenCalledWith(
@@ -633,10 +642,19 @@ describe('ArtifactFullscreenViewer', () => {
     );
   });
 
-  it('clears composer drafts when the standalone viewer loses authentication', async () => {
+  it('covers the open frame and clears drafts if authentication expires during reconnect', async () => {
     await act(async () => {
       root.render(<ArtifactFullscreenViewer location={location} />);
       await flushPromises();
+    });
+    await act(async () => {
+      mocks.sessionReady = true;
+      mocks.wsHandler({ ctrl: { params: { artifact_preview_session: {} } } });
+    });
+    await acceptLatestViewer();
+    await act(async () => {
+      mocks.sessionReady = false;
+      mocks.wsHandler({ _type: 'ws_close' });
     });
 
     await act(async () => {
@@ -646,7 +664,7 @@ describe('ArtifactFullscreenViewer', () => {
 
     expect(mocks.setToken).toHaveBeenCalledWith(null);
     expect(mocks.clearPersistedComposerDrafts).toHaveBeenCalledTimes(1);
-    expect(container.textContent).toContain('请先登录');
+    expect(container.querySelector('[role="alert"]').textContent).toContain('请先登录');
   });
 
   it('resumes Runtime when the fullscreen iframe binding is recreated', async () => {
@@ -804,7 +822,7 @@ describe('ArtifactFullscreenViewer', () => {
       mocks.wsHandler?.({ _type: 'ws_close', attempt: 1, retryInMs: 1000 });
       await flushPromises();
     });
-    expect(container.textContent).toContain('正在打开应用');
+    expect(container.querySelector('[role="status"]').textContent).toContain('正在重连');
     await act(async () => {
       mocks.sessionReady = true;
       mocks.wsHandler?.({ ctrl: { params: { artifact_preview_session: {} } } });
@@ -1006,7 +1024,7 @@ describe('ArtifactFullscreenViewer', () => {
     expect(channel.posted.some((message) => message.type === 'viewer_released')).toBe(true);
   });
 
-  it('withdraws stale ownership on disconnect and becomes ready again with a fresh snapshot', async () => {
+  it('keeps the same frame visible while withdrawing stale ownership and revalidating the snapshot', async () => {
     mocks.createArtifactContextSnapshot
       .mockResolvedValueOnce({
         contract_version: 'catsco.artifact-context-ref.v1',
@@ -1028,6 +1046,9 @@ describe('ArtifactFullscreenViewer', () => {
     const channel = channels[0];
     expect(channel.posted.filter((message) => message.type === 'viewer_ready')).toHaveLength(1);
     await acceptLatestViewer(channel);
+    const frame = container.querySelector('iframe');
+    frame.focus();
+    expect(document.activeElement).toBe(frame);
 
     await act(async () => {
       mocks.sessionReady = false;
@@ -1037,7 +1058,12 @@ describe('ArtifactFullscreenViewer', () => {
     expect(channel.posted.some((message) => (
       message.type === 'viewer_closed' && message.error === 'connection_lost'
     ))).toBe(true);
-    expect(container.textContent).toContain('正在打开应用');
+    expect(container.querySelector('.artifact-fullscreen-viewer-state')).toBeNull();
+    expect(frame.closest('[inert]')).not.toBeNull();
+    expect(document.activeElement).toBe(container.querySelector('main'));
+    await act(async () => mocks.wsHandler({ _type: 'ws_connecting', attempt: 1 }));
+    expect(container.querySelector('.artifact-fullscreen-viewer-state')).toBeNull();
+    expect(container.querySelector('iframe')).toBe(frame);
     expect(mocks.invalidateArtifactContextSnapshot).toHaveBeenCalledWith(
       `acr_${'a'.repeat(43)}`,
       { timeoutMs: 3000 },
@@ -1054,7 +1080,81 @@ describe('ArtifactFullscreenViewer', () => {
       handoff_id: 'handoff_12345678',
       context_ref: `acr_${'c'.repeat(43)}`,
     });
+    expect(frame.closest('[inert]')).not.toBeNull();
+    expect(mocks.runtimeResume).toHaveBeenCalledTimes(1);
     await acceptLatestViewer(channel);
+    expect(mocks.runtimeResume).toHaveBeenCalledTimes(2);
+    expect(frame.closest('[inert]')).toBeNull();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(mocks.getCloudArtifacts).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires a fresh snapshot after another reconnect while waiting for the sidebar', async () => {
+    await act(async () => root.render(<ArtifactFullscreenViewer location={location} />));
+    const channel = channels[0];
+    const connect = () => {
+      mocks.sessionReady = true;
+      mocks.wsHandler({ ctrl: { params: { artifact_preview_session: {} } } });
+    };
+    const reconnect = () => {
+      mocks.sessionReady = false;
+      mocks.wsHandler({ _type: 'ws_close' });
+      connect();
+    };
+    await act(async () => connect());
+    await acceptLatestViewer(channel);
+    mocks.createArtifactContextSnapshot.mockResolvedValueOnce({
+      contract_version: 'catsco.artifact-context-ref.v1',
+      context_ref: `acr_${'b'.repeat(43)}`,
+    });
+    await act(async () => reconnect());
+    const stale = channel.posted.filter(message => message.type === 'viewer_ready').at(-1);
+    await act(async () => reconnect());
+    const attempts = channel.posted.filter(message => message.type === 'viewer_ready');
+    expect(attempts).toHaveLength(3);
+    expect(attempts[2].context_ref).not.toBe(stale.context_ref);
+    await act(async () => channel.receive(createArtifactPreviewMessage('viewer_accepted', identity, {
+      viewer_id: stale.viewer_id,
+      handoff_id: stale.handoff_id,
+      context_ref: stale.context_ref,
+    })));
+    expect(container.querySelector('iframe').closest('[inert]')).not.toBeNull();
+    await acceptLatestViewer(channel);
+    expect(container.querySelector('iframe').closest('[inert]')).toBeNull();
+  });
+
+  it('keeps recovery available for prolonged disconnects and gates a different app on its own handshake', async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(<ArtifactFullscreenViewer location={location} />));
+      await act(async () => {
+        mocks.sessionReady = true;
+        mocks.wsHandler({ ctrl: { params: { artifact_preview_session: {} } } });
+      });
+      await acceptLatestViewer();
+      await act(async () => {
+        mocks.sessionReady = false;
+        mocks.wsHandler({ _type: 'ws_close' });
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(7999));
+      expect(container.querySelector('[role="status"]').textContent).toContain('正在重连');
+      expect(container.querySelector('.artifact-fullscreen-viewer-state')).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(2));
+      expect(container.textContent).toContain('暂时无法建立应用连接');
+      expect(container.querySelector('[role="status"] button')).toBeTruthy();
+
+      mocks.getCloudArtifacts.mockResolvedValueOnce({ artifacts: [{
+        id: 'budget', title: '预算', agent_uid: 440, publish_version: 2,
+        url: 'https://artifacts.example.test/by-agent/440/budget/latest/',
+      }] });
+      const next = { ...location, search: location.search.replace('risk-register', 'budget') };
+      await act(async () => root.render(<ArtifactFullscreenViewer location={next} />));
+      expect(container.querySelector('iframe').dataset.url).toContain('/budget/v2/');
+      expect(container.textContent).toContain('正在打开应用');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rebuilds its preview session and snapshot after returning from BFCache', async () => {
@@ -1101,6 +1201,7 @@ describe('ArtifactFullscreenViewer', () => {
       await flushPromises();
     });
     expect(mocks.reconnectWS).toHaveBeenCalledWith(expect.any(Function));
+    expect(container.textContent).toContain('正在打开应用');
     expect(channel.posted.filter((message) => message.type === 'viewer_hello')).toHaveLength(2);
     expect(channel.posted.filter((message) => message.type === 'viewer_ready')).toHaveLength(1);
 

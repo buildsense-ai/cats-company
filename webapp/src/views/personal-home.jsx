@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowLeft, ArrowUp, Bot, Check, ChevronRight, Clock3, CornerUpLeft, Download, EyeOff, FileText, Image, LayoutGrid, List, ListChecks, Pencil, Search, Star, X } from 'lucide-react';
 import { api, getAuthRevision } from '../api';
 import { useFeedback } from '../components/feedback-system';
+import { RecoverableChunkErrorBoundary } from '../components/chunk-error-boundary';
 import { isOfficeVersionFile, officeVersionSource, resolveLatestOfficeVersion } from '../office/version-binding';
 import { readStorageValue, removeStorageValue, writeStorageValue } from '../utils/storage-access';
 import Avatar from '../widgets/avatar';
@@ -939,12 +940,20 @@ export default function PersonalHome({
             </section>}
           </div>
           {chatOpen && <div className="cc-personal-editor" ref={chatRegionRef}>
-            <Suspense fallback={<LoadingState kind="apps" label="正在打开工作台编辑" />}>
-              <PersonalWorkbenchChat agent={editorAgent || agents?.find(isOwnedAgent)} app={app} items={editItems} annotations={annotations}
-                onApply={applyAgentEdit} onPreview={previewAgentEdit} onClose={closeEditChat} onManual={openManualEdit} onAddAssistant={onAddAssistant}
-                onRemoveAnnotation={key => setAnnotations(current => current.filter(note => note.key !== key))}
-                onClearAnnotations={keys => setAnnotations(current => current.filter(note => !keys.includes(note.key)))} />
-            </Suspense>
+            <RecoverableChunkErrorBoundary fallback={
+              <div className="cc-personal-panel">
+                <p role="alert">编辑面板加载失败，请保存当前内容后刷新页面。</p>
+                {annotations.map(note => <p key={note.key}>{note.body}</p>)}
+                <button type="button" className="oc-btn oc-btn-default" onClick={() => setChatOpen(false)}>关闭</button>
+              </div>
+            }>
+              <Suspense fallback={<LoadingState kind="apps" label="正在打开工作台编辑" />}>
+                <PersonalWorkbenchChat agent={editorAgent || agents?.find(isOwnedAgent)} app={app} items={editItems} annotations={annotations}
+                  onApply={applyAgentEdit} onPreview={previewAgentEdit} onClose={closeEditChat} onManual={openManualEdit} onAddAssistant={onAddAssistant}
+                  onRemoveAnnotation={key => setAnnotations(current => current.filter(note => note.key !== key))}
+                  onClearAnnotations={keys => setAnnotations(current => current.filter(note => !keys.includes(note.key)))} />
+              </Suspense>
+            </RecoverableChunkErrorBoundary>
           </div>}
           {editing && <div className="cc-personal-editor">
               <form className="cc-personal-panel" onSubmit={event => { event.preventDefault(); if (!draftConflict) void save(pending.revision); }}>

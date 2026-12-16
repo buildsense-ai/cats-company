@@ -4587,8 +4587,12 @@ describe('MessagesView composer draft isolation', () => {
     expect(state()).toBe('idle');
     await act(async () => wsHandler({ _type: 'ws_close' }));
     expect(state()).toBe('disconnected');
+    const replay = deferred();
+    api.getMessages.mockReturnValueOnce(replay.promise);
     await act(async () => wsHandler({ _type: 'ws_open' }));
     expect(state()).toBe('reconnecting');
+    await act(async () => { replay.resolve({ messages: [] }); await flushPromises(); });
+    expect(state()).toBe('idle');
     await act(async () => wsHandler({ data: { topic: 'p2p_1_2', from: 'usr2', type: 'stream_delta',
       content: '已填好', metadata: { stream_id: 's-a', turn_id: 'run-a' } } }));
     expect(state()).toBe('running'); // Streaming output is not completion.
@@ -4596,6 +4600,64 @@ describe('MessagesView composer draft isolation', () => {
       content: '已填好，手机号留空。', role: 'assistant', metadata: { stream_id: 's-a', turn_id: 'run-a' } } }));
     expect(state()).toBe('replied');
     expect(container.querySelectorAll('[data-message-content="已填好，手机号留空。"]')).toHaveLength(1);
+  });
+
+  it.each(['unchanged', 'failed', 'pending'])('keeps active work visible with %s reconnect history without another refresh', async outcome => {
+    document.documentElement.dataset.theme = 'liquid';
+    const topic = 'p2p_1_2';
+    const messages = [{ id: 41, from_uid: 2, type: 'tool_use', content: 'read_file', metadata: { run_id: 'run-a' } }];
+    api.getMessages.mockResolvedValueOnce({ messages });
+    await mountTopic(root, topic);
+    const state = () => container.querySelector('[data-working-only="true"]')?.dataset.executionState;
+    await publishTaskStatus(topic, 2, 'run-a');
+    expect(state()).toBe('running');
+    await act(async () => wsHandler({ _type: 'ws_close' }));
+    const replay = deferred();
+    api.getMessages.mockReturnValueOnce(replay.promise);
+    api.getConversations.mockClear();
+    await act(async () => wsHandler({ _type: 'ws_open' }));
+    if (outcome === 'pending') {
+      await publishTaskStatus(topic, 2, 'run-a');
+      expect(state()).toBe('running');
+    }
+    await act(async () => {
+      if (outcome === 'failed') replay.reject(new Error('history temporarily unavailable'));
+      else replay.resolve({ messages });
+      await flushPromises();
+    });
+    expect(state()).toBe('running');
+    expect(api.getConversations).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a late history response undo a newer disconnect or reconnect', async () => {
+    document.documentElement.dataset.theme = 'liquid';
+    const topic = 'p2p_1_2';
+    const messages = [{ id: 41, from_uid: 2, type: 'tool_use', content: 'read_file', metadata: { run_id: 'run-a' } }];
+    api.getMessages.mockResolvedValueOnce({ messages });
+    await mountTopic(root, topic);
+    const state = () => container.querySelector('[data-working-only="true"]')?.dataset.executionState;
+    const first = deferred();
+    const second = deferred();
+    api.getMessages.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await act(async () => { wsHandler({ _type: 'ws_close' }); wsHandler({ _type: 'ws_open' }); });
+    await act(async () => { wsHandler({ _type: 'ws_close' }); wsHandler({ _type: 'ws_open' }); });
+    updateTopicSeq.mockClear();
+    const missed = { id: 42, from_uid: 2, type: 'text', content: '断线后补到的回复' };
+    await act(async () => { first.resolve({ messages: [missed] }); await flushPromises(); });
+    expect(state()).toBe('reconnecting');
+    expect(updateTopicSeq).not.toHaveBeenCalledWith(topic, 42);
+    await act(async () => wsHandler({ _type: 'ws_close' }));
+    await act(async () => {
+      second.resolve({ messages: [missed] });
+      await flushPromises();
+    });
+    expect(state()).toBe('disconnected');
+    expect(updateTopicSeq).not.toHaveBeenCalledWith(topic, 42);
+    expect(container.querySelector('[data-message-id="42"]')).toBeNull();
+    api.getMessages.mockResolvedValueOnce({ messages: [missed] });
+    await act(async () => { wsHandler({ _type: 'ws_open' }); await flushPromises(); });
+    expect(updateTopicSeq).toHaveBeenCalledWith(topic, 42);
+    expect(container.querySelectorAll('[data-message-content="断线后补到的回复"]')).toHaveLength(1);
   });
 
   it('keeps liquid progress visible with thinking hidden and updates repeated snapshots once', async () => {

@@ -353,8 +353,10 @@ test('separates observed offline and version-update states from unknown workspac
   });
 });
 
-test('shows a retry action when the workspace chunk fails to load', async () => {
+test('waits for an explicit retry when the workspace chunk fails to load', async () => {
   const onRetry = vi.fn();
+  const reload = vi.fn();
+  vi.stubGlobal('location', { ...window.location, reload });
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
   const FailedWorkspace = () => {
     throw new TypeError('Failed to fetch dynamically imported module');
@@ -370,6 +372,8 @@ test('shows a retry action when the workspace chunk fails to load', async () => 
     });
 
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('工作台资源暂时无法加载');
+    expect(reload).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('cc_workspace_chunk_reload_at')).toBeNull();
 
     await act(async () => {
       root.render(<WorkspaceLoadFailure onRetry={onRetry} />);
@@ -380,6 +384,7 @@ test('shows a retry action when the workspace chunk fails to load', async () => 
 
     expect(onRetry).toHaveBeenCalledTimes(1);
   } finally {
+    vi.unstubAllGlobals();
     consoleError.mockRestore();
   }
 });

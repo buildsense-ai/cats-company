@@ -1440,11 +1440,12 @@ export default function MessagesView({
   const showThinking = useShowThinkingPreference();
   const liquidConversation = useLiquidConversation();
   const [conversationConnection, setConversationConnection] = useState(() => isWSConnected() ? 'connected' : 'disconnected');
+  const connectionRevision = useRef(0);
   const [conversationActivity, setConversationActivity] = useState({});
   const [conversationStops, setConversationStops] = useState([]);
   const [conversationTasks, setConversationTasks] = useState({});
   const conversationTaskBindingsRef = useRef({ topic, bindings: new Map(), owners: new Map() });
-  const [conversationTaskExpiryRevision, setConversationTaskExpiryRevision] = useState(0);
+  const [conversationTaskRevision, setConversationTaskRevision] = useState(0);
   // Expiry does not generate a server event. Render again at the next active
   // receipt's deadline, including when no further messages arrive.
   useEffect(() => {
@@ -1454,15 +1455,15 @@ export default function MessagesView({
       .map(task => Date.parse(task.expires_at))
       .filter(expiry => Number.isFinite(expiry) && expiry > now);
     if (!expiries.length) return undefined;
-    const timer = setTimeout(() => setConversationTaskExpiryRevision(revision => revision + 1),
+    const timer = setTimeout(() => setConversationTaskRevision(revision => revision + 1),
       Math.min(Math.min(...expiries) - now, 2_147_483_647));
     return () => clearTimeout(timer);
-  }, [conversationTasks, conversationTaskExpiryRevision, topic]);
+  }, [conversationTasks, conversationTaskRevision, topic]);
   const [conversationNotice, setConversationNotice] = useState('');
   // Pending "send these edited documents along?" question. Holds the names plus the promise
   // resolver, so the send path can await a real answer without branching into callbacks.
   const [attachApproval, setAttachApproval] = useState(null);
-  const reconnectingConversation = conversationConnection === 'reconnecting';
+  // Refresh once per socket open or receipt expiry, not again when replay finishes.
   useEffect(() => {
     if (!topic) return undefined;
     let cancelled = false;
@@ -1472,7 +1473,7 @@ export default function MessagesView({
       if (summary?.task_status) setConversationTasks(current => pruneConversationTasks(mergeConversationTaskStatus(current, summary.task_status, topic)));
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [reconnectingConversation, topic, conversationTaskExpiryRevision]);
+  }, [topic, conversationTaskRevision]);
   const conversationActivityTimers = useRef(new Map());
   const markConversationActivity = useCallback((uid, runId = '') => {
     const key = `${parseUid(uid)}${runId ? `:${runId}` : ''}`;
@@ -4066,6 +4067,7 @@ export default function MessagesView({
       const taskStatus = msg.task_status || msg.ctrl?.params?.task_status;
       if (taskStatus?.topic_id === topic && taskStatus.source_uid && taskStatus.run_id
         && ['running', 'waiting', 'completed', 'failed', 'cancelled', 'stale', 'idle'].includes(taskStatus.state)) {
+        setConversationConnection(current => current === 'reconnecting' ? 'connected' : current);
         setConversationTasks(current => pruneConversationTasks(mergeConversationTaskStatus(current, taskStatus, topic)));
         if (['running', 'waiting'].includes(taskStatus.state)) markConversationActivity(taskStatus.source_uid, taskStatus.run_id);
         else if (taskStatus.state !== 'idle' && Number.isFinite(Date.parse(taskStatus.updated_at))
@@ -4077,15 +4079,19 @@ export default function MessagesView({
         }
       }
       if (msg._type === 'ws_close' || msg._type === 'ws_auth_expired') {
+        connectionRevision.current += 1;
         setConversationConnection('disconnected');
         setConversationActivity({});
       } else if (msg._type === 'ws_open') {
-        setConversationConnection(current => current === 'connected' ? current : 'reconnecting');
+        const revision = ++connectionRevision.current;
+        setConversationTaskRevision(current => current + 1);
         if (!historyAroundRef.current && activeTopicRef.current === topic) {
+          setConversationConnection(current => current === 'connected' ? current : 'reconnecting');
           const generation = historyRequestRef.current;
           api.getMessages(topic, PAGE_SIZE, 0, true, 0, { timeoutMs: HISTORY_REQUEST_TIMEOUT_MS })
             .then(res => {
-              if (generation !== historyRequestRef.current || activeTopicRef.current !== topic || historyAroundRef.current) return;
+              if (connectionRevision.current !== revision || generation !== historyRequestRef.current
+                || activeTopicRef.current !== topic || historyAroundRef.current) return;
               const { visibleMessages } = normalizeHistoryMessages(res.messages || []);
               if (!visibleMessages.length) return;
               const previous = latestMessagesRef.current;
@@ -4095,8 +4101,14 @@ export default function MessagesView({
               updateTopicSeq(topic, Math.max(...newer.map(historyMessageID)));
               setMessages(current => mergeMessages(newer, current));
               setAwaitingAgentUid(uid => newer.some(row => sameUID(row.from_uid, uid) && isDeliveredAgentReply(row)) ? 0 : uid);
-              setConversationConnection('connected');
-            }).catch(() => {}); // WS history replay remains available.
+            }).catch(() => {}) // WS history replay remains available.
+            .finally(() => {
+              // The socket is already open even when REST has no new rows or fails.
+              // A later disconnect or reconnect owns the connection state.
+              if (connectionRevision.current === revision) setConversationConnection('connected');
+            });
+        } else {
+          setConversationConnection('connected');
         }
         gatewayWebMcpHostRef.current?.handleWSOpen();
       }

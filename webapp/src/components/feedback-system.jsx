@@ -29,7 +29,7 @@ function nextFeedbackId(prefix) {
 function normalizeToast(input, options = {}) {
   const source = typeof input === 'string' ? { message: input } : (input || {});
   return {
-    id: nextFeedbackId('toast'),
+    id: source.dedupeKey ? `toast-key-${source.dedupeKey}` : nextFeedbackId('toast'),
     tone: source.tone || options.tone || 'info',
     title: source.title || options.title || '',
     message: source.message || options.message || '',
@@ -196,6 +196,7 @@ export function FeedbackProvider({ children }) {
 
   const notify = useCallback((input, options = {}) => {
     const toast = normalizeToast(input, options);
+    if (input?.dedupeKey) dismissToast(toast.id);
     setToasts((current) => {
       const next = [...current, toast];
       next.slice(0, -4).forEach((dropped) => {

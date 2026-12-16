@@ -90,6 +90,32 @@ describe('feedback system', () => {
     expect(toast?.querySelector('.cc-toast-close')).toBeNull();
   });
 
+  it('replaces repeated panel warnings and restarts their timeout without removing unrelated notifications', async () => {
+    vi.useFakeTimers();
+    try {
+      let feedback;
+      function Notices() {
+        feedback = useFeedback();
+        return null;
+      }
+      await act(async () => root.render(<FeedbackProvider><Notices /></FeedbackProvider>));
+      const warn = () => feedback.notify({ message: '切换账号加载失败', tone: 'warning', duration: 1000, dedupeKey: 'switcher' });
+      await act(async () => {
+        feedback.notify({ message: '已保存', tone: 'success', duration: 0 });
+        warn();
+      });
+      await act(async () => { vi.advanceTimersByTime(600); warn(); });
+      expect(document.querySelectorAll('.cc-toast-warning')).toHaveLength(1);
+      await act(async () => { vi.advanceTimersByTime(500); });
+      expect(document.querySelectorAll('.cc-toast-warning')).toHaveLength(1);
+      await act(async () => { vi.advanceTimersByTime(500); });
+      expect(document.querySelector('.cc-toast-warning')).toBeNull();
+      expect(document.querySelector('.cc-toast-success')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses a cancel-first destructive confirmation and reports acceptance', async () => {
     await mount();
 

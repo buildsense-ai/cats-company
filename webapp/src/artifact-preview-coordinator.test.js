@@ -194,6 +194,7 @@ test('accepts a handoff only from the exact Viewer identity and version', async 
     channel.receive(createArtifactPreviewMessage('viewer_ready', identity, {
       viewer_id: 'viewer_12345678',
       handoff_id: 'handoff_12345678',
+      context_ref: `acr_${'b'.repeat(43)}`,
     }));
     await expect(control.promise).resolves.toMatchObject({
       ...identity,
@@ -207,6 +208,7 @@ test('accepts a handoff only from the exact Viewer identity and version', async 
       type: 'viewer_accepted',
       viewer_id: 'viewer_12345678',
       handoff_id: 'handoff_12345678',
+      context_ref: `acr_${'b'.repeat(43)}`,
     }));
     coordinator.close();
   } finally {

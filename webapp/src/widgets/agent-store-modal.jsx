@@ -30,6 +30,7 @@ import './agent-sharing.css';
 import useDialogBehavior, { restoreDialogFocus } from '../utils/use-dialog-behavior';
 import QRCode from './qr-code';
 import { InlineFeedback, useFeedback } from '../components/feedback-system';
+import { RecoverableChunkErrorBoundary } from '../components/chunk-error-boundary';
 import { IMAGE_UPLOAD_ACCEPT, validateImageUpload } from '../utils/upload-rules';
 import {
   normalizeLocalSkillHubSkills,
@@ -2739,9 +2740,13 @@ export default function AgentStoreModal({
                 variant="tab"
                 bodyClassName="is-daily-notes"
               >
-                <Suspense fallback={<p className="cc-agent-manage-loading">正在打开 Daily Notes…</p>}>
-                  <DailyNotesPanel key={editingBot.id || editingBot.uid} agentUid={editingBot.id || editingBot.uid} />
-                </Suspense>
+                <RecoverableChunkErrorBoundary fallback={
+                  <InlineFeedback tone="error">Daily Notes 加载失败，请保存当前修改后刷新页面。</InlineFeedback>
+                }>
+                  <Suspense fallback={<p className="cc-agent-manage-loading">正在打开 Daily Notes…</p>}>
+                    <DailyNotesPanel key={editingBot.id || editingBot.uid} agentUid={editingBot.id || editingBot.uid} />
+                  </Suspense>
+                </RecoverableChunkErrorBoundary>
               </AgentManageSection>
               </fieldset>
 
