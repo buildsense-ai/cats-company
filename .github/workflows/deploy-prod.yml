@@ -284,6 +284,10 @@ jobs:
           sudo -n -E "$root/compose/remote-build-source.sh" "$root" "$revision" "$owner"
           export SKIP_IMAGE_PULL=1
           export TASK_INPUTS_REQUESTED=${{ vars.CATSCO_TASK_INPUTS == '1' && '1' || '0' }}
+          # Only pass fixed selectors through SSH. Never interpolate an arbitrary
+          # endpoint, bucket name or secret into the remote command.
+          export TASK_PRIVATE_ZOS=${{ vars.CATSCO_TASK_PRIVATE_ZOS == 'huanan2-v1' && '1' || '0' }}
+          export TASK_STORAGE_PROBE=${{ vars.CATSCO_TASK_STORAGE_PROBE == '1' && '1' || '0' }}
           sudo -n -E "$root/compose/remote-deploy.sh" "$root" "$revision" "${{ github.run_id }}-${{ github.run_attempt }}"
           sudo -n "$root/compose/ensure-stt-websocket-nginx.sh" /etc/nginx/sites-available/catscompany-app
           sudo -n "$root/compose/ensure-image-timeout-nginx.sh" /etc/nginx/sites-available/catscompany-app 580
