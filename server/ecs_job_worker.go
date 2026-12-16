@@ -15,13 +15,18 @@ import (
 	"github.com/openchat/openchat/server/store"
 )
 
+// Collection includes hashing on the host, SSH, storage and read-back verification.
+// Reserve time to checkpoint before another worker can claim the job.
+const jobCollectionTimeout = 45 * time.Minute
+const jobManifestTimeout = 10 * time.Minute
+
 // Job leases are independent of rental leases: a file transfer never delays billing or reclamation.
 func (h *ECSRentalHandler) runJobWorker(ctx context.Context, s store.ECSJobStore) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		now := time.Now().UTC()
-		j, err := s.ClaimECSJob(ctx, now, 3*time.Minute)
+		j, err := s.ClaimECSJob(ctx, now, jobCollectionTimeout+30*time.Second)
 		if err == nil && j != nil {
 			err = h.stepJob(ctx, s, *j, now)
 			if err == nil {
@@ -74,7 +79,11 @@ func (h *ECSRentalHandler) stepJob(ctx context.Context, s store.ECSJobStore, j s
 	if failure != "" {
 		d.State, d.Problem = "failed", "resource_unavailable"
 	} else {
-		step, cancel := context.WithDeadline(ctx, minJobDeadline(now.Add(150*time.Second), m.HardDeadline))
+		budget := 150 * time.Second
+		if d.State == "collecting" {
+			budget = jobCollectionTimeout
+		}
+		step, cancel := context.WithDeadline(ctx, minJobDeadline(now.Add(budget), m.HardDeadline))
 		err = h.advanceJob(step, &d, jobTarget{host, secret.Password, m.HostKey}, j.UID, now, m.DueAt)
 		cancel()
 		if err != nil {
@@ -131,8 +140,15 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		runner := h.commandRunner
 		if runner == nil {
 			runner = runRentalSSHCommand
+			if d.State == "collecting" {
+				runner = runBoundedSSHCommand
+			}
 		}
-		res, err := runner(ctx, t.host, t.password, t.fingerprint, script, rentalCommandOptions{Timeout: 25 * time.Second, MaxStdout: 64 << 10, MaxStderr: 4096})
+		timeout := 25 * time.Second
+		if d.State == "collecting" {
+			timeout = jobManifestTimeout // the manifest hashes every file
+		}
+		res, err := runner(ctx, t.host, t.password, t.fingerprint, script, rentalCommandOptions{Timeout: timeout, MaxStdout: 64 << 10, MaxStderr: 4096})
 		if err != nil || res.Truncated || res.ExitCode != 0 {
 			return "", errors.New("remote command unavailable")
 		}
@@ -215,7 +231,7 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		if seen[id] {
 			continue
 		}
-		if len(d.Artifacts) >= 32 || f.Size < 0 || f.Size > 256<<20 || used+f.Size > 512<<20 {
+		if len(d.Artifacts) >= jobRemoteCountMax || f.Size < 0 || f.Size > jobRemoteFileMax || used+f.Size > jobRemoteTotalMax {
 			return errors.New("output quota exceeded")
 		}
 		if err = h.saveJobFile(ctx, t, f, jobObjectKey(*d, id)); err != nil {
@@ -237,7 +253,14 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 }
 
 func (h *ECSRentalHandler) saveJobFile(ctx context.Context, t jobTarget, f jobRemoteFile, key string) error {
-	tmp, err := os.CreateTemp("", "ecs-artifact-*")
+	if zos, ok := h.jobStorage.(*zosUploadStorage); ok && zos.directJobs() && f.Size > 0 {
+		return h.transferJobObject(ctx, zos, t, f, key)
+	}
+	dir := uploadStagingDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "ecs-artifact-*")
 	if err != nil {
 		return err
 	}

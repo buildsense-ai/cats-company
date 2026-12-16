@@ -315,12 +315,19 @@ func (w *rentalLimitBuffer) Write(p []byte) (int, error) {
 func (w *rentalLimitBuffer) String() string { return w.buf.String() }
 
 func runRentalSSHCommand(ctx context.Context, ip, password, fingerprint, command string, opts rentalCommandOptions) (rentalCommandResult, error) {
-	result := rentalCommandResult{}
 	timeout := opts.Timeout
 	if timeout <= 0 || timeout > rentalExecMaxTimeout {
 		timeout = rentalExecMaxTimeout
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	opts.Timeout = timeout
+	return runBoundedSSHCommand(ctx, ip, password, fingerprint, command, opts)
+}
+
+// Callers must choose a fixed budget. User commands always go through
+// runRentalSSHCommand; only the internal manifest may need more time.
+func runBoundedSSHCommand(ctx context.Context, ip, password, fingerprint, command string, opts rentalCommandOptions) (rentalCommandResult, error) {
+	result := rentalCommandResult{}
+	runCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 	tunnel, err := dialRentalSSH(runCtx, ip, password, fingerprint)
 	if err != nil {

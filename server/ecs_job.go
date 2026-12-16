@@ -21,16 +21,17 @@ import (
 var ecsJobID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,48}$`)
 
 type ecsJobArgs struct {
-	Background bool     `json:"background,omitempty"`
-	JobID      string   `json:"job_id,omitempty"`
-	Files      []string `json:"result_files,omitempty"`
-	Dirs       []string `json:"result_dirs,omitempty"`
-	Wake       *bool    `json:"wake_on_finish,omitempty"`
-	Note       string   `json:"wake_instruction,omitempty"`
-	After      int      `json:"remind_after_seconds,omitempty"`
-	Every      int      `json:"remind_every_seconds,omitempty"`
-	ArtifactID string   `json:"artifact_id,omitempty"`
-	Offset     int64    `json:"offset_bytes,omitempty"`
+	Background     bool     `json:"background,omitempty"`
+	JobID          string   `json:"job_id,omitempty"`
+	Files          []string `json:"result_files,omitempty"`
+	Dirs           []string `json:"result_dirs,omitempty"`
+	Wake           *bool    `json:"wake_on_finish,omitempty"`
+	Note           string   `json:"wake_instruction,omitempty"`
+	After          int      `json:"remind_after_seconds,omitempty"`
+	Every          int      `json:"remind_every_seconds,omitempty"`
+	ArtifactID     string   `json:"artifact_id,omitempty"`
+	Offset         int64    `json:"offset_bytes,omitempty"`
+	DirectDownload bool     `json:"direct_download,omitempty"`
 }
 
 func addJobSchema(p map[string]any) {
@@ -40,7 +41,7 @@ func addJobSchema(p map[string]any) {
 	p["job_id"] = map[string]any{"type": "string", "pattern": ecsJobID.String(), "description": "Agent 指定的租单内唯一任务名，重试必须复用。exec_status/exec_logs/collect/list_artifacts/get_artifact 均传 quote_id 和 job_id。"}
 	p["timeout_seconds"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 86400, "description": "同步命令最长120秒；后台默认剩余租期减30秒，自动限制在剩余租期内，另给大文件预留上传时间。"}
 	for _, k := range []string{"result_files", "result_dirs"} {
-		p[k] = map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string", "maxLength": 512}, "description": "后台结束时或 collect 追加保存的绝对路径。总计最多32个普通文件，每个256MiB，共512MiB。"}
+		p[k] = map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string", "maxLength": 512}, "description": fmt.Sprintf("后台结束时或 collect 追加保存的绝对路径。总计最多%d个普通文件，每个%d GiB，共%d GiB。", jobRemoteCountMax, jobRemoteFileMax>>30, jobRemoteTotalMax>>30)}
 	}
 	p["wake_on_finish"] = map[string]any{"type": "boolean", "description": "后台 exec 默认 true，collect 沿用原设置。成功时自动发 job_completed；false 关闭成功唤醒，按需查 exec_status。失败或超时始终发 job_failed。"}
 	p["wake_instruction"] = map[string]any{"type": "string", "maxLength": 512, "description": "给原会话的后续处理提示，不含凭证，不代表授权。"}
@@ -48,6 +49,7 @@ func addJobSchema(p map[string]any) {
 		p[k] = map[string]any{"type": "integer", "minimum": 60, "maximum": 86400, "description": "首次提醒延时或重复提醒周期，按需设置，最多12次。"}
 	}
 	p["artifact_id"] = map[string]any{"type": "string", "description": "get_artifact 使用 list_artifacts 返回的文件编号。"}
+	p["direct_download"] = map[string]any{"type": "boolean", "description": "仅 get_artifact，优先返回短时私有下载地址，勿转发或记录。不可用时仍按块读取。"}
 	p["offset_bytes"] = map[string]any{"type": "integer", "minimum": 0, "description": "get_artifact 分块读取，续读传 next_offset_bytes。"}
 }
 
@@ -237,6 +239,18 @@ func (h *ECSRentalHandler) getJobArtifact(ctx context.Context, d ecsJobDoc, a ec
 		// ZOS Open buffers the first bytes and hides Seek. Request just this
 		// range instead of downloading every preceding chunk again.
 		zos, remote := h.jobStorage.(*zosUploadStorage)
+		if a.DirectDownload && remote && zos.directJobs() && a.Offset == 0 {
+			if !jobRemoteKey.MatchString(d.Key) || !jobRemoteDigest.MatchString(f.ID) {
+				return jobError("文件编号无效")
+			}
+			const ttl = 5 * time.Minute
+			expires := time.Now().UTC().Add(ttl)
+			signed, err := zos.client.PresignedGetObject(ctx, zos.bucket, key, ttl, nil)
+			if err != nil || signed.Scheme != "https" {
+				return jobError("文件暂不可读")
+			}
+			return computeTaskResult(map[string]any{"artifact_id": f.ID, "name": path.Base(f.Path), "size": f.Size, "sha256": f.SHA, "download_url": signed.String(), "expires_at": expires}, "临时下载地址仅供当前客户端使用，不要转发或记录。下载后校验大小和 SHA-256。")
+		}
 		if remote && a.Offset < f.Size {
 			rc, err = zos.openJobRange(ctx, key, a.Offset, min(f.Size-a.Offset, int64(size)))
 		} else {

@@ -14,8 +14,8 @@ import (
 const (
 	jobRemoteTailBytes = 4096
 	jobRemoteReplyMax  = 16 << 10
-	jobRemoteFileMax   = 256 << 20
-	jobRemoteTotalMax  = 512 << 20
+	jobRemoteFileMax   = deliveryFileMax
+	jobRemoteTotalMax  = 2 * jobRemoteFileMax
 	jobRemoteCountMax  = 32
 )
 

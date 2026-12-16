@@ -128,6 +128,7 @@ type UploadHandler struct {
 	storage        UploadStorage
 	mobileSessions map[string]*mobileUploadSession
 	mobileMu       sync.Mutex
+	chunks         uploadChunks
 }
 
 // ValidateArtifactSourcePath confirms that path names an existing uploaded file.
@@ -601,6 +602,10 @@ func (h *UploadHandler) HandleServeFile(w http.ResponseWriter, r *http.Request) 
 		if isHTMLUploadExtension(ext) && !forceDownload {
 			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals")
 		}
+	}
+	if subDir == "files" && info.Size > maxFileSize {
+		h.serveLargeFile(w, r, fileName, info.Size)
+		return
 	}
 	path, cleanup, err := materializeUpload(r.Context(), h.storage, h.baseDir, "uploads/"+subDir+"/"+fileName, maxFileSize)
 	if err != nil {
@@ -1257,6 +1262,14 @@ func (h *UploadHandler) receiveRawUpload(
 	if isImageUpload && !isAllowedImageContentType(contentType) {
 		writeUploadJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid image type"})
 		return uploadPayload{}, false
+	}
+
+	if r.Header.Get("Content-Range") != "" || r.Header.Get("X-CatsCo-Upload-Id") != "" {
+		if uploadType != "file" || r.URL.Path != "/api/upload" || allowedImageExts[ext] {
+			writeUploadInvalidRequest(w)
+			return uploadPayload{}, false
+		}
+		return h.receiveChunk(w, r, fileName, expectedSize)
 	}
 
 	subDir := "files"
