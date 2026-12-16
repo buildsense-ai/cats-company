@@ -80,6 +80,7 @@ type ECSRentalHandler struct {
 	// production and falls back to the bastion-aware SSH runner.
 	commandRunner rentalCommandRunner
 	jobStorage    UploadStorage
+	links         *chatLinks
 	jobStream     jobFileStream
 }
 

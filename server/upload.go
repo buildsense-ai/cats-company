@@ -129,6 +129,7 @@ type UploadHandler struct {
 	mobileSessions map[string]*mobileUploadSession
 	mobileMu       sync.Mutex
 	chunks         uploadChunks
+	links          *chatLinks
 }
 
 // ValidateArtifactSourcePath confirms that path names an existing uploaded file.

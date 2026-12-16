@@ -598,6 +598,9 @@ func main() {
 	deviceConnectorHandler := server.NewDeviceConnectorHandler(db, hub)
 	uploadHandler := server.NewUploadHandler("./uploads", "/uploads")
 	uploadHandler.SetStorage(uploadStorage)
+	linkCtx, stopLinks := context.WithCancel(context.Background())
+	defer stopLinks()
+	uploadHandler.EnableChatLinks(linkCtx, hub)
 	tutorialTaskHandler := server.NewTutorialTaskHandler("./uploads", "/uploads")
 	tutorialTaskHandler.SetUploadStorage(uploadStorage)
 	readerHandler := server.NewReaderProxyHandlerFromEnv()
@@ -1190,6 +1193,7 @@ func main() {
 			rentalCtx, stopRentals := context.WithCancel(context.Background())
 			defer stopRentals()
 			ecsRentals.SetJobStorage(uploadStorage)
+			ecsRentals.UseChatLinks(uploadHandler)
 			serviceAgentsMCPHandler.SetECSRentals(ecsRentals)
 			go ecsRentals.Run(rentalCtx, hub)
 		}
@@ -1537,6 +1541,9 @@ func main() {
 	// File upload accepts JWT/API Key clients plus explicitly scoped device Connector uploads.
 	mux.HandleFunc("/api/tutorial-tasks", tutorialTaskHandler.HandleTasks)
 	mux.HandleFunc("/api/upload", chainHTTP(uploadHandler.HandleUpload, uploadIPLimit, deviceConnectorUploadAuth, uploadUserLimit))
+	mux.HandleFunc("/api/chat-files", chainHTTP(uploadHandler.HandleLinkUpload, uploadIPLimit, deviceConnectorUploadAuth, uploadUserLimit))
+	mux.HandleFunc("GET /api/chat-download/{ticket}", uploadHandler.HandleDownloadPage)
+	mux.HandleFunc("POST /api/chat-download/{ticket}", jwtAuthWithDB(uploadHandler.HandleDownloadGrant))
 	mux.HandleFunc("/api/mobile-upload/sessions", chainHTTP(uploadHandler.HandleMobileUploadSession, uploadIPLimit, authWithDB, uploadUserLimit))
 	mux.HandleFunc("/api/mobile-upload/sessions/", uploadIPLimit(uploadHandler.HandleMobileUploadSession))
 	mux.HandleFunc("/api/reader/analyze", chainHTTP(readerHandler.HandleAnalyze, readerIPLimit, authWithDB, readerUserLimit))

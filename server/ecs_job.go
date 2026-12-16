@@ -32,6 +32,7 @@ type ecsJobArgs struct {
 	ArtifactID     string   `json:"artifact_id,omitempty"`
 	Offset         int64    `json:"offset_bytes,omitempty"`
 	DirectDownload bool     `json:"direct_download,omitempty"`
+	ChatLinkTopic  string   `json:"chat_link_topic,omitempty"`
 }
 
 func addJobSchema(p map[string]any) {
@@ -49,6 +50,7 @@ func addJobSchema(p map[string]any) {
 		p[k] = map[string]any{"type": "integer", "minimum": 60, "maximum": 86400, "description": "首次提醒延时或重复提醒周期，按需设置，最多12次。"}
 	}
 	p["artifact_id"] = map[string]any{"type": "string", "description": "get_artifact 使用 list_artifacts 返回的文件编号。"}
+	p["chat_link_topic"] = map[string]any{"type": "string", "description": "get_artifact 交付至原会话；超过 2 GiB 时仅返回该会话的下载入口。"}
 	p["direct_download"] = map[string]any{"type": "boolean", "description": "仅 get_artifact，优先返回短时私有下载地址，勿转发或记录。不可用时仍按块读取。"}
 	p["offset_bytes"] = map[string]any{"type": "integer", "minimum": 0, "description": "get_artifact 分块读取，续读传 next_offset_bytes。"}
 }
@@ -205,6 +207,24 @@ func (h *ECSRentalHandler) callJob(ctx context.Context, r store.ECSRental, doc e
 		}
 	}
 	if a.Action == "get_artifact" {
+		if a.ChatLinkTopic != "" && a.Offset == 0 {
+			for _, f := range d.Artifacts {
+				if f.ID != a.ArtifactID || f.Size <= chatAttachmentMax {
+					continue
+				}
+				if h.links == nil || !jobRemoteKey.MatchString(d.Key) || !jobRemoteDigest.MatchString(f.ID) || f.Size > deliveryFileMax {
+					return jobError("无法创建私有 ZOS 下载链接")
+				}
+				if !h.links.allowed(r.UID, a.ChatLinkTopic) || (r.NotifyBotUID > 0 && !h.links.allowed(r.NotifyBotUID, a.ChatLinkTopic)) {
+					return jobError("无权向该会话交付")
+				}
+				link, err := h.links.issue(ctx, chatDownload{Topic: a.ChatLinkTopic, Key: jobObjectKey(d, f.ID), Name: path.Base(f.Path), Size: f.Size})
+				if err != nil {
+					return jobError("无法创建私有 ZOS 下载链接")
+				}
+				return computeTaskResult(map[string]any{"artifact_id": f.ID, "name": path.Base(f.Path), "size": f.Size, "sha256": f.SHA, "chat_link": link}, "仅将下载入口发送至原会话。")
+			}
+		}
 		return h.getJobArtifact(ctx, d, a)
 	}
 	view := map[string]any{"mode": "ecs", "quote_id": r.ID, "job_id": j.ID, "machine_index": j.MachineIndex, "state": d.State, "terminal": j.NextAt.IsZero(), "artifacts": d.Artifacts, "problem": d.Problem, "exit_code": d.Exit, "wake_instruction": d.Args.Note, "next_reminder": d.NextReminder}

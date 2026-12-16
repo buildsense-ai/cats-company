@@ -57,7 +57,7 @@ func TestDeliveryChunkIsolation(t *testing.T) {
 	}
 	send(0, "", "a.zip", 0, 4, 401)
 	send(7, "", "a.jpg", 0, 4, 400)
-	send(7, "", "a.zip", 0, 16<<30+1, 413)
+	send(7, "", "a.zip", 0, 2<<30+1, 413)
 	send(7, "", "a.zip", 2, 4, 409)
 	id := send(7, "", "a.zip", 0, 4, 202)
 	send(7, "", "a.zip", 0, 4, 429)
@@ -73,11 +73,11 @@ func TestDeliveryChunkIsolation(t *testing.T) {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 	for _, bad := range []string{"x", "xyz"} {
-		id = send(7, "", "a.zip", 0, 16<<30, 202)
-		send(8, "", "other.zip", 0, 4, 429)
-		postDeliveryChunk(t, h, 7, id, "a.zip", 2, 2, 16<<30, io.NopCloser(strings.NewReader(bad)), 400)
+		id = send(7, "", "a.zip", 0, 2<<30, 202)
+		send(7, "", "other.zip", 0, 4, 429)
+		postDeliveryChunk(t, h, 7, id, "a.zip", 2, 2, 2<<30, io.NopCloser(strings.NewReader(bad)), 400)
 	}
-	postDeliveryChunk(t, h, 7, "", "a.zip", 0, uploadChunkMax+1, 16<<30, nil, 400)
+	postDeliveryChunk(t, h, 7, "", "a.zip", 0, uploadChunkMax+1, 2<<30, nil, 400)
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("staging leak: %v %v", entries, err)
 	}
@@ -110,12 +110,12 @@ func TestDeliveryJobLimits(t *testing.T) {
 	}
 }
 
-// Explicit opt-in: uses up to 18 GiB of scratch space. No network or database.
-func TestDeliverySixGiB(t *testing.T) {
+// Explicit opt-in: uses up to 6 GiB of scratch space. No network or database.
+func TestDeliveryTwoGiB(t *testing.T) {
 	if os.Getenv("CATSCO_TEST_LARGE_DELIVERY") != "1" {
-		t.Skip("requires 18 GiB scratch space")
+		t.Skip("requires 6 GiB scratch space")
 	}
-	const size int64 = 6 << 30
+	const size int64 = 2 << 30
 	t.Setenv("CATSCO_UPLOAD_STAGING_DIR", t.TempDir())
 	h, _, _ := testJobRental(t)
 	up := NewUploadHandler(t.TempDir(), "/uploads")

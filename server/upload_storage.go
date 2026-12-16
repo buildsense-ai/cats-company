@@ -201,6 +201,11 @@ func (s *zosUploadStorage) Put(ctx context.Context, key, sourcePath string, size
 	if err != nil {
 		return err
 	}
+	return s.putObject(ctx, objectKey, sourcePath, size, sha256Hex, contentType)
+}
+
+// Only call with a validated upload path or a server-generated private key.
+func (s *zosUploadStorage) putObject(ctx context.Context, objectKey, sourcePath string, size int64, sha256Hex, contentType string) error {
 	if size < 0 || len(sha256Hex) != sha256.Size*2 {
 		return errors.New("invalid upload size or SHA-256")
 	}
