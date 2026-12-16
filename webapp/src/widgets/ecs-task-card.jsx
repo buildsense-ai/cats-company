@@ -89,6 +89,9 @@ function Configuration({ data }) {
         valid(spec?.disk_gib) && `磁盘 ${spec.disk_gib} GiB`, valid(spec?.bandwidth_mbps) && `带宽 ${spec.bandwidth_mbps} Mbps`,
         valid(spec?.egress_budget_gb) && `出网预算 ${spec.egress_budget_gb} GB`,
         valid(machine?.hourly_units) && `${credits(machine.hourly_units, scale)}/小时`,
+        valid(machine?.charged_units) ? `单机实扣 ${credits(machine.charged_units, scale)}`
+          : valid(machine?.estimated_units) ? `单机预估 ${credits(machine.estimated_units, scale)}（非实扣）`
+            : valid(machine?.estimated_compute_units) && `仅计算费预估 ${credits(machine.estimated_compute_units, scale)}（非实扣）`,
         valid(machine?.max_units) && `单机上限 ${credits(machine.max_units, scale)}`];
       return <div key={i}><strong>{i + 1} 号机</strong><div>{fields.filter(Boolean).join(' · ')}</div></div>;
     })}
@@ -157,27 +160,105 @@ function Comparison({ estimates }) {
   </>;
 }
 
+const machineStates = {
+  planned: '等待开通', prepared: '准备开通', creating: '创建中', provisioning: '开通中', verified: '已核验',
+  ready: '已就绪', releasing: '回收中', recovering: '核对资源中', awaiting_bill: '待结算', done: '已结束',
+};
+
+function leaseTime(value) {
+  // Accept timestamps with an explicit zone only, never a duration or a quote deadline.
+  if (typeof value !== 'string' || !/^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return NaN;
+  return Date.parse(value);
+}
+
+function Lease({ machine, number, active }) {
+  const due = leaseTime(machine?.due_at);
+  const ready = leaseTime(machine?.ready_at);
+  const hasDue = Number.isFinite(due) && (!machine.ready_at || ready < due);
+  const watch = active && hasDue && machine.state === 'ready' && !machine.release_requested;
+  const [now, setNow] = React.useState(Date.now);
+  const reminder = leaseTime(machine?.remind_at);
+  const warningAt = reminder < due && (!machine?.ready_at || reminder >= ready) ? reminder : due - 5 * 60 * 1000;
+  React.useEffect(() => {
+    if (!watch) return;
+    // Refresh only when crossing a warning boundary. No job ETA or polling.
+    const update = () => {
+      const time = Date.now();
+      setNow(time);
+      if (time < due) timer = setTimeout(update, Math.min((time < warningAt ? warningAt : due) - time, 2147483647));
+    };
+    let timer;
+    update();
+    return () => clearTimeout(timer);
+  }, [watch, due, warningAt]);
+  const state = typeof machine?.state === 'string' && Object.hasOwn(machineStates, machine.state) ? machineStates[machine.state] : '';
+  if (!state && !hasDue && !machine?.problem) return null;
+  return <div>
+    {number} 号机{state && ` · ${state}`}
+    {hasDue && ` · 到期时间 ${new Date(due).toLocaleString('zh-CN')}（本地时间）`}
+    {!!machine?.problem && <small>主机状态异常，请核对租约和结算回执。</small>}
+    {watch && now >= warningAt && <small>{now >= due
+      ? '已到回执中的租期截止时间，请核对最新租约和已归档文件。'
+      : '租期临近到期，请先保存检查点和结果。如需续租，请先确认费用。'}</small>}
+  </div>;
+}
+
+function recovery(job) {
+  switch (job.problem) {
+    case 'process_lost': return '作业进程失联。先核对日志和已保存的检查点，确认进程已停止后再决定是否重跑。';
+    case 'artifacts_incomplete': return job.state === 'collecting'
+      ? '文件归档不完整，仍在收集。请等待回执，避免重复收集。'
+      : '文件归档不完整。请核对已归档清单，若主机仍可用，在租期内补收缺失文件。';
+    case 'remote_unavailable': return '远端暂不可达。请稍后核对主机和作业状态，避免重复执行。';
+    case 'launch_unconfirmed': return '无法确认作业是否启动。请核对远端进程，避免重复执行。';
+    case 'resource_unavailable': return '主机资源不可用。请核对租约和已归档文件。';
+    case 'insufficient_time': return '租期不足。请核对到期时间和续租费用后再安排作业。';
+    case 'command_unavailable': return '启动命令不可用。请检查作业配置。';
+    default:
+      if (job.state === 'timeout') return '请检查超时设置、剩余租期和检查点。';
+      if (job.problem || job.state === 'failed' || (job.terminal === true && valid(job.exit_code) && job.exit_code !== 0)) {
+        return '请核对退出码、作业日志和已保存的结果。';
+      }
+  }
+}
+
+function JobSummary({ job, label, number, showLabel }) {
+  const files = job.artifacts;
+  const known = Array.isArray(files) && files.length <= 32 && files.every(file => file && typeof file === 'object' && !Array.isArray(file));
+  const advice = recovery(job);
+  if (!showLabel && !advice && !(known && (files.length || job.terminal === true))) return null;
+  return <div className="cc-ecs-note">
+    {showLabel && <>作业 {number}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`} · {label}</>}
+    {known && files.length > 0 && <div>已归档 {files.length} 个文件，交付待核验 · 待交付文件请取回并发送至原会话。</div>}
+    {known && !files.length && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
+    {advice && <small>{advice}</small>}
+  </div>;
+}
+
 function Progress({ card }) {
   const { rental, jobs, current } = card;
   const data = rental?.data;
   const terminal = ['settled', 'failed'].includes(data?.state);
+  const machines = machinesOf(data);
   return <>
     {rental && <div className="cc-ecs-note">
       {current !== rental && `租约回执：${rental.label} · `}
-      {machinesOf(data).length > 0 && `${data.machines.length} 台 · `}
-      {terminal && valid(data.charged_units) ? `实扣 ${credits(data.charged_units, data.units_per_credit)}`
+      {machines.length > 0 && `${machines.length} 台 · `}
+      {terminal ? `实扣 ${credits(data.charged_units, data.units_per_credit)}`
         : `整批最高预占 ${credits(data.max_units, data.units_per_credit)}（非实扣）`}
-      <MachineSummary machines={machinesOf(data)} showTerms />
+      {!terminal && valid(data.estimated_units) && <div>回执时整批预估 {credits(data.estimated_units, data.units_per_credit)}（非实扣）</div>}
+      {terminal && valid(data.released_units) && ` · 释放预占 ${credits(data.released_units, data.units_per_credit)}`}
+      <MachineSummary machines={machines} showTerms />
+      {machines.map((machine, i) => <Lease key={i} machine={machine} number={i + 1} active={data.state === 'active'} />)}
+      {data.state === 'provisioning' && <div>请等待主机就绪后再执行作业，避免重复下单。</div>}
+      {data.state === 'failed' && <small>请核对开通结果和预占释放情况，再决定是否重新下单。</small>}
     </div>}
-    {[...jobs.values()].filter(job => jobs.size > 1 || current !== job || job.data.artifacts?.length).map(({ data: job, label }, i) => <div className="cc-ecs-note" key={job.job_id}>
-      作业 {i + 1} · {label}
-      {Array.isArray(job.artifacts) && job.artifacts.length > 0 && ` · 已归档 ${job.artifacts.length} 个文件，交付待核验`}
-    </div>)}
+    {[...jobs.values()].map((job, i) => <JobSummary key={job.data.job_id} job={job.data} label={job.label}
+      number={i + 1} showLabel={jobs.size > 1 || current !== job} />)}
     {(rental || jobs.size > 0) && <Details title="任务详情">
       {rental ? <Configuration data={data} /> : <div>报价编号 · {card.order}</div>}
-      {terminal && valid(data.released_units) && <div>释放预占 · {credits(data.released_units, data.units_per_credit)}</div>}
       {[...jobs.values()].map(({ data: job, label }, i) => <div key={job.job_id}>
-        作业 {i + 1} · {label}{valid(job.machine_index) && ` · ${job.machine_index + 1} 号机`}
+        作业 {i + 1} · {label}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`}
         {job.terminal === true && valid(job.exit_code) && ` · 退出码 ${job.exit_code}`}
       </div>)}
     </Details>}

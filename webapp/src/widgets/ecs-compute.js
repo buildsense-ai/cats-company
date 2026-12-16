@@ -97,6 +97,9 @@ function readSnapshot(input, result) {
     if (action === 'preview') return { stage: 0, label: '试算', data };
     if (data.quote_expired === true) return { stage: null, label: '报价已过期', data };
   }
+  if (isJob && data.problem === 'remote_unavailable' && stage === 3) {
+    return { stage: null, label: '作业状态待核验', data };
+  }
   if (isJob && data.state === 'completed' && (data.problem || data.exit_code > 0)) {
     return { stage: null, label: '作业结束，有异常', data };
   }

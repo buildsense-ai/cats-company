@@ -184,9 +184,18 @@ func TestPrivateChatDownload(t *testing.T) {
 		if rec.Code != want {
 			t.Fatalf("grant %d want %d", rec.Code, want)
 		}
-		var v map[string]string
-		json.Unmarshal(rec.Body.Bytes(), &v)
-		return v["download_url"]
+		if want != 200 {
+			return ""
+		}
+		var v struct {
+			URL  string `json:"download_url"`
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || v.Name != "result.zip" || v.Size != size || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("missing or invalid download metadata")
+		}
+		return v.URL
 	}
 	grant(0, 403)
 	grant(99, 403)
@@ -211,6 +220,11 @@ func TestPrivateChatDownload(t *testing.T) {
 	up.HandleDownloadPage(page, httptest.NewRequest("GET", link, nil))
 	if page.Code != 200 || strings.Contains(page.Body.String(), signed) || page.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatal("insecure landing page")
+	}
+	csp := page.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "connect-src 'self' "+store.URL+";") || !strings.Contains(csp, "frame-ancestors 'none'") ||
+		strings.Contains(page.Body.String(), "__NONCE__") || page.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("download page must only connect to CatsCo and configured storage")
 	}
 	up.links.sweep(ctx, now)
 	mu.Lock()

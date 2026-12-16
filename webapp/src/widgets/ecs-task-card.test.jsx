@@ -81,6 +81,82 @@ it('updates the same rental and separates job IDs, without claiming success or d
   expect(el.querySelectorAll('.cc-ecs')[1].textContent).toContain('待结算');
 });
 
+it('keeps lease reminders separate from compute progress and updates them on extension and expiry', () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-02-01T00:00:00Z'));
+    const ready = { ...machine, state: 'ready', ready_at: '2026-01-31T23:59:00Z', due_at: '2026-02-01T00:10:00Z' };
+    const card = render(status('t', 'active', order, { machines: [{ ...ready, remind_at: '2026-02-01T00:02:00Z' }] }));
+    expect(card.textContent).toContain('1 号机 · 已就绪 · 到期时间');
+    expect(card.textContent).not.toContain('临近到期');
+    act(() => vi.advanceTimersByTime(120000));
+    expect(card.textContent).toContain('保存检查点');
+    const extended = { ...ready, due_at: '2026-02-01T00:20:00Z' };
+    render(status('s', 'active', order, { machines: [extended] }));
+    act(() => vi.advanceTimersByTime(480000));
+    expect(card.textContent).not.toMatch(/临近到期|已到回执/);
+    act(() => vi.advanceTimersByTime(300000));
+    expect(card.textContent).toContain('临近到期');
+    act(() => vi.advanceTimersByTime(300000));
+    expect(card.textContent).toContain('已到回执中的租期截止时间');
+    expect(card.textContent).not.toMatch(/临近到期|剩余计算|预计耗时|已回收|%/);
+    render(status('f', 'settled', order, { machines: [extended] }));
+    expect(card.textContent).not.toMatch(/已到回执|临近到期/);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not use startup, quote, grace or malformed fields for an active lease or costs', () => {
+  const secret = 'https://private';
+  const card = render(status('s', 'active', order, { startup: { remaining_seconds: 30 }, quote_remaining_seconds: 60,
+    max_units: null, estimated_units: -1, units_per_credit: 0, machines: [{ state: 'ready', due_at: secret,
+      hard_deadline: '2026-02-01T00:02:00Z', problem: secret, estimated_units: 42 }] }));
+  expect(card.textContent).toContain('整批最高预占 未知');
+  expect(card.textContent).not.toMatch(/private|到期时间|临近到期|已到回执|剩余|积分|%/);
+});
+
+it('distinguishes partial compute cost, batch estimates, holds and actual charges', () => {
+  const machines = [{ ...machine, estimated_compute_units: 1250000 }, { ...machine, estimated_units: 2000000 }];
+  const card = render(status('p', 'active', order, { machines }));
+  expect(card.textContent).toContain('仅计算费预估 1.25 积分');
+  expect(card.textContent).toContain('单机预估 2 积分');
+  expect(card.textContent).not.toContain('整批预估');
+  render(status('b', 'awaiting_bill', order, { estimated_units: 3750000 }));
+  expect(card.textContent).toContain('整批最高预占 409.06484 积分');
+  expect(card.textContent).toContain('整批预估 3.75 积分（非实扣）');
+  render(status('f', 'settled', order, { charged_units: 4000000, released_units: 405064840 }));
+  expect(card.textContent).toContain('实扣 4 积分 · 释放预占 405.06484 积分');
+  expect(card.textContent).not.toContain('整批预估');
+  expect(render(status('m', 'failed')).textContent).toContain('实扣 未知');
+});
+
+it.each([
+  ['failed', 'process_lost', '进程失联', '检查点'],
+  ['collecting', 'artifacts_incomplete', '归档不完整', '避免重复收集'],
+  ['failed', 'artifacts_incomplete', '归档不完整', '补收缺失文件'],
+  ['running', 'remote_unavailable', '远端暂不可达', '避免重复执行'],
+  ['failed', 'insufficient_time', '租期不足', '续租费用'],
+  ['timeout', '', '作业超时', '超时设置'],
+])('shows safe recovery for %s / %s without inventing delivery', (state, problem, reason, next) => {
+  const card = render(job('j', state, 'a', { problem, artifacts: [{ path: 'private' }], logs: 'private' }));
+  expect(card.textContent).toContain(reason);
+  expect(card.textContent).toContain(next);
+  expect(card.textContent).toContain('已归档 1 个文件，交付待核验');
+  expect(card.textContent).not.toMatch(/已交付|private|作业运行中|%/);
+  if (problem === 'remote_unavailable') expect(card.querySelector('[role=status]').textContent).toBe('作业状态待核验');
+});
+
+it('drops stale warnings, hides untrusted fields and handles an explicit empty archive', () => {
+  const card = render([...job('1', 'running', 'a', { problem: 'remote_unavailable' }),
+    ...job('2', 'completed', 'a', { terminal: true, exit_code: 0, artifacts: [] }),
+    ...job('3', 'failed', 'b', { problem: 'private', artifacts: [null, 'private'] })]);
+  expect(card.textContent).toContain('暂无已归档文件');
+  expect(card.textContent).toContain('请核对退出码');
+  expandTools();
+  expect(el.textContent).not.toMatch(/private|远端暂不可达|已归档 2|已交付|成功/);
+});
+
 it.each([
   [status('t', 'quoted', order, { quote_expired: true }), '报价已过期'],
   [status('t', 'provisioning'), '开通中'], [status('t', 'failed'), '租用失败'],
