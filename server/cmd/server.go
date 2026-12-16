@@ -323,6 +323,13 @@ func preparePostgresSchema(cfgPath string) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--check-task-inputs" {
+		if err := server.CheckTaskInputs(); err != nil {
+			log.Fatalf("task input preflight failed: %v", err)
+		}
+		log.Print("task input preflight passed: rental policy, signed multipart, private Range, cleanup")
+		return
+	}
 	cfgPath := "tinode.conf"
 	if len(os.Args) > 1 {
 		cfgPath = os.Args[1]

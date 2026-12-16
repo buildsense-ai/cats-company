@@ -66,6 +66,7 @@ p = Path(r"$env_file")
 text = p.read_text(encoding="utf-8", errors="replace").replace("\ufeff", "")
 
 updates = {
+    "CATSCO_TASK_INPUTS": "0",
     "IMAGE_TAG": "$previous_revision",
     "DREAMINA_IMAGE_TAG": "$worker_revision",
 }
