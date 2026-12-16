@@ -73,11 +73,7 @@ describe('AppsView', () => {
   });
 
   test('shows an owner-scoped application once, under the Agent that published it', async () => {
-    // Ownership is per user, so every accessible Agent answers with that person's
-    // whole catalogue. The page still asks each Agent and groups by publisher, so
-    // each card has to appear exactly once: without the dedupe the same card
-    // showed up once per Agent, and a friend's group listed applications that
-    // bots the caller cannot see had published.
+    // Missing owner IDs require separate windows, which can still overlap.
     mocks.listArtifactApps.mockImplementation(async () => ({
       apps: [
         { id: 'shared-board', title: '共享看板', agent: '42', url: 'https://artifact.catsco.cc/shared-board/', updated_at: '2026-09-17T08:00:00Z' },
@@ -87,6 +83,221 @@ describe('AppsView', () => {
     await act(async () => { root.render(<AppsView user={{ uid: 7 }} />); });
     expect(titles().filter((title) => title === '共享看板')).toHaveLength(1);
     expect(titles().filter((title) => title === '好友看板')).toHaveLength(1);
+  });
+
+  test('loads one window per known owner, keeping publisher filters, direct apps and permissions', async () => {
+    mocks.getMyBots.mockResolvedValue({ bots: [
+      { uid: 41, owner_id: 7, relation: 'owner', display_name: 'A' },
+      { uid: 42, owner_id: '7', relation: 'owner', display_name: 'B' },
+      { uid: 43, owner_id: 8, relation: 'friend', display_name: 'C' },
+      { uid: 44, owner_id: 8, relation: 'friend', display_name: 'D' },
+    ] });
+    const card = agent => ({ id: agent, title: agent, agent, url: 'https://artifact.catsco.cc/' + agent });
+    mocks.listArtifactApps.mockImplementation(async uid => ({ apps: uid === '41'
+      ? [card('7'), card('42'), { ...card('43'), can_manage: true, owner_uid: '7' }]
+      : [card('44')] }));
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    expect(mocks.listArtifactApps.mock.calls.map(([id]) => id)).toEqual(['41', '43']);
+    expect(titles()).toHaveLength(4);
+    expect(container.textContent).toContain('我创建的');
+    expect(container.querySelectorAll('.cc-app-card-menu')).toHaveLength(1);
+    await selectAgent('B');
+    expect(titles()).toEqual(['42']);
+    await selectAgent('D');
+    expect(titles()).toEqual(['44']);
+    // Published before the Agent moved to another owner.
+    await selectAgent('C');
+    expect(titles()).toEqual(['43']);
+    mocks.listArtifactApps.mockImplementation(async () => ({ apps: [] }));
+    await act(async () => container.querySelector('.cc-apps-refresh').click());
+    expect(titles()).toEqual([]);
+  });
+
+  test.each([false, true])('includes my directory without an owned Agent (friends present=%s)', async hasFriend => {
+    const friend = { uid: 43, display_name: '开发者', relation: 'friend', owner_id: 8 };
+    mocks.getMyBots.mockResolvedValue({ bots: hasFriend ? [friend] : [] });
+    const original = mocks.listArtifactApps.getMockImplementation();
+    mocks.listArtifactApps.mockImplementation(async uid => uid !== '7' ? original(uid) : { apps: [{
+      agent: '7', id: 'mine', can_manage: true, visibility: 'private', url: 'https://artifact.catsco.cc/mine/',
+    }] });
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('7', { signal: expect.any(AbortSignal) });
+    expect(titles()).toEqual(hasFriend ? ['好友应用', 'mine'] : ['mine']);
+    expect(container.textContent).toContain('我创建的');
+    await act(async () => container.querySelector('.cc-apps-scope button:last-child').click());
+    expect(titles()).toEqual(['mine']);
+    if (hasFriend) {
+      await selectAgent('开发者');
+      expect(titles()).toEqual([]);
+    }
+  });
+
+  test('a fresh overlapping result survives removal of another directory’s cached copy', async () => {
+    const card = { agent: '43', id: 'board', title: '旧看板', url: 'https://artifact.catsco.cc/board/' };
+    mocks.listArtifactApps.mockImplementation(async uid => ({ apps: uid === '42' ? [card] : [] }));
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    expect(titles()).toEqual(['旧看板']);
+    let deny;
+    mocks.listArtifactApps.mockImplementation(uid => uid === '42'
+      ? new Promise((_, reject) => { deny = reject; })
+      : Promise.resolve({ apps: [{ ...card, title: '新看板' }] }));
+    await act(async () => container.querySelector('.cc-apps-refresh').click());
+    expect(titles()).toEqual(['新看板']);
+    await act(async () => deny({ status: 403 }));
+    expect(titles()).toEqual(['新看板']);
+  });
+
+  test('retains cached results on broken 200 responses but respects valid empty lists', async () => {
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    const cards = titles();
+    const refresh = () => act(async () => container.querySelector('.cc-apps-refresh').click());
+    mocks.getMyBots.mockResolvedValueOnce({});
+    await refresh();
+    expect(titles()).toEqual(cards);
+    expect(container.querySelector('.cc-apps-refresh-notice')).toBeTruthy();
+    mocks.listArtifactApps.mockResolvedValue({});
+    await refresh();
+    expect(titles()).toEqual(cards);
+    expect(container.querySelector('.cc-apps-refresh-notice')).toBeTruthy();
+    mocks.listArtifactApps.mockResolvedValue({ apps: [] });
+    await refresh();
+    expect(titles()).toEqual([]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  test('the roster retries transient errors and keeps cached cards in place on failure', async () => {
+    vi.useFakeTimers();
+    const header = document.createElement('div');
+    const viewStateRef = { current: null };
+    const render = () => root.render(<AppsView user={{ uid: 7 }} embedded headerControlsContainer={header} viewStateRef={viewStateRef} />);
+    await act(async () => render());
+    await act(async () => root.render(null));
+    mocks.getMyBots.mockRejectedValueOnce({ status: 503 }).mockRejectedValueOnce({ status: 503 });
+    await act(async () => render());
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(mocks.getMyBots).toHaveBeenCalledTimes(3);
+    expect(titles()).toHaveLength(2);
+    expect(container.querySelector('.cc-apps-state.is-error')).toBeNull();
+    expect(header.querySelector('[role="alert"]').textContent).toContain('已保留上次结果');
+    await act(async () => header.querySelector('[role="alert"] button').click());
+    expect(mocks.getMyBots).toHaveBeenCalledTimes(4);
+    expect(header.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  test.each([400, 404])('clears denied cards when agent_forbidden is returned with status %s', async status => {
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    mocks.listArtifactApps.mockRejectedValue({ status, data: { error: 'agent_forbidden' } });
+    await act(async () => container.querySelector('.cc-apps-refresh').click());
+    expect(titles()).toEqual([]);
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
+  });
+
+  test('retries a transient failure through a sibling window without changing publisher attribution', async () => {
+    vi.useFakeTimers();
+    mocks.getMyBots.mockResolvedValue({ bots: Array.from({ length: 5 }, (_, n) => ({
+      uid: 41 + n, relation: 'friend', owner_id: 8, display_name: 'Agent ' + n,
+    })) });
+    mocks.listArtifactApps.mockResolvedValueOnce({ apps: [] })
+      .mockRejectedValueOnce({ status: 502 })
+      .mockResolvedValueOnce({ apps: [{ agent: '45', id: 'five', url: 'https://artifact.catsco.cc/five/' }] });
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(mocks.listArtifactApps.mock.calls.map(([id]) => id)).toEqual(['7', '41', '42']);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await selectAgent('Agent 4');
+    expect(titles()).toEqual(['five']);
+  });
+
+  test('a forbidden window does not suppress other accessible Agents with the same owner', async () => {
+    mocks.getMyBots.mockResolvedValue({ bots: [
+      { uid: 42, relation: 'friend', owner_id: 8, display_name: 'A' },
+      { uid: 43, relation: 'friend', owner_id: 8, display_name: 'B' },
+    ] });
+    mocks.listArtifactApps.mockResolvedValueOnce({ apps: [] }).mockRejectedValueOnce({ status: 403 });
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    expect(mocks.listArtifactApps.mock.calls.map(([id]) => id)).toEqual(['7', '42', '43']);
+    expect(titles()).toEqual(['好友应用']);
+    expect(container.querySelector('[role="alert"]').textContent).toContain('1 个助手');
+  });
+
+  test('only uses an authenticated publisher query for a friend with unavailable ownership', async () => {
+    vi.useFakeTimers();
+    mocks.getMyBots.mockResolvedValue({ bots: [{ uid: 43, relation: 'friend' }] });
+    mocks.listArtifactApps.mockResolvedValueOnce({ apps: [] })
+      .mockRejectedValueOnce({ status: 503, data: { error: 'artifact_management_unavailable' } });
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(mocks.listArtifactApps).toHaveBeenLastCalledWith('43', { agentCatalog: true, signal: expect.any(AbortSignal) });
+    expect(titles()).toEqual(['好友应用']);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  test('keeps partial failures in the toolbar, even with empty favorites, and retries only missing cards', async () => {
+    vi.useFakeTimers();
+    const header = document.createElement('div');
+    const original = mocks.listArtifactApps.getMockImplementation();
+    const bots = Array.from({ length: 6 }, (_, n) => ({ uid: 42 + n, relation: n ? 'friend' : 'owner', owner_id: n ? 100 + n : 7 }));
+    mocks.getMyBots.mockResolvedValue({ bots });
+    mocks.listArtifactApps.mockImplementation(async uid => {
+      if (uid === '42') return original(uid);
+      throw Object.assign(new Error('temporary'), { status: 503 });
+    });
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} embedded headerControlsContainer={header} />));
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(titles()).toEqual(['Saturday 演示应用']);
+    expect(header.firstElementChild.textContent).toContain('5 个助手未刷新');
+    expect(container.querySelector('.cc-apps-state.is-error')).toBeNull();
+    expect(mocks.listArtifactApps).toHaveBeenCalledTimes(11);
+    await act(async () => header.querySelector('button[aria-pressed]').click());
+    expect(container.textContent).toContain('还没有收藏');
+    expect(header.querySelector('[role="alert"]')).toBeTruthy();
+    mocks.listArtifactApps.mockImplementation(original);
+    await act(async () => header.querySelector('[role="alert"] button').click());
+    expect(header.querySelector('[role="alert"]')).toBeNull();
+    expect(mocks.listArtifactApps.mock.calls.slice(11).map(([uid]) => uid).sort()).toEqual(['43', '44', '45', '46', '47']);
+    expect(header.querySelector('[aria-pressed="true"]')).toBeTruthy();
+  });
+
+  test('limits concurrent reads and shares the Retry-After pause with queued requests', async () => {
+    vi.useFakeTimers();
+    const bots = Array.from({ length: 12 }, (_, n) => ({ uid: 41 + n, relation: n ? 'friend' : 'owner' }));
+    mocks.getMyBots.mockResolvedValue({ bots });
+    const pending = [];
+    mocks.listArtifactApps.mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    expect(pending).toHaveLength(4);
+    const [first, ...others] = pending;
+    mocks.listArtifactApps.mockResolvedValue({ apps: [] });
+    await act(async () => first(Promise.reject({ status: 429, retryAfter: '2', data: { retry_after_seconds: 1 } })));
+    await act(async () => others.forEach(resolve => resolve({ apps: [] })));
+    await act(async () => vi.advanceTimersByTimeAsync(1999));
+    expect(mocks.listArtifactApps).toHaveBeenCalledTimes(4);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(mocks.listArtifactApps).toHaveBeenCalledTimes(13);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  test('does not fire the rest of the queue during an extended rate limit', async () => {
+    mocks.getMyBots.mockResolvedValue({ bots: Array.from({ length: 12 }, (_, n) => ({ uid: 41 + n, relation: 'friend' })) });
+    mocks.listArtifactApps.mockRejectedValue({ status: 429, retryAfter: '30' });
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    expect(mocks.listArtifactApps).toHaveBeenCalledTimes(4);
+    expect(container.querySelector('[role="alert"] button')).toBeTruthy();
+  });
+
+  test('aborts in-flight requests and pending retries on account change', async () => {
+    vi.useFakeTimers();
+    mocks.listArtifactApps.mockRejectedValueOnce({ code: 'REQUEST_TIMEOUT' })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    const signals = mocks.listArtifactApps.mock.calls.map(([, options]) => options.signal);
+    mocks.getMyBots.mockResolvedValue({ bots: [] });
+    mocks.listArtifactApps.mockResolvedValue({ apps: [] });
+    await act(async () => root.render(<AppsView user={{ uid: 8 }} />));
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    expect(mocks.listArtifactApps.mock.calls.map(([id]) => id).sort()).toEqual(['42', '43', '8']);
+    expect(titles()).toEqual([]);
   });
 
   test('delays the loading motion for slow initial loading and replaces it with real cards', async () => {
@@ -118,7 +329,7 @@ describe('AppsView', () => {
 
     await act(async () => finishes['43']({ apps: [{ id: 'first', title: '先到的应用', url: 'https://artifact.catsco.cc/first/' }] }));
     expect(titles()).toEqual(['先到的应用']);
-    expect(container.textContent).toContain('已加载 1 个 Agent，正在读取 1 个');
+    expect(container.textContent).toContain('已加载 1 个目录，正在读取 1 个');
 
     await act(async () => {
       finishes['42']({ apps: [{ id: 'second', title: '后到的应用', url: 'https://artifact.catsco.cc/second/' }] });
@@ -243,8 +454,8 @@ describe('AppsView', () => {
     expect(container.querySelector('.cc-agent-card')).toBeNull();
     expect(titles()).toEqual(['好友应用', 'Saturday 演示应用']);
     expect(container.querySelector('[aria-label="选择 Agent"]').textContent).toBe('全部 Agent');
-    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42', { agentWindow: true });
-    expect(mocks.listArtifactApps).toHaveBeenCalledWith('43', { agentWindow: true });
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42', { agentWindow: true, signal: expect.any(AbortSignal) });
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('43', { agentWindow: true, signal: expect.any(AbortSignal) });
     expect(mocks.listArtifactApps.mock.calls.map(([uid]) => uid)).not.toContain('99');
     expect(container.querySelector('.cc-app-card-heading-copy > span').textContent).toBe('开发者');
   });
@@ -332,15 +543,57 @@ describe('AppsView', () => {
     expect(container.querySelector('button[aria-label^="已复制 Saturday 演示应用"]')).not.toBeNull();
   });
 
-  test('surfaces a copy failure with the address so the user can copy it manually', async () => {
+  test('keeps manual copy and retry on the original card without reloading the catalogue', async () => {
     const writeText = vi.fn().mockRejectedValue(new Error('clipboard denied'));
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
 
     await act(async () => { root.render(<AppsView user={{ uid: 7 }} />); });
-    await act(async () => { container.querySelector('button[aria-label^="复制 Saturday 演示应用"]').click(); });
-
-    expect(container.textContent).toContain('https://artifact.catsco.cc/saturday-demo/');
+    const trigger = container.querySelector('button[aria-label^="复制 Saturday 演示应用"]');
+    const card = trigger.closest('article');
+    await act(async () => trigger.click());
+    const url = card.querySelector('input[readonly]');
+    expect(url.value).toBe('https://artifact.catsco.cc/saturday-demo/');
+    expect(document.activeElement).toBe(url);
+    expect(url.selectionEnd - url.selectionStart).toBe(url.value.length);
+    expect(container.querySelector('.cc-apps-state.is-error')).toBeNull();
     expect(container.querySelector('button[aria-label^="已复制"]')).toBeNull();
+    writeText.mockResolvedValueOnce(undefined);
+    await act(async () => [...card.querySelectorAll('button')].find(b => b.textContent === '重试复制').click());
+    expect(writeText.mock.calls).toEqual([[url.value], [url.value]]);
+    expect(card.querySelector('input[readonly]')).toBeNull();
+    expect(trigger.getAttribute('aria-label')).toContain('已复制');
+    expect(document.activeElement).toBe(trigger);
+    expect(mocks.getMyBots).toHaveBeenCalledTimes(1);
+    expect(mocks.listArtifactApps).toHaveBeenCalledTimes(2);
+  });
+
+  test('does not steal focus when the clipboard rejects after leaving a card', async () => {
+    let rejectCopy;
+    const writeText = vi.fn(() => new Promise((_, reject) => { rejectCopy = reject; }));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    const trigger = container.querySelector('button[aria-label^="复制 好友应用"]');
+    const other = container.querySelector('button[aria-label^="复制 Saturday 演示应用"]');
+    await act(async () => { trigger.focus(); trigger.click(); other.focus(); });
+    await act(async () => rejectCopy(new Error('denied')));
+    expect(document.activeElement).toBe(other);
+    expect(container.querySelector('.cc-app-card-share')).toBeNull();
+  });
+
+  test('returns focus to share on Escape and ignores a late clipboard rejection after closing', async () => {
+    let rejectRetry;
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('denied'))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} />));
+    const trigger = container.querySelector('button[aria-label^="复制 好友应用"]');
+    await act(async () => trigger.click());
+    const retry = [...container.querySelectorAll('button')].find(b => b.textContent === '重试复制');
+    await act(async () => { retry.focus(); retry.click(); });
+    await act(async () => retry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await act(async () => rejectRetry(new Error('denied')));
+    expect(document.activeElement).toBe(trigger);
+    expect(container.querySelector('.cc-app-card-share')).toBeNull();
   });
 
   test('saves shared metadata, uploads an icon and updates the card without launching the app', async () => {
@@ -421,7 +674,7 @@ describe('AppsView', () => {
 
     await selectAgent('中国传统文化分析顾问');
 
-    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42', { agentWindow: true });
+    expect(mocks.listArtifactApps).toHaveBeenCalledWith('42', { agentWindow: true, signal: expect.any(AbortSignal) });
     expect(titles()).toEqual(['Saturday 演示应用']);
 
     await act(async () => {
@@ -603,10 +856,11 @@ describe('AppsView', () => {
     mocks.getMyBots.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
     await act(async () => { root.render(<AppsView user={{ uid: 7 }} />); });
     mocks.getMyBots.mockResolvedValue({ bots: [] });
+    mocks.listArtifactApps.mockResolvedValue({ apps: [] });
     await act(async () => { root.render(<AppsView user={{ uid: 8 }} />); });
     await act(async () => { resolveOld({ bots: [{ uid: 42, relation: 'owner' }] }); });
     expect(titles()).toEqual([]);
-    expect(mocks.listArtifactApps).not.toHaveBeenCalled();
+    expect(mocks.listArtifactApps.mock.calls.map(([id]) => id)).toEqual(['8']);
   });
 
   test('keeps the latest app selection when an older launch finishes later', async () => {
@@ -641,6 +895,23 @@ describe('AppsView', () => {
     } finally {
       openWindow.mockRestore();
     }
+  });
+
+  test('starts new searches and filters at the top, without resetting scroll on refresh', async () => {
+    const viewStateRef = { current: null };
+    await act(async () => root.render(<AppsView user={{ uid: 7 }} viewStateRef={viewStateRef} />));
+    const list = container.querySelector('.cc-apps-page');
+    const scroll = () => { list.scrollTop = 900; Simulate.scroll(list); };
+    await act(async () => scroll());
+    await act(async () => container.querySelector('.cc-apps-refresh').click());
+    expect(list.scrollTop).toBe(900);
+    await act(async () => container.querySelector('button[aria-label="搜索应用"]').click());
+    await act(async () => Simulate.change(container.querySelector('[aria-label="搜索应用"]'), { target: { value: '应用' } }));
+    expect(list.scrollTop).toBe(0);
+    await act(async () => scroll());
+    await selectAgent('开发者');
+    expect(list.scrollTop).toBe(0);
+    expect(viewStateRef.current.scrollTop).toBe(0);
   });
 
   test('restores cached cards, filters and the list scroll while refreshing in the background', async () => {

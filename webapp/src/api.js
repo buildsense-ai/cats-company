@@ -1256,7 +1256,9 @@ export const api = {
       });
       if (!response.ok) throw new Error('artifact_gateway_unavailable');
       const result = await response.json();
-      return { ...result, apps: (result.apps || []).map((app) => ({ ...app, can_manage: false })) };
+      // The development gateway filters by publisher, even for an owner window.
+      return { ...result, ...(options.agentWindow ? { agentScoped: true } : {}),
+        apps: (result.apps || []).map((app) => ({ ...app, can_manage: false })) };
     };
     // Explicit local compatibility mode while the management backend is being
     // rolled out. Production always uses the authenticated platform catalog.
@@ -1275,7 +1277,7 @@ export const api = {
     } catch (error) {
       // Older development backends can still browse the public catalog. Never
       // infer management rights or bypass an authentication/permission failure.
-      if (!import.meta.env.DEV || ![404, 405, 501].includes(error.status)) throw error;
+      if (!import.meta.env.DEV || error.data?.error === 'agent_forbidden' || ![404, 405, 501].includes(error.status)) throw error;
       return publicCatalog();
     }
   },

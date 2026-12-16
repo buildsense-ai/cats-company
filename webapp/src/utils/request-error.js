@@ -13,6 +13,15 @@ export const REQUEST_ERROR_CODE = Object.freeze({
   TIMEOUT: 'REQUEST_TIMEOUT',
 });
 
+// The platform sends seconds in the body. Proxies may also supply a date or
+// a number of seconds in Retry-After. Respect the longer of the two hints.
+export function retryAfterMs(error) {
+  const seconds = Number(error?.data?.retry_after_seconds);
+  const header = error?.retryAfter;
+  const headerMs = Number.isFinite(Number(header)) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  return Math.max(seconds > 0 ? seconds * 1000 : 0, headerMs > 0 ? headerMs : 0);
+}
+
 export async function fetchWithRequestError(url, options = {}) {
   const { signal, timeoutMs = 0, ...fetchOptions } = options;
   const controller = new AbortController();

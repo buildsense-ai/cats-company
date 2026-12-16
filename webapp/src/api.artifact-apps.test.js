@@ -103,13 +103,21 @@ describe('shared app list transport', () => {
     expect(options.signal).toBeDefined();
   });
 
-  test('does not fall back when the backend denies access', async () => {
+  test('marks a public development Agent window as publisher-only for the Applications page', async () => {
     vi.stubEnv('DEV', true);
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403, json: async () => ({ error: 'forbidden' }) });
+    vi.stubEnv('VITE_ARTIFACT_APPS_CATALOG', 'public');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [] }) }));
+    const { api } = await import('./api');
+    await expect(api.listArtifactApps('42', { agentWindow: true })).resolves.toEqual({ apps: [], agentScoped: true });
+  });
+
+  test.each([403, 404])('does not fall back when the backend denies access (%s)', async status => {
+    vi.stubEnv('DEV', true);
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status, json: async () => ({ error: 'agent_forbidden' }) });
     vi.stubGlobal('fetch', fetchMock);
     const { api, setToken } = await import('./api');
     setToken('test-token');
-    await expect(api.listArtifactApps(42)).rejects.toMatchObject({ status: 403 });
+    await expect(api.listArtifactApps(42, { agentWindow: true })).rejects.toMatchObject({ status });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
