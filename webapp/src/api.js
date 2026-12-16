@@ -505,6 +505,7 @@ async function uploadRawFile(path, file, { authToken = '' } = {}) {
     try {
       return await readUploadResponse(response, path);
     } catch (error) {
+      if (response.status === 429) error.retryAfter = response.headers?.get?.('Retry-After');
       const canRetry = incompleteRetries === 0
         && error?.code === UPLOAD_INCOMPLETE_CODE
         && error?.retryable === true;

@@ -184,6 +184,7 @@ export default function CloudArtifactsPanel({
   onApplicationOpened,
   onApplicationClosed,
   annotationCapture,
+  canLeaveApp,
   onAnnotationSubmit,
   onAnnotationScreenshot,
   onAnnotationCancel,
@@ -293,6 +294,13 @@ export default function CloudArtifactsPanel({
   // The live frame element, read at load time instead of from the event object.
   const gatewayFrameElementRef = useRef(null);
   const gatewayLoadedFrameRef = useRef(null);
+  const frameChangeRef = useRef(onGatewayFrameChange);
+  frameChangeRef.current = onGatewayFrameChange;
+  const beforeLeavingApp = useCallback(async (leave) => {
+    const allowed = canLeaveApp?.(topicId) ?? true;
+    if (allowed === true || await allowed) return leave();
+  }, [canLeaveApp, topicId]);
+  const closePanel = useCallback(() => beforeLeavingApp(onClose), [beforeLeavingApp, onClose]);
   useLayoutEffect(() => {
     if (!gatewaySidebarOpenSampler || !isActive || tab !== 'gateway') return undefined;
     const sample = () => {
@@ -351,7 +359,33 @@ export default function CloudArtifactsPanel({
   const handoffFrameLoaded = (frame) => {
     gatewayLoadedFrameRef.current = frame;
     beginFrameHandoff(frame);
+    reportLoadedFrame(frame);
   };
+  function reportLoadedFrame(frame) {
+    const preview = gatewayPreviewRef.current;
+    if (!preview || preview.bindingSignal?.aborted || frame !== gatewayFrameElementRef.current) return;
+    frameChangeRef.current?.({
+      frame, url: preview.viewerURL || preview.url, artifact: preview.artifact,
+      signal: preview.bindingSignal, openBinding: preview.openBinding,
+      annotationApp: { appId: preview.id, title: preview.title || preview.id },
+    });
+  }
+  // Parked frames do not fire load again. Reconnect the selected task to
+  // its original open after the parent has reset the previous task's host.
+  const hasFrameHost = Boolean(onGatewayFrameChange);
+  useEffect(() => {
+    if (!hasFrameHost) {
+      setGatewayAnnotationMode('off');
+      return;
+    }
+    const frame = gatewayLoadedFrameRef.current;
+    if (!frame) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled && frame.isConnected) reportLoadedFrame(frame);
+    });
+    return () => { cancelled = true; };
+  }, [hasFrameHost]);
   // A new command uses the resident document; its hello still waits for load.
   useEffect(() => {
     const frame = gatewayFrameElementRef.current;
@@ -428,6 +462,12 @@ export default function CloudArtifactsPanel({
     setError('');
     onApplicationClosed?.();
   };
+
+  // The cloud picker can change the controlled tab without using selectTab.
+  // Once approved, retire the binding along with the unmounted iframe.
+  useEffect(() => {
+    if (tab !== 'gateway' && gatewayPreviewRef.current) returnToGatewayList();
+  }, [tab]);
 
   const focusHeaderNavigation = () => {
     window.requestAnimationFrame(() => {
@@ -667,6 +707,7 @@ export default function CloudArtifactsPanel({
     // record, so an application opened from the list was remembered nowhere and
     // vanished on the next switch. Reporting it here makes both paths equal.
     onApplicationOpened?.({
+      agentUid,
       id: String(app.id || ''),
       url: String(app.url || ''),
       title: String(app.title || ''),
@@ -723,8 +764,6 @@ export default function CloudArtifactsPanel({
   // bumped the open sequence — which cancelled the application launch that had
   // just started and left the panel on the catalogue. The latest callback is
   // read through a ref so the effect can run exactly once.
-  const frameChangeRef = useRef(onGatewayFrameChange);
-  frameChangeRef.current = onGatewayFrameChange;
   useEffect(() => () => {
     retireGatewayOpen();
     frameChangeRef.current?.(null);
@@ -908,11 +947,11 @@ export default function CloudArtifactsPanel({
         return;
       }
       // A nested confirmation owns Escape and must not close its parent panel.
-      if (!confirmTag && !confirmArtifact) onClose();
+      if (!confirmTag && !confirmArtifact) closePanel();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isActive, closeToolbarMenu, confirmArtifact, confirmTag, onClose, annotationCapture, gatewayAnnotationMode, onAnnotationCancel, onGatewayAnnotationMode]);
+  }, [isActive, closeToolbarMenu, confirmArtifact, confirmTag, closePanel, annotationCapture, gatewayAnnotationMode, onAnnotationCancel, onGatewayAnnotationMode]);
 
   const copyURL = async (artifact) => {
     try {
@@ -1224,7 +1263,7 @@ export default function CloudArtifactsPanel({
         aria-busy={retryPending}
         onClick={() => {
           if (retryPending) return;
-          if (tab === 'gateway' && gatewayPreview) void handleRefresh({ retry: true });
+          if (tab === 'gateway' && gatewayPreview) void beforeLeavingApp(() => handleRefresh({ retry: true }));
           else void loadContent({ ...failedFilePageRef.current, retry: true });
         }}
       >
@@ -1340,7 +1379,7 @@ export default function CloudArtifactsPanel({
         className="v3-file-preview-backdrop"
         type="button"
         aria-label="关闭云文件"
-        onClick={onClose}
+        onClick={closePanel}
       />
       <section className="v3-file-preview-panel cloud-artifacts-panel" aria-label="云文件"
         onClickCapture={isActive ? (event) => trackBetaOpsClick(event, 'artifact') : undefined}>
@@ -1348,7 +1387,7 @@ export default function CloudArtifactsPanel({
           className="v3-file-preview-drag-handle"
           type="button"
           aria-label="关闭云文件"
-          onClick={onClose}
+          onClick={closePanel}
         />
         <header ref={headerRef} className="cloud-artifacts-header">
           {showSectionTabs ? (
@@ -1362,10 +1401,10 @@ export default function CloudArtifactsPanel({
             <div className="cloud-artifacts-gateway-heading">
               {backLabel && (
                 <button type="button" className="v3-tool" aria-label={backLabel} title={backLabel}
-                  onClick={isGatewayPreviewOpen ? () => {
+                  onClick={isGatewayPreviewOpen ? () => beforeLeavingApp(() => {
                     returnToGatewayList();
                     focusHeaderNavigation();
-                  } : () => selectTab(tab === 'deleted' ? 'active' : legacyReturnTab)}>
+                  }) : () => selectTab(tab === 'deleted' ? 'active' : legacyReturnTab)}>
                   <ArrowLeft size={16} aria-hidden="true" />
                 </button>
               )}
@@ -1457,7 +1496,7 @@ export default function CloudArtifactsPanel({
               </details>
             )}
             {isGatewayPreviewOpen && (
-              <button type="button" className="v3-tool cloud-artifacts-desktop-action" onClick={handleRefresh}
+              <button type="button" className="v3-tool cloud-artifacts-desktop-action" onClick={() => beforeLeavingApp(handleRefresh)}
                 disabled={gatewayRefreshing} aria-busy={gatewayRefreshing} aria-label="刷新应用" title="刷新应用">
                 <RefreshCw size={16} aria-hidden="true" className={gatewayRefreshing ? 'is-spinning' : ''} />
               </button>
@@ -1495,7 +1534,7 @@ export default function CloudArtifactsPanel({
                     <>
                       <button type="button" disabled={gatewayRefreshing} onClick={() => {
                         closeToolbarMenu(true);
-                        void handleRefresh();
+                        void beforeLeavingApp(handleRefresh);
                       }}><RefreshCw size={16} aria-hidden="true" />刷新应用</button>
                       <button type="button" aria-label={`在新页面打开 ${gatewayTitle}`} onClick={() => {
                         closeToolbarMenu(true);
@@ -1512,7 +1551,7 @@ export default function CloudArtifactsPanel({
                 </div>
               </details>
             )}
-            <button type="button" className="v3-tool" onClick={onClose} aria-label="关闭侧栏" title="关闭侧栏">
+            <button type="button" className="v3-tool" onClick={closePanel} aria-label="关闭侧栏" title="关闭侧栏">
               <X size={16} aria-hidden="true" />
             </button>
           </div>
@@ -1645,6 +1684,8 @@ export default function CloudArtifactsPanel({
                 <GatewayAnnotationPopover
                   key={annotationCapture.captureKey}
                   capture={annotationCapture}
+                  draftLabel={annotationCapture.savedEvidence ? '保存修改' : '添加批注'}
+                  savedEvidence={annotationCapture.savedEvidence}
                   onSubmit={onAnnotationSubmit}
                   onScreenshot={onAnnotationScreenshot}
                   onCancel={onAnnotationCancel}
@@ -1670,19 +1711,7 @@ export default function CloudArtifactsPanel({
                 // single-use code valid for the whole session.
                 src={gatewayPreview.viewerURL || gatewayPreview.url}
                 title={gatewayPreview.title || gatewayPreview.id}
-                onLoad={(event) => {
-                  handoffFrameLoaded(event?.currentTarget || gatewayFrameElementRef.current);
-                  onGatewayFrameChange?.({
-                  frame: event?.currentTarget || gatewayFrameElementRef.current,
-                  url: gatewayPreview.viewerURL || gatewayPreview.url,
-                  artifact: gatewayPreview.artifact,
-                  signal: gatewayPreview.bindingSignal,
-                  openBinding: gatewayPreview.openBinding,
-                  annotationApp: {
-                    appId: gatewayPreview.id,
-                    title: gatewayPreview.title || gatewayPreview.id,
-                  },
-                }); }}
+                onLoad={event => handoffFrameLoaded(event.currentTarget)}
                 sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads"
                 referrerPolicy="no-referrer"
                 style={{ flex: 1, width: '100%', border: 0, background: '#fff' }}
@@ -1827,7 +1856,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
   const [screenshotState, setScreenshotState] = useState(() => savedEvidence
     ? savedEvidence.capture ? 'ready' : 'skipped' : 'capturing');
   const [screenshotError, setScreenshotError] = useState('');
-  const [showScreenshots, setShowScreenshots] = useState(Boolean(review && savedEvidence?.capture));
+  const [showScreenshots, setShowScreenshots] = useState(Boolean(savedEvidence?.capture));
   const [includeViewport, setIncludeViewport] = useState(() =>
     Boolean(review && savedEvidence?.capture?.screenshots.some(image => image.role === 'full')));
   const [textOnly, setTextOnly] = useState(Boolean(savedEvidence && !savedEvidence.capture));
@@ -1852,7 +1881,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
       if (!activeRef.current || generation !== screenshotGenerationRef.current) return;
       if (blank) {
         setScreenshotState('failed');
-        setScreenshotError('选区截图是空白的。请重新截图，或仅发送评论和定位。');
+        setScreenshotError('选区截图看起来是空白的。请重新截图，或只保留评论和定位。');
         return;
       }
       const maskedOnly = result.warnings?.length > 0
@@ -1992,7 +2021,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
       {review && !textOnly && screenshot?.screenshots.some(image => image.role === 'full') &&
         <label><input type="checkbox" checked={includeViewport} disabled={pending}
           onChange={event => setIncludeViewport(event.currentTarget.checked)} />额外附上整个应用视口</label>}
-      {(!savedEvidence || (review && savedEvidence.capture)) && !capture.invalidated && <label><input type="checkbox" checked={textOnly} disabled={pending}
+      {(!savedEvidence || savedEvidence.capture) && !capture.invalidated && <label><input type="checkbox" checked={textOnly} disabled={pending}
         onChange={event => {
           if (savedEvidence) {
             setTextOnly(event.currentTarget.checked);
@@ -2004,7 +2033,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
           } else void captureScreenshot();
         }} />仅发送评论和定位，不含截图</label>}
       {screenshot?.warnings?.length > 0 && <p role="status">{screenshot.warnings.join('；')}</p>}
-      {!review && <p>{destination}</p>}
+      {!review && !draftLabel && <p>{destination}</p>}
     </div>
     {review && <small>{destination}</small>}
     {commentLength >= 1800 && <p className={`file-annotation-countdown${commentLength > 2000 ? ' is-error' : ''}`}>
@@ -2033,9 +2062,9 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
         disabled={pending} onChange={change} />
       {evidence}
       <div className="file-annotation-composer-tools">
-        {draftLabel && screenshotState === 'capturing'
+        {review && draftLabel && screenshotState === 'capturing'
           ? <span className="file-annotation-capture-pending" role="status">正在生成截图…</span>
-          : (!draftLabel || review || screenshot?.warnings?.length > 0) && evidenceToggle}
+          : evidenceToggle}
         <div className="gateway-annotation-popover-actions file-annotation-popover-actions">
           <button type="button" className="file-annotation-cancel" aria-label="取消批注" onClick={onCancel}>取消</button>
           <button type="button" title={draftLabel ? undefined : destination} disabled={sendDisabled}

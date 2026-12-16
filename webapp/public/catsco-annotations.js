@@ -219,20 +219,101 @@
       && a.scrollY === b.scrollY && a.dpr === b.dpr;
   }
 
-  function screenshotPlan(doc, env, budget, depth) {
+  function frameViewportBox(frame, bounds) {
+    if (!frame.offsetWidth || !frame.offsetHeight) return bounds;
+    var sx = bounds.width / frame.offsetWidth, sy = bounds.height / frame.offsetHeight;
+    // clientWidth/Height include padding, but the embedded viewport only
+    // occupies the content box. Remove padding before applying CSS scaling.
+    var style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+    var left = parseFloat(style.paddingLeft) || 0, top = parseFloat(style.paddingTop) || 0;
+    var right = parseFloat(style.paddingRight) || 0, bottom = parseFloat(style.paddingBottom) || 0;
+    return { left: bounds.left + (frame.clientLeft + left) * sx, top: bounds.top + (frame.clientTop + top) * sy,
+      width: Math.max(0, frame.clientWidth - left - right) * sx,
+      height: Math.max(0, frame.clientHeight - top - bottom) * sy };
+  }
+
+  function intersectBoxes(a, b) {
+    var left = Math.max(a.left, b.left), top = Math.max(a.top, b.top);
+    var right = Math.min(a.right, b.right), bottom = Math.min(a.bottom, b.bottom);
+    return left < right && top < bottom ? { left, top, right, bottom } : null;
+  }
+
+  function visibleFrameBox(frame, style, box, viewport) {
+    var clip = intersectBoxes(viewport, { left: box.left, top: box.top,
+      right: box.left + box.width, bottom: box.top + box.height });
+    // A clipped-out frame still has a nonempty layout box. Skip it before
+    // accessing its document. Positioned descendants may escape a clip
+    // between themselves and their containing block.
+    var doc = frame.ownerDocument;
+    for (var node = frame; clip && node !== doc.body;) {
+      node = ['absolute', 'fixed'].includes(style.position) ? node.offsetParent : node.parentElement;
+      if (!node || node === doc.body || node === doc.documentElement) break;
+      style = doc.defaultView.getComputedStyle(node);
+      if (style.display === 'contents') continue;
+      var clipX = ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowX || style.overflow);
+      var clipY = ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowY || style.overflow);
+      if (!clipX && !clipY) continue;
+      // Use the transformed border box as a conservative outer bound.
+      var bounds = node.getBoundingClientRect();
+      clip = intersectBoxes(clip, { left: clipX ? bounds.left : clip.left, top: clipY ? bounds.top : clip.top,
+        right: clipX ? bounds.left + bounds.width : clip.right, bottom: clipY ? bounds.top + bounds.height : clip.bottom });
+    }
+    return clip;
+  }
+
+  function childBox(rect, box, view) {
+    return { left: (rect.left - box.left) * view.width / box.width, top: (rect.top - box.top) * view.height / box.height,
+      right: (rect.right - box.left) * view.width / box.width, bottom: (rect.bottom - box.top) * view.height / box.height };
+  }
+
+  function screenshotPlan(doc, env, budget, selection) {
+    // Discover selected frames breadth-first across documents. A large
+    // selected panel must not spend its siblings' slots on unrelated tiles.
+    var selected = [], remaining = [];
+    function visit(doc, env, depth, target, viewport) {
+      var candidates = [];
+      var plan = scanScreenshotDocument(doc, env, budget, depth, target, viewport, candidates);
+      for (var item of candidates.sort((a, b) => b.overlap - a.overlap)) {
+        (item.target ? selected : remaining).push(item);
+      }
+      return plan;
+    }
+    var root = visit(doc, env, 0, {
+      left: selection.x * env.width, top: selection.y * env.height,
+      right: selection.x * env.width + selection.width * env.width,
+      bottom: selection.y * env.height + selection.height * env.height,
+    }, { left: 0, top: 0, right: env.width, bottom: env.height });
+    while (selected.length || remaining.length) {
+      if (!budget.frames || (!budget.nodes && !selected.length)) { budget.warnings.add('embedded-content'); break; }
+      budget.frames--;
+      var candidate = selected.shift() || remaining.shift();
+      if (candidate.target) budget.selectedViews.push({
+        doc: candidate.doc, env: candidate.env, element: candidate.frame.element, bounds: candidate.frame.bounds,
+      });
+      candidate.frame.child = visit(candidate.doc, candidate.env, candidate.depth, candidate.target, candidate.viewport);
+    }
+    return root;
+  }
+
+  function scanScreenshotDocument(doc, env, budget, depth, selection, viewport, candidates) {
     var warnings = budget.warnings;
     var frames = [];
-    var nodes = Array.from(doc.querySelectorAll('*'));
-    // All visible documents and open shadow roots share a single node budget.
-    for (var i = 0; i < nodes.length; i++) {
-      if (nodes.length > budget.nodes) throw new Error('page-too-large');
-      if (nodes[i].shadowRoot) {
-        var children = nodes[i].shadowRoot.querySelectorAll('*');
-        if (nodes.length + children.length > budget.nodes) throw new Error('page-too-large');
-        Array.prototype.push.apply(nodes, children);
+    // Stop walking at the shared limit, without materializing a giant NodeList
+    // or rendering a partially inspected document. Selected frames go first.
+    var nodes = [], roots = [doc];
+    for (var root of roots) {
+      var walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      for (var element; (element = walker.nextNode());) {
+        if (!budget.nodes) {
+          if (!depth || selection) throw new Error('page-too-large');
+          warnings.add('embedded-content');
+          return null;
+        }
+        budget.nodes--;
+        nodes.push(element);
+        if (element.shadowRoot) roots.push(element.shadowRoot);
       }
     }
-    budget.nodes -= nodes.length;
     function external(value) {
       try {
         var url = new URL(value, doc.baseURI);
@@ -251,20 +332,27 @@
         var frameStyle = doc.defaultView.getComputedStyle(node);
         if (frameStyle.visibility === 'hidden' || frameStyle.opacity === '0') return;
         if (isSensitiveSubtreeRoot(node)) { warnings.add('sensitive-content-masked'); return; }
+        var box = frameViewportBox(node, bounds);
+        var clip = visibleFrameBox(node, frameStyle, box, viewport);
+        if (!clip) return;
+        if (depth >= 3 || budget.frames <= 0) { warnings.add('embedded-content'); return; }
         // contentDocument is null for foreign or sandbox-isolated documents.
         // Never fetch the frame URL or relax its sandbox to obtain a picture.
         var child;
         try { child = node.contentDocument; } catch (error) { child = null; }
         if (!child?.body || !child.defaultView || child.readyState === 'loading'
-          || (child.URL === 'about:blank' && !child.body.hasChildNodes()) || depth >= 3 || budget.frames <= 0) {
+          || (child.URL === 'about:blank' && !child.body.hasChildNodes())) {
           warnings.add('embedded-content'); return;
         }
         var view = screenshotEnvironment(child.defaultView);
         if (!view.width || !view.height || view.width > 16384 || view.height > 16384) {
           warnings.add('embedded-content'); return;
         }
-        budget.frames--;
-        frame.child = screenshotPlan(child, view, budget, depth + 1);
+        // Carry the visible portion into the child's own viewport coordinates.
+        var target = selection && intersectBoxes(selection, clip);
+        candidates.push({ frame: frame, doc: child, env: view, depth: depth + 1,
+          viewport: childBox(clip, box, view), target: target && childBox(target, box, view),
+          overlap: target ? (target.right - target.left) * (target.bottom - target.top) : 0 });
         return;
       }
       if (!visible) return;
@@ -294,6 +382,7 @@
         if (external(match.slice(4, -1).replace(/^['"]|['"]$/g, ''))) warnings.add('cross-origin-background');
       });
     });
+    // Frame order for painting is independent of capture priority.
     return { doc: doc, env: env, frames: frames };
   }
 
@@ -388,6 +477,19 @@
     return ['left', 'top', 'width', 'height'].every(key => Math.abs(rect[key] - bounds[key]) <= 1);
   }
 
+  function watchSelectedFrame(snapshot, signal, invalidate) {
+    var view = snapshot.doc.defaultView;
+    view.addEventListener('scroll', invalidate, { capture: true, signal });
+    view.addEventListener('pagehide', invalidate, { signal });
+    view.addEventListener('resize', function () {
+      // Chromium can report a resize while rendering a fractional-height
+      // iframe without changing its viewport or its position on the page.
+      if (!snapshot.element.isConnected || snapshot.element.contentDocument !== snapshot.doc
+        || !sameFrameBox(snapshot.element, snapshot.bounds)
+        || !sameEnvironment(snapshot.env, screenshotEnvironment(view))) invalidate();
+    }, { signal });
+  }
+
   function checkFramePlan(plan) {
     for (var frame of plan.frames) {
       var element = frame.element, child = frame.child;
@@ -400,6 +502,25 @@
     }
   }
 
+  // Replacing an iframe changes selectors such as iframe + .overlay and
+  // .panel:has(iframe). Keep the live stacking, clipping and placement of the affected
+  // ancestors and siblings. Batch reads before writes to avoid layout churn.
+  function restoreFrameContext(pairs) {
+    var keys = ['display', 'position', 'z-index', 'visibility', 'opacity', 'transform',
+      'top', 'right', 'bottom', 'left', 'width', 'height', 'overflow-x', 'overflow-y',
+      'background-color', 'background-image'];
+    var patches = [];
+    pairs.forEach(function (target, source) {
+      var before = source.ownerDocument.defaultView.getComputedStyle(source);
+      var after = target.ownerDocument.defaultView.getComputedStyle(target);
+      for (var key of keys) {
+        var value = before.getPropertyValue(key);
+        if (value && value !== after.getPropertyValue(key)) patches.push([target, key, value]);
+      }
+    });
+    for (var [node, name, value] of patches) node.style.setProperty(name, value, 'important');
+  }
+
   // html2canvas would reload the iframe src, losing the active tab, scroll
   // and dialogs. Omit frames from its clone and reinsert the frozen bitmaps
   // *in the clone*, so clipping, transforms and overlays still paint in order.
@@ -407,6 +528,7 @@
     if (!plan.frames.length) return;
     var body = clone.querySelector('body');
     var scroll = new Map();
+    var parents = new Map(), context = new Map();
     function kept(node) {
       if (node.nodeType !== 1) return node.nodeType === 3;
       return !['SCRIPT', 'STYLE', 'IFRAME', 'HTML2CANVASPSEUDOELEMENT'].includes(node.tagName)
@@ -425,11 +547,22 @@
           if (kept(previous)) index++;
         }
         var next = Array.from(parent.childNodes).filter(kept)[index];
+        parents.set(source.parentElement, parent);
         if (source.parentElement.scrollTop || source.parentElement.scrollLeft) scroll.set(parent, source.parentElement);
         if (source === frame.element) return { parent: parent, next: next || null };
         if (!next || next.tagName !== source.tagName) throw new Error('capture-failed');
         parent = next;
       }
+    });
+    // Match before inserting canvases, when both sides exclude frames.
+    parents.forEach(function (parent, source) {
+      context.set(source, parent);
+      var siblings = Array.from(source.children).filter(kept);
+      var copies = Array.from(parent.children).filter(kept);
+      siblings.forEach(function (sibling, i) {
+        var copy = copies[i];
+        if (copy && copy.tagName === sibling.tagName && copy.id === sibling.id) context.set(sibling, copy);
+      });
     });
     plan.frames.forEach(function (frame, i) {
       var canvas = frame.bitmap || body.ownerDocument.createElement('canvas');
@@ -441,6 +574,7 @@
       if (!frame.bitmap) canvas.style.setProperty('visibility', 'hidden', 'important');
       slots[i].parent.insertBefore(canvas, slots[i].next);
     });
+    restoreFrameContext(context);
     scroll.forEach(function (source, target) {
       target.scrollTop = source.scrollTop;
       target.scrollLeft = source.scrollLeft;
@@ -1171,6 +1305,7 @@
         showSelectionRect(target.rect);
       }
       cancelScreenshot('selection-changed');
+      state.screenshotSelection?.frameListeners?.abort();
       state.screenshotSelection = {
         id: selection.id, target: selection.target, page: page, environment: screenshotEnvironment(),
         epoch: state.documentEpoch, session: state.session, request: state.connectRequestId,
@@ -1257,6 +1392,7 @@
 
     function invalidateScreenshot() {
       state.documentEpoch++;
+      state.screenshotSelection?.frameListeners?.abort();
       state.screenshotSelection = null;
       cancelScreenshot('stale-document');
     }
@@ -1308,9 +1444,20 @@
       if (!current()) { cancelScreenshot('stale-document'); return; }
       if (!rect || !Number.isFinite(env.width) || !Number.isFinite(env.height) || env.width < 1 || env.height < 1
         || env.width > 16384 || env.height > 16384) { fail('bad-geometry'); return; }
-      var plan, budget = { nodes: 10000, frames: 8, warnings: new Set() };
-      try { plan = screenshotPlan(document, env, budget, 0); }
+      var plan, budget = { nodes: 10000, frames: 8, warnings: new Set(), selectedViews: [] };
+      try { plan = screenshotPlan(document, env, budget, rect); }
       catch (error) { fail(error.message === 'page-too-large' ? 'page-too-large' : 'capture-failed'); return; }
+      // Scroll events inside a child document never reach the outer window.
+      // A list can move without changing window.scrollY. Watch only frames
+      // under the selection until it is replaced or invalidated, even after
+      // capture while the host still shows the pending comment.
+      selected.frameListeners?.abort();
+      if (budget.selectedViews.length) {
+        selected.frameListeners = new AbortController();
+        for (var snapshot of budget.selectedViews) {
+          watchSelectedFrame(snapshot, selected.frameListeners.signal, onCaptureEnvironmentChanged);
+        }
+      }
       state.rendering = true;
       loadRenderer().then(function () {
         if (!current()) throw new Error('stale-document');
@@ -1502,10 +1649,7 @@
       var doc;
       try { doc = frame.contentDocument; } catch (error) { return null; }
       if (!doc?.defaultView || !doc.elementFromPoint || !frame.offsetWidth || !frame.offsetHeight) return null;
-      var box = frame.getBoundingClientRect();
-      var sx = box.width / frame.offsetWidth, sy = box.height / frame.offsetHeight;
-      var left = box.left + frame.clientLeft * sx, top = box.top + frame.clientTop * sy;
-      var width = frame.clientWidth * sx, height = frame.clientHeight * sy;
+      var { left, top, width, height } = frameViewportBox(frame, frame.getBoundingClientRect());
       if (x < left || y < top || x >= left + width || y >= top + height) return null;
       var env = screenshotEnvironment(doc.defaultView);
       var cx = (x - left) * env.width / width, cy = (y - top) * env.height / height;

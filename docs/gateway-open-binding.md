@@ -1,6 +1,6 @@
 # Gateway 标注：绑定原会话的打开实例
 
-本页是 UI/API/host 绑定说明。当前用户交互已改为[选区旁直接评论](gateway-inline-annotation.md)：刷新旁单按钮，评论直接提交；以下 composer draft 内容仅说明旧 saved draft 的兼容与隔离行为。
+本页说明 UI、API 和宿主页面的绑定。当前交互见[多选区批注草稿](gateway-inline-annotation.md)。用户可连续添加批注，在输入栏确认后逐条发送。下文持久化草稿的说明仅适用于历史数据。
 
 只覆盖 gateway-only 应用；旧平台 versioned artifact、task/runtime/context-ref 路径保持兼容，不重建 Agent session，不传 XiaoBa sessionKey，不直接调用 provider。
 

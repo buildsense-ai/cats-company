@@ -78,11 +78,16 @@ test('explicit text-only choice cancels capture and ignores late screenshot pixe
   expect(onSubmit.mock.calls[0].slice(1)).toEqual(['先发送文字', null]);
 });
 
-test.each([true, false])('blocks a white embedded crop and preserves the comment on retry (review=%s)', async review => {
+test.each([
+  { review: true, rgb: [255, 255, 255] },
+  { review: false, rgb: [253, 252, 253] },
+  { review: true, rgb: [29, 29, 36] },
+  { review: false, rgb: [29, 29, 36] },
+])('blocks an empty embedded crop and preserves the comment on retry (review=$review, rgb=$rgb)', async ({ review, rgb }) => {
   const decode = vi.fn().mockResolvedValue(undefined);
   const getImageData = vi.fn()
-    .mockReturnValueOnce({ data: new Uint8ClampedArray([255, 255, 255, 255]) })
-    .mockReturnValueOnce({ data: new Uint8ClampedArray([32, 45, 65, 255]) });
+    .mockReturnValueOnce({ data: new Uint8ClampedArray([...rgb, 255, ...rgb, 255]) })
+    .mockReturnValueOnce({ data: new Uint8ClampedArray([29, 29, 36, 255, 175, 178, 191, 255]) });
   const context = { getImageData, drawImage: vi.fn() };
   const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
   vi.stubGlobal('Image', class { decode = decode; naturalWidth = 120; naturalHeight = 64; });
@@ -102,6 +107,28 @@ test.each([true, false])('blocks a white embedded crop and preserves the comment
     expect(send.disabled).toBe(false);
     await act(async () => send.click());
     expect(onSubmit.mock.calls[0][2].screenshots).toEqual(review ? screenshots.slice(1) : screenshots);
+  } finally {
+    getContext.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each([
+  { warnings: ['embedded-frame'], pixels: [29, 29, 36, 255, 40, 40, 48, 255] },
+  { warnings: ['embedded-content'], pixels: [32, 45, 65, 255, 32, 45, 65, 255] },
+  { warnings: ['sensitive-content-masked'], pixels: [29, 29, 36, 255, 29, 29, 36, 255] },
+])('keeps low-contrast content, color swatches and unrelated masked screenshots ($warnings)', async ({ warnings, pixels }) => {
+  const screenshots = [{ role: 'crop', data_url: 'data:image/jpeg;base64,crop' }];
+  const context = { drawImage: vi.fn(), getImageData: () => ({ data: new Uint8ClampedArray(pixels) }) };
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
+  vi.stubGlobal('Image', class { async decode() {} naturalWidth = 2; naturalHeight = 1; });
+  try {
+    const { onSubmit } = await mountPopover(Promise.resolve({ screenshots, warnings }));
+    const dialog = document.querySelector('.gateway-annotation-popover');
+    const input = dialog.querySelector('textarea');
+    await act(async () => { input.value = '请检查配色'; Simulate.change(input); });
+    await act(async () => dialog.querySelector('.gateway-annotation-popover-actions button:last-child').click());
+    expect(onSubmit.mock.calls[0][2].screenshots).toEqual(screenshots);
   } finally {
     getContext.mockRestore();
     vi.unstubAllGlobals();

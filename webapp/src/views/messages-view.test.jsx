@@ -12642,19 +12642,21 @@ describe('MessagesView gateway annotation flow', () => {
   // posted by the host on frame load is captured (session_id + request_id);
   // ready echoes both, and the target arrives in the same session with the
   // capture page attached (matching B's four-gate target validation).
-  async function followupReady(frame, page = { path: '/board' }) {
-    const posted = [];
-    const contentWindow = frame.contentWindow;
-    const original = contentWindow.postMessage.bind(contentWindow);
-    contentWindow.postMessage = (data, targetOrigin) => {
-      posted.push(data);
-      return original(data, targetOrigin);
-    };
-    await act(async () => {
-      Simulate.load(frame);
-      await Promise.resolve();
-    });
-    const connect = posted.filter((m) => m?.type === 'catsco.gateway.annotation.connect.v1').at(-1);
+  const lastConnect = new WeakMap();
+  async function followupReady(frame, page = { path: '/board' }, reconnected = false) {
+    if (!reconnected) {
+      const contentWindow = frame.contentWindow;
+      const original = contentWindow.postMessage.bind(contentWindow);
+      contentWindow.postMessage = (data, targetOrigin) => {
+        if (data?.type === 'catsco.gateway.annotation.connect.v1') lastConnect.set(frame, data);
+        return original(data, targetOrigin);
+      };
+      await act(async () => {
+        Simulate.load(frame);
+        await Promise.resolve();
+      });
+    }
+    const connect = lastConnect.get(frame);
     expect(connect).toBeTruthy();
     await act(async () => {
       sdkMessage(frame, {
@@ -12671,10 +12673,10 @@ describe('MessagesView gateway annotation flow', () => {
     return connect;
   }
 
-  async function followupCapture(frame, connect, page, id = 'a1', comment = '') {
-    await act(async () => {
-      document.querySelector('[aria-label="批注应用"]').click();
-    });
+  async function followupCapture(frame, connect, page, id = 'a1', comment = '',
+    rect = { x: .2, y: .3, width: .1, height: .08 }) {
+    const toggle = frame.closest('.cloud-artifacts-panel').querySelector('[aria-label="批注应用"]');
+    if (toggle.getAttribute('aria-pressed') !== 'true') await act(async () => toggle.click());
     await act(async () => {
       sdkMessage(frame, {
         type: 'catsco.gateway.annotation.target.v1',
@@ -12685,8 +12687,8 @@ describe('MessagesView gateway annotation flow', () => {
           id,
           kind: 'element',
           label: '',
-          target: { element_id: 'submit-btn', selector: 'button#submit-btn',
-            rect: { x: .2, y: .3, width: .1, height: .08 }, coordinate_space: 'viewport',
+          target: { element_id: `submit-${id}`, selector: `button#submit-${id}`,
+            rect, coordinate_space: 'viewport',
             viewport: { width: 800, height: 600, scroll_x: 0, scroll_y: 0 } },
         },
       });
@@ -12694,18 +12696,9 @@ describe('MessagesView gateway annotation flow', () => {
     });
     const editor = document.querySelector('.gateway-annotation-popover textarea');
     expect(editor).not.toBeNull();
-    if (comment) {
-      await act(async () => {
-        typeDraft(editor, comment);
-      });
-      await act(async () => {
-        document.querySelector('.gateway-annotation-popover-actions button:last-child').click();
-        await Promise.resolve();
-      });
-    }
+    if (comment) await submitInline(comment);
     return editor;
   }
-
 
   async function submitInline(comment) {
     const editor = document.querySelector('.gateway-annotation-popover textarea');
@@ -12717,21 +12710,16 @@ describe('MessagesView gateway annotation flow', () => {
     });
   }
 
-  async function sendMessageAndFlush() {
-    const sendButton = [...container.querySelectorAll('button')]
-      .find((button) => button.getAttribute('aria-label') === '发送');
-    expect(sendButton).not.toBeNull();
+  const draftCards = () => [...container.querySelectorAll('.v3-composer-context .v3-file-annotation-card')];
+  const composerInput = () => container.querySelector('.v3-composer textarea');
+
+  async function sendAnnotationDrafts(count = 1) {
+    const sendButton = container.querySelector(`.v3-send[aria-label="发送 ${count} 条批注"]`);
+    expect(sendButton?.disabled).toBe(false);
     await act(async () => {
       sendButton.click();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushPromises();
     });
-    for (let round = 0; round < 3; round += 1) {
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-    }
   }
 
 
@@ -12903,6 +12891,8 @@ describe('MessagesView gateway annotation flow', () => {
       await flushPromises();
     });
     await submitInline('first annotation');
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    await sendAnnotationDrafts();
     expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
     const payload = api.sendArtifactAnnotations.mock.calls[0][0];
     expect(payload.open_ref).toBe(`aob_A`.padEnd(40, 'x'));
@@ -12910,7 +12900,7 @@ describe('MessagesView gateway annotation flow', () => {
     expect(payload.content_blocks.filter(block => block.type === 'image')).toHaveLength(2);
   });
 
-  test('single header action captures beside iframe and sends comment directly without composer body', async () => {
+  test('adds an inline annotation to the composer and allows sending without a supplement', async () => {
     const frame = await openGatewayAppInSidebar();
     const page = { path: '/board', revision: 'r1' };
     const connect = await followupReady(frame, page);
@@ -12923,7 +12913,18 @@ describe('MessagesView gateway annotation flow', () => {
     expect(container.querySelector('.v3-gateway-annotation-editor')).toBeNull();
     expect(container.querySelector('.v3-gateway-annotation-bar')).toBeNull();
     expect(container.querySelector('.v3-composer textarea').value).toBe('');
+    expect(document.querySelector('.gateway-annotation-popover-actions button:last-child').textContent).toBe('添加批注');
     await submitInline('改成蓝色');
+    expect(document.querySelector('.gateway-annotation-popover')).toBeNull();
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(draftCards()).toHaveLength(1);
+    expect(draftCards()[0].textContent).toContain('改成蓝色');
+    expect(draftCards()[0].querySelector('img').src).toBe(fakeJPEG(112, 80));
+    expect(composerInput().placeholder).toBe('本批批注的补充说明（可选）');
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('catsco_gateway_annotation_drafts:v1:1')).toBeNull();
+    await sendAnnotationDrafts();
     expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
     expect(api.sendMessage).not.toHaveBeenCalled();
     const payload = api.sendArtifactAnnotations.mock.calls[0][0];
@@ -12931,23 +12932,347 @@ describe('MessagesView gateway annotation flow', () => {
     expect(payload.content).toBe('改成蓝色');
     expect(payload.gateway_annotations.page).toEqual(page);
     expect(payload.gateway_annotations.annotations).toMatchObject([{ id: 'a1', kind: 'element', body: '改成蓝色' }]);
-    expect(document.querySelector('.gateway-annotation-popover')).toBeNull();
-    expect(feedbackNotify).toHaveBeenCalledWith({ tone: 'success', message: '已发送至原会话' });
+    expect(draftCards()).toHaveLength(0);
+    expect(feedbackNotify).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success' }));
     expect(sessionStorage.getItem('catsco_gateway_annotation_drafts:v1:1')).toBeNull();
   });
 
-  test('failed direct send preserves input and retry uses same client id; edited comment gets new id', async () => {
+  test('stages multiple selections, removes one, then sends each remaining screenshot pair with the shared note', async () => {
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board', revision: 'r1' };
+    const connect = await followupReady(frame, page);
+    await act(async () => typeDraft(composerInput(), '原聊天草稿'));
+    await followupCapture(frame, connect, page, 'first', '调整标题');
+    expect(container.querySelector('[aria-label="批注应用"]').getAttribute('aria-pressed')).toBe('true');
+    await followupCapture(frame, connect, page, 'discard', '不再调整');
+    const otherRect = { x: .5, y: .5, width: .25, height: .25 };
+    screenshotRequest.mockResolvedValueOnce(screenshotPair(otherRect));
+    await followupCapture(frame, connect, page, 'last', '移动按钮', otherRect);
+    expect(draftCards()).toHaveLength(3);
+    await act(async () => container.querySelector('[aria-label="删除批注 2"]').click());
+    expect(draftCards().map(card => card.querySelector('p').textContent)).toEqual(['调整标题', '移动按钮']);
+    expect(draftCards().map(card => card.querySelector('img').src)).toEqual([fakeJPEG(112, 80), fakeJPEG(232, 182)]);
+    expect(composerInput().value).toBe('');
+    await act(async () => typeDraft(composerInput(), '请保留原有配色'));
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+
+    await sendAnnotationDrafts(2);
+    expect(api.uploadFile).toHaveBeenCalledTimes(4);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
+    const requests = api.sendArtifactAnnotations.mock.calls.map(([payload]) => payload);
+    expect(requests.map(payload => payload.gateway_annotations.annotations)).toMatchObject([
+      [{ id: 'first', body: '调整标题', target: { element_id: 'submit-first' } }],
+      [{ id: 'last', body: '移动按钮', target: { element_id: 'submit-last' } }],
+    ]);
+    expect(requests[0].client_msg_id).not.toBe(requests[1].client_msg_id);
+    expect(requests.map(payload => payload.content_blocks[2].payload.width)).toEqual([112, 232]);
+    for (const payload of requests) {
+      expect(payload.open_ref).toBe('aob_A'.padEnd(40, 'x'));
+      expect(payload.content).toContain(payload.gateway_annotations.annotations[0].body);
+      expect(payload.content).toContain('请保留原有配色');
+      expect(payload.content).not.toContain('原聊天草稿');
+      expect(payload.content_blocks).toMatchObject([
+        { type: 'text', text: payload.content },
+        { type: 'image', payload: { screenshot_role: 'full' } },
+        { type: 'image', payload: { screenshot_role: 'crop' } },
+      ]);
+    }
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    expect(draftCards()).toHaveLength(0);
+    expect(composerInput().value).toBe('原聊天草稿');
+  });
+
+  test('returning to a parked application restores its unsent selections without a relaunch', async () => {
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    await followupCapture(frame, connect, page, 'before', '上次的建议');
+    await mountTopic(root, 'p2p_1_3');
+    expect(draftCards()).toHaveLength(0);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    await mountTopic(root, 'p2p_1_2');
+    await act(async () => { await flushPromises(); });
+    expect(activeGatewayFrame(container)).toBe(frame);
+    expect(api.requestArtifactLaunch).toHaveBeenCalledTimes(1);
+    expect(draftCards()[0].textContent).toContain('上次的建议');
+    await sendAnnotationDrafts();
+    expect(api.sendArtifactAnnotations.mock.calls[0][0].content).toBe('上次的建议');
+  });
+
+  test.each([false, true])('returning to a parked app restores the unfinished editor (editing: %s)', async editing => {
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    await followupCapture(frame, connect, page, 'original', editing ? '原建议' : '');
+    if (editing) await act(async () => container.querySelector('[aria-label="编辑批注 1"]').click());
+    const editor = () => document.querySelector('.gateway-annotation-popover textarea');
+    await act(async () => typeDraft(editor(), '还没有保存的评论'));
+    await mountTopic(root, 'p2p_1_3');
+    expect(editor()).toBeNull();
+    await mountTopic(root, 'p2p_1_2');
+    expect(activeGatewayFrame(container)).toBe(frame);
+    const next = await followupReady(frame, page, true);
+    expect(next.session_id).not.toBe(connect.session_id);
+    expect(editor()?.value).toBe('还没有保存的评论');
+    if (!editing) {
+      expect(document.querySelector('.gateway-annotation-popover-actions button:last-child').disabled).toBe(true);
+      await followupCapture(frame, next, page, 'fresh');
+      expect(editor().value).toBe('还没有保存的评论');
+    }
+    await act(async () => document.querySelector('.gateway-annotation-popover-actions button:last-child').click());
+    expect(draftCards()).toHaveLength(1);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    await sendAnnotationDrafts();
+    expect(api.sendArtifactAnnotations.mock.calls[0][0].gateway_annotations.annotations[0]).toMatchObject({
+      id: editing ? 'original' : 'fresh', body: '还没有保存的评论',
+    });
+  });
+
+  test('a slow upload in another task cannot lock the current application or send to it', async () => {
+    let complete;
+    api.uploadFile.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const first = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    await followupCapture(first, await followupReady(first, page), page, 'first', '任务 A');
+    await sendAnnotationDrafts();
+    expect(api.uploadFile).toHaveBeenCalledTimes(1);
+    const second = await openGatewayAppInSidebar('p2p_1_3');
+    await followupCapture(second, await followupReady(second, page), page, 'second', '任务 B');
+    expect(draftCards()).toHaveLength(1);
+    await sendAnnotationDrafts();
+    await act(async () => {
+      complete({ file_key: 'old.jpg', url: '/uploads/images/old.jpg', size: 4, mime_type: 'image/jpeg' });
+      await flushPromises();
+    });
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    expect(api.sendArtifactAnnotations.mock.calls[0][0]).toMatchObject({
+      content: '任务 B', open_ref: 'aob_B'.padEnd(40, 'x'),
+    });
+    expect(draftCards()).toHaveLength(0);
+    expect(api.uploadFile).toHaveBeenCalledTimes(3);
+    await mountTopic(root, 'p2p_1_2');
+    await sendAnnotationDrafts();
+    expect(api.uploadFile.mock.calls.map(([file]) => file.name)).toEqual([
+      'gateway-full.jpg', 'gateway-full.jpg', 'gateway-crop.jpg', 'gateway-crop.jpg',
+    ]);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
+    expect(api.sendArtifactAnnotations.mock.calls[1][0]).toMatchObject({
+      content: '任务 A', open_ref: 'aob_A'.padEnd(40, 'x'),
+      content_blocks: [{ type: 'text' }, { payload: { file_key: 'old.jpg' } }, { payload: { screenshot_role: 'crop' } }],
+    });
+  });
+
+  test.each([['a', 33000], ['中', 11000], ['"', 16500]])('checks the whole batch before uploading or submitting a long note (%s)', async (char, count) => {
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    await followupCapture(frame, connect, page, 'text');
+    await act(async () => document.querySelector('.gateway-annotation-evidence-toggle').click());
+    await act(async () => document.querySelector('.gateway-annotation-screenshots input[type="checkbox"]').click());
+    await submitInline('第一条仅文字');
+    await followupCapture(frame, connect, page, 'photo', '第二条有截图');
+    await act(async () => typeDraft(composerInput(), char.repeat(count)));
+    await sendAnnotationDrafts(2);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    expect(container.querySelector('.v3-composer [role="alert"]').textContent).toContain('缩短');
+    expect(draftCards()).toHaveLength(2);
+    await act(async () => typeDraft(composerInput(), '短说明'));
+    await sendAnnotationDrafts(2);
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
+  });
+
+  test('opening a different application card asks before retiring a draft and keeps A on cancel', async () => {
+    const other = { id: 'other', title: '应用 B', url: APP_ORIGIN + '/other/', agent_uid: 2, status: 'ready' };
+    api.getAgents.mockResolvedValue({ agents: [{ uid: 2, topic_id: 'p2p_1_2', relation: 'friend',
+      is_bot: true, account_type: 'bot', cloud_artifacts_enabled: true }] });
+    api.getMessages.mockResolvedValue({ messages: [{
+      id: 722, from_uid: 2, content: other.url, created_at: '2026-10-08T00:00:00Z',
+    }] });
+    const list = api.listArtifactApps.getMockImplementation();
+    api.listArtifactApps.mockImplementation((uid, options) => uid === 2
+      ? Promise.resolve({ apps: [other] }) : list(uid, options));
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    await followupCapture(frame, await followupReady(frame, page), page, 'stay', '先改标题');
+    const clickCard = () => act(async () => {
+      container.querySelector('.mock-open-artifact-app').click();
+      await flushPromises();
+    });
+    feedbackConfirm.mockResolvedValueOnce(false);
+    await clickCard();
+    expect(feedbackConfirm).toHaveBeenCalledTimes(1);
+    expect(api.requestArtifactLaunch).toHaveBeenCalledTimes(1);
+    expect(api.revokeArtifactOpenBinding).not.toHaveBeenCalled();
+    expect(activeGatewayFrame(container)).toBe(frame);
+    expect(draftCards()[0].textContent).toContain('先改标题');
+    feedbackConfirm.mockResolvedValueOnce(true);
+    api.requestArtifactLaunch.mockResolvedValueOnce({ launch_url: other.url });
+    await clickCard();
+    expect(api.requestArtifactLaunch).toHaveBeenLastCalledWith({ app: 'other', topic_id: 'p2p_1_2' });
+    expect(activeGatewayFrame(container).src).toBe(other.url);
+    expect(api.revokeArtifactOpenBinding).toHaveBeenCalledTimes(1);
+    expect(draftCards()).toHaveLength(0);
+  });
+
+  async function openAppWithDraftAndFile() {
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 30, from_uid: 2, content: 'report.html', created_at: '2026-06-12T00:00:00Z',
+      content_blocks: [{ type: 'file', payload: { name: 'report.html', url: '/uploads/files/report.html', mime_type: 'text/html' } }],
+    }] });
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    await followupCapture(frame, await followupReady(frame, page), page, 'stay', '保留这条批注');
+    return frame;
+  }
+
+  const openFile = () => act(async () => {
+    container.querySelector('.mock-open-preview').click();
+    await flushPromises();
+  });
+
+  test('opening a chat file must not discard application annotations without confirmation', async () => {
+    const frame = await openAppWithDraftAndFile();
+    feedbackConfirm.mockResolvedValueOnce(false);
+    await openFile();
+    expect(frame.isConnected).toBe(true);
+    expect(draftCards()[0].textContent).toContain('保留这条批注');
+    expect(feedbackConfirm).toHaveBeenCalledTimes(1);
+    feedbackConfirm.mockResolvedValueOnce(true);
+    await openFile();
+    expect(container.querySelector('.mock-file-preview')).not.toBeNull();
+    expect(frame.isConnected).toBe(false);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+  });
+
+  test('a late confirmation cannot replace another conversation or discard the parked draft', async () => {
+    const frame = await openAppWithDraftAndFile();
+    let answer;
+    feedbackConfirm.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await openFile();
+    await mountTopic(root, 'p2p_1_3');
+    await act(async () => { answer(true); await flushPromises(); });
+    expect(container.querySelector('.mock-file-preview')).toBeNull();
+    await mountTopic(root, 'p2p_1_2');
+    expect(activeGatewayFrame(container)).toBe(frame);
+    expect(draftCards()[0].textContent).toContain('保留这条批注');
+  });
+
+  test('a chat file cannot replace the app during an upload', async () => {
+    const frame = await openAppWithDraftAndFile();
+    let fail;
+    api.uploadFile.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await sendAnnotationDrafts();
+    await openFile();
+    expect(activeGatewayFrame(container)).toBe(frame);
+    expect(feedbackConfirm).not.toHaveBeenCalled();
+    expect(feedbackNotify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('正在发送批注') }));
+    await act(async () => { fail(new Error('断开')); await flushPromises(); });
+    expect(draftCards()[0].textContent).toContain('保留这条批注');
+  });
+
+  test('the cloud picker waits before changing apps or switching to the file list', async () => {
+    const frame = await openAppWithDraftAndFile();
+    const pick = (requestId, app) => mountTopic(root, 'p2p_1_2', {
+      cloudArtifactsRequest: { agentUid: 7, requestId, initialTab: app ? 'gateway' : 'files', app },
+    });
+    await pick(1, { id: 'saturday-demo', url: APP_ORIGIN + '/saturday-demo/' });
+    expect(feedbackConfirm).not.toHaveBeenCalled();
+    feedbackConfirm.mockResolvedValueOnce(false);
+    await pick(2, { id: 'other', url: APP_ORIGIN + '/other/' });
+    expect(feedbackConfirm).toHaveBeenCalledTimes(1);
+    expect(api.requestArtifactLaunch).toHaveBeenCalledTimes(1);
+    expect(activeGatewayFrame(container)).toBe(frame);
+    expect(draftCards()).toHaveLength(1);
+    feedbackConfirm.mockResolvedValueOnce(true);
+    await pick(3);
+    expect(frame.isConnected).toBe(false);
+    expect(api.revokeArtifactOpenBinding).toHaveBeenCalledTimes(1);
+    expect(draftCards()).toHaveLength(0);
+    await act(async () => container.querySelector('[aria-label="关闭侧栏"]').click());
+    expect(container.querySelector('.cloud-artifacts-panel')).toBeNull();
+    expect(feedbackConfirm).toHaveBeenCalledTimes(2);
+  });
+
+  test('return, refresh and close all guard unsent application drafts', async () => {
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    await followupCapture(frame, connect, page, 'stay', '保留这条批注');
+    for (const selector of ['.cloud-artifacts-gateway-heading button', 'button[aria-label="刷新应用"]', 'button[aria-label="关闭侧栏"]']) {
+      feedbackConfirm.mockResolvedValueOnce(false);
+      await act(async () => { container.querySelector(selector).click(); await flushPromises(); });
+      expect(feedbackConfirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: '放弃未发送的批注？' }));
+      expect(draftCards()).toHaveLength(1);
+      expect(activeGatewayFrame(container)).toBe(frame);
+    }
+    feedbackConfirm.mockResolvedValueOnce(true);
+    await act(async () => { container.querySelector('.cloud-artifacts-gateway-heading button').click(); await flushPromises(); });
+    expect(draftCards()).toHaveLength(0);
+    expect(frame.isConnected).toBe(false);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+  });
+
+  test('waits for each receipt, stops at a failure and retries only the unacknowledged drafts', async () => {
+    let acknowledge;
+    api.sendArtifactAnnotations.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }))
+      .mockRejectedValueOnce(new Error('连接断开'));
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    await followupCapture(frame, connect, page, 'one', '第一处');
+    await followupCapture(frame, connect, page, 'two', '第二处');
+    await followupCapture(frame, connect, page, 'three', '第三处');
+    await act(async () => typeDraft(composerInput(), '统一字号'));
+    await act(async () => {
+      Simulate.keyDown(composerInput(), { key: 'Enter' });
+      await flushPromises();
+    });
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      acknowledge({ seq_id: 101 });
+      await flushPromises();
+    });
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
+    expect(api.uploadFile).toHaveBeenCalledTimes(4);
+    expect(draftCards().map(card => card.querySelector('p').textContent)).toEqual(['第二处', '第三处']);
+    expect(composerInput().value).toBe('统一字号');
+    expect(container.querySelector('.v3-composer [role="alert"]').textContent).toContain('连接断开');
+    await sendAnnotationDrafts(2);
+    const requests = api.sendArtifactAnnotations.mock.calls.map(([payload]) => payload);
+    expect(requests.map(payload => payload.gateway_annotations.annotations[0].id)).toEqual(['one', 'two', 'two', 'three']);
+    expect(requests[2]).toEqual(requests[1]);
+    expect(api.uploadFile).toHaveBeenCalledTimes(6);
+    expect(draftCards()).toHaveLength(0);
+    expect(api.sendMessage).not.toHaveBeenCalled();
+  });
+
+  test('a failed draft retains its comment and retry id until the comment is edited', async () => {
     api.sendArtifactAnnotations.mockRejectedValueOnce(new Error('网络故障'));
     api.sendArtifactAnnotations.mockRejectedValueOnce(new Error('网络故障'));
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
     await submitInline('原评论');
-    expect(document.querySelector('.gateway-annotation-popover textarea').value).toBe('原评论');
-    expect(document.querySelector('.gateway-annotation-popover [role="alert"]').textContent).toContain('网络故障');
-    await submitInline('原评论');
+    await sendAnnotationDrafts();
+    expect(draftCards()[0].textContent).toContain('原评论');
+    expect(container.querySelector('.v3-composer [role="alert"]').textContent).toContain('网络故障');
+    await sendAnnotationDrafts();
     expect(api.sendArtifactAnnotations.mock.calls[1][0].client_msg_id).toBe(api.sendArtifactAnnotations.mock.calls[0][0].client_msg_id);
+    await act(async () => container.querySelector('[aria-label="编辑批注 1"]').click());
+    expect(document.querySelector('.gateway-annotation-popover textarea').value).toBe('原评论');
+    expect(document.querySelector('.gateway-annotation-popover-actions button:last-child').textContent).toBe('保存修改');
     await submitInline('新评论');
+    expect(draftCards()).toHaveLength(1);
+    expect(draftCards()[0].textContent).toContain('新评论');
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
+    await sendAnnotationDrafts();
     expect(api.sendArtifactAnnotations.mock.calls[2][0].client_msg_id).not.toBe(api.sendArtifactAnnotations.mock.calls[0][0].client_msg_id);
+    expect(api.sendArtifactAnnotations.mock.calls[2][0].gateway_annotations.annotations[0].body).toBe('新评论');
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
     expect(api.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -12973,7 +13298,7 @@ describe('MessagesView gateway annotation flow', () => {
     expect(container.querySelector('.cloud-artifacts-panel')).not.toBeNull();
   });
 
-  test('reload cancels old capture; a fresh handshake uses same open and Cmd Enter direct send', async () => {
+  test('reload cancels the old capture and Cmd Enter stages a fresh selection on the same open', async () => {
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const first = await followupReady(frame, page); await followupCapture(frame, first, page);
     const second = await followupReady(frame, page);
@@ -12985,6 +13310,10 @@ describe('MessagesView gateway annotation flow', () => {
       Simulate.keyDown(document.querySelector('.gateway-annotation-popover textarea'), { key: 'Enter', metaKey: true });
       await flushPromises();
     });
+    expect(draftCards()[0].textContent).toContain('刷新后的评论');
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    await sendAnnotationDrafts();
     expect(api.sendArtifactAnnotations.mock.calls[0][0].open_ref).toBe('aob_A'.padEnd(40, 'x'));
     expect(api.requestArtifactLaunch).toHaveBeenCalledTimes(1);
   });
@@ -13009,7 +13338,9 @@ describe('MessagesView gateway annotation flow', () => {
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
     await submitInline('绑定 A');
-    const button = document.querySelector('.gateway-annotation-popover-actions button:last-child');
+    await followupCapture(frame, connect, page, 'next', '留在 A');
+    await sendAnnotationDrafts(2);
+    const button = container.querySelector('.v3-send');
     expect(button.disabled).toBe(true);
     await act(async () => button.click());
     expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
@@ -13017,6 +13348,9 @@ describe('MessagesView gateway annotation flow', () => {
     await act(async () => { finish({ seq_id: 999 }); await flushPromises(); });
     expect(container.querySelector('[data-message-id="999"]')).toBeNull();
     expect(document.querySelector('.gateway-annotation-popover')).toBeNull();
+    expect(draftCards()).toHaveLength(0);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
     expect(api.sendArtifactAnnotations.mock.calls[0][0].open_ref).toBe('aob_A'.padEnd(40, 'x'));
   });
 
@@ -13063,13 +13397,14 @@ describe('MessagesView gateway annotation flow', () => {
     await followupCapture(frame, connect, page, 'second');
     expect(document.querySelector('.gateway-annotation-popover textarea').value).toBe('');
     await submitInline('second only');
-    expect(api.sendArtifactAnnotations.mock.calls[0][0].gateway_annotations.annotations[0].id).toBe('second');
     // A target without viewport evidence must not reopen the popover while
     // select stays active (the pre-fix auto-off used to accept it).
     await act(async () => sdkMessage(frame, { type: 'catsco.gateway.annotation.target.v1',
       contract_version: 'catsco.gateway-annotation-bridge.v1', session_id: connect.session_id, page,
       selection: { id: 'stale', kind: 'element', target: { element_id: 'old' } } }));
     expect(document.querySelector('.gateway-annotation-popover')).toBeNull();
+    await sendAnnotationDrafts();
+    expect(api.sendArtifactAnnotations.mock.calls[0][0].gateway_annotations.annotations[0].id).toBe('second');
   });
 
   test('guest viewer explains the annotation restriction without entering selection mode', async () => {
@@ -13090,6 +13425,8 @@ describe('MessagesView gateway annotation flow', () => {
     expect(document.querySelector('img[alt="应用视口截图"]').src).toBe(jpeg);
     expect(document.querySelector('img[alt="选区截图"]').src).toBe(fakeJPEG(112, 80));
     await submitInline('看截图调整');
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    await sendAnnotationDrafts();
     expect(api.uploadFile).toHaveBeenCalledTimes(2);
     expect(api.uploadFile.mock.calls.map(([file, type]) => [file.name, type])).toEqual([
       ['gateway-full.jpg', 'image'], ['gateway-crop.jpg', 'image'],
@@ -13113,12 +13450,36 @@ describe('MessagesView gateway annotation flow', () => {
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
     await submitInline('截图重试');
+    await sendAnnotationDrafts();
+    expect(draftCards()[0].querySelector('img').src).toBe(fakeJPEG(112, 80));
+    await act(async () => container.querySelector('[aria-label="编辑批注 1"]').click());
     expect(document.querySelectorAll('.gateway-annotation-screenshots img')).toHaveLength(2);
     expect(document.querySelector('.gateway-annotation-popover textarea').value).toBe('截图重试');
+    expect(screenshotRequest).toHaveBeenCalledTimes(1);
     const first = api.sendArtifactAnnotations.mock.calls[0][0];
     await submitInline('截图重试');
+    await sendAnnotationDrafts();
     expect(api.uploadFile).toHaveBeenCalledTimes(2);
     expect(api.sendArtifactAnnotations.mock.calls[1][0]).toEqual(first);
+  });
+
+  test('automatically resumes a 429 upload in the sidebar, retaining the full screenshot receipt', async () => {
+    api.uploadFile.mockResolvedValueOnce({ file_key: 'full.jpg', url: '/uploads/images/full.jpg', size: 4 })
+      .mockRejectedValueOnce({ status: 429, data: { retry_after_seconds: 1 } });
+    const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
+    const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
+    await submitInline('调整侧栏');
+    vi.useFakeTimers();
+    await sendAnnotationDrafts();
+    await act(async () => vi.advanceTimersByTimeAsync(999));
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    expect(draftCards()).toHaveLength(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(api.uploadFile.mock.calls.map(([file]) => file.name)).toEqual(['gateway-full.jpg', 'gateway-crop.jpg', 'gateway-crop.jpg']);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    expect(api.sendArtifactAnnotations.mock.calls[0][0].content_blocks[1].payload.file_key).toBe('full.jpg');
+    expect(draftCards()).toHaveLength(0);
   });
 
   test('partial upload failure caches full and retries only crop', async () => {
@@ -13127,9 +13488,10 @@ describe('MessagesView gateway annotation flow', () => {
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
     await submitInline('两张图');
+    await sendAnnotationDrafts();
     expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
-    expect(document.querySelector('.gateway-annotation-popover textarea').value).toBe('两张图');
-    await submitInline('两张图');
+    expect(draftCards()[0].textContent).toContain('两张图');
+    await sendAnnotationDrafts();
     expect(api.uploadFile.mock.calls.map(([file]) => file.name)).toEqual(['gateway-full.jpg', 'gateway-crop.jpg', 'gateway-crop.jpg']);
     expect(api.sendArtifactAnnotations.mock.calls[0][0].content_blocks[1].payload.file_key).toBe('full.jpg');
   });
@@ -13139,9 +13501,12 @@ describe('MessagesView gateway annotation flow', () => {
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
     await submitInline('保留这条建议');
+    await sendAnnotationDrafts();
     expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    await act(async () => container.querySelector('[aria-label="编辑批注 1"]').click());
     await act(async () => document.querySelector('.gateway-annotation-screenshots input').click());
     await submitInline('保留这条建议');
+    await sendAnnotationDrafts();
     expect(api.uploadFile).toHaveBeenCalledTimes(1);
     expect(api.sendArtifactAnnotations.mock.calls[0][0].content).toBe('保留这条建议');
     expect(api.sendArtifactAnnotations.mock.calls[0][0].content_blocks).toBeUndefined();
@@ -13171,6 +13536,7 @@ describe('MessagesView gateway annotation flow', () => {
     expect(note).toContain('敏感输入');
     expect(note).not.toContain('cross-origin-image');
     await submitInline('带提示');
+    await sendAnnotationDrafts();
     expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
   });
 
@@ -13179,10 +13545,12 @@ describe('MessagesView gateway annotation flow', () => {
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
     await submitInline('仍想发送');
+    expect(draftCards()).toHaveLength(0);
     expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
     expect(document.querySelector('.gateway-annotation-popover [role="alert"]').textContent).toContain('renderer unavailable');
     await act(async () => document.querySelector('.gateway-annotation-screenshots input').click());
     await submitInline('仅文字');
+    await sendAnnotationDrafts();
     expect(api.uploadFile).not.toHaveBeenCalled();
     expect(api.sendArtifactAnnotations.mock.calls[0][0].content_blocks).toBeUndefined();
   });
@@ -13207,6 +13575,7 @@ describe('MessagesView gateway annotation flow', () => {
         viewport: { width: 800, height: 600, scroll_x: 0, scroll_y: 100 } } } }));
     expect(document.querySelector('.gateway-annotation-popover textarea').value).toBe('不要丢失这段建议');
     await submitInline('不要丢失这段建议');
+    await sendAnnotationDrafts();
     expect(api.sendArtifactAnnotations.mock.calls[0][0].gateway_annotations.annotations[0].id).toBe('reselected');
   });
 
@@ -13229,7 +13598,7 @@ describe('MessagesView gateway annotation flow', () => {
     screenshotRequest.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
-    expect(document.querySelector('.gateway-annotation-evidence-toggle').textContent).toBe('正在生成截图…');
+    expect(document.querySelector('.gateway-annotation-popover').textContent).toContain('正在生成截图…');
     await act(async () => sdkMessage(frame, { type: 'catsco.gateway.annotation.page.v1',
       contract_version: 'catsco.gateway-annotation-bridge.v1', session_id: connect.session_id, page: { path: '/new' } }));
     await act(async () => { complete?.(screenshotPair()); await flushPromises(); });
@@ -13243,6 +13612,7 @@ describe('MessagesView gateway annotation flow', () => {
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
     await submitInline('原登录');
+    await sendAnnotationDrafts();
     const auth = await import('../auth-session');
     await act(async () => auth.setToken('new-auth'));
     await act(async () => { complete({ file_key: 'old.jpg', url: '/uploads/images/old.jpg', size: 4, mime_type: 'image/jpeg' }); await flushPromises(); });

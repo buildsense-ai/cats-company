@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom';
 import { Crosshair, Eye, EyeOff, MessageSquareText, Pencil, Send, Trash2, X, Scan } from 'lucide-react';
 import { videoTimeLabel } from './video-file-preview';
+import { getAuthRevision } from '../auth-session';
+import { createAnnotationUploader, retryAnnotationRequest } from '../utils/annotation-send';
+import { ownedScreenshotBlock } from '../utils/gateway-annotation-screenshots';
 import {
   FILE_ANNOTATIONS_CONTRACT,
   FILE_ANNOTATION_MAX_ANNOTATIONS,
   captureFilePreviewScreenshots,
   fileAnnotationHasScreenshot,
-  fileAnnotationOwnedBlocks,
   fileAnnotationScreenshotFiles,
   fileAnnotationSourceMatches,
   fileAnnotationSourceMatchesFile,
@@ -107,7 +109,10 @@ export default function FileAnnotationEditor({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [capturing, setCapturing] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [sendProgress, setSendProgress] = useState(null);
+  const sending = Boolean(sendProgress);
+  const sentCount = sendProgress?.sent ?? 0;
+  const progress = sending ? `正在发送批注 ${sentCount + 1}/${sendProgress.total}…` : '';
   const [textOnly, setTextOnly] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [, updateLayout] = useState(0);
@@ -423,7 +428,7 @@ export default function FileAnnotationEditor({
       isRegion: editingID ? drafts.find(item => item.id === editingID)?.isRegion : isRegion,
       capture: textOnly ? null : current.capture || null,
       textOnly: textOnly || !current.capture,
-      uploads: null,
+      uploads: [],
     };
     setDrafts(previous => editingID
       ? previous.map(row => row.id === draft.id ? draft : row) : [...previous, draft]);
@@ -522,13 +527,20 @@ export default function FileAnnotationEditor({
   const send = useCallback(async () => {
     if (sendLockRef.current || drafts.length === 0) return;
     sendLockRef.current = true;
-    setSending(true);
     setError('');
     const queue = drafts.filter((draft) => !sentRef.current.has(draft.id));
     const note = supplement.trim();
     const comment = draft => note ? `${draft.body}\n\n本批补充说明：${note}` : draft.body;
     const sourceRevision = sourceRevisionRef.current;
+    const authRevision = getAuthRevision();
     const isCurrentSource = () => mountedRef.current && sourceRevisionRef.current === sourceRevision;
+    const assertCurrent = () => {
+      if (!isCurrentSource()) throw new Error('已离开原文件预览');
+      if (authRevision !== getAuthRevision()) throw new Error('登录状态已变化，请重新打开文件。');
+    };
+    const upload = createAnnotationUploader(file => api.uploadImage(file));
+    const submit = request => retryAnnotationRequest(() => api.sendFileAnnotations(request), assertCurrent);
+    let sent = 0;
     let attemptedBinding;
     try {
       if (queue.some(draft => Array.from(comment(draft)).length > COMMENT_LIMIT)) {
@@ -536,22 +548,22 @@ export default function FileAnnotationEditor({
       }
       for (const draft of queue) {
         const messageBody = comment(draft);
-        if (!isCurrentSource()) return;
+        assertCurrent();
+        setSendProgress({ sent, total: queue.length });
         const binding = await openBinding();
-        if (!isCurrentSource()) return;
+        assertCurrent();
         let contentBlocks;
         if (visualKind && !draft.textOnly) {
           if (!draft.capture?.images?.length) throw new Error('该批注缺少截图，请删除后重新添加');
           // Owned uploads are cached per draft: a retry after a lost response
           // must not upload different bytes under the same client id.
-          if (!draft.uploads) {
+          if (draft.uploads.length < draft.capture.images.length) {
             const files = fileAnnotationScreenshotFiles(draft.capture);
-            const uploaded = [];
-            for (const item of files) uploaded.push(await api.uploadImage(item));
-            if (!isCurrentSource()) return;
-            const blocks = fileAnnotationOwnedBlocks(uploaded, draft.capture.images);
-            if (blocks.length !== files.length) throw new Error('截图上传校验失败，请重试');
-            draft.uploads = blocks;
+            for (let i = draft.uploads.length; i < files.length; i++) {
+              const receipt = await upload(files[i], assertCurrent);
+              assertCurrent();
+              draft.uploads.push(ownedScreenshotBlock(receipt, draft.capture.images[i]));
+            }
           }
           contentBlocks = [{ type: 'text', text: messageBody }, ...draft.uploads];
         }
@@ -576,17 +588,16 @@ export default function FileAnnotationEditor({
         let result;
         try {
           attemptedBinding = binding;
-          result = await api.sendFileAnnotations(request);
+          result = await submit(request);
         } catch (failure) {
-          if (!isCurrentSource()) return;
+          assertCurrent();
           if ((failure?.data?.code || failure?.data?.error) !== 'file_open_binding_invalid') throw failure;
           if (bindingRef.current === binding) revokeBinding();
           const refreshed = await openBinding();
-          if (!isCurrentSource()) return;
           attemptedBinding = refreshed;
-          result = await api.sendFileAnnotations({ ...request, open_ref: refreshed.open_ref });
+          result = await submit({ ...request, open_ref: refreshed.open_ref });
         }
-        if (!isCurrentSource()) return;
+        assertCurrent();
         // Mark acknowledged before touching state so a lost response cannot
         // cause a second durable copy of the same draft.
         sentRef.current.add(draft.id);
@@ -594,8 +605,8 @@ export default function FileAnnotationEditor({
         // Selection/addition stays available during send. Consume only this
         // acknowledged row, never replace newer drafts with the send snapshot.
         setDrafts((previous) => previous.filter((item) => item.id !== draft.id));
-        onSent?.(result, sourceRef.current?.topic_id);
-        window.dispatchEvent(new Event('cc:data-changed'));
+        sent++;
+        onSent?.(result, sourceRef.current?.topic_id, sent === queue.length);
       }
       // The pending selection and its evidence may have been created while
       // this request was in flight; they are not part of the sent queue.
@@ -605,12 +616,14 @@ export default function FileAnnotationEditor({
           if (bindingRef.current === attemptedBinding) revokeBinding();
           setError('文件连接已失效，未发送的批注已保留。再次发送会重新验证文件。');
         } else {
-          setError(failure?.message || '发送失败，未发送的批注已保留，可重试');
+          const reason = failure?.message || '发送失败';
+          setError(sent ? `已发送 ${sent} 条，其余批注已保留。${reason}` : reason);
         }
       }
     } finally {
       sendLockRef.current = false;
-      if (mountedRef.current) setSending(false);
+      if (mountedRef.current) setSendProgress(null);
+      if (sent && authRevision === getAuthRevision()) window.dispatchEvent(new Event('cc:data-changed'));
     }
   }, [api, drafts, onSent, openBinding, revokeBinding, supplement, visualKind]);
 
@@ -901,12 +914,14 @@ export default function FileAnnotationEditor({
     if (!onDraftSummaryChange) return;
     onDraftSummaryChange(drafts.length || hasUnsavedComment ? {
       source,
-      entries: drafts.map(({ id, body, capture }) => ({
-        id, body, thumbnail: capture?.images?.find(image => image.role === 'crop')?.data_url || '',
+      entries: drafts.map(({ id, body, capture }, index) => ({
+        id, body, number: sentCount + index + 1,
+        thumbnail: capture?.images?.find(image => image.role === 'crop')?.data_url || '',
       })),
       editingId,
       hasUnsavedComment,
       sending,
+      progress,
       canSend: !current && !selecting && !sending,
       error,
       supplement,
@@ -915,7 +930,7 @@ export default function FileAnnotationEditor({
       onEdit: openDraftForEditing,
       onRemove: removeDraft,
     } : null);
-  }, [current, drafts, editingId, error, hasUnsavedComment, onDraftSummaryChange, openDraftForEditing, removeDraft, selecting, send, sending, source]);
+  }, [current, drafts, editingId, error, hasUnsavedComment, onDraftSummaryChange, openDraftForEditing, progress, removeDraft, selecting, send, sending, sentCount, source]);
 
   const showOutline = Boolean(!selecting && current?.target?.rect && !current.stale);
   useLayoutEffect(() => {
@@ -1046,7 +1061,7 @@ export default function FileAnnotationEditor({
         </div>
         {mode !== 'off' && (!toolbar || (kind === 'image' && mode === 'whole')) && <button className="file-annotation-icon-button" type="button" aria-label="退出批注"
           title="退出批注" onClick={() => changeMode('off')}><X size={16} /></button>}
-        {!current && mode !== 'off' && (!toolbar || error || notice) && <p className={`file-annotation-hint${error ? ' is-error' : ''}`} role={error ? 'alert' : 'status'}>
+        {!current && mode !== 'off' && !(error && (sendInChat || compactSend)) && (!toolbar || error || notice) && <p className={`file-annotation-hint${error ? ' is-error' : ''}`} role={error ? 'alert' : 'status'}>
           {error || notice || (kind === 'video' ? '调整播放进度，暂停后框选区域或批注当前帧。'
             : kind === 'text' ? '选中原文中的文字，即可添加批注。'
               : kind === 'cells' ? '点击或拖选单元格，即可添加批注。' : '在画面上拖动选择区域。Esc 取消选区。')}
@@ -1110,7 +1125,7 @@ export default function FileAnnotationEditor({
       {showSavedRegions && regionDrafts.length > 0 &&
         <div ref={savedRegionsRef} className="file-annotation-saved-regions" role="group" aria-label="已批注的选区">
           {regionDrafts.map(draft => {
-            const number = drafts.indexOf(draft) + 1;
+            const number = sentCount + drafts.indexOf(draft) + 1;
             return <button key={draft.id} type="button"
               className="file-annotation-region-outline file-annotation-saved-region"
               aria-label={`编辑选区 ${number} 的批注`}
@@ -1141,7 +1156,7 @@ export default function FileAnnotationEditor({
         <button type="button" disabled={sending || Boolean(editingDraftIDRef.current)}
           title={compactSend ? (source?.topic_name ? `发送至「${source.topic_name}」` : '发送至文件所在会话') : undefined}
           onClick={() => void send()}>
-          <Send size={15} aria-hidden="true" />{sending ? '发送中…' : `发送 ${drafts.length} 条批注`}
+          <Send size={15} aria-hidden="true" />{sending ? progress : `发送 ${drafts.length} 条批注`}
         </button>
       </div>}
       {!sendInChat && !compactSend && error && (current || mode === 'off') && <p className="file-annotation-error" role="alert">{error}</p>}

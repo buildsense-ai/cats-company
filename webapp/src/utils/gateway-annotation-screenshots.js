@@ -37,8 +37,16 @@ export async function isBlankEmbeddedCrop(result) {
   if (!context) throw new Error('无法检查选区截图，请重新截图。');
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
   const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  // A missing iframe can expose the workbench's charcoal background instead
+  // of white. Require a neutral fill with only JPEG rounding differences so
+  // real dark controls, text, borders and colored swatches still pass.
+  const [r, g, b] = pixels;
+  const peak = Math.max(r, g, b);
+  const darkBackground = peak <= 64 && peak - Math.min(r, g, b) <= 12;
   for (let i = 0; i < pixels.length; i += 4) {
-    if (pixels[i] < 248 || pixels[i + 1] < 248 || pixels[i + 2] < 248) return false;
+    if (darkBackground) {
+      if (Math.abs(pixels[i] - r) > 2 || Math.abs(pixels[i + 1] - g) > 2 || Math.abs(pixels[i + 2] - b) > 2) return false;
+    } else if (pixels[i] < 248 || pixels[i + 1] < 248 || pixels[i + 2] < 248) return false;
   }
   return true;
 }
