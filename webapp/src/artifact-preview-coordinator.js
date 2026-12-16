@@ -383,7 +383,7 @@ export function createArtifactPreviewChatCoordinator({
     });
   };
 
-  const acceptViewer = (value) => {
+  const acceptViewer = (value, contextRef) => {
     const viewer = normalizeArtifactPreviewViewerLease(value);
     if (!viewer) return null;
     const previousViewer = activeViewer || recoverableViewer;
@@ -397,6 +397,7 @@ export function createArtifactPreviewChatCoordinator({
     post('viewer_accepted', accepted, {
       viewer_id: accepted.viewerId,
       handoff_id: accepted.handoffId,
+      ...(contextRef ? { context_ref: contextRef } : {}),
     });
     return accepted;
   };
@@ -564,7 +565,7 @@ export function createArtifactPreviewChatCoordinator({
           ...pending.identity,
           viewerId: message.viewerId,
           handoffId: message.handoffId,
-        });
+        }, message.contextRef);
         finishHandoff(message.handoffId, accepted ? { ...accepted } : null);
         return;
       }
@@ -572,7 +573,7 @@ export function createArtifactPreviewChatCoordinator({
         if (!activeViewer
           || message.viewerId === activeViewer.viewerId
           || now() - activeViewer.lastSeenAt > ARTIFACT_VIEWER_HEARTBEAT_TTL_MS) {
-          acceptViewer(message);
+          acceptViewer(message, message.contextRef);
         } else {
           rejectViewer(message, 'viewer_already_active');
         }

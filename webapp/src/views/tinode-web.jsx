@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
-import { isWorkspaceChunkLoadError } from '../utils/chunk-reload-guard';
+import { RecoverableChunkErrorBoundary } from '../components/chunk-error-boundary';
 import { describeResourceLoadError } from '../utils/request-error';
 import { createComposerQueueStore } from '../widgets/composer-queue';
 import { clearOfficeVersionsForUser } from '../office/version-binding';
@@ -152,27 +152,37 @@ function restoredView(uid) {
   return uid && entry?.uid === uid && WORKSPACE_VIEWS.includes(entry.view) ? entry.view : 'chats';
 }
 
-class FeatureLoadBoundary extends React.Component {
-  state = { failed: false, view: this.props.view };
-  static getDerivedStateFromProps(props, state) {
-    return state.view === props.view ? null : { view: props.view, failed: false };
-  }
-  static getDerivedStateFromError(error) {
-    if (!isWorkspaceChunkLoadError(error)) throw error;
-    return { failed: true };
-  }
-  render() {
-    if (!this.state.failed) return this.props.children;
-    return (
+function FeatureLoadBoundary({ view, onBack, children }) {
+  return (
+    <RecoverableChunkErrorBoundary resetKey={view} fallback={
       <div className="cc-workspace-loading cc-workspace-loading-error">
         <p role="alert">这个页面暂时没加载成功，其他功能仍可使用。</p>
         <div className="cc-new-task-actions">
-          <button className="oc-btn oc-btn-default" type="button" onClick={this.props.onBack}>返回聊天</button>
+          <button className="oc-btn oc-btn-default" type="button" onClick={onBack}>返回聊天</button>
           <button className="oc-btn oc-btn-primary" type="button" onClick={() => window.location.reload()}>重新加载页面</button>
         </div>
       </div>
-    );
-  }
+    }>
+      {children}
+    </RecoverableChunkErrorBoundary>
+  );
+}
+
+function LazyPanel({ label, onFailure, loading = null, children }) {
+  const feedback = useFeedback();
+  const handleFailure = () => {
+    onFailure?.();
+    if (label) feedback.notify({
+      tone: 'warning',
+      dedupeKey: `lazy-panel-${label}`,
+      message: `${label}加载失败，请保存当前内容后刷新页面。`,
+    });
+  };
+  return (
+    <RecoverableChunkErrorBoundary onRecoverableError={handleFailure}>
+      <Suspense fallback={loading}>{children}</Suspense>
+    </RecoverableChunkErrorBoundary>
+  );
 }
 
 function shortcutBlocked(event) {
@@ -2606,14 +2616,14 @@ function TinodeWebApp({ location }) {
             </FeatureLoadBoundary>
           </div>
           {relayAdminAllowed && relayAdminPath && (
-            <Suspense fallback={<SecondaryViewLoading label="用量管理" />}>
+            <LazyPanel label="用量管理" onFailure={() => setRelayAdminPath(null)} loading={<SecondaryViewLoading label="用量管理" />}>
               <RelayAdminPanel path={relayAdminPath} onClose={() => setRelayAdminPath(null)} />
-            </Suspense>
+            </LazyPanel>
           )}
           {serviceAgentsAllowed && serviceAgentsOpen && (
-            <Suspense fallback={<SecondaryViewLoading label="Agent 工具" />}>
+            <LazyPanel label="Agent 工具" onFailure={() => setServiceAgentsOpen(false)} loading={<SecondaryViewLoading label="Agent 工具" />}>
               <ServiceAgentsPanel onClose={() => setServiceAgentsOpen(false)} />
-            </Suspense>
+            </LazyPanel>
           )}
         </div>
       </div>
@@ -2648,10 +2658,13 @@ function TinodeWebApp({ location }) {
       )}
 
       {showAccountSwitcher && (
-        <Suspense fallback={null}>
+        <LazyPanel label="切换账号" onFailure={() => {
+          setShowAccountSwitcher(false);
+          profileTriggerRef.current?.focus({ preventScroll: true });
+        }}>
           <AccountSwitcher key={user.uid} user={user} returnFocusRef={profileTriggerRef}
             onClose={() => setShowAccountSwitcher(false)} beforeSwitch={beforeAccountSwitch} />
-        </Suspense>
+        </LazyPanel>
       )}
 
       {showReferralsDialog && (
@@ -2679,7 +2692,7 @@ function TinodeWebApp({ location }) {
       )}
 
       {showAutomaticWorkspaceOnboarding && (
-        <Suspense fallback={null}>
+        <LazyPanel onFailure={() => setWorkspaceOnboardingDismissedInSession(true)}>
           <WorkspaceOnboardingCard
             userId={user.uid}
             visible
@@ -2689,11 +2702,11 @@ function TinodeWebApp({ location }) {
             onChoosePlan={() => { setOpenRelayPlanChooser(true); setShowRelayModal(true); }}
             secondaryModalOpen={showDesktopConnectModal || showRelayModal}
           />
-        </Suspense>
+        </LazyPanel>
       )}
 
       {showWorkspaceOnboardingReplay && (
-        <Suspense fallback={null}>
+        <LazyPanel label="新手引导" onFailure={() => setShowWorkspaceOnboardingReplay(false)}>
           <WorkspaceOnboardingCard
             userId={user.uid}
             visible
@@ -2704,7 +2717,7 @@ function TinodeWebApp({ location }) {
             onChoosePlan={() => { setOpenRelayPlanChooser(true); setShowRelayModal(true); }}
             secondaryModalOpen={showDesktopConnectModal || showRelayModal}
           />
-        </Suspense>
+        </LazyPanel>
       )}
 
       {showRelayModal && (
@@ -2717,7 +2730,7 @@ function TinodeWebApp({ location }) {
       )}
 
       {managedGroup?.groupId && (
-        <Suspense fallback={<SecondaryViewLoading label="群设置" />}>
+        <LazyPanel label="群设置" onFailure={() => setManagedGroup(null)} loading={<SecondaryViewLoading label="群设置" />}>
           <GroupSettings
             groupId={managedGroup.groupId}
             currentUser={user}
@@ -2737,7 +2750,7 @@ function TinodeWebApp({ location }) {
               window.dispatchEvent(new Event('cc:data-changed'));
             }}
           />
-        </Suspense>
+        </LazyPanel>
       )}
 
     </div>
@@ -3009,14 +3022,14 @@ function NoActiveTask({
           modelInfo={modelInfo}
         />
         {guideProgress &&
-          <Suspense fallback={null}><FirstVisitSettings key={user.uid} agent={initialAgent} userId={user.uid}
+          <LazyPanel><FirstVisitSettings key={user.uid} agent={initialAgent} userId={user.uid}
             allowHint={allowFirstVisitHint} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry}
             personalHomeGuideTarget={personalHomeGuideTarget}
             onUseExample={prompt => {
               if (readComposerInputDraft(composerDraftStore, draftKey)) return;
               writeComposerInputDraft(composerDraftStore, draftKey, prompt);
               persistComposerDraftStore(composerDraftStore);
-            }} /></Suspense>}
+            }} /></LazyPanel>}
       </div>
     </main>
   );

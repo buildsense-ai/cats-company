@@ -8,6 +8,35 @@
   color: #202124;
 }
 
+.artifact-fullscreen-document {
+  position: absolute;
+  inset: 0;
+}
+
+.artifact-fullscreen-reconnecting {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 16px;
+  cursor: progress;
+}
+
+.artifact-fullscreen-reconnecting span {
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: #303033;
+  color: #fff;
+  font-size: 13px;
+  animation: artifact-reconnect-notice 120ms 300ms backwards;
+}
+
+@keyframes artifact-reconnect-notice {
+  from { opacity: 0; }
+}
+
 .artifact-fullscreen-viewer-frame {
   display: block;
   width: 100%;
@@ -92,6 +121,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .artifact-fullscreen-reconnecting span {
+    animation-duration: 0s;
+  }
+
   .artifact-fullscreen-viewer-spinner {
     animation: none;
   }

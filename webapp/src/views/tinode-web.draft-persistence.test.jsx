@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   token: 'session-token',
   sessionRevision: 1,
   confirm: vi.fn(),
+  notify: vi.fn(),
+  onboardingFailed: false,
   connectWS: vi.fn(),
   disconnectWS: vi.fn(),
   getMe: vi.fn(),
@@ -61,8 +63,20 @@ vi.mock('../api', () => {
 
 vi.mock('../components/feedback-system', () => ({
   InlineFeedback: ({ children }) => <>{children}</>,
-  useFeedback: () => ({ confirm: mocks.confirm, notify: vi.fn() }),
+  useFeedback: () => ({ confirm: mocks.confirm, notify: mocks.notify }),
 }));
+
+vi.mock('../widgets/account-switcher', () => ({
+  default: () => { throw new TypeError('Failed to fetch dynamically imported module: /assets/account-switcher.js'); },
+}));
+
+vi.mock('../widgets/workspace-onboarding-card', async (importOriginal) => {
+  const { default: Card } = await importOriginal();
+  return { default: props => {
+    if (mocks.onboardingFailed) throw new Error('Unable to preload CSS for /assets/onboarding.css');
+    return <Card {...props} />;
+  } };
+});
 
 vi.mock('../utils/push-operation', () => ({ enqueuePushOperation: vi.fn(() => Promise.resolve()) }));
 vi.mock('../utils/push-tab-coordination', () => ({ pushTabCoordinator: {} }));
@@ -257,6 +271,8 @@ beforeEach(() => {
   mocks.token = 'session-token';
   mocks.sessionRevision = 1;
   mocks.confirm.mockReset().mockResolvedValue(false);
+  mocks.notify.mockClear();
+  mocks.onboardingFailed = false;
   mocks.annotationError = null;
   mocks.messageProps = null;
   mocks.emptyProps = null;
@@ -591,6 +607,48 @@ test.each([
     bounds.mockRestore();
     if (originalAnimate) Object.defineProperty(Element.prototype, 'animate', originalAnimate);
     else delete Element.prototype.animate;
+  }
+});
+
+test('a missing automatic welcome module leaves the restored chat usable without dismissing the guide', async () => {
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mocks.onboardingFailed = true;
+    setCachedUser('2026-09-18T00:00:01Z');
+    localStorage.setItem('v3_last_topic:1', 'p2p_1_2');
+    await act(async () => renderWorkspace());
+    await vi.waitFor(() => expect(consoleError).toHaveBeenCalled());
+    expect(container.querySelector('[aria-label="消息草稿"]')?.dataset.topic).toBe('p2p_1_2');
+    expect(localStorage.getItem(workspaceOnboardingStorageKey(1))).toBeNull();
+    expect(mocks.notify).not.toHaveBeenCalled();
+    mocks.onboardingFailed = false;
+    await openOnboardingFromSettings();
+    await vi.waitFor(() => expect(document.querySelector('#workspace-onboarding-title')).not.toBeNull());
+  } finally {
+    consoleError.mockRestore();
+  }
+});
+
+test('repeated switcher load failures keep the same conversation and its unsent input mounted', async () => {
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await act(async () => renderWorkspace());
+    await selectTestConversation();
+    const textarea = container.querySelector('[aria-label="消息草稿"]');
+    textarea.value = '保留未发送的内容';
+    const trigger = container.querySelector('[aria-label="cats，打开个人菜单"]');
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      await act(async () => trigger.click());
+      const switcher = [...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent.trim() === '切换账号');
+      await act(async () => switcher.click());
+      await vi.waitFor(() => expect(mocks.notify).toHaveBeenCalledTimes(attempt));
+      expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringContaining('切换账号加载失败') }));
+      expect(document.activeElement).toBe(trigger);
+      expect(container.querySelector('[aria-label="消息草稿"]')).toBe(textarea);
+      expect(textarea.value).toBe('保留未发送的内容');
+    }
+  } finally {
+    consoleError.mockRestore();
   }
 });
 

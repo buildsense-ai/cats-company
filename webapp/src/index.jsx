@@ -23,7 +23,8 @@ import {
 import { applyDocumentTheme, THEME_STORAGE_KEY } from './utils/theme-access';
 import { isKnowledgeWikiPathname, shouldMountPwaForPathname } from './utils/auth-routes';
 import { readStorageValue } from './utils/storage-access';
-import { attemptChunkReload, isWorkspaceChunkLoadError } from './utils/chunk-reload-guard';
+import { isWorkspaceChunkLoadError } from './utils/chunk-reload-guard';
+import { RecoverableChunkErrorBoundary } from './components/chunk-error-boundary';
 import { clearPersistedComposerDrafts } from './utils/composer-draft-storage';
 import { clearStoredUserProfile, readStoredUserProfile } from './utils/user-profile';
 import { startPwaInstallLifecycle } from './utils/pwa-install';
@@ -151,33 +152,6 @@ export function WorkspaceLoadFailure({ onRetry = () => window.location.reload() 
   );
 }
 
-export class RecoverableChunkErrorBoundary extends React.Component {
-  state = { error: null };
-
-  static getDerivedStateFromError(error) {
-    return { error };
-  }
-
-  componentDidCatch(error) {
-    if (!isWorkspaceChunkLoadError(error)) return;
-    this.props.onRecoverableError?.(error);
-    // React.lazy and the browser both remember a rejected dynamic import, so
-    // opening the view again never retries the fetch and the screen stays empty
-    // until a full reload. Recover once automatically; the cooldown keeps a
-    // genuinely missing chunk from looping the tab.
-    if (this.props.allowAutoReload) attemptChunkReload();
-  }
-
-  render() {
-    const { error } = this.state;
-    if (error) {
-      if (!isWorkspaceChunkLoadError(error)) throw error;
-      return this.props.fallback;
-    }
-    return this.props.children;
-  }
-}
-
 export function WorkspaceLoadErrorBoundary({
   children,
   preservePreviousScreen = false,
@@ -185,7 +159,6 @@ export function WorkspaceLoadErrorBoundary({
 }) {
   return (
     <RecoverableChunkErrorBoundary
-      allowAutoReload={!preservePreviousScreen}
       fallback={preservePreviousScreen ? null : <WorkspaceLoadFailure />}
       onRecoverableError={onRecoverableError}
     >
