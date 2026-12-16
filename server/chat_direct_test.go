@@ -51,6 +51,7 @@ func TestChatDirect(t *testing.T) {
 		}
 	})
 	h := NewUploadHandler(t.TempDir(), "/uploads")
+	h.metrics = &transferMetrics{}
 	allowed := true
 	h.links = newChatLinks(z, "https://app.example", func(uid int64, top string) bool { return allowed })
 	call := func(uid int64, top string, req map[string]any, want int) map[string]any {
@@ -108,6 +109,10 @@ func TestChatDirect(t *testing.T) {
 	call(57, topic, finish, 409)
 	id = call(57, topic, create, 200)["id"].(string)
 	call(57, topic, map[string]any{"action": "abort", "id": id}, 200)
+	checkTransferCounts(t, h.metrics, map[string][2]int64{
+		"direct_started": {2, 0}, "direct_rejected": {1, 0}, "direct_aborted": {1, 0},
+		"direct_completed": {1, size}, "direct_error": {1, 0},
+	})
 	if !aborted.Load() {
 		t.Fatal("missing abort")
 	}

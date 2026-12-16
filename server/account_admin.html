@@ -613,6 +613,101 @@
         gap: 4px;
       }
     }
+    @media (min-width: 641px) {
+      .admin-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    .admin-nav button { margin: 0; padding: 0 8px; }
+    .admin-nav button:focus-visible, .ops :focus-visible {
+      outline: 2px solid var(--accent-2);
+      outline-offset: 3px;
+    }
+    .ops { font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .ops h2, .ops h3, .ops h4 { margin: 0; }
+    .ops h3 { margin: 24px 0 12px; font-size: 16px; }
+    .ops button { width: auto; margin: 0; padding: 0 12px; min-height: 36px; height: auto; }
+    .ops button:active:not(:disabled) { transform: translateY(1px); }
+    .ops button:disabled { cursor: not-allowed; }
+    .ops-bar, .ops-controls, .ops-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .ops-bar { justify-content: space-between; }
+    .ops-pager { justify-content: flex-end; margin-top: 16px; }
+    .ops-controls .account-type-filter { margin: 0; }
+    .ops-nav { display: flex; gap: 8px; margin: 16px 0 12px; border-bottom: 1px solid var(--border); }
+    .ops-nav button {
+      min-height: 44px;
+      border-radius: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--muted);
+    }
+    .ops-nav button:hover, .ops-nav button[aria-pressed="true"] { color: var(--accent-2); border-color: currentColor; }
+    .ops-meta { font-size: 13px; color: var(--muted); }
+    .ops-danger, .ops .ops-danger { color: var(--danger); }
+    .ops-good { color: var(--ok); }
+    #ops-alerts:not(:empty) { display: inline-block; margin-left: 4px; padding: 0 6px; background: #ff7b7220; border-radius: 12px; }
+    #ops-output { margin-top: 16px; }
+    .ops-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+    .ops-card { border: 1px solid var(--border); border-radius: 8px; padding: 16px; background: var(--panel-2); }
+    .ops-card strong { display: block; margin: 4px 0 8px; font-size: 24px; font-weight: 650; }
+    .ops-card small { font-size: 13px; }
+    .ops-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    .ops-table th, .ops-table td { padding: 10px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+    .ops-table th { color: var(--muted); font-weight: 500; }
+    .ops-table :is(th,td):first-child { text-align: left; }
+    .ops-table tbody tr:hover { background: #ffffff05; }
+    .ops-trend td { background: linear-gradient(to right, #d6a84f30 var(--bar, 0%), transparent 0) no-repeat left bottom / 100% 3px; }
+    .ops-files { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .ops-files .ops-table :is(th,td):first-child { width: 44%; }
+    .ops-files h4 { color: var(--accent-2); }
+    .ops-record { border-top: 1px solid var(--border); padding: 16px 0; }
+    .ops-record:last-child { padding-bottom: 0; }
+    .ops-record .ops-bar > div { flex: 1 1 240px; }
+    .ops-facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 8px 0 0; }
+    .ops-facts dt, .ops-facts dd { display: inline; margin: 0; }
+    .ops-facts dt { color: var(--muted); font-size: 13px; margin-right: 6px; }
+    .ops-empty { padding: 24px; text-align: center; border: 1px dashed var(--border); border-radius: 8px; }
+    #ops-detail { padding: 0 24px 24px; width: min(860px, 94vw); max-height: 88dvh; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px; }
+    #ops-detail::backdrop { background: #03060bd1; }
+    #ops-detail > .ops-bar { position: sticky; top: 0; padding: 16px 0; background: var(--panel); }
+    .ops-timeline { padding-left: 20px; }
+    .ops-timeline li { padding: 4px 0; }
+    .ops-timeline li::marker { color: var(--accent); }
+    .ops-timeline time { margin-right: 12px; }
+    @media (prefers-reduced-motion: no-preference) {
+      #ops-detail[open] { animation: ops-open 180ms cubic-bezier(.2,.85,.28,1.1); }
+      @keyframes ops-open { from { opacity: 0; transform: translateY(8px); } }
+    }
+    @media (max-width: 760px) {
+      .ops { padding: 16px; }
+      .ops-files { grid-template-columns: minmax(0, 1fr); }
+      .ops-controls { width: 100%; gap: 8px; }
+      .ops-controls .account-type-filter { display: flex; flex: 1; width: auto; }
+      .ops-controls button { padding: 0 8px; }
+      .ops-controls .type-filter { flex: 1; }
+      .ops-card:last-child { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+      .ops-card:last-child strong { margin: 0; }
+      .ops-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .ops-card { padding: 12px; }
+      .ops-card strong { font-size: 20px; }
+      .ops-nav { gap: 0; }
+      .ops-nav button { padding: 4px; flex: 1; }
+      .ops-trend, .ops-trend tbody { display: block; }
+      .ops-trend thead { display: none; }
+      .ops-trend tr { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .ops-trend td { padding: 8px 0; border: 0; text-align: left; }
+      .ops-trend td:first-child { grid-column: 1 / -1; border-bottom: 1px solid var(--border); }
+      .ops-trend td[data-label]::before { display: block; content: attr(data-label); color: var(--muted); font-size: 12px; }
+      #ops-detail { padding: 0 16px 16px; }
+    }
+    @media (max-width: 400px) {
+      .ops-nav { display: grid; grid-template-columns: 1fr 1fr; }
+      .ops-controls .account-type-filter { flex-basis: 100%; }
+      .ops-controls > button { width: 100%; }
+      .ops-files .ops-table :is(th,td) { padding: 8px 2px; }
+    }
+    body[data-embedded] .admin-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    body[data-embedded] .admin-nav button { padding: 0 2px; }
+    .ops-coverage { margin-top: 16px; border-left: 3px solid var(--accent); padding-left: 12px; }
+    .ops-coverage p { margin-top: 4px; }
     body:not([data-embedded]) .portal-only,
     body[data-embedded] .ssh-only { display: none; }
   </style>
@@ -631,6 +726,7 @@
     <nav class="admin-nav" aria-label="后台模块">
       <button type="button" class="active" data-admin-tab="accounts" aria-pressed="true">账号管理</button>
       <button type="button" data-admin-tab="services" aria-pressed="false">服务令牌</button>
+      <button type="button" data-admin-tab="compute" aria-pressed="false">算力运营</button>
       <button class="ssh-only" type="button" data-admin-tab="access" aria-pressed="false">访问方式</button>
     </nav>
 
@@ -700,6 +796,40 @@
       <div id="service-error" class="error"></div>
       <div id="service-token" class="token-box"></div>
       <div id="service-list" class="service-list"></div>
+    </section>
+
+    <section class="admin-view ops" data-admin-view="compute" aria-labelledby="ops-title">
+      <div class="ops-bar">
+        <div>
+          <h2 id="ops-title">算力运营</h2>
+          <p class="ops-meta">北京日历日 · 时间均为北京时间 · — 表示未知</p>
+        </div>
+        <div class="ops-controls">
+          <div class="account-type-filter" role="group" aria-label="统计日期">
+            <button class="type-filter active" data-period="today" aria-pressed="true">今天</button>
+            <button class="type-filter" data-period="yesterday" aria-pressed="false">昨天</button>
+            <button class="type-filter" data-period="7d" aria-pressed="false">近 7 天</button>
+            <button class="type-filter" data-period="30d" aria-pressed="false">近 30 天</button>
+          </div>
+          <button id="ops-refresh" class="secondary-button">刷新</button>
+        </div>
+      </div>
+      <nav class="ops-nav" aria-label="算力视图">
+        <button data-ops="overview" aria-pressed="true">运营概览</button>
+        <button data-ops="live" aria-pressed="false">实时租机</button>
+        <button data-ops="orders" aria-pressed="false">订单</button>
+        <button data-ops="alerts" aria-pressed="false">异常中心<span id="ops-alerts" class="ops-danger" aria-live="polite"></span></button>
+      </nav>
+      <p class="ops-meta" id="ops-scope">历史指标按订单确认日筛选，显示快照时的状态。实时租机不受日期限制。</p>
+      <p id="ops-status" class="ops-meta" role="status"></p>
+      <div id="ops-output"></div>
+      <dialog id="ops-detail" aria-labelledby="ops-detail-title">
+        <div class="ops-bar">
+          <h2 id="ops-detail-title">订单详情</h2>
+          <button class="secondary-button" id="ops-close" autofocus>关闭</button>
+        </div>
+        <div id="ops-detail-body" aria-live="polite"></div>
+      </dialog>
     </section>
 
     <section class="admin-view" data-admin-view="access">
@@ -781,7 +911,8 @@ http://127.0.0.1:26061/local/account-admin</code>
     }
 
     function normalizeAdminView(value) {
-      return ['accounts', 'services', 'access'].includes(value) ? value : 'accounts';
+      if (value === 'access' && document.body.hasAttribute('data-embedded')) return 'accounts';
+      return ['accounts', 'services', 'access', 'compute'].includes(value) ? value : 'accounts';
     }
 
     function initialAdminView() {
@@ -818,6 +949,7 @@ http://127.0.0.1:26061/local/account-admin</code>
         }
       }
       ensureAdminViewLoaded(next);
+      computeOps.activate(next === 'compute');
     }
 
     adminTabs.forEach((tab) => {
@@ -1202,6 +1334,306 @@ http://127.0.0.1:26061/local/account-admin</code>
         target.disabled = false;
       }
     });
+
+    const computeOps = (() => {
+      const panel = document.querySelector('[data-admin-view="compute"]');
+      const output = panel.querySelector('#ops-output');
+      const status = panel.querySelector('#ops-status');
+      const badge = panel.querySelector('#ops-alerts');
+      const refresh = panel.querySelector('#ops-refresh');
+      const dialog = panel.querySelector('#ops-detail');
+      const body = panel.querySelector('#ops-detail-body');
+      const zone = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium',
+      });
+      const missing = '—';
+      const text = value => typeof value === 'string' && value.trim() ? escapeHTML(value) : missing;
+      const valid = n => Number.isSafeInteger(n) && n >= 0;
+      const count = n => valid(n) ? n.toLocaleString('zh-CN') : missing;
+      const points = n => valid(n) ? (n / 1000000).toLocaleString('zh-CN', { maximumFractionDigits: 6 }) : missing;
+      const rows = items => Array.isArray(items) ? items.filter(item => item && typeof item === 'object') : [];
+      const empty = message => `<p class="ops-empty">${message}</p>`;
+      const danger = value => `<span class="ops-danger">${value}</span>`;
+      const problem = value => value ? `<div class="ops-danger">${text(value)}</div>` : '';
+      function time(value) {
+        if (typeof value !== 'string' || value.startsWith('0001-') || !Number.isFinite(Date.parse(value))) return missing;
+        return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : zone.format(new Date(value));
+      }
+      function state(value) {
+        const names = {
+          quoted: '已报价', provisioning: '开通中', active: '使用中', releasing: '释放中', released: '已释放',
+          awaiting_bill: '待出账', settled: '已结算', failed: '失败', completed: '已完成', running: '运行中',
+          ready: '已就绪', pending: '等待中', cancelled: '已取消', confirmed: '已确认',
+          planned: '计划中', prepared: '已准备', creating: '创建中', verified: '已验证', recovering: '恢复中', done: '已结束',
+          queued: '排队中', starting: '启动中', collecting: '收集中', timeout: '超时', unknown: '未知',
+          expiring_soon: '即将到期', expiring: '到期提醒', job_completed: '作业完成', job_failed: '作业失败', job_reminder: '作业提醒',
+        };
+        const label = Object.hasOwn(names, value) ? names[value] : text(value);
+        if (value === 'failed') return danger(label);
+        return ['ready', 'completed', 'settled'].includes(value) ? `<span class="ops-good">${label}</span>` : label;
+      }
+      function facts(fields) {
+        return `<dl class="ops-facts">${fields.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
+      }
+      function table(title, headings, contents, style = '') {
+        return `<table class="ops-table ${style}" aria-label="${title}"><thead><tr>${headings.map(label =>
+          `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${contents}</tbody></table>`;
+      }
+      function trend(daily) {
+        if (!daily.length) return empty('暂无每日数据');
+        const columns = [ ['orders', '订单'], ['machines', '机器'], ['ready', '就绪'], ['jobs', '作业'],
+          ['completed', '完成'], ['charged_units', '实扣（分）'] ];
+        const maxima = columns.map(([key]) => Math.max(1, ...daily.map(row => valid(row[key]) ? row[key] : 0)));
+        const contents = daily.map(row => `<tr><td>${text(row.day)}</td>${columns.map(([key, label], i) => {
+          const value = row[key];
+          const width = valid(value) ? 100 * value / maxima[i] : 0;
+          return `<td data-label="${label}" style="--bar:${width}%">${key === 'charged_units' ? points(value) : count(value)}</td>`;
+        }).join('')}</tr>`).join('');
+        return table('每日趋势，条长按各列峰值对比', ['日期', ...columns.map(([, label]) => label)], contents, 'ops-trend');
+      }
+
+      const events = {
+        direct_started: '直传开始', direct_rejected: '直传拒绝', direct_aborted: '直传中止',
+        direct_completed: '直传完成', direct_error: '直传错误', input_started: '输入开始',
+        input_completed: '输入完成', input_error: '输入错误', archive_saved: '归档保存', archive_error: '归档错误',
+        download_granted: '下载授权', download_denied: '下载拒绝',
+      };
+      const feedback = {
+        download_saved: '保存成功', download_failed: '下载失败', download_resumed: '恢复下载', download_cancelled: '取消下载',
+      };
+      function transfers(items, first, start, end) {
+        let coverage = `首次采集（按小时）：${time(first)}`;
+        if (time(first) === missing) coverage += ' · 无法确认文件统计覆盖范围';
+        else if (Date.parse(first) >= Date.parse(end)) coverage += ' · 所选日期早于首次采集，无法覆盖';
+        else if (Date.parse(first) > Date.parse(start)) coverage += ' · 首次采集前的时段无法覆盖';
+        const byEvent = new Map(items.map(item => [item.event, item]));
+        function group(title, labels) {
+          const contents = Object.entries(labels).map(([name, label]) => {
+            const entry = byEvent.get(name);
+            return `<tr><td>${label}</td><td>${count(entry?.count)}</td><td>${count(entry?.bytes)}</td></tr>`;
+          }).join('');
+          return `<div><h4>${title}</h4>${table(title, ['事件', '次数', '字节'], contents)}</div>`;
+        }
+        return `<h3>文件统计</h3><p class="ops-meta">按事件发生时间统计，事件次数非唯一人数。下载授权不代表保存成功；普通下载的保存结果不可知。</p>
+          <p class="hint">${coverage}</p>
+          <div class="ops-files" style="margin-top:12px">${group('服务端记录', events)}${group('增强下载 · 浏览器反馈（非审计）', feedback)}</div>`;
+      }
+      function coverageNotice(c = {}) {
+        const notes = [];
+        if (view !== 'live' && c.partial && (!valid(c.sampled_orders) || c.sampled_orders !== c.total_orders)) {
+          notes.push(`所选日期的订单明细仅覆盖 ${count(c.sampled_orders)} / ${count(c.total_orders)} 单。订单数、用户数、失败订单、机器总数和实扣为全量；相关作业、就绪、释放和异常等明细统计可能不完整。`);
+        }
+        if (view !== 'orders' && c.live_partial) notes.push(`实时租机共 ${count(c.live_orders)} 单，仅覆盖部分订单，活跃、逾期和异常可能少计。`);
+        return notes.length ? `<p class="ops-danger" role="status">${notes.join(' ')}</p>` : '';
+      }
+      function overview(data) {
+        const s = data.summary;
+        if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('未收到运营汇总');
+        const c = data.coverage || {};
+        const warning = n => valid(n) && n > 0 ? danger(count(n)) : count(n);
+        const cards = [
+          ['订单', count(s.orders), `用户 ${count(s.users)} · 失败订单 ${count(s.failed_orders)}`],
+          ['机器', count(s.machines), `曾就绪 ${count(s.ready)}`],
+          ['作业', count(s.jobs), `完成 ${count(s.completed)} · 失败 ${count(s.failed)}`],
+          ['实扣（分）', points(s.charged_units), `释放 ${points(s.released_units)} · 过期 ${points(s.expired_units)}`],
+          ['异常订单（含实时）', warning(s.alerts), `实时逾期 ${count(s.overdue)} 台`],
+        ];
+        badge.textContent = valid(s.alerts) && s.alerts > 0 ? count(s.alerts) : '';
+        return `${coverageNotice(c)}<div class="ops-grid">${cards.map(([label, value, note]) =>
+          `<div class="ops-card"><p>${label}</p><strong>${value}</strong><small>${note}</small></div>`).join('')}</div>
+          <div class="ops-coverage">
+            ${facts([['实时租机（单）', count(c.live_orders)], ['实时活跃（台）', count(s.active)]])}
+            ${facts([['按报价计费，云账单待核对（台）', warning(s.quote_billed)], ['回执未达（条）', warning(s.undelivered_receipts)],
+              ['账本缺失（单）', warning(c.missing_ledger)], ['机器数据不全（单）', warning(c.missing_machine_data)], ['作业归档文件', count(s.archived_files)]])}
+            ${c.missing_ledger > 0 ? '<p class="ops-meta">缺少预占账本的订单无法核对释放和过期积分，汇总可能不完整。</p>' : ''}
+            ${c.missing_machine_data > 0 ? '<p class="ops-meta">就绪、活跃及逾期统计无法覆盖缺少记录的机器。</p>' : ''}
+          </div>
+          <h3>每日趋势 · 按确认日</h3>${trend(rows(data.daily))}
+          ${transfers(rows(data.transfers), c.first_transfer_bucket, data.start, data.end)}<p class="hint">未返回的事件不计为零</p>`;
+      }
+      function listing(data) {
+        if (data.items !== null && !Array.isArray(data.items)) throw new Error('未收到列表');
+        const items = rows(data.items);
+        const records = items.map(item => `<article class="ops-record">
+          <div class="ops-bar"><div><b>${text(item.rental_id)}</b> · ${state(item.state)}${problem(item.problem)}</div>
+          <button class="secondary-button" ${text(item.rental_id) === missing ? 'disabled' : `data-rental="${text(item.rental_id)}"`}>查看详情</button></div>
+          ${facts([['确认', time(item.confirmed_at)], ['创建', time(item.created_at)], ['最近到期', time(item.due_at)], ['机器', count(item.machines)],
+            ['就绪', count(item.ready)], ['活跃', count(item.active)], ['作业', count(item.jobs)], ['完成', count(item.completed)],
+            ['失败作业', count(item.failed)], ['归档文件', count(item.archived_files)], ['预占上限（分）', points(item.max_units)],
+            ['释放（分）', points(item.released_units)], ['过期（分）', points(item.expired_units)], ['实扣（分）', points(item.charged_units)]])}
+        </article>`).join('');
+        const none = { live: '暂无实时租机', orders: '暂无订单', alerts: '暂无异常' };
+        next = typeof data.next_cursor === 'string' && !cursors.includes(data.next_cursor) ? data.next_cursor : '';
+        const scope = view === 'live' ? `截至快照仍未结束的租单共 ${count(data.coverage?.live_orders)} 单，包括开通中和待结算订单。` :
+          view === 'alerts' ? '回执未达满 15 分钟才计入异常。' : '按确认时间从新到旧排列。';
+        return `${coverageNotice(data.coverage)}<p class="ops-meta">${scope}</p>` + (records || empty(none[view])) + `<div class="ops-pager">
+          <button class="secondary-button" data-page="prev" ${cursors.length === 1 ? 'disabled' : ''}>上一页</button>
+          第 ${cursors.length} 页<button class="secondary-button" data-page="next" ${next ? '' : 'disabled'}>下一页</button></div>`;
+      }
+      function detail(data, id) {
+        if (data.rental_id !== id) throw new Error('订单详情不匹配');
+        const timeline = rows(data.timeline).map(event => `<li><time class="ops-meta">${time(event.at)}</time>${state(event.status)}</li>`).join('');
+        const machines = rows(data.machines).map(m => `<article class="ops-record">
+          <b>机器 ${count(m.index)} · ${text(m.flavor)}</b> · ${state(m.state)}${problem(m.problem)}
+          ${facts([['就绪', time(m.ready_at)], ['到期', time(m.due_at)], ['最晚释放', time(m.hard_deadline)], ['释放', time(m.released_at)],
+            ['计费依据', m.bill_source === 'quote' ? '报价 · 云账单待核对' : m.bill_source === 'cloud' ? '云账单' : missing],
+            ['实扣（分）', points(m.charged_units)]])}</article>`).join('');
+        const jobs = rows(data.jobs).map((job, index) => `<article class="ops-record"><b>作业 ${index + 1}</b> · ${state(job.state)}${problem(job.problem)}
+          ${facts([['退出码', Number.isSafeInteger(job.exit_code) ? job.exit_code : missing], ['归档文件', count(job.archived_files)]])}</article>`).join('');
+        return `<b>${text(id)}</b> · ${state(data.state)}${problem(data.problem)}${facts([['创建', time(data.created_at)], ['确认', time(data.confirmed_at)]])}
+          <h3>积分结算（分）</h3>${facts([['预占上限', points(data.max_units)], ['释放', points(data.released_units)], ['过期', points(data.expired_units)], ['实扣', points(data.charged_units)]])}
+          <h3>时间线</h3><p class="ops-meta">报价、确认与最近 100 条回执记录</p>${timeline ? `<ol class="ops-timeline">${timeline}</ol>` : empty('暂无时间线')}
+          <h3>机器</h3>${machines || empty('暂无机器')}<h3>作业</h3>${jobs || empty('暂无作业')}`;
+      }
+
+      let active = false, view = 'overview', period = 'today';
+      let cursors = [''], next = '', rental = '';
+      let request, timer, loadedAt = 0, interrupted = false;
+      const interval = 90000;
+      const visible = () => active && !document.hidden;
+      const auto = () => view !== 'orders' && cursors.length === 1;
+      function stop() {
+        clearTimeout(timer);
+        request?.abort();
+        request = null;
+        refresh.disabled = false;
+        output.removeAttribute('aria-busy');
+      }
+      function schedule() {
+        clearTimeout(timer);
+        if (!visible() || dialog.open || request || !auto()) return;
+        timer = setTimeout(() => load(true), Math.max(0, loadedAt + interval - Date.now()));
+      }
+      async function load(background = false) {
+        if (!visible() || (background && (request || dialog.open || !auto()))) return;
+        stop();
+        const controller = new AbortController();
+        request = controller;
+        const id = dialog.open ? rental : '';
+        const query = new URLSearchParams({ view: id ? 'detail' : view, period });
+        if (id) {
+          query.set('rental_id', id);
+          body.innerHTML = empty('正在查询订单…');
+        } else {
+          if (cursors.at(-1)) query.set('cursor', cursors.at(-1));
+          refresh.disabled = true;
+          output.setAttribute('aria-busy', 'true');
+          if (!background) {
+            status.textContent = '正在加载…';
+            status.classList.remove('ops-danger');
+            output.replaceChildren();
+            badge.textContent = '';
+          }
+        }
+        const current = () => request === controller && visible() && dialog.open === Boolean(id);
+        const timeout = setTimeout(() => controller.abort(), 25000);
+        try {
+          const response = await fetch(`${adminBase}/compute-ops?${query}`, {
+            headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller.signal,
+          });
+          if (!response.ok) throw new Error(`查询失败（HTTP ${response.status}）`);
+          const data = await response.json();
+          if (!current()) return;
+          if (id) {
+            body.innerHTML = detail(data, id);
+            return;
+          }
+          const html = view === 'overview' ? overview(data) : listing(data);
+          // A periodic refresh must not move keyboard focus to a different order.
+          const focus = output.contains(document.activeElement) ? document.activeElement : null;
+          output.innerHTML = html;
+          if (focus) {
+            const target = [...output.querySelectorAll('button:enabled')].find(button =>
+              focus.dataset.rental ? focus.dataset.rental === button.dataset.rental : focus.dataset.page === button.dataset.page);
+            (target || panel.querySelector('[data-ops][aria-pressed="true"]')).focus({ preventScroll: true });
+          }
+          const range = (view === 'overview' ? `${time(data.start)} 至 ${time(data.end)}（不含） · ` : '') + `快照时间 ${time(data.as_of)}`;
+          status.textContent = range + (auto() ? ' · 每 90 秒刷新' : ' · 手动刷新');
+          status.classList.remove('ops-danger');
+        } catch (error) {
+          if (!current()) return;
+          const message = controller.signal.aborted ? '请求超时' : error instanceof SyntaxError ? '数据格式异常' : error.message;
+          if (id) {
+            body.innerHTML = `<p class="ops-danger">${text(message)}</p><button data-retry>重新查询</button>`;
+          } else {
+            status.textContent = `${message}。${output.firstChild ? '保留上次结果。' : ''}请点击刷新重试。`;
+            status.classList.add('ops-danger');
+            if (cursors.length > 1) output.innerHTML = '<button class="secondary-button" data-page="prev">返回上一页</button>';
+          }
+        } finally {
+          clearTimeout(timeout);
+          if (request === controller) {
+            if (!id) loadedAt = Date.now();
+            stop();
+            schedule();
+          }
+        }
+      }
+      panel.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (!button || button.disabled) return;
+        const action = button.dataset;
+        if (action.ops || action.period) {
+          if (action.ops === view || action.period === period) return;
+          view = action.ops || view;
+          panel.querySelector('#ops-scope').textContent = {
+            overview: '历史指标按订单确认日筛选，显示快照时的状态。实时租机不受日期限制。',
+            orders: '按订单确认日筛选，显示快照时的状态，不还原历史日末状态。',
+            live: '实时租机不受日期限制，包含更早确认的未结束订单。',
+            alerts: '异常范围为所选日期确认的订单，以及全部未结束订单。',
+          }[view];
+          period = action.period || period;
+          panel.querySelectorAll('[data-period], [data-ops]').forEach(item => {
+            const selected = item.dataset.period === period || item.dataset.ops === view;
+            if (item.dataset.period) item.disabled = view === 'live';
+            item.setAttribute('aria-pressed', String(selected));
+            item.classList.toggle('active', selected);
+          });
+          cursors = [''];
+        } else if (button.id === 'ops-close') {
+          dialog.close();
+          return;
+        } else if (action.rental) {
+          rental = action.rental;
+          dialog.showModal();
+          dialog.scrollTop = 0;
+        } else if (action.page) {
+          if (action.page === 'next') cursors.push(next);
+          else cursors.pop();
+          panel.querySelector('[data-ops][aria-pressed="true"]').focus();
+        }
+        load();
+      });
+      dialog.addEventListener('close', () => {
+        if (dialog.open) return;
+        stop();
+        body.replaceChildren();
+        rental = '';
+        schedule();
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (!active) return;
+        if (document.hidden) {
+          interrupted = Boolean(request);
+          stop();
+        } else if (interrupted || !loadedAt) {
+          interrupted = false;
+          load();
+        } else schedule();
+      });
+      return {
+        activate(enabled) {
+          if (active === enabled) return;
+          active = enabled;
+          interrupted = false;
+          loadedAt = 0;
+          stop();
+          if (!active) dialog.close();
+          else load();
+        },
+      };
+    })();
+
 
     setAdminView(initialAdminView(), { replace: true });
   </script>

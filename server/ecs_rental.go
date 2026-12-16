@@ -81,6 +81,7 @@ type ECSRentalHandler struct {
 	commandRunner rentalCommandRunner
 	jobStorage    UploadStorage
 	links         *chatLinks
+	metrics       *transferMetrics
 	jobStream     jobFileStream
 }
 

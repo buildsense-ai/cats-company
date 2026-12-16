@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
 )
 
@@ -29,6 +31,25 @@ func TestAccountAdminPortalRelayNavigation(t *testing.T) {
 	}
 }
 
+type portalComputeStore struct {
+	CommercialStore
+	CommercialOperationsStore
+	store.ComputeOpsReader
+	reads  int
+	events []types.CommercialOperatorEvent
+}
+
+func (s *portalComputeStore) ComputeOpsSnapshot(_ context.Context, start, end, now time.Time) (*store.ComputeSnapshot, error) {
+	s.reads++
+	return &store.ComputeSnapshot{Overview: store.ComputeOverview{Start: start, End: end, AsOf: now,
+		Summary: store.ComputeSummary{ComputeTotals: store.ComputeTotals{Orders: 7}}}}, nil
+}
+
+func (s *portalComputeStore) RecordCommercialOperatorEvent(e *types.CommercialOperatorEvent) error {
+	s.events = append(s.events, *e)
+	return nil
+}
+
 func TestAccountAdminPortalAuthorizationAndRoutes(t *testing.T) {
 	t.Setenv("OC_ADMIN_USERNAMES", "portal-admin,platform-only,disabled-admin,bot-admin")
 	users := accountTestUserLookup{users: map[int64]*types.User{
@@ -39,7 +60,8 @@ func TestAccountAdminPortalAuthorizationAndRoutes(t *testing.T) {
 		42: {ID: 42, Username: "bot-admin", AccountType: types.AccountBot},
 	}}
 	services := newAccountTestAuthServiceStore()
-	admin := NewAccountAdminHandler(users, nil, services)
+	compute := &portalComputeStore{}
+	admin := NewAccountAdminHandler(users, nil, services, compute)
 	proxy := NewRelayAdminProxyHandler(relayAdminConfig{allowedUIDs: []int64{38, 39, 41, 42}})
 	portal := proxy.AuthMiddleware(func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +97,14 @@ func TestAccountAdminPortalAuthorizationAndRoutes(t *testing.T) {
 		{"Cats only", 40, http.MethodGet, "/users/list", http.StatusForbidden},
 		{"disabled", 41, http.MethodGet, "/users/list", http.StatusForbidden},
 		{"bot", 42, http.MethodGet, "/users/list", http.StatusForbidden},
+		{"compute anonymous", 0, http.MethodGet, "/compute-ops", http.StatusUnauthorized},
+		{"compute Relay only", 39, http.MethodGet, "/compute-ops", http.StatusForbidden},
+		{"compute Cats only", 40, http.MethodGet, "/compute-ops", http.StatusForbidden},
+		{"compute disabled", 41, http.MethodGet, "/compute-ops", http.StatusForbidden},
+		{"compute bot", 42, http.MethodGet, "/compute-ops", http.StatusForbidden},
+		{"compute POST", 38, http.MethodPost, "/compute-ops", http.StatusMethodNotAllowed},
+		{"compute HEAD", 38, http.MethodHead, "/compute-ops", http.StatusMethodNotAllowed},
+		{"compute nested", 38, http.MethodGet, "/compute-ops/detail", http.StatusNotFound},
 		{"other admin endpoints", 38, http.MethodGet, "/commercial/orders", http.StatusNotFound},
 		{"lookup", 38, http.MethodGet, "/users?uid=38", http.StatusOK},
 		{"list", 38, http.MethodGet, "/users/list", http.StatusOK},
@@ -87,8 +117,24 @@ func TestAccountAdminPortalAuthorizationAndRoutes(t *testing.T) {
 			}
 		})
 	}
+	if compute.reads != 0 || len(compute.events) != 0 {
+		t.Fatal("rejected requests reached compute handler")
+	}
+	report := request(38, http.MethodGet, "/compute-ops?view=overview&period=7d", "", "", "")
+	if report.Code != http.StatusOK || !strings.Contains(report.Body.String(), `"orders":7`) || report.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected compute report: %d %s", report.Code, report.Body.String())
+	}
+	if compute.reads != 1 || len(compute.events) != 1 || compute.events[0].Service != "relay-account-admin-38" || compute.events[0].TargetRef != "overview:7d" {
+		t.Fatalf("compute read not attributed to portal administrator: %+v", compute.events)
+	}
+	users.users[38].State = 1
+	if rec := request(38, http.MethodGet, "/compute-ops?period=7d", "", "", ""); rec.Code != http.StatusForbidden || len(compute.events) != 1 {
+		t.Fatal("disabled administrator obtained a cached compute report")
+	}
+	users.users[38].State = 0
 	page := request(38, http.MethodGet, "", "", "", "")
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `data-admin-base="`+AccountAdminPortalPath+`" data-embedded`) ||
+		!strings.Contains(page.Body.String(), `data-admin-tab="compute"`) ||
 		!strings.Contains(page.Body.String(), `href="`+relayAdminRewritePrefix+`/local/usage-admin"`) ||
 		page.Header().Get("X-Frame-Options") != "SAMEORIGIN" || page.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("unexpected portal page: HTTP %d, headers %v", page.Code, page.Header())

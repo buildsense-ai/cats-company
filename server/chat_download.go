@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/minio/minio-go/v7"
+	"io"
 	"log"
 	"mime"
 	"net/http"
@@ -63,7 +64,9 @@ func (h *UploadHandler) EnableChatLinks(ctx context.Context, hub *Hub, storage U
 	h.links = links
 	go links.cleanup(ctx)
 }
-func (h *ECSRentalHandler) UseChatLinks(up *UploadHandler) { h.links = up.links }
+func (h *ECSRentalHandler) UseChatLinks(up *UploadHandler) {
+	h.links, h.metrics = up.links, up.metrics
+}
 
 // Domain separation keeps encrypted download tickets distinct from auth tokens.
 // No object path, grant, or storage credential is accepted from the browser.
@@ -181,6 +184,7 @@ func (h *UploadHandler) HandleDownloadGrant(w http.ResponseWriter, r *http.Reque
 	}
 	d, ok := h.links.open(r.PathValue("ticket"), UIDFromContext(r.Context()), time.Now())
 	if !ok {
+		h.metrics.record("download_denied", 0)
 		w.WriteHeader(403)
 		return
 	}
@@ -188,6 +192,7 @@ func (h *UploadHandler) HandleDownloadGrant(w http.ResponseWriter, r *http.Reque
 	z := h.links.z
 	ttl := min(5*time.Minute, time.Until(time.Unix(d.Expires, 0)))
 	if ttl < time.Second {
+		h.metrics.record("download_denied", 0)
 		w.WriteHeader(403)
 		return
 	}
@@ -196,7 +201,53 @@ func (h *UploadHandler) HandleDownloadGrant(w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(503)
 		return
 	}
+	// Includes renewals and ordinary downloads. A grant is not a saved file.
+	h.metrics.record("download_granted", 0)
 	writeUploadJSON(w, 200, map[string]any{"download_url": u.String(), "name": d.Name, "size": d.Size})
+}
+
+// HandleDownloadFeedback accepts untrusted UX signals only, never billing data.
+// Recheck access even after a successful grant; a download may take hours.
+func (h *UploadHandler) HandleDownloadFeedback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if h.links == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	d, ok := h.links.open(r.PathValue("ticket"), UIDFromContext(r.Context()), time.Now())
+	if !ok {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	var feedback struct {
+		Result  string `json:"result"`
+		Resumed *bool  `json:"resumed"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&feedback) != nil || dec.Decode(new(any)) != io.EOF || feedback.Resumed == nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	switch feedback.Result {
+	case "saved":
+		h.metrics.record("download_saved", d.Size)
+	case "failed":
+		h.metrics.record("download_failed", 0)
+	case "cancelled":
+		h.metrics.record("download_cancelled", 0)
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if *feedback.Resumed {
+		h.metrics.record("download_resumed", 0)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 //go:embed chat_download.html

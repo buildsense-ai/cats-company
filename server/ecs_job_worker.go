@@ -305,8 +305,10 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 			return errors.New("output quota exceeded")
 		}
 		if err = h.saveJobFile(ctx, t, f, jobObjectKey(*d, id)); err != nil {
+			h.metrics.record("archive_error", 0)
 			return err
 		}
+		h.metrics.record("archive_saved", f.Size)
 		d.Artifacts = append(d.Artifacts, jobArtifact{ID: id, Size: f.Size, SHA: f.SHA256, Path: f.Path})
 		seen[id] = true
 		used += f.Size
