@@ -140,15 +140,52 @@ func NewUploadStorageFromEnv(baseDir string) (UploadStorage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newZOSUploadStorage(zosUploadConfig{
+	cfg := uploadZOSConfig()
+	cfg.LocalFallback = localFallback
+	return newZOSUploadStorage(cfg)
+}
+
+func uploadZOSConfig() zosUploadConfig {
+	return zosUploadConfig{
 		Endpoint:        strings.TrimSpace(os.Getenv("CATSCO_UPLOAD_ZOS_ENDPOINT")),
 		Region:          strings.TrimSpace(os.Getenv("CATSCO_UPLOAD_ZOS_REGION")),
 		Bucket:          strings.TrimSpace(os.Getenv("CATSCO_UPLOAD_ZOS_BUCKET")),
 		AccessKeyID:     strings.TrimSpace(os.Getenv("CATSCO_UPLOAD_ZOS_ACCESS_KEY_ID")),
 		SecretAccessKey: strings.TrimSpace(os.Getenv("CATSCO_UPLOAD_ZOS_SECRET_ACCESS_KEY")),
 		SecurityToken:   strings.TrimSpace(os.Getenv("CATSCO_UPLOAD_ZOS_SECURITY_TOKEN")),
-		LocalFallback:   localFallback,
-	})
+	}
+}
+
+// NewTaskStorageFromEnv is shared by the candidate preflight and the enabled
+// server. A separate destination must be explicit and complete. Only use the
+// server's existing ZOS credentials; never fall back to local objects on error.
+func NewTaskStorageFromEnv() (UploadStorage, error) {
+	cfg := uploadZOSConfig()
+	endpoint := strings.TrimSpace(os.Getenv("CATSCO_TASK_ZOS_ENDPOINT"))
+	region := strings.TrimSpace(os.Getenv("CATSCO_TASK_ZOS_REGION"))
+	bucket := strings.TrimSpace(os.Getenv("CATSCO_TASK_ZOS_BUCKET"))
+	var problems []string
+	if cfg.AccessKeyID == "" || cfg.SecretAccessKey == "" {
+		problems = append(problems, "server upload ZOS credentials incomplete")
+	}
+	if endpoint != "" || region != "" || bucket != "" {
+		cfg.Endpoint, cfg.Region, cfg.Bucket = endpoint, region, bucket
+	} else if !strings.EqualFold(strings.TrimSpace(os.Getenv("CATSCO_UPLOAD_STORAGE")), "zos") {
+		problems = append(problems, "local uploads require explicit task ZOS destination")
+	}
+	if cfg.Endpoint == "" || cfg.Region == "" || cfg.Bucket == "" {
+		problems = append(problems, "task ZOS endpoint, region and bucket required")
+	} else if _, secure, err := normalizeS3Endpoint(cfg.Endpoint); err != nil || !secure {
+		problems = append(problems, "HTTPS ZOS origin required")
+	}
+	if len(problems) != 0 {
+		return nil, errors.New(strings.Join(problems, "; "))
+	}
+	z, err := newZOSUploadStorage(cfg)
+	if err != nil {
+		return nil, errors.New("invalid task ZOS configuration")
+	}
+	return z, nil
 }
 
 func parseLocalUploadFallback(raw string) (bool, error) {

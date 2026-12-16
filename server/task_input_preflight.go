@@ -31,11 +31,14 @@ func CheckTaskInputs() error {
 	if err != nil || h == nil || (!h.cfg.AllAccounts && len(h.cfg.Accounts) == 0) || h.allowed(0) {
 		return errors.New("rental access configuration unavailable")
 	}
-	storage, err := NewUploadStorageFromEnv("./uploads")
-	z, ok := storage.(*zosUploadStorage)
-	if err != nil || !ok || !z.directJobs() {
-		return errors.New("HTTPS ZOS required")
+	storage, err := NewTaskStorageFromEnv()
+	if err != nil {
+		return err
 	}
+	if _, err := configuredPublicBaseURL(); err != nil {
+		return errors.New("public HTTPS origin required for chat downloads")
+	}
+	z := storage.(*zosUploadStorage)
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 	defer cancel()
@@ -47,12 +50,16 @@ func (z *zosUploadStorage) checkTaskInputStorage(ctx context.Context, client *ht
 	id := generateSessionID()
 	key := prefix + id
 	core := minio.Core{Client: z.client}
+	keys := []string{key, key + ".json"}
+	if !z.probeVersions(ctx, key, false) || !z.probeVersions(ctx, key+".json", false) {
+		return errors.New("probe version listing unavailable or nonempty")
+	}
 	// The independent cleanup deadline also covers a lost create/complete
 	// response. Never delete a sibling or abort an unrelated upload.
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		if !z.cleanTaskInputProbe(cleanup, key) {
+		if !z.cleanTaskInputProbe(cleanup, keys) {
 			result = errors.Join(result, errors.New("probe cleanup unconfirmed"))
 		}
 	}()
@@ -131,6 +138,30 @@ func (z *zosUploadStorage) checkTaskInputStorage(ctx context.Context, client *ht
 			return fmt.Errorf("Range content failed (HTTP %d)", resp.StatusCode)
 		}
 	}
+	// An uploads/* public-read rule can expose job results even when inputs
+	// and staging parts are private. Exercise every actual delivery prefix.
+	for _, probe := range []struct{ label, name string }{
+		{"job result", jobObjectKey(ecsJobDoc{Key: id}, generateSessionID()+generateSessionID())},
+		{"job transfer", jobTransferPrefix + id + "/000"},
+		{"chat file", chatFilePrefix + id},
+	} {
+		if !z.probeVersions(ctx, probe.name, false) {
+			return fmt.Errorf("%s version listing unavailable or nonempty", probe.label)
+		}
+		keys = append(keys, probe.name)
+		_, err := z.client.PutObject(ctx, z.bucket, probe.name, bytes.NewReader(data), m.Size, minio.PutObjectOptions{DisableMultipart: true, SendContentMd5: true})
+		if err != nil || !z.taskInputReady(ctx, probe.name, m.Size) {
+			return fmt.Errorf("%s write or HEAD failed", probe.label)
+		}
+		grant, err := z.client.PresignedGetObject(ctx, z.bucket, probe.name, time.Minute, nil)
+		if err != nil || grant.Scheme != "https" {
+			return fmt.Errorf("%s grant failed", probe.label)
+		}
+		grant.RawQuery = ""
+		if !probeDenied(ctx, client, grant.String(), "") {
+			return fmt.Errorf("%s anonymous denial unconfirmed", probe.label)
+		}
+	}
 	return nil
 }
 
@@ -150,7 +181,26 @@ func probeDenied(ctx context.Context, client *http.Client, target, span string) 
 	return resp.StatusCode == 401 || resp.StatusCode == 403
 }
 
-func (z *zosUploadStorage) cleanTaskInputProbe(ctx context.Context, key string) bool {
+// A plain DELETE leaves all historical versions behind on a versioned
+// bucket. Only delete exact synthetic keys, including their delete markers.
+func (z *zosUploadStorage) probeVersions(ctx context.Context, key string, remove bool) bool {
+	ok := true
+	for obj := range z.client.ListObjects(ctx, z.bucket, minio.ListObjectsOptions{Prefix: key, Recursive: true, WithVersions: true}) {
+		if obj.Err != nil {
+			return false
+		}
+		if obj.Key != key {
+			continue
+		}
+		if !remove || z.client.RemoveObject(ctx, z.bucket, key, minio.RemoveObjectOptions{VersionID: obj.VersionID}) != nil {
+			ok = false
+		}
+	}
+	return ok && ctx.Err() == nil
+}
+
+func (z *zosUploadStorage) cleanTaskInputProbe(ctx context.Context, keys []string) bool {
+	key := keys[0]
 	core := minio.Core{Client: z.client}
 	page, err := core.ListMultipartUploads(ctx, z.bucket, key, "", "", "", 1000)
 	ok := err == nil && !page.IsTruncated
@@ -159,8 +209,17 @@ func (z *zosUploadStorage) cleanTaskInputProbe(ctx context.Context, key string) 
 			ok = false
 		}
 	}
-	for _, name := range []string{key, key + ".json"} {
-		if z.client.RemoveObject(ctx, z.bucket, name, minio.RemoveObjectOptions{}) != nil {
+	page, err = core.ListMultipartUploads(ctx, z.bucket, key, "", "", "", 1000)
+	if err != nil || page.IsTruncated {
+		ok = false
+	}
+	for _, upload := range page.Uploads {
+		if upload.Key == key {
+			ok = false
+		}
+	}
+	for _, name := range keys {
+		if !z.probeVersions(ctx, name, true) || !z.probeVersions(ctx, name, false) {
 			ok = false
 		}
 		_, err := z.client.StatObject(ctx, z.bucket, name, minio.StatObjectOptions{})

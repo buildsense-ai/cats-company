@@ -107,8 +107,22 @@ PostgreSQL ECS rentals and account allowlist, private HTTPS ZOS with no
 public mapping, multipart and signed Range support, prefix cleanup and
 a read timeout above 240s on every proxy for `/api/task-inputs` (the
 ordinary `/api/` route may time out after 60s). Test with synthetic data in an isolated
-stack first. Only then set `CATSCO_TASK_INPUTS=1` and recreate `server`
-through the normal deployment. Check just the flag with
+stack first. Set `CATSCO_TASK_ZOS_ENDPOINT` (trusted HTTPS origin),
+`CATSCO_TASK_ZOS_REGION` and `CATSCO_TASK_ZOS_BUCKET` together in the
+host's `env/prod.env` for a separate private destination. Only existing
+server `CATSCO_UPLOAD_ZOS_*` credentials are used. Without overrides,
+ordinary uploads must already use private HTTPS ZOS. Local and internal
+HTTP uploads keep their own settings. Changing task buckets does not migrate
+old ECS results or outstanding download tickets. Plan for this before enabling.
+
+Verify that inputs, `catsco-transfer/ecs-v1/`, `catsco-transfer/chat-v1/`
+and `uploads/ecs-jobs/` all deny anonymous reads, including through any CDN.
+A public `uploads/*` rule is incompatible. Grant scoped version listing,
+version deletion and multipart cleanup. With the flag off, schema preflight
+reports configuration gaps without contacting storage. Only then set the
+GitHub `prod` environment variable `CATSCO_TASK_INPUTS=1` and use normal CD.
+The candidate must pass synthetic write, private read and cleanup checks
+before replacement. On failure reset the variable to `0`. Check just the flag with
 `docker compose exec -T server printenv CATSCO_TASK_INPUTS` using the
 stack's usual Compose options. Never log the full environment. Reverting
 to `0` also stops the sweeper; retain a prefix-scoped lifecycle policy.
