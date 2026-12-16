@@ -99,6 +99,20 @@ and punctuation byte triples. Two ASCII characters have no triple and use the
 document filter directly; such searches can still scan history and retain the
 eight-second request budget.
 
+## Optional private task inputs
+
+Leave `CATSCO_TASK_INPUTS=0` (default) in `env/prod.env` until the
+[private ZOS prerequisites](../../docs/task-input.md) have been verified:
+PostgreSQL ECS rentals and account allowlist, private HTTPS ZOS with no
+public mapping, multipart and signed Range support, prefix cleanup and
+a read timeout above 240s on every proxy for `/api/task-inputs` (the
+ordinary `/api/` route may time out after 60s). Test with synthetic data in an isolated
+stack first. Only then set `CATSCO_TASK_INPUTS=1` and recreate `server`
+through the normal deployment. Check just the flag with
+`docker compose exec -T server printenv CATSCO_TASK_INPUTS` using the
+stack's usual Compose options. Never log the full environment. Reverting
+to `0` also stops the sweeper; retain a prefix-scoped lifecycle policy.
+
 ## Required server files
 
 For a MySQL deployment, the DBA must first review and persist the

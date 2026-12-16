@@ -17,6 +17,20 @@ The test deploy workflow builds images in GitHub Actions, pushes them to GHCR,
 and lets the server pull and run those images. The server no longer builds the
 application source for this test stack.
 
+## Optional private task inputs
+
+Leave `CATSCO_TASK_INPUTS=0` (default) in `env/test.env` until the
+[private ZOS prerequisites](../../docs/task-input.md) have been verified:
+PostgreSQL ECS rentals and account allowlist, private HTTPS ZOS with no
+public mapping, multipart and signed Range support, prefix cleanup and
+a read timeout above 240s on every proxy for `/api/task-inputs` (the
+ordinary `/api/` route may time out after 60s). Test with synthetic data in an isolated
+stack first. Only then set `CATSCO_TASK_INPUTS=1` and recreate `server`
+through the normal deployment. Check just the flag with
+`docker compose exec -T server printenv CATSCO_TASK_INPUTS` using the
+stack's usual Compose options. Never log the full environment. Reverting
+to `0` also stops the sweeper; retain a prefix-scoped lifecycle policy.
+
 ## Required server files
 
 Before running the deploy workflow for the first time:

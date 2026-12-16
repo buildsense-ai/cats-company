@@ -1,7 +1,9 @@
 package server
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"os"
@@ -28,20 +30,21 @@ type uploadChunks struct {
 }
 
 type chunkSession struct {
-	uid, size, next int64
-	name, mime      string
-	file            *os.File
-	idle            *time.Timer
+	uid, size, next   int64
+	name, mime, topic string
+	digest            hash.Hash
+	file              *os.File
+	idle              *time.Timer
 }
 
 // A nil timer means the session is in use. A timer callback that has already
 // fired must not remove the file while a request is writing or persisting it.
-func (c *uploadChunks) acquire(uid int64, id, name, mime string, size, start int64) (string, *chunkSession, int) {
+func (c *uploadChunks) acquire(uid int64, id, name, mime, topic string, size, start int64) (string, *chunkSession, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if id != "" {
 		s := c.active[id]
-		if s == nil || s.uid != uid || s.name != name || s.mime != mime || s.size != size || s.idle == nil || s.next != start || !s.idle.Stop() {
+		if s == nil || s.uid != uid || s.topic != topic || s.name != name || s.mime != mime || s.size != size || s.idle == nil || s.next != start || !s.idle.Stop() {
 			return "", nil, http.StatusConflict
 		}
 		s.idle = nil
@@ -77,7 +80,7 @@ func (c *uploadChunks) acquire(uid int64, id, name, mime string, size, start int
 		c.active = make(map[string]*chunkSession)
 	}
 	id = generateSessionID()
-	s := &chunkSession{uid: uid, name: name, mime: mime, size: size, file: file}
+	s := &chunkSession{uid: uid, name: name, mime: mime, topic: topic, size: size, file: file, digest: sha256.New()}
 	c.active[id] = s
 	return id, s, 0
 }
@@ -99,8 +102,26 @@ func (h *UploadHandler) receiveChunk(w http.ResponseWriter, r *http.Request, nam
 		writeUploadJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return uploadPayload{}, false
 	}
-	if size > deliveryFileMax {
-		writeUploadJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": uploadTooLargeCode, "error": "file too large", "max_size_mb": deliveryFileMax >> 20})
+	topic := ""
+	limit := chatAttachmentMax
+	if r.URL.Path == "/api/chat-files" {
+		limit = deliveryFileMax
+		topic = r.Header.Get("X-CatsCo-Topic")
+		if size <= chatAttachmentMax || !validCanonicalTopicID(topic) {
+			writeUploadMetadataInvalid(w)
+			return uploadPayload{}, false
+		}
+		if h.links == nil {
+			writeUploadJSON(w, 503, map[string]string{"error": "private ZOS delivery unavailable"})
+			return uploadPayload{}, false
+		}
+		if !h.links.allowed(uid, topic) {
+			writeUploadJSON(w, 403, map[string]string{"error": "topic access denied"})
+			return uploadPayload{}, false
+		}
+	}
+	if size > limit {
+		writeUploadJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": uploadTooLargeCode, "error": "file too large", "max_size_mb": limit >> 20})
 		return uploadPayload{}, false
 	}
 	raw := r.Header.Get("Content-Range")
@@ -112,7 +133,7 @@ func (h *UploadHandler) receiveChunk(w http.ResponseWriter, r *http.Request, nam
 		writeUploadMetadataInvalid(w)
 		return uploadPayload{}, false
 	}
-	id, s, status := h.chunks.acquire(uid, r.Header.Get("X-CatsCo-Upload-Id"), name, r.Header.Get("Content-Type"), size, start)
+	id, s, status := h.chunks.acquire(uid, r.Header.Get("X-CatsCo-Upload-Id"), name, r.Header.Get("Content-Type"), topic, size, start)
 	if status != 0 {
 		writeUploadJSON(w, status, map[string]string{"error": "upload session unavailable"})
 		return uploadPayload{}, false
@@ -125,7 +146,11 @@ func (h *UploadHandler) receiveChunk(w http.ResponseWriter, r *http.Request, nam
 	}()
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(chunkIdleTimeout))
 	length := end - start + 1
-	n, err := io.Copy(s.file, http.MaxBytesReader(w, r.Body, length))
+	var dst io.Writer = s.file
+	if topic != "" {
+		dst = io.MultiWriter(s.file, s.digest)
+	}
+	n, err := io.Copy(dst, http.MaxBytesReader(w, r.Body, length))
 	if err != nil || n != length {
 		writeUploadIncomplete(w)
 		return uploadPayload{}, false
@@ -143,6 +168,10 @@ func (h *UploadHandler) receiveChunk(w http.ResponseWriter, r *http.Request, nam
 	key := generateFileKey(ext)
 	if s.file.Sync() != nil || s.file.Close() != nil {
 		writeUploadJSON(w, http.StatusInternalServerError, map[string]string{"error": "upload failed"})
+		return uploadPayload{}, false
+	}
+	if topic != "" {
+		h.finishLinkUpload(w, r, s)
 		return uploadPayload{}, false
 	}
 	written, _, err := persistStagedUpload(r.Context(), h.storage, "uploads/files/"+key, s.file.Name(), mime)

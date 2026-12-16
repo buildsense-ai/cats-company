@@ -12,7 +12,7 @@
 
 **而是一个能够跨越授权环境完成真实工作的 AI 员工。**
 
-[一个真实任务](#一个任务多台电脑) · [快速开始](#快速开始) · [系统架构](#两座仓库一套产品) · [CatsCo Platform](https://github.com/buildsense-ai/cats-company)
+[一个真实任务](#一个任务多台电脑) · [快速开始](#快速开始) · [大文件任务输入 CLI：先上传再租机](docs/task-input.md) · [系统架构](#两座仓库一套产品) · [CatsCo Platform](https://github.com/buildsense-ai/cats-company)
 
 [![Release](https://img.shields.io/github/v/release/buildsense-ai/XiaoBa-CLI)](https://github.com/buildsense-ai/XiaoBa-CLI/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](https://github.com/buildsense-ai/XiaoBa-CLI/releases)

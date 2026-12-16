@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"slices"
@@ -1907,6 +1908,9 @@ func normalizeMessageRequest(req *SendMessageRequest) (*normalizedMessagePayload
 		storedContent = normalizeContentText(clean)
 	}
 	blocks := sanitizeContentBlocks(req.ContentBlocks)
+	if oversizedChatFile(displayType, displayContent) || slices.ContainsFunc(blocks, func(b types.ContentBlock) bool { return oversizedChatFile(b.Type, b.Payload) }) {
+		return nil, errors.New("chat attachments are limited to 2 GiB; send a download link instead")
+	}
 	if !req.wikiInjectionTrusted && (strings.EqualFold(displayType, wikiInjectionType) ||
 		strings.EqualFold(inferDisplayTypeFromContent(displayContent), wikiInjectionType) || slices.ContainsFunc(blocks, func(block types.ContentBlock) bool {
 		return strings.EqualFold(strings.TrimSpace(block.Type), wikiInjectionType)
@@ -2271,4 +2275,23 @@ func metadataBool(metadata map[string]interface{}, key string) bool {
 		return value
 	}
 	return false
+}
+
+func oversizedChatFile(kind string, content any) bool {
+	values, ok := content.(map[string]any)
+	if !ok {
+		return false
+	}
+	typ, _ := values["type"].(string)
+	if kind != "file" && kind != "image" && typ != "file" && typ != "image" {
+		return false
+	}
+	if obj, ok := values["payload"].(map[string]any); ok && oversizedChatFile("file", obj) {
+		return true
+	}
+	if values["size"] == nil {
+		return false
+	}
+	size, err := strconv.ParseFloat(fmt.Sprint(values["size"]), 64)
+	return err == nil && size > float64(chatAttachmentMax)
 }
