@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -29,41 +30,58 @@ func (z *zosUploadStorage) directJobs() bool {
 	return z.client != nil && z.client.EndpointURL().Scheme == "https"
 }
 
+// The final key includes the server-generated random job ID. Keep the existing
+// 128-bit namespace so the TTL sweeper also handles abandoned retries.
+func jobTransferDir(key, digest string) string {
+	id := sha256.Sum256([]byte(key + "\x00" + digest))
+	return fmt.Sprintf("%s%x/", jobTransferPrefix, id[:16])
+}
+
 // The verified host receives only temporary object grants on SSH stdin, never
 // credentials or a write grant for the final key. Do not echo stderr or URLs.
 func (h *ECSRentalHandler) transferJobObject(ctx context.Context, z *zosUploadStorage, t jobTarget, f jobRemoteFile, key string) error {
 	if !jobFinalKey.MatchString(key) || !jobRemotePathValid(f.Path) || !jobRemoteDigest.MatchString(f.SHA256) || f.Size <= 0 || f.Size > jobRemoteFileMax {
 		return errJobTransfer
 	}
-	prefix := jobTransferPrefix + generateSessionID() + "/"
-	var urls []string
+	// A worker may die after ZOS commits the copy but before SaveECSJob.
+	// Only the server can write this job-specific, content-bound final key.
+	final, statErr := z.client.StatObject(ctx, z.bucket, key, minio.StatObjectOptions{})
+	if statErr == nil && final.Size == f.Size && final.Metadata.Get("X-Amz-Meta-Sha256") == f.SHA256 {
+		return nil
+	}
+	if statErr != nil && minio.ToErrorResponse(statErr).StatusCode != http.StatusNotFound {
+		return errJobTransfer
+	}
+	prefix := jobTransferDir(key, f.SHA256)
+	var urls, candidates []string
 	var parts []minio.CopySrcOptions
 	for off := int64(0); off < f.Size; off += jobTransferPart {
 		name := fmt.Sprintf("%s%03d", prefix, len(parts))
 		size := min(jobTransferPart, f.Size-off)
+		// HEAD is only a hint. The host must hash even apparently complete
+		// parts, and needs a fresh grant to repair a same-size mismatch.
+		info, err := z.client.StatObject(ctx, z.bucket, name, minio.StatObjectOptions{})
+		if err != nil && minio.ToErrorResponse(err).StatusCode != http.StatusNotFound {
+			return errJobTransfer
+		}
+		var candidate string
+		if err == nil && info.Size == size && jobRemoteKey.MatchString(info.ETag) {
+			candidate = info.ETag
+		}
+		candidates = append(candidates, candidate)
 		headers := http.Header{"Content-Length": {strconv.FormatInt(size, 10)}}
-		u, err := z.client.PresignHeader(ctx, http.MethodPut, z.bucket, name, 30*time.Minute, nil, headers)
+		u, err := z.ecsSigner(t.internalZOS).PresignHeader(ctx, http.MethodPut, z.bucket, name, 30*time.Minute, nil, headers)
 		if err != nil || u.Scheme != "https" || u.Query().Get("X-Amz-SignedHeaders") != "content-length;host" {
 			return errJobTransfer
 		}
 		urls = append(urls, u.String())
 		parts = append(parts, minio.CopySrcOptions{Bucket: z.bucket, Object: name})
 	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		for _, part := range parts {
-			if cleanup.Err() != nil {
-				break
-			}
-			z.removeTransfer(cleanup, part.Object)
-		}
-	}()
 	runner := h.commandRunner
 	if runner == nil {
 		runner = runBoundedSSHCommand
 	}
-	input, err := json.Marshal([]any{f.Path, f.Size, jobTransferPart, urls})
+	input, err := json.Marshal([]any{f.Path, f.Size, jobTransferPart, urls, candidates, f.SHA256})
 	if err != nil {
 		return errJobTransfer
 	}
@@ -95,50 +113,85 @@ func (h *ECSRentalHandler) transferJobObject(ctx context.Context, z *zosUploadSt
 	if err != nil || info.Size != f.Size {
 		return errJobTransfer
 	}
+	// Leave parts on any failure for the next attempt or the TTL sweep.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	for _, part := range parts {
+		if cleanup.Err() != nil {
+			break
+		}
+		z.removeTransfer(cleanup, part.Object)
+	}
 	return nil
 }
 
 // Reuse the same O_NOFOLLOW/inode/version checks as the legacy SSH stream.
 // No redirect following, no proxies, no whole-part buffers. ETags are checked
 // against each single PUT's MD5; the manifest SHA-256 covers the entire stream.
-const jobTransferScript = `import hashlib, http.client, json, os, stat, sys, urllib.parse
+const jobTransferScript = `import hashlib, http.client, json, os, stat, sys, time, urllib.parse
 ` + jobRemoteFiles + `
-path, size, part_size, urls = json.load(sys.stdin)
+path, size, part_size, urls, candidates, expected = json.load(sys.stdin)
+
+def version(s):
+    return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+def read_part(src, offset, length, sha, conn=None):
+    # Commit a new SHA state only once, even if a PUT lost its response.
+    sha = sha.copy()
+    md5 = hashlib.md5(usedforsecurity=False)
+    src.seek(offset)
+    while length:
+        data = src.read(min(length, 1 << 20))
+        if not data:
+            sys.exit(1)
+        if conn is not None:
+            conn.send(data)
+        sha.update(data)
+        md5.update(data)
+        length -= len(data)
+    return sha, md5.hexdigest()
+
+def send_part(src, offset, length, sha, url, candidate):
+    if candidate:
+        updated, digest = read_part(src, offset, length, sha)
+        if candidate == digest:
+            return updated, digest
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != 'https':
+        sys.exit(1)
+    for delay in (0, 1, 2):
+        if delay:
+            time.sleep(delay)
+        conn = http.client.HTTPSConnection(u.netloc, timeout=120)
+        try:
+            conn.putrequest('PUT', u.path + '?' + u.query)
+            conn.putheader('Content-Length', str(length))
+            conn.endheaders()
+            updated, digest = read_part(src, offset, length, sha, conn)
+            r = conn.getresponse()
+            if r.status == 200:
+                if r.getheader('ETag','').strip('"') == digest:
+                    return updated, digest
+            elif r.status not in (408, 429, 500, 502, 503, 504):
+                sys.exit(1)
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+    sys.exit(1)
+
 sha = hashlib.sha256()
 etags = []
-remaining = size
-left = 0
-conn = None
-
-def consume(data):
-    global remaining, left, conn, md5
-    if not left:
-        u = urllib.parse.urlsplit(urls[len(etags)])
-        if u.scheme != 'https':
-            sys.exit(1)
-        conn = http.client.HTTPSConnection(u.netloc, timeout=120)
-        conn.putrequest('PUT', u.path + '?' + u.query)
-        left = min(remaining, part_size)
-        conn.putheader('Content-Length', str(left))
-        conn.endheaders()
-        md5 = hashlib.md5(usedforsecurity=False)
-    if len(data) > left:
+with pin(path) as (fd, st):
+    if not stat.S_ISREG(st.st_mode) or st.st_size != size:
         sys.exit(1)
-    conn.send(data)
-    sha.update(data)
-    md5.update(data)
-    remaining -= len(data)
-    left -= len(data)
-    if not left:
-        r = conn.getresponse()
-        if r.status != 200 or r.getheader('ETag','').strip('"') != md5.hexdigest():
+    with open('/proc/self/fd/%d' % fd, 'rb') as src:
+        for i, offset in enumerate(range(0, size, part_size)):
+            length = min(part_size, size - offset)
+            sha, digest = send_part(src, offset, length, sha, urls[i], candidates[i])
+            etags.append(digest)
+        if version(os.fstat(src.fileno())) != version(st) or sha.hexdigest() != expected:
             sys.exit(1)
-        etags.append(md5.hexdigest())
-        conn.close()
-
-transfer(path, consume, size)
-if remaining or len(etags) != len(urls):
-    sys.exit(1)
 print(json.dumps(dict(SHA=sha.hexdigest(), ETags=etags)))
 `
 

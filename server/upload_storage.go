@@ -123,9 +123,19 @@ type zosUploadConfig struct {
 }
 
 type zosUploadStorage struct {
-	client        *minio.Client
-	bucket        string
-	localFallback bool
+	client         *minio.Client
+	internalClient *minio.Client
+	bucket         string
+	localFallback  bool
+}
+
+// Only the rental host receives these grants. All storage management and
+// external downloads continue to use the configured public endpoint.
+func (z *zosUploadStorage) ecsSigner(internal bool) *minio.Client {
+	if internal && z.internalClient != nil {
+		return z.internalClient
+	}
+	return z.client
 }
 
 func NewUploadStorageFromEnv(baseDir string) (UploadStorage, error) {
@@ -207,16 +217,25 @@ func newZOSUploadStorage(cfg zosUploadConfig) (UploadStorage, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := minio.New(endpoint, &minio.Options{
+	opts := minio.Options{
 		Creds:        credentials.NewStaticV4(cfg.AccessKeyID, cfg.SecretAccessKey, cfg.SecurityToken),
 		Secure:       secure,
 		Region:       cfg.Region,
 		BucketLookup: minio.BucketLookupPath,
-	})
+	}
+	client, err := minio.New(endpoint, &opts)
 	if err != nil {
 		return nil, fmt.Errorf("create CTyun ZOS client: %w", err)
 	}
-	return &zosUploadStorage{client: client, bucket: cfg.Bucket, localFallback: cfg.LocalFallback}, nil
+	z := &zosUploadStorage{client: client, bucket: cfg.Bucket, localFallback: cfg.LocalFallback}
+	if secure && endpoint == "huanan2.zos.ctyun.cn" && cfg.Region == "cn-huanan-02" {
+		// Host is part of SigV4 and TLS verification. Never rewrite signed URLs.
+		z.internalClient, err = minio.New("huanan-2-internal.zos.ctyun.cn", &opts)
+		if err != nil {
+			return nil, fmt.Errorf("create internal CTyun ZOS signer: %w", err)
+		}
+	}
+	return z, nil
 }
 
 func normalizeS3Endpoint(raw string) (string, bool, error) {

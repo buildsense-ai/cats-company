@@ -37,7 +37,7 @@ func (h *ECSRentalHandler) pullTaskInput(ctx context.Context, z *zosUploadStorag
 	start := int64(q.Part-1) * taskInputPart
 	end := start + m.length(q.Part) - 1
 	span := fmt.Sprintf("bytes=%d-%d", start, end)
-	u, err := z.client.PresignHeader(ctx, http.MethodGet, z.bucket, key, ttl, nil, http.Header{"Range": {span}})
+	u, err := z.ecsSigner(h.internalZOS(machine)).PresignHeader(ctx, http.MethodGet, z.bucket, key, ttl, nil, http.Header{"Range": {span}})
 	if err != nil || u.Scheme != "https" || u.Query().Get("X-Amz-SignedHeaders") != "host;range" {
 		return errTaskInput
 	}

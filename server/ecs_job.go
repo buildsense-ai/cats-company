@@ -98,6 +98,10 @@ func (d ecsJobDoc) guidance(terminal bool) string {
 	return text + "用户询问进度或需要排障时可按需查 exec_status/exec_logs。"
 }
 
+func (h *ECSRentalHandler) internalZOS(m ecsRentalMachine) bool {
+	return (m.Provider == "" || m.Provider == "ctyun") && m.Price.SharedNAT && h.cfg.Cloud.RegionID == "200000002530"
+}
+
 func (h *ECSRentalHandler) SetJobStorage(s UploadStorage) { h.jobStorage = s }
 
 func jobError(reason string) (*mcp.CallToolResult, any, error) {

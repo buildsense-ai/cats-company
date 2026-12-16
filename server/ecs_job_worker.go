@@ -16,7 +16,10 @@ import (
 )
 
 // Collection includes hashing on the host, SSH, storage and read-back verification.
-// Reserve time to checkpoint before another worker can claim the job.
+// Its business deadline is independent of the short, renewable worker claim.
+const jobClaimLease = time.Minute
+const jobHeartbeat = 15 * time.Second
+const jobLeaseIOTimeout = 10 * time.Second
 const jobCollectionTimeout = 45 * time.Minute
 const jobManifestTimeout = 10 * time.Minute
 
@@ -25,10 +28,11 @@ func (h *ECSRentalHandler) runJobWorker(ctx context.Context, s store.ECSJobStore
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		now := time.Now().UTC()
-		j, err := s.ClaimECSJob(ctx, now, jobCollectionTimeout+30*time.Second)
+		claim, cancel := context.WithTimeout(ctx, jobLeaseIOTimeout)
+		j, err := s.ClaimECSJob(claim, jobClaimLease)
+		cancel()
 		if err == nil && j != nil {
-			err = h.stepJob(ctx, s, *j, now)
+			err = h.stepJob(ctx, s, *j, time.Now().UTC())
 			if err == nil {
 				continue
 			}
@@ -44,21 +48,66 @@ func (h *ECSRentalHandler) runJobWorker(ctx context.Context, s store.ECSJobStore
 	}
 }
 
-type jobTarget struct{ host, password, fingerprint string }
+type jobTarget struct {
+	host, password, fingerprint string
+	internalZOS                 bool
+}
+
 type jobFileStream func(context.Context, jobTarget, string, io.Writer) error
 
 func (h *ECSRentalHandler) stepJob(ctx context.Context, s store.ECSJobStore, j store.ECSJob, now time.Time) error {
-	var d ecsJobDoc
-	if err := json.Unmarshal(j.Document, &d); err != nil {
-		return err
+	work, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stop, done := make(chan struct{}), make(chan struct{})
+	// Use a copy: the checkpoint changes Document and NextAt during the step.
+	go func(claim store.ECSJob) {
+		defer close(done)
+		ticker := time.NewTicker(jobHeartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-work.Done():
+				return
+			case <-stop:
+				return
+			case <-ticker.C:
+				renew, finish := context.WithTimeout(work, jobLeaseIOTimeout)
+				err := s.RenewECSJob(renew, claim, jobClaimLease)
+				finish()
+				if err != nil {
+					cancel(err)
+					return
+				}
+			}
+		}
+	}(j)
+	receipts, err := h.prepareJobStep(work, s, &j, now)
+	// Join any in-flight renewal before deciding whether to publish receipts.
+	close(stop)
+	<-done
+	if cause := context.Cause(work); cause != nil {
+		return cause
 	}
-	r, err := h.store.GetECSRental(ctx, j.UID, j.RentalID)
 	if err != nil {
 		return err
 	}
+	save, finish := context.WithTimeout(work, jobLeaseIOTimeout)
+	defer finish()
+	return s.SaveECSJob(save, j, receipts)
+}
+
+func (h *ECSRentalHandler) prepareJobStep(ctx context.Context, s store.ECSJobStore, j *store.ECSJob, now time.Time) ([]store.ComputeTaskReceipt, error) {
+	var d ecsJobDoc
+	if err := json.Unmarshal(j.Document, &d); err != nil {
+		return nil, err
+	}
+	r, err := h.store.GetECSRental(ctx, j.UID, j.RentalID)
+	if err != nil {
+		return nil, err
+	}
 	var doc ecsRentalDocument
 	if r == nil || json.Unmarshal(r.Document, &doc) != nil {
-		return errors.New("missing job rental")
+		return nil, errors.New("missing job rental")
 	}
 	_, m, host, secret, failure := h.rentalTarget(*r, doc, &j.MachineIndex, now)
 	var receipts []store.ComputeTaskReceipt
@@ -84,8 +133,19 @@ func (h *ECSRentalHandler) stepJob(ctx context.Context, s store.ECSJobStore, j s
 			budget = jobCollectionTimeout
 		}
 		step, cancel := context.WithDeadline(ctx, minJobDeadline(now.Add(budget), m.HardDeadline))
-		err = h.advanceJob(step, &d, jobTarget{host, secret.Password, m.HostKey}, j.UID, now, m.DueAt)
-		cancel()
+		defer cancel()
+		if d.State == "queued" {
+			// Persist probe-only recovery before SSH. Even losing the remote
+			// claim directory after an uncertain launch must not replay a command.
+			start, finish := context.WithTimeout(step, jobLeaseIOTimeout)
+			err = s.StartECSJob(start, *j)
+			finish()
+			if err != nil {
+				return nil, err
+			}
+		}
+		target := jobTarget{host: host, password: secret.Password, fingerprint: m.HostKey, internalZOS: h.internalZOS(m)}
+		err = h.advanceJob(step, &d, target, j.UID, now, m.DueAt)
 		if err != nil {
 			d.Failures++
 			d.Problem = "remote_unavailable"
@@ -111,6 +171,11 @@ func (h *ECSRentalHandler) stepJob(ctx context.Context, s store.ECSJobStore, j s
 		}
 	case "collecting":
 		j.NextAt = now
+		if d.Failures > 0 {
+			// Don't exhaust every attempt during the same short outage.
+			retry := time.Now().UTC().Add(time.Duration(d.Failures) * 10 * time.Second)
+			j.NextAt = minJobDeadline(retry, m.HardDeadline)
+		}
 	default:
 		if !d.NextReminder.IsZero() && !now.Before(d.NextReminder) {
 			emit("job_reminder")
@@ -122,10 +187,7 @@ func (h *ECSRentalHandler) stepJob(ctx context.Context, s store.ECSJobStore, j s
 		}
 	}
 	j.Document, err = json.Marshal(d)
-	if err != nil {
-		return err
-	}
-	return s.SaveECSJob(ctx, j, receipts)
+	return receipts, err
 }
 
 func minJobDeadline(a, b time.Time) time.Time {
@@ -137,6 +199,9 @@ func minJobDeadline(a, b time.Time) time.Time {
 
 func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTarget, uid int64, now, due time.Time) error {
 	run := func(script string) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		runner := h.commandRunner
 		if runner == nil {
 			runner = runRentalSSHCommand
@@ -166,7 +231,8 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		}
 		command, err := h.codec.decrypt(uid, d.Command)
 		if err != nil {
-			return err
+			d.State, d.Problem = "failed", "command_unavailable"
+			return nil
 		}
 		// The launch script uses an atomic directory keyed by the persisted job key.
 		// After uncertain acceptance only probe; never run the user's command twice.
@@ -183,6 +249,10 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		state, code, out, stderr, err := parseJobProbe(raw)
 		if err != nil {
 			return err
+		}
+		if state == "lost" || (state == "missing" && d.State == "running") {
+			d.State, d.Problem = "failed", "process_lost"
+			return nil
 		}
 		if state == "missing" {
 			if d.Failures >= 3 {

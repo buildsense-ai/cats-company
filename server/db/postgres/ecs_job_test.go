@@ -63,7 +63,7 @@ func TestPostgresECSJobAdmission(t *testing.T) {
 		if err := db.CreateECSJob(ctx, j); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := db.ClaimECSJob(ctx, j.NextAt, time.Minute)
+		claimed, err := db.ClaimECSJob(ctx, time.Minute)
 		if err != nil || claimed == nil || claimed.ID != j.ID {
 			t.Fatalf("claim %d: %+v, %v", i, claimed, err)
 		}
@@ -120,23 +120,32 @@ func TestPostgresECSJobLeaseReceiptsAndReopen(t *testing.T) {
 	if err != nil || rental == nil {
 		t.Fatalf("claim rental: %+v, %v", rental, err)
 	}
-	claim := func(at time.Time, lease time.Duration) *store.ECSJob {
+	claim := func() *store.ECSJob {
 		t.Helper()
-		got, err := db.ClaimECSJob(ctx, at, lease)
+		got, err := db.ClaimECSJob(ctx, time.Minute)
 		if err != nil || got == nil || got.UID != uid || got.LeaseID == "" || got.LeaseID == rental.LeaseID {
 			t.Fatalf("claim job: %+v, %v", got, err)
 		}
 		return got
 	}
-	stale := claim(j.NextAt, time.Second)
+	stale := claim()
+	if _, err := db.db.Exec(`UPDATE ecs_jobs SET lease_expires_at = clock_timestamp() WHERE lease_id = $1`, stale.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RenewECSJob(ctx, *stale, time.Minute); !errors.Is(err, store.ErrComputeTaskConflict) {
+		t.Fatalf("renew expired claim: %v", err)
+	}
 	if err := db.SaveECSJob(ctx, *stale, nil); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("expired claim: %v", err)
 	}
-	current := claim(now, time.Minute)
+	current := claim()
+	if err := db.RenewECSJob(ctx, *stale, time.Minute); !errors.Is(err, store.ErrComputeTaskConflict) {
+		t.Fatalf("renew superseded claim: %v", err)
+	}
 	if err := db.SaveECSJob(ctx, *stale, nil); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("superseded claim: %v", err)
 	}
-	if got, err := db.ClaimECSJob(ctx, now, time.Minute); err != nil || got != nil {
+	if got, err := db.ClaimECSJob(ctx, time.Minute); err != nil || got != nil {
 		t.Fatalf("duplicate claim: %+v, %v", got, err)
 	}
 	current.Document = json.RawMessage(`{"phase":"done","version":1}`)
@@ -166,7 +175,7 @@ func TestPostgresECSJobLeaseReceiptsAndReopen(t *testing.T) {
 		t.Fatalf("terminal job: %+v, %v", got, err)
 	}
 	j.Document = json.RawMessage(`{"phase":"collect"}`)
-	j.NextAt = now.Add(time.Second)
+	j.NextAt = now.Add(time.Hour)
 	if err := db.ReopenECSJob(ctx, j, json.RawMessage(`{"version":0}`)); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("stale document: %v", err)
 	}
@@ -176,10 +185,13 @@ func TestPostgresECSJobLeaseReceiptsAndReopen(t *testing.T) {
 	if err := db.ReopenECSJob(ctx, j, j.Document); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("reopen active job: %v", err)
 	}
-	if got, err := db.ClaimECSJob(ctx, now, time.Minute); err != nil || got != nil {
+	if got, err := db.ClaimECSJob(ctx, time.Minute); err != nil || got != nil {
 		t.Fatalf("early collect claim: %+v, %v", got, err)
 	}
-	collect := claim(j.NextAt, time.Minute)
+	if _, err := db.db.Exec(`UPDATE ecs_jobs SET next_at = clock_timestamp() WHERE job_id = $1`, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	collect := claim()
 	if !strings.Contains(string(collect.Document), "collect") {
 		t.Fatalf("collect document: %s", collect.Document)
 	}
@@ -193,7 +205,7 @@ func TestPostgresECSJobLeaseReceiptsAndReopen(t *testing.T) {
 	if err := db.ReopenECSJob(ctx, j, j.Document); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("another job active: %v", err)
 	}
-	last := claim(now, time.Minute)
+	last := claim()
 	last.NextAt = time.Time{}
 	if err := db.SaveECSJob(ctx, *last, nil); err != nil {
 		t.Fatal(err)
@@ -229,8 +241,56 @@ func TestPostgresECSJobSkipLocked(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM ecs_jobs WHERE job_id = 'job-0' FOR UPDATE`); err != nil {
 		t.Fatal(err)
 	}
-	got, err := db.ClaimECSJob(ctx, j.NextAt, time.Minute)
+	got, err := db.ClaimECSJob(ctx, time.Minute)
 	if err != nil || got == nil || got.ID != "job-1" || got.MachineIndex != 1 {
 		t.Fatalf("skip locked: %+v, %v", got, err)
+	}
+}
+
+func TestPostgresECSJobRenewAndRecoverLaunch(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := t.Context()
+	j := seedECSJobRental(t, db, createCreditTopupTestUser(t, db, "job-recover"), "r1")
+	j.Document = json.RawMessage(`{"State":"queued","Command":"ciphertext","Key":"job-key"}`)
+	if err := db.CreateECSJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := db.ClaimECSJob(ctx, 10*time.Second)
+	if err != nil || owner == nil {
+		t.Fatalf("claim: %+v %v", owner, err)
+	}
+	for _, change := range []func(*store.ECSJob){
+		func(j *store.ECSJob) { j.UID++ }, func(j *store.ECSJob) { j.MachineIndex++ },
+		func(j *store.ECSJob) { j.ID += "x" }, func(j *store.ECSJob) { j.RentalID += "x" },
+		func(j *store.ECSJob) { j.LeaseID = "" }, func(j *store.ECSJob) { j.LeaseID += "x" },
+	} {
+		wrong := *owner
+		change(&wrong)
+		for _, err := range []error{db.RenewECSJob(ctx, wrong, time.Minute), db.StartECSJob(ctx, wrong), db.SaveECSJob(ctx, wrong, nil)} {
+			if !errors.Is(err, store.ErrComputeTaskConflict) {
+				t.Fatalf("unfenced mutation: %+v, %v", wrong, err)
+			}
+		}
+	}
+	if err := db.RenewECSJob(ctx, *owner, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var extended bool
+	if err := db.db.QueryRow(`SELECT lease_expires_at > clock_timestamp() + interval '50 seconds' FROM ecs_jobs WHERE lease_id = $1`, owner.LeaseID).Scan(&extended); err != nil || !extended {
+		t.Fatalf("lease not extended: %v", err)
+	}
+	if err := db.StartECSJob(ctx, *owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.StartECSJob(ctx, *owner); !errors.Is(err, store.ErrComputeTaskConflict) {
+		t.Fatalf("duplicate launch: %v", err)
+	}
+	if _, err := db.db.Exec(`UPDATE ecs_jobs SET lease_expires_at = clock_timestamp() WHERE lease_id = $1`, owner.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	next, err := db.ClaimECSJob(ctx, time.Minute)
+	var doc struct{ State, Command, Key string }
+	if err != nil || next == nil || next.LeaseID == owner.LeaseID || json.Unmarshal(next.Document, &doc) != nil || doc.State != "starting" || doc.Command != "" || doc.Key != "job-key" {
+		t.Fatalf("recovery: %+v %v", next, err)
 	}
 }
