@@ -48,7 +48,15 @@
   grid-template-columns: max-content minmax(0, 1fr);
 }
 
+.cc-library-header[data-library-view="apps"] > .cc-library-tabs {
+  align-self: start;
+}
+
 .cc-library-actions-slot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap-reverse;
+  gap: 4px 16px;
   align-self: center;
   grid-column: 2;
   grid-row: 2;
@@ -57,6 +65,17 @@
 }
 
 .cc-library-actions-slot:empty { display: none; }
+
+.cc-library-actions-slot > .cc-library-app-actions.cc-skillhub-navigation-tools {
+  /* Reserve room to open search without pushing the notice to a new line. */
+  flex-basis: 280px;
+  flex-wrap: nowrap;
+  margin-left: auto;
+}
+
+.cc-library-actions-slot > .cc-library-app-actions:has(.cc-library-search) {
+  flex-grow: 1;
+}
 
 .cc-library-agent-slot > .cc-skillhub-agent-context {
   width: 100%;

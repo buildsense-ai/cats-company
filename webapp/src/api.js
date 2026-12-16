@@ -1256,7 +1256,9 @@ export const api = {
       });
       if (!response.ok) throw new Error('artifact_gateway_unavailable');
       const result = await response.json();
-      return { ...result, apps: (result.apps || []).map((app) => ({ ...app, can_manage: false })) };
+      // The development gateway filters by publisher, even for an owner window.
+      return { ...result, ...(options.agentWindow ? { agentScoped: true } : {}),
+        apps: (result.apps || []).map((app) => ({ ...app, can_manage: false })) };
     };
     // Explicit local compatibility mode while the management backend is being
     // rolled out. Production always uses the authenticated platform catalog.

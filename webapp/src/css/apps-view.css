@@ -150,12 +150,43 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-apps-page {
   white-space: nowrap;
 }
 
-.cc-apps-loading-progress {
-  margin: 10px 0 14px;
+.cc-apps-loading-progress,
+.cc-apps-refresh-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
   color: var(--cc-text-secondary, #69707d);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.4;
-  min-height: 17px;
+}
+
+.cc-apps-page > :is(.cc-apps-loading-progress, .cc-apps-refresh-notice) {
+  margin-bottom: 12px;
+}
+
+.cc-apps-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--cc-text);
+  font: inherit;
+  font-weight: var(--cc-font-weight-medium);
+  cursor: pointer;
+}
+
+.cc-apps-retry:hover { color: var(--cc-accent-text); }
+.cc-apps-retry:focus-visible {
+  outline: 2px solid var(--cc-focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--cc-radius-sm);
 }
 
 .cc-apps-results { animation: cc-app-results-appear var(--cc-motion-content) var(--cc-motion-ease); }
@@ -234,6 +265,7 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
 
 .cc-library-app-actions > .cc-library-search.cc-skillhub-added-search {
   flex: 0 1 240px;
+  min-width: 124px;
 }
 
 .cc-library-search {

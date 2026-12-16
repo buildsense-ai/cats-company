@@ -103,6 +103,14 @@ describe('shared app list transport', () => {
     expect(options.signal).toBeDefined();
   });
 
+  test('marks a public development Agent window as publisher-only for the Applications page', async () => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_ARTIFACT_APPS_CATALOG', 'public');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ apps: [] }) }));
+    const { api } = await import('./api');
+    await expect(api.listArtifactApps('42', { agentWindow: true })).resolves.toEqual({ apps: [], agentScoped: true });
+  });
+
   test('does not fall back when the backend denies access', async () => {
     vi.stubEnv('DEV', true);
     const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403, json: async () => ({ error: 'forbidden' }) });
