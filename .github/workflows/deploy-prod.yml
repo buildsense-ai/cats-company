@@ -283,6 +283,7 @@ jobs:
           export CATSCO_SHARED_SOURCE_ROOT="${DEPLOY_CACHE_ROOT}/source"
           sudo -n -E "$root/compose/remote-build-source.sh" "$root" "$revision" "$owner"
           export SKIP_IMAGE_PULL=1
+          export TASK_INPUTS_REQUESTED=${{ vars.CATSCO_TASK_INPUTS == '1' && '1' || '0' }}
           sudo -n -E "$root/compose/remote-deploy.sh" "$root" "$revision" "${{ github.run_id }}-${{ github.run_attempt }}"
           sudo -n "$root/compose/ensure-stt-websocket-nginx.sh" /etc/nginx/sites-available/catscompany-app
           sudo -n "$root/compose/ensure-image-timeout-nginx.sh" /etc/nginx/sites-available/catscompany-app 580
@@ -305,6 +306,16 @@ jobs:
           # failure.
           sudo -n "$root/compose/ensure-public-website-nginx.sh" "$root"
           sudo -n "$root/compose/ensure-wecom-agent-nginx.sh" "$root"
+          if [ "$TASK_INPUTS_REQUESTED" = 1 ]; then
+            for auth in '' 'Authorization: Bearer invalid'; do
+              status="$(curl -sS --max-time 10 --resolve app.catsco.cc:443:127.0.0.1 -H "$auth" -X POST -o /dev/null -w '%{http_code}' https://app.catsco.cc/api/task-inputs)"
+              if [ "$status" != 401 ]; then
+                echo "task input authentication check failed: HTTP $status" >&2
+                exit 1
+              fi
+            done
+            echo 'task inputs enabled; TLS proxy rejects missing and invalid JWTs (401)'
+          fi
           sudo -n "$root/compose/remote-status.sh" "$root"
           EOF
 

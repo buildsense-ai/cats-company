@@ -42,7 +42,13 @@ class CloudWorkerNginxRouteTest(unittest.TestCase):
         rendered = module.render(APP, "app.catsco.cn")
         self.assertEqual(rendered.count("location ^~ /api/cloud-workers"), 1)
         self.assertEqual(rendered.count("location ^~ /api/admin/relay/local/commercial-ops/api/cloud-worker-provision"), 1)
-        self.assertEqual(rendered.count("proxy_read_timeout 660s;"), 2)
+        self.assertEqual(rendered.count("proxy_read_timeout 660s;"), 3)
+        self.assertEqual(rendered.count("location = /api/task-inputs {"), 1)
+        inner = (SCRIPT.parents[1] / "nginx/nginx.conf").read_text(encoding="utf-8")
+        for source, timeout in ((rendered, 660), (inner, 300)):
+            block = source.split("location = /api/task-inputs {", 1)[1].split("}", 1)[0]
+            self.assertIn(f"proxy_read_timeout {timeout}s;", block)
+            self.assertIn('add_header Cache-Control "no-store" always;', block)
         self.assertIn("proxy_read_timeout 660s;", rendered)
         self.assertIn("proxy_send_timeout 660s;", rendered)
         self.assertEqual(rendered.count("server_name app.catsco.cn;"), 2)

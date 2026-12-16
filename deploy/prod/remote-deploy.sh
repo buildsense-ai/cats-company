@@ -126,6 +126,22 @@ if [ -n "${GHCR_USERNAME:-}" ] && [ -n "${GHCR_TOKEN:-}" ]; then
   printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin >/dev/null
 fi
 
+# The prod environment requests activation; only a checked candidate can
+# persist it. Do not inherit a local Compose override or a stale prod.env bit.
+unset CATSCO_TASK_INPUTS
+export TASK_INPUTS_REQUESTED="${TASK_INPUTS_REQUESTED:-0}"
+if [ "$TASK_INPUTS_REQUESTED" = 1 ]; then
+  (
+    cd "$compose_dir" || exit 1
+    export IMAGE_TAG="$revision"
+    if [ "${SKIP_IMAGE_PULL:-0}" != 1 ]; then
+      compose -f "$compose_file" --env-file "$env_file" pull server || exit 1
+    fi
+    compose -f "$compose_file" --env-file "$env_file" run --rm --no-deps -T -e CATSCO_TASK_INPUTS=0 server \
+      timeout -k 5 105 ./openchat-server --check-task-inputs </dev/null
+  ) || { echo 'Task input preflight failed; the running stack was not replaced.' >&2; exit 1; }
+fi
+
 # Check the candidate schema while the current API still serves traffic.
 # Compose gives these overrides precedence without rewriting the live env file.
 db_driver="$(sed -n 's/^OC_DB_DRIVER=//p' "$env_file" | tail -n 1 | tr -d '[:space:]\042\047' | tr '[:upper:]' '[:lower:]')"
@@ -157,6 +173,7 @@ p = Path(r"$candidate_env")
 text = p.read_text(encoding="utf-8", errors="replace").replace("\ufeff", "")
 
 updates = {
+    "CATSCO_TASK_INPUTS": "1" if os.environ.get("TASK_INPUTS_REQUESTED") == "1" else "0",
     "GHCR_REGISTRY": "${GHCR_REGISTRY:-ghcr.io}",
     "GHCR_OWNER": "${GHCR_OWNER:-}",
     "IMAGE_TAG": "$revision",
