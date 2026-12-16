@@ -128,10 +128,16 @@ fi
 
 # The prod environment requests activation; only a checked candidate can
 # persist it. Do not inherit a local Compose override or a stale prod.env bit.
-unset CATSCO_TASK_INPUTS
+unset CATSCO_TASK_INPUTS CATSCO_TASK_ZOS_ENDPOINT CATSCO_TASK_ZOS_REGION CATSCO_TASK_ZOS_BUCKET
 export TASK_INPUTS_REQUESTED="${TASK_INPUTS_REQUESTED:-0}"
-if [ "$TASK_INPUTS_REQUESTED" = 1 ]; then
-  (
+if [ "${TASK_PRIVATE_ZOS:-0}" = 1 ]; then
+  # Pin the reviewed destination; credentials stay in the existing server env.
+  export CATSCO_TASK_ZOS_ENDPOINT=https://huanan2.zos.ctyun.cn
+  export CATSCO_TASK_ZOS_REGION=cn-huanan-02
+  export CATSCO_TASK_ZOS_BUCKET=catsco-task-private-8b8be19b3dec
+fi
+if [ "$TASK_INPUTS_REQUESTED" = 1 ] || { [ "${TASK_PRIVATE_ZOS:-0}" = 1 ] && [ "${TASK_STORAGE_PROBE:-0}" = 1 ]; }; then
+  if (
     cd "$compose_dir" || exit 1
     export IMAGE_TAG="$revision"
     if [ "${SKIP_IMAGE_PULL:-0}" != 1 ]; then
@@ -139,7 +145,15 @@ if [ "$TASK_INPUTS_REQUESTED" = 1 ]; then
     fi
     compose -f "$compose_file" --env-file "$env_file" run --rm --no-deps -T -e CATSCO_TASK_INPUTS=0 server \
       timeout -k 5 105 ./openchat-server --check-task-inputs </dev/null
-  ) || { echo 'Task input preflight failed; the running stack was not replaced.' >&2; exit 1; }
+  ); then
+    echo 'Task storage preflight passed with the candidate server identity.'
+  elif [ "$TASK_INPUTS_REQUESTED" = 1 ]; then
+    echo 'Task input preflight failed; the running stack was not replaced.' >&2
+    exit 1
+  else
+    echo 'Task storage probe failed; task inputs remain disabled.' >&2
+    unset CATSCO_TASK_ZOS_ENDPOINT CATSCO_TASK_ZOS_REGION CATSCO_TASK_ZOS_BUCKET
+  fi
 fi
 
 # Check the candidate schema while the current API still serves traffic.
@@ -174,6 +188,9 @@ text = p.read_text(encoding="utf-8", errors="replace").replace("\ufeff", "")
 
 updates = {
     "CATSCO_TASK_INPUTS": "1" if os.environ.get("TASK_INPUTS_REQUESTED") == "1" else "0",
+    "CATSCO_TASK_ZOS_ENDPOINT": os.environ.get("CATSCO_TASK_ZOS_ENDPOINT", ""),
+    "CATSCO_TASK_ZOS_REGION": os.environ.get("CATSCO_TASK_ZOS_REGION", ""),
+    "CATSCO_TASK_ZOS_BUCKET": os.environ.get("CATSCO_TASK_ZOS_BUCKET", ""),
     "GHCR_REGISTRY": "${GHCR_REGISTRY:-ghcr.io}",
     "GHCR_OWNER": "${GHCR_OWNER:-}",
     "IMAGE_TAG": "$revision",
