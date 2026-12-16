@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CatsCo 文件下载</title>
+<style nonce="__NONCE__">
+  body { margin: 0; background: #f5f7fa; color: #182635; font: 16px/1.6 system-ui,sans-serif }
+  main { max-width: 30rem; margin: 10vh auto; padding: 2rem; border-radius: 18px; background: white; box-shadow: 0 8px 40px #18304b0d }
+  h1 { font-size: 1.25rem; overflow-wrap: anywhere; margin: .5rem 0 }
+  small, #help { color: #52667b; font-size: .9rem }
+  progress { width: 100%; accent-color: #155cc9 }
+  button { font: inherit; border: none; border-radius: .6rem; padding: .55rem 1rem; cursor: pointer; margin: .3rem 0; color: #164b95; background: #edf4ff }
+  button:disabled { opacity: .5; cursor: default }
+  #save { color: white; background: #155cc9 }
+  a { color: #155cc9 }
+</style>
+<main>
+  <small>CatsCo · 会话文件</small>
+  <h1 id="file" dir="auto">文件下载</h1>
+  <progress id="progress" aria-label="下载进度" hidden></progress>
+  <p id="status" role="status">正在确认会话权限…</p>
+  <button id="save" hidden>下载并自动续传</button>
+  <button id="normal" hidden>普通下载</button>
+  <button id="cancel" hidden>取消下载</button>
+  <button id="retry" hidden>重新验证</button>
+  <a id="login" href="/" target="_blank" rel="noopener" hidden>打开 CatsCo 登录</a>
+  <p id="help"></p>
+</main>
+<script nonce="__NONCE__">
+'use strict';
+const el = id => document.getElementById(id);
+const statusLine = el('status'), progress = el('progress');
+const supported = typeof window.showSaveFilePicker === 'function' && typeof ReadableStream === 'function';
+const invalid = '文件版本或读取范围已变化，已停止保存。请重新打开原会话链接。';
+const diskError = '无法保存，请检查写入权限和剩余磁盘空间。';
+class Stop extends Error {}
+class AccessDenied extends Stop {}
+let file, active;
+function controls(ready) {
+  el('save').hidden = !ready || !supported;
+  el('normal').hidden = !ready;
+  el('retry').hidden = el('login').hidden = ready;
+  el('help').textContent = !ready ? '' : supported ?
+    '自动续传时请保持本页打开。断线后会从已写入的位置继续，关闭或刷新页面需重新下载。' :
+    '当前浏览器仅支持普通下载。需要自动续传时，请使用桌面版 Chrome 或 Edge。';
+}
+async function grant(signal) {
+  const token = sessionStorage.getItem('oc_token') || localStorage.getItem('oc_token');
+  if (!token) throw new AccessDenied('请先登录原会话账号，再重新验证。');
+  const res = await fetch(location.pathname, {method:'POST', mode:'same-origin', redirect:'error',
+    cache:'no-store', headers:{Authorization:'Bearer '+token}, signal});
+  if (res.status === 401) throw new AccessDenied('登录已失效，请登录后重新验证。');
+  if (res.status === 403) throw new AccessDenied('链接已过期或当前账号无权访问此会话。');
+  if (!res.ok) throw new Error();
+  const {name,size,download_url} = await res.json();
+  const url = new URL(download_url);
+  if (url.protocol !== 'https:' || url.username || url.password || !Number.isSafeInteger(size) || size <= 0 ||
+      typeof name !== 'string' || !name || (file && (name !== file.name || size !== file.size))) throw new Stop(invalid);
+  file = {name,size};
+  return url.href;
+}
+async function prepare(normal = false) {
+  controls(false);
+  el('retry').hidden = el('login').hidden = progress.hidden = true;
+  statusLine.textContent = '正在确认会话权限…';
+  const request = new AbortController();
+  const timer = setTimeout(() => request.abort(), 30000);
+  try {
+    const url = await grant(request.signal);
+    el('file').textContent = file.name;
+    statusLine.textContent = (file.size / 2**30).toFixed(2) + ' GiB · 请选择下载方式';
+    if (normal) {
+      statusLine.textContent = '已请求普通下载，请查看浏览器的下载列表。';
+      location.replace(url);
+    }
+    controls(true);
+  } catch (e) {
+    statusLine.textContent = e instanceof Stop ? e.message : '暂时无法验证，请稍后重试。';
+    controls(false);
+  } finally { clearTimeout(timer); }
+}
+// Only advance the offset after the disk write succeeds. Never append an unverified response.
+async function receive(writer, state, signal) {
+  const request = new AbortController();
+  const abort = () => request.abort();
+  signal.addEventListener('abort', abort, {once:true});
+  let timer;
+  function arm() { clearTimeout(timer); timer = setTimeout(abort, 45000); }
+  try {
+    arm();
+    const url = await grant(request.signal);
+    const range = `${state.offset}-${file.size-1}`;
+    const res = await fetch(url, {credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
+      headers:{Range:'bytes='+range}, signal:request.signal});
+    if (res.status === 403 || res.status === 401 || res.status === 429 || res.status >= 500) throw new Error();
+    if (res.status === 404) throw new Stop('文件已不可用，请联系发送者。');
+    const tag = res.headers.get('ETag');
+    if (res.status !== 206 || !res.body || !tag || !/^"[^"]+"$/.test(tag) || (state.tag && state.tag !== tag) ||
+        res.headers.get('Content-Range') !== `bytes ${range}/${file.size}` ||
+        res.headers.get('Content-Length') !== String(file.size-state.offset)) throw new Stop(invalid);
+    state.tag = tag;
+    const reader = res.body.getReader();
+    while (state.offset < file.size) {
+      arm();
+      const {done,value} = await reader.read();
+      clearTimeout(timer);
+      if (done) throw new Error();
+      if (state.offset + value.length > file.size) throw new Stop(invalid);
+      try { await writer.write(value); } catch { throw new Stop(diskError); }
+      state.offset += value.length;
+      progress.value = state.offset;
+      const pct = Math.floor(state.offset * 1000 / file.size) / 10;
+      statusLine.textContent = `已写入 ${pct}% · ${(state.offset/2**20).toFixed(1)} MiB`;
+    }
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+    abort();
+  }
+}
+function delay(ms, signal) {
+  return new Promise(resolve => {
+    const timer = setTimeout(done, ms);
+    function done() { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); }
+    signal.addEventListener('abort', done, {once:true});
+  });
+}
+async function save() {
+  const state = {offset:0,tag:null};
+  const controller = new AbortController(), signal = controller.signal;
+  active = controller;
+  el('save').disabled = el('normal').disabled = true;
+  progress.hidden = true;
+  let writer, ready = true;
+  try {
+    const handle = await window.showSaveFilePicker({suggestedName:file.name});
+    writer = await handle.createWritable();
+    progress.max = file.size;
+    progress.value = 0;
+    progress.hidden = el('cancel').hidden = false;
+    statusLine.textContent = '正在连接…';
+    for (let retry = 0; !signal.aborted; retry++) {
+      try {
+        await receive(writer, state, signal);
+        break;
+      } catch (e) {
+        if (signal.aborted || e instanceof Stop) throw e;
+        if (retry >= 5) throw new Stop('多次重连失败，请检查网络后重试，或使用普通下载。');
+        statusLine.textContent = `连接中断，正从 ${state.offset} 字节处重试（${retry+1}/5）…`;
+        await delay(1000 * 2**retry, signal);
+      }
+    }
+    if (signal.aborted || state.offset !== file.size) throw new Error();
+    el('cancel').hidden = true;
+    statusLine.textContent = '正在保存…';
+    await writer.close();
+    statusLine.textContent = '下载完成，文件已保存。';
+  } catch (e) {
+    if (writer) await writer.abort().catch(() => {});
+    progress.hidden = true;
+    ready = !(e instanceof AccessDenied);
+    statusLine.textContent = signal.aborted || (!writer && e.name === 'AbortError') ? '已取消下载。' :
+      e instanceof Stop ? e.message : diskError;
+  } finally {
+    active = null;
+    el('cancel').hidden = true;
+    el('save').disabled = el('normal').disabled = false;
+    controls(ready);
+  }
+}
+el('save').onclick = save;
+el('normal').onclick = () => prepare(true);
+el('cancel').onclick = () => active?.abort();
+el('retry').onclick = () => prepare();
+prepare();
+</script>
+</html>

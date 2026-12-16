@@ -324,7 +324,7 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 
 func (h *ECSRentalHandler) saveJobFile(ctx context.Context, t jobTarget, f jobRemoteFile, key string) error {
 	if zos, ok := h.jobStorage.(*zosUploadStorage); ok && zos.directJobs() && f.Size > 0 {
-		return h.transferJobObject(ctx, zos, t, f, key)
+		return zos.transferJobObject(ctx, t, f, key, runJobTransferSSH)
 	}
 	dir := uploadStagingDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {

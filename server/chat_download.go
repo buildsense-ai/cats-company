@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -195,31 +196,21 @@ func (h *UploadHandler) HandleDownloadGrant(w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(503)
 		return
 	}
-	writeUploadJSON(w, 200, map[string]string{"download_url": u.String()})
+	writeUploadJSON(w, 200, map[string]any{"download_url": u.String(), "name": d.Name, "size": d.Size})
 }
 
-// A normal link navigation has no Authorization header. Use the web app's
-// tab login on its own origin, never a token in a URL or a cross-origin fetch.
+//go:embed chat_download.html
+var chatDownloadHTML string
+
 func (h *UploadHandler) HandleDownloadPage(w http.ResponseWriter, r *http.Request) {
 	nonce := generateSessionID()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; script-src 'nonce-"+nonce+"'")
-	fmt.Fprintf(w, `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CatsCo 文件下载</title><main><h1>CatsCo 文件下载</h1><p id="status">正在确认会话权限…</p><a href="/" target="_blank" rel="noopener">打开 CatsCo 登录</a> · <button id="retry">重新下载</button></main><script nonce="%s">
- const label=document.getElementById('status');
- async function download(){
-  try {
-   const token=sessionStorage.getItem('oc_token') || localStorage.getItem('oc_token');
-   if(!token){label.textContent='请先登录原会话的 CatsCo 账号，再重新下载。';return}
-   const res=await fetch(location.pathname,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token}});
-   if(res.status===401){label.textContent='登录已失效，请登录后重新打开链接。';return}
-   if(res.status===403){label.textContent='链接已过期或当前账号无权访问此会话。';return}
-   if(!res.ok)throw Error();
-   const u=new URL((await res.json()).download_url);
-   if(u.protocol!=='https:')throw Error();
-   label.textContent='正在开始下载，如未自动开始请重新下载。';location.replace(u.href);
-  }catch{label.textContent='下载暂不可用，请稍后重试。'}
- }
- document.getElementById('retry').addEventListener('click',download);download();</script></html>`, nonce)
+	connect := "'self'"
+	if h.links != nil && h.links.z != nil && h.links.z.directJobs() {
+		connect += " https://" + h.links.z.client.EndpointURL().Host
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src "+connect+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; style-src 'nonce-"+nonce+"'; script-src 'nonce-"+nonce+"'")
+	_, _ = w.Write([]byte(strings.ReplaceAll(chatDownloadHTML, "__NONCE__", nonce)))
 }
