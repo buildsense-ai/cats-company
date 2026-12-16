@@ -53,6 +53,9 @@ func (h *ECSRentalHandler) Run(ctx context.Context, pusher computeTaskReceiptPus
 	go h.refreshCatalog(ctx)
 	go h.deleteStaleQuotes(ctx)
 	if jobs, ok := h.store.(store.ECSJobStore); ok && h.jobStorage != nil {
+		if zos, ok := h.jobStorage.(*zosUploadStorage); ok && zos.directJobs() {
+			go zos.runJobTransferCleanup(ctx)
+		}
 		for range 3 {
 			go h.runJobWorker(ctx, jobs)
 		}

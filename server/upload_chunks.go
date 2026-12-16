@@ -14,7 +14,7 @@ import (
 // Only streamed delivery paths may use this limit. Single HTTP requests,
 // images and channels that buffer/encode whole files keep their own bounds.
 const (
-	deliveryFileMax  int64 = 4 << 30
+	deliveryFileMax  int64 = 16 << 30
 	uploadChunkMax         = 256 << 20 // below the existing 300 MiB reverse proxy limit
 	chunkIdleTimeout       = 15 * time.Minute
 	maxChunkSessions       = 4
@@ -53,10 +53,17 @@ func (c *uploadChunks) acquire(uid int64, id, name, mime string, size, start int
 	if len(c.active) >= maxChunkSessions {
 		return "", nil, http.StatusTooManyRequests
 	}
+	// Reserve the declared size, not just the bytes already received. Keep
+	// combined chat staging within the previous 4 x 4 GiB process budget.
+	available := deliveryFileMax
 	for _, s := range c.active {
+		available -= s.size
 		if s.uid == uid {
 			return "", nil, http.StatusTooManyRequests
 		}
+	}
+	if size > available {
+		return "", nil, http.StatusTooManyRequests
 	}
 	dir := uploadStagingDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {

@@ -57,7 +57,7 @@ func TestDeliveryChunkIsolation(t *testing.T) {
 	}
 	send(0, "", "a.zip", 0, 4, 401)
 	send(7, "", "a.jpg", 0, 4, 400)
-	send(7, "", "a.zip", 0, 1<<32+1, 413)
+	send(7, "", "a.zip", 0, 16<<30+1, 413)
 	send(7, "", "a.zip", 2, 4, 409)
 	id := send(7, "", "a.zip", 0, 4, 202)
 	send(7, "", "a.zip", 0, 4, 429)
@@ -73,10 +73,11 @@ func TestDeliveryChunkIsolation(t *testing.T) {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 	for _, bad := range []string{"x", "xyz"} {
-		id = send(7, "", "a.zip", 0, 1<<32, 202)
-		postDeliveryChunk(t, h, 7, id, "a.zip", 2, 2, 1<<32, io.NopCloser(strings.NewReader(bad)), 400)
+		id = send(7, "", "a.zip", 0, 16<<30, 202)
+		send(8, "", "other.zip", 0, 4, 429)
+		postDeliveryChunk(t, h, 7, id, "a.zip", 2, 2, 16<<30, io.NopCloser(strings.NewReader(bad)), 400)
 	}
-	postDeliveryChunk(t, h, 7, "", "a.zip", 0, uploadChunkMax+1, 1<<32, nil, 400)
+	postDeliveryChunk(t, h, 7, "", "a.zip", 0, uploadChunkMax+1, 16<<30, nil, 400)
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("staging leak: %v %v", entries, err)
 	}
@@ -86,20 +87,20 @@ func TestDeliveryJobLimits(t *testing.T) {
 	record := func(size int64, path string) string {
 		return fmt.Sprintf("%d %064x %s\n", size, 1, base64.StdEncoding.EncodeToString([]byte(path)))
 	}
-	if _, err := parseJobManifest("2\n" + record(1<<32, "/a") + record(1<<32, "/b")); err != nil {
+	if _, err := parseJobManifest("2\n" + record(16<<30, "/a") + record(16<<30, "/b")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseJobManifest("1\n" + record(1<<32+1, "/a")); err == nil {
+	if _, err := parseJobManifest("1\n" + record(16<<30+1, "/a")); err == nil {
 		t.Fatal("oversized file accepted")
 	}
 	h, _, _ := testJobRental(t)
 	h.commandRunner = func(_ context.Context, _, _, _, _ string, opts rentalCommandOptions) (rentalCommandResult, error) {
-		if opts.Timeout != rentalExecMaxTimeout {
+		if opts.Timeout != jobManifestTimeout || opts.Timeout <= rentalExecMaxTimeout {
 			t.Fatal("manifest still on probe timeout")
 		}
 		return rentalCommandResult{Stdout: "1\n" + record(3<<30, "/a")}, nil
 	}
-	d := ecsJobDoc{Key: remoteTestKey, State: "collecting", Artifacts: []jobArtifact{{Size: 4 << 30}, {Size: 1<<30 + 1}}}
+	d := ecsJobDoc{Key: remoteTestKey, State: "collecting", Artifacts: []jobArtifact{{Size: 16 << 30}, {Size: 13<<30 + 1}}}
 	h.jobStream = func(context.Context, jobTarget, string, io.Writer) error {
 		t.Fatal("over-quota transfer started")
 		return nil
@@ -109,18 +110,19 @@ func TestDeliveryJobLimits(t *testing.T) {
 	}
 }
 
-// Explicit opt-in: uses up to 9 GiB of scratch space. No network or database.
-func TestDeliveryThreeGiB(t *testing.T) {
+// Explicit opt-in: uses up to 18 GiB of scratch space. No network or database.
+func TestDeliverySixGiB(t *testing.T) {
 	if os.Getenv("CATSCO_TEST_LARGE_DELIVERY") != "1" {
-		t.Skip("requires 9 GiB scratch space")
+		t.Skip("requires 18 GiB scratch space")
 	}
-	const size int64 = 3 << 30
+	const size int64 = 6 << 30
 	t.Setenv("CATSCO_UPLOAD_STAGING_DIR", t.TempDir())
 	h, _, _ := testJobRental(t)
 	up := NewUploadHandler(t.TempDir(), "/uploads")
 	stream := func(w io.Writer) error {
 		block := make([]byte, 1<<20)
 		for i := int64(0); i < size; i += int64(len(block)) {
+			block[0] = byte(i >> 28)
 			block[len(block)-1] = byte(i >> 20)
 			if _, err := w.Write(block); err != nil {
 				return err
