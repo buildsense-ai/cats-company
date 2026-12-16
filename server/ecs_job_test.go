@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -85,6 +86,83 @@ func testJobRental(t *testing.T) (*ECSRentalHandler, *testJobStore, ecsRentalArg
 	}
 	a.QuoteID = r.ID
 	return h, s, a
+}
+
+func TestECSJobExecResultRouting(t *testing.T) {
+	for _, field := range []string{"result_files", "result_dirs"} {
+		t.Run(field, func(t *testing.T) {
+			h, s, a := testJobRental(t)
+			h.commandRunner = func(context.Context, string, string, string, string, rentalCommandOptions) (rentalCommandResult, error) {
+				t.Fatal("exec with declared results ran synchronously")
+				return rentalCommandResult{}, nil
+			}
+			a.ecsJobArgs = ecsJobArgs{}
+			if err := json.Unmarshal([]byte(`{"`+field+`":["/tmp/report"]}`), &a); err != nil {
+				t.Fatal(err)
+			}
+			res, _, err := h.call(t.Context(), 38, 57, a)
+			if err != nil || res == nil || !res.IsError || s.creates != 0 {
+				t.Fatalf("missing job_id: %v %+v creates=%d", err, res, s.creates)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			if !strings.Contains(text, "未执行") || !strings.Contains(text, "background=true") || !strings.Contains(text, "job_id") {
+				t.Fatalf("missing managed retry guidance: %s", text)
+			}
+
+			a.JobID = "report-1"
+			for _, background := range []bool{false, true} {
+				a.Background = background
+				res, data, err := h.call(t.Context(), 38, 57, a)
+				if err != nil || res == nil || res.IsError || s.creates != 1 || data.(map[string]any)["state"] != "queued" {
+					t.Fatalf("background=%t: %v %+v creates=%d", background, err, res, s.creates)
+				}
+			}
+			var doc ecsJobDoc
+			if err := json.Unmarshal(s.job.Document, &doc); err != nil || !doc.Args.Background || !slices.Equal(doc.Args.Files, a.Files) || !slices.Equal(doc.Args.Dirs, a.Dirs) {
+				t.Fatalf("lost declared results: %v %+v", err, doc.Args)
+			}
+		})
+	}
+}
+
+func TestECSJobExecWithoutResultsStaysSynchronous(t *testing.T) {
+	h, s, a := testJobRental(t)
+	a.ecsJobArgs = ecsJobArgs{}
+	calls := 0
+	h.commandRunner = func(context.Context, string, string, string, string, rentalCommandOptions) (rentalCommandResult, error) {
+		calls++
+		return rentalCommandResult{Stdout: "ok"}, nil
+	}
+	res, data, err := h.call(t.Context(), 38, 57, a)
+	if err != nil || res == nil || res.IsError || calls != 1 || s.creates != 0 || data.(map[string]any)["stdout"] != "ok" {
+		t.Fatalf("sync exec: %v %+v calls=%d creates=%d", err, res, calls, s.creates)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{"不自动归档", "background=true", "job_id", "$CATS_OUTPUT_DIR", "list_artifacts", "release"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in %s", want, text)
+		}
+	}
+}
+
+func TestECSJobArtifactSchema(t *testing.T) {
+	schema := computeTaskInputSchema(3600)
+	addECSRentalInputSchema(schema, ecsRentalConfig{MaxMachines: 1})
+	branches := map[string][]string{}
+	for _, raw := range schema["oneOf"].([]any) {
+		branch := raw.(map[string]any)
+		props := branch["properties"].(map[string]any)
+		if props["mode"].(map[string]any)["const"] == "ecs" {
+			action := props["action"].(map[string]any)["const"].(string)
+			branches[action] = branch["required"].([]string)
+		}
+	}
+	for _, action := range []string{"exec_status", "exec_logs", "collect", "list_artifacts", "get_artifact"} {
+		required := branches[action]
+		if !slices.Contains(required, "quote_id") || !slices.Contains(required, "job_id") || (action == "get_artifact" && !slices.Contains(required, "artifact_id")) {
+			t.Errorf("missing or incomplete schema for %s: %v", action, required)
+		}
+	}
 }
 
 func TestECSJobGuidance(t *testing.T) {

@@ -169,6 +169,8 @@ func (h *ECSRentalHandler) execCommand(ctx context.Context, r store.ECSRental, d
 	if result.Truncated {
 		message += "输出超过上限，已截断。"
 	}
+	message += "本次同步 exec 不自动归档文件。已有结果可用 get_file 取回小文件，或用托管 exec（command=\"true\"，result_files / result_dirs 指定已有绝对路径）补归档，勿重跑原命令。" +
+		"生成文件或分析报告时，即使是短命令也优先用 background=true 和唯一 job_id，输出写入 $CATS_OUTPUT_DIR，用 list_artifacts 确认归档后再 release。"
 	return computeTaskResult(view, message)
 }
 

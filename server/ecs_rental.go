@@ -376,11 +376,14 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	case "exec_status", "exec_logs", "collect", "list_artifacts", "get_artifact":
 		return h.callJob(ctx, *rental, doc, args, now)
 	case "exec":
+		// Normalize before callJob computes its digest so a retry with an
+		// explicit background=true still refers to the same command.
+		if len(args.Files)+len(args.Dirs) > 0 {
+			args.Background = true
+		}
 		if args.Background || args.JobID != "" {
 			return h.callJob(ctx, *rental, doc, args, now)
 		}
-	}
-	if args.Action == "exec" {
 		return h.execCommand(ctx, *rental, doc, args, now)
 	}
 	if args.Action == "put_file" {
@@ -763,7 +766,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties["action"] = map[string]any{"type": "string", "enum": []string{"catalog", "stock", "preview", "quote", "confirm", "status", "bill_evidence", "release", "credentials", "exec", "put_file", "get_file", "extend", "shorten"}, "description": "目录、库存提示、试算、正式报价、确认、租机管理和只读账单对账。"}
 	properties["quote_id"] = map[string]any{"type": "string", "description": "正式报价编号。Slurm 使用 hpc_ 前缀，按量云主机使用 ecs_ 前缀。"}
 	properties["machine_index"] = map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxMachines - 1, "description": "按量云主机 release、credentials、exec、put_file 或 get_file 可选，机器下标从 0 开始。省略时作用于整单；有多台时必须指定。"}
-	properties["command"] = map[string]any{"type": "string", "maxLength": 8192, "description": "exec 使用。在机器上执行的非交互 shell 命令，无 TTY、最多 8192 字节。输出 stdout/stderr 各截断到 16KB/8KB。"}
+	properties["command"] = map[string]any{"type": "string", "maxLength": 8192, "description": "exec 使用。在机器上执行的非交互 shell 命令，无 TTY、最多 8192 字节。同步执行仅返回截断的 stdout/stderr（16KB/8KB），不归档文件。"}
 	properties["stdin_base64"] = map[string]any{"type": "string", "description": "exec 可选。作为标准输入喂给命令的内容（base64），最多 4MB，用于 cat > 文件、解包等。"}
 	properties["timeout_seconds"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 120, "description": "exec、put_file、get_file 使用。最长执行秒数，缺省 30，上限 120。"}
 	properties["path"] = map[string]any{"type": "string", "description": "put_file 或 get_file 使用。机器上的绝对路径，只允许字母、数字和 / . _ - + @ ~，不含 .. 和 //。"}
@@ -804,7 +807,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	for _, branch := range branches {
 		branch.(map[string]any)["properties"].(map[string]any)["mode"] = map[string]any{"const": "slurm"}
 	}
-	for _, action := range []string{"catalog", "stock", "preview", "quote", "confirm", "status", "bill_evidence", "release", "credentials", "exec", "put_file", "get_file", "extend", "shorten"} {
+	for _, action := range properties["action"].(map[string]any)["enum"].([]string) {
 		required := []string{"mode", "action"}
 		switch action {
 		case "stock":
@@ -817,6 +820,10 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 			required = append(required, "quote_id")
 		case "exec":
 			required = append(required, "quote_id", "command")
+		case "exec_status", "exec_logs", "collect", "list_artifacts":
+			required = append(required, "quote_id", "job_id")
+		case "get_artifact":
+			required = append(required, "quote_id", "job_id", "artifact_id")
 		case "put_file":
 			required = append(required, "quote_id", "path", "content_base64")
 		case "get_file":

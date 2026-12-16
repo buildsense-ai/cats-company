@@ -209,6 +209,26 @@ func TestTaskInputSession(t *testing.T) {
 	}
 }
 
+func TestTaskInputVerificationReceipts(t *testing.T) {
+	q := taskInputRequest{Part: 2, ID: strings.Repeat("a", 32)}
+	m := taskInputManifest{Digests: []string{strings.Repeat("b", 96), strings.Repeat("c", 96)}}
+	for _, raw := range []string{"verify 1", "repair 1", "repair 2"} {
+		reply := map[string]any{}
+		if taskPullReceipt(raw, q, m, reply) != nil || reply["path"] != nil || len(reply) != 1 {
+			t.Fatalf("unexpected intermediate receipt %q: %v", raw, reply)
+		}
+	}
+	for _, raw := range []string{"verify 2", "repair 0", "repair 3", "repair 1 extra", "verify -1", m.Digests[0][32:]} {
+		if taskPullReceipt(raw, q, m, map[string]any{}) == nil {
+			t.Fatalf("invalid final receipt accepted: %q", raw)
+		}
+	}
+	q.Part = 1
+	if taskPullReceipt("verify 1", q, m, map[string]any{}) == nil {
+		t.Fatal("non-final range returned verification progress")
+	}
+}
+
 func TestTaskInputCleanup(t *testing.T) {
 	old := taskInputPrefix + "38/" + strings.Repeat("a", 32)
 	fresh := taskInputPrefix + "38/" + strings.Repeat("b", 32)

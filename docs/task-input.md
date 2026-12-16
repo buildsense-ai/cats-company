@@ -25,7 +25,9 @@ python scripts/task_input.py --server https://cats.example.org upload "./dataset
 python scripts/task_input.py --server https://cats.example.org pull INPUT_ID QUOTE_ID 0
 ```
 
-4. 保持 CLI 运行，它逐片触发拉取；中断可重跑相同 `pull`，会重新读取并校验机器上已有的分片，匹配时不重复下载。完成后把机器路径 `/root/cats-inputs/INPUT_ID` 告诉需要处理数据的任务即可。不会自动提交任务、解压、删除机器文件或释放租单。`.partial` 是机器上的未完成数据，请勿让其他进程改写。
+4. 保持 CLI 运行，它逐片触发拉取；中断可重跑相同 `pull`，匹配的分片不重复下载。收到最后一片后，机器分批重读并核对所有分片的 SHA-256，发现损坏只补对应片。请为终检预留磁盘读取时间，并使用新版脚本自动续检。只有打印机器路径 `/root/cats-inputs/INPUT_ID` 后才可交给任务使用。`.partial` 和 `.verify` 是机器上的未完成数据和校验进度，请勿改写。已交付文件如被修改，脚本会拒绝覆盖，请先自行备份并移走该文件再拉取。脚本不会自动续租、提交任务或释放租单。
+
+`pull` 返回 `verified_parts` 时继续请求最后一片；返回 `repair_part` 时重新请求指定片，再请求最后一片。两种响应均不含 `path`。只有收到 `path` 才算交付完成。
 
 ## 协议和运维条件
 
