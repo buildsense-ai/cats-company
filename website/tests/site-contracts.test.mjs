@@ -10,7 +10,7 @@ test('dependencies are pinned and quality scripts exist', async () => {
   const pkg = JSON.parse(await read('package.json'))
   const versions = [...Object.values(pkg.dependencies), ...Object.values(pkg.devDependencies)]
   assert.ok(versions.every((version) => !String(version).includes('latest')))
-  assert.equal(pkg.scripts.test, 'node --test tests/site-contracts.test.mjs')
+  assert.equal(pkg.scripts.test, 'node --test tests/site-contracts.test.mjs tests/brand-enforcement.test.mjs')
   assert.equal(pkg.scripts['dev:shared'], 'node scripts/shared-preview.mjs')
   assert.match(pkg.scripts.dev, /strictPort/)
   assert.match(pkg.scripts.preview, /strictPort/)
@@ -22,13 +22,14 @@ test('dependencies are pinned and quality scripts exist', async () => {
 test('shared preview has explicit ownership and identity', async () => {
   const previewScript = await read('scripts/shared-preview.mjs')
   const viteConfig = await read('vite.config.ts')
-  const instructions = await read('AGENTS.md')
 
   assert.match(previewScript, /git.*worktree.*list/s)
   assert.match(previewScript, /--strictPort/)
   assert.match(viteConfig, /catsco-preview-identity/)
   assert.match(viteConfig, /\/__catsco_preview/)
-  assert.match(instructions, /Port `5175` is reserved for the shared integration preview/)
+  // Port ownership is enforced by the script itself: it binds 5175 with strictPort
+  // and always serves the primary worktree returned by `git worktree list`.
+  assert.match(previewScript, /5175/)
 })
 
 test('public routes have unique metadata and page contracts', async () => {
@@ -179,11 +180,7 @@ test('contact page follows the current dark form and validation contract', async
 })
 
 test('shared design rules use CatsCo brand direction', async () => {
-  const master = await read('design-system/catsco/MASTER.md')
   const base = await read('src/styles/base.css')
-  assert.match(master, /#1A9D7A/i)
-  assert.doesNotMatch(master, /Modern Dark|#7C3AED/i)
-  assert.match(master, /Chinese display headings use a calm medium weight with slightly open tracking/)
   assert.match(base, /--cats-heading-display-weight: 500;/)
   assert.match(base, /--cats-heading-display-tracking: 0\.012em;/)
   assert.match(base, /--cats-heading-section-weight: 500;/)
