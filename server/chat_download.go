@@ -41,8 +41,8 @@ type chatLinks struct {
 	origin  string
 }
 
-func (h *UploadHandler) EnableChatLinks(ctx context.Context, hub *Hub) {
-	z, ok := h.storage.(*zosUploadStorage)
+func (h *UploadHandler) EnableChatLinks(ctx context.Context, hub *Hub, storage UploadStorage) {
+	z, ok := storage.(*zosUploadStorage)
 	origin, err := configuredPublicBaseURL()
 	if !ok || !z.directJobs() || err != nil || hub == nil || hub.db == nil {
 		return

@@ -340,6 +340,12 @@ func main() {
 			log.Fatalf("schema preflight failed: %v", err)
 		}
 		log.Print("postgres schema preflight succeeded")
+		// Configuration only: never contact ZOS or gate unrelated releases.
+		if _, err := server.NewTaskStorageFromEnv(); err != nil {
+			log.Printf("task storage not configured: %v", err)
+		} else {
+			log.Print("task storage configured; activation requires private storage preflight")
+		}
 		return
 	}
 
@@ -607,7 +613,15 @@ func main() {
 	uploadHandler.SetStorage(uploadStorage)
 	linkCtx, stopLinks := context.WithCancel(context.Background())
 	defer stopLinks()
-	uploadHandler.EnableChatLinks(linkCtx, hub)
+	taskStorage := uploadStorage
+	taskInputs := os.Getenv("CATSCO_TASK_INPUTS") == "1"
+	if taskInputs {
+		taskStorage, err = server.NewTaskStorageFromEnv()
+		if err != nil {
+			log.Fatalf("task storage configuration invalid: %v", err)
+		}
+	}
+	uploadHandler.EnableChatLinks(linkCtx, hub, taskStorage)
 	tutorialTaskHandler := server.NewTutorialTaskHandler("./uploads", "/uploads")
 	tutorialTaskHandler.SetUploadStorage(uploadStorage)
 	readerHandler := server.NewReaderProxyHandlerFromEnv()
@@ -1199,9 +1213,9 @@ func main() {
 		if ecsRentals != nil {
 			rentalCtx, stopRentals := context.WithCancel(context.Background())
 			defer stopRentals()
-			ecsRentals.SetJobStorage(uploadStorage)
+			ecsRentals.SetJobStorage(taskStorage)
 			ecsRentals.UseChatLinks(uploadHandler)
-			if os.Getenv("CATSCO_TASK_INPUTS") == "1" {
+			if taskInputs {
 				inputIP := httpLimiter.LimitIP(server.HTTPRateLimitConfig{Name: "task_input_ip", Limit: 300, Window: time.Minute, Burst: 40})
 				inputUser := httpLimiter.LimitUser(server.HTTPRateLimitConfig{Name: "task_input_user", Limit: 120, Window: time.Minute, Burst: 20})
 				mux.HandleFunc("/api/task-inputs", chainHTTP(ecsRentals.HandleTaskInput, inputIP, jwtAuthWithDB, inputUser))
