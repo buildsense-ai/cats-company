@@ -300,6 +300,8 @@ html[data-theme="tide"] .cc-top-level-section .cc-section-toggle > svg { display
 :where(html[data-theme="tide"]) .tide-organize {
   order: 5;
   margin: 13px 6px;
+  width:calc(100% - 12px);
+  padding:8px;
   min-height: 47px;
   color: var(--cc-accent);
   border: 1px dashed var(--cc-border-strong);
@@ -1175,11 +1177,13 @@ html[data-theme=tide] .v3-app .v3-sidebar {
   --tide-paper: color-mix(in srgb, var(--sky) 35%, var(--cc-panel));
   --tide-spine: color-mix(in srgb, var(--sky) 57%, var(--cc-panel));
   --cc-history-panel-bg: var(--tide-paper);
+  --cc-sidebar-section-bg: var(--tide-paper);
   background:var(--tide-paper);
 }
-html[data-theme=tide] .v3-sidebar :is(.cc-sidebar-content-shell,.v3-chat-list) {
+html[data-theme=tide] .v3-sidebar :is(.cc-sidebar-content-shell,.v3-chat-list,.cc-top-level-section) {
   background:var(--tide-paper);
 }
+html[data-theme=tide] .v3-sidebar .cc-top-level-section::before {background:transparent}
 html[data-theme=tide] .v3-sidebar .tide-rail {
   background:linear-gradient(175deg,transparent 55%,color-mix(in srgb,var(--horizon) 45%,transparent)),var(--tide-spine);
 }
@@ -1203,3 +1207,8 @@ html[data-theme=tide] .cc-history-item[data-tide-dragging=true] {opacity:.48;bac
   html[data-theme=tide] .tide-recent[data-tide-drop=active] svg {animation:q-trash-tilt .48s ease-in-out infinite alternate}
 }
 @keyframes q-trash-tilt {from{transform:rotate(-10deg)}to{transform:rotate(10deg) translateY(-2px)}}
+
+html[data-theme=tide] .tl[data-gallery=true] .tc-tools input[type=search] {
+  color:var(--cc-text);background-color:var(--cc-panel);border:1px solid var(--cc-border);
+}
+html[data-theme=tide] .tl[data-gallery=true] .tc-tools input[type=search]::placeholder {color:var(--cc-muted)}
