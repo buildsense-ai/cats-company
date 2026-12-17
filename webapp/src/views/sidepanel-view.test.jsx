@@ -2810,6 +2810,20 @@ describe('ChatListView sidebar sections', () => {
     expect(container.querySelector('.cc-task-row-status.completed')).toBeNull();
   });
 
+  it('does not reopen a stale history popover when toggling the sidebar twice', async () => {
+    await mount({ compact: true });
+    await act(async () => {
+      Simulate.focus(container.querySelector('[aria-label="历史任务"]'));
+    });
+    expect(document.body.querySelector('.cc-compact-history-panel')).toBeTruthy();
+
+    // Render into the same root, as when pressing Ctrl+B twice.
+    await mount({ compact: false });
+    await mount({ compact: true });
+    expect(document.body.querySelector('.cc-compact-history-panel')).toBeNull();
+    expect(container.querySelector('[aria-label="历史任务"]').getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('opens global search from the compact sidebar search icon', async () => {
     await mount({ compact: true });
 

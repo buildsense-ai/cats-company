@@ -902,6 +902,7 @@ function TinodeWebApp({ location }) {
   const [savedSidebarCollapsed, setAppSidebarCollapsed] = useState(() => loadAppSidebarCollapsed());
   const [appSidebarPreferredWidth, setAppSidebarPreferredWidth] = useState(() => loadSidebarWidth());
   const [sidebarViewportWidth, setSidebarViewportWidth] = useState(() => window.innerWidth);
+  const [sidebarMotion, setSidebarMotion] = useState(null);
   const [isSidebarResizing, setIsSidebarResizing] = useState(false);
   const [manuallyOpenedSidebar, setMobileSidebarOpen] = useState(false);
   const [libraryGuideTarget, setLibraryGuideTarget] = useState(null);
@@ -916,9 +917,11 @@ function TinodeWebApp({ location }) {
     setMobileSidebarOpen(false);
     setActiveView('personal-home');
   };
-  const revealGuideDrawer = (guideEntry === 'library' || guideEntry === 'personal-home') && sidebarViewportWidth <= 768;
-  const mobileSidebarOpen = manuallyOpenedSidebar || revealGuideDrawer;
-  const appSidebarCollapsed = savedSidebarCollapsed && !revealGuideDrawer;
+  // The mobile drawer never reserves a desktop rail or overwrites its preference.
+  const isMobileSidebar = sidebarViewportWidth <= 768;
+  const revealGuideDrawer = guideEntry === 'library' || guideEntry === 'personal-home';
+  const mobileSidebarOpen = isMobileSidebar && (manuallyOpenedSidebar || revealGuideDrawer);
+  const appSidebarCollapsed = !isMobileSidebar && savedSidebarCollapsed;
   const [newTaskRequest, setNewTaskRequest] = useState(0);
   const [theme, setTheme] = useState(() => (
     DEV_THEME_PREVIEW || normalizeTheme(readStorageValue(THEME_STORAGE_KEY))
@@ -1127,10 +1130,10 @@ function TinodeWebApp({ location }) {
     const dx = touch.clientX - gesture.startX;
     if (Math.abs(dx) < 56) return;
     if (gesture.mode === 'open' && dx > 0) {
-      setAppSidebarCollapsed(false);
-      saveAppSidebarCollapsed(false);
+      setSidebarMotion('mobile');
       setMobileSidebarOpen(true);
     } else if (gesture.mode === 'close' && dx < 0) {
+      setSidebarMotion('mobile');
       setMobileSidebarOpen(false);
     }
   }, []);
@@ -1177,10 +1180,18 @@ function TinodeWebApp({ location }) {
   }, []);
 
   useEffect(() => {
-    const handleViewportResize = () => setSidebarViewportWidth(window.innerWidth);
+    const handleViewportResize = () => {
+      setSidebarViewportWidth(window.innerWidth);
+      // A layout change isn't a toggle. Do not slide the drawer across the
+      // screen when rotating a device or switching to a narrow window.
+      if ((window.innerWidth <= 768) !== isMobileSidebar) {
+        setSidebarMotion(null);
+        setMobileSidebarOpen(false);
+      }
+    };
     window.addEventListener('resize', handleViewportResize);
     return () => window.removeEventListener('resize', handleViewportResize);
-  }, []);
+  }, [isMobileSidebar]);
 
   useEffect(() => {
     if (!user?.uid) return undefined;
@@ -1317,12 +1328,12 @@ function TinodeWebApp({ location }) {
 
   const toggleAppSidebar = useCallback(() => {
     if (window.matchMedia('(max-width: 768px)').matches) {
+      setSidebarMotion('mobile');
       setMobileSidebarOpen((open) => !open);
-      setAppSidebarCollapsed(false);
-      saveAppSidebarCollapsed(false);
       setShowProfilePopover(false);
       return;
     }
+    setSidebarMotion('desktop');
     setAppSidebarCollapsed((prev) => {
       const next = !prev;
       saveAppSidebarCollapsed(next);
@@ -2219,6 +2230,7 @@ function TinodeWebApp({ location }) {
     <div
       ref={appShellRef}
       className={`v3-app${isSidebarResizing ? ' sidebar-resizing' : ''}${mobileSidebarOpen ? ' mobile-sidebar-open' : ''}`}
+      data-sidebar-motion={sidebarMotion}
       style={{ '--cc-sidebar-user-width': `${appSidebarWidth}px` }}
       onTouchStart={onMobileTouchStart}
       onTouchMove={onMobileTouchMove}
@@ -2231,10 +2243,12 @@ function TinodeWebApp({ location }) {
         (composer || area)?.focus({ preventScroll: true });
       }}>跳到主内容</button>
       {shouldMountLiquidFlowBackground(theme) && <LiquidFlowBackground />}
-      {mobileSidebarOpen && (
+      {isMobileSidebar && (
         <button
           type="button"
           className="v3-mobile-sidebar-backdrop"
+          disabled={!mobileSidebarOpen}
+          aria-hidden={!mobileSidebarOpen}
           onClick={() => setMobileSidebarOpen(false)}
           aria-label="关闭左侧栏"
         />
@@ -2245,7 +2259,7 @@ function TinodeWebApp({ location }) {
         data-cc-tooltips="off"
       >
         <div className="v3-sidebar-header">
-          <div className="v3-brand-title">
+          <div className="v3-brand-title" aria-hidden={appSidebarCollapsed}>
             <span className="catsco-brand-mark" aria-hidden="true" />
             <span className="catsco-brand-name" aria-label="CatsCo">CatsCo</span>
           </div>
@@ -2389,7 +2403,7 @@ function TinodeWebApp({ location }) {
         <SidebarResizeHandle
           width={appSidebarWidth}
           maxWidth={appSidebarMaxWidth}
-          disabled={appSidebarCollapsed || sidebarViewportWidth <= 768}
+          disabled={appSidebarCollapsed || isMobileSidebar}
           onWidthChange={previewAppSidebarWidth}
           onWidthCommit={commitAppSidebarWidth}
           onResizeChange={setIsSidebarResizing}
@@ -2400,11 +2414,7 @@ function TinodeWebApp({ location }) {
         <button
           type="button"
           className="v3-mobile-sidebar-toggle"
-          onClick={() => {
-            setAppSidebarCollapsed(false);
-            saveAppSidebarCollapsed(false);
-            setMobileSidebarOpen((open) => !open);
-          }}
+          onClick={toggleAppSidebar}
           aria-label={mobileSidebarOpen ? '关闭左侧栏' : '打开左侧栏'}
           aria-controls="catsco-function-sidebar"
           aria-expanded={mobileSidebarOpen}
