@@ -26,6 +26,8 @@ const detail = { ...item, released_units: 2799999, timeline: [{ at, status: unsa
   machines: [{ index: 0, state: 'ready', flavor: unsafe, ready_at: at, hard_deadline: at, bill_source: 'quote' }],
   jobs: [{ state: 'completed', exit_code: 0, archived_files: 2 }] };
 
+const computePage = '/api/admin/relay/compute-ops';
+
 async function setup(t, embedded = false) {
   const entry = embedded ? '/api/admin/relay/account-admin' : base;
   const browser = await chromium.launch({ channel: 'chrome' });
@@ -39,8 +41,11 @@ async function setup(t, embedded = false) {
     const req = route.request();
     const { pathname, searchParams } = new URL(req.url());
     if (req.method() !== 'GET') errors.push(req.method());
-    if (pathname === entry) return route.fulfill({ contentType: 'text/html', body: embedded ?
+    if (pathname === entry || (embedded && pathname === computePage)) return route.fulfill({ contentType: 'text/html', body: embedded ?
       html.replace(`data-admin-base="${base}"`, `data-admin-base="${entry}" data-embedded`) : html });
+    if (embedded && pathname === `${entry}/users/list` && new URL(req.frame().url()).pathname === entry) {
+      return route.fulfill({ json: { users: [], total: 0 } });
+    }
     if (pathname !== `${entry}/compute-ops`) {
       errors.push(pathname);
       return route.abort();
@@ -54,15 +59,15 @@ async function setup(t, embedded = false) {
   });
   t.after(() => assert.deepEqual(errors, []));
   await page.clock.install();
-  await page.goto(`https://demo.invalid${entry}#compute`);
+  await page.goto(`https://demo.invalid${embedded ? computePage : base + '#compute'}`);
   await page.waitForSelector('.ops-card');
   return state;
 }
 
 async function fits(page) {
-  for (const width of [320, 390, 420, 768, 1024, 1440]) {
+  for (const width of [320, 390, 420, 557, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 800 });
-    const overflow = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.ops, .ops *')]
+    const overflow = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.portal-nav, .ops, .ops *')]
       .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
       .map(el => `${el.tagName}.${el.className}: ${el.scrollWidth} > ${el.clientWidth}`));
     assert.deepEqual(overflow, [], `width ${width}: ${overflow}`);
@@ -185,7 +190,10 @@ test('polling pauses on hidden page, detail, pagination and module exit; stale r
 
 test('Relay portal uses its own dynamic base for overview, live, alerts and detail', async t => {
   const { page, requests } = await setup(t, true);
-  assert.ok(await page.isVisible('[data-admin-tab=compute]'));
+  assert.equal(await page.title(), 'CatsCo 算力运营');
+  assert.ok(await page.isHidden('.admin-nav'));
+  assert.ok(await page.isVisible('#compute-link[aria-current=page]'));
+  assert.equal(await page.locator('.portal-nav a').count(), 7);
   assert.ok(await page.isHidden('[data-admin-tab=access]'));
   assert.match(await page.innerText('.ops'), /按订单确认日筛选/);
   await fits(page);
@@ -199,4 +207,23 @@ test('Relay portal uses its own dynamic base for overview, live, alerts and deta
   const text = await page.innerText('#ops-detail');
   for (const label of ['最晚释放', '云账单待核对', '过期', '0.000123']) assert.ok(text.includes(label), label);
   assert.deepEqual(requests.map(r => r.view), ['overview', 'live', 'alerts', 'detail']);
+});
+
+test('Relay keeps compute separate from account preferences and upgrades old bookmarks', async t => {
+  const { page, requests } = await setup(t, true);
+  const account = '/api/admin/relay/account-admin';
+  await page.evaluate(() => localStorage.setItem('catsco-account-admin-view', 'compute'));
+  await page.click('#account-link');
+  await page.waitForSelector('[data-admin-view=accounts].active');
+  assert.ok(await page.isVisible('#account-link[aria-current=page]'));
+  assert.ok(await page.isHidden('[data-admin-tab=compute]'));
+  assert.equal(requests.length, 1);
+  await page.click('#compute-link');
+  await page.waitForSelector('.ops-card');
+  assert.equal(new URL(page.url()).pathname, computePage);
+  assert.equal(await page.evaluate(() => localStorage.getItem('catsco-account-admin-view')), 'accounts');
+  await page.goto(`https://demo.invalid${account}#compute`);
+  await page.waitForURL(`https://demo.invalid${computePage}`);
+  await page.waitForSelector('.ops-card');
+  assert.deepEqual(requests.map(r => r.view), ['overview', 'overview', 'overview']);
 });
