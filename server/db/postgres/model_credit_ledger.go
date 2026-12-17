@@ -780,6 +780,110 @@ func (a *Adapter) ReleaseExpiredModelCredits(ctx context.Context, now time.Time,
 	return released, nil
 }
 
+// ReleaseAbandonedModelCreditAdmissions closes postpaid admission receipts that
+// never held units and can no longer settle. A postpaid admission deliberately
+// parks a zero-unit reservation so a crash keeps an audit trail, but when the
+// client dies before settling the row would stay reserved forever and inflate
+// every open-hold count. Only rows whose lease expired before the cutoff and
+// whose root task is terminal (or gone) qualify: a running task may still
+// settle. No bucket was debited when the receipt was created, so nothing is
+// returned and no ledger event is written.
+func (a *Adapter) ReleaseAbandonedModelCreditAdmissions(ctx context.Context, before time.Time, limit int) (int, error) {
+	if before.IsZero() || limit <= 0 {
+		return 0, store.ErrModelCreditInvalid
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT r.uid, r.request_id
+		FROM model_credit_reservations r
+		WHERE r.state = 'reserved' AND r.reserved_units = 0 AND r.unfunded_units = 0
+		  AND r.lease_expires_at <= $1
+		  AND NOT EXISTS (SELECT 1 FROM model_credit_ledger_events e
+		                  WHERE e.uid = r.uid AND e.request_id = r.request_id)
+		  AND NOT EXISTS (SELECT 1 FROM model_credit_tasks t
+		                  WHERE t.uid = r.uid AND t.root_task_id = r.root_task_id AND t.state = $2)
+		ORDER BY r.lease_expires_at, r.uid, r.request_id LIMIT $3`,
+		before.UTC(), store.ModelCreditTaskRunning, limit)
+	if err != nil {
+		return 0, fmt.Errorf("list abandoned model credit admissions: %w", err)
+	}
+	type candidate struct {
+		uid       int64
+		requestID string
+	}
+	candidates := make([]candidate, 0, limit)
+	for rows.Next() {
+		var item candidate
+		if err := rows.Scan(&item.uid, &item.requestID); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan abandoned model credit admission: %w", err)
+		}
+		candidates = append(candidates, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterate abandoned model credit admissions: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("close abandoned model credit admissions: %w", err)
+	}
+	closed := 0
+	for _, item := range candidates {
+		done, err := a.closeAbandonedAdmission(ctx, item.uid, item.requestID, before)
+		if err != nil {
+			return closed, err
+		}
+		if done {
+			closed++
+		}
+	}
+	return closed, nil
+}
+
+// closeAbandonedAdmission re-checks every guard under the account lock so a
+// concurrent settle that already won is never overwritten.
+func (a *Adapter) closeAbandonedAdmission(ctx context.Context, uid int64, requestID string, before time.Time) (bool, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin abandoned admission release: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := lockModelCreditAccount(ctx, tx, uid); err != nil {
+		return false, err
+	}
+	reservation, err := readModelCreditReservation(ctx, tx, uid, requestID, true)
+	if errors.Is(err, store.ErrModelCreditNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if reservation.State != store.ModelCreditReservationReserved || reservation.ReservedUnits != 0 ||
+		reservation.UnfundedUnits != 0 || reservation.Split.Total() != 0 || reservation.LeaseExpiresAt.After(before) {
+		return false, nil
+	}
+	task, err := modelCreditTaskByID(ctx, tx, uid, reservation.RootTaskID)
+	if err != nil {
+		return false, err
+	}
+	if task != nil && task.State == store.ModelCreditTaskRunning {
+		return false, nil
+	}
+	var holds int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM model_credit_ledger_events
+		WHERE uid = $1 AND request_id = $2`, uid, requestID).Scan(&holds); err != nil {
+		return false, fmt.Errorf("count abandoned admission events: %w", err)
+	}
+	if holds != 0 {
+		return false, nil
+	}
+	if err := releaseModelCreditReservation(ctx, tx, reservation, time.Now().UTC()); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit abandoned admission release: %w", err)
+	}
+	return true, nil
+}
+
 func (a *Adapter) ListModelCreditLedgerEvents(ctx context.Context, uid int64, limit, offset int) ([]store.ModelCreditLedgerEvent, error) {
 	if uid <= 0 || limit <= 0 || limit > 100 || offset < 0 {
 		return nil, store.ErrModelCreditInvalid

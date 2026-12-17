@@ -636,6 +636,17 @@ func (a *Adapter) MarkECSRentalReceiptDelivered(ctx context.Context, receiptID s
 	return nil
 }
 
+// SuppressECSRentalReceipt retires a receipt whose only possible recipient is
+// gone. It is deliberately not a delivery: delivered_at stays NULL so audits
+// keep reporting the receipt as never delivered.
+func (a *Adapter) SuppressECSRentalReceipt(ctx context.Context, receiptID string) error {
+	if _, err := a.db.ExecContext(ctx, `UPDATE ecs_rental_receipts SET suppressed_at = clock_timestamp(), next_attempt_at = NULL
+		WHERE receipt_id = $1 AND delivered_at IS NULL AND suppressed_at IS NULL`, receiptID); err != nil {
+		return fmt.Errorf("suppress ECS rental receipt: %w", err)
+	}
+	return nil
+}
+
 func (a *Adapter) TouchECSRentalReceiptDelivery(ctx context.Context, receiptID string) error {
 	// 10s, 20s, 40s, ... up to five minutes. Pre-upgrade rows may already
 	// have very high attempt counts, so bound both the shift and increment.
