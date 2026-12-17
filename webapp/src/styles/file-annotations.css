@@ -5,6 +5,14 @@
   gap: 6px;
   margin-top: 8px;
 }
+.v3-gateway-annotation-copy > .v3-file-annotation-evidence { margin-top: 4px; }
+.v3-file-annotation-supplement {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--v3-border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .v3-file-annotation-evidence-button {
   display: inline-flex;
   align-items: center;

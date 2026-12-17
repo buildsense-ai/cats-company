@@ -1584,7 +1584,120 @@ body {
   color: var(--v3-text-muted);
 }
 
-/* Review card for messages carrying gateway_annotations metadata. */
+/* Sent app annotations keep the message and its screenshots in the foreground. */
+.v3-app-annotation {
+  margin-bottom: 4px;
+  color: var(--v3-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.v3-app-annotation-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.v3-app-annotation-toggle:is(:hover, :focus-visible) {
+  color: var(--v3-text-main);
+}
+
+.v3-app-annotation-toggle[aria-expanded="true"] svg:last-child {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .v3-app-annotation-toggle svg:last-child { transition: transform 140ms ease-out; }
+}
+
+.v3-app-annotation-details {
+  display: grid;
+  gap: 6px;
+  padding: 4px 0 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--v3-border);
+  overflow-wrap: anywhere;
+}
+
+.v3-app-annotation-comment {
+  color: var(--v3-text-main);
+  white-space: pre-wrap;
+}
+
+.v3-app-annotation-previews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 414px;
+  max-width: 100%;
+  margin: 6px 0 9px;
+  padding: 0;
+  list-style: none;
+}
+
+.v3-app-annotation-previews li {
+  width: calc((100% - 24px) / 5);
+  min-width: 0;
+}
+
+.v3-app-annotation-previews .v3-file-annotation-evidence-button {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  padding: 0;
+  overflow: hidden;
+  background: var(--cc-panel);
+}
+
+.v3-app-annotation-previews .v3-file-annotation-evidence-button > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: cover;
+  border-radius: 0;
+}
+
+.v3-app-annotation-previews .v3-file-annotation-evidence-button > img + span {
+  display: none;
+}
+
+.v3-app-annotation-previews .v3-file-annotation-evidence-button:hover {
+  border-color: var(--v3-text-muted);
+}
+
+.v3-app-annotation-previews[data-expanded="true"] {
+  display: grid;
+  gap: 0;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--v3-border);
+}
+
+.v3-app-annotation-previews[data-expanded="true"] li {
+  width: 100%;
+  display: grid;
+  grid-template-columns: min(24%, 84px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 9px 0;
+  color: var(--v3-text-main);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.v3-app-annotation-previews[data-expanded="true"] li:first-child { padding-top: 0; }
+.v3-app-annotation-previews[data-expanded="true"] li + li { border-top: 1px solid var(--v3-border); }
+
+/* File annotation cards share the selection list styles below. */
 .v3-gateway-annotation-card {
   margin: 0 0 8px;
   border: 1px solid var(--v3-border);
@@ -1612,11 +1725,6 @@ body {
   color: var(--v3-text-main);
   font-weight: 600;
   font-size: 12px;
-}
-
-.v3-gateway-annotation-revision {
-  font-weight: 400;
-  color: var(--v3-text-muted);
 }
 
 .v3-gateway-annotation-toggle {

@@ -173,7 +173,7 @@ describe('FileAnnotationEditor', () => {
     expect(onModeChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('captures at selection time and sends each draft independently with its own screenshot', async () => {
+  it('publishes one message after both selections have their own screenshot pair', async () => {
     const api = makeApi();
     const onSent = vi.fn();
     mount({ kind: 'image', api, onSent });
@@ -195,34 +195,42 @@ describe('FileAnnotationEditor', () => {
 
     await act(async () => button('发送 2 条批注').click());
     await act(async () => { await Promise.resolve(); });
-    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(2);
-    const first = api.sendFileAnnotations.mock.calls[0][0];
-    const second = api.sendFileAnnotations.mock.calls[1][0];
-    expect(first.file_annotations.annotations[0].body).toBe('第一条');
-    expect(second.file_annotations.annotations[0].body).toBe('第二条');
-    // Each submit carries exactly its own 2 JPEGs (never a shared last frame).
-    expect(first.content_blocks.filter((block) => block.type === 'image')).toHaveLength(2);
-    expect(second.content_blocks.filter((block) => block.type === 'image')).toHaveLength(2);
-    expect(first.content_blocks[1].payload.file_key).not.toBe(second.content_blocks[1].payload.file_key);
+    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
+    const { file_annotations: doc, content_blocks: blocks } = api.sendFileAnnotations.mock.calls[0][0];
+    expect(doc.annotations.map(row => row.body)).toEqual(['第一条', '第二条']);
+    expect(blocks.map(({ payload }) => [payload.annotation_id, payload.screenshot_role])).toEqual(
+      doc.annotations.flatMap(row => [[row.id, 'full'], [row.id, 'crop']]));
+    expect(new Set(blocks.map(block => block.payload.file_key)).size).toBe(4);
     expect(api.uploadImage).toHaveBeenCalledTimes(4);
     expect(container.querySelectorAll('.file-annotation-draft')).toHaveLength(0);
-    expect(onSent).toHaveBeenNthCalledWith(1, { seq_id: 7 }, 'p2p_7_9', false);
-    expect(onSent).toHaveBeenNthCalledWith(2, { seq_id: 7 }, 'p2p_7_9', true);
+    expect(onSent).toHaveBeenCalledTimes(1);
+    expect(onSent).toHaveBeenCalledWith({ seq_id: 7 }, 'p2p_7_9', true);
   });
 
-  async function stageRegions(count) {
+  async function stageRegions(count, comment = i => '建议 ' + i) {
     imageSurface();
     for (let i = 1; i <= count; i++) {
       await startRegion();
       dragRegion();
       await act(async () => { await Promise.resolve(); });
-      await act(async () => typeInto(container.querySelector('textarea'), '建议 ' + i));
+      await act(async () => typeInto(container.querySelector('textarea'), comment(i)));
       await act(async () => button('添加批注').click());
     }
   }
 
   const limited = () => Object.assign(new Error('操作太频繁，请稍后再试'), {
     status: 429, data: { retry_after_seconds: 2 },
+  });
+
+  it('keeps an oversized batch intact without uploading or silently splitting it', async () => {
+    let summary;
+    const { api } = mount({ onDraftSummaryChange: value => { summary = value; } });
+    await stageRegions(3, i => i + '注'.repeat(1900));
+    await act(async () => summary.onSend());
+    expect(summary.entries).toHaveLength(3);
+    expect(summary.error).toContain('过长');
+    expect(api.uploadImage).not.toHaveBeenCalled();
+    expect(api.sendFileAnnotations).not.toHaveBeenCalled();
   });
 
   it('finishes eight annotations in one click with the 10-image burst and one refill every two seconds', async () => {
@@ -240,8 +248,9 @@ describe('FileAnnotationEditor', () => {
       return result;
     });
     await act(async () => button('发送 8 条批注').click());
-    expect(summary.entries).toHaveLength(3);
-    expect(summary.entries.map(item => item.number)).toEqual([6, 7, 8]);
+    expect(summary.entries.map(item => item.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(api.sendFileAnnotations).not.toHaveBeenCalled();
+    expect(onSent).not.toHaveBeenCalled();
     expect(summary.sending).toBe(true);
     expect(summary.error).toBe('');
     expect(summary.progress).toContain('6/8');
@@ -251,12 +260,12 @@ describe('FileAnnotationEditor', () => {
     expect(summary).toBeNull();
     expect(api.uploadImage).toHaveBeenCalledTimes(17);
     expect(api.uploadImage.mock.calls[10][0]).toBe(api.uploadImage.mock.calls[11][0]);
-    const requests = api.sendFileAnnotations.mock.calls.map(([item]) => item);
-    expect(requests.map(item => item.file_annotations.annotations[0].body))
+    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
+    const request = api.sendFileAnnotations.mock.calls[0][0];
+    expect(request.file_annotations.annotations.map(item => item.body))
       .toEqual(Array.from({ length: 8 }, (_, index) => '建议 ' + (index + 1)));
-    expect(requests.flatMap(item => item.content_blocks.slice(1).map(block => block.payload.file_key))).toEqual(receipts);
-    expect(new Set(requests.map(item => item.client_msg_id)).size).toBe(8);
-    expect(onSent.mock.calls.filter(([, , complete]) => complete)).toHaveLength(1);
+    expect(request.content_blocks.map(block => block.payload.file_key)).toEqual(receipts);
+    expect(onSent).toHaveBeenCalledTimes(1);
   });
 
   it('reuses the full image if the crop exhausts retries and the user resumes later', async () => {
@@ -274,7 +283,7 @@ describe('FileAnnotationEditor', () => {
     await act(async () => button('发送 1 条批注').click());
     expect(api.uploadImage).toHaveBeenCalledTimes(6);
     expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
-    expect(api.sendFileAnnotations.mock.calls[0][0].content_blocks[1].payload.file_key)
+    expect(api.sendFileAnnotations.mock.calls[0][0].content_blocks[0].payload.file_key)
       .toBe((await api.uploadImage.mock.results[0].value).file_key);
   });
 
@@ -306,7 +315,7 @@ describe('FileAnnotationEditor', () => {
     expect(container.querySelector('.file-annotation-draft')).toBeNull();
   });
 
-  it('attaches the batch note to each independent comment, including on a partial retry', async () => {
+  it('attaches the common note once and retries the unchanged batch with the same id', async () => {
     let summary;
     const { api } = mount({ onDraftSummaryChange: value => { summary = value; } });
     imageSurface();
@@ -318,23 +327,25 @@ describe('FileAnnotationEditor', () => {
       await act(async () => button('添加批注').click());
     }
     await act(async () => summary.setSupplement('只作预览'));
-    api.sendFileAnnotations.mockResolvedValueOnce({ seq_id: 1 }).mockRejectedValueOnce(new Error('503'));
+    api.sendFileAnnotations.mockRejectedValueOnce(new Error('503'));
     await act(async () => summary.onSend());
     expect(summary.supplement).toBe('只作预览');
-    expect(summary.entries).toHaveLength(1);
+    expect(summary.entries).toHaveLength(2);
     await act(async () => summary.onSend());
     const sent = api.sendFileAnnotations.mock.calls.map(([request]) => request);
-    expect(sent.map(request => request.file_annotations.annotations[0].body))
-      .toEqual(['第一条', '第二条', '第二条'].map(text => text + '\n\n本批补充说明：只作预览'));
-    expect(sent[2].client_msg_id).toBe(sent[1].client_msg_id);
-    expect(sent[2].content_blocks[0].text).toContain('只作预览');
+    expect(sent).toHaveLength(2);
+    expect(sent[0].file_annotations.annotations.map(row => row.body)).toEqual(['第一条', '第二条']);
+    expect(sent[0].file_annotations.supplement).toBe('只作预览');
+    expect(sent[1]).toEqual(sent[0]);
+    expect(api.uploadImage).toHaveBeenCalledTimes(4);
+    expect(summary).toBeNull();
   });
 
-  it('keeps unsent drafts and stable client id when a send fails mid-batch', async () => {
+  it('keeps the whole batch after a late upload failure and retries only the missing image', async () => {
     const api = makeApi();
-    api.sendFileAnnotations
-      .mockResolvedValueOnce({ seq_id: 1 })
-      .mockRejectedValueOnce(new Error('网络故障'));
+    const upload = api.uploadImage.getMockImplementation();
+    api.uploadImage.mockImplementationOnce(upload).mockImplementationOnce(upload)
+      .mockImplementationOnce(upload).mockRejectedValueOnce(new Error('网络故障'));
     mount({ kind: 'image', api });
     imageSurface();
     await act(async () => button('框选区域').click());
@@ -350,16 +361,16 @@ describe('FileAnnotationEditor', () => {
 
     await act(async () => button('发送 2 条批注').click());
     await act(async () => { await Promise.resolve(); });
-    // Only the acknowledged draft is gone; the failed one stays retryable.
     const remaining = container.querySelectorAll('.file-annotation-draft');
-    expect(remaining).toHaveLength(1);
-    expect(remaining[0].textContent).toContain('B');
+    expect(remaining).toHaveLength(2);
+    expect(api.sendFileAnnotations).not.toHaveBeenCalled();
     expect(container.querySelector('.file-annotation-hint.is-error')).not.toBeNull();
 
-    const firstID = api.sendFileAnnotations.mock.calls[1][0].client_msg_id;
-    await act(async () => button('发送 1 条批注').click());
+    await act(async () => button('发送 2 条批注').click());
     await act(async () => { await Promise.resolve(); });
-    expect(api.sendFileAnnotations.mock.calls[2][0].client_msg_id).toBe(firstID);
+    expect(api.uploadImage).toHaveBeenCalledTimes(5);
+    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
+    expect(api.sendFileAnnotations.mock.calls[0][0].file_annotations.annotations.map(a => a.body)).toEqual(['A', 'B']);
     expect(container.querySelectorAll('.file-annotation-draft')).toHaveLength(0);
   });
 
@@ -394,9 +405,10 @@ describe('FileAnnotationEditor', () => {
     await act(async () => typeInto(container.querySelector('textarea'), '仅文字'));
     await act(async () => button('添加批注').click());
     await act(async () => button('发送 2 条批注').click());
-    const payloads = api.sendFileAnnotations.mock.calls.map(([payload]) => payload);
-    expect(payloads[0].content_blocks.filter(block => block.type === 'image')).toHaveLength(2);
-    expect(payloads[1].content_blocks).toBeUndefined();
+    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
+    const { file_annotations: doc, content_blocks: images } = api.sendFileAnnotations.mock.calls[0][0];
+    expect(doc.annotations.map(row => row.body)).toEqual(['带截图', '仅文字']);
+    expect(images.map(block => block.payload.annotation_id)).toEqual([doc.annotations[0].id, doc.annotations[0].id]);
     expect(api.uploadImage).toHaveBeenCalledTimes(2);
   });
 
@@ -412,10 +424,13 @@ describe('FileAnnotationEditor', () => {
     dragRegion([400, 400], [520, 500]); await act(async () => { await Promise.resolve(); });
     await act(async () => typeInto(container.querySelector('textarea'), '新增草稿'));
     await act(async () => button('添加批注').click());
-    await act(async () => button('发送 2 条批注').click());
+    await act(async () => button('重试上次 1 条批注').click());
     const retried = api.sendFileAnnotations.mock.calls[1][0];
     expect(retried.client_msg_id).toBe(original.client_msg_id);
     expect(retried.content_blocks).toEqual(original.content_blocks);
+    expect(container.querySelectorAll('.file-annotation-draft')).toHaveLength(1);
+    expect(container.querySelector('.file-annotation-draft').textContent).toContain('新增草稿');
+    await act(async () => button('发送 1 条批注').click());
     expect(api.uploadImage).toHaveBeenCalledTimes(4);
   });
 
@@ -467,11 +482,12 @@ describe('FileAnnotationEditor', () => {
     expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
 
     api.sendFileAnnotations.mockResolvedValue({ seq_id: 8 });
-    await act(async () => button(outcome === 'success' ? '发送 1 条批注' : '发送 2 条批注').click());
+    await act(async () => button(outcome === 'success' ? '发送 1 条批注' : '重试上次 1 条批注').click());
     if (outcome === 'failure') {
       const retried = api.sendFileAnnotations.mock.calls[1][0];
       expect(retried.client_msg_id).toBe(sent.client_msg_id);
       expect(retried.content_blocks).toEqual(sent.content_blocks);
+      await act(async () => button('发送 1 条批注').click());
     }
     expect(api.sendFileAnnotations.mock.calls.at(-1)[0].file_annotations.annotations[0].body).toBe('Added during send');
     expect(api.uploadImage).toHaveBeenCalledTimes(4);
@@ -715,8 +731,9 @@ describe('FileAnnotationEditor', () => {
     await act(async () => typeInto(container.querySelector('textarea'), 'Page two'));
     await act(async () => button('添加批注').click());
     await act(async () => button('发送 2 条批注').click());
-    const payloads = api.sendFileAnnotations.mock.calls.map(([payload]) => payload);
-    expect(payloads.map(payload => payload.file_annotations.annotations[0].target.page)).toEqual([1, 2]);
+    expect(api.sendFileAnnotations).toHaveBeenCalledTimes(1);
+    const batch = api.sendFileAnnotations.mock.calls[0][0].file_annotations;
+    expect(batch.annotations.map(row => row.target.page)).toEqual([1, 2]);
     expect(api.uploadImage).toHaveBeenCalledTimes(4);
   });
 
