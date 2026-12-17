@@ -117,11 +117,12 @@ type ecsReleaseCheckpoint struct {
 	State, Problem string
 	Args, Pending  store.ECSJobResults
 	Artifacts      []store.ECSJobArtifact
+	Unsaved        map[string]string
 	DiscardedAt    time.Time
 }
 
 func (d ecsReleaseCheckpoint) pending() bool {
-	return !d.Pending.Empty() || !d.Args.Missing(d.Artifacts, d.Problem).Empty()
+	return len(d.Unsaved) != 0 || !d.Pending.Empty() || !d.Args.Missing(d.Artifacts, d.Problem, d.Unsaved).Empty()
 }
 
 func checkECSJobCheckpoint(block store.ECSJobReleaseBlock, raw json.RawMessage) error {

@@ -433,6 +433,36 @@ it('keeps pending counts visible next to archived files, even after the owner di
 });
 
 const errorResult = content => ({ type: 'tool_result', tool_use_id: 'r', content, is_error: true });
+it('distinguishes automatic, mixed and discarded gaps without exposing paths', () => {
+  const info = { terminal: true, machine_index: 0, exit_code: 0, artifacts: [{ path: '/secret' }],
+    problem: 'results_pending', pending_results: { output_dir: true } };
+  const card = render(job('j', 'failed', 'a', info));
+  expect(card.textContent).toContain('补收默认输出');
+  expect(card.textContent).toContain('已归档 1 个文件');
+  expect(card.textContent).not.toMatch(/作业完成|已交付|0 个文件/);
+  info.pending_results = { output_dir: true, result_files: ['/private'], result_dirs: ['/secret'] };
+  render(job('j', 'failed', 'a', info));
+  expect(card.textContent).toContain('1 个文件、1 个目录未归档');
+  expect(card.textContent).toContain('默认输出和指定路径');
+  render(job('j', 'collecting', 'a', { ...info, terminal: false, problem: 'artifacts_incomplete' }));
+  expect(card.textContent).toContain('避免重复收集');
+  expect(card.textContent).not.toContain('补收');
+  render(job('j', 'failed', 'a', { ...info, discard_confirmed: true }));
+  expect(card.textContent).toContain('已确认放弃');
+  expect(card.textContent).not.toContain('补收');
+  expandTools();
+  expect(el.innerHTML).not.toMatch(/private|secret|results_pending/);
+});
+
+it.each(['compute_term_changed', 'compute_rental_busy'])('avoids blind extension retries on %s', code => {
+  const card = render([use('r', 'extend', { quote_id: order, machine_index: 0, additional_seconds: 600, term_revision: 0 }),
+    errorResult(`${code}: secret`)]);
+  expect(card.textContent).toContain('避免重复续租');
+  expect(card.querySelector('button')).toBeNull();
+  expandTools();
+  expect(el.innerHTML).not.toContain('secret');
+});
+
 const blocked = 'compute_release_blocked: machine_index=1 job_id=secret 诊断信息';
 const release = use('r', 'release', { quote_id: order });
 it.each([

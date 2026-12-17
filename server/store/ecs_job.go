@@ -24,8 +24,9 @@ func (e *ECSJobReleaseBlock) Unwrap() error { return ErrECSJobReleaseBlocked }
 // ECSJobResults is the output declaration in the persisted job Args. Pending
 // declarations from earlier collections live outside the tool's arguments.
 type ECSJobResults struct {
-	Files []string `json:"result_files,omitempty"`
-	Dirs  []string `json:"result_dirs,omitempty"`
+	Files     []string `json:"result_files,omitempty"`
+	Dirs      []string `json:"result_dirs,omitempty"`
+	OutputDir bool     `json:"output_dir,omitempty"`
 }
 
 type ECSJobArtifact struct {
@@ -35,22 +36,41 @@ type ECSJobArtifact struct {
 	SHA  string `json:"sha256"`
 }
 
-func (r ECSJobResults) Empty() bool { return len(r.Files)+len(r.Dirs) == 0 }
+func (r ECSJobResults) Empty() bool { return !r.OutputDir && len(r.Files)+len(r.Dirs) == 0 }
 
-// Missing requires an exact file or a descendant of each declared directory.
-// A failed manifest/transfer can leave partial artifacts, even in every dir.
-func (r ECSJobResults) Missing(artifacts []ECSJobArtifact, problem string) ECSJobResults {
-	if problem != "" {
+// Missing checks the current declarations. A successful partial collect
+// (results_pending) must not turn its saved files back into missing ones.
+// Unsaved maps artifact IDs to explicit paths, or "" for automatic output.
+func (r ECSJobResults) Missing(artifacts []ECSJobArtifact, problem string, unsaved map[string]string) ECSJobResults {
+	if problem == "artifacts_incomplete" && len(unsaved) == 0 {
+		// Legacy checkpoints and manifest failures have no file identities.
+		r.OutputDir = r.Empty()
+		return r
+	}
+	if problem != "" && problem != "results_pending" && problem != "artifacts_incomplete" {
 		return r
 	}
 	var missing ECSJobResults
+	for _, p := range unsaved {
+		if p == "" {
+			missing.OutputDir = true
+		}
+	}
+	unsavedPath := func(path string, dir bool) bool {
+		for _, p := range unsaved {
+			if p == path || (dir && strings.HasPrefix(p, path+"/")) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, file := range r.Files {
-		if !slices.ContainsFunc(artifacts, func(a ECSJobArtifact) bool { return a.ID != "" && a.Path == file }) {
+		if unsavedPath(file, false) || !slices.ContainsFunc(artifacts, func(a ECSJobArtifact) bool { return a.ID != "" && a.Path == file }) {
 			missing.Files = append(missing.Files, file)
 		}
 	}
 	for _, dir := range r.Dirs {
-		if !slices.ContainsFunc(artifacts, func(a ECSJobArtifact) bool { return a.ID != "" && strings.HasPrefix(a.Path, dir+"/") }) {
+		if unsavedPath(dir, true) || !slices.ContainsFunc(artifacts, func(a ECSJobArtifact) bool { return a.ID != "" && strings.HasPrefix(a.Path, dir+"/") }) {
 			missing.Dirs = append(missing.Dirs, dir)
 		}
 	}
