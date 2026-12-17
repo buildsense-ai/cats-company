@@ -53,6 +53,7 @@ func inputStorage(t *testing.T, f http.HandlerFunc) (*zosUploadStorage, *http.Cl
 
 func TestTaskInputSession(t *testing.T) {
 	h, st, _ := testJobRental(t)
+	h.UseChatLinks(&UploadHandler{metrics: &transferMetrics{}})
 	data := []byte("synthetic private input")
 	md := fmt.Sprintf("%x", md5.Sum(data))
 	sha := fmt.Sprintf("%x", sha256.Sum256(data))
@@ -203,6 +204,9 @@ func TestTaskInputSession(t *testing.T) {
 	m.Expires = time.Now().Add(-time.Second)
 	manifest, _ = json.Marshal(m)
 	mu.Unlock()
+	checkTransferCounts(t, h.metrics, map[string][2]int64{
+		"input_started": {1, 0}, "input_error": {2, 0}, "input_completed": {1, int64(len(data))},
+	})
 	for _, action := range []string{"pull", "status", "complete", "put"} {
 		q.Action = action
 		call(38, q, 410)

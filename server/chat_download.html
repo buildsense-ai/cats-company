@@ -44,11 +44,23 @@ function controls(ready) {
     '自动续传时请保持本页打开。断线后会从已写入的位置继续，关闭或刷新页面需重新下载。' :
     '当前浏览器仅支持普通下载。需要自动续传时，请使用桌面版 Chrome 或 Edge。';
 }
-async function grant(signal) {
+function authorization() {
   const token = sessionStorage.getItem('oc_token') || localStorage.getItem('oc_token');
   if (!token) throw new AccessDenied('请先登录原会话账号，再重新验证。');
+  return 'Bearer '+token;
+}
+async function feedback(result, resumed) {
+  const request = new AbortController();
+  const timer = setTimeout(() => request.abort(), 5000);
+  try {
+    await fetch(location.pathname+'/feedback', {method:'POST', mode:'same-origin', redirect:'error',
+      credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer', signal:request.signal,
+      headers:{Authorization:authorization(), 'Content-Type':'application/json'}, body:JSON.stringify({result,resumed})});
+  } finally { clearTimeout(timer); }
+}
+async function grant(signal) {
   const res = await fetch(location.pathname, {method:'POST', mode:'same-origin', redirect:'error',
-    cache:'no-store', headers:{Authorization:'Bearer '+token}, signal});
+    credentials:'omit', cache:'no-store', headers:{Authorization:authorization()}, signal});
   if (res.status === 401) throw new AccessDenied('登录已失效，请登录后重新验证。');
   if (res.status === 403) throw new AccessDenied('链接已过期或当前账号无权访问此会话。');
   if (!res.ok) throw new Error();
@@ -89,6 +101,7 @@ async function receive(writer, state, signal) {
   try {
     arm();
     const url = await grant(request.signal);
+    const continuing = state.offset > 0;
     const range = `${state.offset}-${file.size-1}`;
     const res = await fetch(url, {credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
       headers:{Range:'bytes='+range}, signal:request.signal});
@@ -107,6 +120,7 @@ async function receive(writer, state, signal) {
       if (done) throw new Error();
       if (state.offset + value.length > file.size) throw new Stop(invalid);
       try { await writer.write(value); } catch { throw new Stop(diskError); }
+      if (continuing && value.length) state.resumed = true;
       state.offset += value.length;
       progress.value = state.offset;
       const pct = Math.floor(state.offset * 1000 / file.size) / 10;
@@ -126,7 +140,8 @@ function delay(ms, signal) {
   });
 }
 async function save() {
-  const state = {offset:0,tag:null};
+  const state = {offset:0,tag:null,resumed:false};
+  let result = 'failed';
   const controller = new AbortController(), signal = controller.signal;
   active = controller;
   el('save').disabled = el('normal').disabled = true;
@@ -154,18 +169,22 @@ async function save() {
     el('cancel').hidden = true;
     statusLine.textContent = '正在保存…';
     await writer.close();
+    result = 'saved';
     statusLine.textContent = '下载完成，文件已保存。';
   } catch (e) {
+    if (signal.aborted || (!writer && e?.name === 'AbortError')) result = 'cancelled';
     if (writer) await writer.abort().catch(() => {});
     progress.hidden = true;
     ready = !(e instanceof AccessDenied);
-    statusLine.textContent = signal.aborted || (!writer && e.name === 'AbortError') ? '已取消下载。' :
+    statusLine.textContent = result === 'cancelled' ? '已取消下载。' :
       e instanceof Stop ? e.message : diskError;
   } finally {
     active = null;
     el('cancel').hidden = true;
     el('save').disabled = el('normal').disabled = false;
     controls(ready);
+    // One best-effort report per enhanced save, never per retry or ordinary navigation.
+    feedback(result, state.resumed).catch(() => {});
   }
 }
 el('save').onclick = save;

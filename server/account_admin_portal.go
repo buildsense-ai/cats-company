@@ -23,6 +23,9 @@ func isAccountAdminPortal(r *http.Request) bool {
 // Relay session identifies the user, while current Cats admin permissions are
 // checked on every request, including requests using a previously issued cookie.
 func (h *RelayAdminProxyHandler) AccountAdminPortal(admin *AccountAdminHandler) http.HandlerFunc {
+	// Keep one snapshot cache per portal, shared across authenticated requests.
+	opsStore, _ := admin.commercial.(CommercialOperationsStore)
+	ops := NewCommercialOpsHandler(admin, nil, opsStore)
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
@@ -42,6 +45,10 @@ func (h *RelayAdminProxyHandler) AccountAdminPortal(admin *AccountAdminHandler) 
 		switch strings.TrimPrefix(r.URL.Path, AccountAdminPortalPath) {
 		case "", "/":
 			handler, read = admin.HandlePage, true
+		case "/compute-ops":
+			handler, read = func(w http.ResponseWriter, r *http.Request) {
+				ops.serveComputeOps(w, r, "relay-account-admin-"+strconv.FormatInt(uid, 10))
+			}, true
 		case "/users":
 			handler, read = admin.HandleUserLookup, true
 		case "/users/list":

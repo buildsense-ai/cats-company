@@ -529,7 +529,8 @@ jobs:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: |
           test -n "$CATS_PG_TEST_DSN"
-          go test ./server/db/postgres -run '^TestPostgres(ComputeTask|ECSRental|ECSJob)' -count=1 -v
+          go test ./server/db/postgres -run '^TestPostgres(ComputeTask|ComputeOps|ECSRental|ECSJob)' -count=1 -v
+          go test -race ./server -run '^TestComputeOps' -count=1 -v
           python3 -B -m unittest discover -s cmd/hpc-task-worker -p test_worker.py
 
       - name: Test PostgreSQL startup with a long read transaction

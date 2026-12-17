@@ -118,17 +118,20 @@ func (h *UploadHandler) HandleChatDirect(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !l.direct.reserve(id, s) {
+			h.metrics.record("direct_rejected", 0)
 			fail(429)
 			return
 		}
 		upload, err := core.NewMultipartUpload(ctx, bucket, s.download.Key, minio.PutObjectOptions{ContentType: "application/octet-stream"})
 		if err != nil || upload == "" {
 			l.direct.release(id, true)
+			h.metrics.record("direct_error", 0)
 			fail(502)
 			return
 		}
 		s.manifest.Upload = upload
 		l.direct.release(id, false)
+		h.metrics.record("direct_started", 0)
 		writeUploadJSON(w, 200, map[string]string{"id": id})
 		return
 	}
@@ -154,18 +157,22 @@ func (h *UploadHandler) HandleChatDirect(w http.ResponseWriter, r *http.Request)
 		writeUploadJSON(w, 200, map[string]string{"url": grant})
 	case "abort":
 		if core.AbortMultipartUpload(ctx, bucket, key, m.Upload) != nil {
+			h.metrics.record("direct_error", 0)
 			fail(502)
 			return
 		}
 		remove = true
+		h.metrics.record("direct_aborted", 0)
 		writeUploadJSON(w, 200, map[string]bool{"aborted": true})
 	case "complete":
 		parts, err := l.z.taskInputParts(ctx, key, m)
 		if err != nil || len(parts) != len(m.Digests) {
+			h.metrics.record("direct_error", 0)
 			fail(409)
 			return
 		}
 		if _, err = core.CompleteMultipartUpload(ctx, bucket, key, m.Upload, parts, minio.PutObjectOptions{}); err != nil {
+			h.metrics.record("direct_error", 0)
 			fail(502)
 			return
 		}
@@ -175,9 +182,11 @@ func (h *UploadHandler) HandleChatDirect(w http.ResponseWriter, r *http.Request)
 			clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer stop()
 			l.remove(clean, key)
+			h.metrics.record("direct_error", 0)
 			fail(502)
 			return
 		}
+		h.metrics.record("direct_completed", m.Size)
 		writeUploadJSON(w, 200, uploadPayload{URL: link, Name: s.download.Name, Type: "chat_link", Size: m.Size})
 	default:
 		fail(400)

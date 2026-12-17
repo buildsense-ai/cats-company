@@ -96,6 +96,7 @@ func TestPrivateChatDownload(t *testing.T) {
 	}
 	z := &zosUploadStorage{client: client, bucket: "private"}
 	up := NewUploadHandler(t.TempDir(), "/uploads")
+	up.metrics = &transferMetrics{}
 	up.SetStorage(z)
 	t.Setenv("CATSCO_UPLOAD_STAGING_DIR", t.TempDir())
 	start := func(uid, size int64, topic string, want int) {
@@ -203,6 +204,35 @@ func TestPrivateChatDownload(t *testing.T) {
 	grant(owner, 403)
 	allowed = true
 	signed := grant(owner, 200)
+	checkTransferCounts(t, up.metrics, map[string][2]int64{"download_granted": {1, 0}, "download_denied": {3, 0}})
+	feedback := func(uid int64, token, body string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", link+"/feedback", strings.NewReader(body))
+		req.SetPathValue("ticket", token)
+		w := httptest.NewRecorder()
+		up.HandleDownloadFeedback(w, req.WithContext(context.WithValue(ctx, uidKey, uid)))
+		if w.Code != want || w.Body.Len() != 0 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("feedback status %d, want %d and empty uncached response", w.Code, want)
+		}
+	}
+	const saved = `{"result":"saved","resumed":true}`
+	feedback(0, ticket, saved, 403)
+	feedback(99, ticket, saved, 403)
+	feedback(owner, ticket+"a", saved, 403)
+	allowed = false
+	feedback(owner, ticket, saved, 403)
+	allowed = true
+	for _, bad := range []string{`{}`, saved + `{}`, saved + strings.Repeat(" ", 256),
+		`{"result":"saved","size":1,"resumed":false}`, `{"result":"direct_completed","resumed":true}`,
+		`{"result":"saved","resumed":null}`, `{"result":"failed","resumed":"true"}`} {
+		feedback(owner, ticket, bad, 400)
+	}
+	feedback(owner, ticket, saved, 204)
+	feedback(owner, ticket, `{"result":"failed","resumed":false}`, 204)
+	feedback(agent, ticket, `{"result":"cancelled","resumed":false}`, 204)
+	checkTransferCounts(t, up.metrics, map[string][2]int64{
+		"download_saved": {1, size}, "download_failed": {1, 0}, "download_resumed": {1, 0}, "download_cancelled": {1, 0},
+	})
 	u, err := url.Parse(signed)
 	if err != nil || u.Scheme != "https" {
 		t.Fatal("missing signed GET")

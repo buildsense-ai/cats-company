@@ -28,6 +28,7 @@ type CommercialOperationsStore interface {
 type commercialOpsServiceContextKey struct{}
 
 type CommercialOpsHandler struct {
+	computeOps             computeOpsCache
 	admin                  *AccountAdminHandler
 	services               AccountServiceVerifier
 	store                  CommercialOperationsStore

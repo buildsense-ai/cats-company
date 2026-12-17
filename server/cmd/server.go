@@ -622,6 +622,8 @@ func main() {
 		}
 	}
 	uploadHandler.EnableChatLinks(linkCtx, hub, taskStorage)
+	server.StartTransferMetrics(linkCtx, db, uploadHandler)
+	defer uploadHandler.StopTransferMetrics()
 	tutorialTaskHandler := server.NewTutorialTaskHandler("./uploads", "/uploads")
 	tutorialTaskHandler.SetUploadStorage(uploadStorage)
 	readerHandler := server.NewReaderProxyHandlerFromEnv()
@@ -1019,6 +1021,8 @@ func main() {
 	mux.HandleFunc("/api/account/introspect", accountCenterHandler.HandleIntrospect)
 	mux.HandleFunc("/api/account/users/", accountCenterHandler.HandleGetUser)
 	mux.HandleFunc("/api/account/commercial-ops/overview", commercialOpsHandler.HandleOverview)
+	mux.HandleFunc("/api/account/commercial-ops/compute-ops", commercialOpsHandler.HandleComputeOps)
+	mux.HandleFunc("/local/account-admin/compute-ops", commercialOpsHandler.HandleLocalComputeOps)
 	mux.HandleFunc("/api/account/commercial-ops/beta-ops", commercialOpsHandler.BetaOpsReadHandler(betaOps))
 	mux.HandleFunc("/api/account/commercial-ops/records", commercialOpsHandler.HandleRecords)
 	mux.HandleFunc("/api/account/commercial-ops/plans", commercialOpsHandler.HandlePlans)
@@ -1574,6 +1578,9 @@ func main() {
 	mux.HandleFunc("/api/chat-files/direct", chainHTTP(uploadHandler.HandleChatDirect, directIP, deviceConnectorUploadAuth, directUser))
 	mux.HandleFunc("GET /api/chat-download/{ticket}", uploadHandler.HandleDownloadPage)
 	mux.HandleFunc("POST /api/chat-download/{ticket}", jwtAuthWithDB(uploadHandler.HandleDownloadGrant))
+	feedbackIP := httpLimiter.LimitIP(server.HTTPRateLimitConfig{Name: "chat_feedback_ip", Limit: 120, Window: time.Minute, Burst: 20})
+	feedbackUser := httpLimiter.LimitUser(server.HTTPRateLimitConfig{Name: "chat_feedback_user", Limit: 30, Window: time.Minute, Burst: 6})
+	mux.HandleFunc("POST /api/chat-download/{ticket}/feedback", chainHTTP(uploadHandler.HandleDownloadFeedback, feedbackIP, jwtAuthWithDB, feedbackUser))
 	mux.HandleFunc("/api/mobile-upload/sessions", chainHTTP(uploadHandler.HandleMobileUploadSession, uploadIPLimit, authWithDB, uploadUserLimit))
 	mux.HandleFunc("/api/mobile-upload/sessions/", uploadIPLimit(uploadHandler.HandleMobileUploadSession))
 	mux.HandleFunc("/api/reader/analyze", chainHTTP(readerHandler.HandleAnalyze, readerIPLimit, authWithDB, readerUserLimit))

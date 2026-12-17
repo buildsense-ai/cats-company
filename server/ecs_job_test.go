@@ -247,6 +247,7 @@ func TestECSJobGuidance(t *testing.T) {
 func TestECSJobReceiptAndArtifactLifecycle(t *testing.T) {
 	ctx := context.Background()
 	h, s, a := testJobRental(t)
+	h.metrics = &transferMetrics{}
 	call := func(uid int64, action string, fail bool) map[string]any {
 		t.Helper()
 		args := a
@@ -336,6 +337,7 @@ func TestECSJobReceiptAndArtifactLifecycle(t *testing.T) {
 	a.Files = []string{"/tmp/sum.txt"}
 	call(38, "collect", false)
 	step()
+	checkTransferCounts(t, h.metrics, map[string][2]int64{"archive_saved": {1, int64(len(body))}})
 	if transfers != 1 || len(s.receipts) != 3 || s.receipts[2].ReceiptID == rec.ReceiptID {
 		t.Fatal("collection dedup")
 	}
@@ -371,6 +373,7 @@ func TestECSJobFailsClosed(t *testing.T) {
 	for _, scenario := range []string{"timeout", "broken_upload", "released"} {
 		t.Run(scenario, func(t *testing.T) {
 			h, s, a := testJobRental(t)
+			h.metrics = &transferMetrics{}
 			ctx := context.Background()
 			wake := false
 			a.Wake = &wake
@@ -413,6 +416,11 @@ func TestECSJobFailsClosed(t *testing.T) {
 			}
 			if !strings.Contains(string(s.receipts[0].Payload), "内部失败") || strings.Contains(string(s.receipts[0].Payload), "结束当前回合") {
 				t.Fatal("failure receipt must guide verification, not waiting")
+			}
+			if scenario == "broken_upload" {
+				checkTransferCounts(t, h.metrics, map[string][2]int64{"archive_error": {int64(n - 2), 0}})
+			} else {
+				checkTransferCounts(t, h.metrics, nil)
 			}
 			if scenario == "released" && n != 0 || scenario == "timeout" && d.State != "timeout" || scenario == "broken_upload" && d.Problem != "artifacts_incomplete" {
 				t.Fatalf("%s: %s %s", scenario, d.State, d.Problem)

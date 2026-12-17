@@ -108,9 +108,11 @@ func (h *ECSRentalHandler) HandleTaskInput(w http.ResponseWriter, r *http.Reques
 		}
 		id := generateSessionID()
 		if err := z.createTaskInput(ctx, prefix, id, m); err != nil {
+			h.metrics.record("input_error", 0)
 			fail(503, "storage unavailable or session limit reached")
 			return
 		}
+		h.metrics.record("input_started", 0)
 		writeJSON(w, 200, map[string]any{"id": id, "expires": m.Expires})
 		return
 	}
@@ -134,19 +136,26 @@ func (h *ECSRentalHandler) HandleTaskInput(w http.ResponseWriter, r *http.Reques
 		if !z.taskInputReady(ctx, key, m.Size) {
 			parts, err := z.taskInputParts(ctx, key, m)
 			if err != nil {
+				if q.Action == "complete" {
+					h.metrics.record("input_error", 0)
+				}
 				fail(502, "cannot verify uploaded parts")
 				return
 			}
 			if q.Action == "complete" {
 				if len(parts) != len(m.Digests) || !time.Now().Before(m.Expires) {
+					h.metrics.record("input_error", 0)
 					fail(409, "incomplete or expired")
 					return
 				}
 				core := minio.Core{Client: z.client}
 				if _, err := core.CompleteMultipartUpload(ctx, z.bucket, key, m.Upload, parts, minio.PutObjectOptions{}); err != nil || !z.taskInputReady(ctx, key, m.Size) {
+					h.metrics.record("input_error", 0)
 					fail(502, "completion unconfirmed")
 					return
 				}
+				// Only the call that finalized the object, not status or an idempotent replay.
+				h.metrics.record("input_completed", m.Size)
 			} else {
 				uploaded := make([]int, 0, len(parts))
 				for _, p := range parts {

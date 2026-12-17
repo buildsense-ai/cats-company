@@ -293,6 +293,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		migrateComputeTaskNotifyBot,
 		createECSRentalTables,
 		createECSJobs,
+		createComputeTransfers,
 		createUsersIndexes,
 		createFriendsIndexes,
 		createTopicsIndexes,
@@ -354,6 +355,11 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 	// deadline, not the short lock budget used for blocking DDL above.
 	if _, err := conn.ExecContext(ctx, `SET lock_timeout = 0`); err != nil {
 		return fmt.Errorf("set postgres concurrent index lock timeout: %w", err)
+	}
+	for _, statement := range []string{createComputeOpsIndex, createComputeLedgerIndex} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("compute operations index: %w", err)
+		}
 	}
 	if err := a.ensureMessageSearchIndexOnConn(ctx, conn); err != nil {
 		return fmt.Errorf("message search index: %w", err)
