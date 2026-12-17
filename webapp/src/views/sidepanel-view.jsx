@@ -421,6 +421,30 @@ function AccountChatList({
   const agentPendingRequests = receivedRequests.filter(request => !operations.get(reviewKey(request.agent_uid, request))?.reviewed);
   const [pinnedGroupIds, setPinnedGroupIds] = useState(() => loadPinnedGroupIds(user?.uid));
   const [pinnedHistoryIds, setPinnedHistoryIds] = useState(() => loadPinnedHistoryIds(user?.uid));
+  const trashKey = 'qingjian.trash.v1.' + user?.uid;
+  const [removedTasks, setRemovedTasks] = useState(() => {
+    try {
+      const ids = JSON.parse(readStorageValue(trashKey) || '[]');
+      if (Array.isArray(ids)) return new Set(ids.map(String));
+    } catch { /* Ignore invalid local history. */ }
+    return new Set();
+  });
+  const updateTrash = (tasks, remove) => {
+    const next = new Set(removedTasks);
+    for (const {id} of tasks) {
+      if (remove) next.add(String(id));
+      else next.delete(String(id));
+    }
+    if (!writeStorageValue(trashKey, JSON.stringify([...next]))) {
+      feedback.notify({tone:'warning', message:'浏览器未能保存变更，任务位置没有改变。'});
+      return;
+    }
+    setRemovedTasks(next);
+    if (remove) {
+      if (historySelectionMode) exitHistorySelectionMode();
+      feedback.notify({message:'已移入最近删除，可在本机恢复。'});
+    }
+  };
   const [showHidden, setShowHidden] = useState(false);
   const [hiddenHistoryIds, setHiddenHistoryIds] = useState(() => loadHiddenHistoryIds(user?.uid));
   const [openFriendMenuId, setOpenFriendMenuId] = useState('');
@@ -1676,8 +1700,9 @@ function AccountChatList({
   // The full account history can be much larger than the rendered window.
   // Changing focus, opening a menu or collapsing a section should not rebuild it.
   const visibleRecentChats = useMemo(() => sortConversationsByRecent(chats).filter((chat) => (
-    !isHistoryTask(chat) || chat.isGroup || !hiddenHistoryIds.has(String(chat.id))
-  )), [chats, hiddenHistoryIds]);
+    (!tide || !removedTasks.has(String(chat.id))) &&
+    (!isHistoryTask(chat) || chat.isGroup || !hiddenHistoryIds.has(String(chat.id)))
+  )), [chats, hiddenHistoryIds, tide, removedTasks]);
   const mergedGroups = useMemo(
     () => mergeGroupsWithConversations(groups, chats.filter(chat => chat.isGroup)),
     [groups, chats],
@@ -1721,8 +1746,8 @@ function AccountChatList({
 
   const selectableTaskChats = useMemo(() => sortConversationsByRecent([
     ...visibleRecentChats.filter((chat) => !chat.isGroup && isHistoryTask(chat)),
-    ...mergedGroups.filter(isHistoryTask),
-  ]), [visibleRecentChats, mergedGroups]);
+    ...mergedGroups.filter(chat => isHistoryTask(chat) && (!tide || !removedTasks.has(String(chat.id)))),
+  ]), [visibleRecentChats, mergedGroups, tide, removedTasks]);
   useEffect(() => {
     if (onCompletedCount && conversationsLoaded && !conversationsError) {
       onCompletedCount?.(selectableTaskChats.filter(chat => chat.taskStatus?.state === 'completed').length);
@@ -1866,7 +1891,7 @@ function AccountChatList({
       const next = new Set([...previous].filter((topicId) => validTopicIds.has(String(topicId))));
       return next.size === previous.size ? previous : next;
     });
-  }, [chats, groups, hiddenHistoryIds]);
+  }, [chats, groups, hiddenHistoryIds, removedTasks, tide]);
 
   useEffect(() => {
     if (!historySelectionMode) return undefined;
@@ -2911,17 +2936,21 @@ function AccountChatList({
 
   const [draggedTask, setDraggedTask] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
+  const trashRows = tide && showHidden ? [
+    ...chats.filter(chat => !chat.isGroup && (removedTasks.has(String(chat.id)) || hiddenHistoryIds.has(String(chat.id)))),
+    ...mergedGroups.filter(chat => removedTasks.has(String(chat.id))),
+  ] : [];
   const endTaskDrag = () => {
     setDraggedTask(null);
     setDropTarget(null);
   };
 
   // Only accept drags started by this sidebar. File drops belong to the composer.
-  const taskDropProps = (project = null) => {
-    const id = Number(project?.id || 0);
+  const taskDropProps = (project = null, trash = false) => {
+    const id = trash ? 'trash' : Number(project?.id || 0);
     if (!tide || !draggedTask || batchAction) return {};
     const tasks = historySelectionMode ? selectedHistoryTasks : [draggedTask];
-    if (!tasks.some(task => projectIdFor(task) !== id)) return {};
+    if (!tasks.length || (!trash && !tasks.some(task => projectIdFor(task) !== id))) return {};
     return {
       'data-tide-drop': dropTarget === id ? 'active' : 'ready',
       onDragOver(event) {
@@ -2935,6 +2964,10 @@ function AccountChatList({
       onDrop(event) {
         event.preventDefault();
         endTaskDrag();
+        if (trash) {
+          updateTrash(tasks, true);
+          return;
+        }
         if (historySelectionMode) {
           if (project) handleBatchAssignProject(project);
           else handleBatchRemoveFromProject();
@@ -2950,6 +2983,7 @@ function AccountChatList({
       && !batchAction && (!historySelectionMode || selected);
     const dragProps = draggable ? {
         draggable: true,
+        'data-tide-dragging': draggedTask && (historySelectionMode ? selected : draggedTask.id === chat.id) || undefined,
         onDragStart(event) {
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('application/x-catsco-task', 'move');
@@ -4028,13 +4062,13 @@ function AccountChatList({
 
       </div>}
 
-      {tide && !historySelectionMode && <div className="tide-recent">
-        {showHidden && <div>
-          {chats.filter(chat => hiddenHistoryIds.has(String(chat.id))).map(chat =>
-            <button type="button" key={chat.id} onClick={() => restoreHistoryTask(chat.id)}>{chat.name} · 恢复</button>)}
-          {!chats.some(chat => hiddenHistoryIds.has(String(chat.id))) && <p>暂无可恢复的任务</p>}
+      {tide && (!historySelectionMode || draggedTask) && <div className="tide-recent" {...taskDropProps(null, true)}>
+        {showHidden && !draggedTask && <div>
+          {trashRows.map(chat =>
+            <button type="button" key={chat.id} onClick={() => removedTasks.has(String(chat.id)) ? updateTrash([chat], false) : restoreHistoryTask(chat.id)}>{chat.name} · 恢复</button>)}
+          {!trashRows.length && <p>暂无可恢复的任务</p>}
         </div>}
-        <button type="button" aria-expanded={showHidden} onClick={() => setShowHidden(!showHidden)}><Trash2 size={15}/>最近删除</button>
+        <button type="button" aria-expanded={showHidden} onClick={() => setShowHidden(!showHidden)}><Trash2 size={15}/>{draggedTask ? (dropTarget === 'trash' ? '松开移入最近删除' : '拖到这里移除') : '最近删除'}</button>
       </div>}
       {!compact && historySelectionMode && (
         <section

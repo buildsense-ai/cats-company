@@ -1169,3 +1169,37 @@ html[data-theme=tide] .credit-topup-card .q-amount input[type=range] {box-shadow
 html[data-theme=tide] .credit-topup-card .q-amount input[type=range]:focus:not(:focus-visible) {outline:none}
 html[data-theme=tide] .credit-topup-card .q-amount input[type=range]:focus-visible {outline:2px solid var(--cc-accent);outline-offset:2px}
 html[data-theme=tide] .credit-topup-card .q-amount input[type=range]:active {cursor:grabbing}
+
+/* Two depths of the same sky, including when a task is open. */
+html[data-theme=tide] .v3-app .v3-sidebar {
+  --tide-paper: color-mix(in srgb, var(--sky) 35%, var(--cc-panel));
+  --tide-spine: color-mix(in srgb, var(--sky) 57%, var(--cc-panel));
+  --cc-history-panel-bg: var(--tide-paper);
+  background:var(--tide-paper);
+}
+html[data-theme=tide] .v3-sidebar :is(.cc-sidebar-content-shell,.v3-chat-list) {
+  background:var(--tide-paper);
+}
+html[data-theme=tide] .v3-sidebar .tide-rail {
+  background:linear-gradient(175deg,transparent 55%,color-mix(in srgb,var(--horizon) 45%,transparent)),var(--tide-spine);
+}
+html[data-theme=tide] .v3-sidebar .tide-recent {flex:none;border-radius:13px}
+html[data-theme=tide] .v3-sidebar .tide-recent[data-tide-drop] {
+  outline:1px dashed currentColor;outline-offset:-2px;color:var(--cc-text-secondary);
+}
+html[data-theme=tide] .v3-sidebar .tide-recent[data-tide-drop=active] {
+  color:color-mix(in srgb,#cf5949 70%,var(--cc-text));background:color-mix(in srgb,#df6851 16%,var(--tide-paper));
+  outline-style:solid;
+}
+html[data-theme=tide] .tide-recent[data-tide-drop] button {color:inherit;background:transparent}
+html[data-theme=tide] .cc-history-item[data-tide-dragging=true] {opacity:.48;background:var(--cc-accent-soft)}
+@media (prefers-reduced-motion:no-preference) {
+  html[data-theme=tide] .v3-sidebar :is(.cc-sidebar-content-shell,.v3-chat-list,.tide-rail) {transition:background-color .55s ease}
+  html[data-theme=tide] .v3-sidebar :is(.cc-history-item,.cc-project-row,.tide-recent,.cc-conversation-section) {
+    transition:transform .2s ease-out,opacity .18s,background-color .2s;
+  }
+  html[data-theme=tide] .cc-history-item[data-tide-dragging=true] {transform:scale(.965) translateX(4px)}
+  html[data-theme=tide] .v3-sidebar [data-tide-drop=active] {transform:translateY(-2px) scale(1.018)}
+  html[data-theme=tide] .tide-recent[data-tide-drop=active] svg {animation:q-trash-tilt .48s ease-in-out infinite alternate}
+}
+@keyframes q-trash-tilt {from{transform:rotate(-10deg)}to{transform:rotate(10deg) translateY(-2px)}}

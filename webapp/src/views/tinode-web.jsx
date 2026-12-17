@@ -228,6 +228,7 @@ const DEV_PREVIEW_PASSWORD = import.meta.env.VITE_DEV_PREVIEW_PASSWORD || 'demo1
 const requestedThemePreview = import.meta.env.DEV
   ? new URLSearchParams(window.location.search).get('theme_preview')
   : '';
+const TideExhibition = lazy(() => import('../widgets/tide-exhibition'));
 const TideLab = import.meta.env.VITE_QINGJIAN_DEMO === '1' ? lazy(() => import('../dev/tide-lab')) : null;
 const DEV_THEME_PREVIEW = ['light', 'dark', 'liquid', 'liquid-green', 'tide'].includes(requestedThemePreview)
   ? requestedThemePreview
@@ -2361,7 +2362,7 @@ function TinodeWebApp({ location }) {
         className={`v3-sidebar${appSidebarCollapsed ? ' collapsed' : ''}${mobileSidebarOpen ? ' open' : ''}`}
         data-cc-tooltips="off"
       >
-        {isTide && <TideRail view={activeView} create={handleNewTask} library={openLibraryTab} vault={openPersonalHome} />}
+        {isTide && <TideRail view={activeView} create={handleNewTask} library={tab => { setRealSpace(false); openLibraryTab(tab); }} vault={openPersonalHome} />}
         {!isTide && <div className="v3-sidebar-header">
           <div className="v3-brand-title" aria-hidden={appSidebarCollapsed}>
             <span className="catsco-brand-mark" aria-hidden="true" />
@@ -2456,7 +2457,11 @@ function TinodeWebApp({ location }) {
         </button>
         {isTide ? <TideAccount user={user} avatar={visuals.images?.rail} triggerRef={profileTriggerRef} active={activeView === 'tide-profile'}
           onHome={() => TideLab ? openHome() : openPrefs('profile')} onSettings={() => openPrefs('appearance')}
-          onStudio={() => TideLab ? openHome('tide-studio') : openLibraryTab('apps')}
+          onStudio={() => {
+            if (TideLab) return openHome('tide-studio');
+            setRealSpace(true);
+            openLibraryTab('apps');
+          }}
           onAccount={() => setShowRelayModal(true)} onDevices={() => openPrefs('devices')} /> : <ProfileFooter
           triggerRef={profileTriggerRef}
           user={user}
@@ -2537,10 +2542,16 @@ function TinodeWebApp({ location }) {
         <div className="v3-main-body">
           {/* A view owns its loading handoff; navigation must retire that region. */}
           <div id="catsco-main-content" tabIndex={-1} key={libraryOpen ? 'library' : activeView} data-loading-region="" className="v3-main-content">
-            {isTide && TideLab && realSpace && ['apps','skillhub'].includes(activeView) &&
-              <div className="q-demo"><button onClick={() => setRealSpace(false)}>返回原型示例</button></div>}
+            {isTide && realSpace && ['apps','skillhub'].includes(activeView) &&
+              <div className="q-demo"><button onClick={() => { setRealSpace(false); openLibraryTab('apps'); }}>返回展厅</button></div>}
             <FeatureLoadBoundary view={activeView} onBack={() => setActiveView('chats')}>
-            {isTide && TideLab && !realSpace && ['apps','skillhub','tide-studio','tide-profile'].includes(activeView) ? (
+            {isTide && !TideLab && !realSpace && activeView === 'apps' ? (
+              <Suspense fallback={<SecondaryViewLoading label="正在打开展厅" kind="apps" />}>
+                <TideExhibition key={user.uid} tide={tide} onIdea={idea => handleNewTask({idea})}
+                  onApps={() => setRealSpace(true)}
+                  onSkills={() => { setRealSpace(true); openLibraryTab('skillhub'); }}/>
+              </Suspense>
+            ) : isTide && TideLab && !realSpace && ['apps','skillhub','tide-studio','tide-profile'].includes(activeView) ? (
               <Suspense fallback={<SecondaryViewLoading label="正在打开空间" />}>
                 <TideLab key={user.uid + activeView + entry} view={activeView} onHome={openHome}
                   homeProps={{ user, tide, vault: <PersonalWorkbenchApp tide embedded key={user.uid} user={user} reviewDrafts={appReviewDrafts}
