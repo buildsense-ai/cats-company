@@ -9256,7 +9256,7 @@ export default function MessagesView({
         onSend={handleComposerSend}
         sendLabel={!fileDrafts && canQueueComposerDraft ? '排队发送' : undefined}
         sendAriaLabel={fileDrafts ? (fileDrafts.sending ? '正在发送批注'
-          : !fileDrafts.canSend ? '完成当前批注后发送' : `发送 ${fileDrafts.entries.length} 条批注`) : undefined}
+          : !fileDrafts.canSend ? '完成当前批注后发送' : fileDrafts.sendLabel || `发送 ${fileDrafts.entries.length} 条批注`) : undefined}
         sendPending={Boolean(fileDrafts?.sending)}
         hasPendingContext={Boolean(fileDrafts)}
         queue={hasQueuedMessages && (
@@ -9311,7 +9311,11 @@ export default function MessagesView({
             {fileDrafts && <>
               <AnnotationDraftCards {...fileDrafts} />
               <div className="v3-gateway-annotation-notice" role="status">
-                {fileDrafts.sending ? fileDrafts.progress : fileDrafts.supplement?.trim()
+                {fileDrafts.sending ? fileDrafts.progress : fileDrafts.retryPrefix
+                  ? '上次发送结果未确认。请先重试，新增批注会保留。'
+                  : fileDrafts === fileAnnotationDraftSummary && fileDrafts.entries.length > 1
+                  ? `${fileDrafts.entries.length} 条批注将合并为一条消息发送，可在下方补充共同要求。`
+                  : fileDrafts.supplement?.trim()
                   ? `补充说明会附在每条批注中（共 ${fileDrafts.entries.length} 条）`
                   : '本次仅发送批注，可在下方补充共同要求。'}
                 {(input || replyTo || pendingAttachments.length > 0) && '原聊天草稿已保留。'}

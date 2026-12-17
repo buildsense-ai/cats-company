@@ -27,7 +27,7 @@ func newFileBindingFixture(t *testing.T, topic string) *fileBindingFixture {
 	parent := newOpenBindingFixture(t)
 	db := &fileAnnotationBrowserStore{parent.db}
 	hub := NewHub(db, nil)
-	uploads := NewUploadHandler(t.TempDir(), "/uploads")
+	uploads := parent.bindings.uploads
 	messages := NewMessageHandler(db, hub)
 	files := NewFileOpenBindingHandler(hub, messages, uploads)
 	files.now = func() time.Time { return parent.now }
@@ -90,6 +90,119 @@ func TestFileBindingDurabilityAndRetry(t *testing.T) {
 	}
 	if f.fileHub.fileAnnotationAgentContext(7, 7, saved.TopicID, saved.Metadata) != nil {
 		t.Fatal("human received bot-only context")
+	}
+}
+
+func TestFileBindingBatchSingleMessageAndAgentDelivery(t *testing.T) {
+	f := newFileBindingFixture(t, "p2p_7_9")
+	ref, source := f.openFile(t)
+	doc := fileTestDocument(source, "image", fileTestRect())
+	doc["supplement"] = "统一检查术语"
+	doc["annotations"] = []interface{}{
+		map[string]interface{}{"id": "fa_a", "kind": "image", "target": fileTestRect(), "body": strings.Repeat("甲", 1450)},
+		map[string]interface{}{"id": "fa_b", "kind": "image", "target": fileTestRect(), "body": "仅文字"},
+		map[string]interface{}{"id": "fa_c", "kind": "image", "target": fileTestRect(), "body": "最后一条"},
+	}
+	image := func(id, role string) types.ContentBlock {
+		b := f.uploadScreenshot(t, f.token, role, 32, 16, false)
+		b.Payload["annotation_id"] = id
+		return b
+	}
+	body := fileTestSubmit(ref, doc)
+	body["content_blocks"] = []types.ContentBlock{
+		image("fa_c", "crop"), image("fa_a", "full"), {Type: "text", Text: "ignored independent text"},
+		image("fa_c", "full"), image("fa_a", "crop"),
+	}
+	agent := &Client{uid: 9, accountType: types.AccountBot, send: make(chan []byte, 8)}
+	f.fileHub.addClient(agent)
+	first := f.request(t, "POST", "/api/files/annotations", f.token, body, 200)
+	retry := f.request(t, "POST", "/api/files/annotations", f.token, body, 200)
+	if len(f.db.durable) != 2 || first["seq_id"] != retry["seq_id"] {
+		t.Fatalf("expected the original plus one batch, got %d messages", len(f.db.durable))
+	}
+	if len(agent.send) != 1 {
+		t.Fatalf("expected one live delivery including retry, got %d", len(agent.send))
+	}
+	var delivered ServerMessage
+	if err := json.Unmarshal(<-agent.send, &delivered); err != nil {
+		t.Fatal(err)
+	}
+	saved := f.db.durable[1]
+	if len(saved.ContentBlocks) != 5 || !strings.Contains(saved.ContentBlocks[0].Text, "最后一条") ||
+		strings.Contains(saved.ContentBlocks[0].Text, "ignored independent text") {
+		t.Fatal("expected one server-rendered text block and four images")
+	}
+	for i, id := range []string{"fa_a", "fa_a", "fa_c", "fa_c"} {
+		p := saved.ContentBlocks[i+1].Payload
+		if p["annotation_id"] != id || p["screenshot_role"] != []string{"full", "crop"}[i%2] {
+			t.Fatalf("misplaced screenshot %d: %v", i, p)
+		}
+	}
+	read := f.fileHub.historyMessageDataForRecipient(9, saved)
+	for route, blocks := range map[string][]types.ContentBlock{"live": delivered.Data.ContentBlocks, "history": read.ContentBlocks} {
+		var images []string
+		for _, block := range blocks {
+			if block.Type == "image" {
+				id, _ := block.Payload["annotation_id"].(string)
+				role, _ := block.Payload["screenshot_role"].(string)
+				images = append(images, id+"/"+role)
+			}
+		}
+		if strings.Join(images, ",") != "fa_a/full,fa_a/crop,fa_c/full,fa_c/crop" {
+			t.Fatalf("%s image order: %v", route, images)
+		}
+	}
+	for route, text := range map[string]string{"live": xiaoBaEquivalentUserInput(delivered.Data), "history": normalizeContentText(read.Content)} {
+		for _, want := range []string{"仅文字", "最后一条", "统一检查术语", "对应批注 [1]、[3]"} {
+			if strings.Count(text, want) != 1 {
+				t.Fatalf("%s agent message should contain %q exactly once", route, want)
+			}
+		}
+	}
+}
+
+func TestFileBindingBatchRejectsInvalidEvidenceBeforePublishing(t *testing.T) {
+	f := newFileBindingFixture(t, "p2p_7_9")
+	ref, source := f.openFile(t)
+	doc := fileTestDocument(source, "image", fileTestRect())
+	doc["annotations"] = append(doc["annotations"].([]interface{}),
+		map[string]interface{}{"id": "fa_b", "kind": "image", "target": fileTestRect(), "body": "第二条"})
+	full := f.uploadScreenshot(t, f.token, "full", 32, 16, false)
+	crop := f.uploadScreenshot(t, f.token, "crop", 16, 8, false)
+	full.Payload["annotation_id"], crop.Payload["annotation_id"] = "fa_test", "fa_test"
+	next := f.uploadScreenshot(t, f.token, "full", 32, 16, false)
+	next.Payload["annotation_id"] = "fa_b"
+	bad := f.uploadScreenshot(t, f.token, "crop", 16, 8, false)
+	t.Run("incomplete last pair", func(t *testing.T) {
+		body := fileTestSubmit(ref, doc)
+		body["content_blocks"] = []types.ContentBlock{full, crop, next}
+		f.request(t, "POST", "/api/files/annotations", f.token, body, 400)
+		if len(f.db.durable) != 1 {
+			t.Fatal("the valid prefix was published")
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		id   string
+		key  interface{}
+	}{
+		{"untagged", "", bad.Payload["file_key"]},
+		{"unknown selection", "fa_missing", bad.Payload["file_key"]},
+		{"duplicate upload", "fa_b", crop.Payload["file_key"]},
+		{"invalid upload", "fa_b", "missing.jpg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.id != "" {
+				bad.Payload["annotation_id"] = tc.id
+			}
+			bad.Payload["file_key"] = tc.key
+			body := fileTestSubmit(ref, doc)
+			body["content_blocks"] = []types.ContentBlock{full, crop, next, bad}
+			f.request(t, "POST", "/api/files/annotations", f.token, body, 400)
+			if len(f.db.durable) != 1 {
+				t.Fatal("the valid prefix was published")
+			}
+		})
 	}
 }
 

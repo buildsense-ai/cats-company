@@ -296,6 +296,11 @@ export function normalizeFileAnnotations(value) {
   });
   if (annotations.some((entry) => entry === null)) return null;
   const normalized = { contract_version: FILE_ANNOTATIONS_CONTRACT, source, annotations };
+  if (value.supplement !== undefined) {
+    const supplement = boundedString(value.supplement, FILE_ANNOTATION_MAX_BODY, true);
+    if (supplement === null) return null;
+    if (supplement.trim()) normalized.supplement = supplement.trim();
+  }
   let bytes;
   try {
     bytes = new TextEncoder().encode(JSON.stringify(normalized)).length;

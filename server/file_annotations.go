@@ -142,6 +142,7 @@ type fileAnnotationsDocument struct {
 	ContractVersion string               `json:"contract_version"`
 	Source          fileAnnotationSource `json:"source"`
 	Annotations     []fileAnnotation     `json:"annotations"`
+	Supplement      string               `json:"supplement,omitempty"`
 	CreatedAt       time.Time            `json:"created_at,omitempty"`
 }
 
@@ -197,10 +198,19 @@ func normalizeFileAnnotations(value interface{}) (*fileAnnotationsDocument, erro
 		annotations = append(annotations, *annotation)
 	}
 
+	var supplement string
+	if raw, present := root["supplement"]; present {
+		value, ok := raw.(string)
+		if !ok || utf8.RuneCountInString(value) > fileAnnotationsMaxBodyRunes {
+			return nil, errors.New("invalid file annotation supplement")
+		}
+		supplement = strings.TrimSpace(value)
+	}
 	document := &fileAnnotationsDocument{
 		ContractVersion: FileAnnotationsContractV1,
 		Source:          *source,
 		Annotations:     annotations,
+		Supplement:      supplement,
 	}
 	if rawCreated, present := root["created_at"]; present && rawCreated != nil {
 		created, _ := rawCreated.(string)
@@ -668,9 +678,9 @@ func fileAnnotationsHumanContent(document *fileAnnotationsDocument) string {
 			builder.WriteString("；")
 		}
 		fmt.Fprintf(&builder, "[%d] %s", index+1, annotation.Body)
-		if builder.Len() > fileAnnotationsMaxSummary {
-			break
-		}
+	}
+	if document.Supplement != "" {
+		builder.WriteString("\n本批补充说明：" + document.Supplement)
 	}
 	return truncateGatewayAnnotationRunes(builder.String(), fileAnnotationsMaxSummary)
 }
@@ -702,11 +712,14 @@ func fileAnnotationsSummary(document *fileAnnotationsDocument) string {
 		if annotation.Kind == "video" && annotation.Target.TimeSeconds == 0 {
 			builder.WriteString(" time_seconds=0")
 		}
-		if builder.Len() > fileAnnotationsMaxSummary {
-			break
-		}
 	}
-	return truncateGatewayAnnotationRunes(builder.String(), fileAnnotationsMaxSummary)
+	if document.Supplement != "" {
+		builder.WriteString("\n本批补充说明：" + document.Supplement)
+	}
+	// The canonical document is already bounded to 16 KiB and 20 targets.
+	// A byte cutoff in the middle of the list drops later comments for agents
+	// that only read text, especially with multi-byte CJK text.
+	return builder.String()
 }
 
 func (t fileAnnotationTarget) modelDescription() string {
@@ -824,6 +837,17 @@ func withFileAnnotationAgentDelivery(blocks []types.ContentBlock, content interf
 		return content, blocks
 	}
 	rawURL, _ := source["url"].(string)
+	var pairs []string
+	for _, block := range blocks {
+		if block.Type == "image" && block.Payload["screenshot_role"] == "full" {
+			if index, ok := imageEditInteger(block.Payload["annotation_index"]); ok && index > 0 && index <= fileAnnotationsMaxAnnotations {
+				pairs = append(pairs, fmt.Sprintf("[%d]", index))
+			}
+		}
+	}
+	if len(pairs) > 0 {
+		summary += "\n截图按顺序对应批注 " + strings.Join(pairs, "、") + "，每组先完整截图，后选区截图。"
+	}
 	modelText := "[文件批注上下文]\n文件引用：" + rawURL + "\n" + summary
 	if originalURL := fileAnnotationOriginalURL(rawURL); originalURL != "" {
 		payload := map[string]interface{}{"url": originalURL}
@@ -837,6 +861,20 @@ func withFileAnnotationAgentDelivery(blocks []types.ContentBlock, content interf
 		blocks = append(agentBlocks, types.ContentBlock{Type: "file", Payload: payload})
 		modelText = "[文件批注上下文]\n原文件地址：" + originalURL +
 			"\n如需查看或修改文件，请用 read_file 读取原文件。附带的截图用于定位批注。\n" + summary
+	}
+	// A bound file message already contains the server's short display copy.
+	// The full context includes every comment and its target. Send that once
+	// to both text readers and block readers, preserving any unrelated text.
+	if text, ok := content.(string); ok {
+		if doc, err := normalizeFileAnnotations(metadata[fileAnnotationsMetadataKey]); err == nil && doc != nil && text == fileAnnotationsHumanContent(doc) {
+			agentBlocks := make([]types.ContentBlock, 0, len(blocks)+1)
+			for _, block := range blocks {
+				if block.Type != "text" || block.Text != text {
+					agentBlocks = append(agentBlocks, block)
+				}
+			}
+			return modelText, append(agentBlocks, types.ContentBlock{Type: "text", Text: modelText})
+		}
 	}
 	return withGatewayAnnotationAgentDelivery(blocks, content, modelText, displayType, storedType)
 }
