@@ -9368,10 +9368,8 @@ export default function MessagesView({
               <div className="v3-gateway-annotation-notice" role="status">
                 {fileDrafts.sending ? fileDrafts.progress : fileDrafts.retryPrefix
                   ? '上次发送结果未确认。请先重试，新增批注会保留。'
-                  : fileDrafts === fileAnnotationDraftSummary && fileDrafts.entries.length > 1
+                  : fileDrafts.entries.length > 1
                   ? `${fileDrafts.entries.length} 条批注将合并为一条消息发送，可在下方补充共同要求。`
-                  : fileDrafts.supplement?.trim()
-                  ? `补充说明会附在每条批注中（共 ${fileDrafts.entries.length} 条）`
                   : '本次仅发送批注，可在下方补充共同要求。'}
                 {(input || replyTo || pendingAttachments.length > 0) && '原聊天草稿已保留。'}
               </div>

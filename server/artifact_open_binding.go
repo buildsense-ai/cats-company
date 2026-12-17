@@ -481,7 +481,7 @@ func (h *ArtifactOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r 
 		openBindingFailure(w, http.StatusForbidden, "artifact_open_binding_invalid")
 		return
 	}
-	blocks, err := h.validatedScreenshotBlocks(r.Context(), claims.UID, req.ContentBlocks, record.annotationReview)
+	blocks, err := h.validatedAnnotationBatch(r.Context(), claims.UID, document.Annotations, req.ContentBlocks, record.annotationReview)
 	if err != nil {
 		openBindingFailure(w, http.StatusBadRequest, "artifact_screenshots_invalid")
 		return

@@ -99,6 +99,22 @@ test('allows closing a pending review application without submitting the request
   expect(container.textContent).toContain('待审批');
 });
 
+test('review history associates a crop with its comment even when the first selection is text-only', async () => {
+  api.getArtifactAnnotationConversation.mockResolvedValue({ messages: [{
+    id: 6, content: '一起改', annotation_comments: ['调整标题', '移动按钮'],
+    content_blocks: [{ type: 'image', payload: { annotation_index: 2, screenshot_role: 'crop',
+      name: 'gateway-crop.jpg', url: '/uploads/images/crop.jpg' } }],
+  }] });
+  await act(async () => root.render(<ArtifactReviewViewer app={app} />));
+  await click(button('批注记录'));
+  const rows = container.querySelectorAll('[aria-label="应用批注记录"] ol > li > ol > li');
+  expect(rows).toHaveLength(2);
+  expect(rows[0].textContent).toBe('1. 调整标题');
+  expect(rows[1].textContent).toContain('2. 移动按钮');
+  expect(rows[1].querySelector('a').textContent).toBe('选区截图');
+  expect(rows[1].querySelector('a').getAttribute('href')).toBe('/uploads/images/crop.jpg');
+});
+
 test('accepts 6.8s conversation reads and retains the reply across a polling error', async () => {
   vi.useFakeTimers();
   api.getArtifactAnnotationConversation.mockImplementation(() => new Promise(resolve =>
@@ -169,12 +185,12 @@ test('warns before reload for unsent app work even after leaving the viewer, sco
   expect(warned()).toBe(false);
 });
 
-test('automatically resumes a 429 upload in the review viewer without resending an acknowledged draft', async () => {
+test('automatically resumes a 429 upload in the review viewer without sending any draft early', async () => {
   vi.useFakeTimers();
   const origin = new URL(app.viewerURL).origin;
   const open = { open_ref: 'abc', app_id: app.id, app_origin: origin, agent_uid: 42, topic_id: 'review' };
   api.requestArtifactLaunch.mockResolvedValue({ open_binding: open });
-  api.sendArtifactAnnotations.mockResolvedValueOnce({ id: 6 }).mockResolvedValueOnce({ id: 7 });
+  api.sendArtifactAnnotations.mockResolvedValueOnce({ id: 6 });
   const screenshot = { role: 'crop', mime_type: 'image/jpeg', width: 20, height: 10, data_url: 'data:image/jpeg;base64,/9j/2Q==' };
   const drafts = [1, 2].map(number => ({ number, id: String(number), body: '位置' + number,
     selection: { id: String(number), agentUid: 42, topicId: 'review', origin } }));
@@ -186,36 +202,37 @@ test('automatically resumes a 429 upload in the review viewer without resending 
   await click(container.querySelector('[aria-label="发送批注"]'));
   await act(async () => vi.advanceTimersByTimeAsync(999));
   expect(api.uploadFile).toHaveBeenCalledTimes(1);
-  expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
-  expect(session.drafts.map(draft => draft.id)).toEqual(['2']);
+  expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+  expect(session.drafts.map(draft => draft.id)).toEqual(['1', '2']);
   await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(api.uploadFile).toHaveBeenCalledTimes(2);
   const sent = api.sendArtifactAnnotations.mock.calls.map(([body]) => body);
-  expect(sent.map(body => body.gateway_annotations.annotations[0].id)).toEqual(['1', '2']);
-  expect(sent[1].content_blocks[1].payload.file_key).toBe('crop.jpg');
+  expect(sent).toHaveLength(1);
+  expect(sent[0].gateway_annotations.annotations.map(note => note.id)).toEqual(['1', '2']);
+  expect(sent[0].content_blocks[1].payload).toMatchObject({ annotation_id: '2', file_key: 'crop.jpg' });
   expect(session.drafts).toEqual([]);
 });
 
-test('retries only the unconfirmed draft, preserving its number, common instruction and message ID', async () => {
+test('retries the same batch with its common instruction and message ID', async () => {
   const origin = 'https://artifact.catsco.cc';
   const open = { open_ref: 'abc', app_id: app.id, app_origin: origin, agent_uid: 42, topic_id: 'review' };
   api.requestArtifactLaunch.mockResolvedValue({ open_binding: open });
-  api.sendArtifactAnnotations.mockResolvedValueOnce({ id: 6 })
-    .mockRejectedValueOnce(new Error('发送失败')).mockResolvedValueOnce({ id: 7 });
+  api.sendArtifactAnnotations.mockRejectedValueOnce(new Error('发送失败')).mockResolvedValueOnce({ id: 7 });
   const drafts = [1, 2].map(number => ({ number, id: String(number), body: '位置' + number,
     selection: { id: String(number), agentUid: 42, topicId: 'review', origin } }));
   const session = { drafts, input: '一起改', pending: 0 };
   await act(async () => root.render(<ArtifactReviewViewer app={app} reviewDrafts={new Map([[app.id, session]])} />));
   const send = container.querySelector('[aria-label="发送批注"]');
   await click(send);
-  expect(container.textContent).toContain('已发 1 条，还有 1 条未发');
+  expect(container.textContent).toContain('已保留 2 条批注');
   expect(container.textContent).toContain('批注 2');
   expect(session.input).toBe('一起改');
   await click(button('重试'));
   const sent = api.sendArtifactAnnotations.mock.calls.map(([body]) => body);
-  expect(sent.map(body => body.gateway_annotations.annotations[0].id)).toEqual(['1', '2', '2']);
-  expect(sent.every(body => body.content.includes('一起改'))).toBe(true);
-  expect(sent[2].client_msg_id).toBe(sent[1].client_msg_id);
+  expect(sent).toHaveLength(2);
+  expect(sent[0].gateway_annotations.annotations.map(note => note.id)).toEqual(['1', '2']);
+  expect(sent[0].content).toBe('一起改');
+  expect(sent[1]).toEqual(sent[0]);
   expect(session.drafts).toEqual([]);
   expect(session.input).toBe('');
 });

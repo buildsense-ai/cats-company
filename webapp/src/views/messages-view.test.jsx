@@ -13045,7 +13045,7 @@ describe('MessagesView gateway annotation flow', () => {
     expect(sessionStorage.getItem('catsco_gateway_annotation_drafts:v1:1')).toBeNull();
   });
 
-  test('stages multiple selections, removes one, then sends each remaining screenshot pair with the shared note', async () => {
+  test('stages multiple selections, removes one, then sends the remaining screenshot pairs in one message', async () => {
     const frame = await openGatewayAppInSidebar();
     const page = { path: '/board', revision: 'r1' };
     const connect = await followupReady(frame, page);
@@ -13067,25 +13067,21 @@ describe('MessagesView gateway annotation flow', () => {
 
     await sendAnnotationDrafts(2);
     expect(api.uploadFile).toHaveBeenCalledTimes(4);
-    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
-    const requests = api.sendArtifactAnnotations.mock.calls.map(([payload]) => payload);
-    expect(requests.map(payload => payload.gateway_annotations.annotations)).toMatchObject([
-      [{ id: 'first', body: '调整标题', target: { element_id: 'submit-first' } }],
-      [{ id: 'last', body: '移动按钮', target: { element_id: 'submit-last' } }],
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    const [request] = api.sendArtifactAnnotations.mock.calls[0];
+    expect(request.gateway_annotations.annotations).toMatchObject([
+      { id: 'first', body: '调整标题', target: { element_id: 'submit-first' } },
+      { id: 'last', body: '移动按钮', target: { element_id: 'submit-last' } },
     ]);
-    expect(requests[0].client_msg_id).not.toBe(requests[1].client_msg_id);
-    expect(requests.map(payload => payload.content_blocks[2].payload.width)).toEqual([112, 232]);
-    for (const payload of requests) {
-      expect(payload.open_ref).toBe('aob_A'.padEnd(40, 'x'));
-      expect(payload.content).toContain(payload.gateway_annotations.annotations[0].body);
-      expect(payload.content).toContain('请保留原有配色');
-      expect(payload.content).not.toContain('原聊天草稿');
-      expect(payload.content_blocks).toMatchObject([
-        { type: 'text', text: payload.content },
-        { type: 'image', payload: { screenshot_role: 'full' } },
-        { type: 'image', payload: { screenshot_role: 'crop' } },
-      ]);
-    }
+    expect(request.open_ref).toBe('aob_A'.padEnd(40, 'x'));
+    expect(request.content).toBe('请保留原有配色');
+    expect(request.content_blocks).toMatchObject([
+      { type: 'text', text: request.content },
+      { type: 'image', payload: { annotation_id: 'first', screenshot_role: 'full' } },
+      { type: 'image', payload: { annotation_id: 'first', screenshot_role: 'crop', width: 112 } },
+      { type: 'image', payload: { annotation_id: 'last', screenshot_role: 'full' } },
+      { type: 'image', payload: { annotation_id: 'last', screenshot_role: 'crop', width: 232 } },
+    ]);
     expect(api.sendMessage).not.toHaveBeenCalled();
     expect(draftCards()).toHaveLength(0);
     expect(composerInput().value).toBe('原聊天草稿');
@@ -13189,7 +13185,12 @@ describe('MessagesView gateway annotation flow', () => {
     await act(async () => typeDraft(composerInput(), '短说明'));
     await sendAnnotationDrafts(2);
     expect(api.uploadFile).toHaveBeenCalledTimes(2);
-    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    expect(api.sendArtifactAnnotations.mock.calls[0][0].content_blocks).toMatchObject([
+      { type: 'text', text: '短说明' },
+      { payload: { annotation_id: 'photo', screenshot_role: 'full' } },
+      { payload: { annotation_id: 'photo', screenshot_role: 'crop' } },
+    ]);
   });
 
   test('opening a different application card asks before retiring a draft and keeps A on cancel', async () => {
@@ -13324,39 +13325,69 @@ describe('MessagesView gateway annotation flow', () => {
     expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
   });
 
-  test('waits for each receipt, stops at a failure and retries only the unacknowledged drafts', async () => {
-    let acknowledge;
-    api.sendArtifactAnnotations.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }))
-      .mockRejectedValueOnce(new Error('连接断开'));
+  test('sends four selections together and retries the entire message without uploading again', async () => {
+    api.sendArtifactAnnotations.mockRejectedValueOnce(new Error('连接断开'));
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    const ids = ['one', 'two', 'three', 'four'];
+    for (const id of ids) await followupCapture(frame, connect, page, id, '修改 ' + id);
+    await act(async () => typeDraft(composerInput(), '统一字号'));
+    await sendAnnotationDrafts(4);
+    expect(api.uploadFile).toHaveBeenCalledTimes(8);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    const [request] = api.sendArtifactAnnotations.mock.calls[0];
+    expect(request.content).toBe('统一字号');
+    expect(request.gateway_annotations.annotations.map(note => note.id)).toEqual(ids);
+    expect(request.content_blocks.slice(1).map(block => block.payload.annotation_id)).toEqual(ids.flatMap(id => [id, id]));
+    expect(draftCards()).toHaveLength(4);
+    expect(composerInput().value).toBe('统一字号');
+    await sendAnnotationDrafts(4);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
+    expect(api.sendArtifactAnnotations.mock.calls[1][0]).toEqual(request);
+    expect(api.uploadFile).toHaveBeenCalledTimes(8);
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    expect(draftCards()).toHaveLength(0);
+  });
+
+  test('never publishes the first selection when a later upload fails and only retries missing uploads', async () => {
     const frame = await openGatewayAppInSidebar();
     const page = { path: '/board' };
     const connect = await followupReady(frame, page);
     await followupCapture(frame, connect, page, 'one', '第一处');
     await followupCapture(frame, connect, page, 'two', '第二处');
-    await followupCapture(frame, connect, page, 'three', '第三处');
-    await act(async () => typeDraft(composerInput(), '统一字号'));
-    await act(async () => {
-      Simulate.keyDown(composerInput(), { key: 'Enter' });
-      await flushPromises();
-    });
-    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
-    expect(api.uploadFile).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      acknowledge({ seq_id: 101 });
-      await flushPromises();
-    });
-    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(2);
-    expect(api.uploadFile).toHaveBeenCalledTimes(4);
-    expect(draftCards().map(card => card.querySelector('p').textContent)).toEqual(['第二处', '第三处']);
-    expect(composerInput().value).toBe('统一字号');
-    expect(container.querySelector('.v3-composer [role="alert"]').textContent).toContain('连接断开');
+    const upload = api.uploadFile.getMockImplementation();
+    api.uploadFile.mockImplementationOnce(upload).mockImplementationOnce(upload).mockRejectedValueOnce(new Error('上传中断'));
     await sendAnnotationDrafts(2);
-    const requests = api.sendArtifactAnnotations.mock.calls.map(([payload]) => payload);
-    expect(requests.map(payload => payload.gateway_annotations.annotations[0].id)).toEqual(['one', 'two', 'two', 'three']);
-    expect(requests[2]).toEqual(requests[1]);
-    expect(api.uploadFile).toHaveBeenCalledTimes(6);
+    expect(api.uploadFile).toHaveBeenCalledTimes(3);
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    expect(draftCards()).toHaveLength(2);
+    await sendAnnotationDrafts(2);
+    expect(api.uploadFile).toHaveBeenCalledTimes(5);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    expect(api.sendArtifactAnnotations.mock.calls[0][0].gateway_annotations.annotations).toHaveLength(2);
     expect(draftCards()).toHaveLength(0);
-    expect(api.sendMessage).not.toHaveBeenCalled();
+  });
+
+  test('sends four text-only app comments as one message without a common note', async () => {
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    const ids = ['one', 'two', 'three', 'four'];
+    for (const id of ids) {
+      await followupCapture(frame, connect, page, id);
+      await act(async () => document.querySelector('.gateway-annotation-evidence-toggle').click());
+      await act(async () => document.querySelector('.gateway-annotation-screenshots input[type="checkbox"]').click());
+      await submitInline('修改 ' + id);
+    }
+    await sendAnnotationDrafts(4);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    const [request] = api.sendArtifactAnnotations.mock.calls[0];
+    expect(request.content).toBe('应用标注 · 4 处');
+    expect(request.gateway_annotations.annotations.map(note => note.body)).toEqual(ids.map(id => '修改 ' + id));
+    expect(request.content_blocks).toBeUndefined();
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    expect(draftCards()).toHaveLength(0);
   });
 
   test('a failed draft retains its comment and retry id until the comment is edited', async () => {
@@ -13458,7 +13489,9 @@ describe('MessagesView gateway annotation flow', () => {
     expect(document.querySelector('.gateway-annotation-popover')).toBeNull();
     expect(draftCards()).toHaveLength(0);
     expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
-    expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    expect(api.uploadFile).toHaveBeenCalledTimes(4);
+    expect(api.sendArtifactAnnotations.mock.calls[0][0].gateway_annotations.annotations.map(note => note.body))
+      .toEqual(['绑定 A', '留在 A']);
     expect(api.sendArtifactAnnotations.mock.calls[0][0].open_ref).toBe('aob_A'.padEnd(40, 'x'));
   });
 

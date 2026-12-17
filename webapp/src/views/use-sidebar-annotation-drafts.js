@@ -1,10 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { api } from '../api';
 import { getAuthRevision, getToken } from '../auth-session';
 import { artifactOpenBindingUsable, normalizeGatewayAnnotations } from '../gateway-annotations';
 import { GATEWAY_ANNOTATIONS_CONTRACT } from '../utils/gateway-annotation-drafts';
-import { ownedScreenshotBlock, screenshotFile } from '../utils/gateway-annotation-screenshots';
-import { createAnnotationUploader, retryAnnotationRequest } from '../utils/annotation-send';
+import { sendApplicationAnnotationBatch } from '../utils/application-annotation-batch';
 import { applicationAnnotationArrival } from '../utils/annotation-arrival';
 
 function metadataFor(item, body) {
@@ -16,60 +14,6 @@ function metadataFor(item, body) {
   });
   if (!metadata) throw new Error('批注内容超出限制，请缩短后重试');
   return metadata;
-}
-
-function draftEnvelope(openRef, content, metadata, blocks) {
-  return { open_ref: openRef, content, gateway_annotations: metadata,
-    ...(blocks.length ? { content_blocks: [{ type: 'text', text: content }, ...blocks] } : {}) };
-}
-
-// Match artifactBoundSubmitMaxBody. Size the actual JSON shape, including the
-// second copy of the comment in screenshot messages and all UTF-8/JSON escapes.
-const MAX_REQUEST_BYTES = 64 * 1024;
-const MAX_IMAGE_KEY = `00000000_${'0'.repeat(32)}.jpeg`; // server/upload.go generateFileKey
-function checkRequestSize(envelope) {
-  const json = JSON.stringify({ ...envelope, client_msg_id: `ga_${'0'.repeat(36)}` });
-  if (new TextEncoder().encode(json).byteLength > MAX_REQUEST_BYTES) {
-    throw new Error('批注内容过长，请缩短补充说明后重试。');
-  }
-}
-
-function prepareDraft(entry, extra, openRef) {
-  const content = extra ? `${entry.body}\n\n共同要求：${extra}` : entry.body;
-  // Before uploading, reserve the largest valid JPEG receipt for each missing
-  // image. No pixel data or provisional receipt enters the actual request.
-  const blocks = (entry.capture?.screenshots || []).map(image => entry.receipts.images.get(image.role)
-    || ownedScreenshotBlock({ file_key: MAX_IMAGE_KEY, url: `/uploads/images/${MAX_IMAGE_KEY}`, size: 2 * 1024 * 1024 }, image));
-  checkRequestSize(draftEnvelope(openRef, content, entry.metadata, blocks));
-  return { entry, content };
-}
-
-// Each request owns exactly one full/crop pair. Keep receipts with that pair
-// so retrying a partial upload or a lost response never duplicates a message.
-async function sendDraft({ entry, content }, assertCurrent, assertLiveDraft, upload) {
-  const { metadata, capture, receipts } = entry;
-  const blocks = [];
-  for (const image of capture?.screenshots || []) {
-    assertCurrent(entry);
-    if (!receipts.images.has(image.role)) {
-      const uploaded = await upload(screenshotFile(image), () => assertCurrent(entry));
-      // A parked task can keep its receipt. Starting another upload or
-      // submitting the message still requires the original task to be active.
-      assertLiveDraft(entry);
-      receipts.images.set(image.role, ownedScreenshotBlock(uploaded, image));
-    }
-    blocks.push(receipts.images.get(image.role));
-  }
-  const open = assertCurrent(entry);
-  const envelope = draftEnvelope(open.open_ref, content, metadata, blocks);
-  checkRequestSize(envelope);
-  const key = JSON.stringify(envelope);
-  if (receipts.key !== key) {
-    receipts.key = key;
-    receipts.id = `ga_${globalThis.crypto.randomUUID()}`;
-  }
-  const request = { ...envelope, client_msg_id: receipts.id };
-  await retryAnnotationRequest(() => api.sendArtifactAnnotations(request), () => assertCurrent(entry));
 }
 
 // Drafts live only as long as the corresponding application open. A panel
@@ -203,7 +147,7 @@ export function useSidebarAnnotationDrafts({
     const rows = editing ? entries.map(row => row === editing ? entry : row) : [...entries, entry];
     if (batch) update({ entries: rows, error: '' });
     else setBatches(current => new Map(current).set(key, {
-      topic, entries: rows, supplement: '', sent: 0, authRevision: item.authRevision, token: item.token,
+      topic, entries: rows, supplement: '', authRevision: item.authRevision, token: item.token,
     }));
     finishSelection(!editing);
   }
@@ -229,38 +173,34 @@ export function useSidebarAnnotationDrafts({
     cancelSelection();
     update({ sending: true, error: '' });
     const extra = batch.supplement.trim();
-    let sent = 0;
+    let acknowledged = false;
     try {
-      // Check the whole batch before the first upload, even if only a later
-      // annotation is too large for the shared note.
-      const drafts = batch.entries.map(entry => prepareDraft(entry, extra, key));
-      const upload = createAnnotationUploader(file => api.uploadFile(file, 'image'));
-      for (const draft of drafts) {
-        await sendDraft(draft, assertCurrent, assertLiveDraft, upload);
-        if (!mountedRef.current || batch.authRevision !== getAuthRevision() || batch.token !== getToken()) return;
-        sent++;
-        update({ entries: batch.entries.slice(sent), sent: batch.sent + sent });
-      }
+      await sendApplicationAnnotationBatch({
+        open, entries: batch.entries, extra, assertCurrent, assertLiveDraft,
+        onProgress: progress => update({ progress }),
+      });
+      if (!mountedRef.current || batch.authRevision !== getAuthRevision() || batch.token !== getToken()) return;
+      acknowledged = true;
+      update({ entries: [] });
       if (activeTopicRef.current === topic && bindingRef.current?.openBinding?.open_ref === key) {
         feedback.notify({ tone: 'success', message: '批注已发送至原会话' });
       }
     } catch (error) {
       if (mountedRef.current) {
-        const progress = batch.sent + sent ? `已发送 ${batch.sent + sent} 条，其余批注已保留。` : '';
-        update({ sending: false, error: progress + (error.message || '发送失败，请重试') });
+        update({ sending: false, progress: '', error: error.message || '发送失败，请重试' });
       }
     } finally {
       inFlightRef.current.delete(key);
-      if (sent && mountedRef.current && batch.authRevision === getAuthRevision()) {
+      if (acknowledged && mountedRef.current && batch.authRevision === getAuthRevision()) {
         window.dispatchEvent(new Event('cc:data-changed'));
       }
     }
   }
 
   return { forget, stage, canLeaveApp, resumeEditor, summary: batch && {
-    entries: batch.entries.map((entry, index) => ({ ...entry, number: batch.sent + index + 1 })),
+    entries: batch.entries.map((entry, index) => ({ ...entry, number: index + 1 })),
     supplement: batch.supplement, sending: Boolean(batch.sending),
-    progress: `正在发送批注 ${batch.sent + 1}/${batch.sent + batch.entries.length}…`,
+    progress: batch.progress || '正在准备批注…',
     error: batch.error, previewEvidence: true, hasUnsavedComment: Boolean(capture),
     editingId: capture?.savedEvidence?.id, canSend: !batch.sending && !capture,
     setSupplement: supplement => update({ supplement }), onEdit, onRemove, onSend,
