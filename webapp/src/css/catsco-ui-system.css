@@ -5237,10 +5237,32 @@ html[data-theme='liquid'][data-liquid-variant='green'] .v3-composer-notices {
   border-radius: 27px 27px 0 0;
 }
 
-.v3-composer-context:has(.oc-reply-bar, .v3-file-annotation-cards) {
+.v3-composer-context:has(.oc-reply-bar, .v3-file-annotation-cards, .v3-composer-edit) {
   border-bottom: 0;
   background: transparent;
   padding: 7px 8px 0;
+}
+
+.v3-composer-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 8px;
+  padding: 0 0 3px 4px;
+  border-bottom: 1px solid var(--cc-border);
+  color: var(--cc-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.v3-composer-edit .v3-composer-queue-action {
+  margin-inline-start: auto;
+  color: var(--cc-muted);
+}
+
+.v3-composer-edit .v3-composer-queue-action:hover:not(:disabled) {
+  color: var(--cc-text);
+  background: transparent;
 }
 
 .v3-file-annotation-cards {
