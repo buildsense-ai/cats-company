@@ -7,19 +7,64 @@ export function normalizeArtifactV2Domain(raw) {
   return cleaned || DEFAULT_ARTIFACT_V2_APP_DOMAIN;
 }
 
+const URL_HARD_STOP = /[\s<>"'`*[\]~（）【】「」《》，。；：！？、]/;
+const TRAILING_PUNCTUATION = /[.,;:!?，。；：！？*_~]$/;
+const UNDERSCORE_FOLLOW_STOP = /[\s<>"'`*[\])~.,;:!?（）【】「」《》，。；：！？、]/;
+
+function scanURLToken(value, startIndex) {
+  const schemeEnd = value.indexOf('://', startIndex);
+  let i = schemeEnd >= startIndex ? schemeEnd + 3 : startIndex;
+  let inAuthority = true;
+  let parenDepth = 0;
+
+  while (i < value.length) {
+    const ch = value[i];
+    if (URL_HARD_STOP.test(ch)) break;
+    if (ch === '(') {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '_') {
+      if (inAuthority) break;
+      let next = i + 1;
+      while (next < value.length && value[next] === '_') next += 1;
+      if (next >= value.length || UNDERSCORE_FOLLOW_STOP.test(value[next])) break;
+    }
+    if (inAuthority && (ch === '/' || ch === '?' || ch === '#')) {
+      inAuthority = false;
+    }
+    i += 1;
+  }
+
+  return value.slice(startIndex, i);
+}
+
 function trimURLToken(value) {
   let token = String(value || '');
-  while (/[.,;:!?，。；：！？]$/.test(token)) {
-    token = token.slice(0, -1);
-  }
   const pairs = { ')': '(', ']': '[', '}': '{' };
-  while (pairs[token.at(-1)]) {
-    const closing = token.at(-1);
-    const opening = pairs[closing];
-    const openingCount = token.split(opening).length - 1;
-    const closingCount = token.split(closing).length - 1;
-    if (closingCount <= openingCount) break;
-    token = token.slice(0, -1);
+  let changed = true;
+  while (changed && token.length > 0) {
+    changed = false;
+    while (TRAILING_PUNCTUATION.test(token)) {
+      token = token.slice(0, -1);
+      changed = true;
+    }
+    while (pairs[token.at(-1)]) {
+      const closing = token.at(-1);
+      const opening = pairs[closing];
+      const openingCount = token.split(opening).length - 1;
+      const closingCount = token.split(closing).length - 1;
+      if (closingCount <= openingCount) break;
+      token = token.slice(0, -1);
+      changed = true;
+    }
   }
   return token;
 }
@@ -65,10 +110,11 @@ export function findArtifactV2LinksInText(text, { appDomain = DEFAULT_ARTIFACT_V
 
   const seen = new Set();
   const results = [];
-  for (const match of value.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
+  for (const match of value.matchAll(/https?:\/\//gi)) {
     const previousCharacter = match.index > 0 ? value[match.index - 1] : '';
-    if (/[A-Za-z0-9_]/.test(previousCharacter)) continue;
-    const raw = trimURLToken(match[0]);
+    if (/[A-Za-z0-9]/.test(previousCharacter)) continue;
+    if (previousCharacter === '_' && match.index > 1 && /[A-Za-z0-9]/.test(value[match.index - 2])) continue;
+    const raw = trimURLToken(scanURLToken(value, match.index));
     const parsed = parseArtifactV2URL(raw, appDomain);
     if (!parsed || seen.has(parsed.url)) continue;
     seen.add(parsed.url);
