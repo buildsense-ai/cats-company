@@ -15,7 +15,7 @@ import (
 func TestAccountAdminPortalRelayNavigation(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(`<a href="http://127.0.0.1:26061/local/account-admin" target="_blank" rel="noreferrer">Cats 账号管理</a><a href="/local/">总览</a>`))
+		w.Write([]byte(`<a class="button-link" href="http://127.0.0.1:26061/local/account-admin" target="_blank" rel="noreferrer">Cats 账号管理</a><a href="/local/">总览</a>`))
 	}))
 	defer upstream.Close()
 	proxy := NewRelayAdminProxyHandler(relayAdminConfig{relayURL: upstream.URL, allowedUIDs: []int64{38}})
@@ -25,6 +25,7 @@ func TestAccountAdminPortalRelayNavigation(t *testing.T) {
 	proxy.HandleProxy(rec, req)
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK || !strings.Contains(body, `href="`+AccountAdminPortalPath+`">Cats 账号管理`) ||
+		strings.Count(body, `href="`+ComputeOpsPortalPath+`">算力运营</a>`) != 1 ||
 		!strings.Contains(body, `href="`+relayAdminRewritePrefix+`/local/"`) ||
 		strings.Contains(body, "127.0.0.1:26061") || strings.Contains(body, `target="_blank"`) {
 		t.Fatalf("unexpected embedded navigation: HTTP %d %s", rec.Code, body)
@@ -70,7 +71,10 @@ func TestAccountAdminPortalAuthorizationAndRoutes(t *testing.T) {
 	})(proxy.AccountAdminPortal(admin))
 
 	request := func(uid int64, method, path, site, marker, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, "https://app.example"+AccountAdminPortalPath+path, strings.NewReader(body))
+		if !strings.HasPrefix(path, ComputeOpsPortalPath) {
+			path = AccountAdminPortalPath + path
+		}
+		req := httptest.NewRequest(method, "https://app.example"+path, strings.NewReader(body))
 		if uid > 0 {
 			cookies := httptest.NewRecorder()
 			proxy.issueSessionCookie(cookies, uid, true)
@@ -97,6 +101,12 @@ func TestAccountAdminPortalAuthorizationAndRoutes(t *testing.T) {
 		{"Cats only", 40, http.MethodGet, "/users/list", http.StatusForbidden},
 		{"disabled", 41, http.MethodGet, "/users/list", http.StatusForbidden},
 		{"bot", 42, http.MethodGet, "/users/list", http.StatusForbidden},
+		{"compute page anonymous", 0, http.MethodGet, ComputeOpsPortalPath, http.StatusUnauthorized},
+		{"compute page Relay only", 39, http.MethodGet, ComputeOpsPortalPath, http.StatusForbidden},
+		{"compute page Cats only", 40, http.MethodGet, ComputeOpsPortalPath, http.StatusForbidden},
+		{"compute page POST", 38, http.MethodPost, ComputeOpsPortalPath, http.StatusMethodNotAllowed},
+		{"compute page", 38, http.MethodGet, ComputeOpsPortalPath, http.StatusOK},
+		{"nested page", 38, http.MethodGet, ComputeOpsPortalPath + "/unknown", http.StatusNotFound},
 		{"compute anonymous", 0, http.MethodGet, "/compute-ops", http.StatusUnauthorized},
 		{"compute Relay only", 39, http.MethodGet, "/compute-ops", http.StatusForbidden},
 		{"compute Cats only", 40, http.MethodGet, "/compute-ops", http.StatusForbidden},

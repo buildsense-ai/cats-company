@@ -378,6 +378,13 @@ func relayAdminRewriteBody(body []byte) []byte {
 	body = bytes.ReplaceAll(body,
 		[]byte(`href="http://127.0.0.1:26061/local/account-admin" target="_blank" rel="noreferrer"`),
 		[]byte(`href="`+AccountAdminPortalPath+`"`))
+	// Relay owns the shared header. Keep both Cats pages in the same navigation.
+	const accountLink = `<a class="button-link" href="` + AccountAdminPortalPath + `">`
+	if bytes.Contains(body, []byte(accountLink)) && !bytes.Contains(body, []byte(`href="`+ComputeOpsPortalPath+`"`)) {
+		const computeLink = `<a class="button-link" href="` + ComputeOpsPortalPath + `">算力运营</a>`
+		body = bytes.Replace(body, []byte(accountLink), []byte(computeLink+accountLink), 1)
+		body = bytes.Replace(body, []byte(`</head>`), []byte(`<style>.header-actions{flex-wrap:wrap}</style></head>`), 1)
+	}
 	return bytes.ReplaceAll(body, []byte(`/local/`), []byte(relayAdminRewritePrefix+`/local/`))
 }
 

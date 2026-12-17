@@ -704,7 +704,15 @@
       .ops-controls > button { width: 100%; }
       .ops-files .ops-table :is(th,td) { padding: 8px 2px; }
     }
-    body[data-embedded] .admin-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .portal-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 24px; }
+    .portal-nav a {
+      padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+      color: var(--text); font-size: 13px; text-decoration: none; white-space: nowrap;
+    }
+    .portal-nav a:hover, .portal-nav a[aria-current] { border-color: var(--accent); color: var(--accent-2); }
+    .portal-nav a[aria-current] { background: rgba(214,168,79,.12); }
+    body[data-embedded] .admin-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    body[data-compute] :is(header, .admin-nav, [data-admin-view="accounts"]) { display: none; }
     body[data-embedded] .admin-nav button { padding: 0 2px; }
     .ops-coverage { margin-top: 16px; border-left: 3px solid var(--accent); padding-left: 12px; }
     .ops-coverage p { margin-top: 4px; }
@@ -714,11 +722,19 @@
 </head>
 <body data-admin-base="/local/account-admin">
   <main>
+    <nav class="portal-nav portal-only" aria-label="管理主导航">
+      <a href="/api/admin/relay/local/">总览</a>
+      <a href="/api/admin/relay/local/usage-admin">用户与额度</a>
+      <a href="/api/admin/relay/local/pricing-analytics">经营分析</a>
+      <a href="/api/admin/relay/local/commercial-ops">商业运营</a>
+      <a href="/api/admin/relay/local/provider-capacity">上游容量</a>
+      <a href="/api/admin/relay/compute-ops" id="compute-link">算力运营</a>
+      <a href="/api/admin/relay/account-admin" id="account-link">Cats 账号管理</a>
+    </nav>
     <header>
       <div>
         <h1>CatsCo 账号管理</h1>
         <p class="ssh-only">通过 SSH 隧道访问账号管理。</p>
-        <p class="portal-only"><a href="/api/admin/relay/local/usage-admin">返回 Relay 用户与额度</a></p>
       </div>
       <div class="badge ssh-only">仅限本机隧道</div>
     </header>
@@ -726,7 +742,7 @@
     <nav class="admin-nav" aria-label="后台模块">
       <button type="button" class="active" data-admin-tab="accounts" aria-pressed="true">账号管理</button>
       <button type="button" data-admin-tab="services" aria-pressed="false">服务令牌</button>
-      <button type="button" data-admin-tab="compute" aria-pressed="false">算力运营</button>
+      <button class="ssh-only" type="button" data-admin-tab="compute" aria-pressed="false">算力运营</button>
       <button class="ssh-only" type="button" data-admin-tab="access" aria-pressed="false">访问方式</button>
     </nav>
 
@@ -842,6 +858,17 @@ http://127.0.0.1:26061/local/account-admin</code>
 
   <script>
     const adminBase = document.body.dataset.adminBase;
+    const embedded = document.body.hasAttribute('data-embedded');
+    const computeLink = document.querySelector('#compute-link');
+    const computePage = embedded && location.pathname === computeLink.pathname;
+    if (embedded) {
+      const current = computePage ? computeLink : document.querySelector('#account-link');
+      current.setAttribute('aria-current', 'page');
+      if (computePage) {
+        document.body.setAttribute('data-compute', '');
+        document.title = 'CatsCo 算力运营';
+      }
+    }
     const writeHeaders = { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Cats-Account-Admin-Write': '1' };
     const searchForm = document.querySelector('#search-form');
     const userQueryInput = document.querySelector('#user-query');
@@ -911,13 +938,16 @@ http://127.0.0.1:26061/local/account-admin</code>
     }
 
     function normalizeAdminView(value) {
-      if (value === 'access' && document.body.hasAttribute('data-embedded')) return 'accounts';
+      if (computePage) return 'compute';
+      if (embedded && value === 'access') return 'accounts';
       return ['accounts', 'services', 'access', 'compute'].includes(value) ? value : 'accounts';
     }
 
     function initialAdminView() {
       const hash = window.location.hash.replace(/^#/, '');
-      return normalizeAdminView(hash || localStorage.getItem('catsco-account-admin-view'));
+      if (hash || computePage) return normalizeAdminView(hash);
+      const saved = localStorage.getItem('catsco-account-admin-view');
+      return normalizeAdminView(embedded && saved === 'compute' ? 'accounts' : saved);
     }
 
     function ensureAdminViewLoaded(view) {
@@ -932,6 +962,10 @@ http://127.0.0.1:26061/local/account-admin</code>
 
     function setAdminView(view, opts = {}) {
       const next = normalizeAdminView(view);
+      if (embedded && !computePage && next === 'compute') {
+        location.replace(computeLink.href);
+        return;
+      }
       adminTabs.forEach((tab) => {
         const active = tab.dataset.adminTab === next;
         tab.classList.toggle('active', active);
@@ -940,8 +974,8 @@ http://127.0.0.1:26061/local/account-admin</code>
       adminViews.forEach((panel) => {
         panel.classList.toggle('active', panel.dataset.adminView === next);
       });
-      localStorage.setItem('catsco-account-admin-view', next);
-      if (window.location.hash !== `#${next}`) {
+      if (!computePage) localStorage.setItem('catsco-account-admin-view', next);
+      if (!computePage && window.location.hash !== `#${next}`) {
         if (opts.replace) {
           history.replaceState(null, '', `#${next}`);
         } else {

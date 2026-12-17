@@ -5,12 +5,12 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/openchat/openchat/server/store/types"
 )
 
 const AccountAdminPortalPath = relayAdminRewritePrefix + "/account-admin"
+const ComputeOpsPortalPath = relayAdminRewritePrefix + "/compute-ops"
 
 type accountAdminPortalKey struct{}
 
@@ -42,22 +42,22 @@ func (h *RelayAdminProxyHandler) AccountAdminPortal(admin *AccountAdminHandler) 
 
 		var handler http.HandlerFunc
 		var read, write bool
-		switch strings.TrimPrefix(r.URL.Path, AccountAdminPortalPath) {
-		case "", "/":
+		switch r.URL.Path {
+		case AccountAdminPortalPath, AccountAdminPortalPath + "/", ComputeOpsPortalPath:
 			handler, read = admin.HandlePage, true
-		case "/compute-ops":
+		case AccountAdminPortalPath + "/compute-ops":
 			handler, read = func(w http.ResponseWriter, r *http.Request) {
 				ops.serveComputeOps(w, r, "relay-account-admin-"+strconv.FormatInt(uid, 10))
 			}, true
-		case "/users":
+		case AccountAdminPortalPath + "/users":
 			handler, read = admin.HandleUserLookup, true
-		case "/users/list":
+		case AccountAdminPortalPath + "/users/list":
 			handler, read = admin.HandleUserList, true
-		case "/users/state":
+		case AccountAdminPortalPath + "/users/state":
 			handler, write = admin.HandleUserState, true
-		case "/services":
+		case AccountAdminPortalPath + "/services":
 			handler, read, write = admin.HandleServices, true, true
-		case "/services/revoke":
+		case AccountAdminPortalPath + "/services/revoke":
 			handler, write = admin.HandleRevokeService, true
 		default:
 			http.NotFound(w, r)

@@ -1091,6 +1091,7 @@ func main() {
 	relayAdminAuth := relayAdminHandler.AuthMiddleware(jwtAuthWithDB)
 	mux.HandleFunc("/api/admin/relay/access", relayAdminAuth(relayAdminHandler.HandleAccess))
 	accountAdminPortal := relayAdminAuth(relayAdminHandler.AccountAdminPortal(accountAdminHandler))
+	mux.HandleFunc(server.ComputeOpsPortalPath, accountAdminPortal)
 	mux.HandleFunc(server.AccountAdminPortalPath, accountAdminPortal)
 	mux.HandleFunc(server.AccountAdminPortalPath+"/", accountAdminPortal)
 	mux.HandleFunc("/api/admin/relay/", relayAdminAuth(relayAdminHandler.HandleProxy))
