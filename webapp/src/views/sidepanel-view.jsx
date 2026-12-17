@@ -3596,7 +3596,6 @@ function AccountChatList({
           onToggle={() => toggleCollapsed('conversations')}
           action={(
             <div className="cc-history-section-actions">
-              {!historySelectionMode && <RunningTasks items={taskActivity} onSelect={selectConversation} />}
               <button
                 type="button"
                 className="cc-section-add cc-history-select-trigger"
@@ -3608,11 +3607,7 @@ function AccountChatList({
               >
                 {historySelectionMode ? <Check size={15} strokeWidth={2.4} /> : <ListChecks size={15} />}
               </button>
-              {!historySelectionMode && (
-                <button type="button" className="cc-section-add" onClick={() => openNewTaskDialog()} title="新建任务" aria-label="新建任务">
-                  <Plus size={15} />
-                </button>
-              )}
+              {!historySelectionMode && <RunningTasks items={taskActivity} onSelect={selectConversation} />}
             </div>
           )}
         />
