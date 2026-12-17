@@ -335,6 +335,7 @@ vi.mock('../api', () => ({
     getCloudWorkers: vi.fn(),
     getCloudArtifacts: vi.fn(),
     listArtifactApps: vi.fn(),
+    listArtifactV2Apps: vi.fn(),
     requestArtifactLaunch: vi.fn(),
     getAgentFiles: vi.fn(),
     getTopicFiles: vi.fn(),
@@ -987,6 +988,7 @@ describe('MessagesView composer draft isolation', () => {
     // this mock leaks its value into every later test: clearAllMocks() in
     // afterEach clears calls but keeps mockResolvedValue.
     api.listArtifactApps.mockResolvedValue({ apps: [] });
+    api.listArtifactV2Apps.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
     feedbackConfirm.mockReset();
     feedbackConfirm.mockResolvedValue(true);
     feedbackNotify.mockReset();
@@ -1262,6 +1264,7 @@ describe('MessagesView composer draft isolation', () => {
     async function setup() {
       api.getAgents.mockResolvedValue({ agents: [{ uid: 440, topic_id: data.topic, is_bot: true, account_type: 'bot', cloud_artifacts_enabled: true }] });
       api.listArtifactApps.mockResolvedValue({ apps: [] });
+    api.listArtifactV2Apps.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
       await mountTopic(root, data.topic);
       await act(async () => { await flushPromises(); });
       api.listArtifactApps.mockClear();
@@ -7284,6 +7287,98 @@ describe('MessagesView composer draft isolation', () => {
     }, undefined);
   });
 
+  it('probes Artifact V2, opens plain handoff iframe from New Artifacts tab and chat link, and attaches artifact_v2_id only while open', async () => {
+    const topic = 'p2p_1_440';
+    const v2App = {
+      id: 'art_v2_todo',
+      slug: 'todo-v2',
+      title: 'Todo V2',
+      visibility: 'private',
+      url: 'https://todo-v2.app.catsco.fun',
+    };
+    api.getAgents.mockResolvedValue({ agents: [{ uid: 440, is_bot: true, cloud_artifacts_enabled: false }] });
+    api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
+    api.listArtifactApps.mockResolvedValue({ apps: [] });
+    api.listArtifactV2Apps.mockResolvedValue({ apps: [v2App], app_domain: 'app.catsco.fun' });
+    api.getMessages.mockResolvedValue({
+      messages: [
+        {
+          id: 501,
+          topic_id: topic,
+          from_uid: 440,
+          type: 'text',
+          content: 'Try https://todo-v2.app.catsco.fun/list now',
+          created_at: '2026-06-01T12:00:00Z',
+        },
+      ],
+    });
+
+    sourceJourney.enabled = true;
+    try {
+      const composerQueueStore = createComposerQueueStore(1);
+      composerQueueStore.update(topic, () => ({
+        items: [{ id: 'q-v2-1', clientId: 'q-v2-1', text: 'Queued follow up', status: 'failed' }],
+        waitFor: { task: { topic_id: topic, source_uid: 440, run_id: 'run-1', state: 'completed', updated_at: '2026-06-01T12:00:00Z' }, nextRun: false },
+      }));
+      await mountTopic(root, topic, { composerQueueStore });
+      await act(async () => { await flushPromises(); });
+
+      // Clicking "Open in Sidebar" on the chat link opens the plain handoff iframe.
+      const openBtn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('Open in Sidebar'));
+      expect(openBtn).toBeTruthy();
+      await act(async () => {
+        Simulate.click(openBtn);
+        await flushPromises();
+      });
+
+      const iframe = container.querySelector('iframe.cloud-artifacts-v2-frame');
+      expect(iframe).toBeTruthy();
+      expect(iframe.getAttribute('src')).toBe('/auth/artifact-handoff?redirect=https%3A%2F%2Ftodo-v2.app.catsco.fun%2Flist');
+      expect(api.requestArtifactLaunch).not.toHaveBeenCalled();
+
+      // Outgoing message from main composer while V2 iframe is open carries metadata.artifact_v2_id.
+      await act(async () => { typeDraft(container.querySelector('textarea.v3-composer-input'), 'Update this list'); });
+      await act(async () => { Simulate.click(container.querySelector('button[aria-label="发送"]')); });
+      expect(api.sendMessage).toHaveBeenCalledWith(topic, {
+        type: 'text',
+        content: 'Update this list',
+        metadata: { artifact_v2_id: 'art_v2_todo' },
+        client_msg_id: expect.any(String),
+      }, undefined);
+
+      // Queued follow-up retry while V2 iframe is open also carries metadata.artifact_v2_id.
+      const retryQueueBtn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('重试'));
+      expect(retryQueueBtn).toBeTruthy();
+      await act(async () => {
+        Simulate.click(retryQueueBtn);
+        await flushPromises();
+      });
+      expect(api.sendMessage).toHaveBeenCalledWith(topic, {
+        content: 'Queued follow up',
+        client_msg_id: 'q-v2-1',
+        metadata: { artifact_v2_id: 'art_v2_todo' },
+      });
+
+      // Returning to the New Artifacts list clears the iframe and stops sending artifact_v2_id.
+      const backBtn = container.querySelector('button[aria-label="Back to New Artifacts"]');
+      expect(backBtn).toBeTruthy();
+      await act(async () => {
+        Simulate.click(backBtn);
+        await flushPromises();
+      });
+      expect(container.querySelector('iframe.cloud-artifacts-v2-frame')).toBeNull();
+
+      await act(async () => { typeDraft(container.querySelector('textarea.v3-composer-input'), 'After closing'); });
+      await act(async () => { Simulate.click(container.querySelector('button[aria-label="发送"]')); });
+      expect(api.sendMessage).toHaveBeenLastCalledWith(topic, {
+        content: 'After closing',
+        client_msg_id: expect.any(String),
+      }, undefined);
+    } finally {
+      sourceJourney.enabled = false;
+    }
+  });
+
   it('stores the visible Artifact snapshot separately and attaches only its opaque ref', async () => {
     const artifact = {
       id: 'lesson-game',
@@ -10811,6 +10906,7 @@ describe('MessagesView composer draft isolation', () => {
     });
     api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
     api.listArtifactApps.mockResolvedValue({ apps: [] });
+    api.listArtifactV2Apps.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
 
     await mountTopic(root, 'p2p_1_365');
     await act(async () => {

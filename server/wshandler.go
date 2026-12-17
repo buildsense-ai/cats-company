@@ -74,6 +74,7 @@ type Hub struct {
 	artifactResultWritebacks     *artifactResultWritebackStore
 	artifactTasks                *artifactTaskStore
 	artifactOpenBindings         *ArtifactOpenBindingHandler
+	artifactV2SidebarResolver    ArtifactV2SidebarResolver
 	artifactWebMcp               *artifactWebMcpRouter
 	push                         *PushNotificationService
 	nativePush                   *NativePushService
@@ -1901,6 +1902,11 @@ func (h *Hub) handlePub(client *Client, msg *MsgClientPub) {
 			payload.ArtifactContextRef = sidebar
 		}
 	}
+	if !result.Duplicate && payload.ArtifactTaskRef == nil && payload.ArtifactContextRef == nil && client.accountType == types.AccountHuman && msg.Metadata[artifactV2IDMetadataKey] != nil {
+		if sidebar := h.resolveArtifactV2Sidebar(context.Background(), uid, topic, msg.Metadata); sidebar != nil {
+			payload.ArtifactContextRef = sidebar
+		}
+	}
 	if payload.ArtifactTaskRef != nil {
 		if failure := h.deliverPersistedArtifactTaskMessage(
 			uid, topic, msg.ReplyTo, payload, result, client,
@@ -2247,6 +2253,11 @@ func (h *Hub) handleGroupPub(client *Client, msg *MsgClientPub, topic string, pa
 
 	if !result.Duplicate && payload.ArtifactTaskRef == nil && client.hasAuthSessionFingerprint && client.accountType == types.AccountHuman {
 		if sidebar := h.resolveArtifactSidebar(context.Background(), uid, topic, msg.Metadata, client.authSessionFingerprint); sidebar != nil {
+			payload.ArtifactContextRef = sidebar
+		}
+	}
+	if !result.Duplicate && payload.ArtifactTaskRef == nil && payload.ArtifactContextRef == nil && client.accountType == types.AccountHuman && msg.Metadata[artifactV2IDMetadataKey] != nil {
+		if sidebar := h.resolveArtifactV2Sidebar(context.Background(), uid, topic, msg.Metadata); sidebar != nil {
 			payload.ArtifactContextRef = sidebar
 		}
 	}

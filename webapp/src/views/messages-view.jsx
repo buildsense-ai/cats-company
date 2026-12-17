@@ -1237,6 +1237,30 @@ export default function MessagesView({
   const [composerAnnotationBar, setComposerAnnotationBar] = useState(null);
   const gatewayAnnotationPageChangedRef = useRef(false);
   const gatewaySidebarOpenSampler = useRef(null);
+  const artifactV2SidebarSampler = useRef(null);
+  const [artifactV2State, setArtifactV2State] = useState({ enabled: false, appDomain: '', apps: [] });
+  const [activeArtifactV2App, setActiveArtifactV2App] = useState(null);
+  useEffect(() => {
+    const uid = Number(user?.uid || 0);
+    if (!uid || typeof api.listArtifactV2Apps !== 'function') {
+      setArtifactV2State((current) => (current.enabled ? { enabled: false, appDomain: '', apps: [] } : current));
+      return undefined;
+    }
+    const controller = new AbortController();
+    Promise.resolve(api.listArtifactV2Apps({ signal: controller.signal }))
+      .then((result) => {
+        if (controller.signal.aborted || !result || !Array.isArray(result.apps)) return;
+        setArtifactV2State({
+          enabled: true,
+          appDomain: String(result.app_domain || '').trim(),
+          apps: result.apps,
+        });
+      })
+      .catch(() => {
+        // 404 / unconfigured backend keeps Artifact V2 hidden with zero UI noise.
+      });
+    return () => controller.abort();
+  }, [user?.uid]);
   const gatewayAnnotationBindingRef = useRef(null);
   const pendingGatewayAnnotationStartRef = useRef(null);
   const gatewayAnnotationContextRef = useRef(null);
@@ -3418,6 +3442,36 @@ export default function MessagesView({
     setCloudArtifactsListOpen(true);
   }, [canReplaceApp, clearActiveArtifactFocus, feedback, requestDetach, topic, writeArtifactPanelEntry]);
 
+  const openArtifactV2InSidebar = useCallback((artifact) => {
+    const targetURL = String(artifact?.url || '').trim();
+    const panelTopic = String(topic || '');
+    if (!artifactV2State.enabled || !targetURL || !panelTopic) return;
+    const agentUid = Number(activeArtifactAgentUIDRef.current || cloudArtifactsAgentUID || 0);
+    writeArtifactPanelEntry(panelTopic, {
+      open: true,
+      agentUid,
+      app: null,
+      tab: 'artifact_v2',
+      returnOpen: false,
+    });
+    setPendingArtifactRefresh(null);
+    setPreviewFile(null);
+    clearActiveArtifactFocus();
+    setCloudArtifactsAgentUID(agentUid);
+    setCloudArtifactsTab('artifact_v2');
+    setCloudArtifactsInitialApp(null);
+    setActiveArtifactV2App({
+      topicId: panelTopic,
+      id: String(artifact?.id || artifact?.slug || '').trim(),
+      slug: String(artifact?.slug || '').trim(),
+      title: String(artifact?.title || artifact?.slug || artifact?.id || '').trim(),
+      url: targetURL,
+      openKey: Date.now(),
+    });
+    setCloudArtifactsReturnOpen(false);
+    setCloudArtifactsListOpen(true);
+  }, [artifactV2State.enabled, clearActiveArtifactFocus, cloudArtifactsAgentUID, topic, writeArtifactPanelEntry]);
+
   // Open the application the user just named, right away.
   //
   // Waiting for the Agent to answer and then for it to choose a tool makes a
@@ -5399,12 +5453,18 @@ export default function MessagesView({
       const sendSidebarOpenRef = !switchesTopic && activeTopicRef.current === sendTopic
         ? gatewaySidebarOpenSampler.current?.()
         : null;
+      const sendArtifactV2ID = !sendSidebarOpenRef && !switchesTopic && activeTopicRef.current === sendTopic
+        ? artifactV2SidebarSampler.current?.()
+        : null;
       const contextPayload = withArtifactContextRef(payloadWithAnnotations || payload,
-        sendSidebarOpenRef ? '' : artifactContext.contextRef);
+        (sendSidebarOpenRef || sendArtifactV2ID) ? '' : artifactContext.contextRef);
       const sendPayload = typeof contextPayload === 'string' ? { content: contextPayload } : { ...contextPayload };
       if (sendSidebarOpenRef) {
         sendPayload.type = 'text';
         sendPayload.metadata = { ...sendPayload.metadata, artifact_sidebar_open_ref: sendSidebarOpenRef };
+      } else if (sendArtifactV2ID) {
+        if (!sendPayload.type) sendPayload.type = 'text';
+        sendPayload.metadata = { ...sendPayload.metadata, artifact_v2_id: sendArtifactV2ID };
       }
       const quote = currentReplyTo?.source;
       if (quote?.match && !annotationsMetadata) {
@@ -6034,9 +6094,13 @@ export default function MessagesView({
     changeQueueItem(id, row => ({ ...row, status: 'sending', sentAfter }));
     try {
       const openRef = gatewaySidebarOpenSampler.current?.();
+      const artifactV2ID = !openRef ? artifactV2SidebarSampler.current?.() : null;
+      const sendMetadata = openRef
+        ? { artifact_sidebar_open_ref: openRef }
+        : (artifactV2ID ? { artifact_v2_id: artifactV2ID } : undefined);
       const result = await api.sendMessage(topic, {
         content: item.text, client_msg_id: item.clientId,
-        ...(openRef ? { metadata: { artifact_sidebar_open_ref: openRef } } : {}),
+        ...(sendMetadata ? { metadata: sendMetadata } : {}),
       });
       updateQueue(current => ({
         items: current.items.filter(row => row.id !== id),
@@ -8976,6 +9040,10 @@ export default function MessagesView({
                   imageGallery={imageGallery}
                   onOpenImage={openImagePreview}
                   onOpenArtifactApp={openArtifactApp}
+                  artifactV2Enabled={artifactV2State.enabled}
+                  artifactV2AppDomain={artifactV2State.appDomain}
+                  artifactV2Apps={artifactV2State.apps}
+                  onOpenArtifactV2={artifactV2State.enabled ? openArtifactV2InSidebar : undefined}
                 />
               </div>
             );
@@ -9079,6 +9147,10 @@ export default function MessagesView({
                 imageGallery={imageGallery}
                 onOpenImage={openImagePreview}
                 onOpenArtifactApp={openArtifactApp}
+                artifactV2Enabled={artifactV2State.enabled}
+                artifactV2AppDomain={artifactV2State.appDomain}
+                artifactV2Apps={artifactV2State.apps}
+                onOpenArtifactV2={artifactV2State.enabled ? openArtifactV2InSidebar : undefined}
               />
             </div>
           );
@@ -9605,6 +9677,11 @@ export default function MessagesView({
                 // A panel parked in another conversation must not drive this
                 // conversation's annotation session or composer.
                 gatewaySidebarOpenSampler={isVisible ? gatewaySidebarOpenSampler : undefined}
+                artifactV2Enabled={artifactV2State.enabled}
+                artifactV2AppDomain={artifactV2State.appDomain}
+                artifactV2SidebarSampler={isVisible ? artifactV2SidebarSampler : undefined}
+                initialArtifactV2={isActive && activeArtifactV2App?.topicId === panelTopic ? activeArtifactV2App : null}
+                onArtifactV2Closed={isActive ? () => setActiveArtifactV2App((current) => (current?.topicId === panelTopic ? null : current)) : undefined}
                 onGatewayFrameChange={isActive ? handleGatewayArtifactFrameChange : undefined}
                 annotationCapture={isActive && gatewayAnnotationCapture?.openBinding?.topic_id === panelTopic
                   ? gatewayAnnotationCapture : null}
