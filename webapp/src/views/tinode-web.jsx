@@ -1,4 +1,5 @@
-import { journalKey, useJournal } from '../widgets/tide-journal';
+import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
+import { journalKey, useJournal } from '../utils/tide-journal';
 import { Sparkles as TitleSparkle } from 'lucide-react';
 import React, { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import { RecoverableChunkErrorBoundary } from '../components/chunk-error-boundary';
@@ -13,11 +14,8 @@ import { pushTabCoordinator } from '../utils/push-tab-coordination';
 import { createSingleFlightRunner } from '../utils/single-flight-runner';
 import { cleanupPushForSession } from '../utils/push-session-cleanup';
 import t from '../i18n';
-import TideAccount from '../widgets/tide-account';
-import { summarizeTask, briefTitle } from '../utils/tide-tasks';
-import { TideGreeting } from '../widgets/tide-greeting';
-import TideRail, { TideBrand } from '../widgets/tide-rail';
-import { TideSky, useTideScene } from '../widgets/tide-sky';
+import { TideAccount, TideGreeting, TideRail, TideBrand, TideSky } from '../widgets/tide-lazy';
+import { useTideScene } from '../utils/tide-scene';
 import ChatListView from './sidepanel-view';
 import FriendsView from './friends-view';
 import MessagesView from './messages-view';
@@ -502,7 +500,6 @@ function TinodeWebApp({ location }) {
   const [user, setUser] = useState(() => getInitialUser());
   const [wikiMemoryViewer, setWikiMemoryViewer] = useState(null);
   const viewerUid = user?.uid;
-  const visuals = useJournal(journalKey(user));
   useEffect(() => {
     if (!viewerUid) {
       setWikiMemoryViewer(null);
@@ -534,6 +531,7 @@ function TinodeWebApp({ location }) {
   ));
   const tide = useTideScene(theme === 'tide');
   const isTide = theme === 'tide';
+  const visuals = useJournal(isTide ? journalKey(user) : null);
   const [activeView, changeView] = useState(() => {
     if (isTablePreview(location)) return 'table-preview';
     const params = new URLSearchParams(search);
@@ -1849,7 +1847,7 @@ function TinodeWebApp({ location }) {
 
   const createAgentTaskTopic = useCallback(async (agent, draft = {}) => {
     const revision = getAuthRevision();
-    const taskName = (isTide && briefTitle(draft.text)) || buildAgentTaskName(agent, draft);
+    const taskName = (isTide && (await import('../utils/tide-tasks')).briefTitle(draft.text)) || buildAgentTaskName(agent, draft);
     if (revision !== getAuthRevision()) throw new Error('账号已切换，请重试');
     return createAgentTaskTopicRecord({
       agent,
@@ -1870,7 +1868,11 @@ function TinodeWebApp({ location }) {
     setTitleStatus(prev => ({...prev, [id]:'busy'}));
     let failed = false;
     try {
-      if (source) await new Promise(resolve => setTimeout(resolve, 1800));
+      if (source) {
+        await new Promise(resolve => setTimeout(resolve, 1800));
+        if (!active() || !taskModelEnabled(user?.uid)) return;
+      }
+      const { summarizeTask } = await import('../utils/tide-tasks');
       const name = await summarizeTask(api,topic,agent,source,active);
       if (name && active()) {
         setActiveTopic(prev => prev?.topicId === id && prev.name === topic.name ? {...prev,name} : prev);
@@ -1892,7 +1894,7 @@ function TinodeWebApp({ location }) {
         });
       }
     }
-  }, [feedback,setActiveTopic]);
+  }, [feedback,setActiveTopic,user?.uid]);
   const initialAgentReplyRef = useRef(null);
   const activateResolvedTopic = useCallback((nextTopic, initialReply) => {
     if (!nextTopic?.topicId) return;
@@ -2310,7 +2312,14 @@ function TinodeWebApp({ location }) {
       mobileModelInfo={mobileModelInfo}
       onNewTask={isTide ? () => handleNewTask() : () => setNewTaskRequest((request) => request + 1)}
       summaryState={titleStatus[activeTopicId]}
-      onSummarize={isTide && activeTopic?.isAgentTask ? () => generateTitle(activeTopic, displayedActiveAgent || deviceAgent) : undefined}
+      onSummarize={isTide && activeTopic?.isAgentTask && ownedTaskAgent(displayedActiveAgent || deviceAgent)
+        ? () => {
+          if (!taskModelEnabled(user?.uid)) {
+            feedback.notify({message:'请先在设置的外观与主题中开启「使用模型命名和整理任务」。'});
+            return;
+          }
+          void generateTitle(activeTopic, displayedActiveAgent || deviceAgent);
+        } : undefined}
       onRenameTitle={activeTopic ? handleRenameActiveTopic : undefined}
       relayAdminAllowed={relayAdminAllowed}
       onOpenRelayAdmin={() => setRelayAdminPath((path) => path ?? '/local/usage-admin')}

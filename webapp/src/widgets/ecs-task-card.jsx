@@ -247,12 +247,18 @@ function JobSummary({ job, label, number, showLabel }) {
   const known = Array.isArray(files) && files.length <= 32 && files.every(file => file && typeof file === 'object' && !Array.isArray(file));
   const missing = pendingCounts(job);
   const discarded = job.discard_confirmed === true;
-  const advice = missing && job.problem === 'artifacts_incomplete' ? null : recovery(job);
+  const advice = missing && ['artifacts_incomplete', 'results_pending'].includes(job.problem) ? null : recovery(job);
   if (!showLabel && !missing && !advice && !(known && (files.length || job.terminal === true))) return null;
   return <div className="cc-ecs-note">
     {showLabel && <>作业 {number}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`} · {label}</>}
-    {missing && <small>归档不完整，尚有 {missing.files} 个文件、{missing.dirs} 个目录未归档。
-      {discarded ? '已确认放弃这些结果。' : '请在租期内按原路径补收并核对清单，再申请退机。'}</small>}
+    {missing && <small>归档不完整。
+      {missing.output && '默认输出目录尚未确认保存。'}
+      {(missing.files > 0 || missing.dirs > 0) && `尚有 ${missing.files} 个文件、${missing.dirs} 个目录未归档。`}
+      {discarded ? '已确认放弃这些结果。' : job.state === 'collecting' ? '正在保存，请等待回执，避免重复收集。'
+        : missing.output ? (missing.files || missing.dirs
+          ? '请在租期内按原路径补收，并核对默认输出和指定路径的清单。'
+          : '请在租期内补收默认输出并核对清单，再申请退机。')
+          : '请在租期内按原路径补收并核对清单，再申请退机。'}</small>}
     {known && files.length > 0 && <div>已归档 {files.length} 个文件，交付待核验 · 待交付文件请取回并发送至原会话。</div>}
     {known && !files.length && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
     {advice && <small>{advice}</small>}

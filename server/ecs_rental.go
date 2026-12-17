@@ -283,6 +283,7 @@ type ecsRentalArgs struct {
 	Path              string          `json:"path"`
 	ContentBase64     string          `json:"content_base64"`
 	MaxBytes          int             `json:"max_bytes"`
+	TermRevision      int64           `json:"term_revision"`
 	AdditionalSeconds int             `json:"additional_seconds"`
 	RemainingSeconds  int             `json:"remaining_seconds"`
 	CatalogQuery      ecsCatalogQuery `json:"catalog_query"`
@@ -535,6 +536,9 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 	completeBreakdown := r.State == store.ECSRentalQuoted && len(doc.Machines) > 0
 	for i, m := range doc.Machines {
 		v := map[string]any{"index": i, "spec": m.Spec, "state": m.State, "max_units": m.MaxUnits, "hourly_units": m.Price.HourlyUnits, "traffic_units_per_gb": m.Price.TrafficUnitsPerGB}
+		if m.Delivered {
+			v["term_revision"] = m.TermRevision
+		}
 		if m.Hardware != nil {
 			v["hardware"] = m.Hardware
 		}
@@ -777,6 +781,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties["path"] = map[string]any{"type": "string", "description": "put_file 或 get_file 使用。机器上的绝对路径，只允许字母、数字和 / . _ - + @ ~，不含 .. 和 //。"}
 	properties["content_base64"] = map[string]any{"type": "string", "description": "put_file 使用。文件内容的 base64，单次最多 4MB；更大的文件分块写入或在机器上下载。"}
 	properties["max_bytes"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 1048576, "description": "get_file 使用。最多读回多少字节，缺省 262144，上限 1MB。"}
+	properties["term_revision"] = map[string]any{"type": "integer", "minimum": 0, "maximum": maxComputeJSONInteger, "description": "extend 和 shorten 使用。传本次授权所依据的 status 对应机器的 term_revision（首次为 0）。重试必须复用原版本，响应不明先查 status；勿自动换用新版本再次调期。"}
 	properties["additional_seconds"] = map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "extend 使用。往后延长多少秒，按同一小时费率追加预占。"}
 	properties["remaining_seconds"] = map[string]any{"type": "integer", "minimum": 60, "description": "shorten 使用。缩短后还剩多少秒；必须小于当前剩余时间，未用的预占结算时退回。要直接结束用 release。"}
 	addJobSchema(properties)
@@ -834,9 +839,9 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 		case "get_file":
 			required = append(required, "quote_id", "path")
 		case "extend":
-			required = append(required, "quote_id", "machine_index", "additional_seconds")
+			required = append(required, "quote_id", "machine_index", "additional_seconds", "term_revision")
 		case "shorten":
-			required = append(required, "quote_id", "machine_index", "remaining_seconds")
+			required = append(required, "quote_id", "machine_index", "remaining_seconds", "term_revision")
 		}
 		branches = append(branches, map[string]any{"properties": map[string]any{"mode": map[string]any{"const": "ecs"}, "action": map[string]any{"const": action}}, "required": required})
 	}
@@ -857,6 +862,11 @@ func (h *ECSRentalHandler) adjustTerm(ctx context.Context, r store.ECSRental, do
 	m := doc.Machines[index]
 	if !m.Delivered || m.State != "ready" || r.ReleaseMask&(1<<index) != 0 {
 		return serviceToolError("compute_rental_not_ready"), nil, nil
+	}
+	// Older callers omit the revision, which only authorizes the initial
+	// revision. Never refresh it from a later read on a retried request.
+	if args.TermRevision != m.TermRevision || args.TermRevision < 0 {
+		return serviceToolError("compute_term_changed: 租期版本已变化，本次未调期。请先查 status 核对到期时间和预占，勿自动更换版本重试。"), nil, nil
 	}
 	remaining := int64(m.DueAt.Sub(now) / time.Second)
 	delta := 0
@@ -888,10 +898,10 @@ func (h *ECSRentalHandler) adjustTerm(ctx context.Context, r store.ECSRental, do
 			units = 1
 		}
 	}
-	adjusted, err := h.store.AdjustECSRental(ctx, r.UID, r.ID, index, delta, units, now, m.TermRevision)
+	adjusted, err := h.store.AdjustECSRental(ctx, r.UID, r.ID, index, delta, units, now, args.TermRevision)
 	switch {
 	case errors.Is(err, store.ErrComputeTaskConflict):
-		return serviceToolError("compute_rental_busy: 这台机器正在被后台任务处理，请稍后重试"), nil, nil
+		return serviceToolError("compute_rental_busy: 租期可能已变化或后台正在处理，请先查 status 核对；重试必须复用原 term_revision"), nil, nil
 	case errors.Is(err, store.ErrModelCreditInsufficient):
 		return serviceToolError("compute_credit_insufficient"), nil, nil
 	case err != nil:

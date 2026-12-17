@@ -1,4 +1,5 @@
-import { TideFolders, TideMove, useTideFolders } from '../widgets/tide-folders';
+import { TideFolders, TideMove } from '../widgets/tide-lazy';
+import { useTideFolders } from '../utils/tide-folders';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { rememberApp } from '../utils/recent-apps';

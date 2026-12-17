@@ -1,3 +1,4 @@
+import { taskModelEnabled, ownedTaskAgent } from '../utils/tide-model-policy';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Simulate } from 'react-dom/test-utils';
@@ -50,6 +51,20 @@ describe('ProfileEditor settings', () => {
       );
     });
   }
+
+  it('keeps Tide model calls opt-in, account-specific and owner-only', async () => {
+    await renderEditor({theme:'tide', onThemeChange:vi.fn()});
+    const option = container.querySelector('.q-model-option input');
+    expect(option.checked).toBe(false);
+    await act(async () => option.click());
+    expect(taskModelEnabled(7)).toBe(true);
+    expect(taskModelEnabled(8)).toBe(false);
+    expect(ownedTaskAgent({uid:42,relation:'friend'})).toBe(false);
+    expect(ownedTaskAgent({uid:42})).toBe(false);
+    expect(ownedTaskAgent({uid:42,is_owner:true})).toBe(true);
+    await act(async () => option.click());
+    expect(taskModelEnabled(7)).toBe(false);
+  });
 
   const findButton = (text, scope = container) => [...scope.querySelectorAll('button')]
     .find((button) => button.textContent === text);

@@ -1358,7 +1358,7 @@ describe('ChatListView sidebar sections', () => {
     groupName.mockClear();
     await act(async () => Simulate.click(container.querySelector('[aria-label="置顶任务 Earlier task"]')));
     await mount({ activeTopic: 'grp_77' });
-    const first = container.querySelector('.cc-history-item');
+    const first = container.querySelector('.v3-chat-list > .cc-history-item');
     expect(first.getAttribute('data-history-topic')).toBe('grp_77');
     expect(first.querySelector('[aria-current="page"]')).toBeTruthy();
     expect(first.querySelector('[aria-label="取消置顶任务 Earlier task"]')).toBeTruthy();
@@ -1799,7 +1799,10 @@ describe('ChatListView sidebar sections', () => {
       })),
     });
     await mount({ tide: true });
-    await act(async () => Simulate.click(container.querySelector('.tide-organize')));
+    await act(async () => {
+      Simulate.click(container.querySelector('.tide-organize'));
+      await vi.dynamicImportSettled();
+    });
     expect(window.confirm).toHaveBeenCalled();
     expect(api.assignProjectTopic).toHaveBeenCalledTimes(1);
     expect(api.assignProjectTopic).toHaveBeenCalledWith(12, 'p2p_7_42');
@@ -2195,6 +2198,11 @@ describe('ChatListView sidebar sections', () => {
     expect(task.querySelector('.cc-task-row-status.running')).toBeTruthy();
     expect(wsHandler).toBeTypeOf('function');
 
+    const actions = container.querySelector('.cc-history-section-actions');
+    expect(actions.lastElementChild.matches('.cc-live-task-trigger')).toBe(true);
+    expect(actions.querySelector('[aria-label="新建任务"]')).toBeNull();
+    expect(container.querySelector('.cc-sidebar-new-task-entry')).toBeTruthy();
+
     vi.useFakeTimers();
     await act(async () => {
       wsHandler({
@@ -2209,6 +2217,8 @@ describe('ChatListView sidebar sections', () => {
     });
 
     expect(task.querySelector('.cc-task-row-status.running')).toBeFalsy();
+    expect(actions.querySelector('.cc-live-task-trigger')).toBeNull();
+    expect(actions.querySelector('.cc-history-select-trigger')).toBeTruthy();
     expect(task.querySelector('.cc-task-confirmed')).toBeTruthy();
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(task.querySelector('.cc-task-confirmed')).toBeNull();

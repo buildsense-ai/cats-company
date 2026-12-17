@@ -59,10 +59,29 @@ it('retains the main click while supporting keyboard access and Escape in recent
 });
 
 const entry = (id, state, expires) => ({ chat: { id, name: '任务' + id }, status: { state }, expires });
+it('pulses only the executing count and keeps the open progress list accessible when work ends', () => {
+  render(<RunningTasks items={[entry(1, 'running'), entry(2, 'waiting'), entry(3, 'running')]} />);
+  const trigger = button('执行中 2，等待中 1');
+  expect(trigger.textContent).toBe('执行中2');
+  expect(trigger.querySelector('svg')).toBeNull();
+  expect(trigger.querySelector('.cc-live-task-count').dataset.state).toBe('running');
+  click(trigger);
+
+  render(<RunningTasks items={[entry(1, 'completed'), entry(2, 'waiting'), entry(3, 'completed')]} />);
+  expect(trigger.textContent).toBe('等待中1');
+  expect(trigger.querySelector('.cc-live-task-count').dataset.state).toBe('waiting');
+
+  render(<RunningTasks items={[entry(2, 'completed')]} />);
+  expect(trigger.textContent).toBe('任务进度');
+  expect(trigger.querySelector('.cc-live-task-count')).toBeNull();
+  click(trigger);
+  expect(container.querySelector('.cc-live-task-trigger')).toBeNull();
+});
+
 it('retains the target under the pointer when it finishes and appends new work', () => {
   const select = vi.fn();
   render(<RunningTasks items={[entry(1, 'running'), entry(2, 'waiting')]} onSelect={select} />);
-  click(button('进行中的任务 2'));
+  click(button('执行中 1，等待中 1'));
   render(<RunningTasks items={[entry(3, 'running'), entry(2, 'waiting'), entry(1, 'completed')]} onSelect={select} />);
   const rows = button('任务进度').querySelectorAll('button');
   expect([...rows].map(r => r.textContent)).toEqual(['任务1已完成', '任务2等待中', '任务3执行中']);
@@ -74,7 +93,7 @@ it('retains the target under the pointer when it finishes and appends new work',
 it('removes the last expired task without requiring another websocket message', () => {
   vi.useFakeTimers();
   render(<RunningTasks items={[entry(1, 'running', Date.now() + 600)]} />);
-  expect(button('进行中的任务 1')).toBeTruthy();
+  expect(button('执行中 1')).toBeTruthy();
   act(() => { vi.advanceTimersByTime(700); });
   expect(container.textContent).toBe('');
 });

@@ -13652,3 +13652,8 @@ html[data-theme="liquid"] .v3-message .v3-attachment-icon {
   color: var(--cc-muted);
   font-size: 13px;
 }
+
+.oc-theme-preview-tide {
+  background: linear-gradient(140deg, #c5dcdd, #fffbef 58%, #eed4b0);
+  color: #604b32;
+}

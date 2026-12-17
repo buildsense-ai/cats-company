@@ -1,5 +1,5 @@
 import UserReferralsPanel from './user-referrals-panel';
-import { TidePass, TideInvite } from './tide-objects';
+import { TidePass, TideInvite } from './tide-lazy';
 import { enterpriseContactUrl } from './plans/enterprise-contact';
 import { openWithoutSavedAccounts } from '../utils/account-sessions';
 import React, { useEffect, useMemo, useRef, useState } from 'react';

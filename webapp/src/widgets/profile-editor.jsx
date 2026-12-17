@@ -1,5 +1,6 @@
-import { JournalFields, readJournal, journalKey, saveJournal, siteURL } from './tide-journal';
-import { AndroidPass, TideDevices } from './tide-objects';
+import { taskModelEnabled, setTaskModel } from '../utils/tide-model-policy';
+import { readJournal, journalKey, saveJournal, siteURL } from '../utils/tide-journal';
+import { JournalFields, AndroidPass, TideDevices } from './tide-lazy';
 import React, { useEffect, useRef, useState } from 'react';
 import { saveDraft, useSessionOperations } from '../utils/session-operations';
 import { api } from '../api';
@@ -84,7 +85,7 @@ export default function ProfileEditor({
   const draftKey = 'profile-draft:' + (user?.uid || user?.id);
   const draft = useSessionOperations().get(draftKey);
   const [pictureBusy, setPictureBusy] = useState(false);
-  const [journal, changeJournal] = useState(() => draft?.journal || readJournal(journalKey(user)));
+  const [journal, changeJournal] = useState(() => draft?.journal || readJournal(theme === 'tide' ? journalKey(user) : null));
   const [displayName, setDisplayName] = useState(draft?.displayName ?? user?.display_name ?? '');
   const [avatarUrl, setAvatarUrl] = useState(draft?.avatarUrl ?? user?.avatar_url ?? '');
   const [uploading, setUploading] = useState(false);
@@ -543,6 +544,17 @@ export default function ProfileEditor({
                   );
                 })}
               </div>
+              {tide && <label className="q-model-option" key={user.uid}>
+                <input type="checkbox" defaultChecked={taskModelEnabled(user.uid)} onChange={event => {
+                  if (!setTaskModel(user.uid, event.target.checked)) {
+                    event.target.checked = !event.target.checked;
+                    setError('无法保存模型偏好，请检查浏览器存储设置。');
+                  }
+                }}/>
+                <span>使用模型命名和整理任务
+                  <small>仅本机当前账号生效。新任务命名和点击整理时会发送对话片段，可能消耗模型额度，并与助手试答共用限流。关闭后使用本地规则。</small>
+                </span>
+              </label>}
               {showLiquidUnlock && !liquidThemeAccess.unlocked && (
                 <form className="oc-liquid-unlock" onSubmit={handleLiquidUnlock}>
                   <div className="oc-liquid-unlock-heading">

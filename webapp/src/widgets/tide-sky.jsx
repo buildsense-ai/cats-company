@@ -18,19 +18,7 @@ const scenes = {
   quiet: ['留白', Waves],
 };
 
-export function useTideScene(enabled) {
-  const [scene, setScene] = useState(() => {
-    const saved = readStorageValue('catsco_tide_scene');
-    return Object.hasOwn(scenes, saved) ? saved : 'sun';
-  });
-  useLayoutEffect(() => {
-    if (!enabled) return;
-    document.documentElement.dataset.tide = scene;
-    writeStorageValue('catsco_tide_scene', scene);
-    return () => { delete document.documentElement.dataset.tide; };
-  }, [enabled, scene]);
-  return [scene, setScene];
-}
+export { useTideScene } from '../utils/tide-scene';
 
 const ids = Object.keys(scenes);
 const savedNumber = (key, min, max, fallback) => {

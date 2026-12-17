@@ -10,6 +10,8 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -152,6 +154,11 @@ func (h *ECSRentalHandler) prepareJobStep(ctx context.Context, s store.ECSJobSto
 	}
 	j.NextAt = now.Add(6 * time.Second)
 	if failure != "" {
+		// Losing the machine between collection attempts must not erase
+		// automatic output that the previous manifest could not verify.
+		if d.State == "collecting" && d.pendingResults().OutputDir {
+			d.Pending.OutputDir = true
+		}
 		d.State, d.Problem = "failed", "resource_unavailable"
 	} else {
 		budget := 150 * time.Second
@@ -224,6 +231,34 @@ func minJobDeadline(a, b time.Time) time.Time {
 	return b
 }
 
+func jobManifestID(f jobRemoteFile) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(f.Path+"\x00"+f.SHA256)))
+}
+
+// Register the entire manifest before the first transfer can fail. A new
+// scan may omit files or return different contents for the same path.
+func (d *ecsJobDoc) trackManifest(files []jobRemoteFile, seen map[string]bool) {
+	if d.Unsaved == nil {
+		d.Unsaved = make(map[string]string)
+	}
+	for _, f := range files {
+		id := jobManifestID(f)
+		if seen[id] {
+			continue
+		}
+		p := f.Path
+		if !slices.Contains(d.Args.Files, p) && !slices.ContainsFunc(d.Args.Dirs, func(dir string) bool { return strings.HasPrefix(p, dir+"/") }) {
+			// The manifest always includes the automatic directory. Once
+			// a new output is identified its ID guards the retry instead.
+			p = ""
+			d.Pending.OutputDir = false
+		}
+		if _, known := d.Unsaved[id]; !known {
+			d.Unsaved[id] = p
+		}
+	}
+}
+
 func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTarget, uid int64, now, due time.Time) error {
 	run := func(script string) (string, error) {
 		if err := ctx.Err(); err != nil {
@@ -245,6 +280,9 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 			return "", errors.New("remote command unavailable")
 		}
 		return res.Stdout, nil
+	}
+	if d.State == "collecting" && d.Problem == "artifacts_incomplete" && len(d.Unsaved) == 0 && len(d.Args.Files)+len(d.Args.Dirs) == 0 {
+		d.Pending.OutputDir = true
 	}
 	d.Problem = ""
 	if d.State == "queued" {
@@ -322,8 +360,9 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		used += a.Size
 		seen[a.ID] = true
 	}
+	d.trackManifest(files, seen)
 	for _, f := range files {
-		id := fmt.Sprintf("%x", sha256.Sum256([]byte(f.Path+"\x00"+f.SHA256)))
+		id := jobManifestID(f)
 		if seen[id] {
 			continue
 		}
@@ -337,9 +376,12 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		h.metrics.record("archive_saved", f.Size)
 		d.Artifacts = append(d.Artifacts, jobArtifact{ID: id, Size: f.Size, SHA: f.SHA256, Path: f.Path})
 		seen[id] = true
+		delete(d.Unsaved, id)
 		used += f.Size
 	}
 	switch {
+	case !d.pendingResults().Empty():
+		d.State, d.Problem = "failed", "results_pending"
 	case d.TimedOut:
 		d.State = "timeout"
 	case d.Exit != nil && *d.Exit == 0:

@@ -1,4 +1,4 @@
-import { modelProjects, suggestProject } from '../utils/tide-tasks';
+import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
 import { useSessionOperations } from '../utils/session-operations';
 import { reviewAgentFriend, reviewKey } from '../utils/agent-friend-review';
 import React, { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
@@ -194,6 +194,10 @@ function saveDismissedTaskStatuses(uid, next) {
   } catch (error) {
     console.warn('Failed to save dismissed task statuses:', error);
   }
+}
+
+function HistoryRows({ tide, children }) {
+  return tide ? <div className="q-recent-scroll">{children}</div> : children;
 }
 
 function SidebarSectionHeader({
@@ -1720,7 +1724,7 @@ function AccountChatList({
     ...mergedGroups.filter(isHistoryTask),
   ]), [visibleRecentChats, mergedGroups]);
   useEffect(() => {
-    if (conversationsLoaded && !conversationsError) {
+    if (onCompletedCount && conversationsLoaded && !conversationsError) {
       onCompletedCount?.(selectableTaskChats.filter(chat => chat.taskStatus?.state === 'completed').length);
     }
   }, [selectableTaskChats, conversationsLoaded, conversationsError, onCompletedCount]);
@@ -2842,9 +2846,14 @@ function AccountChatList({
     setOrganizing(true);
     try {
       await suggestMoves();
+    } catch {
+      feedback.notify({tone:'warning', message:'任务整理暂时不可用，请稍后重试。'});
     } finally { setOrganizing(false); }
   };
   const suggestMoves = async () => {
+    const revision = getAuthRevision();
+    const { modelProjects, suggestProject } = await import('../utils/tide-tasks');
+    if (revision !== getAuthRevision()) return;
     const examples = new Map();
     for (const task of selectableTaskChats) {
       const id = Number(projectIdFor(task));
@@ -2856,7 +2865,6 @@ function AccountChatList({
       feedback.notify({message:'请先创建项目，并确保有待整理的任务。'});
       return;
     }
-    const revision = getAuthRevision();
     for (let i = 0; i < tasks.length; i += 4) {
       if (revision !== getAuthRevision()) return;
       await Promise.all(tasks.slice(i, i+4).map(async chat => {
@@ -2869,21 +2877,28 @@ function AccountChatList({
       }));
     }
     if (revision !== getAuthRevision()) return;
+    const ownerAgent = taskModelEnabled(user.uid) && agents.find(ownedTaskAgent);
     let matches;
     let fallback = false;
-    try {
-      matches = await modelProjects(api, agents[0], projects, examples, rows, () => revision === getAuthRevision());
-    } catch {
-      fallback = true;
-      matches = rows.map(({chat,messages}) => ({chat,project:suggestProject(chat,projects,messages,examples)})).filter(row=>row.project);
+    if (ownerAgent) {
+      try {
+        matches = await modelProjects(api, ownerAgent, projects, examples, rows,
+          () => revision === getAuthRevision() && taskModelEnabled(user.uid));
+      } catch {
+        fallback = true;
+      }
     }
     if (revision !== getAuthRevision()) return;
+    const local = !matches;
+    if (local) {
+      matches = rows.map(({chat,messages}) => ({chat,project:suggestProject(chat,projects,messages,examples)})).filter(row=>row.project);
+    }
     if (!matches.length) {
       feedback.notify({ message: (fallback ? '模型不可用，已改用本地匹配。' : '') + '最近的对话暂时没有明确归属，可以多选后拖入项目。' });
       return;
     }
     const confirmed = await feedback.confirm({
-      title: fallback ? '模型不可用，按本地匹配结果移动？' : '按模型建议整理这些任务？',
+      title: local ? '按本地匹配结果移动？' : '按模型建议整理这些任务？',
       message: matches.map(({ chat, project }) => chat.name + ' → ' + project.name).join('\n'),
       confirmLabel: '确认移动',
     });
@@ -2930,6 +2945,7 @@ function AccountChatList({
   };
 
   const historyTaskSelectionRowProps = (chat, selected) => {
+    if (!tide && !historySelectionMode) return {};
     const draggable = tide && !compact && !projectActionTopicId && !editingHistoryTopicId
       && !batchAction && (!historySelectionMode || selected);
     const dragProps = draggable ? {
@@ -3714,7 +3730,6 @@ function AccountChatList({
           onToggle={() => toggleCollapsed('conversations')}
           action={(
             <div className="cc-history-section-actions">
-              {!historySelectionMode && <RunningTasks items={taskActivity} onSelect={selectConversation} />}
               <button
                 type="button"
                 className="cc-section-add cc-history-select-trigger"
@@ -3727,11 +3742,7 @@ function AccountChatList({
                 {historySelectionMode ? <Check size={15} strokeWidth={2.4} /> : <ListChecks size={15} />}
               </button>
               {tide && !historySelectionMode && <button type="button" className="cc-section-add" onClick={onOpenSearch} title="搜索任务" aria-label="搜索任务"><Search size={16}/></button>}
-              {!tide && !historySelectionMode && (
-                <button type="button" className="cc-section-add" onClick={() => openNewTaskDialog()} title="新建任务" aria-label="新建任务">
-                  <Plus size={15} />
-                </button>
-              )}
+              {!historySelectionMode && <RunningTasks items={taskActivity} onSelect={selectConversation} />}
             </div>
           )}
         />
@@ -3740,8 +3751,7 @@ function AccountChatList({
             : conversationsError ? <div className="cc-sidebar-empty cc-conversation-empty cc-conversation-load-error" role="alert"><span>历史任务加载失败</span><button type="button" onClick={refreshConversations}>重试</button></div>
               : <div className="cc-sidebar-empty cc-conversation-empty">选择一个 Agent 开始新任务</div>
         ) : (
-          <>
-            <div className={tide ? "q-recent-scroll" : undefined} style={tide ? undefined : {display:"contents"}}>
+          <HistoryRows tide={tide}>
             {conversationChats.map(renderConversationRow)}
             {hiddenConversationCount > 0 && (
               <button
@@ -3753,8 +3763,7 @@ function AccountChatList({
                 显示更多任务（还有 {hiddenConversationCount} 个）
               </button>
             )}
-            </div>
-          </>
+          </HistoryRows>
         ))}
 
         {!tide && <>
@@ -4009,7 +4018,7 @@ function AccountChatList({
           })
         ))}
 
-        {tide && !historySelectionMode && <button className="tide-organize" type="button" disabled={organizing} title="用账号模型分析最近 30 项任务的消息片段，可能消耗模型额度，确认后才移动" onClick={organizeTideTasks}>
+        {tide && !historySelectionMode && <button className="tide-organize" type="button" disabled={organizing} title="整理最近 30 项任务，确认后才移动。仅在设置中开启模型时可能消耗额度。" onClick={organizeTideTasks}>
           <WandSparkles size={16}/>{organizing ? '正在阅读近期对话…' : '自动整理对话为项目'}
         </button>}
         </div>

@@ -1,3 +1,4 @@
+import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import CommandPalette, { commandMatchesDraft } from './command-palette';
@@ -1047,7 +1048,7 @@ export default function EmptyTaskComposer({
       }
 
       await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId: sent?.seq_id || sent?.id,
-        ...(tide ? { titleSource: [text, ...attachments.map(file => file.name)].filter(Boolean).join(' ') } : {}) });
+        ...(tide && ownedTaskAgent(agent) && taskModelEnabled(userId) ? { titleSource: [text, ...attachments.map(file => file.name)].filter(Boolean).join(' ') } : {}) });
       window.dispatchEvent(new Event('cc:data-changed'));
     } catch (error) {
       if (taskCreated && !messageSent) window.dispatchEvent(new Event('cc:data-changed'));
