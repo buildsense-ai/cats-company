@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -51,14 +52,30 @@ output = os.path.join(root, 'output')
 work = os.path.join(root, 'work')
 `
 
+// A Linux abstract datagram socket lives only as long as the supervisor.
+// Scope it to the locked job directory, without exposing the job key. The
+// receiver checks kernel credentials since abstract sockets have no file ACL.
+const jobRemoteTerm = `
+import socket, struct, time
+term = struct.Struct('!qqq')  # revision, server due (ns), remote send time (ns)
+def term_address(lock):
+    st = os.fstat(lock)
+    return '\0cats-job-%d-%d-%d' % (os.getuid(), st.st_dev, st.st_ino)
+`
+
 func jobLaunchScript(key, command string, seconds int) string {
-	if !jobRemoteKey.MatchString(key) || seconds <= 0 || strings.TrimSpace(command) == "" ||
+	return jobLaunchTermScript(key, command, time.Duration(seconds)*time.Second, seconds, 0, time.Unix(0, 0))
+}
+
+func jobLaunchTermScript(key, command string, budget time.Duration, timeout int, revision int64, due time.Time) string {
+	if !jobRemoteKey.MatchString(key) || budget <= 0 || strings.TrimSpace(command) == "" ||
 		!utf8.ValidString(command) || strings.ContainsRune(command, 0) {
 		return "exit 2"
 	}
-	return jobRemoteScript(jobRemoteRoot+`
-import selectors, signal, subprocess, tempfile, time
-_, command, seconds, limit = args
+	return jobRemoteScript(jobRemoteRoot+jobRemoteTerm+`
+import selectors, signal, subprocess, tempfile
+_, command, budget, timeout, revision, due, limit = args
+initial = time.monotonic_ns() + budget
 for directory in (os.path.dirname(root), root):
     try:
         os.mkdir(directory, 0o700)
@@ -82,6 +99,10 @@ try:
 except FileExistsError:
     sys.exit(0)
 
+control = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+control.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+control.bind(term_address(lock))
+
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
 if os.fork():
     sys.exit(0)
@@ -97,17 +118,39 @@ def publish(state, code):
                            *map(base64.b64encode, tails)]) + b'\n')
     os.replace(f.name, root + '/status')
 
-def supervise(p):
-    deadline = time.monotonic() + seconds
+def supervise(p, current):
+    # Translate changes against one fixed launch anchor. Neither a skewed
+    # host clock nor repeated/delayed probes can restart either timer.
+    cap = time.monotonic_ns() + timeout * 10**9 if timeout else None
+    deadline = min(initial, cap) if cap else initial
     snapshot = 0
+    uid = os.getuid()
+    creds = struct.Struct('iII')  # pid, uid, gid
     with selectors.DefaultSelector() as sel:
+        sel.register(control, selectors.EVENT_READ, None)
         for i, pipe in enumerate((p.stdout, p.stderr)):
             sel.register(pipe, selectors.EVENT_READ, i)
-        while sel.get_map():
-            now = time.monotonic()
+        while True:
+            # Even with both output pipes closed we must service term changes.
+            if len(sel.get_map()) == 1 and p.poll() is not None:
+                break
+            now = time.monotonic_ns()
             if now >= deadline:
-                raise subprocess.TimeoutExpired('job', seconds)
-            for key, _ in sel.select(min(0.25, deadline - now)):
+                return ('timeout', 124)  # finally kills the group before publishing
+            for key, _ in sel.select(min(0.25, (deadline - now) / 1e9)):
+                if key.data is None:
+                    data, ancillary, flags, _ = control.recvmsg(term.size, socket.CMSG_SPACE(creds.size))
+                    if flags or len(data) != term.size or not any(
+                            level == socket.SOL_SOCKET and kind == socket.SCM_CREDENTIALS and
+                            creds.unpack(raw)[1] == uid for level, kind, raw in ancillary):
+                        continue
+                    rev, new_due, sent = term.unpack(data)
+                    if rev > current and sent < deadline:
+                        current = rev
+                        deadline = initial + (new_due - due)
+                        if cap:
+                            deadline = min(deadline, cap)
+                    continue
                 block = os.read(key.fd, 65536)
                 if not block:
                     sel.unregister(key.fd)
@@ -115,8 +158,8 @@ def supervise(p):
                     tails[key.data] = (tails[key.data] + block)[-limit:]
             if now >= snapshot:
                 publish('running', -1)
-                snapshot = now + 0.5
-    code = p.wait(timeout=max(0, deadline - time.monotonic()))
+                snapshot = now + 500_000_000
+    code = p.returncode
     return ('completed' if code == 0 else 'failed', code if code >= 0 else 128 - code)
 
 p = None
@@ -127,9 +170,7 @@ try:
     p = subprocess.Popen(['/bin/bash', '-c', '--', command], cwd=work,
         env=dict(os.environ, CATS_WORKDIR=work, CATS_OUTPUT_DIR=output),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    result = supervise(p)
-except subprocess.TimeoutExpired:
-    result = ('timeout', 124)
+    result = supervise(p, revision)
 finally:
     # Don't reap the group leader until the pipes close or the group is killed.
     if p is not None and p.returncode is None:
@@ -139,14 +180,22 @@ finally:
             pass
         p.wait()
     publish(*result)
-`, key, command, seconds, jobRemoteTailBytes)
+`, key, command, budget.Nanoseconds(), timeout, revision, due.UnixNano(), jobRemoteTailBytes)
 }
 
 func jobProbeScript(key string) string {
+	return jobTermProbeScript(key, 0, time.Time{})
+}
+
+func jobTermProbeScript(key string, revision int64, due time.Time) string {
 	if !jobRemoteKey.MatchString(key) {
 		return "exit 2"
 	}
-	return jobRemoteScript(jobRemoteRoot+`
+	// Revision zero is the initial term and cannot update any supervisor.
+	if revision == 0 {
+		due = time.Unix(0, 0)
+	}
+	return jobRemoteScript(jobRemoteRoot+jobRemoteTerm+`
 try:
     lock = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
     os.lstat('claimed', dir_fd=lock)
@@ -158,6 +207,13 @@ try:
     active = False
 except BlockingIOError:
     active = True
+if active and args[2] > 0:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
+        control.setblocking(False)
+        try:
+            control.sendto(term.pack(args[2], args[3], time.monotonic_ns()), term_address(lock))
+        except ConnectionRefusedError:
+            pass  # Pre-upgrade supervisor, or it finished during this probe.
 try:
     fd = os.open('status', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=lock)
 except FileNotFoundError:
@@ -171,7 +227,7 @@ if len(reply) > args[1]:
 if not active and reply.startswith(b'running '):
     reply = b'lost -1  \n'
 sys.stdout.buffer.write(reply)
-`, key, jobRemoteReplyMax)
+`, key, jobRemoteReplyMax, revision, due.UnixNano())
 }
 
 // Wire format: state exit base64(stdout) base64(stderr) LF. Empty tails

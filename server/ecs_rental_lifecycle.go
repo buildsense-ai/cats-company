@@ -217,7 +217,7 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 			if !m.Reminded && m.DueAt.Before(deadline) {
 				deadline = m.DueAt
 			}
-			if !m.EarlyReminded && !m.RemindAt.IsZero() && m.RemindAt.Before(deadline) {
+			if !m.Reminded && !m.EarlyReminded && !m.RemindAt.IsZero() && m.RemindAt.Before(deadline) {
 				deadline = m.RemindAt
 			}
 			if due.IsZero() || deadline.Before(due) {
@@ -289,15 +289,15 @@ func applyRentalDeadlines(rental store.ECSRental, doc *ecsRentalDocument, now, c
 	for i := range doc.Machines {
 		m := &doc.Machines[i]
 		stop := doc.Abort || rental.ReleaseMask&(1<<i) != 0 || !m.Delivered && !now.Before(cutoff)
-		if m.State == "ready" && !m.EarlyReminded && !m.RemindAt.IsZero() && !now.Before(m.RemindAt) && !stop {
+		if m.State == "ready" && !m.EarlyReminded && !m.RemindAt.IsZero() && !now.Before(m.RemindAt) && now.Before(m.DueAt) && !stop {
 			m.EarlyReminded = true
 			message := fmt.Sprintf("第 %d 台云主机将在 %s 到期，最晚 %s 回收。请先保存结果，需要继续使用请安排续期或重新报价，避免被打断。", i+1, m.DueAt.Format(time.RFC3339), m.HardDeadline.Format(time.RFC3339))
-			*receipts = append(*receipts, rentalReceipt(rental, "expiring_soon", &i, now, message))
+			*receipts = append(*receipts, rentalTermReceipt(rental, "expiring_soon", &i, m.TermRevision, now, message))
 		}
 		if m.State == "ready" && !m.Reminded && !now.Before(m.DueAt) && !stop {
 			m.Reminded = true
 			message := fmt.Sprintf("第 %d 台云主机已到预计用完时间，最晚于 %s 回收。", i+1, m.HardDeadline.Format(time.RFC3339))
-			*receipts = append(*receipts, rentalReceipt(rental, "expiring", &i, now, message))
+			*receipts = append(*receipts, rentalTermReceipt(rental, "expiring", &i, m.TermRevision, now, message))
 		}
 		if !stop && (m.State != "ready" || now.Before(m.HardDeadline)) {
 			continue
@@ -428,7 +428,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 		if !h.observeRentalTraffic(ctx, m, now) {
 			return
 		}
-		if m.LastTrafficBytes >= m.Spec.EgressBudgetGB*1_000_000_000 {
+		if m.trafficBudgetReached() {
 			m.State, m.NextCheck, m.Ciphertext = "releasing", now, ""
 			m.Problem = "供应商监控显示出向流量达到预估预算，开始回收。"
 		}
@@ -510,8 +510,8 @@ func (m *ecsRentalMachine) estimatedSettlementUnits() int64 {
 		return 0
 	}
 	units := estimatedRentalUnits(int64(m.ReleasedAt.Sub(from)/time.Second), m.Price.HourlyUnits, 3600)
-	if m.LastTrafficBytes > 0 && m.Price.TrafficUnitsPerGB > 0 {
-		units = min(units+estimatedRentalUnits(m.LastTrafficBytes, m.Price.TrafficUnitsPerGB, 1_000_000_000), maxComputeJSONInteger)
+	if bytes := m.billableTrafficBytes(); bytes > 0 && m.Price.TrafficUnitsPerGB > 0 {
+		units = min(units+estimatedRentalUnits(bytes, m.Price.TrafficUnitsPerGB, 1_000_000_000), maxComputeJSONInteger)
 	}
 	return units
 }
@@ -617,14 +617,7 @@ func (h *ECSRentalHandler) observeRentalTraffic(ctx context.Context, m *ecsRenta
 		return false
 	}
 	usage, err := h.cloudFor(m.Provider).Traffic(ctx, m.Cloud, m.ReadyAt, now)
-	if err != nil || usage.Through.IsZero() {
-		return false
-	}
-	// The first verified sample replaces any estimate from the old IP-only window.
-	if !m.TrafficVerified || (usage.Bytes >= m.LastTrafficBytes && !usage.Through.Before(m.TrafficThrough)) {
-		m.LastTrafficBytes, m.TrafficThrough, m.TrafficVerified = usage.Bytes, usage.Through, true
-	}
-	return true
+	return m.recordTraffic(usage, err, now)
 }
 
 func (h *ECSRentalHandler) releaseRentalMachine(ctx context.Context, m *ecsRentalMachine) bool {
@@ -741,9 +734,16 @@ func deliverRentalMachine(rental store.ECSRental, doc *ecsRentalDocument, index 
 }
 
 func rentalReceipt(r store.ECSRental, event string, index *int, now time.Time, message string) store.ComputeTaskReceipt {
+	return rentalTermReceipt(r, event, index, 0, now, message)
+}
+
+func rentalTermReceipt(r store.ECSRental, event string, index *int, revision int64, now time.Time, message string) store.ComputeTaskReceipt {
 	id := "ecr_" + strings.TrimPrefix(r.ID, "ecs_") + "_" + event
 	if index != nil {
 		id += fmt.Sprintf("_%d", *index)
+	}
+	if revision > 0 {
+		id += fmt.Sprintf("_r%d", revision)
 	}
 	progress, _ := json.Marshal(store.ComputeTaskProgress{Output: message})
 	msg := MsgComputeTaskReceipt{

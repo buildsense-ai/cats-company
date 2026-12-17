@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/openchat/openchat/server/store"
@@ -27,12 +28,36 @@ const jobManifestTimeout = 10 * time.Minute
 func (h *ECSRentalHandler) runJobWorker(ctx context.Context, s store.ECSJobStore) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
+	// Keep one collection slot per worker, but never let long transfers
+	// occupy all the polling loops: probes also deliver rental changes.
+	collection := make(chan struct{}, 1)
+	var pending sync.WaitGroup
+	defer pending.Wait()
 	for ctx.Err() == nil {
 		claim, cancel := context.WithTimeout(ctx, jobLeaseIOTimeout)
 		j, err := s.ClaimECSJob(claim, jobClaimLease)
 		cancel()
 		if err == nil && j != nil {
-			err = h.stepJob(ctx, s, *j, time.Now().UTC())
+			var phase struct{ State string }
+			if json.Unmarshal(j.Document, &phase) == nil && phase.State == "collecting" {
+				select {
+				case collection <- struct{}{}:
+					pending.Go(func() {
+						defer func() { <-collection }()
+						if err := h.stepJob(ctx, s, *j, time.Now().UTC()); err != nil && ctx.Err() == nil {
+							log.Print("ECS job checkpoint unavailable")
+						}
+					})
+				default:
+					// Release the live claim without spending a collection attempt.
+					j.NextAt = time.Now().UTC().Add(3 * time.Second)
+					save, finish := context.WithTimeout(ctx, jobLeaseIOTimeout)
+					err = s.SaveECSJob(save, *j, nil)
+					finish()
+				}
+			} else {
+				err = h.stepJob(ctx, s, *j, time.Now().UTC())
+			}
 			if err == nil {
 				continue
 			}
@@ -51,6 +76,7 @@ func (h *ECSRentalHandler) runJobWorker(ctx context.Context, s store.ECSJobStore
 type jobTarget struct {
 	host, password, fingerprint string
 	internalZOS                 bool
+	termRevision                int64
 }
 
 type jobFileStream func(context.Context, jobTarget, string, io.Writer) error
@@ -144,8 +170,9 @@ func (h *ECSRentalHandler) prepareJobStep(ctx context.Context, s store.ECSJobSto
 				return nil, err
 			}
 		}
-		target := jobTarget{host: host, password: secret.Password, fingerprint: m.HostKey, internalZOS: h.internalZOS(m)}
-		err = h.advanceJob(step, &d, target, j.UID, now, m.DueAt)
+		target := jobTarget{host: host, password: secret.Password, fingerprint: m.HostKey,
+			internalZOS: h.internalZOS(m), termRevision: m.TermRevision}
+		err = h.advanceJob(step, &d, target, j.UID, time.Now().UTC(), m.DueAt)
 		if err != nil {
 			d.Failures++
 			d.Problem = "remote_unavailable"
@@ -221,11 +248,10 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 	}
 	d.Problem = ""
 	if d.State == "queued" {
-		seconds := int(due.Sub(now)/time.Second) - 30
-		if d.Timeout > 0 {
-			seconds = min(seconds, d.Timeout)
-		}
-		if seconds < 1 {
+		// Only the rental budget is renewable. Keep the user's original
+		// timeout even when the initial rental would end sooner.
+		budget := due.Add(-30 * time.Second).Sub(now)
+		if budget < time.Second {
 			d.State, d.Problem = "failed", "insufficient_time"
 			return nil
 		}
@@ -237,12 +263,12 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		// The launch script uses an atomic directory keyed by the persisted job key.
 		// After uncertain acceptance only probe; never run the user's command twice.
 		d.State = "starting"
-		_, err = run(jobLaunchScript(d.Key, string(command), seconds))
+		_, err = run(jobLaunchTermScript(d.Key, string(command), budget, d.Timeout, t.termRevision, due))
 		d.Command = ""
 		return err
 	}
 	if d.State != "collecting" {
-		raw, err := run(jobProbeScript(d.Key))
+		raw, err := run(jobTermProbeScript(d.Key, t.termRevision, due))
 		if err != nil {
 			return err
 		}

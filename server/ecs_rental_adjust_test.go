@@ -12,6 +12,32 @@ import (
 	"github.com/openchat/openchat/server/store"
 )
 
+func TestECSRentalTermReminderIdentity(t *testing.T) {
+	now := time.Now().UTC()
+	r := store.ECSRental{ID: "ecs_sample", State: store.ECSRentalActive}
+	var receipts []store.ComputeTaskReceipt
+	for rev := int64(0); rev <= 2; rev++ {
+		doc := ecsRentalDocument{Machines: []ecsRentalMachine{{State: "ready", Delivered: true, TermRevision: rev,
+			RemindAt: now, DueAt: now.Add(time.Minute), HardDeadline: now.Add(2 * time.Minute)}}}
+		if rev < 2 {
+			applyRentalDeadlines(r, &doc, now, now, &receipts)
+			applyRentalDeadlines(r, &doc, now, now, &receipts)
+		}
+		applyRentalDeadlines(r, &doc, now.Add(time.Minute), now, &receipts)
+	}
+	want := []string{"expiring_soon_0", "expiring_0", "expiring_soon_0_r1", "expiring_0_r1", "expiring_0_r2"}
+	if len(receipts) != len(want) {
+		t.Fatalf("got %d reminders", len(receipts))
+	}
+	for i, suffix := range want {
+		var msg MsgComputeTaskReceipt
+		got := receipts[i]
+		if json.Unmarshal(got.Payload, &msg) != nil || got.ReceiptID != "ecr_sample_"+suffix || msg.ReceiptID != got.ReceiptID || msg.Event != got.Status {
+			t.Fatalf("unexpected reminder %s", got.Payload)
+		}
+	}
+}
+
 type ecsAdjustStore struct {
 	store.ECSRentalStore
 	calls int
@@ -21,7 +47,7 @@ type ecsAdjustStore struct {
 	err   error
 }
 
-func (s *ecsAdjustStore) AdjustECSRental(_ context.Context, _ int64, _ string, index, delta int, units int64, now time.Time) (*store.ECSRental, error) {
+func (s *ecsAdjustStore) AdjustECSRental(_ context.Context, _ int64, _ string, index, delta int, units int64, now time.Time, revision int64) (*store.ECSRental, error) {
 	s.calls++
 	s.index, s.delta, s.units = index, delta, units
 	if s.err != nil {

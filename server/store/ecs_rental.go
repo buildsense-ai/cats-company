@@ -42,10 +42,9 @@ type ECSRentalStore interface {
 	GetECSRental(ctx context.Context, uid int64, id string) (*ECSRental, error)
 	ConfirmECSRental(ctx context.Context, uid int64, id string, maxUnits int64, now time.Time) (*ECSRental, error)
 	RequestECSRentalRelease(ctx context.Context, uid int64, id string, index *int, now time.Time) (*ECSRental, error)
-	// AdjustECSRental extends or shortens one machine's approved term. A
-	// positive deltaSeconds reserves deltaUnits more credits; a negative one
-	// releases -deltaUnits and moves the deadlines earlier.
-	AdjustECSRental(ctx context.Context, uid int64, id string, index int, deltaSeconds int, deltaUnits int64, now time.Time) (*ECSRental, error)
+	// AdjustECSRental changes the approved term only at the observed machine revision.
+	// Extensions reserve deltaUnits. Unused credits return at settlement, including after shortening.
+	AdjustECSRental(ctx context.Context, uid int64, id string, index int, deltaSeconds int, deltaUnits int64, now time.Time, revision int64) (*ECSRental, error)
 	ClaimECSRental(ctx context.Context, now time.Time, lease time.Duration) (*ECSRental, error)
 	// SaveECSRentalCreateIntent records one prepared machine's create intent while retaining the claim.
 	SaveECSRentalCreateIntent(ctx context.Context, r ECSRental, index int, machine json.RawMessage) error
