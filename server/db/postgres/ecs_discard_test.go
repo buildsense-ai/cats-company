@@ -39,16 +39,28 @@ func TestPostgresECSJobDiscard(t *testing.T) {
  ('discard','lost',1,'{"State":"failed","Problem":"process_lost","Args":{"result_files":["/out"]}}'),
  ('discard','exhausted',1,'{"State":"failed","Collections":4,"Exit":0,"Args":{"result_files":["/a","/b"]},"Artifacts":[{"artifact_id":"kept","path":"/a"}]}'),
  ('discard','ok',1,'{"State":"completed"}'),('discard','other',0,'{"State":"running"}')`)
+	// The store uses PostgreSQL's clock. Bound the exact TTL with that same
+	// clock rather than comparing it with the Go host's wall clock.
+	dbNow := func() time.Time {
+		t.Helper()
+		var now time.Time
+		if err := db.db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return now
+	}
+	before := dbNow()
 	plan, err := preview()
-	if err != nil || plan.PendingJobs != 2 || time.Until(plan.ExpiresAt) > time.Minute || time.Until(plan.ExpiresAt) < 50*time.Second {
-		t.Fatalf("preview: %+v %v", plan, err)
+	after := dbNow()
+	if err != nil || plan.PendingJobs != 2 || plan.ExpiresAt.Before(before.Add(time.Minute)) || plan.ExpiresAt.After(after.Add(time.Minute)) {
+		t.Fatalf("preview between %v and %v: %+v %v", before, after, plan, err)
 	}
 	_, err = db.RequestECSRentalRelease(ctx, uid, j.RentalID, &plan.MachineIndex, time.Now())
 	if !errors.Is(err, store.ErrECSJobReleaseBlocked) {
 		t.Fatal(err)
 	}
 	expired := plan
-	expired.ExpiresAt = time.Now().Add(-time.Second)
+	expired.ExpiresAt = before.Add(-time.Second)
 	conflict(db.ConfirmECSDiscard(ctx, expired))
 	assertState := func(mask uint64, count int) {
 		t.Helper()
