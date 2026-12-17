@@ -243,7 +243,7 @@ func TestPostgresECSRentalAdjustAllowsUnclaimedRental(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	adjusted, err := db.AdjustECSRental(ctx, uid, quote.ID, 0, 600, 6_666_667, now)
+	adjusted, err := db.AdjustECSRental(ctx, uid, quote.ID, 0, 600, 6_666_667, now, 0)
 	if err != nil {
 		t.Fatalf("adjust on an unclaimed rental = %v", err)
 	}
