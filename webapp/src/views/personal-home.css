@@ -74,13 +74,16 @@
 .cc-personal-discovery { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 16px; }
 .cc-personal-searchbox { display: flex; align-items: center; gap: 8px; flex: 1 1 230px; max-width: 340px; margin-inline-start: auto; min-width: 0; min-height: 42px; padding-inline: 10px 4px; border: 1px solid var(--personal-line); border-radius: 9px; background: var(--cc-panel, #fff); color: var(--personal-muted); }
 .cc-personal-searchbox { transition: border-color 160ms ease, background-color 160ms ease; }
-.cc-personal-searchbox:focus-within { border-color: var(--cc-border-strong, currentColor); background-color: color-mix(in srgb, var(--cc-panel) 98%, white); }
+.cc-personal-searchbox:hover { border-color: var(--cc-border-strong, currentColor); }
+.cc-personal-searchbox:focus-within { border-color: var(--cc-focus-border, var(--cc-border-strong)); background-color: color-mix(in srgb, var(--cc-panel) 98%, white); }
+@media (forced-colors: active), (prefers-contrast: more) {
+  .cc-personal-searchbox:has(input:focus-visible) { outline: 2px solid var(--cc-focus-ring, currentColor); outline-offset: -1px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .cc-personal-searchbox { transition: none; }
 }
 .cc-personal-searchbox input[type="search"] { flex: 1; min-width: 0; min-height: 40px; padding: 0; border: 0; outline: none; box-shadow: none; background: transparent; color: var(--cc-text, #172c24); font: inherit; }
 .cc-personal-searchbox input[type="search"]:focus-visible { outline: none; }
-.cc-personal-searchbox:has(input:focus-visible) { outline: 2px solid var(--cc-focus-ring, var(--cc-border-strong)); outline-offset: -1px; }
 .cc-personal-searchbox input::-webkit-search-cancel-button { appearance: none; }
 .cc-personal-categories { display: flex; flex-wrap: wrap; gap: 5px; }
 .cc-personal-categories button { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 11px; border: 0; border-radius: 8px; background: transparent; color: var(--personal-muted); font: inherit; font-size: 14px; cursor: pointer; }

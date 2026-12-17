@@ -1865,6 +1865,7 @@ describe('ChatMessage rich file rendering', () => {
 
     const toggle = container.querySelector('.v3-working-toggle');
     expect(toggle.querySelector('.v3-working-summary').textContent).toBe('23 项');
+    expect(toggle.querySelectorAll('.cc-agent-reply-dots > span')).toHaveLength(executionState === 'running' ? 5 : 0);
     expect(toggle.getAttribute('aria-label')).toBe(`执行详情 23 项，${label}，展开任务步骤`);
     expect(container.textContent).not.toContain('0/4');
     await act(async () => Simulate.click(toggle));
@@ -2227,7 +2228,7 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelectorAll('.v3-message-content')).toHaveLength(0);
     expect(container.textContent).not.toContain('private reasoning');
     expect(container.querySelector('.v3-working-toggle')).toBeNull();
-    expect(container.querySelectorAll('.cc-working-dots i')).toHaveLength(3);
+    expect(container.querySelectorAll('.cc-agent-reply-dots > span')).toHaveLength(5);
   });
 
   it.each(['idle', 'disconnected', 'reconnecting', 'stopping', 'stop-requested', 'replied'])(
@@ -2240,9 +2241,9 @@ describe('ChatMessage rich file rendering', () => {
       const render = executionState => root.render(<ChatMessage message={message} workingOnly executionState={executionState}
         isSelf={false} senderIsBot senderName="CatsCo" />);
       await act(async () => render('running'));
-      expect(container.querySelectorAll('.cc-working-dots i')).toHaveLength(3);
+      expect(container.querySelectorAll('.cc-agent-reply-dots > span')).toHaveLength(5);
       await act(async () => render(state));
-      expect(container.querySelectorAll('.cc-working-dots')).toHaveLength(0);
+      expect(container.querySelector('.cc-agent-reply-dots')).toBeNull();
       expect(container.querySelector('.v3-working-process').dataset.executionState).toBe(state);
       expect(container.querySelector('.v3-working-label').textContent).not.toBe('已完成');
       expect(container.querySelector('.cc-process-message').textContent).toBe('公司已填好，手机号留空。');
@@ -2278,11 +2279,14 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelector('.v3-message-text')).toBe(surface);
     expect(container.querySelector('.cc-execution-identity-labels')).toBe(identity);
     expect(container.querySelector('.v3-working-status')).toBe(status);
-    expect(status.textContent).toBe('已完成');
+    expect(status.getAttribute('aria-hidden')).toBe('true');
+    expect(status.textContent).toBe('');
     expect(surface.textContent).toBe('');
     expect(container.querySelector('.v3-message-actions')).toBeNull();
     await advance(25);
     expect(surface.textContent).toBe('公司已填好。手机号留空。');
+    expect(status.getAttribute('aria-hidden')).toBeNull();
+    expect(status.textContent).toBe('已完成');
     expect(container.querySelector('.cc-reply-new-text')).toBeNull();
     expect(container.querySelector('.v3-message-footer')).not.toBeNull();
     expect(container.querySelector('button[aria-label="重新生成"]')).not.toBeNull();
@@ -2337,7 +2341,7 @@ describe('ChatMessage rich file rendering', () => {
         metadata: { presentation_role: 'process' } }]}
       executionState="running" workingOnly isSelf={false} senderIsBot senderName="CatsCo" />));
     expect(container.querySelector('.cc-process-message').textContent).toBe('');
-    expect(container.querySelector('.cc-working-dots')).toBeNull();
+    expect(container.querySelector('.cc-agent-reply-dots')).toBeNull();
   });
 
   it('does not report a stopped execution as complete', async () => {
@@ -4821,10 +4825,62 @@ describe('ChatMessage gateway annotation card', () => {
     }} />));
     expect(container.textContent.match(/把这个标题放大/g)).toHaveLength(1);
     expect(container.querySelector('.oc-rich-image')).toBeNull();
-    expect([...container.querySelectorAll('.v3-file-annotation-evidence button')].map(button => button.textContent))
-      .toEqual(['完整截图', '选区截图']);
+    const toggle = container.querySelector('.v3-file-annotation button[aria-expanded]');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[aria-label="预览完整截图"]')).toBeNull();
+    const crop = container.querySelector('[aria-label="预览选区截图"]');
+    expect(crop).not.toBeNull();
+    await act(async () => toggle.click());
+    expect(container.textContent).toContain('第 2 页');
+    expect(container.querySelector('[aria-label="预览完整截图"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="预览选区截图"]')).toBe(crop);
     await act(async () => container.querySelector('[aria-label="预览选区截图"]').click());
     expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe(screenshot.payload.url);
+  });
+
+  it.each([2, 5, 8])('starts with ordered selection thumbnails for %i HTML comments and keeps full images in details', async count => {
+    const annotations = Array.from({ length: count }, (_, i) => ({
+      id: 'n' + i, kind: 'html', body: '调整位置 ' + i,
+      target: { rect: { x: .12, y: .42, width: .3, height: .2 },
+        viewport: { width: 800, height: 600, scroll_x: 0, scroll_y: 0, revision: 0 } },
+    }));
+    const evidence = annotations.flatMap(({ id }) => ['crop', 'full'].map(role => ({
+      type: 'image', payload: { name: `file-${role}.jpg`, url: `/uploads/images/${id}-${role}.jpg`,
+        annotation_id: id, screenshot_role: role },
+    }))).reverse();
+    const content = `对文件「index.html」做了 ${count} 处批注：[1] 调整位置 0`;
+    const doc = {
+      contract_version: 'catsco.file-annotations.v1',
+      source: { topic_id: 'p2p_7_9', message_id: 8, attachment_index: 0, name: 'index.html',
+        url: '/uploads/files/index.html', size: 123, type: 'file', version: 'a'.repeat(64) },
+      annotations, ...(count > 2 ? { supplement: '一起修改' } : {}),
+    };
+    await act(async () => root.render(<PreviewHarness isSelf message={{
+      id: 18, content, type: 'text', metadata: { file_annotations: doc },
+      content_blocks: [{ type: 'text', text: content }, ...evidence,
+        { type: 'image', payload: { url: '/uploads/images/other.jpg' } }],
+    }} />));
+    const card = container.querySelector('.v3-file-annotation');
+    const toggle = card.querySelector('button[aria-expanded]');
+    expect(toggle.textContent).toContain(`${count} 处`);
+    expect(container.querySelector('.oc-rich-image img')).not.toBeNull();
+    for (const expanded of [false, true, false]) {
+      expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
+      expect(container.textContent.includes('页面滚动')).toBe(expanded);
+      expect(container.textContent.includes('调整位置 0')).toBe(expanded);
+      if (doc.supplement) expect(container.textContent.match(/一起修改/g)).toHaveLength(1);
+      const rows = [...card.querySelectorAll('li')];
+      expect(rows).toHaveLength(expanded ? count : Math.min(count, 5));
+      rows.forEach((row, i) => {
+        const urls = [...row.querySelectorAll('img')].map(img => img.getAttribute('src'));
+        expect(urls).toEqual([`/uploads/images/n${i}-crop.jpg`]);
+        expect(Boolean(row.querySelector('[aria-label$="完整截图"]'))).toBe(expanded);
+      });
+      if (expanded) expect(rows[1].textContent).toContain('调整位置 1');
+      await act(async () => toggle.click());
+    }
+    await act(async () => card.querySelector('[aria-label="预览第 2 处完整截图"]').click());
+    expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/n1-full.jpg');
   });
 
   it('keeps screenshot pairs with the right comments when expanding one file batch', async () => {
@@ -4846,16 +4902,52 @@ describe('ChatMessage gateway annotation card', () => {
         annotations, supplement: '统一标题字体',
       } },
     }} />));
-    const card = container.querySelector('.v3-gateway-annotation-card');
+    const card = container.querySelector('.v3-file-annotation');
     expect(card.querySelectorAll('li')).toHaveLength(3);
+    expect(card.textContent).toContain('修改第 2 页');
+    expect(card.textContent).not.toContain('修改第 4 页');
     expect(container.textContent.match(/统一标题字体/g)).toHaveLength(1);
-    expect(container.querySelectorAll('.v3-file-annotation-evidence')).toHaveLength(1);
-    await act(async () => card.querySelector('.v3-gateway-annotation-toggle').click());
+    expect(card.querySelectorAll('.v3-file-annotation-evidence-button')).toHaveLength(1);
+    await act(async () => card.querySelector('button[aria-expanded]').click());
     const rows = [...card.querySelectorAll('li')];
-    expect(rows.map(row => row.querySelectorAll('.v3-file-annotation-evidence button').length))
+    expect(rows.map(row => row.querySelectorAll('.v3-file-annotation-evidence-button').length))
       .toEqual([2, 0, 0, 2]);
-    await act(async () => rows[3].querySelector('[aria-label="预览选区截图"]').click());
+    await act(async () => rows[3].querySelector('[aria-label="预览第 4 处选区截图"]').click());
     expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/a4-crop.jpg');
+  });
+
+  it.each([0, 2, 4])('renders one four-selection app message with %i screenshot pairs', async (count) => {
+    const annotations = Array.from({ length: 4 }, (_, i) => ({
+      id: 'a' + i, kind: 'element', body: '意见 ' + i, target: { element_id: 'node-' + i },
+    }));
+    const screenshots = annotations.slice(0, count).flatMap(({ id }) => ['crop', 'full'].map(role => ({
+      type: 'image', payload: { annotation_id: id, screenshot_role: role, url: '/uploads/images/' + id + '-' + role + '.jpg' },
+    })));
+    const content = '应用标注 · 4 处';
+    await act(async () => root.render(<PreviewHarness isSelf message={{
+      id: 20, type: 'text', content,
+      content_blocks: count ? [{ type: 'text', text: content }, ...screenshots.reverse()] : [],
+      metadata: { gateway_annotations: {
+        contract_version: 'catsco.gateway-annotations.v1', agent_uid: 7,
+        app_id: 'demo', page: { path: '/board/' }, annotations,
+      } },
+    }} />));
+    expect(container.querySelectorAll('.v3-message-bubble')).toHaveLength(1);
+    expect(container.textContent.split(content)).toHaveLength(2);
+    expect(container.querySelectorAll('.oc-rich-image-thumb')).toHaveLength(count);
+    if (!count) expect(container.textContent).toContain('意见 3');
+    await act(async () => container.querySelector('.v3-app-annotation-toggle').click());
+    const rows = [...container.querySelectorAll('.v3-app-annotation-previews li')];
+    expect(rows).toHaveLength(4);
+    rows.forEach((row, index) => {
+      expect(row.textContent).toContain('意见 ' + index);
+      expect(row.querySelector('img')?.getAttribute('src')).toBe(index < count
+        ? '/uploads/images/a' + index + '-crop.jpg' : undefined);
+    });
+    if (count) {
+      await act(async () => rows[1].querySelector('[aria-label="预览第 2 处完整截图"]').click());
+      expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/a1-full.jpg');
+    }
   });
 
   it('pairs grouped app screenshots by selection id and keeps unrelated images separate', async () => {

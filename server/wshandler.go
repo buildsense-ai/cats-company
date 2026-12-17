@@ -74,6 +74,7 @@ type Hub struct {
 	artifactResultWritebacks     *artifactResultWritebackStore
 	artifactTasks                *artifactTaskStore
 	artifactOpenBindings         *ArtifactOpenBindingHandler
+	artifactV2SidebarResolver    ArtifactV2SidebarResolver
 	artifactWebMcp               *artifactWebMcpRouter
 	push                         *PushNotificationService
 	nativePush                   *NativePushService
@@ -1901,6 +1902,9 @@ func (h *Hub) handlePub(client *Client, msg *MsgClientPub) {
 			payload.ArtifactContextRef = sidebar
 		}
 	}
+	if sidebar := h.resolveTurnArtifactV2Sidebar(context.Background(), uid, topic, result.Duplicate, payload.ArtifactTaskRef, payload.ArtifactContextRef, msg.Metadata); sidebar != nil {
+		payload.ArtifactContextRef = sidebar
+	}
 	if payload.ArtifactTaskRef != nil {
 		if failure := h.deliverPersistedArtifactTaskMessage(
 			uid, topic, msg.ReplyTo, payload, result, client,
@@ -2249,6 +2253,9 @@ func (h *Hub) handleGroupPub(client *Client, msg *MsgClientPub, topic string, pa
 		if sidebar := h.resolveArtifactSidebar(context.Background(), uid, topic, msg.Metadata, client.authSessionFingerprint); sidebar != nil {
 			payload.ArtifactContextRef = sidebar
 		}
+	}
+	if sidebar := h.resolveTurnArtifactV2Sidebar(context.Background(), uid, topic, result.Duplicate, payload.ArtifactTaskRef, payload.ArtifactContextRef, msg.Metadata); sidebar != nil {
+		payload.ArtifactContextRef = sidebar
 	}
 	if payload.ArtifactTaskRef != nil {
 		if failure := h.deliverPersistedArtifactTaskMessage(

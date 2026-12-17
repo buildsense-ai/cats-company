@@ -36,6 +36,8 @@ const (
 	artifactIdentityPayloadVersion = "v1"
 )
 
+var artifactIdentityDefaultDomains = []string{".catsco.cc", ".catsco.cn"}
+
 // ArtifactIdentityConfig is the policy for the domain cookie. Disabled unless
 // explicitly switched on, and then only with both domains and the shared token
 // configured. Opt-in matters here: configuring the gateway token for another
@@ -64,7 +66,7 @@ func ArtifactIdentityConfigFromEnv() ArtifactIdentityConfig {
 	}
 	if len(config.Domains) == 0 {
 		// Both public Artifact domains, so neither site is left without a cookie.
-		config.Domains = []string{".catsco.cc", ".catsco.cn"}
+		config.Domains = append([]string(nil), artifactIdentityDefaultDomains...)
 	}
 	if raw := strings.TrimSpace(os.Getenv("CATSCO_ARTIFACT_IDENTITY_TTL")); raw != "" {
 		if parsed, err := time.ParseDuration(raw); err == nil && parsed > time.Minute {
@@ -93,66 +95,16 @@ func artifactIdentitySign(payload string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// Issue writes the cookie for one user. A cookie that is still fresh *and
-// belongs to the same user* is left alone, so calling this on every
-// authenticated request stays cheap. The uid comparison matters: without it, a
-// second account signing in on the same browser would keep presenting the first
-// account's identity until the cookie happened to come up for renewal.
-//
-// The username is what lets an application anchor a visitor to a platform
-// account, so it belongs inside the signed payload. It may be empty: the field
-// is still written, because its position is what identifies a v1 payload.
-func (c ArtifactIdentityConfig) Issue(w http.ResponseWriter, r *http.Request, uid int64, username string) {
-	if !c.Enabled() || uid <= 0 {
-		return
-	}
-	if current, exp, _, ok := c.readCookie(r); ok && current == uid && time.Until(exp) > c.TTL/2 {
-		return
-	}
-	domain := c.domainForHost(r.Host)
-	if domain == "" {
-		return
-	}
-	exp := time.Now().Add(c.TTL)
+func formatArtifactIdentityCookieValue(uid int64, exp time.Time, username string) string {
 	payload := fmt.Sprintf("%s:%d:%d:%s", artifactIdentityPayloadVersion, uid, exp.Unix(), artifactIdentityField(username))
-	http.SetCookie(w, &http.Cookie{
-		Name:     artifactIdentityCookieName,
-		Value:    payload + "." + artifactIdentitySign(payload),
-		Path:     "/",
-		Domain:   domain,
-		HttpOnly: true,
-		Secure:   c.Secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(c.TTL.Seconds()),
-	})
+	return payload + "." + artifactIdentitySign(payload)
 }
 
-// domainForHost picks the configured domain that covers the request host, so a
-// .cn visitor receives the .cn cookie rather than a cookie for the other site.
-func (c ArtifactIdentityConfig) domainForHost(host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
-	if i := strings.IndexByte(host, ':'); i >= 0 {
-		host = host[:i]
-	}
-	for _, domain := range c.Domains {
-		base := strings.TrimPrefix(domain, ".")
-		if host == base || strings.HasSuffix(host, "."+base) {
-			return domain
-		}
-	}
-	return ""
-}
-
-// readCookie verifies and decodes the cookie. The username is empty for the
-// legacy "uid:exp" payloads still held by browsers from before the upgrade, so
-// rolling this out does not invalidate them. The signature is checked first:
-// nothing derived from an unverified payload is ever parsed.
-func (c ArtifactIdentityConfig) readCookie(r *http.Request) (int64, time.Time, string, bool) {
-	cookie, err := r.Cookie(artifactIdentityCookieName)
-	if err != nil || cookie.Value == "" {
+func parseArtifactIdentityCookieValue(raw string) (int64, time.Time, string, bool) {
+	if raw == "" {
 		return 0, time.Time{}, "", false
 	}
-	payload, signature, found := strings.Cut(cookie.Value, ".")
+	payload, signature, found := strings.Cut(raw, ".")
 	if !found || payload == "" || signature == "" {
 		return 0, time.Time{}, "", false
 	}
@@ -189,6 +141,94 @@ func (c ArtifactIdentityConfig) readCookie(r *http.Request) (int64, time.Time, s
 		return 0, time.Time{}, "", false
 	}
 	return uid, exp, username, true
+}
+
+func readArtifactIdentityCookie(r *http.Request) (int64, time.Time, string, bool) {
+	if r == nil {
+		return 0, time.Time{}, "", false
+	}
+	cookie, err := r.Cookie(artifactIdentityCookieName)
+	if err != nil || cookie.Value == "" {
+		return 0, time.Time{}, "", false
+	}
+	return parseArtifactIdentityCookieValue(cookie.Value)
+}
+
+func artifactIdentityDomainForHost(host string, domains []string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if i := strings.IndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	for _, domain := range domains {
+		base := strings.TrimPrefix(domain, ".")
+		if host == base || strings.HasSuffix(host, "."+base) {
+			return domain
+		}
+	}
+	return ""
+}
+
+func issueArtifactIdentityCookieForHost(
+	w http.ResponseWriter,
+	r *http.Request,
+	domains []string,
+	ttl time.Duration,
+	secure bool,
+	allowHostOnly bool,
+	uid int64,
+	username string,
+) {
+	if uid <= 0 || ttl <= 0 {
+		return
+	}
+	if current, exp, _, ok := readArtifactIdentityCookie(r); ok && current == uid && time.Until(exp) > ttl/2 {
+		return
+	}
+	domain := artifactIdentityDomainForHost(r.Host, domains)
+	if domain == "" && !allowHostOnly {
+		return
+	}
+	exp := time.Now().Add(ttl)
+	http.SetCookie(w, &http.Cookie{
+		Name:     artifactIdentityCookieName,
+		Value:    formatArtifactIdentityCookieValue(uid, exp, username),
+		Path:     "/",
+		Domain:   domain,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(ttl.Seconds()),
+	})
+}
+
+// Issue writes the cookie for one user. A cookie that is still fresh *and
+// belongs to the same user* is left alone, so calling this on every
+// authenticated request stays cheap. The uid comparison matters: without it, a
+// second account signing in on the same browser would keep presenting the first
+// account's identity until the cookie happened to come up for renewal.
+//
+// The username is what lets an application anchor a visitor to a platform
+// account, so it belongs inside the signed payload. It may be empty: the field
+// is still written, because its position is what identifies a v1 payload.
+func (c ArtifactIdentityConfig) Issue(w http.ResponseWriter, r *http.Request, uid int64, username string) {
+	if !c.Enabled() || uid <= 0 {
+		return
+	}
+	issueArtifactIdentityCookieForHost(w, r, c.Domains, c.TTL, c.Secure, false, uid, username)
+}
+
+// domainForHost picks the configured domain that covers the request host, so a
+// .cn visitor receives the .cn cookie rather than a cookie for the other site.
+func (c ArtifactIdentityConfig) domainForHost(host string) string {
+	return artifactIdentityDomainForHost(host, c.Domains)
+}
+
+// readCookie verifies and decodes the cookie. The username is empty for the
+// legacy "uid:exp" payloads still held by browsers from before the upgrade, so
+// rolling this out does not invalidate them. The signature is checked first:
+// nothing derived from an unverified payload is ever parsed.
+func (c ArtifactIdentityConfig) readCookie(r *http.Request) (int64, time.Time, string, bool) {
+	return readArtifactIdentityCookie(r)
 }
 
 // Package wiring. The zero value keeps the feature off, so nothing changes

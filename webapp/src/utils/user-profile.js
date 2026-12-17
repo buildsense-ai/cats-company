@@ -7,7 +7,7 @@ export function normalizeUserProfile(raw) {
   const uid = raw.uid ?? raw.id;
   if (uid === undefined || uid === null || uid === '') return null;
   const username = raw.username || '';
-  return {
+  const profile = {
     uid,
     username,
     email: raw.email || '',
@@ -16,6 +16,10 @@ export function normalizeUserProfile(raw) {
     account_type: raw.account_type || 'human',
     created_at: typeof raw.created_at === 'string' ? raw.created_at : '',
   };
+  if (raw.artifact_v2_enabled === true) {
+    profile.artifact_v2_enabled = true;
+  }
+  return profile;
 }
 
 export function readStoredUserProfile(storage) {

@@ -190,3 +190,78 @@ func (h *ArtifactOpenBindingHandler) validatedScreenshotBlocks(ctx context.Conte
 	}
 	return append(result, images["full"], images["crop"]), nil
 }
+
+// Preserve the text blocks on app sends. Files build their own text from
+// their canonical annotation document.
+func (h *ArtifactOpenBindingHandler) validatedAnnotationBatch(ctx context.Context, uid int64, annotations []gatewayAnnotation, blocks []types.ContentBlock, review bool) ([]types.ContentBlock, error) {
+	if len(annotations) <= 1 {
+		return h.validatedScreenshotBlocks(ctx, uid, blocks, review)
+	}
+	ids := make([]string, len(annotations))
+	for i, note := range annotations {
+		ids[i] = note.ID
+	}
+	images, err := h.validatedSelectionImages(ctx, uid, ids, blocks, review)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]types.ContentBlock, 0, len(blocks))
+	for _, block := range blocks {
+		if block.Type == "text" {
+			result = append(result, block)
+		}
+	}
+	// Some Agent clients forward the filename but discard structured image
+	// fields. Keep the selection number even when other notes are text-only.
+	for _, image := range images {
+		image.Payload["name"] = fmt.Sprintf("gateway-%d-%s.jpg", image.Payload["annotation_index"], image.Payload["screenshot_role"])
+	}
+	return append(result, images...), nil
+}
+
+// Validate each selection's own full/crop pair before publishing anything.
+// A text-only selection contributes no pair. Older single-selection clients
+// have no annotation_id, which is unambiguous only for one selection.
+func (h *ArtifactOpenBindingHandler) validatedSelectionImages(ctx context.Context, uid int64, ids []string, blocks []types.ContentBlock, allowCropOnly bool) ([]types.ContentBlock, error) {
+	byID := make(map[string][]types.ContentBlock, len(ids))
+	for _, id := range ids {
+		byID[id] = nil
+	}
+	seen := make(map[string]bool)
+	for _, block := range blocks {
+		if block.Type == "text" {
+			continue // The caller handles text separately.
+		}
+		rawID, supplied := block.Payload["annotation_id"]
+		id, _ := rawID.(string)
+		if !supplied && len(ids) == 1 {
+			id = ids[0]
+		}
+		pair, known := byID[id]
+		key, _ := block.Payload["file_key"].(string)
+		if block.Type != "image" || !known || len(pair) >= 2 || key == "" || seen[key] {
+			return nil, errors.New("invalid or reused annotation screenshot")
+		}
+		seen[key] = true
+		byID[id] = append(pair, block)
+	}
+
+	images := make([]types.ContentBlock, 0, len(seen))
+	for index, id := range ids {
+		if len(byID[id]) == 0 {
+			continue
+		}
+		pair, err := h.validatedScreenshotBlocks(ctx, uid, byID[id], allowCropOnly)
+		if err != nil {
+			return nil, err
+		}
+		for _, image := range pair {
+			if len(ids) > 1 {
+				image.Payload["annotation_id"] = id
+				image.Payload["annotation_index"] = index + 1
+			}
+			images = append(images, image)
+		}
+	}
+	return images, nil
+}

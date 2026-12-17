@@ -1280,6 +1280,12 @@ export const api = {
       return publicCatalog();
     }
   },
+  listArtifactV2Apps: async (options = {}) => (
+    request('GET', '/api/v1/artifact-v2/apps', undefined, {
+      signal: options.signal,
+      timeoutMs: 8000,
+    })
+  ),
   updateArtifactApp: (id, metadata) =>
     request('PATCH', `/api/artifacts/apps/${encodeURIComponent(id)}`, metadata),
   getArtifactAnnotationAccess: (id) =>

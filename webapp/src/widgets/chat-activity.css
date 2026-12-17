@@ -12,7 +12,7 @@
 .cc-chat-activity:empty { display: none; }
 .cc-memory-disclosure { display: contents; }
 
-/* Keep room for the first line and the actions while the timeline follows the reply. */
+/* Reserve the first line of the answer below the shared name and status. */
 .cc-reply-layout-spacer { visibility: hidden; }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -142,6 +142,12 @@
     line-height: 18px;
   }
 }
+
+/* Direct replies use the same second line as thinking and execution details. */
+.is-direct-reply .cc-chat-activity > .v3-working-status {
+  color: var(--cc-muted);
+}
+.is-direct-reply .v3-working-status .v3-working-label { font-weight: 400; }
 
 .v3-working-toggle .v3-working-label[hidden] { display: none; }
 .v3-working-process .v3-working-details-inline {

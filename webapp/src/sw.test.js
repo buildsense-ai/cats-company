@@ -76,6 +76,12 @@ describe('service worker API routing', () => {
     expect(denylist.some((pattern) => pattern.test('/register/'))).toBe(true);
     expect(denylist.some((pattern) => pattern.test('/reset-password'))).toBe(true);
     expect(denylist.some((pattern) => pattern.test('/login///'))).toBe(true);
+    expect(denylist.some((pattern) => pattern.test('/auth/artifact-handoff'))).toBe(true);
+    expect(denylist.some((pattern) => pattern.test('/oauth/artifact-grant'))).toBe(true);
+
+    const neverCache = registerRoute.mock.calls[0][0];
+    expect(neverCache({ url: new URL('https://app.catsco.cc/auth/artifact-handoff?redirect=https://demo.app.catsco.fun/') })).toBe(true);
+    expect(neverCache({ url: new URL('https://app.catsco.cc/oauth/artifact-grant?artifact_id=art_1') })).toBe(true);
   });
 
   test('uses network-only navigation with an explicit offline fallback', async () => {

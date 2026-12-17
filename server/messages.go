@@ -258,6 +258,9 @@ func (h *MessageHandler) sendMessage(w http.ResponseWriter, r *http.Request, req
 			}
 		}
 	}
+	if sidebar := h.hub.resolveTurnArtifactV2Sidebar(r.Context(), uid, req.TopicID, result.Duplicate, payload.ArtifactTaskRef, payload.ArtifactContextRef, req.Metadata); sidebar != nil {
+		payload.ArtifactContextRef = sidebar
+	}
 
 	resp := map[string]interface{}{
 		"id":       result.ID,

@@ -1,6 +1,6 @@
 # Gateway 标注：绑定原会话的打开实例
 
-本页说明 UI、API 和宿主页面的绑定。当前交互见[多选区批注草稿](gateway-inline-annotation.md)。用户可连续添加批注，在输入栏确认后逐条发送。下文持久化草稿的说明仅适用于历史数据。
+本页说明 UI、API 和宿主页面的绑定。当前交互见[多选区批注草稿](gateway-inline-annotation.md)。用户可以在同一页面连续添加多处批注，在输入栏确认后一次发送整批。下文持久化草稿的说明仅适用于历史数据。
 
 只覆盖 gateway-only 应用；旧平台 versioned artifact、task/runtime/context-ref 路径保持兼容，不重建 Agent session，不传 XiaoBa sessionKey，不直接调用 provider。
 

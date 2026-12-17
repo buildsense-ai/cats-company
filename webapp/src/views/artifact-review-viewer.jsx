@@ -7,8 +7,7 @@ import {
   normalizeArtifactOpenBinding, normalizeGatewayAnnotations,
 } from '../gateway-annotations';
 import useDialogBehavior from '../utils/use-dialog-behavior';
-import { ownedScreenshotBlock, screenshotFile } from '../utils/gateway-annotation-screenshots';
-import { createAnnotationUploader, retryAnnotationRequest } from '../utils/annotation-send';
+import { sendApplicationAnnotationBatch } from '../utils/application-annotation-batch';
 import { GatewayAnnotationPopover } from '../widgets/cloud-artifacts-panel';
 import ArtifactAnnotationPermissions from '../widgets/artifact-annotation-permissions';
 import ArtifactReviewDock from '../widgets/artifact-review-dock';
@@ -67,19 +66,33 @@ function ReviewMessage({ message }) {
     .map(block => block.text || block.payload?.text).filter(Boolean).join('\n\n')
     || (typeof content === 'string' ? content : content?.text || content?.payload?.text || '');
   const rich = typeof content === 'object' && content ? [...blocks, { type: message.msg_type, ...content }] : blocks;
+  const comments = Array.isArray(message.annotation_comments) ? message.annotation_comments : [];
   const attachments = new Map();
   for (const block of rich) {
     if (!['file', 'image', 'voice', 'video', 'link'].includes(block.type)) continue;
     const { url, name, filename, title } = block.payload || block;
     if (typeof url !== 'string' || !/^(https?:\/\/|\/(?![\\/]))/i.test(url)) continue;
-    attachments.set(url, { name: name || filename || title || (block.type === 'image' ? '查看图片' : '打开附件'), url: resolveMediaURL(url) });
+    const { annotation_index: number, screenshot_role: role } = block.payload || {};
+    const selection = block.type === 'image' && Number.isInteger(number) && number > 0 && number <= comments.length
+      && ['full', 'crop'].includes(role) ? number : null;
+    attachments.set(url, {
+      name: selection ? (role === 'crop' ? '选区截图' : '完整截图') : name || filename || title || (block.type === 'image' ? '查看图片' : '打开附件'),
+      url: resolveMediaURL(url), selection,
+    });
   }
-  if (!text && !attachments.size) return null;
+  if (!text && !attachments.size && !comments.length) return null;
+  const renderFiles = selection => {
+    const files = [...attachments.values()].filter(file => file.selection === selection);
+    return files.length ? <ul className="cc-app-review-attachments">{files.map(file =>
+      <li key={file.url}><a href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a></li>)}</ul> : null;
+  };
   return <li>
     <strong>{message.from_agent ? '助手' : '你'}</strong>
     {text && <div className="cc-app-review-message" dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(text) }} />}
-    {attachments.size > 0 && <ul className="cc-app-review-attachments">{[...attachments.values()].map(file =>
-      <li key={file.url}><a href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a></li>)}</ul>}
+    {comments.length > 0 && <ol>{comments.map((comment, index) => (
+      <li key={index}><p>{index + 1}. {comment}</p>{renderFiles(index + 1)}</li>
+    ))}</ol>}
+    {renderFiles(null)}
   </li>;
 }
 
@@ -124,7 +137,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
   const connectingRef = useRef(false);
   const timers = useRef([]);
   const conversationRead = useRef(null);
-  const [sentCount, setSentCount] = useState(session.sentCount || 0);
+  const [progress, setProgress] = useState('');
   const accessRef = useRef('');
   const authority = useRef(getAuthRevision()).current;
 
@@ -294,8 +307,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
     session.comment = '';
     session.edits = undefined;
     session.pending = 0;
-    session.sentCount = 0;
-    setSentCount(0);
+    setProgress('');
     session.seen = undefined;
     setPendingReply(0);
     setSeenReply(undefined);
@@ -471,33 +483,24 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
     }
   }
 
-  async function send(item, text, screenshots, content, open, uploadScreenshot) {
-    const assertCurrent = () => assertDraftDestination(item, open);
-    assertCurrent();
-    const metadata = normalizeGatewayAnnotations({
-      contract_version: GATEWAY_ANNOTATIONS_CONTRACT, app_id: id, agent_uid: open.agent_uid, page: item.page,
-      annotations: [{ id: item.id, kind: item.kind, label: item.label || '', body: text, target: item.target }],
-    });
-    if (!metadata) throw Error('批注内容超出限制，请缩短后重试。');
-    const blocks = [];
-    item.uploads ||= new Map();
-    for (const image of screenshots?.screenshots || []) {
-      assertDraftDestination(item, open);
-      if (!item.uploads.has(image.data_url)) {
-        const upload = await uploadScreenshot(screenshotFile(image), assertCurrent);
-        item.uploads.set(image.data_url, ownedScreenshotBlock(upload, image));
+  async function sendBatch(open, extra) {
+    const entries = drafts.map(draft => {
+      const { selection, body, capture } = draft;
+      const metadata = normalizeGatewayAnnotations({
+        contract_version: GATEWAY_ANNOTATIONS_CONTRACT, app_id: id, agent_uid: open.agent_uid, page: selection.page,
+        annotations: [{ id: selection.id, kind: selection.kind, label: selection.label || '', body, target: selection.target }],
+      });
+      if (!metadata) throw Error('批注内容超出限制，请缩短后重试。');
+      if (!selection.receipts || selection.receipts.capture !== capture) {
+        selection.receipts = { capture, images: new Map() };
       }
-      blocks.push(item.uploads.get(image.data_url));
-    }
-    assertDraftDestination(item, open);
-    const evidence = blocks.map(block => block.payload.file_key).join(',');
-    if (item.clientMessage?.text !== text || item.clientMessage.content !== content || item.clientMessage.evidence !== evidence) {
-      item.clientMessage = { text, content, evidence, id: globalThis.crypto.randomUUID() };
-    }
+      return { selection, body, capture, metadata, receipts: selection.receipts };
+    });
     try {
-      const request = { open_ref: open.open_ref, content, client_msg_id: item.clientMessage.id,
-        gateway_annotations: metadata, ...(blocks.length ? { content_blocks: [{ type: 'text', text: content }, ...blocks] } : {}) };
-      return await retryAnnotationRequest(() => api.sendArtifactAnnotations(request), assertCurrent);
+      return await sendApplicationAnnotationBatch({
+        open, entries, extra, assertCurrent: entry => assertDraftDestination(entry.selection, open),
+        onProgress: setProgress,
+      });
     } catch (error) {
       const code = error.data?.code || error.data?.error;
       if (['artifact_annotation_approval_required', 'artifact_annotation_permission_required'].includes(code)) void loadAccess();
@@ -517,6 +520,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
 
   function stageDraft(item, body, screenshots) {
     if (item !== captureRef.current || item.invalidated) throw Error('批注位置已变化，请重新框选。');
+    if (!item.draftId && drafts.length >= 20) throw Error('一次最多添加 20 条批注，请先发送或删除部分批注。');
     if (item.draftId) {
       setDrafts(current => current.map(draft => draft.id === item.draftId ? { ...draft, body, capture: screenshots,
         thumbnail: screenshots?.screenshots.find(image => image.role === 'crop')?.data_url } : draft));
@@ -527,7 +531,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
       const selection = { id, kind, label, target, page, agentUid: open.agent_uid, topicId: open.topic_id, origin: open.app_origin };
       const arrival = applicationAnnotationArrival(item);
       setDrafts(current => [...current, { id, selection, body, capture: screenshots, arrival,
-        number: (current.at(-1)?.number || session.sentCount || 0) + 1,
+        number: (current.at(-1)?.number || 0) + 1,
         thumbnail: screenshots?.screenshots.find(image => image.role === 'crop')?.data_url }]);
       session.comment = '';
     }
@@ -560,10 +564,6 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
     if (captureRef.current?.draftId === draftId) cancelEditor();
     delete session.edits?.[draftId];
     setDrafts(current => current.filter(draft => draft.id !== draftId));
-    if (!session.drafts.length) {
-      session.sentCount = 0;
-      setSentCount(0);
-    }
     setSendError('');
   }
 
@@ -576,22 +576,13 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
     const extra = input.trim();
     try {
       const open = await getOpenBinding();
-      const uploadScreenshot = createAnnotationUploader(file => api.uploadFile(file, 'image'));
-      for (const draft of drafts) {
-        const label = drafts.length + sentCount > 1 ? `批注 ${draft.number}（本批共 ${drafts.length + sentCount} 条）\n` : '';
-        const content = label + (extra ? `${draft.body}\n\n共同要求：${extra}` : draft.body);
-        const result = await send(draft.selection, draft.body, draft.capture, content, open, uploadScreenshot);
-        if (!active.current) return;
-        session.pending = Number(result.id || result.seq_id) || session.pending;
-        setPendingReply(session.pending);
-        delete session.edits?.[draft.id];
-        setDrafts(current => current.filter(row => row.id !== draft.id));
-        session.sentCount = (session.sentCount || 0) + 1;
-        setSentCount(session.sentCount);
-      }
+      const result = await sendBatch(open, extra);
+      if (!active.current) return;
+      session.pending = Number(result.id || result.seq_id) || session.pending;
+      setPendingReply(session.pending);
+      for (const draft of drafts) delete session.edits?.[draft.id];
+      setDrafts(() => []);
       if (extra) setInput('');
-      session.sentCount = 0;
-      setSentCount(0);
       feedback.notify({ tone: 'success', message: '已发送批注' });
     } catch (failure) {
       if (active.current) setSendError(failure.message || '批注发送失败，请重试。');
@@ -599,6 +590,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
       sendLock.current = false;
       if (active.current) {
         setSending(false);
+        setProgress('');
         if (session.pending || conversationOpen) void loadConversation();
       }
     }
@@ -668,9 +660,9 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
           }}
           attachmentPickerVisible={false} voiceInputAvailable={false}
           context={(drafts.length > 0 || sendError) ? <>
-            {drafts.length > 0 && <small role="status">发给此应用的助手，回复见批注记录 · {drafts.length} 条 · {drafts.reduce((total, item) => total + (item.capture?.screenshots.length || 0), 0)} 张截图</small>}
-            {sending && drafts.length > 0 && <small role="status">正在发送批注 {sentCount + 1}/{sentCount + drafts.length}…</small>}
-            {sendError && <p className="v3-file-annotation-send-error" role="alert">已发 {sentCount} 条，还有 {drafts.length} 条未发。{sendError}
+            {drafts.length > 0 && <small role="status">发给此应用的助手，回复见批注记录 · {drafts.length} 条{drafts.length > 1 && '合并发送'} · {drafts.reduce((total, item) => total + (item.capture?.screenshots.length || 0), 0)} 张截图</small>}
+            {sending && drafts.length > 0 && <small role="status">{progress || '正在准备批注…'}</small>}
+            {sendError && <p className="v3-file-annotation-send-error" role="alert">已保留 {drafts.length} 条批注。{sendError}
               <button type="button" disabled={Boolean(capture)} onClick={() => void sendDrafts()}>重试</button>
             </p>}
             {drafts.length > 0 && <AnnotationDraftCards previewEvidence entries={drafts} sending={sending}

@@ -1,11 +1,9 @@
 import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import CommandPalette, { commandMatchesDraft } from './command-palette';
-import { SavedPromptButton, useSavedPrompts } from './saved-prompts';
 import AgentProfileView from '../views/agent-profile-view';
-import { CircleAlert, Image, Smartphone } from 'lucide-react';
-import { FileText, Plus, X } from './desktop-icons';
+import { CircleAlert } from 'lucide-react';
+import { Plus } from './desktop-icons';
 import { api } from '../api';
 import { readStorageValue, removeStorageValue, writeStorageValue } from '../utils/storage-access';
 import { insertTranscriptAtSelection } from '../utils/composer-transcript';
@@ -33,16 +31,15 @@ import {
   writeComposerPhoneUploadSession,
 } from '../utils/composer-draft-storage';
 import {
-  IMAGE_UPLOAD_ACCEPT,
   MAX_ATTACHMENT_SIZE,
   MAX_ATTACHMENT_SIZE_MB,
   formatUploadErrorMessage,
   inferAttachmentType,
   validateImageUpload,
 } from '../utils/upload-rules';
-import ChatComposer from './chat-composer';
+import ChatComposer, { ComposerAttachmentMenu } from './chat-composer';
+import PhoneUploadDialog from './phone-upload-dialog';
 import WorkbenchAttachmentButton from './workbench-attachment-button';
-import QRCode from './qr-code';
 
 const MAX_DROPPED_FILES = 200;
 const PHONE_UPLOAD_POLL_INTERVAL_MS = 2000;
@@ -137,9 +134,6 @@ export default function EmptyTaskComposer({
     normalizedDraftKey,
   );
   const [input, setInput] = useState(initialDraftInput);
-  const savedPrompts = useSavedPrompts(userId);
-  const [promptIndex, setPromptIndex] = useState(-1);
-  const matches = promptIndex < 0 ? [] : commandMatchesDraft(input, savedPrompts.rows, false)?.commands || [];
   const initialAgentId = agentKey(initialAgent);
   const [agents, setAgents] = useState(() => initialAgentId ? [initialAgent] : []);
   const [agentsLoading, setAgentsLoading] = useState(true);
@@ -163,8 +157,6 @@ export default function EmptyTaskComposer({
   const agentWheelTimerRef = useRef(null);
   const agentWheelFrameRef = useRef(null);
   const agentWheelTargetRef = useRef(null);
-  const imageInputRef = useRef(null);
-  const fileInputRef = useRef(null);
   const mountedRef = useRef(true);
   const inputValueRef = useRef(initialDraftInput);
   const initialAgentRef = useRef(initialAgent);
@@ -726,16 +718,7 @@ export default function EmptyTaskComposer({
     return () => window.clearInterval(timer);
   }, [phoneUploadSession?.session_id, syncPhoneUploads]);
 
-  useEffect(() => {
-    if (!phoneUploadDialogOpen) return undefined;
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setPhoneUploadDialogOpen(false);
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [phoneUploadDialogOpen]);
-
-  const uploadAttachmentFiles = useCallback(async (files, requestedType, expectedRevision) => {
+  const uploadAttachmentFiles = useCallback(async (files, expectedRevision) => {
     const fileList = Array.from(files || []).filter(Boolean).slice(0, MAX_DROPPED_FILES);
     if (fileList.length === 0 || isUploadingAttachment || sendInFlightRef.current) return;
 
@@ -755,7 +738,7 @@ export default function EmptyTaskComposer({
           normalizedDraftKey,
           uploadRevision,
         )) return;
-        const type = inferAttachmentType(file, requestedType);
+        const type = inferAttachmentType(file);
         const validationError = validateAttachmentBeforeUpload(file, type);
         if (validationError) {
           if (mountedRef.current) setAttachmentStatus({ tone: 'error', message: validationError });
@@ -816,21 +799,6 @@ export default function EmptyTaskComposer({
     }
   }, [appendAttachments, composerDraftStore, isUploadingAttachment, normalizedDraftKey, revisionStore]);
 
-  const handleFileInput = useCallback(async (event, type) => {
-    const files = Array.from(event.target.files || []);
-    event.target.value = '';
-    await uploadAttachmentFiles(files, type);
-  }, [uploadAttachmentFiles]);
-
-  const openAttachmentPicker = useCallback((inputRef) => {
-    if (isUploadingAttachment || isSubmitting) return;
-    setAttachmentStatus(null);
-    if (inputRef.current) {
-      inputRef.current.value = '';
-      inputRef.current.click();
-    }
-  }, [isSubmitting, isUploadingAttachment]);
-
   const openPhoneUploadDialog = useCallback(async () => {
     if (isSubmitting) return;
     setAttachmentMenuOpen(false);
@@ -858,7 +826,6 @@ export default function EmptyTaskComposer({
 
   const handleInputChange = useCallback((event) => {
     const value = event.target.value;
-    setPromptIndex(value.trimStart().startsWith('/') ? 0 : -1);
     inputValueRef.current = value;
     setInput(value);
     persistDraft();
@@ -924,7 +891,7 @@ export default function EmptyTaskComposer({
       setAttachmentStatus({ tone: 'error', message: '这次拖入没有识别到可上传的文件。' });
       return;
     }
-    await uploadAttachmentFiles(files, undefined, dropRevision);
+    await uploadAttachmentFiles(files, dropRevision);
   }, [composerDraftStore, isSubmitting, isUploadingAttachment, normalizedDraftKey, revisionStore, uploadAttachmentFiles]);
 
   const handleSend = useCallback(async () => {
@@ -1068,11 +1035,6 @@ export default function EmptyTaskComposer({
     }
   }, [tide, clearDraftAfterSend, composerDraftStore, normalizedDraftKey, revisionStore, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
 
-  const insertPrompt = text => {
-    handleInputChange({ target: { value: text } });
-    setPromptIndex(-1);
-    textareaRef.current?.focus();
-  };
   const handleKeyDown = (event) => {
     const nativeEvent = event.nativeEvent || event;
     if (
@@ -1081,15 +1043,6 @@ export default function EmptyTaskComposer({
       || event.keyCode === 229
       || nativeEvent.keyCode === 229
     ) return;
-    if (matches.length && !event.shiftKey) {
-      if (['Enter', 'Tab', 'Escape', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
-        event.preventDefault();
-        if (event.key === 'Escape') setPromptIndex(-1);
-        else if (event.key === 'Enter' || event.key === 'Tab') insertPrompt(matches[promptIndex]?.text || matches[0].text);
-        else setPromptIndex((promptIndex + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
-        return;
-      }
-    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       handleSend();
@@ -1097,32 +1050,25 @@ export default function EmptyTaskComposer({
   };
 
   const attachmentMenu = (
-    <div className={`v3-attachment-menu${attachmentMenuOpen ? ' is-open' : ''}`} aria-hidden={!attachmentMenuOpen}>
-      <button type="button" onClick={() => { setAttachmentMenuOpen(false); openAttachmentPicker(imageInputRef); }}>
-        <Image size={16} /><span>上传图片</span>
-      </button>
-      <button type="button" onClick={() => { setAttachmentMenuOpen(false); openAttachmentPicker(fileInputRef); }}>
-        <FileText size={16} /><span>上传文件</span>
-      </button>
+    <ComposerAttachmentMenu
+      open={attachmentMenuOpen}
+      disabled={isSubmitting || isUploadingAttachment}
+      onBrowse={() => { setAttachmentMenuOpen(false); setAttachmentStatus(null); }}
+      onFiles={uploadAttachmentFiles}
+      onPhoneUpload={tide ? undefined : openPhoneUploadDialog}
+    >
       {!isSubmitting && !isUploadingAttachment && <WorkbenchAttachmentButton
         key={JSON.stringify(['workbench', userId, normalizedDraftKey])}
         userId={userId} draftKey={normalizedDraftKey} draftStore={revisionStore}
         attachments={pendingAttachments} returnFocusRef={textareaRef}
-        onOpen={() => { setAttachmentMenuOpen(false); setPromptIndex(-1); }}
+        onOpen={() => setAttachmentMenuOpen(false)}
         onAdd={(items, revision) => {
           if (sendInFlightRef.current || !appendAttachments(items, revision)) return false;
           setAttachmentStatus(null);
           return true;
         }}
       />}
-      {!tide && (
-      <button type="button" aria-label="手机扫码上传" data-tooltip="手机扫码上传" onClick={openPhoneUploadDialog}>
-        <Smartphone size={16} /><span>手机扫码上传</span>
-      </button>
-      )}
-      {userId && <SavedPromptButton key={userId} prompts={savedPrompts} draft={input} returnFocusRef={textareaRef}
-        onOpen={() => { setAttachmentMenuOpen(false); setPromptIndex(-1); }} onInsert={insertPrompt} />}
-    </div>
+    </ComposerAttachmentMenu>
   );
 
   const selectedAgentIndex = agents.findIndex((agent) => agentKey(agent) === String(selectedAgentId || ''));
@@ -1259,42 +1205,6 @@ export default function EmptyTaskComposer({
     </>
   );
 
-  const phoneUploadOverlay = phoneUploadDialogOpen ? (
-    <div
-      className="v3-phone-upload-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="手机扫码上传"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) setPhoneUploadDialogOpen(false);
-      }}
-    >
-      <div className="v3-phone-upload-modal">
-        <div className="v3-phone-upload-header">
-          <div>
-            <div className="v3-phone-upload-title">手机扫码上传</div>
-            <div className="v3-phone-upload-subtitle">上传到当前草稿，发送后会加入新任务。</div>
-          </div>
-          <button className="v3-tool" type="button" aria-label="关闭手机上传" onClick={() => setPhoneUploadDialogOpen(false)}>
-            <X size={16} strokeWidth={2} />
-          </button>
-        </div>
-        <div className="v3-phone-upload-body">
-          {phoneUploadError ? (
-            <div className="v3-phone-upload-error">{phoneUploadError}</div>
-          ) : resolvePhoneUploadLink(phoneUploadSession?.upload_url) ? (
-            <>
-              <QRCode value={resolvePhoneUploadLink(phoneUploadSession.upload_url)} size={180} />
-              <div className="v3-phone-upload-link">{resolvePhoneUploadLink(phoneUploadSession.upload_url)}</div>
-            </>
-          ) : (
-            <div className="v3-phone-upload-loading">正在创建上传入口...</div>
-          )}
-        </div>
-      </div>
-    </div>
-  ) : null;
-
   return (
     <>
       {profileAgent && createPortal(
@@ -1358,10 +1268,14 @@ export default function EmptyTaskComposer({
         }}
         notices={notices}
         modelInfo={modelInfo}
-        overlay={<>{phoneUploadOverlay}
-          {matches.length > 0 && <CommandPalette commands={matches} activeIndex={promptIndex}
-            onHighlight={setPromptIndex} onSelect={row => insertPrompt(row.text)} />}
-        </>}
+        overlay={phoneUploadDialogOpen && (
+          <PhoneUploadDialog
+            session={phoneUploadSession}
+            error={phoneUploadError}
+            subtitle="上传到当前草稿，发送后会加入新任务。"
+            onClose={() => setPhoneUploadDialogOpen(false)}
+          />
+        )}
         boxOverlay={isDragActive ? (
           <div className="v3-drop-overlay" aria-hidden="true">
             <div className="v3-drop-title">拖放图片或文件到这里</div>
@@ -1375,21 +1289,6 @@ export default function EmptyTaskComposer({
           onDragLeave: handleDragLeave,
           onDrop: handleDrop,
         }}
-      />
-      <input
-        ref={imageInputRef}
-        type="file"
-        accept={IMAGE_UPLOAD_ACCEPT}
-        multiple
-        style={{ display: 'none' }}
-        onChange={(event) => handleFileInput(event, 'image')}
-      />
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        style={{ display: 'none' }}
-        onChange={(event) => handleFileInput(event, 'file')}
       />
     </>
   );
@@ -1413,13 +1312,6 @@ async function rollbackCreatedTask(topic) {
   } catch {
     return false;
   }
-}
-
-function resolvePhoneUploadLink(uploadUrl) {
-  if (!uploadUrl) return '';
-  if (/^https?:\/\//i.test(uploadUrl)) return uploadUrl;
-  const path = uploadUrl.startsWith('/') ? uploadUrl : `/${uploadUrl}`;
-  return `${window.location.origin}${path}`;
 }
 
 function attachmentFromUpload(file, requestedType, fallbackMimeType = '') {
