@@ -1,0 +1,36 @@
+.cc-prompts-shade {
+  position: fixed; inset: 0; z-index: 1600; display: grid; place-items: center;
+  background: rgb(0 0 0 / 32%); padding: 12px;
+}
+.cc-saved-prompts {
+  width: min(432px, 100%); min-width: 0; max-height: 86dvh; overflow-y: auto;
+  background: var(--cc-panel); color: var(--cc-text); border: 1px solid var(--cc-border);
+  box-shadow: 0 14px 44px rgb(0 0 0 / 14%); padding: 18px; border-radius: 16px;
+  font: 14px/1.5 var(--cc-font-sans);
+}
+.cc-saved-prompts :is(header, footer, .cc-saved-row) { display: flex; align-items: center; gap: 6px; }
+.cc-saved-prompts header { font-size: 17px; justify-content: space-between; margin-bottom: 12px; }
+.cc-saved-prompts footer { justify-content: flex-end; margin-top: 16px; }
+.cc-saved-prompts button {
+  padding: 7px 9px; display: inline-flex; align-items: center; gap: 6px; background: transparent;
+  color: inherit; cursor: pointer; border: 0; border-radius: var(--cc-radius-sm); font: inherit; white-space: nowrap;
+}
+.cc-saved-prompts button:hover { background: var(--cc-hover); }
+.cc-saved-prompts button[type=submit] { color: var(--cc-bg); background: var(--cc-text); padding-inline: 14px; }
+.cc-saved-prompts button:disabled { opacity: .5; cursor: default; }
+.cc-saved-prompts small { display: block; color: var(--cc-text-secondary); margin-bottom: 10px; font-size: 13px; }
+.cc-saved-prompts .cc-saved-insert { display: block; min-width: 0; flex: 1; text-align: left; }
+.cc-saved-insert :is(small, span) { display: block; overflow: hidden; text-overflow: ellipsis; margin: 0; }
+.cc-saved-row { border-bottom: 1px solid var(--cc-border); padding-block: 5px; }
+.cc-saved-prompts > button { margin-top: 8px; }
+.cc-saved-prompts :is(input,textarea) {
+  display: block; width: 100%; padding: 8px 10px; margin: 6px 0 12px; font: inherit;
+  color: inherit; background: var(--cc-bg); border: 1px solid var(--cc-border); border-radius: 8px; resize: vertical;
+}
+.cc-saved-prompts :is(input,textarea):focus { outline: 1px solid var(--cc-muted); }
+#command-palette { overflow-y: auto; max-height: min(360px, 42dvh); max-width: calc(100% - 32px); }
+#command-palette .oc-command-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#command-palette .oc-command-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .cc-saved-prompts { animation: cc-shortcut-in 150ms ease-out; }
+}

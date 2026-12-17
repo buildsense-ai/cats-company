@@ -4,7 +4,7 @@ import { connectHTMLPreview, htmlPreviewDocument, htmlPreviewReady, setHTMLPrevi
 
 // Keep one opaque document alive while annotation mode changes, including its
 // styles, application state and scroll position. Only pointer routing changes.
-export default function HTMLFilePreview({ html, annotationMode, annotatable }) {
+export default function HTMLFilePreview({ html, annotationMode, annotatable, comparisonTitle }) {
   const frameRef = useRef(null);
   const connectionRef = useRef(null);
   const modeRef = useRef(annotationMode);
@@ -30,9 +30,9 @@ export default function HTMLFilePreview({ html, annotationMode, annotatable }) {
   }, [annotatable, connect, document]);
   useEffect(() => { setHTMLPreviewMode(frameRef.current, annotationMode); }, [annotationMode]);
   return (
-    <iframe ref={frameRef} className="v3-file-preview-frame" title="HTML Report Preview"
+    <iframe ref={frameRef} className="v3-file-preview-frame" title={comparisonTitle || 'HTML Report Preview'}
       sandbox={HTML_PREVIEW_SANDBOX} referrerPolicy="no-referrer" srcDoc={document.html}
-      data-file-annotation-surface={annotatable ? 'html' : undefined}
+      data-file-annotation-surface={annotatable && !comparisonTitle ? 'html' : undefined}
       onLoad={() => { if (!connectionRef.current) connect(); }} />
   );
 }

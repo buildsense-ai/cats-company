@@ -5,6 +5,7 @@ const CONTRACT = 'catsco.html-file-preview.v1';
 const RENDERER = '/catsco-runtime/html2canvas-pro-1.6.7.min.js';
 const INTEGRITY = 'sha384-CqHBfwlOY3BunFNI9xxzy+h/+/df5g0tI05vSbd8kIwTTPk23b5jYDpyrlxfukc+';
 const connections = new WeakMap();
+const targetSessions = new WeakMap();
 let rendererSource;
 
 function failure(code, message) { return Object.assign(new Error(message), { code }); }
@@ -55,6 +56,10 @@ function bootstrap({ contract, nonce, parentOrigin }) {
     port = event.ports[0];
     port.onmessage = async ({ data }) => {
       if (data?.type === 'mode') { mode = data.active === true; state(); return; }
+      if (data?.type === 'scroll' && Number.isFinite(data.x) && Number.isFinite(data.y)) {
+        scrollTo({ left: data.x, top: data.y, behavior: 'instant' });
+        return;
+      }
       if (data?.type !== 'capture' || typeof data.id !== 'string') return;
       const id = data.id;
       const snapshot = JSON.stringify(viewport());
@@ -126,9 +131,19 @@ export function normalizeHTMLViewport(value) {
 }
 
 export function htmlPreviewTarget(frame, rect) {
-  const viewport = connections.get(frame)?.viewport;
+  const session = connections.get(frame);
+  const viewport = session?.viewport;
   if (!viewport) throw failure('unavailable', 'HTML 页面尚未就绪，请稍候再试');
-  return { rect, viewport: { ...viewport } };
+  const target = { rect, viewport: { ...viewport } };
+  targetSessions.set(target, session);
+  return target;
+}
+
+// A reloaded iframe can have identical dimensions and a reset revision.
+export function htmlPreviewTargetCurrent(frame, target) {
+  const session = connections.get(frame);
+  return Boolean(session?.viewport && targetSessions.get(target) === session
+    && JSON.stringify(session.viewport) === JSON.stringify(target.viewport));
 }
 
 export function connectHTMLPreview(frame, nonce, active = false) {
@@ -204,6 +219,15 @@ export function connectHTMLPreview(frame, nonce, active = false) {
 export function setHTMLPreviewMode(frame, active) {
   const connection = connections.get(frame);
   if (connection) { connection.active = active; connection.port.postMessage({ type: 'mode', active }); }
+}
+
+// Only copy the top-level scroll offsets between opaque comparison frames.
+// Each document keeps its own private port, DOM, form data and navigation.
+export function alignHTMLPreview(from, to) {
+  const view = connections.get(from)?.viewport;
+  const target = connections.get(to);
+  if (!view || !target) return;
+  target.port.postMessage({ type: 'scroll', x: view.scroll_x, y: view.scroll_y });
 }
 
 function loadRenderer() {

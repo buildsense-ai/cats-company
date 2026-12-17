@@ -53,6 +53,7 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
   return {
   __esModule: true,
   hasWorkingSources: actual.hasWorkingSources,
+  FileVersionAction: actual.FileVersionAction,
   workingWikiInjections: actual.workingWikiInjections,
   downloadableMediaURL: (url) => `${url}${url.includes('?') ? '&' : '?'}download=1`,
   default: function MockChatMessage(props) {
@@ -1693,6 +1694,22 @@ describe('MessagesView composer draft isolation', () => {
       manualSaveButton.click();
     });
     expect(openConversationShareImageForManualSave).toHaveBeenCalledWith('data:image/png;base64,catsco-share');
+  });
+
+  it('inserts the highlighted prompt instead of submitting a matching built-in command', async () => {
+    const key = 'catsco.saved-prompts.v1.' + user.uid;
+    localStorage.setItem(key, JSON.stringify([{ id: 'mine', label: 'clear 素材', text: '先列出可清理的素材' }]));
+    try {
+      await mountTopic(root, 'p2p_1_2');
+      const textarea = container.querySelector('textarea.v3-composer-input');
+      await act(async () => typeDraft(textarea, '/clear'));
+      expect(container.querySelector('[role="option"][aria-selected="true"]').textContent).toContain('clear 素材');
+      await act(async () => Simulate.keyDown(textarea, { key: 'Enter' }));
+      expect(textarea.value).toBe('先列出可清理的素材');
+      expect(api.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(key);
+    }
   });
 
   it('preserves unsent drafts per topic when switching topics', async () => {
@@ -6498,6 +6515,25 @@ describe('MessagesView composer draft isolation', () => {
     expect(dock.style.getPropertyValue('--cc-app-dock-free-left')).toBe('900px');
     await act(async () => Simulate.keyDown(toolbar, { key: 'ArrowRight' }));
     expect(dock.dataset.composerPosition).toBe('top-right');
+  });
+
+  it('reopens a loaded file on return unless it was explicitly closed', async () => {
+    const topic = 'p2p_1_2';
+    const payload = { name: 'report.txt', url: '/uploads/files/report.txt',
+      annotation_source: { topic_id: topic, message_id: 30, attachment_index: 0 } };
+    api.getMessages.mockResolvedValue({ messages: [{ id: 30, topic_id: topic, from_uid: 2, content: 'report.txt',
+      content_blocks: [{ type: 'file', payload }], created_at: '2026-06-12T00:00:00Z' }] });
+    await mountTopic(root, topic);
+    await act(async () => Simulate.click(container.querySelector('.mock-open-preview')));
+    const close = () => container.querySelector('.mock-close-preview');
+    await mountTopic(root, 'p2p_1_3');
+    expect(close()).toBeNull();
+    await mountTopic(root, topic);
+    expect(close()).toBeTruthy();
+    await act(async () => Simulate.click(close()));
+    await mountTopic(root, 'p2p_1_3');
+    await mountTopic(root, topic);
+    expect(close()).toBeNull();
   });
 
   it('clears workspace expansion when the preview closes or the topic changes', async () => {

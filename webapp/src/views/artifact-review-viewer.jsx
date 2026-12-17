@@ -13,6 +13,7 @@ import { GatewayAnnotationPopover } from '../widgets/cloud-artifacts-panel';
 import ArtifactAnnotationPermissions from '../widgets/artifact-annotation-permissions';
 import ArtifactReviewDock from '../widgets/artifact-review-dock';
 import AnnotationDraftCards from '../widgets/annotation-draft-cards';
+import { applicationAnnotationArrival } from '../utils/annotation-arrival';
 import ChatComposer from '../widgets/chat-composer';
 import { renderSafeMarkdown } from '../widgets/markdown-utils';
 import { useFeedback } from '../components/feedback-system';
@@ -524,7 +525,8 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
       const open = assertSelection(item);
       const { id, kind, label, target, page } = item;
       const selection = { id, kind, label, target, page, agentUid: open.agent_uid, topicId: open.topic_id, origin: open.app_origin };
-      setDrafts(current => [...current, { id, selection, body, capture: screenshots,
+      const arrival = applicationAnnotationArrival(item);
+      setDrafts(current => [...current, { id, selection, body, capture: screenshots, arrival,
         number: (current.at(-1)?.number || session.sentCount || 0) + 1,
         thumbnail: screenshots?.screenshots.find(image => image.role === 'crop')?.data_url }]);
       session.comment = '';

@@ -12,6 +12,7 @@ import { AppsGrid, AssistantBadge, ExternalLink, MoreHorizontal, RefreshCw, Star
 import { api } from '../api';
 import { catalogSources, loadAppCatalogs, loadAppRoster } from './app-catalogs';
 import { appKey, useAppFavorites } from './app-favorites';
+import { rememberApp } from '../utils/recent-apps';
 import { gatewayApplicationShareURL } from '../artifact-preview-coordinator';
 import CustomSelect from '../widgets/custom-select';
 import { useDetachSessionConfirm } from '../widgets/detach-session-confirm';
@@ -286,7 +287,8 @@ function AppListControls({
   );
 }
 
-function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = false, headerControlsContainer = null }) {
+function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = false, headerControlsContainer = null,
+  quickLaunch, onConsumeQuickLaunch }) {
   const userUID = String(user?.uid || '');
   const cachedView = useRef(viewStateRef?.current?.uid === userUID ? viewStateRef.current : null).current;
   const [agents, setAgents] = useState(() => cachedView?.agents || []);
@@ -547,6 +549,7 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
       return;
     }
     setLaunchFailure(null);
+    rememberApp(userUID, id, appTitle(app));
     if (target === 'window') {
       requestDetach(app, () => window.open(viewerURL, '_blank', 'noopener,noreferrer'));
       return;
@@ -555,9 +558,9 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
     activeOpenRefRef.current = openRef;
     rememberListScroll();
     setSelectedApp({ ...app, viewerURL });
-  }, [rememberListScroll, requestDetach, revokeActiveOpenRef]);
+  }, [rememberListScroll, requestDetach, revokeActiveOpenRef, userUID]);
 
-  const returnToList = () => {
+  const returnToList = useCallback(() => {
     launchRequestRef.current += 1;
     revokeActiveOpenRef();
     setOpeningID('');
@@ -569,7 +572,18 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
       window.history.replaceState(window.history.state, '', url);
       setReviewAppId('');
     }
-  };
+  }, [reviewAppId, revokeActiveOpenRef]);
+
+  useEffect(() => {
+    if (!quickLaunch || quickLaunch.uid !== userUID) return;
+    // Resolve permissions again on every launch. The stored entry has no URL.
+    const timer = setTimeout(() => {
+      onConsumeQuickLaunch(null);
+      if (!quickLaunch.item || reviewAppId) returnToList();
+      if (quickLaunch.item) void openApp(apps.find(app => String(app.id) === quickLaunch.item.id) || quickLaunch.item);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [quickLaunch, userUID, openApp, onConsumeQuickLaunch, returnToList, apps, reviewAppId]);
 
   const launchNotice = launchFailure && (
     <div className="cc-apps-state is-error cc-apps-launch-error">
