@@ -15,7 +15,6 @@ import CloudArtifactsPanel from '../widgets/cloud-artifacts-panel';
 import WikiMemoryPanel from '../widgets/wiki-memory-panel';
 import { isCloudWorkerPending } from '../cloud-worker-pending';
 import QRCode from '../widgets/qr-code';
-import { TutorialEmptyState, TutorialTaskModal, TutorialTaskPicker, TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
 import { attachmentFromContentBlock, attachmentIdentity, clearChatAttachmentDrag, hasChatAttachmentDrag, readChatAttachmentDrag } from '../chat-attachment-drag';
 import ChatComposer from '../widgets/chat-composer';
 import AnnotationDraftCards from '../widgets/annotation-draft-cards';
@@ -1047,8 +1046,6 @@ export default function MessagesView({
   isGroup,
   groupId,
   topicAvatarUrl,
-  localAssistantStatus = 'connected',
-  onOpenDesktopConnect,
   onResolveAgentTopic,
   onActivateTopic,
   takeInitialAgentReply,
@@ -1437,12 +1434,6 @@ export default function MessagesView({
   const [phoneUploadDialogOpen, setPhoneUploadDialogOpen] = useState(false);
   const [phoneUploadSession, setPhoneUploadSession] = useState(null);
   const [phoneUploadError, setPhoneUploadError] = useState('');
-  const [showTutorialPicker, setShowTutorialPicker] = useState(false);
-  const [selectedTutorialTask, setSelectedTutorialTask] = useState(null);
-  const [tutorialTasks, setTutorialTasks] = useState(TUTORIAL_TASKS);
-  const [tutorialDismissed, setTutorialDismissed] = useState(() => (
-    readStorageValue(tutorialDismissStorageKey(user.uid, topic)) === '1'
-  ));
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
   const [availableAgents, setAvailableAgents] = useState([]);
   const [cloudWorkers, setCloudWorkers] = useState([]);
@@ -3618,23 +3609,6 @@ export default function MessagesView({
     setCloudArtifactsReturnOpen(false);
   }, [clearActiveArtifactFocus]);
 
-  useEffect(() => {
-    setTutorialDismissed(readStorageValue(tutorialDismissStorageKey(user.uid, topic)) === '1');
-  }, [topic, user.uid]);
-
-  useEffect(() => {
-    let cancelled = false;
-    api.getTutorialTasks()
-      .then((data) => {
-        const tasks = Array.isArray(data.tasks) ? data.tasks.filter((task) => task && task.prompt).slice(0, Number(data.limit) || 6) : [];
-        if (!cancelled && tasks.length > 0) setTutorialTasks(tasks);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const clearRuntimePlan = useCallback(() => {
     if (runtimePlanClearTimer.current) {
       clearTimeout(runtimePlanClearTimer.current);
@@ -5651,7 +5625,7 @@ export default function MessagesView({
         && attachmentsStillMatch
         // The payload counter also moves on mention-draft writes, which the
         // checks above do not compare. Mid-send mention writes only happen
-        // alongside an input-draft rewrite (edit-resend, tutorial prompts),
+        // alongside an input-draft rewrite (such as edit-resend),
         // where skipping this clear is correct anyway, so an unchanged
         // counter reliably means "same payload, no newer draft".
         && readComposerDraftMutationRevision(composerDraftStoreRef.current, topic)
@@ -6860,13 +6834,9 @@ export default function MessagesView({
       || availableAgentUIDs.has(parseUid(peerMember.user_id)),
     );
   }, [availableAgentUIDs, isTwoPersonGroupWithCurrentUser, members, user.uid]);
-  const supportsTutorialTasks = isGroup
-    ? Boolean(
-      isAgentTask
-      || groupInfo?.has_bot
-      || members.some((member) => member?.is_bot),
-    )
-    : peerIsBot;
+  const groupHasBot = isGroup && (
+    isAgentTask || groupInfo?.has_bot || members.some(member => member?.is_bot)
+  );
   // A failed copy stays fenced server-side even after its banner is dismissed,
   // so the composer has to keep saying why it cannot send. Without this the
   // banner disappears and the disabled input looks broken for no reason.
@@ -6878,7 +6848,7 @@ export default function MessagesView({
       ? (
         isOneUserOneAgentGroup
           ? '输入指令，我帮您完成'
-          : (supportsTutorialTasks ? '输入消息，@机器人即可回复' : '输入消息')
+          : (groupHasBot ? '输入消息，@机器人即可回复' : '输入消息')
       )
       : (peerIsBot ? '输入指令，我帮您完成' : '输入消息'));
   const displayName = isGroup ? (groupInfo?.name || topicName || topic) : (resolvedPeerProfile?.display_name || resolvedPeerProfile?.username || topicName || topic);
@@ -8029,26 +7999,8 @@ export default function MessagesView({
     user.uid,
   ]);
 
-  const openTutorialTask = (task) => {
-    setShowTutorialPicker(false);
-    setSelectedTutorialTask(task);
-  };
-
-  const dismissTutorialEmptyState = () => {
-    writeStorageValue(tutorialDismissStorageKey(user.uid, topic), '1');
-    setTutorialDismissed(true);
-  };
-
-  const applyTutorialPrompt = (prompt) => {
-    setInput(prompt);
-    updateComposerDraft(topic, prompt);
-    updateStructuredMentionDraft(topic, []);
-    setAttachmentStatus({ tone: 'success', message: '已填入示例任务，你可以直接发送。' });
-    setSelectedTutorialTask(null);
-    window.setTimeout(() => {
-      textareaRef.current?.focus();
-    }, 0);
-  };
+  // Editing and failed-send recovery share a temporary buffer per topic.
+  // Both paths must leave the original draft available on cancel or send.
 
   const pendingEditFocus = useRef(null);
   useLayoutEffect(() => {
@@ -8912,7 +8864,7 @@ export default function MessagesView({
                   )}
                 </section>
               )}
-              {historyLoaded && <div className="v3-date-divider">
+              {historyLoaded && messages.length > 0 && <div className="v3-date-divider">
                 <span>聊天记录</span>
               </div>}
               {historySourceNotice && <div className="cc-conversation-notice" role="status">{historySourceNotice}</div>}
@@ -8961,10 +8913,6 @@ export default function MessagesView({
             <LoaderCircle className="is-spinning" size={15} aria-hidden="true" />
             <span>{t('loading')}</span>
           </div>
-        )}
-        
-        {supportsTutorialTasks && historyLoaded && !historyError && messages.length === 0 && !runtimePlan && !peerTyping && !tutorialDismissed && (
-          <TutorialEmptyState tasks={tutorialTasks} onSelectTask={openTutorialTask} onDismiss={dismissTutorialEmptyState} />
         )}
 
         <TableReadingContext.Provider value={tableReading}>
@@ -9764,26 +9712,6 @@ export default function MessagesView({
         />
       )}
       {detachDialog}
-      {showTutorialPicker && (
-        <TutorialTaskPicker
-          tasks={tutorialTasks}
-          onClose={() => setShowTutorialPicker(false)}
-          onSelectTask={openTutorialTask}
-        />
-      )}
-      {selectedTutorialTask && (
-        <TutorialTaskModal
-          task={selectedTutorialTask}
-          desktopReady={localAssistantStatus === 'connected'}
-          onClose={() => setSelectedTutorialTask(null)}
-          onBack={() => {
-            setSelectedTutorialTask(null);
-            setShowTutorialPicker(true);
-          }}
-          onApplyPrompt={applyTutorialPrompt}
-          onOpenDesktopConnect={onOpenDesktopConnect}
-        />
-      )}
       {conversationSharePreviewOpen && conversationSharePreviewImage && typeof document !== 'undefined' && createPortal(
         <div
           className="cc-conversation-share-preview-backdrop"
@@ -9895,10 +9823,6 @@ export default function MessagesView({
       )}
     </>
   );
-}
-
-function tutorialDismissStorageKey(uid, topic) {
-  return `cc_tutorial_empty_dismissed:v1:${uid || 'anon'}:${topic || 'unknown'}`;
 }
 
 function hasFileDrag(dataTransfer) {
