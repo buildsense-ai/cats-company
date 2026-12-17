@@ -2125,7 +2125,7 @@ describe('ChatListView sidebar sections', () => {
     expect(container.querySelector('.cc-task-row-status.completed')).toBeTruthy();
   });
 
-  it('changes a background running spinner into an unread completion dot', async () => {
+  it('confirms a live completion once before leaving an unread dot', async () => {
     api.getConversations.mockResolvedValue({
       conversations: [{
         id: 'p2p_7_42',
@@ -2149,6 +2149,7 @@ describe('ChatListView sidebar sections', () => {
     expect(task.querySelector('.cc-task-row-status.running')).toBeTruthy();
     expect(wsHandler).toBeTypeOf('function');
 
+    vi.useFakeTimers();
     await act(async () => {
       wsHandler({
         task_status: {
@@ -2162,6 +2163,9 @@ describe('ChatListView sidebar sections', () => {
     });
 
     expect(task.querySelector('.cc-task-row-status.running')).toBeFalsy();
+    expect(task.querySelector('.cc-task-confirmed')).toBeTruthy();
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(task.querySelector('.cc-task-confirmed')).toBeNull();
     expect(task.querySelector('.cc-task-row-status.completed .cc-task-status-dot--completed')).toBeTruthy();
     expect(task.querySelector('.cc-chat-row-time')).toBeFalsy();
   });

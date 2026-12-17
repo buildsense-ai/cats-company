@@ -1,0 +1,45 @@
+/* Keep a single avatar animation through waiting and execution. */
+.v3-message.is-agent .cc-execution-identity > .v3-avatar {
+  filter: none;
+  opacity: 1;
+  animation: none;
+  will-change: auto;
+}
+
+.v3-working-steps > [aria-current="step"] :is(.v3-wpi-tool-header, .v3-wpi-subagent-toggle),
+.v3-working-process.is-running .v3-wpi-plan-step.in_progress > svg {
+  color: var(--cc-accent, #137964);
+}
+.v3-working-steps > [aria-current="step"] > .v3-wpi-tool > .v3-wpi-tool-header,
+.v3-working-steps > [aria-current="step"] > .v3-wpi-subagent-toggle {
+  background: color-mix(in srgb, var(--cc-accent, #29bc95) 8%, transparent);
+  border-radius: var(--cc-radius-sm, 6px);
+}
+
+.oc-rich-image-trigger .oc-rich-image-thumb[data-load="pending"] {
+  color: transparent;
+  background: color-mix(in srgb, var(--cc-text, #242426) 7%, var(--cc-panel, white));
+}
+.cc-chat-image-error {
+  display: block;
+  padding: 12px;
+  color: var(--cc-text-secondary, #626269);
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .v3-message.is-agent .cc-execution-identity[data-active] > .v3-avatar {
+    animation: cc-active-avatar 2600ms ease-in-out infinite;
+  }
+  .oc-rich-image-trigger .oc-rich-image-thumb[data-load="ready"] {
+    animation: cc-chat-image-ready 170ms cubic-bezier(.23, 1, .32, 1);
+  }
+}
+@keyframes cc-active-avatar {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .9; transform: scale(.982); }
+}
+@keyframes cc-chat-image-ready {
+  from { opacity: .35; }
+  to { opacity: 1; }
+}

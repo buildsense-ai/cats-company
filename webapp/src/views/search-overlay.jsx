@@ -147,7 +147,7 @@ const SearchResultRow = memo(function SearchResultRow({
   );
 });
 
-export default function SearchOverlay({ open, onClose, onSelectResult }) {
+export default function SearchOverlay({ open, onClose, onSelectResult, shortcuts }) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
   const [results, setResults] = useState([]);
@@ -194,7 +194,7 @@ export default function SearchOverlay({ open, onClose, onSelectResult }) {
       document.documentElement.classList.remove('cc-global-search-open');
       const opener = openerRef.current;
       window.requestAnimationFrame(() => {
-        if (opener?.isConnected) opener.focus();
+        if (opener?.isConnected && document.activeElement === document.body) opener.focus({ preventScroll: true });
       });
     };
   }, [open]);
@@ -224,6 +224,14 @@ export default function SearchOverlay({ open, onClose, onSelectResult }) {
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         const direction = event.key === 'ArrowDown' ? 1 : -1;
+        const quick = [...listRef.current.querySelectorAll('.cc-quick-result')];
+        if (quick.length) {
+          event.preventDefault();
+          const current = quick.indexOf(document.activeElement);
+          const index = current < 0 && direction < 0 ? 0 : current;
+          quick[(index + direction + quick.length) % quick.length].focus();
+          return;
+        }
         let nextIndex = activeResultIndexRef.current < 0 && direction < 0
           ? 0
           : activeResultIndexRef.current;
@@ -337,7 +345,21 @@ export default function SearchOverlay({ open, onClose, onSelectResult }) {
           aria-busy={loading}
           onScroll={(event) => { savedScrollRef.current = event.currentTarget.scrollTop; }}
         >
-          {keyword.length < 2 && (
+          {!keyword && category === 'all' && shortcuts?.length ? (
+            <div className="cc-quick-start">
+              {shortcuts.map(({ group, label, icon: Icon, run }, i) => (
+                <React.Fragment key={group + ':' + i}>
+                  {shortcuts[i - 1]?.group !== group && <strong>{group}</strong>}
+                  <button type="button" className="cc-quick-result" data-action={group === '快捷操作' || undefined} onClick={() => {
+                    onClose();
+                    run();
+                  }}>
+                    <Icon size={16} aria-hidden="true" /><span>{label}</span>
+                  </button>
+                </React.Fragment>
+              ))}
+            </div>
+          ) : keyword.length < 2 && (
             <div className="cc-global-search-state is-idle">
               <span>输入至少 2 个字开始搜索</span>
             </div>

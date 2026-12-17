@@ -15,6 +15,8 @@ import ChatListView from './sidepanel-view';
 import FriendsView from './friends-view';
 import MessagesView from './messages-view';
 import SearchOverlay from './search-overlay';
+import { RecentAppTrigger } from '../widgets/sidebar-access';
+import { quickActions, useTaskJourney } from '../widgets/task-journey';
 import AgentEntryBindView from './agent-entry-bind-view';
 import ChannelDeviceLinkView from './channel-device-link-view';
 import EmptyTaskComposer from '../widgets/empty-task-composer';
@@ -598,6 +600,17 @@ function TinodeWebApp({ location }) {
   const [taskDraft, setTaskDraft] = useState(null);
   const [emptyTaskSelectedAgent, setEmptyTaskSelectedAgent] = useState(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const shortcutsRef = useRef(null);
+  const journey = useTaskJourney(user?.uid, activeTopic?.isGroup || activeTopic?.isBot
+    || activeTopic?.topicId?.startsWith('grp_') ? activeTopic.topicId : null, shortcutsRef, feedback);
+  const [quickLaunch, setQuickLaunch] = useState(null);
+  const openRecentApp = item => {
+    setQuickLaunch({ uid: String(user.uid), item });
+    openLibraryTab('apps');
+  };
+  useEffect(() => {
+    if (activeView !== 'apps' || quickLaunch?.uid !== String(user?.uid)) setQuickLaunch(null);
+  }, [activeView, user?.uid, quickLaunch]);
   const [messageLocationRequest, setMessageLocationRequest] = useState(null);
   const messageLocationSequenceRef = useRef(0);
   const taskDraftSequenceRef = useRef(0);
@@ -2238,6 +2251,7 @@ function TinodeWebApp({ location }) {
       onOpenCloudArtifacts={showCloudArtifactsAction ? handleOpenCloudArtifacts : undefined}
       topicId={activeTopicId}
       title={activeTopic?.name || taskDraftTitle(taskDraft || persistedTaskContext)}
+      journey={journey}
       mobileModelInfo={mobileModelInfo}
       onNewTask={() => setNewTaskRequest((request) => request + 1)}
       onRenameTitle={activeTopic ? handleRenameActiveTopic : undefined}
@@ -2312,6 +2326,7 @@ function TinodeWebApp({ location }) {
         
         <div className="cc-sidebar-content-shell">
           <SidebarContent
+            shortcutsRef={shortcutsRef}
             dialogReturnFocusRef={profileTriggerRef}
             activeTopic={visibleTopicId || null}
             onSelectTopic={handleSidebarTopicSelect}
@@ -2328,7 +2343,8 @@ function TinodeWebApp({ location }) {
             compact={appSidebarCollapsed}
             unsentTopics={unsentTopics}
             additionalSidebarTools={<>
-              <LibrarySidebarButton
+              <RecentAppTrigger uid={user.uid} key={user.uid} onOpen={openRecentApp}>{trigger => <LibrarySidebarButton
+                trigger={trigger}
                 buttonRef={setLibraryGuideTarget}
                 active={libraryOpen}
                 updateCount={skillHubUpdateSummary.userUid === String(user?.uid) ? skillHubUpdateSummary.total : 0}
@@ -2342,7 +2358,7 @@ function TinodeWebApp({ location }) {
                   if (tab !== activeView) openLibraryTab(tab);
                   else setMobileSidebarOpen(false);
                 }}
-              />
+              />}</RecentAppTrigger>
               <button type="button" ref={setPersonalHomeGuideTarget}
                 className={`cc-sidebar-primary cc-sidebar-personal-home-entry${activeView === 'personal-home' ? ' active' : ''}`}
                 aria-label="个人工作台" aria-current={activeView === 'personal-home' ? 'page' : undefined}
@@ -2508,6 +2524,7 @@ function TinodeWebApp({ location }) {
                   {activeView === 'apps' && (
                     <Suspense fallback={<SecondaryViewLoading kind="apps" label="正在读取应用" />}>
                       <AppsView key={user?.uid} user={user} viewStateRef={appsViewStateRef} reviewDrafts={appReviewDrafts}
+                        quickLaunch={quickLaunch} onConsumeQuickLaunch={setQuickLaunch}
                         headerControlsContainer={libraryHeaderControls} embedded />
                     </Suspense>
                   )}
@@ -2629,6 +2646,11 @@ function TinodeWebApp({ location }) {
       </div>
 
       <SearchOverlay
+        key={user.uid}
+        shortcuts={searchOpen ? quickActions({
+          uid: user.uid, index: shortcutsRef.current, openApp: openRecentApp,
+          newTask: () => handleNewTask(), openHome: openPersonalHome, switchAccount: openAccountSwitcher,
+        }) : undefined}
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         onSelectResult={handleSearchResultSelect}
@@ -2765,7 +2787,7 @@ function setNotificationPosition(property, value) {
   }
 }
 
-export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = activeAgent, deviceButtonRef, currentModelName, onDownload, onOpenCloudArtifacts, topicId = '', groupDeviceSharing = false, onManageGroup, title, onRenameTitle, relayAdminAllowed = false, onOpenRelayAdmin, onOpenServiceAgents, mobileModelInfo = null, onNewTask, conversationActions = null }) {
+export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = activeAgent, deviceButtonRef, currentModelName, onDownload, onOpenCloudArtifacts, topicId = '', groupDeviceSharing = false, onManageGroup, title, onRenameTitle, relayAdminAllowed = false, onOpenRelayAdmin, onOpenServiceAgents, mobileModelInfo = null, onNewTask, conversationActions = null, journey }) {
   const DeviceIcon = groupDeviceSharing ? ShieldCheck : Laptop;
   const deviceLabel = groupDeviceSharing ? '设备与授权' : '电脑';
   const showDeviceTrigger = !topicId || groupDeviceSharing || Boolean(deviceAgent?.uid || deviceAgent?.id);
@@ -2856,7 +2878,9 @@ export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = 
           activeAgent={activeAgent}
         />
       </div>
-      <EditableConversationTitle title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />
+      {journey ? <div className="v3-shell-title cc-task-journey">{journey}
+        <EditableConversationTitle inline title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />
+      </div> : <EditableConversationTitle title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />}
       {mobileModelInfo && (
         <div
           className="v3-mobile-model-info"
@@ -3036,6 +3060,7 @@ function NoActiveTask({
 }
 
 function SidebarContent({
+  shortcutsRef,
   dialogReturnFocusRef,
   unsentTopics,
   activeTopic,
@@ -3054,6 +3079,7 @@ function SidebarContent({
 }) {
   return (
     <ChatListView
+      shortcutsRef={shortcutsRef}
       dialogReturnFocusRef={dialogReturnFocusRef}
       unsentTopics={unsentTopics}
       activeTopic={activeTopic}
@@ -3073,13 +3099,14 @@ function SidebarContent({
   );
 }
 
-export function LibrarySidebarButton({ active, onClick, updateCount = 0, buttonRef }) {
+export function LibrarySidebarButton({ active, onClick, updateCount = 0, buttonRef, trigger }) {
   const updateLabel = updateCount > 0 ? `${updateCount} 项更新待处理` : '';
   return (
     <button
       type="button"
       className={`cc-sidebar-primary cc-sidebar-skillhub-entry${active ? ' active' : ''}`}
       ref={buttonRef}
+      {...trigger}
       onClick={() => onClick?.(updateCount > 0)}
       aria-label={updateLabel ? `打开应用与能力，SkillHub ${updateLabel}` : '打开应用与能力'}
       aria-current={active ? 'page' : undefined}

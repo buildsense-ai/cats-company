@@ -5,7 +5,8 @@ import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, Chevro
 import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
 import { api, resolveMediaURL, wsSendMessage, wsSendTaskControl, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
 import t from '../i18n';
-import ChatMessage, { createCloudArtifactPreviewFile, downloadableMediaURL, FilePreviewPanel, hasWorkingSources, workingWikiInjections } from '../widgets/chat-message';
+import ChatMessage, { createCloudArtifactPreviewFile, downloadableMediaURL, FilePreviewPanel, FileVersionAction, hasWorkingSources, workingWikiInjections } from '../widgets/chat-message';
+import { comparisonSource, restoreAttachment } from '../widgets/file-version-sources';
 import { TableReadingContext } from '../widgets/chat-markdown';
 import { clearMarkdownRenderCache } from '../widgets/markdown-utils';
 import { revealReplyExcerpt } from '../widgets/reply-excerpt';
@@ -18,6 +19,7 @@ import QRCode from '../widgets/qr-code';
 import { TutorialEmptyState, TutorialTaskModal, TutorialTaskPicker, TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
 import { attachmentFromContentBlock, attachmentIdentity, clearChatAttachmentDrag, hasChatAttachmentDrag, readChatAttachmentDrag } from '../chat-attachment-drag';
 import ChatComposer from '../widgets/chat-composer';
+import WorkbenchAttachmentButton from '../widgets/workbench-attachment-button';
 import AnnotationDraftCards from '../widgets/annotation-draft-cards';
 import PreviewComposerToolbar from '../widgets/preview-composer-toolbar';
 import ComposerQueue, { ComposerRecovery, createComposerQueueStore } from '../widgets/composer-queue';
@@ -27,6 +29,7 @@ import { canForkConversation, forkAnchorMessageId, forkComposerNotice, forkMidTu
 import PublicationRepairPanel from '../widgets/skillhub-publication-repair-panel';
 import { useConversationFork } from '../utils/use-conversation-fork';
 import CommandPalette, { commandMatchesDraft } from '../widgets/command-palette';
+import { SavedPromptButton, useSavedPrompts } from '../widgets/saved-prompts';
 import PwaDownloadLink from '../widgets/pwa-download-link';
 import {
   OFFICE_SAVE_NOTICE,
@@ -42,6 +45,7 @@ import {
   listPendingVersionDocuments, markVersionsSynced, pendingVersionAttachments,
 } from '../office/pending-versions.js';
 import ImageViewport from '../widgets/image-viewport';
+import useGalleryMotion from '../widgets/use-gallery-motion';
 import { useFeedback } from '../components/feedback-system';
 import { chooseReplyPreference, readPersona, replyPreferences, writePersona } from '../utils/agent-persona';
 import { MAX_SYSTEM_PROMPT_BYTES, normalizePromptDefinition, promptByteLength } from '../utils/system-prompt';
@@ -529,16 +533,18 @@ function imageGalleryItemId(message, blockIndex, payload) {
   return `${message?.id || message?.seq_id || 'message'}:${blockIndex}:${src}`;
 }
 
-function imageGalleryItems(messages) {
+function imageGalleryItems(messages, topic) {
   const items = [];
   (messages || []).forEach((message) => {
     const blocks = contentBlocksFromMessage(message);
     const structured = blocks.length === 0 ? parseStructuredMessageContent(message?.content) : null;
     const imageBlocks = structured?.type === 'image' ? [structured] : blocks;
+    let attachmentIndex = -1;
     imageBlocks.forEach((block, blockIndex) => {
+      if (block?.payload && ['file', 'image'].includes(block.type)) attachmentIndex++;
       if (block?.type !== 'image' || !block.payload) return;
       const id = imageGalleryItemId(message, blockIndex, block.payload);
-      if (id) items.push({ id, payload: block.payload });
+      if (id) items.push({ id, payload: block.payload, attachmentIndex, source: comparisonSource(message, topic) });
     });
   });
   return items;
@@ -549,7 +555,8 @@ function sameImageGalleryItems(previous, next) {
   if (!Array.isArray(previous) || previous.length !== next.length) return false;
   return next.every((item, index) => {
     const before = previous[index];
-    return before.id === item.id && shallowEqualObjects(before.payload, item.payload);
+    return before.id === item.id && before.attachmentIndex === item.attachmentIndex
+      && shallowEqualObjects(before.source, item.source) && shallowEqualObjects(before.payload, item.payload);
   });
 }
 
@@ -1188,9 +1195,22 @@ export default function MessagesView({
   const [mentionFilter, setMentionFilter] = useState('');
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const savedPrompts = useSavedPrompts(user.uid);
   const [commandActiveIndex, setCommandActiveIndex] = useState(0);
   const [replyTo, setReplyTo] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
+  // Keep only the attachment coordinates, never launch URLs, modal state or
+  // annotation requests. Reopen only if the original message is still loaded.
+  const previewBookmarks = useRef(new Map());
+  useLayoutEffect(() => {
+    if (!topic || messagesTopic !== topic) return;
+    const source = previewFile?.annotation_source;
+    const bookmarks = previewBookmarks.current;
+    bookmarks.delete(topic);
+    if (source?.topic_id !== topic || previewFile.artifact_agent_uid) return;
+    bookmarks.set(topic, { messageId: source.message_id, index: source.attachment_index });
+    if (bookmarks.size > 30) bookmarks.delete(bookmarks.keys().next().value);
+  }, [messagesTopic, topic, previewFile]);
   const [fileAnnotationDraftSummary, setFileAnnotationDraftSummary] = useState(null);
   const fileAnnotationDraftSummaryRef = useRef(null);
   const fileAnnotationLeaveRef = useRef(null);
@@ -1514,10 +1534,10 @@ export default function MessagesView({
   // images it lists are unchanged (for example while a text reply streams).
   const imageGalleryRef = useRef([]);
   const imageGallery = useMemo(() => {
-    const next = Array.from(new Map([...olderGalleryItems, ...imageGalleryItems(messages)]
+    const next = Array.from(new Map([...olderGalleryItems, ...imageGalleryItems(messages, topic)]
       .map((item) => [item.id, item])).values());
     return sameImageGalleryItems(imageGalleryRef.current, next) ? imageGalleryRef.current : next;
-  }, [messages, olderGalleryItems]);
+  }, [messages, olderGalleryItems, topic]);
   useLayoutEffect(() => {
     imageGalleryRef.current = imageGallery;
   }, [imageGallery]);
@@ -3698,7 +3718,6 @@ export default function MessagesView({
     mentionRangeRef.current = null;
     clearRuntimePlan();
     setReplyTo(readComposerReplyDraft(composerDraftStoreRef.current, topic));
-    setPreviewFile(null);
     // The application panel belongs to the conversation that opened it: park the
     // outgoing conversation's panel state and bring back the incoming one's,
     // instead of closing it as if the user had asked to close it.
@@ -3710,6 +3729,11 @@ export default function MessagesView({
       previousPanelTopicRef.current = topic;
       artifactPanelMirrorTopicRef.current = topic;
       const restored = readArtifactPanel(artifactPanelStoreRef.current, topic);
+      const returning = previousTopic !== topic && !restored.open && !pendingPanelRequest
+        && messageLocationRequest?.topicId !== topic;
+      setPreviewFile(returning
+        ? restoreAttachment(previewBookmarks.current.get(topic), topic, cachedHistory?.messages)
+        : null);
       activeArtifactPanelRef.current = restored;
       setCloudArtifactsAgentUID(restored.agentUid);
       setCloudArtifactsListOpen(restored.open);
@@ -4758,7 +4782,7 @@ export default function MessagesView({
       const hasMore = (typeof res.has_more === 'boolean' ? res.has_more : raw.length === PAGE_SIZE)
         && raw.length > 0 && nextBeforeId !== cursor.beforeId;
       galleryCursorRef.current = { offset: cursor.offset + raw.length, beforeId: nextBeforeId, hasMore };
-      const items = imageGalleryItems(normalizeHistoryMessages(raw).visibleMessages);
+      const items = imageGalleryItems(normalizeHistoryMessages(raw).visibleMessages, targetTopic);
       setOlderGalleryItems((previous) => Array.from(new Map([...items, ...previous]
         .map((item) => [item.id, item])).values()));
       setGalleryHasMore(hasMore);
@@ -6101,8 +6125,9 @@ export default function MessagesView({
 
   const selectCommand = (command) => {
     if (!command?.name) return;
-    setInput(command.name);
-    updateComposerDraft(topic, command.name);
+    const text = command.text || command.name;
+    setInput(text);
+    updateComposerDraft(topic, text);
     updateStructuredMentionDraft(topic, []);
     setShowCommandPalette(false);
     setCommandActiveIndex(0);
@@ -6110,7 +6135,7 @@ export default function MessagesView({
       const textarea = textareaRef.current;
       if (!textarea) return;
       textarea.focus();
-      textarea.setSelectionRange(command.name.length, command.name.length);
+      textarea.setSelectionRange(text.length, text.length);
     }, 0);
   };
 
@@ -6168,10 +6193,10 @@ export default function MessagesView({
         return;
       }
       if (e.key === 'Enter' && !e.shiftKey) {
-        const exact = commandOptions.find((command) => command.name === input.trim());
-        if (!exact) {
+        const selected = commandOptions[Math.min(commandActiveIndex, commandOptions.length - 1)];
+        if (selected.text || selected.name !== input.trim()) {
           e.preventDefault();
-          selectCommand(commandOptions[Math.min(commandActiveIndex, commandOptions.length - 1)]);
+          selectCommand(selected);
           return;
         }
         setShowCommandPalette(false);
@@ -6201,7 +6226,7 @@ export default function MessagesView({
     setInput(val);
     updateComposerDraft(topic, val);
     updateStructuredMentionDraft(topic, nextStructuredMentions);
-    const nextCommandDraft = commandMatchesDraft(val);
+    const nextCommandDraft = commandMatchesDraft(val, savedPrompts.rows);
     setShowCommandPalette(Boolean(nextCommandDraft?.commands.length));
     setCommandActiveIndex(0);
     if (!val.trim()) {
@@ -6727,7 +6752,7 @@ export default function MessagesView({
       return searchable.includes(mentionFilter);
     }),
   ];
-  const commandDraft = commandMatchesDraft(input);
+  const commandDraft = commandMatchesDraft(input, savedPrompts.rows);
   const commandOptions = commandDraft?.commands || [];
   const commandPaletteVisible = showCommandPalette
     && !showMentionPicker
@@ -8338,6 +8363,16 @@ export default function MessagesView({
   const previewImageIndex = imageGallery.findIndex((item) => item.id === previewImageId);
   const previewImage = previewImageIndex >= 0 ? imageGallery[previewImageIndex] : null;
 
+  const addComparisonDraft = composerBlocked || fileDrafts ? undefined : (attachment, sourceTopic) => {
+    const id = attachmentIdentity(attachment);
+    if (!id || sourceTopic !== topic || activeTopicRef.current !== topic || sendingTopics.current.has(topic)) {
+      return '当前无法添加，请稍后再试。';
+    }
+    if (pendingAttachmentsRef.current.some(item => attachmentIdentity(item) === id)) return '原版已在草稿中。';
+    updateAttachmentDraft(topic, current => [...current, attachment]);
+    return '原版已加入草稿，尚未发送。';
+  };
+
   const restorePreviewWorkspace = useCallback(() => {
     setPreviewExpanded(false);
     setPreviewContextOpen(false);
@@ -8696,7 +8731,7 @@ export default function MessagesView({
       if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented
         || gatewayAnnotationCapture || gatewayAnnotationMode !== 'off'
         || phoneUploadDialogOpen || previewImageId || conversationSharePreviewOpen) return;
-      if (event.target instanceof Element && event.target.closest('.cloud-artifact-confirm')) return;
+      if (event.target instanceof Element && event.target.closest('.cloud-artifact-confirm, .cc-workbench-picker, .cc-version-dialog, .cc-saved-prompts')) return;
       if (chatColumnRef.current?.parentElement?.querySelector(
         '.file-annotation-editor:not([data-mode="off"]), .cloud-artifacts-overflow[open]',
       )) return;
@@ -9249,7 +9284,23 @@ export default function MessagesView({
           <div className={`v3-attachment-menu${attachmentMenuOpen ? ' is-open' : ''}`} aria-hidden={!attachmentMenuOpen}>
             <button type="button" onClick={() => { setAttachmentMenuOpen(false); openAttachmentPicker(imageInputRef); }}><Image size={16} /><span>上传图片</span></button>
             <button type="button" onClick={() => { setAttachmentMenuOpen(false); openAttachmentPicker(fileInputRef); }}><FileText size={16} /><span>上传文件</span></button>
+            {!fileDrafts && !composerBlocked && <WorkbenchAttachmentButton
+              key={JSON.stringify(['workbench', user.uid, topic])}
+              userId={user.uid} draftKey={topic} draftStore={composerDraftStoreRef.current}
+              attachments={pendingAttachments} returnFocusRef={textareaRef}
+              onOpen={() => { setAttachmentMenuOpen(false); setShowCommandPalette(false); }}
+              onAdd={(items, revision) => {
+                if (activeTopicRef.current !== topic || sendingTopics.current.has(topic)
+                  || !updateAttachmentDraft(topic, current => [...current, ...items], revision)) return false;
+                setAttachmentStatus(null);
+                return true;
+              }}
+            />}
             <button type="button" aria-label="手机扫码上传" data-tooltip="手机扫码上传" onClick={() => { setAttachmentMenuOpen(false); openPhoneUploadDialog(); }}><Smartphone size={16} /><span>手机扫码上传</span></button>
+            {!fileDrafts && !composerBlocked && <SavedPromptButton key={JSON.stringify([user.uid, topic])}
+              prompts={savedPrompts} draft={input} returnFocusRef={textareaRef}
+              onOpen={() => { setAttachmentMenuOpen(false); setShowCommandPalette(false); }}
+              onInsert={value => handleInputChange({ target: { value, selectionStart: value.length } })} />}
             {isGroup && <button type="button" aria-label="@机器人" onClick={() => { setAttachmentMenuOpen(false); openMentionPicker(); }}><span className="v3-at-sign">@</span><span>提及机器人</span></button>}
           </div>
         )}
@@ -9659,6 +9710,9 @@ export default function MessagesView({
               title="拖动调整预览宽度"
             />
             <FilePreviewPanel
+              comparisonMessages={messages}
+              comparisonTopic={fileDrafts ? undefined : topic}
+              onAddComparisonDraft={addComparisonDraft}
               workspaceFullscreen={previewExpanded}
               onToggleWorkspaceFullscreen={togglePreviewWorkspace}
               file={previewFile}
@@ -9687,6 +9741,8 @@ export default function MessagesView({
       </div>
       {previewImage && typeof document !== 'undefined' && (
         <ImageGalleryPreview
+          comparisonTopic={topic}
+          onAddComparisonDraft={addComparisonDraft}
           item={previewImage}
           index={previewImageIndex}
           items={imageGallery}
@@ -11039,11 +11095,14 @@ export function mergeOwnServerEcho(messages, serverMessage, ownUID) {
 }
 
 export function ImageGalleryPreview({ item, index, items, onClose, onChange, triggerRef,
+  comparisonTopic, onAddComparisonDraft,
   hasOlder = false, loadingOlder = false, status = '', onLoadOlder }) {
   const dialogRef = useRef(null);
   const closeRef = useRef(null);
   const stateRef = useRef(null);
-  stateRef.current = { item, index, items, onClose, onChange, triggerRef, hasOlder, loadingOlder, onLoadOlder };
+  const motion = useGalleryMotion(dialogRef, triggerRef, item.id, onClose);
+  stateRef.current = { item, index, items, onClose: motion.close, onChange, triggerRef, hasOlder, loadingOlder, onLoadOlder };
+  const returnFocus = motion.returnFocus;
   const hasPrevious = index > 0 || (hasOlder && !loadingOlder);
   const hasNext = index < items.length - 1;
   const imageURL = resolveMediaURL(item.payload?.url || item.payload?.thumbnail);
@@ -11053,6 +11112,7 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
     closeRef.current?.focus({ preventScroll: true });
     const handleKeyDown = (event) => {
       const state = stateRef.current;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const currentHasPrevious = state.index > 0 || (state.hasOlder && !state.loadingOlder);
       const currentHasNext = state.index < state.items.length - 1;
       if (event.key === 'Escape') {
@@ -11093,7 +11153,7 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      const previousTrigger = stateRef.current.triggerRef?.current;
+      const previousTrigger = returnFocus.current?.isConnected ? returnFocus.current : stateRef.current.triggerRef?.current;
       if (previousTrigger?.isConnected) previousTrigger.focus({ preventScroll: true });
     };
   }, []);
@@ -11106,10 +11166,12 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
       aria-label={`图片预览 ${item.payload?.name || ''}`.trim()}
       ref={dialogRef}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) motion.close();
       }}
     >
       {item.payload?.name && <span className="oc-rich-image-gallery-name" title={item.payload.name}>{item.payload.name}</span>}
+      {comparisonTopic && <FileVersionAction item={item} items={items} topic={comparisonTopic}
+        onAddDraft={onAddComparisonDraft} />}
       <button
         type="button"
         className="oc-rich-image-gallery-nav is-previous"
@@ -11128,7 +11190,7 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
         aria-label="关闭图片预览"
         title="关闭（Esc）"
         className="oc-rich-media-preview-close oc-rich-image-preview-close"
-        onClick={onClose}
+        onClick={motion.close}
       >
         <X size={21} aria-hidden="true" />
       </button>
@@ -11148,6 +11210,7 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
         src={imageURL}
         alt={item.payload?.name ? `${item.payload.name} preview` : 'image preview'}
         gallery
+        onGalleryReady={motion.ready}
         wheelZoom
         imageClassName="oc-rich-image-preview-media"
       />

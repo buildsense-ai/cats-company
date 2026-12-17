@@ -1,0 +1,100 @@
+.cc-shortcut-panel {
+  position: fixed;
+  z-index: 160;
+  width: min(314px, calc(100vw - 16px));
+  max-height: min(420px, calc(100dvh - 16px));
+  padding: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--cc-panel);
+  color: var(--cc-text);
+  border: 1px solid var(--cc-border);
+  box-shadow: 0 8px 26px rgb(0 0 0 / 12%);
+  border-radius: var(--cc-radius-md);
+  font: 14px/1.45 var(--cc-font-sans);
+}
+.cc-shortcut-panel > strong, .cc-shortcut-panel > p {
+  display: block;
+  margin: 0;
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--cc-text-secondary);
+}
+.cc-shortcut-panel button, .cc-live-task-trigger, .cc-quick-result, .cc-task-journey .cc-travel-button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  width: 100%;
+  border: 0;
+  border-radius: var(--cc-radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.cc-shortcut-panel button:is(:hover,:focus-visible), .cc-quick-result:is(:hover,:focus-visible),
+.cc-live-task-trigger:is(:hover,:focus-visible,[aria-expanded=true]), .cc-task-journey button:is(:hover,:focus-visible) {
+  background: var(--cc-hover);
+  color: var(--cc-text);
+}
+.cc-shortcut-panel button > span, .cc-shortcut-panel small, .cc-quick-result span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cc-shortcut-panel button > span { flex: 1; min-width: 0; }
+.cc-shortcut-panel small { display: block; font-size: 12px; color: var(--cc-muted); }
+.cc-shortcut-panel .cc-shortcut-all {
+  margin-top: 4px;
+  justify-content: space-between;
+  border-top: 1px solid var(--cc-border);
+  color: var(--cc-text-secondary);
+  font-size: 13px;
+}
+.cc-live-task-trigger {
+  flex: none;
+  gap: 4px;
+  padding: 4px 6px;
+  width: auto;
+  color: var(--cc-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.cc-live-completed { color: var(--cc-accent); }
+.cc-compact-task-status.completed:has(.cc-task-confirmed) { background: transparent; }
+.cc-compact-task-status .cc-task-confirmed { position: absolute; top: 50%; left: 50%; translate: -50% -50%; }
+@keyframes cc-task-confirm {
+  from { opacity: 0; scale: .8; }
+  16%, 85% { opacity: 1; scale: 1; }
+  to { opacity: .6; scale: .6; }
+}
+.cc-quick-start { padding: 4px 8px 8px; }
+.cc-quick-start strong { display: block; margin: 10px 10px 4px; color: var(--cc-muted); font-size: 12px; }
+.cc-quick-result { padding-block: 7px; font-size: 14px; color: var(--cc-text); }
+.cc-quick-result svg { flex: none; color: var(--cc-text-secondary); }
+@media (min-width: 640px) {
+  .cc-quick-start { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .cc-quick-start > :not([data-action]) { grid-column: 1 / -1; }
+  .cc-quick-result[data-action] { margin-bottom: 3px; }
+}
+.v3-shell-title.cc-task-journey { display: flex; gap: 1px; align-items: center; min-width: 0; }
+.cc-task-journey .cc-travel-button { flex: none; width: 26px; height: 28px; justify-content: center; padding: 0; color: var(--cc-muted); }
+.cc-task-journey > :is(.cc-inline-task-title, .v3-shell-title-input) {
+  position: relative;
+  inset: auto;
+  transform: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cc-task-journey > .v3-shell-title-button::before { content: none; }
+.cc-task-journey:has(.v3-shell-title-input) { overflow: visible; }
+@keyframes cc-shortcut-in { from { opacity: 0; transform: translateY(3px); } }
+@keyframes cc-live-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) {
+  .cc-task-confirmed { animation: cc-task-confirm 950ms ease-out; }
+  .cc-shortcut-panel, .cc-live-completed { animation: cc-shortcut-in 140ms ease-out; }
+  .cc-live-running { animation: cc-live-spin 1.6s linear infinite; }
+}

@@ -33,7 +33,7 @@ function mergeById(items) {
 const topicBatch = 12;
 const accessLost = error => [401, 403, 404].includes(Number(error?.status));
 
-async function loadFiles(options, previous, action, onFiles) {
+export async function loadWorkbenchFiles(options, { previous, action, onFiles, verify } = {}) {
   const extending = action === 'more';
   const retrying = action === 'retry' && previous?.failed?.length;
   const files = new Map((previous?.items || []).map(item => [item.id, item]));
@@ -41,7 +41,10 @@ async function loadFiles(options, previous, action, onFiles) {
   let failed = extending ? [...(previous?.failed || [])] : [];
   let visited = new Set(previous?.visited || []);
   let jobs;
-  if (retrying) {
+  if (verify) {
+    // Re-read only the selected pages using the same conversation access checks.
+    jobs = [...new Set(verify.map(item => item.sourcePage))].map(page => ({ ...page, seen: new Set() }));
+  } else if (retrying) {
     jobs = [...previous.failed];
   } else if (extending) {
     jobs = pending.splice(0, topicBatch);
@@ -78,8 +81,9 @@ async function loadFiles(options, previous, action, onFiles) {
       const { topicId, name: source } = topic;
       visited.add(topicId);
       try {
-        const page = await api.getTopicFiles(topicId, { ...options, ...cursor, limit: cursor.beforeId ? 100 : 24 });
+        const page = await api.getTopicFiles(topicId, { ...options, ...cursor, limit: cursor.beforeId || verify ? 100 : 24 });
         if (options.signal.aborted) return;
+        const sourcePage = { topic, cursor };
         if (!cursor.beforeId) replacements.set(topicId, new Set());
         for (const file of page.files || []) {
           const id = `file:${topicId}:${file.id}`;
@@ -88,12 +92,12 @@ async function loadFiles(options, previous, action, onFiles) {
             id, title: file.name || '未命名文件',
             section: file.type === 'image' || file.mime_type?.startsWith('image/') ? 'image' : 'file',
             topic, source, messageId: Number(file.message_id) || 0, updatedAt: file.created_at,
-            attachmentIndex: file.block_index,
+            sourcePage, attachmentIndex: file.block_index,
             url: homeURL(file.url), thumbnail: homeURL(file.thumbnail),
             mimeType: file.mime_type, size: file.size, fileKey: file.file_key,
           });
         }
-        if (page.has_more) {
+        if (page.has_more && !verify) {
           const key = `${page.next_before_id}:${page.next_before_created_at || ''}`;
           if (!page.next_before_id || seen.has(key)) {
             failed.push({ topic, cursor: {}, seen: new Set() });
@@ -103,13 +107,13 @@ async function loadFiles(options, previous, action, onFiles) {
             seen: new Set([...seen, key]) };
           if (previous?.visited?.has(topicId) && !extending) jobs.push(older);
           else pending.push(older);
-        } else if (replacements.has(topicId)) {
+        } else if (!verify && replacements.has(topicId)) {
           const current = replacements.get(topicId);
           for (const [key, file] of files) {
             if (file.topic.topicId === topicId && !current.has(key)) files.delete(key);
           }
         }
-        if (!previous?.items?.length && files.size) onFiles(publish());
+        if (onFiles && !previous?.items?.length && files.size) onFiles(publish());
       } catch (error) {
         if (options.signal.aborted) return;
         if (accessLost(error)) {
@@ -285,14 +289,14 @@ export function usePersonalHomeContent(userId) {
     let frame = 0;
     let latest;
     const filesResult = !readFiles ? Promise.resolve(snapshot.files)
-      : loadFiles(options, snapshot?.files, action?.type, partial => {
+      : loadWorkbenchFiles(options, { previous: snapshot?.files, action: action?.type, onFiles: partial => {
         if (!isCurrent()) return;
         latest = partial;
         if (!frame) frame = window.requestAnimationFrame(() => {
           frame = 0;
           if (isCurrent()) setFiles({ ...latest, loading: true });
         });
-      }).catch(error => ({
+      } }).catch(error => ({
         ...(accessLost(error) ? { items: [] } : snapshot?.files || { items: [] }),
         incomplete: true,
       })).then(result => {
