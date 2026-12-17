@@ -13391,6 +13391,47 @@ describe('MessagesView gateway annotation flow', () => {
     expect(sessionStorage.getItem('catsco_gateway_annotation_drafts:v1:1')).toBeNull();
   });
 
+  test('keeps typing through a busy second capture and sends both notes and one shared instruction once', async () => {
+    useRealScreenshotHost.current = true;
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board', revision: 'r1' };
+    const connect = await followupReady(frame, page);
+    const shots = [];
+    vi.spyOn(frame.contentWindow, 'postMessage').mockImplementation(data => {
+      if (data?.type === 'catsco.gateway.annotation.screenshot.request.v1') shots.push(data);
+    });
+    const reply = fields => act(async () => {
+      sdkMessage(frame, { ...shots.at(-1), type: 'catsco.gateway.annotation.screenshot.result.v1', warnings: [], ...fields });
+    });
+    await followupCapture(frame, connect, page, 'first');
+    await reply(screenshotPair());
+    await submitInline('这里是什么？');
+    expect(draftCards()).toHaveLength(1);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const input = await followupCapture(frame, connect, page, 'second');
+    await reply({ error: { code: 'capture-busy' } });
+    await act(async () => typeDraft(input, '调整这个位置'));
+    expect(document.querySelector('.gateway-annotation-popover [role="alert"]')).toBeNull();
+    expect(document.querySelector('.gateway-annotation-popover-actions button:last-child').disabled).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(shots.map(item => item.selection_id)).toEqual(['first', 'second', 'second']);
+    await reply(screenshotPair());
+    vi.useRealTimers();
+    expect(input.value).toBe('调整这个位置');
+    await act(async () => document.querySelector('.gateway-annotation-popover-actions button:last-child').click());
+    expect(draftCards()).toHaveLength(2);
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    await act(async () => typeDraft(composerInput(), '一起改好'));
+    await sendAnnotationDrafts(2);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    const [sent] = api.sendArtifactAnnotations.mock.calls[0];
+    expect(sent.content).toBe('一起改好');
+    expect(sent.gateway_annotations.annotations.map(note => note.body)).toEqual(['这里是什么？', '调整这个位置']);
+    expect(sent.content_blocks.filter(block => block.type === 'image').map(block => block.payload.annotation_id))
+      .toEqual(['first', 'first', 'second', 'second']);
+  });
+
   test('stages multiple selections, removes one, then sends the remaining screenshot pairs in one message', async () => {
     const frame = await openGatewayAppInSidebar();
     const page = { path: '/board', revision: 'r1' };

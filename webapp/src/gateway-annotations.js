@@ -660,13 +660,18 @@ export function createGatewayAnnotationHost({
     return error;
   }
 
+  function clearScreenshot(pending) {
+    state.screenshot = null;
+    clearTimeout(pending.timer);
+    clearTimeout(pending.retryTimer);
+    pending.signal?.removeEventListener('abort', pending.onAbort);
+  }
+
   function cancelScreenshot(reason = 'canceled') {
     const pending = state.screenshot;
     if (!pending) return false;
-    state.screenshot = null;
-    clearTimeout(pending.timer);
-    pending.signal?.removeEventListener('abort', pending.onAbort);
-    if (state.session && pending.session === state.session.token) postToFrame(state.session.binding, {
+    clearScreenshot(pending);
+    if (pending.request && pending.session === state.session?.token) postToFrame(state.session.binding, {
       type: GATEWAY_SCREENSHOT_CANCEL_TYPE, contract_version: GATEWAY_ANNOTATION_BRIDGE_CONTRACT,
       session_id: pending.session, request_id: pending.request,
     });
@@ -676,10 +681,16 @@ export function createGatewayAnnotationHost({
 
   function failScreenshot(pending, reason) {
     if (state.screenshot !== pending) return;
-    state.screenshot = null;
-    clearTimeout(pending.timer);
-    pending.signal?.removeEventListener('abort', pending.onAbort);
+    clearScreenshot(pending);
     pending.reject(screenshotError(reason));
+  }
+
+  function postScreenshotRequest(pending) {
+    if (state.screenshot !== pending || !revalidateBinding()) return;
+    pending.request = createSessionToken();
+    if (!postToFrame(state.session.binding, { type: GATEWAY_SCREENSHOT_REQUEST_TYPE,
+      contract_version: GATEWAY_ANNOTATION_BRIDGE_CONTRACT, session_id: pending.session,
+      request_id: pending.request, selection_id: pending.selection.id, page: pending.page })) cancelScreenshot('screenshot-unavailable');
   }
 
   function captureScreenshot({ selectionId, page, signal } = {}) {
@@ -693,27 +704,33 @@ export function createGatewayAnnotationHost({
     if (signal?.aborted) return Promise.reject(screenshotError('canceled'));
     cancelScreenshot('superseded');
     return new Promise((resolve, reject) => {
-      const pending = { request: createSessionToken(), session: state.session.token, selection: selected,
-        page: { ...targetPage }, resolve, reject, signal, timer: null, onAbort: null };
+      const pending = { request: null, session: state.session.token, selection: selected,
+        page: { ...targetPage }, resolve, reject, signal, timer: null, onAbort: null, retryTimer: null, retryDelay: 150 };
       state.screenshot = pending;
       pending.onAbort = () => cancelScreenshot('canceled');
       signal?.addEventListener('abort', pending.onAbort, { once: true });
       pending.timer = setTimeout(() => cancelScreenshot('capture-timeout'), 20000);
-      if (!postToFrame(state.session.binding, { type: GATEWAY_SCREENSHOT_REQUEST_TYPE,
-        contract_version: GATEWAY_ANNOTATION_BRIDGE_CONTRACT, session_id: pending.session,
-        request_id: pending.request, selection_id: selected.id, page: pending.page })) cancelScreenshot('screenshot-unavailable');
+      postScreenshotRequest(pending);
     });
   }
 
   function handleScreenshot(payload) {
     const pending = state.screenshot;
-    if (!pending || payload.request_id !== pending.request || payload.selection_id !== pending.selection.id) return;
+    if (!pending?.request || payload.request_id !== pending.request || payload.selection_id !== pending.selection.id) return;
     const page = normalizedPage(payload.page);
     if (!page || page.path !== pending.page.path || (page.revision || '') !== (pending.page.revision || '')
       || state.selection !== pending.selection) { failScreenshot(pending, 'stale-document'); return; }
     if (payload.error) {
+      if (plainObject(payload.error) && payload.error.code === 'capture-busy') {
+        // Canceling a selection cannot interrupt the frame's renderer. Retire
+        // this request ID now, and keep the original timeout and abort signal.
+        pending.request = null;
+        pending.retryTimer = setTimeout(() => postScreenshotRequest(pending), pending.retryDelay);
+        pending.retryDelay = Math.min(pending.retryDelay * 2, 1000);
+        return;
+      }
       const allowed = ['canceled', 'superseded', 'selection-changed', 'stale-document', 'bad-geometry', 'page-too-large',
-        'renderer-unavailable', 'unsupported-style', 'capture-failed', 'capture-busy', 'image-too-large', 'encode-failed', 'canvas-unavailable'];
+        'renderer-unavailable', 'unsupported-style', 'capture-failed', 'image-too-large', 'encode-failed', 'canvas-unavailable'];
       const code = plainObject(payload.error) && allowed.includes(payload.error.code) ? payload.error.code : 'capture-failed';
       failScreenshot(pending, code);
       return;
@@ -734,9 +751,7 @@ export function createGatewayAnnotationHost({
     if (crop.width !== Math.max(1, right - left) || crop.height !== Math.max(1, bottom - top)) {
       failScreenshot(pending, 'bad-screenshot'); return;
     }
-    state.screenshot = null;
-    clearTimeout(pending.timer);
-    pending.signal?.removeEventListener('abort', pending.onAbort);
+    clearScreenshot(pending);
     pending.resolve({ request_id: pending.request, session_id: pending.session, selection_id: pending.selection.id,
       page: pending.page, ...normalized });
   }
@@ -747,8 +762,7 @@ export function createGatewayAnnotationHost({
     if (!state.ready || state.session.mode !== 'select' || payload.mode !== 'off') return;
     const page = normalizedPage(payload.page);
     if (!page || page.path !== state.page.path || (page.revision || '') !== (state.page.revision || '')) return;
-    state.session.mode = 'off';
-    setModeInternal();
+    setMode('off');
     notify(onModeChange, 'off');
   }
 
@@ -944,7 +958,11 @@ export function createGatewayAnnotationHost({
       revalidateBinding();
     }
     if (!state.session) return false;
-    state.session.mode = mode;
+    if (state.session.mode !== mode) {
+      cancelScreenshot();
+      state.selection = null;
+      state.session.mode = mode;
+    }
     return setModeInternal();
   }
 

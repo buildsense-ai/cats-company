@@ -2575,7 +2575,6 @@ export default function MessagesView({
         'canceled': '截图已取消',
         'superseded': '已有新的截图请求',
         'capture-timeout': '截图超时，请重新捕获',
-        'capture-busy': '已有截图在进行，请稍候',
         'renderer-unavailable': '截图渲染器未加载，请重试或明确选择仅发送评论',
         'page-too-large': '页面超过截图渲染限制，请仅发送评论和定位',
         'bad-screenshot': '截图数据无效，请重新捕获',
