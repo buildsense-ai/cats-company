@@ -18,6 +18,10 @@ func (l *blockingCreditExpiryLedger) ReleaseExpiredModelCredits(ctx context.Cont
 	return 0, ctx.Err()
 }
 
+func (l *blockingCreditExpiryLedger) ReleaseAbandonedModelCreditAdmissions(context.Context, time.Time, int) (int, error) {
+	return 0, nil
+}
+
 func TestModelCreditExpiryReaperStartsAndCancelsInFlightRecovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

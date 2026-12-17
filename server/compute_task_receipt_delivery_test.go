@@ -18,20 +18,22 @@ import (
 //   - worker finish 成功后 Kick 一轮（不等周期扫描）；Kick 对 nil deliverer 安全。
 
 type fakeComputeTaskReceiptStore struct {
-	receipts  []store.ComputeTaskReceipt
-	delivered map[string]bool
-	attempts  map[string]int
-	touched   []string
+	receipts   []store.ComputeTaskReceipt
+	delivered  map[string]bool
+	attempts   map[string]int
+	suppressed map[string]bool
+	touched    []string
 }
 
 func newFakeComputeTaskReceiptStore(receipts ...store.ComputeTaskReceipt) *fakeComputeTaskReceiptStore {
-	return &fakeComputeTaskReceiptStore{receipts: receipts, delivered: map[string]bool{}, attempts: map[string]int{}}
+	return &fakeComputeTaskReceiptStore{receipts: receipts, delivered: map[string]bool{},
+		attempts: map[string]int{}, suppressed: map[string]bool{}}
 }
 
 func (f *fakeComputeTaskReceiptStore) ListUndeliveredComputeTaskReceipts(_ context.Context, limit int) ([]store.ComputeTaskReceipt, error) {
 	var out []store.ComputeTaskReceipt
 	for _, receipt := range f.receipts {
-		if f.delivered[receipt.ReceiptID] {
+		if f.delivered[receipt.ReceiptID] || f.suppressed[receipt.ReceiptID] {
 			continue
 		}
 		receipt.DeliveryAttempts = f.attempts[receipt.ReceiptID]
@@ -51,6 +53,11 @@ func (f *fakeComputeTaskReceiptStore) MarkComputeTaskReceiptDelivered(_ context.
 func (f *fakeComputeTaskReceiptStore) TouchComputeTaskReceiptDelivery(_ context.Context, receiptID string) error {
 	f.attempts[receiptID]++
 	f.touched = append(f.touched, receiptID)
+	return nil
+}
+
+func (f *fakeComputeTaskReceiptStore) SuppressECSRentalReceipt(_ context.Context, receiptID string) error {
+	f.suppressed[receiptID] = true
 	return nil
 }
 

@@ -48,6 +48,11 @@ func (h *ECSRentalHandler) Run(ctx context.Context, pusher computeTaskReceiptPus
 		return
 	}
 	deliverer := NewComputeTaskReceiptDeliverer(ecsReceiptStore{h.store}, pusher)
+	// 回执只投原机器人。机器人被删除或改属他人后停止重试；存储不支持归属
+	// 查询时保持原有退避行为。
+	if owner, ok := h.store.(BotOwnerResolver); ok {
+		deliverer.SetBotOwner(owner)
+	}
 	go deliverer.Start(5 * time.Second)
 	defer deliverer.Stop()
 	go h.refreshCatalog(ctx)
@@ -784,6 +789,19 @@ func (s ecsReceiptStore) TouchComputeTaskReceiptDelivery(ctx context.Context, id
 // rentalSSHHopsEnv configures the bastion chain used for private-only rentals,
 // for example the shared cluster jump host in front of a private subnet.
 const rentalSSHHopsEnv = "CATSCOMPANY_ECS_RENTAL_SSH_HOPS"
+
+// SuppressECSRentalReceipt retires a receipt whose only possible recipient no
+// longer exists. It is not a delivery: delivered_at stays NULL so audits keep
+// the distinction.
+func (s ecsReceiptStore) SuppressECSRentalReceipt(ctx context.Context, id string) error {
+	suppress, ok := s.ECSRentalStore.(interface {
+		SuppressECSRentalReceipt(context.Context, string) error
+	})
+	if !ok {
+		return errReceiptSuppressionUnsupported
+	}
+	return suppress.SuppressECSRentalReceipt(ctx, id)
+}
 
 type rentalSSHHop struct {
 	Addr       string `json:"addr"`
