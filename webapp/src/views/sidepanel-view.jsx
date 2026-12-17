@@ -1,6 +1,7 @@
 import { useSessionOperations } from '../utils/session-operations';
 import { reviewAgentFriend, reviewKey } from '../utils/agent-friend-review';
 import React, { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { RunningTasks } from '../widgets/sidebar-access';
 import { createPortal } from 'react-dom';
 import { api, onWSMessage, updateTopicSeq } from '../api';
 import t from '../i18n';
@@ -355,6 +356,7 @@ export default function ChatListView(props) {
 
 function AccountChatList({
   activeTopic,
+  shortcutsRef,
   onSelectTopic,
   onOpenSearch,
   additionalSidebarTools = null,
@@ -548,6 +550,14 @@ function AccountChatList({
   }, [user?.uid]);
 
   useLayoutEffect(() => {
+    // The anchors of these popovers are replaced when switching rail layouts.
+    setOpenFriendMenuId('');
+    setOpenChatMenuKey('');
+    setOpenProjectMenuId(null);
+    setShowContactActions(false);
+    clearTimeout(compactHistoryCloseTimerRef.current);
+    setCompactHistoryPanel(null);
+    setCompactHistoryTooltip(null);
     if (compact) {
       scrollCollapsedRef.current = { contacts: false, projects: false };
       setScrollCollapsed({ contacts: false, projects: false });
@@ -1705,6 +1715,10 @@ function AccountChatList({
     ...mergedGroups.filter(isHistoryTask),
   ]), [visibleRecentChats, mergedGroups]);
   const compactChats = selectableTaskChats.slice(0, 12);
+  const taskActivity = useMemo(() => selectableTaskChats.flatMap(chat => {
+    const status = resolvedSidebarTaskStatus(chat);
+    return status ? [{ chat, status, expires: taskStatusExpiresMs(status) }] : [];
+  }), [selectableTaskChats]);
   const { sortedConversationChats, availableProjectTasks } = useMemo(() => {
     const available = selectableTaskChats.filter(chat => !projectIdFor(chat));
     const matches = lowerSearch
@@ -1931,6 +1945,15 @@ function AccountChatList({
       memberCount: Number(chat.memberCount || 0),
     });
   };
+
+  // Use the live sidebar catalogue for navigation. Do not make a second
+  // request on Ctrl+K or copy private messages into browser history.
+  useLayoutEffect(() => {
+    if (!shortcutsRef) return;
+    shortcutsRef.current = { uid: user?.uid, tasks: selectableTaskChats, agentById,
+      agentIds: chat => agentIdsForTask(chat, agentById), selectConversation, handleSelectAgent };
+    return () => { shortcutsRef.current = null; };
+  });
 
   const topicPayloadForChat = (chat, isGroup = Boolean(chat?.isGroup)) => ({
     topicId: chat?.id,
@@ -3584,11 +3607,7 @@ function AccountChatList({
               >
                 {historySelectionMode ? <Check size={15} strokeWidth={2.4} /> : <ListChecks size={15} />}
               </button>
-              {!historySelectionMode && (
-                <button type="button" className="cc-section-add" onClick={() => openNewTaskDialog()} title="新建任务" aria-label="新建任务">
-                  <Plus size={15} />
-                </button>
-              )}
+              {!historySelectionMode && <RunningTasks items={taskActivity} onSelect={selectConversation} />}
             </div>
           )}
         />
@@ -4574,8 +4593,25 @@ function useUnexpiredTaskStatus(status) {
   return normalized;
 }
 
+function useCompletionMark(state) {
+  const previous = useRef(state);
+  const [visible, setVisible] = useState(false);
+  useLayoutEffect(() => {
+    const wasActive = previous.current === 'running' || previous.current === 'waiting';
+    previous.current = state;
+    if (!wasActive || state !== 'completed' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
+    setVisible(true);
+    const timer = setTimeout(() => setVisible(false), 950);
+    return () => { clearTimeout(timer); setVisible(false); };
+  }, [state]);
+  return visible && state === 'completed';
+}
+
 function CompactTaskStatusIndicator({ status, className = '' }) {
   const normalized = useUnexpiredTaskStatus(status);
+  const justCompleted = useCompletionMark(normalized?.state);
   if (!normalized) return null;
 
   const detail = normalized.summary || normalized.error;
@@ -4595,7 +4631,9 @@ function CompactTaskStatusIndicator({ status, className = '' }) {
 
   if (normalized.state === 'completed') {
     return (
-      <span className={indicatorClassName('completed')} title={detail || '任务已完成'} aria-label="任务已完成" role="status" />
+      <span className={indicatorClassName('completed')} title={detail || '任务已完成'} aria-label="任务已完成" role="status">
+        {justCompleted && <Check className="cc-task-confirmed" size={15} strokeWidth={2.5} />}
+      </span>
     );
   }
 
@@ -4618,6 +4656,7 @@ function CompactTaskStatusIndicator({ status, className = '' }) {
 
 function TaskRowStatusIndicator({ status, time, showTime }) {
   const normalized = useUnexpiredTaskStatus(status);
+  const justCompleted = useCompletionMark(normalized?.state);
   if (!normalized) {
     return showTime && time ? <span className="cc-chat-row-time">{time}</span> : null;
   }
@@ -4635,7 +4674,8 @@ function TaskRowStatusIndicator({ status, time, showTime }) {
   if (normalized.state === 'completed') {
     return (
       <span className="cc-task-row-status completed" title={detail || '任务已完成'} aria-label="任务已完成" role="status">
-        <span className="cc-task-status-dot cc-task-status-dot--completed cc-task-completed-dot" />
+        {justCompleted ? <Check className="cc-task-confirmed" size={15} strokeWidth={2.5} />
+          : <span className="cc-task-status-dot cc-task-status-dot--completed cc-task-completed-dot" />}
       </span>
     );
   }

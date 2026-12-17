@@ -15,6 +15,8 @@ import ChatListView from './sidepanel-view';
 import FriendsView from './friends-view';
 import MessagesView from './messages-view';
 import SearchOverlay from './search-overlay';
+import { RecentAppTrigger } from '../widgets/sidebar-access';
+import { quickActions, useTaskJourney } from '../widgets/task-journey';
 import AgentEntryBindView from './agent-entry-bind-view';
 import ChannelDeviceLinkView from './channel-device-link-view';
 import EmptyTaskComposer from '../widgets/empty-task-composer';
@@ -33,7 +35,6 @@ import FeedbackModal from '../widgets/feedback-modal';
 import DesktopConnectModal from '../widgets/desktop-connect-modal';
 import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
 import { useAppReviewUnload } from '../utils/use-app-review-unload';
-import { hasRoutableDesktopDevice } from '../widgets/catsco-desktop-shared';
 import RelayAccessModal from '../widgets/plans/catsco-plans-modal';
 import CloudArtifactsPanel from '../widgets/cloud-artifacts-panel';
 import StandaloneCloudArtifactsPanel from '../widgets/standalone-cloud-artifacts-panel';
@@ -598,6 +599,17 @@ function TinodeWebApp({ location }) {
   const [taskDraft, setTaskDraft] = useState(null);
   const [emptyTaskSelectedAgent, setEmptyTaskSelectedAgent] = useState(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const shortcutsRef = useRef(null);
+  const journey = useTaskJourney(user?.uid, activeTopic?.isGroup || activeTopic?.isBot
+    || activeTopic?.topicId?.startsWith('grp_') ? activeTopic.topicId : null, shortcutsRef, feedback);
+  const [quickLaunch, setQuickLaunch] = useState(null);
+  const openRecentApp = item => {
+    setQuickLaunch({ uid: String(user.uid), item });
+    openLibraryTab('apps');
+  };
+  useEffect(() => {
+    if (activeView !== 'apps' || quickLaunch?.uid !== String(user?.uid)) setQuickLaunch(null);
+  }, [activeView, user?.uid, quickLaunch]);
   const [messageLocationRequest, setMessageLocationRequest] = useState(null);
   const messageLocationSequenceRef = useRef(0);
   const taskDraftSequenceRef = useRef(0);
@@ -763,7 +775,6 @@ function TinodeWebApp({ location }) {
   const [showWorkspaceOnboardingReplay, setShowWorkspaceOnboardingReplay] = useState(false);
   const [workspaceOnboardingDismissedInSession, setWorkspaceOnboardingDismissedInSession] = useState(false);
   const [desktopModalMode, setDesktopModalMode] = useState('connect');
-  const [localAgentStatus, setLocalAgentStatus] = useState('checking');
   const [showRelayModal, setShowRelayModal] = useState(false);
   const [openRelayPlanChooser, setOpenRelayPlanChooser] = useState(false);
   const [relayLinkHandled, setRelayLinkHandled] = useState(false);
@@ -904,6 +915,7 @@ function TinodeWebApp({ location }) {
   const [savedSidebarCollapsed, setAppSidebarCollapsed] = useState(() => loadAppSidebarCollapsed());
   const [appSidebarPreferredWidth, setAppSidebarPreferredWidth] = useState(() => loadSidebarWidth());
   const [sidebarViewportWidth, setSidebarViewportWidth] = useState(() => window.innerWidth);
+  const [sidebarMotion, setSidebarMotion] = useState(null);
   const [isSidebarResizing, setIsSidebarResizing] = useState(false);
   const [manuallyOpenedSidebar, setMobileSidebarOpen] = useState(false);
   const [libraryGuideTarget, setLibraryGuideTarget] = useState(null);
@@ -918,9 +930,11 @@ function TinodeWebApp({ location }) {
     setMobileSidebarOpen(false);
     setActiveView('personal-home');
   };
-  const revealGuideDrawer = (guideEntry === 'library' || guideEntry === 'personal-home') && sidebarViewportWidth <= 768;
-  const mobileSidebarOpen = manuallyOpenedSidebar || revealGuideDrawer;
-  const appSidebarCollapsed = savedSidebarCollapsed && !revealGuideDrawer;
+  // The mobile drawer never reserves a desktop rail or overwrites its preference.
+  const isMobileSidebar = sidebarViewportWidth <= 768;
+  const revealGuideDrawer = guideEntry === 'library' || guideEntry === 'personal-home';
+  const mobileSidebarOpen = isMobileSidebar && (manuallyOpenedSidebar || revealGuideDrawer);
+  const appSidebarCollapsed = !isMobileSidebar && savedSidebarCollapsed;
   const [newTaskRequest, setNewTaskRequest] = useState(0);
   const [theme, setTheme] = useState(() => (
     DEV_THEME_PREVIEW || normalizeTheme(readStorageValue(THEME_STORAGE_KEY))
@@ -1129,10 +1143,10 @@ function TinodeWebApp({ location }) {
     const dx = touch.clientX - gesture.startX;
     if (Math.abs(dx) < 56) return;
     if (gesture.mode === 'open' && dx > 0) {
-      setAppSidebarCollapsed(false);
-      saveAppSidebarCollapsed(false);
+      setSidebarMotion('mobile');
       setMobileSidebarOpen(true);
     } else if (gesture.mode === 'close' && dx < 0) {
+      setSidebarMotion('mobile');
       setMobileSidebarOpen(false);
     }
   }, []);
@@ -1179,10 +1193,18 @@ function TinodeWebApp({ location }) {
   }, []);
 
   useEffect(() => {
-    const handleViewportResize = () => setSidebarViewportWidth(window.innerWidth);
+    const handleViewportResize = () => {
+      setSidebarViewportWidth(window.innerWidth);
+      // A layout change isn't a toggle. Do not slide the drawer across the
+      // screen when rotating a device or switching to a narrow window.
+      if ((window.innerWidth <= 768) !== isMobileSidebar) {
+        setSidebarMotion(null);
+        setMobileSidebarOpen(false);
+      }
+    };
     window.addEventListener('resize', handleViewportResize);
     return () => window.removeEventListener('resize', handleViewportResize);
-  }, []);
+  }, [isMobileSidebar]);
 
   useEffect(() => {
     if (!user?.uid) return undefined;
@@ -1319,12 +1341,12 @@ function TinodeWebApp({ location }) {
 
   const toggleAppSidebar = useCallback(() => {
     if (window.matchMedia('(max-width: 768px)').matches) {
+      setSidebarMotion('mobile');
       setMobileSidebarOpen((open) => !open);
-      setAppSidebarCollapsed(false);
-      saveAppSidebarCollapsed(false);
       setShowProfilePopover(false);
       return;
     }
+    setSidebarMotion('desktop');
     setAppSidebarCollapsed((prev) => {
       const next = !prev;
       saveAppSidebarCollapsed(next);
@@ -1625,36 +1647,6 @@ function TinodeWebApp({ location }) {
       cancelled = true;
     };
   }, [user?.uid, persistUser, clearAuthenticatedSession]);
-
-  const refreshLocalAgentStatus = useCallback(async () => {
-    if (!user?.uid) return;
-    try {
-      setLocalAgentStatus((status) => (status === 'connected' ? status : 'checking'));
-      const res = await api.getDevices();
-      if (hasRoutableDesktopDevice(res.devices || [])) {
-        setLocalAgentStatus('connected');
-        return;
-      }
-      setLocalAgentStatus('disconnected');
-    } catch (error) {
-      console.warn('Failed to check desktop agent connection:', error);
-      setLocalAgentStatus('unknown');
-    }
-  }, [user?.uid]);
-
-  useEffect(() => {
-    if (!user?.uid) return undefined;
-    let cancelled = false;
-    refreshLocalAgentStatus().catch(() => {
-      if (!cancelled) setLocalAgentStatus('unknown');
-    });
-    const onDataChanged = () => refreshLocalAgentStatus().catch(() => {});
-    window.addEventListener('cc:data-changed', onDataChanged);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('cc:data-changed', onDataChanged);
-    };
-  }, [user?.uid, refreshLocalAgentStatus]);
 
   useEffect(() => {
     if (!user?.uid) return;
@@ -2136,7 +2128,6 @@ function TinodeWebApp({ location }) {
     try {
       const agentUid = device?.botUid;
       if (!agentUid) {
-        setLocalAgentStatus('connected');
         closeDesktopConnectModal();
         window.dispatchEvent(new Event('cc:data-changed'));
         return;
@@ -2144,7 +2135,6 @@ function TinodeWebApp({ location }) {
       const res = await api.getAgents();
       const agent = (res.agents || []).find((candidate) => String(candidate.uid || candidate.id) === String(agentUid));
       if (agent) await activateAgentTopic(agent);
-      setLocalAgentStatus('connected');
       closeDesktopConnectModal();
       window.dispatchEvent(new Event('cc:data-changed'));
     } catch (error) {
@@ -2238,6 +2228,7 @@ function TinodeWebApp({ location }) {
       onOpenCloudArtifacts={showCloudArtifactsAction ? handleOpenCloudArtifacts : undefined}
       topicId={activeTopicId}
       title={activeTopic?.name || taskDraftTitle(taskDraft || persistedTaskContext)}
+      journey={journey}
       mobileModelInfo={mobileModelInfo}
       onNewTask={() => setNewTaskRequest((request) => request + 1)}
       onRenameTitle={activeTopic ? handleRenameActiveTopic : undefined}
@@ -2253,6 +2244,7 @@ function TinodeWebApp({ location }) {
     <div
       ref={appShellRef}
       className={`v3-app${isSidebarResizing ? ' sidebar-resizing' : ''}${mobileSidebarOpen ? ' mobile-sidebar-open' : ''}`}
+      data-sidebar-motion={sidebarMotion}
       style={{ '--cc-sidebar-user-width': `${appSidebarWidth}px` }}
       onTouchStart={onMobileTouchStart}
       onTouchMove={onMobileTouchMove}
@@ -2265,10 +2257,12 @@ function TinodeWebApp({ location }) {
         (composer || area)?.focus({ preventScroll: true });
       }}>跳到主内容</button>
       {shouldMountLiquidFlowBackground(theme) && <LiquidFlowBackground />}
-      {mobileSidebarOpen && (
+      {isMobileSidebar && (
         <button
           type="button"
           className="v3-mobile-sidebar-backdrop"
+          disabled={!mobileSidebarOpen}
+          aria-hidden={!mobileSidebarOpen}
           onClick={() => setMobileSidebarOpen(false)}
           aria-label="关闭左侧栏"
         />
@@ -2279,7 +2273,7 @@ function TinodeWebApp({ location }) {
         data-cc-tooltips="off"
       >
         <div className="v3-sidebar-header">
-          <div className="v3-brand-title">
+          <div className="v3-brand-title" aria-hidden={appSidebarCollapsed}>
             <span className="catsco-brand-mark" aria-hidden="true" />
             <span className="catsco-brand-name" aria-label="CatsCo">CatsCo</span>
           </div>
@@ -2312,6 +2306,7 @@ function TinodeWebApp({ location }) {
         
         <div className="cc-sidebar-content-shell">
           <SidebarContent
+            shortcutsRef={shortcutsRef}
             dialogReturnFocusRef={profileTriggerRef}
             activeTopic={visibleTopicId || null}
             onSelectTopic={handleSidebarTopicSelect}
@@ -2328,7 +2323,8 @@ function TinodeWebApp({ location }) {
             compact={appSidebarCollapsed}
             unsentTopics={unsentTopics}
             additionalSidebarTools={<>
-              <LibrarySidebarButton
+              <RecentAppTrigger uid={user.uid} key={user.uid} onOpen={openRecentApp}>{trigger => <LibrarySidebarButton
+                trigger={trigger}
                 buttonRef={setLibraryGuideTarget}
                 active={libraryOpen}
                 updateCount={skillHubUpdateSummary.userUid === String(user?.uid) ? skillHubUpdateSummary.total : 0}
@@ -2342,7 +2338,7 @@ function TinodeWebApp({ location }) {
                   if (tab !== activeView) openLibraryTab(tab);
                   else setMobileSidebarOpen(false);
                 }}
-              />
+              />}</RecentAppTrigger>
               <button type="button" ref={setPersonalHomeGuideTarget}
                 className={`cc-sidebar-primary cc-sidebar-personal-home-entry${activeView === 'personal-home' ? ' active' : ''}`}
                 aria-label="个人工作台" aria-current={activeView === 'personal-home' ? 'page' : undefined}
@@ -2423,7 +2419,7 @@ function TinodeWebApp({ location }) {
         <SidebarResizeHandle
           width={appSidebarWidth}
           maxWidth={appSidebarMaxWidth}
-          disabled={appSidebarCollapsed || sidebarViewportWidth <= 768}
+          disabled={appSidebarCollapsed || isMobileSidebar}
           onWidthChange={previewAppSidebarWidth}
           onWidthCommit={commitAppSidebarWidth}
           onResizeChange={setIsSidebarResizing}
@@ -2434,11 +2430,7 @@ function TinodeWebApp({ location }) {
         <button
           type="button"
           className="v3-mobile-sidebar-toggle"
-          onClick={() => {
-            setAppSidebarCollapsed(false);
-            saveAppSidebarCollapsed(false);
-            setMobileSidebarOpen((open) => !open);
-          }}
+          onClick={toggleAppSidebar}
           aria-label={mobileSidebarOpen ? '关闭左侧栏' : '打开左侧栏'}
           aria-controls="catsco-function-sidebar"
           aria-expanded={mobileSidebarOpen}
@@ -2508,6 +2500,7 @@ function TinodeWebApp({ location }) {
                   {activeView === 'apps' && (
                     <Suspense fallback={<SecondaryViewLoading kind="apps" label="正在读取应用" />}>
                       <AppsView key={user?.uid} user={user} viewStateRef={appsViewStateRef} reviewDrafts={appReviewDrafts}
+                        quickLaunch={quickLaunch} onConsumeQuickLaunch={setQuickLaunch}
                         headerControlsContainer={libraryHeaderControls} embedded />
                     </Suspense>
                   )}
@@ -2546,11 +2539,9 @@ function TinodeWebApp({ location }) {
                 isGroup={activeTopic.isGroup || (activeTopic.topicId && activeTopic.topicId.startsWith('grp_'))}
                 groupId={activeTopic.groupId}
                 topicAvatarUrl={activeTopic.avatar_url}
-                localAssistantStatus={localAgentStatus}
                 onAgentModelChange={handleActiveAgentModelChange}
                 onActiveAgentChange={handleActiveAgentChange}
                 onDeviceGroupLoaded={handleDeviceGroupLoaded}
-                onOpenDesktopConnect={() => openDesktopModal('connect')}
                 onResolveAgentTopic={resolveAgentTopic}
                 onActivateTopic={activateResolvedTopic}
                 takeInitialAgentReply={takeInitialAgentReply}
@@ -2629,6 +2620,11 @@ function TinodeWebApp({ location }) {
       </div>
 
       <SearchOverlay
+        key={user.uid}
+        shortcuts={searchOpen ? quickActions({
+          uid: user.uid, index: shortcutsRef.current, openApp: openRecentApp,
+          newTask: () => handleNewTask(), openHome: openPersonalHome, switchAccount: openAccountSwitcher,
+        }) : undefined}
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         onSelectResult={handleSearchResultSelect}
@@ -2682,7 +2678,6 @@ function TinodeWebApp({ location }) {
           userId={user.uid}
           onClose={closeDesktopConnectModal}
           onConnected={desktopModalMode === 'computers' ? () => window.dispatchEvent(new Event('cc:devices-changed')) : handleDesktopConnected}
-          onStatusChange={(status) => setLocalAgentStatus(status)}
           initialMode={desktopModalMode === 'computers' && groupDeviceSharing ? 'group-devices' : desktopModalMode}
           topicId={desktopModalMode === 'computers' ? activeTopicId : ''}
           draftDeviceId={draftDeviceId}
@@ -2765,7 +2760,7 @@ function setNotificationPosition(property, value) {
   }
 }
 
-export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = activeAgent, deviceButtonRef, currentModelName, onDownload, onOpenCloudArtifacts, topicId = '', groupDeviceSharing = false, onManageGroup, title, onRenameTitle, relayAdminAllowed = false, onOpenRelayAdmin, onOpenServiceAgents, mobileModelInfo = null, onNewTask, conversationActions = null }) {
+export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = activeAgent, deviceButtonRef, currentModelName, onDownload, onOpenCloudArtifacts, topicId = '', groupDeviceSharing = false, onManageGroup, title, onRenameTitle, relayAdminAllowed = false, onOpenRelayAdmin, onOpenServiceAgents, mobileModelInfo = null, onNewTask, conversationActions = null, journey }) {
   const DeviceIcon = groupDeviceSharing ? ShieldCheck : Laptop;
   const deviceLabel = groupDeviceSharing ? '设备与授权' : '电脑';
   const showDeviceTrigger = !topicId || groupDeviceSharing || Boolean(deviceAgent?.uid || deviceAgent?.id);
@@ -2856,7 +2851,9 @@ export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = 
           activeAgent={activeAgent}
         />
       </div>
-      <EditableConversationTitle title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />
+      {journey ? <div className="v3-shell-title cc-task-journey">{journey}
+        <EditableConversationTitle inline title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />
+      </div> : <EditableConversationTitle title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />}
       {mobileModelInfo && (
         <div
           className="v3-mobile-model-info"
@@ -3036,6 +3033,7 @@ function NoActiveTask({
 }
 
 function SidebarContent({
+  shortcutsRef,
   dialogReturnFocusRef,
   unsentTopics,
   activeTopic,
@@ -3054,6 +3052,7 @@ function SidebarContent({
 }) {
   return (
     <ChatListView
+      shortcutsRef={shortcutsRef}
       dialogReturnFocusRef={dialogReturnFocusRef}
       unsentTopics={unsentTopics}
       activeTopic={activeTopic}
@@ -3073,13 +3072,14 @@ function SidebarContent({
   );
 }
 
-export function LibrarySidebarButton({ active, onClick, updateCount = 0, buttonRef }) {
+export function LibrarySidebarButton({ active, onClick, updateCount = 0, buttonRef, trigger }) {
   const updateLabel = updateCount > 0 ? `${updateCount} 项更新待处理` : '';
   return (
     <button
       type="button"
       className={`cc-sidebar-primary cc-sidebar-skillhub-entry${active ? ' active' : ''}`}
       ref={buttonRef}
+      {...trigger}
       onClick={() => onClick?.(updateCount > 0)}
       aria-label={updateLabel ? `打开应用与能力，SkillHub ${updateLabel}` : '打开应用与能力'}
       aria-current={active ? 'page' : undefined}

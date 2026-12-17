@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { rememberApp } from '../utils/recent-apps';
 import { ArrowDown, ArrowLeft, ArrowUp, Bot, Check, ChevronRight, Clock3, CornerUpLeft, Download, EyeOff, FileText, Image, LayoutGrid, List, ListChecks, Pencil, Search, Star, X } from 'lucide-react';
 import { api, getAuthRevision } from '../api';
 import { useFeedback } from '../components/feedback-system';
@@ -646,6 +647,7 @@ export default function PersonalHome({
         if (requestId !== launchRequest.current) return;
         throw Error('missing launch URL');
       }
+      rememberApp(user.uid, item.appId, item.title);
       if (separate) {
         requestDetach({ id: item.appId, title: item.title }, () => window.open(url, '_blank', 'noopener,noreferrer'));
         return;
@@ -732,7 +734,8 @@ export default function PersonalHome({
       </button>;
     } else if (!editing && !selecting) {
       if (item.section === 'image' && (link || thumbnail)) {
-        card = <button type="button" className={cardClass} aria-label={label} onClick={event => openGallery(item, event.currentTarget)}>{content}</button>;
+        card = <button type="button" className={cardClass} aria-label={label} data-gallery-item-id={item.id}
+          onClick={event => openGallery(item, event.currentTarget)}>{content}</button>;
       } else if (item.appId) {
         card = <button type="button" className={cardClass} aria-label={label} onClick={() => openApp(item)}
           disabled={openingApp === item.id} aria-busy={openingApp === item.id}>{content}</button>;

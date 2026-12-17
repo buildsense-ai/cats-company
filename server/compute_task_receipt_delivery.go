@@ -115,12 +115,17 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 		return 0, err
 	}
 	delivered := 0
+	_, ecs := d.store.(ecsReceiptStore)
 	for _, receipt := range receipts {
 		var msg MsgComputeTaskReceipt
-		if err := json.Unmarshal(receipt.Payload, &msg); err != nil || msg.ReceiptID == "" {
-			// 载荷异常（理论上不可达）：标记送达防止永久堵塞扫描（拉取通道仍是真相）。
+		if err := json.Unmarshal(receipt.Payload, &msg); err != nil || msg.ReceiptID == "" || (ecs && msg.ReceiptID != receipt.ReceiptID) {
 			log.Printf("compute task receipt %s payload invalid: %v", receipt.ReceiptID, err)
-			if err := d.store.MarkComputeTaskReceiptDelivered(ctx, receipt.ReceiptID); err != nil {
+			// ECS can back off malformed legacy payloads without claiming delivery.
+			handle := d.store.MarkComputeTaskReceiptDelivered
+			if ecs {
+				handle = d.store.TouchComputeTaskReceiptDelivery
+			}
+			if err := handle(ctx, receipt.ReceiptID); err != nil {
 				return delivered, err
 			}
 			continue
@@ -149,17 +154,13 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 	return delivered, nil
 }
 
-// deliver pushes one receipt to the bot that asked for the quote, falling back
-// to the caller account, and reports whether it landed. The bot goes first
-// because it is the process that has to report the result in the conversation;
-// the caller is only the person, whose web client may well be closed (two
-// production receipts sat at 77 and 92 delivery attempts for that reason).
-//
-// There is deliberately no fan-out to the account's other bots: a bot that never
-// quoted would take the receipt, mark it delivered, and leave the originator in
-// the dark. Clients that cannot report bot_uid (1.7.0 and earlier) get the caller
-// copy only; the agent starts speaking as soon as it runs a client that reports.
+// deliver reports queue acceptance, not client acknowledgement. Only the
+// originating bot can resume an ECS conversation. Legacy ECS rentals without
+// a bot use the account; non-ECS receipts retain their caller fallback.
 func (d *ComputeTaskReceiptDeliverer) deliver(receipt store.ComputeTaskReceipt, msg *MsgComputeTaskReceipt) bool {
+	if _, ecs := d.store.(ecsReceiptStore); ecs && receipt.NotifyBotUID > 0 {
+		return d.pusher.PushComputeTaskReceipt(receipt.NotifyBotUID, msg) > 0
+	}
 	for _, uid := range []int64{receipt.NotifyBotUID, receipt.CallerUID} {
 		if uid <= 0 {
 			continue

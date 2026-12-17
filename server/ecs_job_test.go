@@ -237,7 +237,8 @@ func TestECSJobGuidance(t *testing.T) {
 				t.Fatalf("pending artifact: %v %+v", err, res)
 			}
 			step("0\n")
-			if (tc.want && len(s.receipts) != 2) || (!tc.want && len(s.receipts) != 0) {
+			check("exec_status", "failed", true)
+			if (tc.want && len(s.receipts) != 2) || (!tc.want && len(s.receipts) != 1) || s.receipts[len(s.receipts)-1].Status != "job_failed" {
 				t.Fatalf("unexpected receipts: %d", len(s.receipts))
 			}
 		})

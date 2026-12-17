@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Crosshair, Eye, EyeOff, MessageSquareText, Pencil, Send, Trash2, X, Scan } from 'lucide-react';
 import { videoTimeLabel } from './video-file-preview';
@@ -23,6 +23,9 @@ import {
 
 import { htmlPreviewTarget } from '../utils/html-preview-bridge';
 import positionAnnotationComposer from '../utils/position-annotation-composer';
+import { fileRegion, locateFileRegion, pdfAnnotationSurface } from '../utils/file-annotation-regions';
+import { annotationArrival } from '../utils/annotation-arrival';
+import { createAnnotationHighlight, useAnnotationHighlight } from './annotation-highlight';
 
 const MODE_LABELS = { region: '框选区域', text: '文本选区', cells: '表格选区', whole: '整页/整段' };
 const COMMENT_LIMIT = 2000;
@@ -30,13 +33,6 @@ const COMMENT_COUNT_THRESHOLD = 1800;
 const REGION_KINDS = { image: true, video: true, pdf: true, html: true };
 const SURFACE_SELECTOR = '[data-file-annotation-surface]';
 
-function pdfAnnotationSurface(root, page) {
-  const selected = Number(page ?? root?.querySelector('[data-file-annotation-pdf-active-page]')?.dataset.fileAnnotationPdfActivePage);
-  if (Number.isSafeInteger(selected) && selected > 0) {
-    return root?.querySelector(`[data-file-annotation-surface="pdf"][data-file-annotation-page="${selected}"]`);
-  }
-  return root?.querySelector('[data-file-annotation-surface="pdf"]');
-}
 const CAPTURE_ERRORS = {
   tainted: '浏览器无法读取当前内容的图片数据。请重新打开文件后重试。',
   unavailable: '当前内容尚未就绪或不可见，请等待加载完成后重试。',
@@ -50,11 +46,6 @@ const CAPTURE_ERRORS = {
 function captureImages(result) {
   const images = result?.images || result?.screenshots || [];
   return { images, warnings: result?.warnings || [], visiblePreview: Boolean(result?.visiblePreview) };
-}
-
-function regionInViewport(rect, box) {
-  return { left: box.x + rect.x * box.width, top: box.y + rect.y * box.height,
-    width: rect.width * box.width, height: rect.height * box.height };
 }
 
 function positionRegion(element, rect, viewport) {
@@ -98,6 +89,8 @@ export default function FileAnnotationEditor({
   const [toolbar, setToolbar] = useState(null);
   const [drafts, setDrafts] = useState([]);
   const [showSavedRegions, setShowSavedRegions] = useState(true);
+  const [link] = useState(createAnnotationHighlight);
+  const highlightedId = useAnnotationHighlight(link);
   const [current, setCurrent] = useState(null);
   const currentRef = useRef(null);
   currentRef.current = current;
@@ -111,8 +104,14 @@ export default function FileAnnotationEditor({
   const [capturing, setCapturing] = useState(false);
   const [sendProgress, setSendProgress] = useState(null);
   const sending = Boolean(sendProgress);
-  const sentCount = sendProgress?.sent ?? 0;
-  const progress = sending ? `正在发送批注 ${sentCount + 1}/${sendProgress.total}…` : '';
+  const progress = sendProgress || '';
+  const [unconfirmed, setUnconfirmed] = useState(null);
+  // If an acknowledgement was lost, retry the identical request before
+  // sending anything added during that attempt. Never reuse an ID for edits.
+  const retryBatch = unconfirmed && unconfirmed.note === supplement.trim()
+    && unconfirmed.queue.every((draft, i) => drafts[i] === draft) ? unconfirmed : null;
+  const retryPrefix = retryBatch && retryBatch.queue.length < drafts.length;
+  const sendLabel = retryPrefix ? `重试上次 ${retryBatch.queue.length} 条批注` : `发送 ${drafts.length} 条批注`;
   const [textOnly, setTextOnly] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [, updateLayout] = useState(0);
@@ -128,7 +127,6 @@ export default function FileAnnotationEditor({
   const sendLockRef = useRef(false);
   const editingDraftIDRef = useRef(null);
   const sentRef = useRef(new Set());
-  const clientIDsRef = useRef(new Map());
   const composerRef = useRef(null);
   const outlineRef = useRef(null);
   const savedRegionsRef = useRef(null);
@@ -193,12 +191,14 @@ export default function FileAnnotationEditor({
     editingDraftIDRef.current = null;
     setBody('');
     setDrafts([]);
+    setSupplement('');
+    setError('');
     setShowSavedRegions(true);
     setCurrent(null);
     finishSelectionDrag();
     setTextOnly(false);
     sentRef.current = new Set();
-    clientIDsRef.current.clear();
+    setUnconfirmed(null);
   }, [source?.topic_id, source?.message_id, source?.attachment_index, file?.name, file?.url, file?.file_key, file?.mime_type, file?.size, finishSelectionDrag, revokeBinding]);
 
   useEffect(() => () => { revokeBinding(); }, [revokeBinding]);
@@ -227,7 +227,9 @@ export default function FileAnnotationEditor({
     let viewportHeight = window.innerHeight;
     const editingComment = () => document.activeElement?.closest?.('.file-annotation-popover');
     const onViewport = (event) => {
-      if (event?.type === 'scroll' && event.target?.closest?.('.file-annotation-editor')) return;
+      // Navigating back to a saved draft does not invalidate a new selection.
+      if (!dragRef.current && !currentRef.current) return;
+      if (event?.type === 'scroll' && event.target?.closest?.('.file-annotation-editor, .v3-file-annotation-cards')) return;
       if (kind === 'pdf' || kind === 'html') {
         if (kind === 'pdf' && dragRef.current) finishSelectionDrag();
         if (outlineRef.current || composerRef.current) updateLayout(value => value + 1);
@@ -244,6 +246,7 @@ export default function FileAnnotationEditor({
       invalidateCapture('页面或缩放已变化，请重新框选');
     };
     const onSeek = (event) => {
+      if (!dragRef.current && !currentRef.current) return;
       if (kind === 'video' && ['seeked', 'loadedmetadata'].includes(event.type)) {
         updateLayout(value => value + 1);
         return;
@@ -251,6 +254,7 @@ export default function FileAnnotationEditor({
       invalidateCapture('播放位置已变化，评论已保留。请暂停后重新选择当前帧。');
     };
     const onViewChange = event => {
+      if (!dragRef.current && !currentRef.current) return;
       if (kind === 'html') {
         if (editingDraftIDRef.current) { updateLayout(value => value + 1); return; }
         if (dragRef.current || currentRef.current) {
@@ -411,7 +415,7 @@ export default function FileAnnotationEditor({
     if (current && !capturing && !selecting) inputRef.current?.focus({ preventScroll: true });
   }, [current?.target, capturing, selecting]);
 
-  const addDraft = useCallback(() => {
+  const addDraft = useCallback(event => {
     const trimmed = body.trim();
     if (!trimmed || commentLength > COMMENT_LIMIT || !current || current.stale || (needsScreenshot && !current.capture)) return;
     const editingID = editingDraftIDRef.current;
@@ -421,6 +425,8 @@ export default function FileAnnotationEditor({
     }
     const draft = {
       id: editingID || `fa_${globalThis.crypto.randomUUID()}`,
+      arrival: !editingID && sendInChat && event?.type === 'click'
+        ? annotationArrival(fileRegion(contentRef.current, kind, current.target)?.rect) : null,
       kind,
       body: trimmed,
       target: current.target,
@@ -438,7 +444,7 @@ export default function FileAnnotationEditor({
     setCurrent(null);
     setBody('');
     setNotice('');
-  }, [body, commentLength, current, drafts, isRegion, kind, needsScreenshot, textOnly, toolbar]);
+  }, [body, commentLength, contentRef, current, drafts, isRegion, kind, needsScreenshot, sendInChat, textOnly, toolbar]);
 
   const editDraft = useCallback((draft) => {
     epochRef.current += 1; captureControllerRef.current?.abort();
@@ -452,6 +458,7 @@ export default function FileAnnotationEditor({
 
   const removeDraft = useCallback((id) => {
     if (sendLockRef.current) return;
+    setUnconfirmed(batch => batch?.queue.some(draft => draft.id === id) ? null : batch);
     if (editingDraftIDRef.current === id) {
       epochRef.current += 1;
       captureControllerRef.current?.abort();
@@ -467,6 +474,9 @@ export default function FileAnnotationEditor({
     editingDraftIDRef.current = null;
     setCapturing(false); setBody('');
     setDrafts([]);
+    setUnconfirmed(null);
+    setSupplement('');
+    setError('');
     setCurrent(null);
     setNotice('');
   }, []);
@@ -504,7 +514,7 @@ export default function FileAnnotationEditor({
     if (mode === 'off' && !current) return undefined;
     const onKeyDown = (event) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (document.activeElement?.closest('[role="alertdialog"]')) return;
+      if (document.activeElement?.closest('[role="alertdialog"], .file-annotation-snapshot')) return;
       event.preventDefault();
       event.stopPropagation();
       editingDraftIDRef.current = null;
@@ -522,15 +532,14 @@ export default function FileAnnotationEditor({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [current, finishSelectionDrag, mode]);
 
-  // Per-draft direct send: each visual draft carries its OWN captured pair, so
-  // no draft ever borrows another draft's evidence. Failures keep unsent items.
+  // Upload evidence first. One snapshot, one message and one acknowledgement
+  // keep the agent from starting work on a partially uploaded batch.
   const send = useCallback(async () => {
     if (sendLockRef.current || drafts.length === 0) return;
     sendLockRef.current = true;
     setError('');
-    const queue = drafts.filter((draft) => !sentRef.current.has(draft.id));
+    const queue = retryBatch?.queue || drafts.filter(draft => !sentRef.current.has(draft.id));
     const note = supplement.trim();
-    const comment = draft => note ? `${draft.body}\n\n本批补充说明：${note}` : draft.body;
     const sourceRevision = sourceRevisionRef.current;
     const authRevision = getAuthRevision();
     const isCurrentSource = () => mountedRef.current && sourceRevisionRef.current === sourceRevision;
@@ -540,21 +549,30 @@ export default function FileAnnotationEditor({
     };
     const upload = createAnnotationUploader(file => api.uploadImage(file));
     const submit = request => retryAnnotationRequest(() => api.sendFileAnnotations(request), assertCurrent);
-    let sent = 0;
+    let acknowledged = false;
+    let attempt;
     let attemptedBinding;
     try {
-      if (queue.some(draft => Array.from(comment(draft)).length > COMMENT_LIMIT)) {
-        throw new Error('单条批注与补充说明合计不能超过 2000 字，请缩短后发送。');
+      if (!queue.length) return;
+      if (Array.from(note).length > COMMENT_LIMIT) {
+        throw new Error('补充说明不能超过 2000 字，请缩短后发送。');
       }
-      for (const draft of queue) {
-        const messageBody = comment(draft);
+      setSendProgress('正在准备批注…');
+      const binding = await openBinding();
+      assertCurrent();
+      const fileAnnotations = normalizeFileAnnotations({
+        contract_version: FILE_ANNOTATIONS_CONTRACT,
+        source: binding.source,
+        annotations: queue.map(({ id, kind, body, target }) => ({ id, kind, body, target })),
+        ...(note ? { supplement: note } : {}),
+      });
+      if (!fileAnnotations) throw new Error('这批批注内容过长或定位无效，请缩短评论或减少批注后重试。');
+      const images = [];
+      for (const [index, draft] of queue.entries()) {
         assertCurrent();
-        setSendProgress({ sent, total: queue.length });
-        const binding = await openBinding();
-        assertCurrent();
-        let contentBlocks;
         if (visualKind && !draft.textOnly) {
-          if (!draft.capture?.images?.length) throw new Error('该批注缺少截图，请删除后重新添加');
+          if (draft.capture?.images?.length !== 2) throw new Error(`批注 ${index + 1} 缺少截图，请重新添加。`);
+          setSendProgress(`正在准备批注 ${index + 1}/${queue.length}…`);
           // Owned uploads are cached per draft: a retry after a lost response
           // must not upload different bytes under the same client id.
           if (draft.uploads.length < draft.capture.images.length) {
@@ -565,67 +583,59 @@ export default function FileAnnotationEditor({
               draft.uploads.push(ownedScreenshotBlock(receipt, draft.capture.images[i]));
             }
           }
-          contentBlocks = [{ type: 'text', text: messageBody }, ...draft.uploads];
+          for (const block of draft.uploads) {
+            images.push({ ...block, payload: { ...block.payload, annotation_id: draft.id } });
+          }
         }
-        const fileAnnotations = normalizeFileAnnotations({
-          contract_version: FILE_ANNOTATIONS_CONTRACT,
-          source: binding.source,
-          annotations: [{ id: draft.id, kind: draft.kind, body: messageBody, target: draft.target }],
-        });
-        if (!fileAnnotations) throw new Error('批注内容无效，请检查后重试');
-        const envelope = {
-          open_ref: binding.open_ref,
-          file_annotations: fileAnnotations,
-          ...(contentBlocks ? { content_blocks: contentBlocks } : {}),
-        };
-        const key = JSON.stringify({ draft: draft.id, body: messageBody, target: draft.target, capture: Boolean(draft.capture) });
-        const ids = clientIDsRef.current;
-        if (!ids.has(key)) {
-          if (ids.size >= 100) ids.delete(ids.keys().next().value);
-          ids.set(key, `fa_${globalThis.crypto.randomUUID()}`);
-        }
-        const request = { ...envelope, client_msg_id: ids.get(key) };
-        let result;
-        try {
-          attemptedBinding = binding;
-          result = await submit(request);
-        } catch (failure) {
-          assertCurrent();
-          if ((failure?.data?.code || failure?.data?.error) !== 'file_open_binding_invalid') throw failure;
-          if (bindingRef.current === binding) revokeBinding();
-          const refreshed = await openBinding();
-          attemptedBinding = refreshed;
-          result = await submit({ ...request, open_ref: refreshed.open_ref });
-        }
-        assertCurrent();
-        // Mark acknowledged before touching state so a lost response cannot
-        // cause a second durable copy of the same draft.
-        sentRef.current.add(draft.id);
-        ids.delete(key);
-        // Selection/addition stays available during send. Consume only this
-        // acknowledged row, never replace newer drafts with the send snapshot.
-        setDrafts((previous) => previous.filter((item) => item.id !== draft.id));
-        sent++;
-        onSent?.(result, sourceRef.current?.topic_id, sent === queue.length);
       }
-      // The pending selection and its evidence may have been created while
-      // this request was in flight; they are not part of the sent queue.
+      assertCurrent();
+      setSendProgress(`正在发送 ${queue.length} 条批注…`);
+      attempt = retryBatch || { queue, note, clientID: `fa_${globalThis.crypto.randomUUID()}` };
+      const request = {
+        open_ref: binding.open_ref,
+        client_msg_id: attempt.clientID,
+        file_annotations: fileAnnotations,
+        ...(images.length ? { content_blocks: images } : {}),
+      };
+      let result;
+      try {
+        attemptedBinding = binding;
+        result = await submit(request);
+      } catch (failure) {
+        assertCurrent();
+        if ((failure?.data?.code || failure?.data?.error) !== 'file_open_binding_invalid') throw failure;
+        if (bindingRef.current === binding) revokeBinding();
+        attemptedBinding = await openBinding();
+        result = await submit({ ...request, open_ref: attemptedBinding.open_ref });
+      }
+      assertCurrent();
+      acknowledged = true;
+      for (const draft of queue) sentRef.current.add(draft.id);
+      setUnconfirmed(null);
+      setDrafts(previous => previous.filter(item => !queue.includes(item)));
+      setSupplement('');
+      onSent?.(result, sourceRef.current?.topic_id, true);
     } catch (failure) {
       if (isCurrentSource()) {
-        if ((failure?.data?.code || failure?.data?.error) === 'file_open_binding_invalid') {
+        if (attempt && !acknowledged && (!failure?.status || failure.status >= 500)) setUnconfirmed(attempt);
+        const code = failure?.data?.code || failure?.data?.error;
+        if (code === 'file_open_binding_invalid') {
           if (bindingRef.current === attemptedBinding) revokeBinding();
           setError('文件连接已失效，未发送的批注已保留。再次发送会重新验证文件。');
+        } else if (code === 'artifact_screenshots_invalid') {
+          setError('截图校验失败，整批批注已保留。请检查截图后重试。');
+        } else if (code === 'file_annotations_invalid') {
+          setError('批注内容过长或定位无效，整批批注已保留。请缩短评论或检查选区。');
         } else {
-          const reason = failure?.message || '发送失败';
-          setError(sent ? `已发送 ${sent} 条，其余批注已保留。${reason}` : reason);
+          setError(failure?.message || '批注发送失败，草稿已保留。');
         }
       }
     } finally {
       sendLockRef.current = false;
       if (mountedRef.current) setSendProgress(null);
-      if (sent && authRevision === getAuthRevision()) window.dispatchEvent(new Event('cc:data-changed'));
+      if (acknowledged && authRevision === getAuthRevision()) window.dispatchEvent(new Event('cc:data-changed'));
     }
-  }, [api, drafts, onSent, openBinding, revokeBinding, supplement, visualKind]);
+  }, [api, drafts, onSent, openBinding, retryBatch, revokeBinding, supplement, visualKind]);
 
   // --- selection handlers -------------------------------------------------
 
@@ -640,7 +650,7 @@ export default function FileAnnotationEditor({
 
   const onPointerDown = useCallback((event) => {
     if (dragRef.current || (event.button != null && event.button !== 0)) return;
-    if (kind === 'image' && editingDraftIDRef.current) return;
+    if (editingDraftIDRef.current) return;
     if (mode === 'cells') {
       const hit = cellFromPoint(event);
       if (hit) {
@@ -886,12 +896,22 @@ export default function FileAnnotationEditor({
   }, [contentRef, kind, mode, selectWhole]);
 
   const availableModes = kind === 'text' ? ['text'] : kind === 'cells' ? ['cells'] : ['region', 'whole'];
-  const regionDrafts = toolbar && kind === 'image' ? drafts.filter(draft => draft.isRegion && draft.target.rect) : [];
+  const regionDrafts = useMemo(() => sendInChat ? drafts : toolbar && kind === 'image'
+    ? drafts.filter(draft => draft.isRegion && draft.target.rect) : [], [drafts, kind, sendInChat, toolbar]);
+  const visibleRegions = showSavedRegions ? regionDrafts : regionDrafts.filter(draft => draft.id === highlightedId);
   const listedDrafts = regionDrafts.length ? drafts.filter(draft => !regionDrafts.includes(draft)) : drafts;
-  const compactSend = regionDrafts.length > 0 && listedDrafts.length === 0;
+  const compactSend = kind === 'image' && regionDrafts.length > 0 && listedDrafts.length === 0;
   const editingDraft = drafts.find(draft => draft.id === editingDraftIDRef.current);
   const hasUnsavedComment = Boolean(current && body.trim() !== (editingDraft?.body || ''));
   const editingId = current ? editingDraft?.id : undefined;
+
+  const locateDraft = useCallback(id => {
+    const draft = drafts.find(item => item.id === id);
+    if (!draft || !mountedRef.current || !contentRef.current?.isConnected) return '已离开原文件预览。';
+    const reason = locateFileRegion(contentRef.current, draft);
+    if (!reason) setShowSavedRegions(true);
+    return reason;
+  }, [contentRef, drafts]);
 
   const openDraftForEditing = useCallback((id) => {
     if (sendLockRef.current) return;
@@ -914,14 +934,18 @@ export default function FileAnnotationEditor({
     if (!onDraftSummaryChange) return;
     onDraftSummaryChange(drafts.length || hasUnsavedComment ? {
       source,
-      entries: drafts.map(({ id, body, capture }, index) => ({
-        id, body, number: sentCount + index + 1,
+      entries: drafts.map(({ id, body, capture, arrival }, index) => ({
+        id, body, arrival, number: index + 1,
         thumbnail: capture?.images?.find(image => image.role === 'crop')?.data_url || '',
       })),
+      link,
+      onLocate: locateDraft,
       editingId,
       hasUnsavedComment,
       sending,
       progress,
+      sendLabel,
+      retryPrefix,
       canSend: !current && !selecting && !sending,
       error,
       supplement,
@@ -930,7 +954,7 @@ export default function FileAnnotationEditor({
       onEdit: openDraftForEditing,
       onRemove: removeDraft,
     } : null);
-  }, [current, drafts, editingId, error, hasUnsavedComment, onDraftSummaryChange, openDraftForEditing, progress, removeDraft, selecting, send, sending, sentCount, source]);
+  }, [current, drafts, editingId, error, hasUnsavedComment, link, locateDraft, onDraftSummaryChange, openDraftForEditing, progress, removeDraft, retryPrefix, selecting, send, sendLabel, sending, source, supplement]);
 
   const showOutline = Boolean(!selecting && current?.target?.rect && !current.stale);
   useLayoutEffect(() => {
@@ -939,17 +963,9 @@ export default function FileAnnotationEditor({
     const root = contentRef?.current;
     const viewport = (kind === 'pdf' && root?.querySelector('.v3-mobile-pdf-viewport')) || root;
     const position = () => {
-      const surface = kind === 'pdf' ? pdfAnnotationSurface(root, current.target.page) : root?.querySelector(SURFACE_SELECTOR);
-      if (!surface || (kind === 'pdf' && surface.dataset.fileAnnotationReady !== 'true')) {
-        outline.hidden = true;
-        return;
-      }
-      if (kind === 'video' && current && Math.abs(Number(surface.currentTime) - current.target.time_seconds) > 0.05) {
-        outline.hidden = true; return;
-      }
-      const box = mediaContentBox(surface);
-      if (!box) { outline.hidden = true; return; }
-      positionRegion(outline, regionInViewport(current.target.rect, box), viewport?.getBoundingClientRect());
+      const region = fileRegion(root, kind, current.target);
+      if (!region) { outline.hidden = true; return; }
+      positionRegion(outline, region.rect, region.viewport.getBoundingClientRect());
     };
     position();
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(position) : null;
@@ -964,29 +980,61 @@ export default function FileAnnotationEditor({
   useLayoutEffect(() => {
     const group = savedRegionsRef.current;
     const root = contentRef?.current;
-    const image = root?.querySelector(SURFACE_SELECTOR);
-    if (!group || !image) return undefined;
+    if (!group || !root) return undefined;
+    const buttons = [...group.children];
     const position = () => {
-      const box = mediaContentBox(image);
-      const viewport = root.getBoundingClientRect();
-      regionDrafts.forEach(({ target }, index) => {
-        const button = group.children[index];
-        if (box) positionRegion(button, regionInViewport(target.rect, box), viewport);
+      visibleRegions.forEach(({ target }, index) => {
+        const button = buttons[index];
+        const region = fileRegion(root, kind, target);
+        if (region) positionRegion(button, region.rect, region.viewport.getBoundingClientRect());
         else button.hidden = true;
+        if (button.hidden) link.clear(button);
       });
     };
+    // The markers let pointer events through so users can pan, select text or
+    // draw overlapping regions. Also hit-test the visible area behind each badge.
+    const track = event => {
+      if (!showSavedRegions || dragRef.current || event.buttons) return;
+      let { clientX: x, clientY: y } = event;
+      if (event.type === 'file-annotation-pointer') {
+        if (event.detail.event !== 'pointermove') return;
+        const frame = event.target.getBoundingClientRect();
+        x = frame.left + event.detail.x;
+        y = frame.top + event.detail.y;
+      }
+      const index = buttons.findLastIndex(button => {
+        if (button.hidden) return false;
+        const bounds = button.getBoundingClientRect();
+        return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+      });
+      link.hover(group, visibleRegions[index]?.id);
+    };
+    const leave = () => link.clear(group);
     position();
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(position) : null;
     observer?.observe(root);
-    observer?.observe(image);
-    root.addEventListener('scroll', position, true);
+    root.querySelectorAll(SURFACE_SELECTOR).forEach(surface => observer?.observe(surface));
+    const mutations = new MutationObserver(position);
+    mutations.observe(root, { childList: true, subtree: true, characterData: true, attributes: true,
+      attributeFilter: ['width', 'height', 'style', 'data-file-annotation-sheet', 'data-file-annotation-ready', 'data-file-annotation-page'] });
+    const events = ['scroll', 'file-annotation-viewchange', 'seeking', 'seeked', 'pause', 'play'];
+    events.forEach(type => root.addEventListener(type, position, true));
+    root.addEventListener('pointermove', track);
+    root.addEventListener('file-annotation-pointer', track);
+    root.addEventListener('pointerleave', leave);
     window.addEventListener('resize', position);
     return () => {
       observer?.disconnect();
-      root.removeEventListener('scroll', position, true);
+      mutations.disconnect();
+      events.forEach(type => root.removeEventListener(type, position, true));
+      root.removeEventListener('pointermove', track);
+      root.removeEventListener('file-annotation-pointer', track);
+      root.removeEventListener('pointerleave', leave);
+      leave();
+      buttons.forEach(button => link.clear(button));
       window.removeEventListener('resize', position);
     };
-  });
+  }, [contentRef, kind, link, showSavedRegions, visibleRegions]);
 
   useLayoutEffect(() => {
     const composer = toolbar && composerRef.current;
@@ -1122,15 +1170,17 @@ export default function FileAnnotationEditor({
         </div>
       </section>}
 
-      {showSavedRegions && regionDrafts.length > 0 &&
+      {visibleRegions.length > 0 &&
         <div ref={savedRegionsRef} className="file-annotation-saved-regions" role="group" aria-label="已批注的选区">
-          {regionDrafts.map(draft => {
-            const number = sentCount + drafts.indexOf(draft) + 1;
+          {visibleRegions.map(draft => {
+            const number = drafts.indexOf(draft) + 1;
             return <button key={draft.id} type="button"
               className="file-annotation-region-outline file-annotation-saved-region"
+              data-highlighted={highlightedId === draft.id || undefined}
+              {...link.handlers(draft.id)}
               aria-label={`编辑选区 ${number} 的批注`}
               aria-pressed={editingDraft?.id === draft.id}
-              disabled={mode === 'region' || sending || (hasUnsavedComment && editingDraft?.id !== draft.id)}
+              disabled={selecting || sending || (hasUnsavedComment && editingDraft?.id !== draft.id)}
               onClick={() => openDraftForEditing(draft.id)}>
               <span aria-hidden="true">{number}</span>
             </button>;
@@ -1156,7 +1206,7 @@ export default function FileAnnotationEditor({
         <button type="button" disabled={sending || Boolean(editingDraftIDRef.current)}
           title={compactSend ? (source?.topic_name ? `发送至「${source.topic_name}」` : '发送至文件所在会话') : undefined}
           onClick={() => void send()}>
-          <Send size={15} aria-hidden="true" />{sending ? progress : `发送 ${drafts.length} 条批注`}
+          <Send size={15} aria-hidden="true" />{sending ? progress : sendLabel}
         </button>
       </div>}
       {!sendInChat && !compactSend && error && (current || mode === 'off') && <p className="file-annotation-error" role="alert">{error}</p>}

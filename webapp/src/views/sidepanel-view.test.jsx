@@ -2125,7 +2125,7 @@ describe('ChatListView sidebar sections', () => {
     expect(container.querySelector('.cc-task-row-status.completed')).toBeTruthy();
   });
 
-  it('changes a background running spinner into an unread completion dot', async () => {
+  it('confirms a live completion once before leaving an unread dot', async () => {
     api.getConversations.mockResolvedValue({
       conversations: [{
         id: 'p2p_7_42',
@@ -2149,6 +2149,12 @@ describe('ChatListView sidebar sections', () => {
     expect(task.querySelector('.cc-task-row-status.running')).toBeTruthy();
     expect(wsHandler).toBeTypeOf('function');
 
+    const actions = container.querySelector('.cc-history-section-actions');
+    expect(actions.lastElementChild.matches('.cc-live-task-trigger')).toBe(true);
+    expect(actions.querySelector('[aria-label="新建任务"]')).toBeNull();
+    expect(container.querySelector('.cc-sidebar-new-task-entry')).toBeTruthy();
+
+    vi.useFakeTimers();
     await act(async () => {
       wsHandler({
         task_status: {
@@ -2162,6 +2168,11 @@ describe('ChatListView sidebar sections', () => {
     });
 
     expect(task.querySelector('.cc-task-row-status.running')).toBeFalsy();
+    expect(actions.querySelector('.cc-live-task-trigger')).toBeNull();
+    expect(actions.querySelector('.cc-history-select-trigger')).toBeTruthy();
+    expect(task.querySelector('.cc-task-confirmed')).toBeTruthy();
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(task.querySelector('.cc-task-confirmed')).toBeNull();
     expect(task.querySelector('.cc-task-row-status.completed .cc-task-status-dot--completed')).toBeTruthy();
     expect(task.querySelector('.cc-chat-row-time')).toBeFalsy();
   });
@@ -2808,6 +2819,20 @@ describe('ChatListView sidebar sections', () => {
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(container.querySelector('.cc-task-row-status.running')).toBeNull();
     expect(container.querySelector('.cc-task-row-status.completed')).toBeNull();
+  });
+
+  it('does not reopen a stale history popover when toggling the sidebar twice', async () => {
+    await mount({ compact: true });
+    await act(async () => {
+      Simulate.focus(container.querySelector('[aria-label="历史任务"]'));
+    });
+    expect(document.body.querySelector('.cc-compact-history-panel')).toBeTruthy();
+
+    // Render into the same root, as when pressing Ctrl+B twice.
+    await mount({ compact: false });
+    await mount({ compact: true });
+    expect(document.body.querySelector('.cc-compact-history-panel')).toBeNull();
+    expect(container.querySelector('[aria-label="历史任务"]').getAttribute('aria-expanded')).toBe('false');
   });
 
   it('opens global search from the compact sidebar search icon', async () => {

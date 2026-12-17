@@ -86,6 +86,61 @@ func (a *Adapter) activateECSJob(ctx context.Context, j store.ECSJob, previous j
 	return tx.Commit()
 }
 
+// checkECSJobRelease runs after lockOwnedECSRental, in a separate statement
+// so READ COMMITTED sees admissions that committed while release waited. Only
+// activateECSJob can create/reopen jobs and it takes the same rental lock.
+// Workers can only change active rows, which already block release, so this
+// read need not take job locks or interfere with heartbeats and checkpoints.
+func checkECSJobRelease(ctx context.Context, tx *sql.Tx, rentalID string, mask uint64) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT machine_index, job_id, next_at IS NOT NULL, document FROM ecs_jobs
+		WHERE rental_id = $1 AND ($2::bigint & (1::bigint << machine_index)) <> 0
+		ORDER BY next_at IS NULL, machine_index, job_id`, rentalID, int64(mask))
+	if err != nil {
+		return fmt.Errorf("check ECS jobs before release: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var block store.ECSJobReleaseBlock
+		var raw json.RawMessage
+		if err := rows.Scan(&block.MachineIndex, &block.JobID, &block.Active, &raw); err != nil {
+			return fmt.Errorf("read ECS job before release: %w", err)
+		}
+		if err := checkECSJobCheckpoint(block, raw); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+type ecsReleaseCheckpoint struct {
+	State, Problem string
+	Args, Pending  store.ECSJobResults
+	Artifacts      []store.ECSJobArtifact
+	Unsaved        map[string]string
+	DiscardedAt    time.Time
+}
+
+func (d ecsReleaseCheckpoint) pending() bool {
+	return len(d.Unsaved) != 0 || !d.Pending.Empty() || !d.Args.Missing(d.Artifacts, d.Problem, d.Unsaved).Empty()
+}
+
+func checkECSJobCheckpoint(block store.ECSJobReleaseBlock, raw json.RawMessage) error {
+	var doc ecsReleaseCheckpoint
+	if block.Active || json.Unmarshal(raw, &doc) != nil {
+		return &block
+	}
+	switch doc.State {
+	case "completed", "failed", "timeout":
+		if !doc.pending() {
+			return nil
+		}
+	case "queued", "starting", "running", "collecting":
+		block.Active = true
+	}
+	return &block
+}
+
 const ecsJobColumns = `j.rental_id, j.job_id, r.uid, j.machine_index, j.document, j.next_at, j.lease_id`
 
 func scanECSJob(row *sql.Row) (*store.ECSJob, error) {

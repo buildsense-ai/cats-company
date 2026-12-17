@@ -1825,6 +1825,11 @@ html:root .oc-modal-overlay.oc-referrals-backdrop {
      reflowing its contents into the narrow visible strip. */
   .v3-app {
     --cc-mobile-sidebar-width: min(78vw, 320px);
+    --cc-mobile-drawer-motion: 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .v3-sidebar {
+    transition: transform var(--cc-mobile-drawer-motion);
   }
 
   .v3-sidebar:not(.collapsed) {
@@ -1833,7 +1838,7 @@ html:root .oc-modal-overlay.oc-referrals-backdrop {
   }
 
   .v3-main {
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transition: transform var(--cc-mobile-drawer-motion),
       border-radius 220ms ease;
     will-change: transform, border-radius;
   }
@@ -1848,11 +1853,25 @@ html:root .oc-modal-overlay.oc-referrals-backdrop {
     box-shadow: 10px 0 28px rgba(0, 0, 0, 0.14);
   }
 
-  .v3-app.mobile-sidebar-open .v3-mobile-sidebar-backdrop {
+  .v3-app .v3-mobile-sidebar-backdrop {
     background: rgba(0, 0, 0, 0.3);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--cc-mobile-drawer-motion);
+  }
+
+  .v3-app.mobile-sidebar-open .v3-mobile-sidebar-backdrop {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .v3-app:not([data-sidebar-motion="mobile"]) :is(.v3-sidebar, .v3-main, .v3-mobile-sidebar-backdrop) {
+    transition: none;
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .v3-app .v3-mobile-sidebar-backdrop,
+    .v3-sidebar,
     .v3-main {
       transition: none;
     }

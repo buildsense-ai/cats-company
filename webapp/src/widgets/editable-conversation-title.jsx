@@ -7,7 +7,8 @@ function titleInputSize(value) {
   return Math.min(40, Math.max(6, units + 2));
 }
 
-export default function EditableConversationTitle({ title, onSave, editable = false }) {
+export default function EditableConversationTitle({ title, onSave, editable = false, inline = false }) {
+  const titleClass = inline ? 'cc-inline-task-title' : 'v3-shell-title';
   const normalizedTitle = String(title || '');
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(normalizedTitle);
@@ -61,7 +62,7 @@ export default function EditableConversationTitle({ title, onSave, editable = fa
   };
 
   if (!editable) {
-    return <strong className="v3-shell-title" title={normalizedTitle}>{normalizedTitle}</strong>;
+    return <strong className={titleClass} title={normalizedTitle}>{normalizedTitle}</strong>;
   }
 
   if (editing) {
@@ -92,7 +93,7 @@ export default function EditableConversationTitle({ title, onSave, editable = fa
   return (
     <button
       type="button"
-      className="v3-shell-title v3-shell-title-button"
+      className={titleClass + ' v3-shell-title-button'}
       onClick={() => {
         cancellingRef.current = false;
         setDraft(normalizedTitle);

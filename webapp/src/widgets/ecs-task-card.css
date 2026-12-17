@@ -81,6 +81,36 @@
   font: 400 12px/1.55 var(--cc-font-sans);
   text-wrap: pretty;
 }
+.cc-ecs-discard { margin-top: 10px; }
+.cc-ecs-discard [role='status']:not(:empty) { margin-bottom: 8px; }
+.cc-ecs-discard label {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 8px;
+  padding: 4px 8px;
+  background: var(--cc-panel-raised);
+  border-radius: var(--cc-radius-sm);
+  cursor: pointer;
+}
+.cc-ecs-discard input { flex: none; width: 18px; height: 18px; margin: 0; }
+.cc-ecs-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.cc-ecs-discard button {
+  max-width: 100%;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-sm);
+  color: var(--cc-text);
+  background: var(--cc-panel);
+  font: inherit;
+  white-space: normal;
+  cursor: pointer;
+}
+.cc-ecs-actions button:last-child { color: var(--cc-warning-text); }
+.cc-ecs-discard button:hover:enabled { background: var(--cc-hover); }
+.cc-ecs-discard button:disabled { opacity: .55; cursor: not-allowed; }
+.cc-ecs-discard :focus-visible { outline: 2px solid var(--cc-focus-ring); outline-offset: 2px; }
 .cc-ecs .cc-ecs-comparison thead th:first-child { width: 54%; }
 .cc-ecs .cc-ecs-comparison thead th:nth-child(2) { width: 16%; }
 .cc-ecs-comparison tbody :is(th, td) { vertical-align: top; }

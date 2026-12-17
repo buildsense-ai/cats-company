@@ -195,6 +195,11 @@ type Bill struct {
 type TrafficUsage struct {
 	Bytes   int64
 	Through time.Time
+	// Incomplete signals gaps in the requested window. BudgetBytes can include
+	// verified buckets after a gap for reclamation only. Settlement still uses
+	// just the contiguous prefix (Bytes, Through).
+	Incomplete  bool
+	BudgetBytes int64
 }
 
 // Client is what a provider must implement to back a rental.

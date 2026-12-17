@@ -10,6 +10,9 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/openchat/openchat/server/store"
@@ -27,12 +30,36 @@ const jobManifestTimeout = 10 * time.Minute
 func (h *ECSRentalHandler) runJobWorker(ctx context.Context, s store.ECSJobStore) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
+	// Keep one collection slot per worker, but never let long transfers
+	// occupy all the polling loops: probes also deliver rental changes.
+	collection := make(chan struct{}, 1)
+	var pending sync.WaitGroup
+	defer pending.Wait()
 	for ctx.Err() == nil {
 		claim, cancel := context.WithTimeout(ctx, jobLeaseIOTimeout)
 		j, err := s.ClaimECSJob(claim, jobClaimLease)
 		cancel()
 		if err == nil && j != nil {
-			err = h.stepJob(ctx, s, *j, time.Now().UTC())
+			var phase struct{ State string }
+			if json.Unmarshal(j.Document, &phase) == nil && phase.State == "collecting" {
+				select {
+				case collection <- struct{}{}:
+					pending.Go(func() {
+						defer func() { <-collection }()
+						if err := h.stepJob(ctx, s, *j, time.Now().UTC()); err != nil && ctx.Err() == nil {
+							log.Print("ECS job checkpoint unavailable")
+						}
+					})
+				default:
+					// Release the live claim without spending a collection attempt.
+					j.NextAt = time.Now().UTC().Add(3 * time.Second)
+					save, finish := context.WithTimeout(ctx, jobLeaseIOTimeout)
+					err = s.SaveECSJob(save, *j, nil)
+					finish()
+				}
+			} else {
+				err = h.stepJob(ctx, s, *j, time.Now().UTC())
+			}
 			if err == nil {
 				continue
 			}
@@ -51,6 +78,7 @@ func (h *ECSRentalHandler) runJobWorker(ctx context.Context, s store.ECSJobStore
 type jobTarget struct {
 	host, password, fingerprint string
 	internalZOS                 bool
+	termRevision                int64
 }
 
 type jobFileStream func(context.Context, jobTarget, string, io.Writer) error
@@ -126,6 +154,11 @@ func (h *ECSRentalHandler) prepareJobStep(ctx context.Context, s store.ECSJobSto
 	}
 	j.NextAt = now.Add(6 * time.Second)
 	if failure != "" {
+		// Losing the machine between collection attempts must not erase
+		// automatic output that the previous manifest could not verify.
+		if d.State == "collecting" && d.pendingResults().OutputDir {
+			d.Pending.OutputDir = true
+		}
 		d.State, d.Problem = "failed", "resource_unavailable"
 	} else {
 		budget := 150 * time.Second
@@ -144,8 +177,9 @@ func (h *ECSRentalHandler) prepareJobStep(ctx context.Context, s store.ECSJobSto
 				return nil, err
 			}
 		}
-		target := jobTarget{host: host, password: secret.Password, fingerprint: m.HostKey, internalZOS: h.internalZOS(m)}
-		err = h.advanceJob(step, &d, target, j.UID, now, m.DueAt)
+		target := jobTarget{host: host, password: secret.Password, fingerprint: m.HostKey,
+			internalZOS: h.internalZOS(m), termRevision: m.TermRevision}
+		err = h.advanceJob(step, &d, target, j.UID, time.Now().UTC(), m.DueAt)
 		if err != nil {
 			d.Failures++
 			d.Problem = "remote_unavailable"
@@ -197,6 +231,34 @@ func minJobDeadline(a, b time.Time) time.Time {
 	return b
 }
 
+func jobManifestID(f jobRemoteFile) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(f.Path+"\x00"+f.SHA256)))
+}
+
+// Register the entire manifest before the first transfer can fail. A new
+// scan may omit files or return different contents for the same path.
+func (d *ecsJobDoc) trackManifest(files []jobRemoteFile, seen map[string]bool) {
+	if d.Unsaved == nil {
+		d.Unsaved = make(map[string]string)
+	}
+	for _, f := range files {
+		id := jobManifestID(f)
+		if seen[id] {
+			continue
+		}
+		p := f.Path
+		if !slices.Contains(d.Args.Files, p) && !slices.ContainsFunc(d.Args.Dirs, func(dir string) bool { return strings.HasPrefix(p, dir+"/") }) {
+			// The manifest always includes the automatic directory. Once
+			// a new output is identified its ID guards the retry instead.
+			p = ""
+			d.Pending.OutputDir = false
+		}
+		if _, known := d.Unsaved[id]; !known {
+			d.Unsaved[id] = p
+		}
+	}
+}
+
 func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTarget, uid int64, now, due time.Time) error {
 	run := func(script string) (string, error) {
 		if err := ctx.Err(); err != nil {
@@ -219,13 +281,15 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		}
 		return res.Stdout, nil
 	}
+	if d.State == "collecting" && d.Problem == "artifacts_incomplete" && len(d.Unsaved) == 0 && len(d.Args.Files)+len(d.Args.Dirs) == 0 {
+		d.Pending.OutputDir = true
+	}
 	d.Problem = ""
 	if d.State == "queued" {
-		seconds := int(due.Sub(now)/time.Second) - 30
-		if d.Timeout > 0 {
-			seconds = min(seconds, d.Timeout)
-		}
-		if seconds < 1 {
+		// Only the rental budget is renewable. Keep the user's original
+		// timeout even when the initial rental would end sooner.
+		budget := due.Add(-30 * time.Second).Sub(now)
+		if budget < time.Second {
 			d.State, d.Problem = "failed", "insufficient_time"
 			return nil
 		}
@@ -237,12 +301,12 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		// The launch script uses an atomic directory keyed by the persisted job key.
 		// After uncertain acceptance only probe; never run the user's command twice.
 		d.State = "starting"
-		_, err = run(jobLaunchScript(d.Key, string(command), seconds))
+		_, err = run(jobLaunchTermScript(d.Key, string(command), budget, d.Timeout, t.termRevision, due))
 		d.Command = ""
 		return err
 	}
 	if d.State != "collecting" {
-		raw, err := run(jobProbeScript(d.Key))
+		raw, err := run(jobTermProbeScript(d.Key, t.termRevision, due))
 		if err != nil {
 			return err
 		}
@@ -296,8 +360,9 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		used += a.Size
 		seen[a.ID] = true
 	}
+	d.trackManifest(files, seen)
 	for _, f := range files {
-		id := fmt.Sprintf("%x", sha256.Sum256([]byte(f.Path+"\x00"+f.SHA256)))
+		id := jobManifestID(f)
 		if seen[id] {
 			continue
 		}
@@ -311,9 +376,12 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 		h.metrics.record("archive_saved", f.Size)
 		d.Artifacts = append(d.Artifacts, jobArtifact{ID: id, Size: f.Size, SHA: f.SHA256, Path: f.Path})
 		seen[id] = true
+		delete(d.Unsaved, id)
 		used += f.Size
 	}
 	switch {
+	case !d.pendingResults().Empty():
+		d.State, d.Problem = "failed", "results_pending"
 	case d.TimedOut:
 		d.State = "timeout"
 	case d.Exit != nil && *d.Exit == 0:

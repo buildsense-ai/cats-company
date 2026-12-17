@@ -160,6 +160,12 @@ func TestPostgresECSRentalReleaseFencesCheckpointAndSettlement(t *testing.T) {
 	if err := db.MarkECSRentalReceiptDelivered(ctx, cleanup.ReceiptID); err != nil {
 		t.Fatal(err)
 	}
+	if pending, err := db.ListUndeliveredECSRentalReceipts(ctx, 10); err != nil || len(pending) != 0 {
+		t.Fatalf("unexpected immediate retry: %+v, %v", pending, err)
+	}
+	if _, err := db.db.ExecContext(ctx, `UPDATE ecs_rental_receipts SET next_attempt_at=now() WHERE receipt_id=$1`, failed.ReceiptID); err != nil {
+		t.Fatal(err)
+	}
 	receipts, err = db.ListUndeliveredECSRentalReceipts(ctx, 10)
 	if err != nil || len(receipts) != 1 || receipts[0].ReceiptID != failed.ReceiptID || receipts[0].DeliveryAttempts != 1 {
 		t.Fatalf("pending receipt after delivery = %+v, %v", receipts, err)
@@ -243,7 +249,7 @@ func TestPostgresECSRentalAdjustAllowsUnclaimedRental(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	adjusted, err := db.AdjustECSRental(ctx, uid, quote.ID, 0, 600, 6_666_667, now)
+	adjusted, err := db.AdjustECSRental(ctx, uid, quote.ID, 0, 600, 6_666_667, now, 0)
 	if err != nil {
 		t.Fatalf("adjust on an unclaimed rental = %v", err)
 	}

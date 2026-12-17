@@ -11,6 +11,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,7 +41,7 @@ func addJobSchema(p map[string]any) {
 	action["enum"] = append(action["enum"].([]string), "exec_status", "exec_logs", "collect", "list_artifacts", "get_artifact")
 	p["background"] = map[string]any{"type": "boolean", "description": "仅 ECS exec，默认 false。长命令或生成文件、分析报告的短命令优先用 background=true 和唯一 job_id，勿自行 nohup 或加 &。自动保存 $CATS_OUTPUT_DIR、退出码和日志尾部，不支持 stdin_base64。用 list_artifacts 确认归档后再 release。"}
 	p["job_id"] = map[string]any{"type": "string", "pattern": ecsJobID.String(), "description": "Agent 指定的租单内唯一任务名，重试必须复用。exec_status/exec_logs/collect/list_artifacts/get_artifact 均传 quote_id 和 job_id。"}
-	p["timeout_seconds"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 86400, "description": "同步命令最长120秒；后台默认剩余租期减30秒，自动限制在剩余租期内，另给大文件预留上传时间。"}
+	p["timeout_seconds"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 86400, "description": "同步命令最长120秒。后台默认执行至租期结束前30秒，运行中通过轮询同步租期变化，断联沿用上次期限。显式超时上限不会随续租延长。请另给大文件预留上传时间。"}
 	for _, k := range []string{"result_files", "result_dirs"} {
 		p[k] = map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string", "maxLength": 512}, "description": fmt.Sprintf("托管任务结束时或 collect 追加保存的绝对路径。exec 指定路径即按托管任务执行，须传 job_id。总计最多%d个普通文件，每个%d GiB，共%d GiB。", jobRemoteCountMax, jobRemoteFileMax>>30, jobRemoteTotalMax>>30)}
 	}
@@ -55,12 +56,7 @@ func addJobSchema(p map[string]any) {
 	p["offset_bytes"] = map[string]any{"type": "integer", "minimum": 0, "description": "get_artifact 分块读取，续读传 next_offset_bytes。"}
 }
 
-type jobArtifact struct {
-	ID   string `json:"artifact_id"`
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-	SHA  string `json:"sha256"`
-}
+type jobArtifact = store.ECSJobArtifact
 
 type ecsJobDoc struct {
 	Key, Digest, Command, State, Problem, Logs string
@@ -71,6 +67,46 @@ type ecsJobDoc struct {
 	NextReminder                               time.Time
 	Reminders, Seq, Failures, Collections      int
 	Artifacts                                  []jobArtifact
+	Unsaved                                    map[string]string   `json:",omitempty"`
+	Pending                                    store.ECSJobResults `json:",omitzero"`
+	DiscardedAt                                time.Time           `json:",omitzero"`
+}
+
+// A new collect replaces the manifest arguments and resets Problem. Keep
+// unresolved paths until the same declaration is retried. The worker must
+// still be able to rescue other files if one requested path is missing.
+func (d ecsJobDoc) pendingResults() store.ECSJobResults {
+	results := store.ECSJobResults{Files: d.Args.Files, Dirs: d.Args.Dirs}
+	missing := results.Missing(d.Artifacts, d.Problem, d.Unsaved)
+	return store.ECSJobResults{
+		Files:     slices.Concat(d.Pending.Files, missing.Files),
+		Dirs:      slices.Concat(d.Pending.Dirs, missing.Dirs),
+		OutputDir: d.Pending.OutputDir || missing.OutputDir,
+	}
+}
+
+// Show automatic artifacts relative to the public output variable, never
+// the host's home directory or the private job key.
+func (d ecsJobDoc) visibleArtifacts() []jobArtifact {
+	files := slices.Clone(d.Artifacts)
+	for i, f := range files {
+		if _, name, ok := strings.Cut(f.Path, "/.cats-jobs/"+d.Key+"/output/"); ok {
+			files[i].Path = "$CATS_OUTPUT_DIR/" + name
+		}
+	}
+	return files
+}
+
+func ecsJobReleaseBlockedMessage(err error) string {
+	var block *store.ECSJobReleaseBlock
+	if !errors.As(err, &block) || !ecsJobID.MatchString(block.JobID) || block.MachineIndex < 0 || block.MachineIndex >= 32 {
+		return "compute_release_blocked: 未申请退机，请核对任务状态。"
+	}
+	msg := fmt.Sprintf("machine_index=%d job_id=%s。未申请退机。", block.MachineIndex, block.JobID)
+	if block.Active {
+		return "compute_release_active: " + msg + "任务或收集尚未结束，请等回执或按需查 exec_status，勿重复 release。租期到期仍会回收。"
+	}
+	return "compute_release_blocked: " + msg + "用 exec_status 和 list_artifacts 核对未归档结果，租期内按原路径 collect 补收，output_dir=true 时可不传路径。无法补收时，仅用户本人可在网页任务卡确认放弃未归档结果并申请单机退机。等待期间仍计费，勿自行缩短租期绕过。"
 }
 
 func (d ecsJobDoc) wakeOnFinish() bool {
@@ -78,9 +114,12 @@ func (d ecsJobDoc) wakeOnFinish() bool {
 }
 
 func (d ecsJobDoc) guidance(terminal bool) string {
+	if !d.DiscardedAt.IsZero() {
+		return "订单本人已确认放弃该机未归档结果并申请退机。请核对退机状态，已归档文件仍可通过 list_artifacts 和 get_artifact 取回。"
+	}
 	if terminal {
 		return "用 exec_status 核对 exit_code 和 problem。completed 或退出码 0 不等于业务成功，检查 exec_logs 和结果中的内部失败信息。" +
-			"用 list_artifacts 核对所需文件，缺少时可在租期内按需 collect。确认已保存后及时 release。" +
+			"用 list_artifacts 核对所需文件。有 pending_results 时暂不能 release，请在租期内按原路径 collect 补收；output_dir=true 时可不传路径重试 $CATS_OUTPUT_DIR。确认已保存后及时 release。" +
 			"已保存不等于已在聊天交付；需要交付时用 get_artifact 取回并发送附件，确认发送成功再告知用户。"
 	}
 	text := "平台已托管。不要 sleep 或循环查询 exec_status/exec_logs，不要重复执行或 release。"
@@ -197,12 +236,19 @@ func (h *ECSRentalHandler) callJob(ctx context.Context, r store.ECSRental, doc e
 		return jobError("job_id 已绑定其他参数，不可重复提交")
 	}
 	if a.Action == "collect" {
-		if !j.NextAt.IsZero() || d.Exit == nil || len(a.Files)+len(a.Dirs) == 0 || d.Collections >= 4 {
-			return jobError("仅已退出任务可追加收集，需提供路径，最多4次")
+		pending := d.pendingResults()
+		if !d.DiscardedAt.IsZero() || !j.NextAt.IsZero() || d.Exit == nil || d.Collections >= 4 {
+			return jobError("仅已退出且未放弃结果的任务可追加收集，最多4次")
+		}
+		if len(a.Files)+len(a.Dirs) == 0 && !pending.OutputDir {
+			return jobError("请提供补收路径，仅 pending_results.output_dir=true 时可省略路径")
 		}
 		if _, _, _, _, failure := h.rentalTarget(r, doc, &j.MachineIndex, now); failure != "" {
 			return serviceToolError(failure), nil, nil
 		}
+		d.Pending = pending
+		d.Pending.Files = slices.DeleteFunc(d.Pending.Files, func(p string) bool { return slices.Contains(a.Files, p) })
+		d.Pending.Dirs = slices.DeleteFunc(d.Pending.Dirs, func(p string) bool { return slices.Contains(a.Dirs, p) })
 		d.Args.Files, d.Args.Dirs = a.Files, a.Dirs
 		d.State, d.Problem, d.Failures = "collecting", "", 0
 		d.Collections++
@@ -234,8 +280,18 @@ func (h *ECSRentalHandler) callJob(ctx context.Context, r store.ECSRental, doc e
 		}
 		return h.getJobArtifact(ctx, d, a)
 	}
-	view := map[string]any{"mode": "ecs", "quote_id": r.ID, "job_id": j.ID, "machine_index": j.MachineIndex, "state": d.State, "terminal": j.NextAt.IsZero(), "artifacts": d.Artifacts, "problem": d.Problem, "exit_code": d.Exit, "wake_instruction": d.Args.Note, "next_reminder": d.NextReminder}
+	if j.NextAt.IsZero() && d.State == "completed" && !d.pendingResults().Empty() {
+		// Older workers could report success after a partial collect.
+		d.State, d.Problem = "failed", "results_pending"
+	}
+	view := map[string]any{"mode": "ecs", "quote_id": r.ID, "job_id": j.ID, "machine_index": j.MachineIndex, "state": d.State, "terminal": j.NextAt.IsZero(), "artifacts": d.visibleArtifacts(), "problem": d.Problem, "exit_code": d.Exit, "wake_instruction": d.Args.Note, "next_reminder": d.NextReminder}
 	view["wake_on_finish"] = d.wakeOnFinish()
+	if !d.DiscardedAt.IsZero() {
+		view["discard_confirmed"] = true
+	}
+	if pending := d.pendingResults(); j.NextAt.IsZero() && !pending.Empty() {
+		view["pending_results"] = pending
+	}
 	if a.Action == "exec_logs" && d.Logs != "" {
 		logs, err := h.codec.decrypt(r.UID, d.Logs)
 		if err != nil {

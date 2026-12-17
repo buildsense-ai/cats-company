@@ -15,7 +15,7 @@ function toolbarAxis(offset, room) {
 }
 
 function ImageViewportComponent({ src, alt = '图片预览', annotation = false, wheelZoom = false, compactToolbar = false,
-  dark = false, gallery = false, imageClassName = '', annotationSurface = '', onError, onExpandedChange }) {
+  dark = false, gallery = false, imageClassName = '', annotationSurface = '', onError, onExpandedChange, onGalleryReady }) {
   const rootRef = useRef(null), scrollerRef = useRef(null), imgRef = useRef(null);
   const toolbarDrag = useRef(null);
   const [toolbarPosition, setToolbarPosition] = useState(DEFAULT_TOOLBAR_POSITION);
@@ -125,6 +125,9 @@ function ImageViewportComponent({ src, alt = '图片预览', annotation = false,
       node.scrollLeft = scroll.left; node.scrollTop = scroll.top; pendingAnchor.current = null;
     }
   }, [image, viewport, scale, ready]);
+  useLayoutEffect(() => {
+    if (ready && viewport.width && viewport.height) onGalleryReady?.(imgRef.current);
+  }, [ready, viewport, onGalleryReady]);
 
   useEffect(() => {
     const node = scrollerRef.current;

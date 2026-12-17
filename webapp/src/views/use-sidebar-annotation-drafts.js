@@ -5,6 +5,7 @@ import { artifactOpenBindingUsable, normalizeGatewayAnnotations } from '../gatew
 import { GATEWAY_ANNOTATIONS_CONTRACT } from '../utils/gateway-annotation-drafts';
 import { ownedScreenshotBlock, screenshotFile } from '../utils/gateway-annotation-screenshots';
 import { createAnnotationUploader, retryAnnotationRequest } from '../utils/annotation-send';
+import { applicationAnnotationArrival } from '../utils/annotation-arrival';
 
 function metadataFor(item, body) {
   const { openBinding, page, id, kind, label, target } = item;
@@ -195,6 +196,7 @@ export function useSidebarAnnotationDrafts({
       || evidence.screenshots[1].role !== 'crop')) throw new Error('截图尚未完成，请等待或重试');
     const entry = {
       id: item.captureKey, body, metadata: metadataFor(item, body),
+      arrival: editing ? null : applicationAnnotationArrival(item),
       capture: evidence, thumbnail: evidence?.screenshots[1].data_url,
       receipts: editing && editing.capture === evidence ? editing.receipts : { images: new Map() },
     };

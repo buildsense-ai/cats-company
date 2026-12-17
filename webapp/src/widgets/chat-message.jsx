@@ -26,6 +26,8 @@ import MobilePdfPreview from './mobile-pdf-preview';
 import OfficePreview from '../office/ui/OfficePreview';
 import WordPreview from '../office/ui/WordPreview';
 import HTMLFilePreview from './html-file-preview';
+import FileVersionCompare from './file-version-compare';
+import { fileComparison, galleryComparison } from './file-version-sources';
 import FileAnnotationEditor from './file-annotation-editor';
 import VideoFilePreview from './video-file-preview';
 import ImageViewport from './image-viewport';
@@ -57,6 +59,7 @@ import { wikiInjectionBatches } from './wiki-injection-panel';
 import { ecsToolPairs, hasEcsCard } from './ecs-compute';
 import EcsTaskCards from './ecs-task-card';
 import './chat-activity.css';
+import './chat-activity-motion.css';
 import { diaryAgentUID, diaryToolView } from './diary-sources';
 
 const WORKING_TEXT_PREFIX = 'AI文本:';
@@ -984,7 +987,7 @@ function toolResultSizeLabel(value) {
   return `${(value.length / 1000).toFixed(value.length >= 10000 ? 0 : 1)}k 字符`;
 }
 
-function WorkingToolStep({ item, orphan = false, showNarratives = true }) {
+function WorkingToolStep({ item, orphan = false, showNarratives = true, current = false }) {
   const [open, setOpen] = useState(false);
   const result = orphan ? item.content : item.result;
   const hasResult = result != null && (typeof result !== 'string' || result.length > 0);
@@ -1005,7 +1008,7 @@ function WorkingToolStep({ item, orphan = false, showNarratives = true }) {
   );
 
   return (
-    <div className="v3-wpi-tool-step">
+    <div className="v3-wpi-tool-step" aria-current={current ? 'step' : undefined}>
       {narratives.map((narrative, index) => (
         <WorkingNarrative key={`${narrative.type}-${index}`} item={narrative} />
       ))}
@@ -1065,14 +1068,14 @@ function NestedWorkingStep({ item }) {
   return null;
 }
 
-function SubAgentWorkingGroup({ item }) {
+function SubAgentWorkingGroup({ item, current = false }) {
   const [open, setOpen] = useState(false);
   const stepsID = `subagent-steps-${useId().replace(/:/g, '')}`;
   const steps = item.steps || [];
   const status = subAgentStatusText(item.status, item.isError);
 
   return (
-    <div className="v3-wpi-subagent">
+    <div className="v3-wpi-subagent" aria-current={current ? 'step' : undefined}>
       <button
         className="v3-wpi-subagent-toggle"
         type="button"
@@ -1151,9 +1154,9 @@ function WorkingPlanCard({ item }) {
   );
 }
 
-function ExecutionIdentity({ avatar, name, status, hasDetails = false }) {
+function ExecutionIdentity({ avatar, name, status, active, hasDetails = false }) {
   return (
-    <div className={`cc-execution-identity${hasDetails ? ' has-details' : ''}`} role="group" aria-label={name}>
+    <div className={`cc-execution-identity${hasDetails ? ' has-details' : ''}`} data-active={active || undefined} role="group" aria-label={name}>
       {avatar}
       <div className="cc-execution-identity-labels">
         <span className="v3-msg-name">{name}</span>
@@ -1161,6 +1164,12 @@ function ExecutionIdentity({ avatar, name, status, hasDetails = false }) {
       </div>
     </div>
   );
+}
+
+function revealActivity(node) {
+  if (!node?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  node.animate([{ opacity: .58, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }],
+    { duration: 165, easing: 'cubic-bezier(.23,1,.32,1)' });
 }
 
 function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
@@ -1212,6 +1221,29 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
   const summary = toolCount ? `${toolCount} 项` : '';
   const branchActive = (memoryBranchActive ?? running) && !finished && !replyStreaming;
   const branchActiveWithSnapshot = branchActive && memoryEvents.some(event => event.status === 'running');
+  const active = !finished && !streamingNarrative && (running || replyPending === 'waiting');
+  const currentStep = running && !finished && open && detailBlocks.findLast(item =>
+    (item.type === 'tool_pair' && item.result === null && !item.isError && !item.ecs)
+    || (item.type === 'subagent_group' && item.status === 'running'));
+  const activity = useRef(null);
+  React.useLayoutEffect(() => {
+    // Initial mount and reopening details establish a baseline. Only additions
+    // to a running, already visible list get an entrance.
+    const before = activity.current;
+    const count = detailBlocks.length;
+    activity.current = { active, statusLabel, open, count, toolCount };
+    if (!before?.active) return;
+    if (before.statusLabel !== statusLabel && !reserveReplyStatus) {
+      revealActivity(triggerRef.current?.querySelector('.v3-working-label:not([hidden]), .cc-working-details-label'));
+    }
+    if (!active || !running) return;
+    if (open && before.open && count > before.count) {
+      const rows = detailsRef.current?.querySelector('.v3-working-steps')?.children;
+      if (rows) Array.from(rows).slice(before.count - count).forEach(revealActivity);
+    } else if (!open && toolCount > before.toolCount) {
+      revealActivity(triggerRef.current?.querySelector('.v3-working-summary'));
+    }
+  }, [active, detailBlocks.length, open, reserveReplyStatus, running, statusLabel, toolCount]);
 
   const statusContent = (
     <>
@@ -1291,14 +1323,14 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
       {statusContent}
     </button>
   ) : (
-    <div className="v3-working-status" role={reserveReplyStatus ? undefined : 'status'}
+    <div ref={triggerRef} className="v3-working-status" role={reserveReplyStatus ? undefined : 'status'}
       aria-hidden={reserveReplyStatus || undefined}>{statusContent}</div>
   )) : null;
 
   return (
     <div data-execution-state={executionState} className={`v3-working-process${planItem ? ' has-persistent-plan' : ''}${finished ? ' is-finished' : running ? ' is-running' : ' is-paused'}`}>
       <div className="cc-execution-disclosure">
-        {identityAvatar && <ExecutionIdentity avatar={identityAvatar} name={agentName} status={statusControl} hasDetails={hasDetails} />}
+        {identityAvatar && <ExecutionIdentity avatar={identityAvatar} name={agentName} active={active} status={statusControl} hasDetails={hasDetails} />}
         <div className="cc-chat-activity">
           {!identityAvatar && statusControl}
           {(memoryEvents.length > 0 || diaryViews.length > 0) && <MemorySources diaryViews={diaryViews} events={memoryEvents} active={branchActive} finished={finished} agentUid={agentUid} agentName={agentName} />}
@@ -1336,10 +1368,10 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
                   return <WorkingNarrative key={i} item={item} />;
                 }
                 if (item.type === 'subagent_group') {
-                  return <SubAgentWorkingGroup key={i} item={item} />;
+                  return <SubAgentWorkingGroup key={i} item={item} current={item === currentStep} />;
                 }
                 if (item.type === 'tool_pair') {
-                  return <WorkingToolStep key={i} item={item} showNarratives={showDetails} />;
+                  return <WorkingToolStep key={i} item={item} current={item === currentStep} showNarratives={showDetails} />;
                 }
                 if (item.type === 'tool_result_orphan') {
                   return <WorkingToolStep key={i} item={item} orphan />;
@@ -1472,7 +1504,12 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     }
     // The kind belongs to the enclosing content block (including legacy rich
     // content), not its payload. Preserve it without weakening source checks.
-    onPreviewFileCallback?.({ ...fileAnnotationPreviewFile(payload, attachmentType),
+    const opened = fileAnnotationPreviewFile(payload, attachmentType);
+    // Only the authenticated save/lookup path may attach an Office revision.
+    for (const key of ['office_revision', 'office_version_source', 'office_latest', 'office_version_unsynced']) {
+      delete opened[key];
+    }
+    onPreviewFileCallback?.({ ...opened,
       ...(startAnnotation ? { start_annotation: true } : {}),
       annotation_source: fileAnnotationSourceForPreview(message, payload, annotationTopicId) });
   }, [annotationTopicId, message, onPreviewFileCallback]);
@@ -1488,6 +1525,15 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const moreActionsTriggerRef = useRef(null);
   const replyContentRef = useRef(null);
+  const awaitingReply = useRef(false);
+  React.useLayoutEffect(() => {
+    // The arrival prop can outlive the transition when a timeline row remounts.
+    // Liquid replies already reveal text through the streaming queue.
+    if (awaitingReply.current && !replyPending && !liquidConversation) {
+      replyContentRef.current?.classList.add('cc-reply-content-arrive');
+    }
+    awaitingReply.current = replyPending === 'waiting' || (workingOnly && executionState === 'running');
+  }, [replyPending, liquidConversation, workingOnly, executionState]);
   const pointerQuoteRef = useRef(null);
   const moreActionsMenuRef = useRef(null);
   const moreActionsMenuId = `message-more-actions-${useId().replace(/:/g, '')}`;
@@ -1517,7 +1563,18 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       .map((block, index) => ({ ...block, __imageBlockIndex: index }))
       .filter((block) => ['image', 'file', 'audio', 'voice', 'card'].includes(block.type))
   ), [storedBlocks]);
-  const regularRichBlocks = fileAnnotationDoc ? richBlocks.filter(block => !fileAnnotationEvidenceLabel(block)) : richBlocks;
+  const workingAnnotationDoc = useMemo(() => gatewayAnnotationsOf(message), [message]);
+  const appPreviews = useMemo(() => {
+    if (fileAnnotationDoc || !workingAnnotationDoc || workingAnnotationDoc.annotations.length < 2) return null;
+    // Only group explicitly linked selections. Leave ordinary attachments and
+    // legacy screenshots in the normal message flow.
+    const previews = workingAnnotationDoc.annotations.map(note => richBlocks.find(block =>
+      block.type === 'image' && block.payload?.annotation_id === note.id
+      && block.payload.screenshot_role === 'crop' && block.payload.url));
+    return previews.every(Boolean) ? previews : null;
+  }, [fileAnnotationDoc, workingAnnotationDoc, richBlocks]);
+  const regularRichBlocks = fileAnnotationDoc ? richBlocks.filter(block => !fileAnnotationEvidenceLabel(block))
+    : appPreviews ? richBlocks.filter(block => !appPreviews.includes(block)) : richBlocks;
   const annotationSummaryPrefix = fileAnnotationDoc
     ? `对文件「${fileAnnotationDoc.source.name}」做了 ${fileAnnotationDoc.annotations.length} 处批注：` : '';
   const storedTextBlocks = useMemo(() => (
@@ -1784,11 +1841,6 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     };
   }, [messageActionsOpen, moreActionsOpen]);
 
-  const workingAnnotationDoc = useMemo(
-    () => gatewayAnnotationsOf(message),
-    [message],
-  );
-
   if (!replyPending && !hasText && richBlocks.length === 0 && workingBlocks.length === 0 && !workingAnnotationDoc && !fileAnnotationDoc) return null;
 
   const hasQuote = Boolean(replyMessage || Number(message.reply_to) > 0);
@@ -1871,18 +1923,21 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
               <span className="v3-message-text">{'\u00a0'}</span>
             </div>
           )}
-          {workingAnnotationDoc && <GatewayAnnotationCard doc={workingAnnotationDoc} />}
+          {workingAnnotationDoc && <GatewayAnnotationCard key={message.id || message.seq_id}
+            doc={workingAnnotationDoc} messageText={renderedTextContent}
+            renderPreview={appPreviews && (index => {
+              const block = appPreviews[index];
+              return <ImageContent payload={block.payload} evidenceLabel={`第 ${index + 1} 处标注的截图`}
+                imageGallery={imageGallery} onOpenImage={onOpenImage}
+                imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} />;
+            })} />}
           {(fileAnnotationDoc || hasText || regularRichBlocks.length > 0) && (
-            <div className={`v3-message-content${replyArriving && !liquidConversation ? ' cc-reply-content-arrive' : ''}`} ref={replyContentRef}>
+            <div className="v3-message-content" ref={replyContentRef}>
               {fileAnnotationDoc && (
-                <FileAnnotationCard doc={fileAnnotationDoc}>
-                  {richBlocks.map(block => {
-                    const label = fileAnnotationEvidenceLabel(block);
-                    return label ? <ImageContent key={block.__imageBlockIndex} payload={block.payload}
-                      evidenceLabel={label} imageGallery={imageGallery} onOpenImage={onOpenImage}
-                      imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} /> : null;
-                  }).filter(Boolean)}
-                </FileAnnotationCard>
+                <FileAnnotationCard doc={fileAnnotationDoc} evidence={richBlocks.filter(fileAnnotationEvidenceLabel)}
+                  renderEvidence={block => <ImageContent key={block.__imageBlockIndex} payload={block.payload}
+                    evidenceLabel={fileAnnotationEvidenceLabel(block)} imageGallery={imageGallery} onOpenImage={onOpenImage}
+                    imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} />} />
               )}
               {hasArtifactFirstSummary && !hasImageLayout ? (
                 <>
@@ -2644,6 +2699,27 @@ function RichContent({ content, onPreviewFile, activePreviewFile, imageGallery =
   }
 }
 
+function ChatImageThumbnail({ src, payload, evidenceLabel }) {
+  const image = useRef(null);
+  const [state, setState] = useState('pending');
+  React.useLayoutEffect(() => {
+    if (image.current?.complete && image.current.naturalWidth) setState('cached');
+  }, []);
+  if (state === 'error') return <span className="cc-chat-image-error">图片加载失败</span>;
+  const { width, height } = payload;
+  const ratio = Number.isFinite(width / height) && width > 0 && height > 0 ? width / height : 1.5;
+  return (
+    <img ref={image} src={src} alt={evidenceLabel ? '' : payload.name || 'image'} decoding="async" loading="lazy"
+      className="oc-rich-image-thumb" data-load={state}
+      style={!evidenceLabel && state === 'pending' ? { aspectRatio: ratio, width: `min(${Math.min(240, 240 * ratio)}px, 70vw)` } : undefined}
+      onLoad={() => setState(previous => previous === 'cached' ? previous : 'ready')}
+      onError={() => setState('error')}
+      draggable={canDragChatAttachment({ type: 'image', payload })}
+      onDragStart={event => writeChatAttachmentDrag(event.dataTransfer, { type: 'image', payload })}
+      onDragEnd={clearChatAttachmentDrag} />
+  );
+}
+
 function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '', onPreviewFile, evidenceLabel }) {
   const [expanded, setExpanded] = useState(false);
   const previewRef = useRef(null);
@@ -2651,6 +2727,7 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
   const closeButtonRef = useRef(null);
   const src = payload?.url || payload?.thumbnail;
   const resolvedSrc = resolveMediaURL(payload?.url || src);
+  const thumbnail = evidenceLabel ? resolveMediaURL(payload.thumbnail || src) : resolvedSrc;
   const downloadURL = downloadableMediaURL(resolvedSrc);
 
   useEffect(() => {
@@ -2755,6 +2832,7 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
       <button
         aria-label={evidenceLabel ? `预览${evidenceLabel}` : `预览图片 ${payload.name || ''}`.trim()}
         className={evidenceLabel ? 'v3-file-annotation-evidence-button' : 'oc-rich-image-trigger'}
+        data-gallery-item-id={galleryMode ? imageId : undefined}
         onClick={openPreview}
         onKeyDown={(event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -2764,16 +2842,7 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
         ref={triggerRef}
         type="button"
       >
-        <img
-          src={resolveMediaURL(evidenceLabel ? payload.thumbnail || src : src)}
-          alt={evidenceLabel ? '' : payload.name || 'image'}
-          className="oc-rich-image-thumb"
-          decoding="async"
-          loading="lazy"
-          draggable={canDragChatAttachment({ type: 'image', payload })}
-          onDragStart={(event) => writeChatAttachmentDrag(event.dataTransfer, { type: 'image', payload })}
-          onDragEnd={clearChatAttachmentDrag}
-        />
+        <ChatImageThumbnail key={thumbnail} src={thumbnail} payload={payload} evidenceLabel={evidenceLabel} />
         {evidenceLabel && <span>{evidenceLabel}</span>}
       </button>
       {annotateAction}
@@ -3078,6 +3147,23 @@ export function previewFileDescriptor(payload) {
     sizeStr: payload.size ? formatFileSize(payload.size) : '',
     key: `${url}|${payload.name || ''}|${payload.size || ''}`,
   };
+}
+
+function describeVersion(file) {
+  if (!file?.url || file.artifact_id) return null;
+  const preview = previewFileDescriptor(file);
+  if (!preview?.canPreview || preview.isRemoteArtifact || preview.isPdf || preview.isVideo || preview.isSpreadsheet) return null;
+  const src = fetchableMediaURL(preview.url);
+  if (!/^\/uploads\/(images|files)\/[^/]+$/.test(src.split('?')[0])) return null;
+  const kind = preview.isImage ? 'image' : preview.isHtml ? 'html' : preview.officeFamily || 'text';
+  return { kind, src };
+}
+
+export function FileVersionAction({ file, messages, topic, loadedText, onAddDraft, item, items }) {
+  const model = useMemo(() => item ? galleryComparison(item, items, topic, describeVersion)
+    : fileComparison(file, messages, topic, describeVersion), [file, messages, topic, item, items]);
+  return model && <FileVersionCompare key={model.current.key} model={model} gallery={Boolean(item)}
+    loadedText={loadedText} onAddDraft={onAddDraft} />;
 }
 
 function spreadsheetPreviewTooLargeMessage() {
@@ -3527,6 +3613,9 @@ export function FilePreviewPanel({
   onFileAnnotationSent,
   onFileAnnotationDraftSummaryChange,
   onOpenOfficeRevision,
+  comparisonMessages,
+  comparisonTopic,
+  onAddComparisonDraft,
   fileAnnotationSendInChat = false,
   onOfficeSave,
   onOfficeSync,
@@ -4114,6 +4203,10 @@ export function FilePreviewPanel({
 
   if (!preview || !file) return null;
   if (!descriptor?.canPreview) return null;
+  const comparisonAction = !fileAnnotationMode && comparisonTopic && !isRemoteArtifact && (
+    <FileVersionAction file={file} messages={comparisonMessages} topic={comparisonTopic}
+      loadedText={textContent} onAddDraft={onAddComparisonDraft} />
+  );
 
   return (
     <>
@@ -4171,6 +4264,7 @@ export function FilePreviewPanel({
             </div>
           </div>
           <div className="v3-file-preview-actions">
+            {!shouldUseSheetMode && comparisonAction}
             {file.office_revision && onOpenOfficeRevision && (
               <button type="button" title="查看已保存的修订版" aria-label="查看已保存的修订版"
                 onClick={() => onOpenOfficeRevision(file.office_revision)} style={{ width: 'auto', paddingInline: 8 }}>
@@ -4377,6 +4471,7 @@ export function FilePreviewPanel({
             <X size={17} />
             <span>关闭预览</span>
           </button>
+          {shouldUseSheetMode && comparisonAction}
           {isRemoteArtifact ? (
             <button type="button" onClick={() => onOpenRemoteArtifactFullscreen?.(file)}>
               <ExternalLink size={17} />
@@ -4475,48 +4570,58 @@ function formatFileSize(bytes) {
 
 const GATEWAY_ANNOTATION_KIND_LABELS = { element: '元素', text: '文本', region: '区域' };
 
-// Review card for gateway app annotations attached to a sent message.
-// doc is already contract-normalized; this layer only renders.
-function GatewayAnnotationCard({ doc }) {
+// App comments usually double as the visible chat text. Only show additional
+// comments in the details, keeping their association with each selection.
+function GatewayAnnotationCard({ doc, messageText, renderPreview }) {
   const [expanded, setExpanded] = useState(false);
-  const items = doc.annotations || [];
-  const visible = expanded ? items : items.slice(0, 3);
+  const items = doc.annotations;
+  const text = typeof messageText === 'string' ? messageText.trim() : '';
+  const single = items.length === 1;
+  const body = single ? items[0].body.trim() : '';
+  const comment = text.replace(/^批注 \d+（本批共 \d+ 条）\n/, '');
+  const showBodyBelow = single && !text;
+  const repeated = single && (showBodyBelow || comment === body || comment.startsWith(`${body}\n\n共同要求：`));
   return (
-    <div className="v3-gateway-annotation-card" data-contract={doc.contract_version}>
-      <div className="v3-gateway-annotation-head">
-        <span className="v3-gateway-annotation-title">
-          <Bookmark size={14} aria-hidden="true" />
-          应用标注 · {doc.app_id} · {doc.page?.path || '/'}
-          {doc.page?.revision ? <span className="v3-gateway-annotation-revision">（{doc.page.revision}）</span> : null}
-        </span>
-        {items.length > 3 && (
-          <button
-            type="button"
-            className="v3-gateway-annotation-toggle"
-            aria-expanded={expanded}
-            onClick={() => setExpanded(value => !value)}
-          >
-            {expanded ? '收起' : `全部 ${items.length} 条`}
-          </button>
+    <>
+      <div className="v3-app-annotation" data-contract={doc.contract_version}>
+        <button type="button" className="v3-app-annotation-toggle" aria-expanded={expanded}
+          onClick={event => {
+            event.stopPropagation();
+            setExpanded(value => !value);
+          }}>
+          <Bookmark size={13} aria-hidden="true" />
+          应用标注{!single && ` · ${items.length} 处`}
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+        {renderPreview ? (
+          <ol className="v3-app-annotation-previews" data-expanded={expanded}
+            onClick={event => event.stopPropagation()}>
+            {items.map((annotation, index) => (
+              <li key={annotation.id}>
+                {renderPreview(index)}
+                {expanded && <span>{annotation.body}</span>}
+              </li>
+            ))}
+          </ol>
+        ) : expanded && (
+          <div className="v3-app-annotation-details">
+            <div>{doc.app_id} · {doc.page.path}{doc.page.revision && `（${doc.page.revision}）`}</div>
+            <ul className="v3-gateway-annotation-list">
+              {items.map(annotation => (
+                <li key={annotation.id} className="v3-gateway-annotation-item">
+                  <span className="v3-gateway-annotation-kind">{GATEWAY_ANNOTATION_KIND_LABELS[annotation.kind]}</span>
+                  <span className="v3-gateway-annotation-copy">
+                    {annotation.label && <strong>{annotation.label}</strong>}
+                    <span>{gatewayAnnotationTargetSummary(annotation.kind, annotation.target)}</span>
+                    {!repeated && <span className="v3-app-annotation-comment">{annotation.body}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </div>
-      <ul className="v3-gateway-annotation-list">
-        {visible.map((annotation) => {
-          const summary = gatewayAnnotationTargetSummary(annotation.kind, annotation.target);
-          return (
-            <li key={annotation.id} className="v3-gateway-annotation-item">
-              <span className={`v3-gateway-annotation-kind is-${annotation.kind}`}>
-                {GATEWAY_ANNOTATION_KIND_LABELS[annotation.kind] || annotation.kind}
-              </span>
-              <span className="v3-gateway-annotation-copy">
-                {annotation.label ? <strong>{annotation.label}</strong> : null}
-                <em>{summary}</em>
-                <span>{annotation.body}</span>
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+      {showBodyBelow && <div className="v3-message-text">{body}</div>}
+    </>
   );
 }

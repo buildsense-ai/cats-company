@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -392,8 +393,7 @@ func (h *FileOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r *htt
 			}
 		}
 	}
-	validator := &ArtifactOpenBindingHandler{uploads: h.uploads}
-	blocks, err := validator.validatedScreenshotBlocks(r.Context(), claims.UID, request.ContentBlocks, false)
+	images, err := h.fileScreenshotBlocks(r.Context(), claims.UID, document.Annotations, request.ContentBlocks)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "artifact_screenshots_invalid"})
 		return
@@ -419,14 +419,7 @@ func (h *FileOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r *htt
 	content := fileAnnotationsHumanContent(document)
 	// Derive every text block on the server; client blocks contribute only
 	// validated owned images, never independent text or structured mentions.
-	images := make([]types.ContentBlock, 0, 2)
-	for _, block := range blocks {
-		if block.Type == "image" {
-			block.Payload["name"] = "file-" + block.Payload["screenshot_role"].(string) + ".jpg"
-			images = append(images, block)
-		}
-	}
-	blocks = nil
+	var blocks []types.ContentBlock
 	if len(images) != 0 {
 		blocks = append([]types.ContentBlock{{Type: "text", Text: content}}, images...)
 	}
@@ -467,6 +460,56 @@ func (h *FileOpenBindingHandler) HandleAnnotations(w http.ResponseWriter, r *htt
 			return now
 		})
 	})
+}
+
+// Validate each selection's own full/crop pair before publishing anything.
+// A text-only selection contributes no pair. Older single-selection clients
+// have no annotation_id, which is unambiguous only for one selection.
+func (h *FileOpenBindingHandler) fileScreenshotBlocks(ctx context.Context, uid int64, annotations []fileAnnotation, blocks []types.ContentBlock) ([]types.ContentBlock, error) {
+	byID := make(map[string][]types.ContentBlock, len(annotations))
+	for _, a := range annotations {
+		byID[a.ID] = nil
+	}
+	seen := make(map[string]bool)
+	for _, block := range blocks {
+		if block.Type == "text" {
+			continue // The server renders the entire batch from its canonical document.
+		}
+		rawID, supplied := block.Payload["annotation_id"]
+		id, _ := rawID.(string)
+		if !supplied && len(annotations) == 1 {
+			id = annotations[0].ID
+		}
+		pair, known := byID[id]
+		key, _ := block.Payload["file_key"].(string)
+		if block.Type != "image" || !known || len(pair) >= 2 || key == "" || seen[key] {
+			return nil, errors.New("invalid or reused file annotation screenshot")
+		}
+		seen[key] = true
+		byID[id] = append(pair, block)
+	}
+
+	validator := &ArtifactOpenBindingHandler{uploads: h.uploads}
+	images := make([]types.ContentBlock, 0, len(seen))
+	for index, a := range annotations {
+		if len(byID[a.ID]) == 0 {
+			continue
+		}
+		pair, err := validator.validatedScreenshotBlocks(ctx, uid, byID[a.ID], false)
+		if err != nil {
+			return nil, err
+		}
+		for _, image := range pair {
+			role := image.Payload["screenshot_role"].(string)
+			image.Payload["name"] = "file-" + role + ".jpg"
+			if len(annotations) > 1 {
+				image.Payload["annotation_id"] = a.ID
+				image.Payload["annotation_index"] = index + 1
+			}
+			images = append(images, image)
+		}
+	}
+	return images, nil
 }
 
 // HandleRevoke revokes the caller's own file annotation capability.

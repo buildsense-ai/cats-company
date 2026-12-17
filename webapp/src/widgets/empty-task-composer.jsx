@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import CommandPalette, { commandMatchesDraft } from './command-palette';
+import { SavedPromptButton, useSavedPrompts } from './saved-prompts';
 import AgentProfileView from '../views/agent-profile-view';
 import { CircleAlert, Image, Smartphone } from 'lucide-react';
 import { FileText, Plus, X } from './desktop-icons';
@@ -38,6 +40,7 @@ import {
   validateImageUpload,
 } from '../utils/upload-rules';
 import ChatComposer from './chat-composer';
+import WorkbenchAttachmentButton from './workbench-attachment-button';
 import QRCode from './qr-code';
 
 const MAX_DROPPED_FILES = 200;
@@ -132,6 +135,9 @@ export default function EmptyTaskComposer({
     normalizedDraftKey,
   );
   const [input, setInput] = useState(initialDraftInput);
+  const savedPrompts = useSavedPrompts(userId);
+  const [promptIndex, setPromptIndex] = useState(-1);
+  const matches = promptIndex < 0 ? [] : commandMatchesDraft(input, savedPrompts.rows, false)?.commands || [];
   const initialAgentId = agentKey(initialAgent);
   const [agents, setAgents] = useState(() => initialAgentId ? [initialAgent] : []);
   const [agentsLoading, setAgentsLoading] = useState(true);
@@ -850,6 +856,7 @@ export default function EmptyTaskComposer({
 
   const handleInputChange = useCallback((event) => {
     const value = event.target.value;
+    setPromptIndex(value.trimStart().startsWith('/') ? 0 : -1);
     inputValueRef.current = value;
     setInput(value);
     persistDraft();
@@ -1058,7 +1065,12 @@ export default function EmptyTaskComposer({
     }
   }, [clearDraftAfterSend, composerDraftStore, normalizedDraftKey, revisionStore, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
 
-  const handleKeyDown = useCallback((event) => {
+  const insertPrompt = text => {
+    handleInputChange({ target: { value: text } });
+    setPromptIndex(-1);
+    textareaRef.current?.focus();
+  };
+  const handleKeyDown = (event) => {
     const nativeEvent = event.nativeEvent || event;
     if (
       nativeEvent.isComposing
@@ -1066,11 +1078,20 @@ export default function EmptyTaskComposer({
       || event.keyCode === 229
       || nativeEvent.keyCode === 229
     ) return;
+    if (matches.length && !event.shiftKey) {
+      if (['Enter', 'Tab', 'Escape', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        if (event.key === 'Escape') setPromptIndex(-1);
+        else if (event.key === 'Enter' || event.key === 'Tab') insertPrompt(matches[promptIndex]?.text || matches[0].text);
+        else setPromptIndex((promptIndex + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+        return;
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       handleSend();
     }
-  }, [handleSend]);
+  };
 
   const attachmentMenu = (
     <div className={`v3-attachment-menu${attachmentMenuOpen ? ' is-open' : ''}`} aria-hidden={!attachmentMenuOpen}>
@@ -1080,9 +1101,22 @@ export default function EmptyTaskComposer({
       <button type="button" onClick={() => { setAttachmentMenuOpen(false); openAttachmentPicker(fileInputRef); }}>
         <FileText size={16} /><span>上传文件</span>
       </button>
+      {!isSubmitting && !isUploadingAttachment && <WorkbenchAttachmentButton
+        key={JSON.stringify(['workbench', userId, normalizedDraftKey])}
+        userId={userId} draftKey={normalizedDraftKey} draftStore={revisionStore}
+        attachments={pendingAttachments} returnFocusRef={textareaRef}
+        onOpen={() => { setAttachmentMenuOpen(false); setPromptIndex(-1); }}
+        onAdd={(items, revision) => {
+          if (sendInFlightRef.current || !appendAttachments(items, revision)) return false;
+          setAttachmentStatus(null);
+          return true;
+        }}
+      />}
       <button type="button" aria-label="手机扫码上传" data-tooltip="手机扫码上传" onClick={openPhoneUploadDialog}>
         <Smartphone size={16} /><span>手机扫码上传</span>
       </button>
+      {userId && <SavedPromptButton key={userId} prompts={savedPrompts} draft={input} returnFocusRef={textareaRef}
+        onOpen={() => { setAttachmentMenuOpen(false); setPromptIndex(-1); }} onInsert={insertPrompt} />}
     </div>
   );
 
@@ -1319,7 +1353,10 @@ export default function EmptyTaskComposer({
         }}
         notices={notices}
         modelInfo={modelInfo}
-        overlay={phoneUploadOverlay}
+        overlay={<>{phoneUploadOverlay}
+          {matches.length > 0 && <CommandPalette commands={matches} activeIndex={promptIndex}
+            onHighlight={setPromptIndex} onSelect={row => insertPrompt(row.text)} />}
+        </>}
         boxOverlay={isDragActive ? (
           <div className="v3-drop-overlay" aria-hidden="true">
             <div className="v3-drop-title">拖放图片或文件到这里</div>

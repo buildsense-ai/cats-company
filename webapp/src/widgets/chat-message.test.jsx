@@ -4719,7 +4719,7 @@ describe('ChatMessage gateway annotation card', () => {
     vi.clearAllMocks();
   });
 
-  it('renders bounded annotation metadata as a review card', async () => {
+  it('keeps application and target details behind one disclosure, including distinct notes', async () => {
     const message = {
       id: 7,
       seq_id: 7,
@@ -4756,15 +4756,49 @@ describe('ChatMessage gateway annotation card', () => {
       await flushAsync();
     });
 
-    const card = container.querySelector('.v3-gateway-annotation-card');
-    expect(card).not.toBeNull();
+    const card = container.querySelector('.v3-app-annotation');
+    const toggle = card.querySelector('button');
+    expect(card.textContent).toBe('应用标注 · 2 处');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(container.textContent).toContain('请按标注调整');
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(card.textContent).toContain('saturday-demo');
     expect(card.textContent).toContain('/board');
     expect(card.textContent).toContain('（r7）');
     expect(card.textContent).toContain('发布按钮');
     expect(card.textContent).toContain('改成蓝色');
     expect(card.textContent).toContain('这句文案不对');
-    expect(card.querySelector('button.v3-gateway-annotation-toggle')).toBeNull();
+    await act(async () => toggle.click());
+    expect(card.textContent).not.toContain('/board');
+  });
+
+  it.each(['', '\n\n共同要求：请一起修改'])('keeps a screenshot comment visible only once with the details open or closed (%s)', async extra => {
+    const body = '试剂盒也选不中了';
+    const content = body + extra;
+    await act(async () => root.render(<PreviewHarness isSelf message={{
+      id: 17, type: 'text', content,
+      content_blocks: [{ type: 'text', text: content }, { type: 'image', payload: { url: '/uploads/images/app.jpg' } }],
+      metadata: { gateway_annotations: {
+        contract_version: 'catsco.gateway-annotations.v1', agent_uid: 7,
+        app_id: 'yunzhun-console', page: { path: '/yunzhun-console/' },
+        annotations: [{ id: 'a1', kind: 'region', label: '区域 50%, 38%', body,
+          target: { rect: { x: .25, y: .26, width: .51, height: .24 },
+            coordinate_space: 'viewport', viewport: { width: 960, height: 640 } } }],
+      } },
+    }} />));
+    const toggle = container.querySelector('.v3-app-annotation-toggle');
+    expect(toggle.textContent).toBe('应用标注');
+    const image = container.querySelector('.oc-rich-image-thumb');
+    expect(image).not.toBeNull();
+    for (const expanded of [false, true, false]) {
+      expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
+      expect(container.textContent.includes('选区 25%,26%')).toBe(expanded);
+      expect(container.textContent.split(body)).toHaveLength(2);
+      if (extra) expect(container.textContent).toContain('请一起修改');
+      expect(container.querySelector('.oc-rich-image-thumb')).toBe(image);
+      await act(async () => toggle.click());
+    }
   });
 
   it('renders one file comment with compact evidence that opens the original screenshot', async () => {
@@ -4791,6 +4825,69 @@ describe('ChatMessage gateway annotation card', () => {
       .toEqual(['完整截图', '选区截图']);
     await act(async () => container.querySelector('[aria-label="预览选区截图"]').click());
     expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe(screenshot.payload.url);
+  });
+
+  it('keeps screenshot pairs with the right comments when expanding one file batch', async () => {
+    const annotations = ['a1', 'a2', 'a3', 'a4'].map((id, i) => ({
+      id, kind: 'pdf', body: `修改第 ${i + 1} 页`,
+      target: { page: i + 1, rect: { x: .1, y: .2, width: .3, height: .4 } },
+    }));
+    const evidence = ['a1', 'a4'].flatMap(id => ['full', 'crop'].map(role => ({
+      type: 'image', payload: { name: `file-${role}.jpg`, url: `/uploads/images/${id}-${role}.jpg`,
+        annotation_id: id, screenshot_role: role },
+    })));
+    const content = '对文件「report.pdf」做了 4 处批注';
+    await act(async () => root.render(<PreviewHarness message={{
+      id: 10, content, type: 'text', content_blocks: [{ type: 'text', text: content }, ...evidence],
+      metadata: { file_annotations: {
+        contract_version: 'catsco.file-annotations.v1',
+        source: { topic_id: 'p2p_7_9', message_id: 8, attachment_index: 0, name: 'report.pdf',
+          url: '/uploads/files/report.pdf', size: 123, type: 'file', version: 'a'.repeat(64) },
+        annotations, supplement: '统一标题字体',
+      } },
+    }} />));
+    const card = container.querySelector('.v3-gateway-annotation-card');
+    expect(card.querySelectorAll('li')).toHaveLength(3);
+    expect(container.textContent.match(/统一标题字体/g)).toHaveLength(1);
+    expect(container.querySelectorAll('.v3-file-annotation-evidence')).toHaveLength(1);
+    await act(async () => card.querySelector('.v3-gateway-annotation-toggle').click());
+    const rows = [...card.querySelectorAll('li')];
+    expect(rows.map(row => row.querySelectorAll('.v3-file-annotation-evidence button').length))
+      .toEqual([2, 0, 0, 2]);
+    await act(async () => rows[3].querySelector('[aria-label="预览选区截图"]').click());
+    expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/a4-crop.jpg');
+  });
+
+  it('pairs grouped app screenshots by selection id and keeps unrelated images separate', async () => {
+    const annotations = Array.from({ length: 5 }, (_, i) => ({
+      id: `a${i}`, kind: 'element', body: `意见 ${i}`, target: { element_id: `node-${i}` },
+    }));
+    const screenshots = annotations.map(({ id }) => ({
+      type: 'image', payload: { annotation_id: id, screenshot_role: 'crop', url: `/uploads/images/${id}.png` },
+    }));
+    await act(async () => root.render(<PreviewHarness isSelf message={{
+      id: 19, type: 'text', content: '一起调整',
+      content_blocks: [{ type: 'text', text: '一起调整' }, ...screenshots.reverse(),
+        { type: 'image', payload: { url: '/uploads/images/other.png' } }],
+      metadata: { gateway_annotations: {
+        contract_version: 'catsco.gateway-annotations.v1', agent_uid: 7,
+        app_id: 'demo', page: { path: '/board/' }, annotations,
+      } },
+    }} />));
+    const toggle = container.querySelector('.v3-app-annotation-toggle');
+    const rows = [...container.querySelectorAll('.v3-app-annotation-previews li')];
+    expect(rows).toHaveLength(5);
+    expect(container.querySelectorAll('.oc-rich-image-thumb')).toHaveLength(6);
+    expect(container.textContent).not.toContain('意见 1');
+    await act(async () => toggle.click());
+    rows.forEach((row, i) => {
+      expect(row.querySelector('img').getAttribute('src')).toBe(`/uploads/images/a${i}.png`);
+      expect(row.textContent).toContain(`意见 ${i}`);
+    });
+    expect(container.textContent).not.toContain('/board/');
+    expect(container.textContent.match(/一起调整/g)).toHaveLength(1);
+    await act(async () => toggle.click());
+    expect(container.textContent).not.toContain('意见 1');
   });
 
   it('collapses long annotation lists behind an expand toggle', async () => {
@@ -4822,14 +4919,15 @@ describe('ChatMessage gateway annotation card', () => {
       );
       await flushAsync();
     });
-    const card = container.querySelector('.v3-gateway-annotation-card');
+    const card = container.querySelector('.v3-app-annotation');
     expect(card.textContent).not.toContain('批注 4');
-    expect(card.textContent).toContain('全部 5 条');
+    expect(card.textContent).toBe('应用标注 · 5 处');
     await act(async () => {
-      card.querySelector('button.v3-gateway-annotation-toggle').click();
+      card.querySelector('button').click();
       await flushAsync();
     });
-    expect(container.querySelector('.v3-gateway-annotation-card').textContent).toContain('批注 4');
+    expect(card.querySelectorAll('li')).toHaveLength(5);
+    expect(card.textContent).toContain('批注 4');
   });
 
   it('does not render a card for invalid or foreign metadata values', async () => {
@@ -4861,6 +4959,6 @@ describe('ChatMessage gateway annotation card', () => {
       );
       await flushAsync();
     });
-    expect(container.querySelector('.v3-gateway-annotation-card')).toBeNull();
+    expect(container.querySelector('.v3-app-annotation')).toBeNull();
   });
 });

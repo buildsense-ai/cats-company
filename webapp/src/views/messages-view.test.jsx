@@ -53,6 +53,7 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
   return {
   __esModule: true,
   hasWorkingSources: actual.hasWorkingSources,
+  FileVersionAction: actual.FileVersionAction,
   workingWikiInjections: actual.workingWikiInjections,
   downloadableMediaURL: (url) => `${url}${url.includes('?') ? '&' : '?'}download=1`,
   default: function MockChatMessage(props) {
@@ -331,7 +332,6 @@ vi.mock('../api', () => ({
     uploadFile: vi.fn(),
     createMobileUploadSession: vi.fn(),
     getMobileUploadSession: vi.fn(),
-    getTutorialTasks: vi.fn(),
     getCloudWorkers: vi.fn(),
     getCloudArtifacts: vi.fn(),
     listArtifactApps: vi.fn(),
@@ -365,10 +365,10 @@ import MessagesView, {
   mergeCloudWorkerSnapshots,
   reconcileRenderedGroupConsecutiveness,
   reconcileStructuredMentionSelections,
+  replayDraft,
   resetArtifactV2ProbeCache,
   shouldConvertPastedTextToDocument,
 } from './messages-view';
-import { TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
 import { api, onWSMessage, wsSendArtifactResultReceipt, wsSendTaskControl, updateTopicSeq } from '../api';
 import { createComposerQueueStore } from '../widgets/composer-queue';
 import { writeLocalVersionBinding } from '../office/version-binding';
@@ -554,12 +554,12 @@ function composerAgentFixtures() {
   };
 }
 
-function mockTutorialAgentPeer(peerId = 2) {
+function mockAgentPeer(peerId = 2) {
   api.getAgents.mockResolvedValue({
     agents: [{
       uid: peerId,
-      username: 'tutorial-agent',
-      display_name: 'Tutorial Agent',
+      username: 'agent-peer',
+      display_name: 'Agent Peer',
       is_bot: true,
     }],
   });
@@ -821,7 +821,6 @@ describe('cloud worker pending notice', () => {
     api.getFriends.mockResolvedValue({ friends: [] });
     api.getAgents.mockResolvedValue({ agents: [] });
     api.getAgentQuota.mockResolvedValue({ configured: false, shared: true });
-    api.getTutorialTasks.mockResolvedValue({ tasks: [], limit: 6 });
     api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
     api.getAgentFiles.mockResolvedValue({ files: [], has_more: false, next_before_id: 0 });
     api.getTopicFiles.mockResolvedValue({ files: [], has_more: false, next_before_id: 0 });
@@ -981,7 +980,6 @@ describe('MessagesView composer draft isolation', () => {
     api.getArtifactTask.mockResolvedValue({});
     api.failArtifactTask.mockResolvedValue({ ok: true });
     api.sendMessage.mockResolvedValue({ seq_id: 100 });
-    api.getTutorialTasks.mockResolvedValue({ tasks: [], limit: 6 });
     api.getCloudWorkers.mockResolvedValue({ workers: [] });
     api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
     // The registry effect reads the gateway list too, so it needs the same
@@ -1702,6 +1700,22 @@ describe('MessagesView composer draft isolation', () => {
       manualSaveButton.click();
     });
     expect(openConversationShareImageForManualSave).toHaveBeenCalledWith('data:image/png;base64,catsco-share');
+  });
+
+  it('inserts the highlighted prompt instead of submitting a matching built-in command', async () => {
+    const key = 'catsco.saved-prompts.v1.' + user.uid;
+    localStorage.setItem(key, JSON.stringify([{ id: 'mine', label: 'clear 素材', text: '先列出可清理的素材' }]));
+    try {
+      await mountTopic(root, 'p2p_1_2');
+      const textarea = container.querySelector('textarea.v3-composer-input');
+      await act(async () => typeDraft(textarea, '/clear'));
+      expect(container.querySelector('[role="option"][aria-selected="true"]').textContent).toContain('clear 素材');
+      await act(async () => Simulate.keyDown(textarea, { key: 'Enter' }));
+      expect(textarea.value).toBe('先列出可清理的素材');
+      expect(api.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(key);
+    }
   });
 
   it('preserves unsent drafts per topic when switching topics', async () => {
@@ -2593,16 +2607,12 @@ describe('MessagesView composer draft isolation', () => {
     expect(textarea.style.overflowY).toBe('auto');
   });
 
-  it('sends an ordinary friend message while the local assistant is disconnected', async () => {
-    const onOpenDesktopConnect = vi.fn();
+  it('sends an ordinary friend message directly from an empty conversation', async () => {
     api.getFriends.mockResolvedValueOnce({
       friends: [{ id: 2, username: 'alice', display_name: 'Alice', account_type: 'human' }],
     });
 
-    await mountTopic(root, 'p2p_1_2', {
-      localAssistantStatus: 'disconnected',
-      onOpenDesktopConnect,
-    });
+    await mountTopic(root, 'p2p_1_2');
 
     const textarea = container.querySelector('textarea.v3-composer-input');
     await act(async () => {
@@ -2614,7 +2624,6 @@ describe('MessagesView composer draft isolation', () => {
     });
 
     expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_2', expect.objectContaining({ content: '普通好友消息', client_msg_id: expect.any(String) }), undefined);
-    expect(onOpenDesktopConnect).not.toHaveBeenCalled();
   });
 
   it('keeps an unconfirmed send visible on its own topic and retries with the same id', async () => {
@@ -2921,6 +2930,7 @@ describe('MessagesView composer draft isolation', () => {
     for (const send of [false, true]) {
       await act(async () => Simulate.click(container.querySelector('.mock-edit-message[data-message-id="8"]')));
       expect(input.value).toBe('历史内容');
+      expect(container.querySelector('.v3-composer-edit').textContent).toContain('原草稿已保留');
       expect(container.querySelector('.v3-composer-attachment-chip')).toBeNull();
       await act(async () => {
         if (send) Simulate.keyDown(input, { key: 'Enter' });
@@ -2928,6 +2938,8 @@ describe('MessagesView composer draft isolation', () => {
         await flushPromises();
       });
       expect(input.value).toBe('保留原文');
+      expect(container.querySelector('.v3-composer-edit')).toBeNull();
+      if (!send) expect(document.activeElement).toBe(input);
       expect(container.querySelector('.v3-composer-attachment-chip')).toBeTruthy();
     }
     expect(api.sendMessage.mock.calls[0][1].content_blocks).toBeUndefined();
@@ -2958,6 +2970,52 @@ describe('MessagesView composer draft isolation', () => {
     }
   });
 
+  it('uses the protocol text to recover mentions from an acknowledged local echo', () => {
+    const replay = replayDraft({ content: '@小猫 请看', _canonical_content: '@usr559 请看', mentions: ['usr559'] });
+    expect(replay.text).toBe('@usr559 请看');
+    expect(collectStructuredMentionTargets(replay.text, replay.selections)).toEqual(['usr559']);
+  });
+
+  it('edits recorded mentions by name, preserving body paragraphs and the original recipients', async () => {
+    api.getGroupInfo.mockResolvedValueOnce({ group: { id: 80 }, members: [
+      { user_id: 43, display_name: '小猫', is_bot: true },
+      { user_id: 559, display_name: '云准助手', is_bot: true },
+    ] });
+    const body = '@usr43 看看\n\n第二段';
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 68, from_uid: 1, type: 'text', content: body.replaceAll('\n', '\r\n') + '\r\n\r\n\r\n\r\n@usr559',
+      metadata: { mentions: ['usr559', 'usr43'] },
+    }] });
+    await mountTopic(root, 'grp_80', { isGroup: true, groupId: 80 });
+    await act(async () => Simulate.click(container.querySelector('.mock-edit-message[data-message-id="68"]')));
+    const input = container.querySelector('textarea.v3-composer-input');
+    expect(input.value).toBe('@小猫 看看\n\n第二段 @云准助手');
+    expect(input.selectionStart).toBe('@小猫 看看\n\n第二段'.length);
+    await act(async () => typeDraft(input, input.value.replace('第二段', '第二段的图片')));
+    await act(async () => { Simulate.keyDown(input, { key: 'Enter' }); await flushPromises(); });
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', expect.objectContaining({
+      content: body + '的图片 @usr559',
+    }), undefined, ['usr43', 'usr559']);
+  });
+
+  it('does not notify deleted mentions or turn literal IDs in an old message into selections', async () => {
+    api.getGroupInfo.mockResolvedValueOnce({ group: { id: 80 }, members: [
+      { user_id: 43, display_name: '小猫', is_bot: true },
+      { user_id: 559, display_name: '云准助手', is_bot: true },
+    ] });
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 68, from_uid: 1, type: 'text', content: '保留\n\n@usr43\n\n@usr559', mentions: ['usr559'],
+    }] });
+    await mountTopic(root, 'grp_80', { isGroup: true, groupId: 80 });
+    await act(async () => Simulate.click(container.querySelector('.mock-edit-message[data-message-id="68"]')));
+    const input = container.querySelector('textarea.v3-composer-input');
+    expect(input.value).toBe('保留\n\n@usr43 @云准助手');
+    await act(async () => typeDraft(input, '保留\n\n@usr43'));
+    expect(container.querySelector('.oc-mention-item')).toBeNull();
+    await act(async () => { Simulate.keyDown(input, { key: 'Enter' }); await flushPromises(); });
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', expect.objectContaining({ content: '保留\n\n@usr43' }), undefined);
+  });
+
   it('places a previous user instruction back into the composer for editing', async () => {
     api.getMessages.mockResolvedValueOnce({
       messages: [{
@@ -2986,8 +3044,8 @@ describe('MessagesView composer draft isolation', () => {
     const textarea = container.querySelector('textarea.v3-composer-input');
     expect(textarea.value).toBe('Please review this instruction again.');
     expect(document.activeElement).toBe(textarea);
-    expect(container.querySelector('.v3-attachment-notice')?.textContent)
-      .toContain('已将原指令放回输入框');
+    expect(container.querySelector('.v3-composer-edit [role="status"]').textContent).toBe('正在编辑消息');
+    expect(container.querySelector('.v3-attachment-notice')).toBeNull();
 
     await act(async () => {
       typeDraft(textarea, '');
@@ -3024,8 +3082,8 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('textarea.v3-composer-input').value).toBe('描述这张图');
     expect(container.querySelectorAll('.v3-composer-attachment-chip')).toHaveLength(1);
     expect(container.querySelector('[aria-label="预览图片：cat.png"]')).not.toBeNull();
-    expect(container.textContent).toContain('原文字和 1 个附件');
-    expect(container.querySelector('.v3-attachment-notice').textContent).toContain('修改后可重新发送');
+    expect(container.querySelectorAll('.v3-composer-edit')).toHaveLength(1);
+    expect(container.querySelector('.v3-attachment-notice')).toBeNull();
   });
 
   it('restores attachments from serialized content blocks', async () => {
@@ -3054,7 +3112,7 @@ describe('MessagesView composer draft isolation', () => {
 
     expect(container.querySelector('textarea.v3-composer-input').value).toBe('描述这张 Safari 图片');
     expect(container.querySelector('[aria-label="预览图片：safari.png"]')).not.toBeNull();
-    expect(container.textContent).toContain('原文字和 1 个附件');
+    expect(container.querySelector('.v3-attachment-notice')).toBeNull();
   });
 
   it('keeps legacy message content when attachment blocks have no text block', async () => {
@@ -3319,7 +3377,7 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('merges adjacent assistant text chunks into one visual reply', async () => {
-    mockTutorialAgentPeer();
+    mockAgentPeer();
     api.getMessages.mockResolvedValueOnce({
       messages: [
         {
@@ -3380,7 +3438,7 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('preserves explicit paragraph and Markdown boundaries while merging one assistant turn', async () => {
-    mockTutorialAgentPeer();
+    mockAgentPeer();
     api.getMessages.mockResolvedValueOnce({
       messages: [
         {
@@ -3433,7 +3491,7 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('keeps plan updates from the same Agent turn in one working group across assistant text', async () => {
-    mockTutorialAgentPeer();
+    mockAgentPeer();
     api.getMessages.mockResolvedValueOnce({
       messages: [
         {
@@ -3530,7 +3588,7 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('orders one Agent turn as working trace, delivery files, then the final result', async () => {
-    mockTutorialAgentPeer();
+    mockAgentPeer();
     api.getMessages.mockResolvedValueOnce({
       messages: [
         {
@@ -3657,7 +3715,7 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('marks a tool trace complete when the same turn has a final reply without a plan', async () => {
-    mockTutorialAgentPeer();
+    mockAgentPeer();
     api.getMessages.mockResolvedValueOnce({
       messages: [
         {
@@ -3824,7 +3882,7 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('uses the latest delivery event as the single reply timestamp source', async () => {
-    mockTutorialAgentPeer();
+    mockAgentPeer();
     api.getMessages.mockResolvedValueOnce({
       messages: [
         {
@@ -3889,7 +3947,7 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('keeps consecutive Agent runs with different turn IDs as separate replies', async () => {
-    mockTutorialAgentPeer();
+    mockAgentPeer();
     api.getMessages.mockResolvedValueOnce({
       messages: [
         {
@@ -3949,7 +4007,7 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('keeps separate assistant replies apart outside the fallback merge window', async () => {
-    mockTutorialAgentPeer();
+    mockAgentPeer();
     api.getMessages.mockResolvedValueOnce({
       messages: [
         {
@@ -6463,6 +6521,25 @@ describe('MessagesView composer draft isolation', () => {
     expect(dock.style.getPropertyValue('--cc-app-dock-free-left')).toBe('900px');
     await act(async () => Simulate.keyDown(toolbar, { key: 'ArrowRight' }));
     expect(dock.dataset.composerPosition).toBe('top-right');
+  });
+
+  it('reopens a loaded file on return unless it was explicitly closed', async () => {
+    const topic = 'p2p_1_2';
+    const payload = { name: 'report.txt', url: '/uploads/files/report.txt',
+      annotation_source: { topic_id: topic, message_id: 30, attachment_index: 0 } };
+    api.getMessages.mockResolvedValue({ messages: [{ id: 30, topic_id: topic, from_uid: 2, content: 'report.txt',
+      content_blocks: [{ type: 'file', payload }], created_at: '2026-06-12T00:00:00Z' }] });
+    await mountTopic(root, topic);
+    await act(async () => Simulate.click(container.querySelector('.mock-open-preview')));
+    const close = () => container.querySelector('.mock-close-preview');
+    await mountTopic(root, 'p2p_1_3');
+    expect(close()).toBeNull();
+    await mountTopic(root, topic);
+    expect(close()).toBeTruthy();
+    await act(async () => Simulate.click(close()));
+    await mountTopic(root, 'p2p_1_3');
+    await mountTopic(root, topic);
+    expect(close()).toBeNull();
   });
 
   it('clears workspace expansion when the preview closes or the topic changes', async () => {
@@ -9581,20 +9658,23 @@ describe('MessagesView composer draft isolation', () => {
     vi.useRealTimers();
   });
 
-  it('shows tutorial task cards on an empty topic', async () => {
-    mockTutorialAgentPeer();
+  it('opens an empty bot conversation without a sample task and allows immediate input', async () => {
+    mockAgentPeer();
     await mountTopic(root, 'p2p_1_2');
     await act(async () => {
       await flushPromises();
     });
 
-    expect(container.textContent).toContain('试一个文件任务');
-    expect(container.textContent).toContain('读图提取信息');
-    expect(container.textContent).toContain('移动文件到桌面');
+    expect(container.textContent).not.toContain('试一个文件任务');
+    expect(container.querySelector('.cc-tutorial-empty')).toBeNull();
+    const input = container.querySelector('textarea.v3-composer-input');
+    expect(input.placeholder).toBe('输入指令，我帮您完成');
+    await act(async () => typeDraft(input, '开始工作'));
+    expect(input.value).toBe('开始工作');
   });
 
-  it('waits for history before showing tutorial task cards', async () => {
-    mockTutorialAgentPeer();
+  it('clears loading without inserting an empty history header or sample tasks', async () => {
+    mockAgentPeer();
     let resolveHistory;
     api.getMessages.mockImplementationOnce(() => new Promise((resolve) => {
       resolveHistory = resolve;
@@ -9620,10 +9700,16 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(container.querySelector('.cc-tutorial-empty')).not.toBeNull();
+    expect(container.querySelector('.cc-tutorial-empty')).toBeNull();
     expect(container.querySelector('.cc-history-loading')).toBeNull();
     expect(container.querySelector('.v3-timeline.is-history-loading')).toBeNull();
-    expect(container.querySelector('.v3-date-divider')).not.toBeNull();
+    expect(container.querySelector('.v3-date-divider')).toBeNull();
+
+    await act(async () => wsHandler({ data: {
+      topic: 'p2p_1_2', from: 'usr2', seq: 1, type: 'text', content: '收到第一条消息',
+    } }));
+    expect(container.querySelector('.v3-date-divider')?.textContent).toBe('聊天记录');
+    expect(container.querySelector('[data-message-content="收到第一条消息"]')).not.toBeNull();
   });
 
   it('shows an actionable state when initial history loading fails', async () => {
@@ -10200,49 +10286,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('[data-message-content="older after refresh"]')).not.toBeNull();
   });
 
-  it('downloads tutorial media and fills the selected prompt', async () => {
-    mockTutorialAgentPeer();
-    await mountTopic(root, 'p2p_1_2', { localAssistantStatus: 'connected' });
-    await act(async () => {
-      await flushPromises();
-    });
-
-    await act(async () => {
-      Simulate.click(Array.from(container.querySelectorAll('.cc-tutorial-card')).find((el) => el.textContent.includes('读图提取信息')));
-    });
-
-    const downloadLink = container.querySelector('a[download="catsco-tutorial-sample.png"]');
-    expect(downloadLink.getAttribute('href')).toBe('/demo-artifacts/catsco-tutorial-sample.png');
-
-    await act(async () => {
-      Simulate.click(downloadLink);
-    });
-    expect(container.textContent).toContain('已开始下载');
-
-    await act(async () => {
-      Simulate.click(Array.from(container.querySelectorAll('button')).find((el) => el.textContent.includes('填入任务')));
-    });
-
-    expect(container.querySelector('textarea.v3-composer-input').value).toBe(TUTORIAL_TASKS[0].prompt);
-    expect(container.textContent).toContain('已填入示例任务，你可以直接发送。');
-  });
-
-  it('dismisses tutorial cards for the current topic and stores the choice', async () => {
-    mockTutorialAgentPeer();
-    await mountTopic(root, 'p2p_1_2');
-    await act(async () => {
-      await flushPromises();
-    });
-
-    await act(async () => {
-      Simulate.click(Array.from(container.querySelectorAll('button')).find((el) => el.textContent.includes('暂时不用')));
-    });
-
-    expect(container.textContent).not.toContain('试一个文件任务');
-    expect(localStorage.getItem('cc_tutorial_empty_dismissed:v1:1:p2p_1_2')).toBe('1');
-  });
-
-  it('does not show tutorial task cards in an empty human friend conversation', async () => {
+  it('keeps an empty human friend conversation ready for messages', async () => {
     api.getFriends.mockResolvedValue({
       friends: [{
         id: 2,
@@ -10258,14 +10302,15 @@ describe('MessagesView composer draft isolation', () => {
     });
 
     expect(container.querySelector('.cc-tutorial-empty')).toBeNull();
+    expect(container.querySelector('textarea.v3-composer-input').placeholder).toBe('输入消息');
   });
 
-  it('shows tutorial task cards in an empty Agent group task but not a human group', async () => {
+  it('keeps empty agent tasks and human groups free of file tutorials when switching topics', async () => {
     api.getGroupInfo.mockResolvedValueOnce({
       group: { id: 9, name: 'Agent task', kind: 'agent_task', is_agent_task: true },
       members: [
         { user_id: 1, display_name: 'Me', is_bot: false },
-        { user_id: 2, display_name: 'Tutorial Agent', is_bot: true },
+        { user_id: 2, display_name: 'Agent Peer', is_bot: true },
       ],
     });
 
@@ -10274,7 +10319,8 @@ describe('MessagesView composer draft isolation', () => {
       await flushPromises();
     });
 
-    expect(container.querySelector('.cc-tutorial-empty')).not.toBeNull();
+    expect(container.querySelector('.cc-tutorial-empty')).toBeNull();
+    expect(container.querySelector('textarea.v3-composer-input').placeholder).toBe('输入指令，我帮您完成');
 
     api.getGroupInfo.mockResolvedValueOnce({
       group: { id: 10, name: 'Human group', kind: 'standard' },
@@ -10290,6 +10336,7 @@ describe('MessagesView composer draft isolation', () => {
     });
 
     expect(container.querySelector('.cc-tutorial-empty')).toBeNull();
+    expect(container.querySelector('textarea.v3-composer-input').placeholder).toBe('输入消息');
   });
 
   it('does not repeat the migrated mobile binding action for bot friends', async () => {
@@ -12802,7 +12849,6 @@ describe('MessagesView gateway annotation flow', () => {
     });
     api.invalidateArtifactContextSnapshot.mockResolvedValue({ ok: true });
     api.sendArtifactAnnotations.mockResolvedValue({ seq_id: 100, metadata: {} });
-    api.getTutorialTasks.mockResolvedValue({ tasks: [], limit: 6 });
     api.getCloudWorkers.mockResolvedValue({ workers: [] });
     api.getCloudArtifacts.mockResolvedValue({ artifacts: [], viewer_relation: 'owner' });
     api.listArtifactApps.mockResolvedValue({
@@ -13958,7 +14004,6 @@ describe('MessagesView legacy saved annotation regressions', () => {
     });
     api.invalidateArtifactContextSnapshot.mockResolvedValue({ ok: true });
     api.sendArtifactAnnotations.mockResolvedValue({ seq_id: 100, metadata: {} });
-    api.getTutorialTasks.mockResolvedValue({ tasks: [], limit: 6 });
     api.getCloudWorkers.mockResolvedValue({ workers: [] });
     api.getCloudArtifacts.mockResolvedValue({ artifacts: [], viewer_relation: 'owner' });
     api.listArtifactApps.mockResolvedValue({

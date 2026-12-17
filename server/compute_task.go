@@ -826,7 +826,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			"命令退出不等于业务成功，核查日志与结果中的内部失败。collect 后同样等本次收集结束，暂不可取不等于永久失败。已保存不等于聊天交付，按需取回并发送附件。" +
 			"云主机是临时算力，预留上传时间。用 exec_status 检查终态，用 list_artifacts 确认所需文件已归档后再 release，回收后可用 list_artifacts / get_artifact 取已保存结果。其他磁盘数据随实例销毁。回执不是新增付费授权。" +
 			"按预计使用秒数计时，任务做完或不再需要就立刻用 release 退订，用多少算多少，闲置会继续计时扣费。需要长任务时可以给每台机器设 remind_before_expiry_seconds，平台会在到期前主动提醒；不设则在到期时提醒一次。" +
-			"到时未完成的任务会被回收；要接着跑就提前用 extend 延长（同一费率追加预占），判断用不完就用 shorten 缩短，不想用了直接 release 结束。\n" + tool.Description
+			"到时未完成的任务会被回收。extend 延长会按同一费率追加预占，shorten 缩短租期。两者须带本次授权依据的 status 中对应机器的 term_revision，响应不明先查原单，不得自动换版本重试。不再使用时确认结果已保存后 release。\n" + tool.Description
 		addECSRentalInputSchema(tool.InputSchema.(map[string]any), rentals.cfg)
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

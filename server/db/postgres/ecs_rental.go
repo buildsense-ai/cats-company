@@ -149,7 +149,8 @@ func (a *Adapter) ConfirmECSRental(ctx context.Context, uid int64, id string, ma
 }
 
 func (a *Adapter) RequestECSRentalRelease(ctx context.Context, uid int64, id string, index *int, now time.Time) (*store.ECSRental, error) {
-	tx, err := a.db.BeginTx(ctx, nil)
+	// Re-read committed job admissions after waiting for the rental row lock.
+	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, fmt.Errorf("begin ECS rental release request: %w", err)
 	}
@@ -172,6 +173,9 @@ func (a *Adapter) RequestECSRentalRelease(ctx context.Context, uid int64, id str
 	if r.ReleaseMask&mask == mask || r.State == store.ECSRentalSettled || r.State == store.ECSRentalFailed {
 		return r, nil
 	}
+	if err := checkECSJobRelease(ctx, tx, id, mask&^r.ReleaseMask); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE ecs_rentals SET release_mask = release_mask | $2, next_at = LEAST(next_at, $3)
 		WHERE id = $1`, id, int64(mask), now.UTC()); err != nil {
@@ -189,7 +193,7 @@ func (a *Adapter) RequestECSRentalRelease(ctx context.Context, uid int64, id str
 // and is refused while a worker holds the claim. Extending reserves the extra
 // credits under a per-change request id; shortening only moves the deadlines,
 // because the unused part of the hold is returned when the rental settles.
-func (a *Adapter) AdjustECSRental(ctx context.Context, uid int64, id string, index int, deltaSeconds int, deltaUnits int64, now time.Time) (*store.ECSRental, error) {
+func (a *Adapter) AdjustECSRental(ctx context.Context, uid int64, id string, index int, deltaSeconds int, deltaUnits int64, now time.Time, revision int64) (*store.ECSRental, error) {
 	if deltaSeconds == 0 || (deltaSeconds > 0 && deltaUnits <= 0) || (deltaSeconds < 0 && deltaUnits != 0) {
 		return nil, store.ErrComputeTaskConflict
 	}
@@ -230,7 +234,8 @@ SELECT COALESCE(lease_expires_at > $2, FALSE) FROM ecs_rentals WHERE id = $1`,
 		return nil, store.ErrComputeTaskConflict
 	}
 	machine, ok := machines[index].(map[string]any)
-	if !ok {
+	if !ok || machine["state"] != "ready" || machine["delivered"] != true ||
+		revision < 0 || revision >= 1<<53-1 || ecsRentalDocumentUnits(machine["term_revision"]) != revision {
 		return nil, store.ErrComputeTaskConflict
 	}
 	due, err := ecsRentalDocumentTime(machine["due_at"])
@@ -245,14 +250,29 @@ SELECT COALESCE(lease_expires_at > $2, FALSE) FROM ecs_rentals WHERE id = $1`,
 	if spec == nil {
 		return nil, store.ErrComputeTaskConflict
 	}
-	duration, _ := spec["duration_seconds"].(float64)
+	duration := ecsRentalDocumentUnits(spec["duration_seconds"])
+	if !now.Before(hard) || deltaSeconds < -86400 || deltaSeconds > 86400 ||
+		duration+int64(deltaSeconds) < 60 || duration+int64(deltaSeconds) > 86400 || deltaUnits > (1<<53-1)-r.MaxUnits {
+		return nil, store.ErrComputeTaskConflict
+	}
 	changedDue := due.Add(time.Duration(deltaSeconds) * time.Second)
-	if deltaSeconds < 0 && changedDue.Before(now.Add(time.Minute)) {
-		changedDue = now.Add(time.Minute)
+	if !changedDue.After(now) || (deltaSeconds < 0 && changedDue.Before(now.Add(time.Minute))) {
+		return nil, store.ErrComputeTaskConflict
 	}
 	machine["due_at"] = changedDue.UTC().Format(time.RFC3339Nano)
 	machine["hard_deadline"] = hard.Add(changedDue.Sub(due)).UTC().Format(time.RFC3339Nano)
-	spec["duration_seconds"] = duration + float64(deltaSeconds)
+	spec["duration_seconds"] = duration + int64(deltaSeconds)
+	machine["term_revision"] = revision + 1
+	delete(machine, "reminded")
+	delete(machine, "early_reminded")
+	delete(machine, "remind_at")
+	if lead := ecsRentalDocumentUnits(spec["remind_before_expiry_seconds"]); lead > 0 {
+		remind := changedDue.Add(-time.Duration(lead) * time.Second)
+		if remind.Before(now) {
+			remind = now
+		}
+		machine["remind_at"] = remind.UTC().Format(time.RFC3339Nano)
+	}
 	if deltaUnits > 0 {
 		machine["max_units"] = ecsRentalDocumentUnits(machine["max_units"]) + deltaUnits
 	}
@@ -263,9 +283,10 @@ SELECT COALESCE(lease_expires_at > $2, FALSE) FROM ecs_rentals WHERE id = $1`,
 
 	if deltaUnits > 0 {
 		hold := prepaidResourceHold{
-			Label:     "ECS rental extension",
-			UID:       r.UID,
-			RequestID: fmt.Sprintf("ecs-rental:%s:extend:%d:%d", r.ID, index, int64(duration)+int64(deltaSeconds)),
+			Label: "ECS rental extension",
+			UID:   r.UID,
+			// Zero padding keeps revision keys distinct from legacy duration keys.
+			RequestID: fmt.Sprintf("ecs-rental:%s:extend:%d:%019d", r.ID, index, revision+1),
 			Units:     deltaUnits,
 		}
 		if err := reservePrepaidResourceCredits(ctx, tx, hold, now); err != nil {
@@ -276,6 +297,12 @@ SELECT COALESCE(lease_expires_at > $2, FALSE) FROM ecs_rentals WHERE id = $1`,
 UPDATE ecs_rentals SET max_units = max_units + $2, document = $3, next_at = LEAST(next_at, $4)
 WHERE id = $1`, id, deltaUnits, updated, now.UTC()); err != nil {
 		return nil, fmt.Errorf("adjust ECS rental term: %w", err)
+	}
+	// Supersede queued reminders only for this machine. Keep delivered history.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM ecs_rental_receipts
+		WHERE rental_id=$1 AND delivered_at IS NULL AND status IN ('expiring_soon','expiring')
+		AND payload_json->'machine_index'=to_jsonb($2::int)`, id, index); err != nil {
+		return nil, fmt.Errorf("cancel superseded ECS rental reminders: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit ECS rental adjustment: %w", err)
@@ -441,12 +468,7 @@ func (a *Adapter) SaveECSRental(ctx context.Context, r store.ECSRental, next tim
 		return fmt.Errorf("save ECS rental checkpoint: %w", err)
 	}
 	if settleHold {
-		if err := settlePrepaidResourceCredits(ctx, tx, ecsRentalHold(&current), charged, true, savedAt); err != nil {
-			return err
-		}
-		// Extensions are pure headroom: they were held so a longer term stayed
-		// covered, and the charge above already came out of the base hold.
-		if err := releaseECSRentalExtensions(ctx, tx, &current, savedAt); err != nil {
+		if err := settleECSRentalHolds(ctx, tx, &current, charged, savedAt); err != nil {
 			return err
 		}
 	}
@@ -523,14 +545,70 @@ func insertECSRentalReceipt(ctx context.Context, tx *sql.Tx, rentalID string, re
 	return nil
 }
 
+// Both delivery and ops use the same live rental snapshot. A missing index,
+// unknown state or unparseable deadline cannot establish machine expiry.
+// Only transient events can expire. Job outcomes survive machine reclamation.
+const ecsReceiptValidity = `
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN jsonb_typeof(o.payload_json->'machine_index') = 'number'
+                 AND o.payload_json->>'machine_index' ~ '^([0-9]|[12][0-9]|3[01])$'
+                THEN (o.payload_json->>'machine_index')::int END AS idx
+) target
+CROSS JOIN LATERAL (SELECT r.document->'machines'->target.idx AS m) machine
+CROSS JOIN LATERAL (
+    SELECT (o.status IN ('ready','expiring_soon','expiring','job_reminder') AND (
+        r.state IN ('releasing','awaiting_bill','settled','failed')
+        OR r.document->'abort' = 'true'::jsonb
+        OR (target.idx < r.machine_count AND (
+            (r.release_mask & (1::bigint << target.idx)) <> 0
+            OR m->>'state' IN ('releasing','recovering','awaiting_bill','done')
+            OR ecs_receipt_timestamp(m->>'released_at') <= sweep.as_of
+            OR ecs_receipt_timestamp(m->>'hard_deadline') <= sweep.as_of
+            OR (o.status = 'expiring_soon' AND ecs_receipt_timestamp(m->>'due_at') <= sweep.as_of)
+            OR (o.status = 'expiring' AND ecs_receipt_timestamp(m->>'due_at') > sweep.as_of)
+        ))
+        OR (o.status = 'job_reminder' AND EXISTS (
+            SELECT 1 FROM ecs_jobs j WHERE j.rental_id = o.rental_id
+            AND j.job_id = o.payload_json->>'job_id' AND j.next_at IS NULL
+        ))
+    )) IS TRUE AS expired
+) validity `
+
+// Bound each indexed scan independently. Interleave four new receipts with
+// one due retry, filling unused slots from either queue. A retry re-enters at
+// the end by due time. Retire obsolete rows without losing replay history.
 func (a *Adapter) ListUndeliveredECSRentalReceipts(ctx context.Context, limit int) ([]store.ComputeTaskReceipt, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	rows, err := a.db.QueryContext(ctx, `
-		SELECT o.receipt_id, o.rental_id, r.uid, r.notify_bot_uid, o.status, o.payload_json, o.delivery_attempts, o.created_at
-		FROM ecs_rental_receipts o JOIN ecs_rentals r ON r.id = o.rental_id
-		WHERE o.delivered_at IS NULL ORDER BY o.created_at, o.receipt_id LIMIT $1`, limit)
+		WITH candidates AS (
+			(SELECT * FROM ecs_rental_receipts
+			 WHERE delivered_at IS NULL AND suppressed_at IS NULL AND delivery_attempts = 0
+			 ORDER BY created_at, receipt_id LIMIT 2 * $1::bigint)
+			UNION ALL
+			(SELECT * FROM ecs_rental_receipts
+			 WHERE delivered_at IS NULL AND suppressed_at IS NULL AND delivery_attempts > 0
+			 AND COALESCE(next_attempt_at, created_at) <= statement_timestamp()
+			 ORDER BY COALESCE(next_attempt_at, created_at), receipt_id LIMIT 2 * $1::bigint)
+		), checked AS MATERIALIZED (
+			SELECT o.*, r.uid, r.notify_bot_uid, validity.expired
+			FROM candidates o JOIN ecs_rentals r ON r.id = o.rental_id
+			CROSS JOIN (SELECT statement_timestamp() AS as_of) sweep `+ecsReceiptValidity+`
+		), retired AS (
+			UPDATE ecs_rental_receipts o SET suppressed_at = statement_timestamp(), next_attempt_at = NULL
+			FROM checked c WHERE c.expired AND o.receipt_id = c.receipt_id
+			AND o.delivered_at IS NULL AND o.suppressed_at IS NULL
+		), ranked AS (
+			SELECT *, row_number() OVER (PARTITION BY delivery_attempts > 0
+				ORDER BY COALESCE(next_attempt_at, created_at), receipt_id) AS pos
+			FROM checked WHERE NOT expired
+		)
+		SELECT receipt_id, rental_id, uid, notify_bot_uid, status, payload_json, delivery_attempts, created_at
+		FROM ranked
+		ORDER BY CASE WHEN $1 = 1 THEN COALESCE(next_attempt_at, created_at) END,
+			(pos - 1) / CASE WHEN delivery_attempts = 0 THEN LEAST(4, GREATEST(1, $1-1)) ELSE 1 END,
+			delivery_attempts > 0, pos LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list undelivered ECS rental receipts: %w", err)
 	}
@@ -551,50 +629,66 @@ func (a *Adapter) ListUndeliveredECSRentalReceipts(ctx context.Context, limit in
 }
 
 func (a *Adapter) MarkECSRentalReceiptDelivered(ctx context.Context, receiptID string) error {
-	if _, err := a.db.ExecContext(ctx, `UPDATE ecs_rental_receipts SET delivered_at = clock_timestamp()
-		WHERE receipt_id = $1 AND delivered_at IS NULL`, receiptID); err != nil {
+	if _, err := a.db.ExecContext(ctx, `UPDATE ecs_rental_receipts SET delivered_at = clock_timestamp(), next_attempt_at = NULL
+		WHERE receipt_id = $1 AND delivered_at IS NULL AND suppressed_at IS NULL`, receiptID); err != nil {
 		return fmt.Errorf("mark ECS rental receipt delivered: %w", err)
 	}
 	return nil
 }
 
 func (a *Adapter) TouchECSRentalReceiptDelivery(ctx context.Context, receiptID string) error {
-	if _, err := a.db.ExecContext(ctx, `UPDATE ecs_rental_receipts SET delivery_attempts = delivery_attempts + 1
-		WHERE receipt_id = $1 AND delivered_at IS NULL`, receiptID); err != nil {
+	// 10s, 20s, 40s, ... up to five minutes. Pre-upgrade rows may already
+	// have very high attempt counts, so bound both the shift and increment.
+	if _, err := a.db.ExecContext(ctx, `UPDATE ecs_rental_receipts SET
+		next_attempt_at = clock_timestamp() + interval '1 second' * LEAST(300, 10 << LEAST(delivery_attempts, 5)),
+		delivery_attempts = LEAST(delivery_attempts, 2147483646) + 1
+		WHERE receipt_id = $1 AND delivered_at IS NULL AND suppressed_at IS NULL`, receiptID); err != nil {
 		return fmt.Errorf("touch ECS rental receipt delivery: %w", err)
 	}
 	return nil
 }
 
-// releaseECSRentalExtensions returns every extra hold a term extension created.
-// They only exist to keep a longer term covered, so the whole amount goes back
-// once the rental reaches a terminal state.
-func releaseECSRentalExtensions(ctx context.Context, tx *sql.Tx, r *store.ECSRental, now time.Time) error {
+// Base and extension reservations have independent ledger keys and monthly lots.
+// Validate the complete set before consuming it in order, in the same transaction
+// as the terminal state. Also covers legacy orders waiting for a bill after renewal.
+func settleECSRentalHolds(ctx context.Context, tx *sql.Tx, r *store.ECSRental, charged int64, now time.Time) error {
+	base := ecsRentalHold(r)
 	rows, err := tx.QueryContext(ctx, `
-		SELECT DISTINCT request_id FROM model_credit_ledger_events
-		WHERE uid = $1 AND request_id LIKE $2 AND event_type = 'reserve'
-		ORDER BY request_id`, r.UID, "ecs-rental:"+r.ID+":extend:%")
+		SELECT request_id, SUM(units), bool_and(event_type = 'reserve')
+		FROM model_credit_ledger_events
+		WHERE uid=$1 AND request_id LIKE 'ecs-rental:%' AND split_part(request_id, ':', 2)=$2
+		  AND (request_id=$3 OR request_id ~ '^ecs-rental:[A-Za-z0-9_-]+:extend:[0-9]+:[0-9]+$')
+		GROUP BY request_id ORDER BY (request_id=$3) DESC, min(created_at), request_id`, r.UID, r.ID, base.RequestID)
 	if err != nil {
-		return fmt.Errorf("list ECS rental extensions: %w", err)
+		return fmt.Errorf("list ECS rental holds: %w", err)
 	}
-	var ids []string
+	defer rows.Close()
+	var holds []prepaidResourceHold
+	remaining := r.MaxUnits
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan ECS rental extension: %w", err)
+		hold := base
+		var open bool
+		if err := rows.Scan(&hold.RequestID, &hold.Units, &open); err != nil {
+			return fmt.Errorf("scan ECS rental hold: %w", err)
 		}
-		ids = append(ids, id)
+		if !open || hold.Units <= 0 || hold.Units > remaining || (len(holds) == 0 && hold.RequestID != base.RequestID) {
+			return fmt.Errorf("inconsistent ECS rental hold: %w", store.ErrModelCreditConflict)
+		}
+		remaining -= hold.Units
+		holds = append(holds, hold)
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read ECS rental extensions: %w", err)
+		return fmt.Errorf("read ECS rental holds: %w", err)
 	}
-	for _, id := range ids {
-		hold := prepaidResourceHold{Label: "ECS rental extension", UID: r.UID, RequestID: id}
-		if err := releasePrepaidResourceCredits(ctx, tx, hold, now); err != nil {
+	if remaining != 0 || charged < 0 || charged > r.MaxUnits {
+		return fmt.Errorf("inconsistent ECS rental total: %w", store.ErrModelCreditConflict)
+	}
+	for i, hold := range holds {
+		used := min(charged, hold.Units)
+		if err := settlePrepaidResourceCredits(ctx, tx, hold, used, i == 0, now); err != nil {
 			return err
 		}
+		charged -= used
 	}
 	return nil
 }
