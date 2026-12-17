@@ -2149,6 +2149,11 @@ describe('ChatListView sidebar sections', () => {
     expect(task.querySelector('.cc-task-row-status.running')).toBeTruthy();
     expect(wsHandler).toBeTypeOf('function');
 
+    const actions = container.querySelector('.cc-history-section-actions');
+    expect(actions.lastElementChild.matches('.cc-live-task-trigger')).toBe(true);
+    expect(actions.querySelector('[aria-label="新建任务"]')).toBeNull();
+    expect(container.querySelector('.cc-sidebar-new-task-entry')).toBeTruthy();
+
     vi.useFakeTimers();
     await act(async () => {
       wsHandler({
@@ -2163,6 +2168,8 @@ describe('ChatListView sidebar sections', () => {
     });
 
     expect(task.querySelector('.cc-task-row-status.running')).toBeFalsy();
+    expect(actions.querySelector('.cc-live-task-trigger')).toBeNull();
+    expect(actions.querySelector('.cc-history-select-trigger')).toBeTruthy();
     expect(task.querySelector('.cc-task-confirmed')).toBeTruthy();
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(task.querySelector('.cc-task-confirmed')).toBeNull();

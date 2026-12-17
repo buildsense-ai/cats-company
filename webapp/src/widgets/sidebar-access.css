@@ -35,7 +35,7 @@
   text-align: left;
 }
 .cc-shortcut-panel button:is(:hover,:focus-visible), .cc-quick-result:is(:hover,:focus-visible),
-.cc-live-task-trigger:is(:hover,:focus-visible,[aria-expanded=true]), .cc-task-journey button:is(:hover,:focus-visible) {
+.cc-task-journey button:is(:hover,:focus-visible) {
   background: var(--cc-hover);
   color: var(--cc-text);
 }
@@ -58,8 +58,14 @@
   gap: 4px;
   padding: 4px 6px;
   width: auto;
-  color: var(--cc-text-secondary);
+  color: var(--cc-muted);
   font-size: 12px;
+  white-space: nowrap;
+}
+.cc-live-task-trigger:is(:hover,:focus-visible,[aria-expanded=true]) { background: var(--cc-hover); }
+.cc-live-task-count {
+  color: var(--cc-text);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .cc-live-completed { color: var(--cc-accent); }
@@ -93,7 +99,9 @@
 .cc-task-journey:has(.v3-shell-title-input) { overflow: visible; }
 @keyframes cc-shortcut-in { from { opacity: 0; transform: translateY(3px); } }
 @keyframes cc-live-spin { to { transform: rotate(360deg); } }
+@keyframes cc-live-pulse { 50% { opacity: .65; } }
 @media (prefers-reduced-motion: no-preference) {
+  .cc-live-task-count[data-state="running"] { animation: cc-live-pulse 2s ease-in-out infinite; }
   .cc-task-confirmed { animation: cc-task-confirm 950ms ease-out; }
   .cc-shortcut-panel, .cc-live-completed { animation: cc-shortcut-in 140ms ease-out; }
   .cc-live-running { animation: cc-live-spin 1.6s linear infinite; }

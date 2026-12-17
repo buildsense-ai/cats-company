@@ -127,11 +127,21 @@ export function RunningTasks({ items, onSelect }) {
       .filter(row => row && states[row.status.state] && (!row.expires || row.expires > Date.now()));
   }, [snapshot, items, live]);
   if (!live.length && !snapshot) return null;
+  const running = live.filter(item => item.status.state === 'running').length;
+  const waiting = live.length - running;
+  const state = running ? 'running' : waiting ? 'waiting' : null;
+  const summary = [
+    running && `${states.running[0]} ${running}`,
+    waiting && `${states.waiting[0]} ${waiting}`,
+  ].filter(Boolean).join('，') || '任务进度';
   return <>
     <button type="button" ref={anchor} className="cc-live-task-trigger" aria-expanded={Boolean(snapshot)}
-      aria-label={'进行中的任务 ' + live.length} title="查看进行中的任务"
+      aria-label={summary} title={summary}
       onClick={e => setSnapshot(snapshot ? null : { ids: live.map(row => row.chat.id), focus: !e.detail })}>
-      <LoaderCircle size={13} aria-hidden="true" />{live.length}
+      {state ? <>
+        {states[state][0]}
+        <span className="cc-live-task-count" data-state={state}>{running || waiting}</span>
+      </> : '任务进度'}
     </button>
     {snapshot && <ShortcutPanel anchor={anchor.current} label="任务进度" focus={snapshot.focus} close={() => setSnapshot(null)}>
       {!listed.length && <p>没有进行中的任务</p>}
