@@ -2600,7 +2600,7 @@ function ArtifactV2MessageLinks({ links, onOpenArtifactV2 }) {
           <button
             className="v3-artifact-main"
             onClick={() => onOpenArtifactV2(link)}
-            title={`Open in Sidebar: ${link.title}`}
+            title={`在侧栏打开: ${link.title}`}
             type="button"
           >
             <div className="v3-attachment-icon"><Globe size={18} strokeWidth={1.5} /></div>
@@ -2613,11 +2613,11 @@ function ArtifactV2MessageLinks({ links, onOpenArtifactV2 }) {
             <button
               className="v3-artifact-action"
               onClick={() => onOpenArtifactV2(link)}
-              title="Open in Sidebar"
-              aria-label={`Open in Sidebar ${link.title}`}
+              title="在侧栏打开"
+              aria-label={`在侧栏打开 ${link.title}`}
               type="button"
             >
-              <Eye size={15} /><span>Open in Sidebar</span>
+              <Eye size={15} /><span>在侧栏打开</span>
             </button>
           </div>
         </div>

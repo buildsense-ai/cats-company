@@ -36,6 +36,7 @@ import PwaDownloadLink from './pwa-download-link';
 import LoadingState from './loading-state';
 import SlidingSegments from './sliding-segments';
 import { artifactReviewURL } from './artifact-annotation-permissions';
+import ArtifactV2GrantControl from './artifact-v2-grant-control';
 
 const CLOUD_ARTIFACTS_CHANGED_EVENT = 'cc:cloud-artifacts-changed';
 const FILTER_POPOVER_GAP = 8;
@@ -171,10 +172,16 @@ const PANEL_TAB_META = {
   deleted: { title: '回收站', loadingLabel: '正在读取成果', errorFallback: '成果读取失败', emptyText: '回收站是空的' },
 };
 
-function ArtifactV2PreviewActions({ preview, title, onRefresh, onOpenNewTab }) {
+function ArtifactV2PreviewActions({ preview, title, topicId, isActive, onRefresh, onOpenNewTab }) {
   if (!preview) return null;
   return (
     <>
+      <ArtifactV2GrantControl
+        appId={preview.id}
+        topicId={topicId}
+        isActive={isActive}
+        reloadKey={preview.reloadKey}
+      />
       <button type="button" className="v3-tool" onClick={onRefresh} aria-label="刷新应用" title="刷新应用">
         <RefreshCw size={16} aria-hidden="true" />
       </button>
@@ -1717,6 +1724,8 @@ export default function CloudArtifactsPanel({
               <ArtifactV2PreviewActions
                 preview={v2Preview}
                 title={v2Title}
+                topicId={topicId}
+                isActive={isActive}
                 onRefresh={() => handleRefresh()}
                 onOpenNewTab={openArtifactV2InNewTab}
               />

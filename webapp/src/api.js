@@ -1286,6 +1286,30 @@ export const api = {
       timeoutMs: 8000,
     })
   ),
+  getArtifactV2GrantContext: async (appId, options = {}) => (
+    request('GET', `/api/v1/artifact-v2/apps/${encodeURIComponent(appId)}/grant-context`, undefined, {
+      signal: options.signal,
+      timeoutMs: 8000,
+    })
+  ),
+  putArtifactV2Grant: async (appId, body, options = {}) => (
+    request('PUT', `/api/v1/artifact-v2/apps/${encodeURIComponent(appId)}/grant`, body, {
+      signal: options.signal,
+      timeoutMs: 8000,
+    })
+  ),
+  patchArtifactV2Grant: async (appId, grantId, body, options = {}) => (
+    request('PATCH', `/api/v1/artifact-v2/apps/${encodeURIComponent(appId)}/grant/${encodeURIComponent(grantId)}`, body, {
+      signal: options.signal,
+      timeoutMs: 8000,
+    })
+  ),
+  deleteArtifactV2Grant: async (appId, grantId, options = {}) => (
+    request('DELETE', `/api/v1/artifact-v2/apps/${encodeURIComponent(appId)}/grant/${encodeURIComponent(grantId)}`, undefined, {
+      signal: options.signal,
+      timeoutMs: 8000,
+    })
+  ),
   updateArtifactApp: (id, metadata) =>
     request('PATCH', `/api/artifacts/apps/${encodeURIComponent(id)}`, metadata),
   getArtifactAnnotationAccess: (id) =>
