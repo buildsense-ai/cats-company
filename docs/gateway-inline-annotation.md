@@ -38,9 +38,11 @@
 }
 ```
 
-每条请求包含一处批注。`content` 为该条评论及可选共同要求，`gateway_annotations.annotations[0].body` 只含该条评论。上传前按 UTF-8 字节数预检整批请求，计入 JSON 转义、图片引用和重复出现的文字。任一请求预计超过 64 KiB 时，整批暂缓发送，用户可以缩短补充说明后重试。
+同一应用、页面和版本的批注在一次确认后只提交一条消息。多处批注按添加顺序写入 `gateway_annotations.annotations`。每处意见保存在各自的 `body`，共同要求只写一次。未填写共同要求时，正文显示「应用标注 · N 处」。单处批注兼容原有正文格式。每次最多 20 处，标注文档最多 16 KiB，共同要求最多 2000 字。上传前还要检查包含图片引用和 JSON 转义的整条请求能否放入 64 KiB。
 
-服务端每次只接收一对视口图和裁图，因此一次点击后按顺序逐条提交。每次开始上传或提交前检查登录、原会话、应用、打开凭证与有效期。切走时，已发出的上传请求如果成功，回执只保留在同一登录下仍有效的原草稿中。后续上传和提交暂停，回到原任务可继续发送。收到消息成功回执才移除对应卡片。
+多处批注的图片必须用 `payload.annotation_id` 指向对应选区。任务侧栏每处可以不带图片，或携带一张完整截图和一张选区截图。独立应用评审也可以只交选区截图。上传结束后才提交整批。服务端检查图片的归属、格式、尺寸、重复引用和配对关系，按选区顺序写入编号，每组先完整图再选区图。任一处校验失败时整批不落库。旧版单处批注仍可省略图片上的选区 ID。发布时先更新服务端，再更新 Web，网关截图脚本无需变更。
+
+开始上传或提交前检查登录、原会话、应用、打开凭证与有效期。切走时，已发出的上传如果成功，回执只保留在同一登录下仍有效的原草稿中。后续上传和提交暂停，回到原任务可继续发送。收到消息成功回执才移除这一批卡片。聊天记录中的多处截图默认折叠，展开后可以逐处核对意见和截图。历史上单独发送的消息保持原样。
 
 文件、任务侧栏应用和独立应用预览共用批注限流处理。截图上传或消息提交收到 HTTP 429 时，按服务端提示等待后重试当前请求，每个请求最多重试 3 次，单次等待超过 10 秒则交由用户稍后继续。截图上传首次触发限流后，本批剩余图片按每 2 秒一张的速度上传。其他错误沿用原有处理。停止时保留未确认的草稿和共同要求。重试复用已上传的图片和同一请求的 `client_msg_id`，修改内容后分配新 ID。
 
@@ -50,6 +52,6 @@
 
 ## 文件与分工
 
-`cloud-artifacts-panel` 管理选区弹窗与截图，`messages-view` 绑定任务和输入栏，`use-sidebar-annotation-drafts` 管理草稿和逐条发送。截图脚本由独立网关加载。修改 `webapp/public/catsco-annotations.js` 后需按[网关运行时说明](gateway-annotation-runtime.md)重新导出脚本和清单，并同步网关部署。
+`cloud-artifacts-panel` 管理选区弹窗与截图，`messages-view` 绑定任务和输入栏，`use-sidebar-annotation-drafts` 管理任务草稿，两个入口统一使用 `application-annotation-batch` 发送整批。截图脚本由独立网关加载。修改 `webapp/public/catsco-annotations.js` 后需按[网关运行时说明](gateway-annotation-runtime.md)重新导出脚本和清单，并同步网关部署。
 
 实际用户流程与本地 demo 见 [原会话绑定说明](gateway-open-binding.md)，真实 Go handlers 联调见 [服务端 fixture 说明](gateway-open-binding-server.md) 与 [截图 fixture](../server/testdata/README-artifact-screenshot-fixture.md)。UI mock demo 的 payload 记录不代表权限 E2E。核心浏览器验收使用实际 React → 真实 Gateway/Nginx capture → bound Go handlers 保存原 topic → deterministic bot 正常回执；不调用真实 LLM。

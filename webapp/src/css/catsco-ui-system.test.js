@@ -407,6 +407,14 @@ describe('CatsCo shell styling', () => {
     expect(ruleFor('.v3-chat-item')).toContain('font-weight: 400;');
   });
 
+  it('keeps the direct completion status on its own left-aligned line below the name', () => {
+    const labels = '.cc-execution-identity-labels';
+    const direct = '.is-direct-reply ' + labels;
+    const layout = key => propertyValue(chatActivityCss, direct, key) ?? propertyValue(chatActivityCss, labels, key);
+    expect(layout('flex-direction')).toBe('column');
+    expect(layout('align-items')).toBe('flex-start');
+  });
+
   it('gives long execution details one scroll region without nesting a result scrollbar', () => {
     const disclosure = ruleIn(chatActivityCss, '.cc-execution-disclosure');
     expect(disclosure).toContain('align-self: stretch;');
@@ -1991,6 +1999,12 @@ describe('CatsCo shell styling', () => {
     expect(actionRule).toContain('height: 28px;');
     expect(actionRule).toContain('background: transparent;');
     expect(css).toContain('.v3-message.is-self.has-file-only .v3-message-bubble');
+  });
+
+  it('spaces consecutive files and images like the image gallery without doubling its gap', () => {
+    const mixed = ruleFor('.v3-message:not(.has-image-layout) .v3-message-content > * + :is(.v3-attachment-card, .oc-rich-image-attachment)');
+    expect(mixed).toContain('margin-top: 8px;');
+    expect(ruleFor('.v3-message.has-image-layout .v3-message-content')).toContain('gap: 8px;');
   });
 
   it('separates delivered files from the completion summary without splitting the reply', () => {

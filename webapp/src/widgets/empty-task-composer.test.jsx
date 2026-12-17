@@ -16,12 +16,6 @@ vi.mock('../api', () => ({
   },
 }));
 
-vi.mock('./qr-code', () => ({
-  default: function MockQRCode({ value }) {
-    return <div data-testid="qr-code">{value}</div>;
-  },
-}));
-
 import { api } from '../api';
 import {
   createComposerDraftStore,
@@ -46,6 +40,13 @@ const agents = [
     is_bot: true,
   },
 ];
+
+function createDraftWithPhoneUpload(sessionId) {
+  const store = createComposerDraftStore('7');
+  store.setPhoneUploadSession('new-task', { session_id: sessionId });
+  store.persist();
+  return store;
+}
 
 describe('EmptyTaskComposer', () => {
   let container;
@@ -102,6 +103,14 @@ describe('EmptyTaskComposer', () => {
     return { onResolveAgentTopic, onActivateTopic };
   }
 
+  async function openPhoneUpload() {
+    await act(async () => { container.querySelector('button.v3-composer-plus').click(); });
+    const button = container.querySelector('.v3-attachment-menu.is-open button[aria-label="手机扫码上传"]');
+    await act(async () => { button.click(); await flushPromises(); });
+    expect(container.querySelector('.v3-attachment-menu.is-open')).toBeNull();
+    return document.querySelector('[role="dialog"][aria-label="手机扫码上传"]');
+  }
+
   it.each([
     [Object.assign(new Error('invalid credentials'), { status: 401 }), '登录验证未通过，请重新登录。'],
     [new Error('unauthorized'), '登录验证未通过，请重新登录。'],
@@ -153,7 +162,7 @@ describe('EmptyTaskComposer', () => {
     api.uploadFile.mockRejectedValueOnce(unauthorized);
     await mountComposer({ composerDraftStore: store });
     await typeInto(container.querySelector('textarea'), '保留我的草稿');
-    const fileInput = [...container.querySelectorAll('input[type="file"]')].find(input => !input.accept);
+    const fileInput = container.querySelector('input[type="file"]');
     Object.defineProperty(fileInput, 'files', { configurable: true, value: ['first', 'second', 'third'].map(name => new File(['data'], `${name}.pdf`, { type: 'application/pdf' })) });
     await act(async () => { Simulate.change(fileInput); await flushPromises(20); });
 
@@ -182,7 +191,7 @@ describe('EmptyTaskComposer', () => {
       const composerDraftStore = createComposerDraftStore(`delayed-agents-${order}`);
       const callbacks = await mountComposer({ composerDraftStore });
       await typeInto(container.querySelector('textarea'), '等待助手时输入的草稿');
-      const fileInput = [...container.querySelectorAll('input[type="file"]')].find(input => !input.accept);
+      const fileInput = container.querySelector('input[type="file"]');
       Object.defineProperty(fileInput, 'files', {
         configurable: true,
         value: ['first', 'second'].map(name => new File(['data'], `${name}.pdf`, { type: 'application/pdf' })),
@@ -220,7 +229,7 @@ describe('EmptyTaskComposer', () => {
     },
   );
 
-  it('renders a real textarea in the shared composer and keeps all upload actions under plus', async () => {
+  it('renders a real textarea and opens a single multi-file picker from the plus menu', async () => {
     await mountComposer();
 
     const composer = container.querySelector('.v3-composer[aria-label="新任务输入栏"]');
@@ -238,9 +247,51 @@ describe('EmptyTaskComposer', () => {
 
     const menu = row.querySelector('.v3-attachment-menu.is-open');
     expect(menu).not.toBeNull();
-    expect(menu.textContent).toContain('上传图片');
-    expect(menu.textContent).toContain('上传文件');
-    expect(menu.textContent).toContain('手机扫码上传');
+    const buttons = [...menu.querySelectorAll('button')];
+    expect(buttons.map(button => button.textContent)).toEqual(['上传文件或图片', '从工作台选择', '手机扫码上传']);
+
+    const inputs = container.querySelectorAll('input[type="file"]');
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].multiple).toBe(true);
+    expect(inputs[0].hasAttribute('accept')).toBe(false);
+    const openPicker = vi.fn();
+    inputs[0].addEventListener('click', openPicker);
+    await act(async () => { Simulate.click(buttons[0]); });
+    expect(openPicker).toHaveBeenCalledTimes(1);
+    expect(row.querySelector('.v3-attachment-menu.is-open')).toBeNull();
+    expect(api.createMobileUploadSession).not.toHaveBeenCalled();
+    expect(api.getMobileUploadSession).not.toHaveBeenCalled();
+  });
+
+  it('infers each attachment type in a mixed selection and sends the files in order', async () => {
+    const composerDraftStore = createComposerDraftStore('mixed-upload');
+    const image = new File(['photo'], 'photo', { type: 'image/jpeg' });
+    const pdf = new File(['document'], 'brief.pdf', { type: 'application/pdf' });
+    const screenshot = new File(['screenshot'], 'screen.PNG');
+    api.uploadFile.mockImplementation(async file => ({
+      file_key: file.name, url: `/uploads/${file.name}`, name: file.name, size: file.size,
+    }));
+    await mountComposer({ composerDraftStore });
+    const fileInput = container.querySelector('input[type="file"]');
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [image, pdf, screenshot] });
+    await act(async () => {
+      Simulate.change(fileInput);
+      await flushPromises();
+    });
+
+    expect(api.uploadFile.mock.calls).toEqual([[image, 'image'], [pdf, 'file'], [screenshot, 'image']]);
+    const attachments = composerDraftStore.getAttachmentDraft('new-task');
+    expect(attachments).toMatchObject([
+      { type: 'image', name: 'photo', content: { payload: { mime_type: 'image/jpeg' } } },
+      { type: 'file', name: 'brief.pdf' },
+      { type: 'image', name: 'screen.PNG' },
+    ]);
+    expect(container.querySelectorAll('.v3-composer-attachment-preview')).toHaveLength(2);
+    expect(container.querySelector('.v3-composer-attachment-chip.is-file').textContent).toContain('brief.pdf');
+    await pressEnter(container.querySelector('textarea'));
+    expect(api.sendMessage).toHaveBeenCalledWith('p2p_1_21', expect.objectContaining({
+      content_blocks: attachments.map(attachment => attachment.content),
+    }));
   });
 
   it('restores an unsent new-task draft from the shared store after remounting', async () => {
@@ -298,8 +349,7 @@ describe('EmptyTaskComposer', () => {
     await act(async () => {
       Simulate.click(container.querySelector('button.v3-composer-plus'));
     });
-    const fileInput = [...container.querySelectorAll('input[type="file"]')]
-      .find((input) => !input.accept);
+    const fileInput = container.querySelector('input[type="file"]');
     Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
     await act(async () => {
       Simulate.change(fileInput);
@@ -520,8 +570,7 @@ describe('EmptyTaskComposer', () => {
       name: file.name, size: file.size, mime_type: file.type,
     }));
     await mountComposer();
-    const fileInput = [...container.querySelectorAll('input[type="file"]')]
-      .find((input) => !input.accept);
+    const fileInput = container.querySelector('input[type="file"]');
     const upload = async (names) => {
       Object.defineProperty(fileInput, 'files', { configurable: true,
         value: names.map((name) => new File(['document'], name, { type: 'application/pdf' })),
@@ -570,8 +619,7 @@ describe('EmptyTaskComposer', () => {
     await act(async () => {
       Simulate.click(container.querySelector('button.v3-composer-plus'));
     });
-    const fileInput = [...container.querySelectorAll('input[type="file"]')]
-      .find((input) => !input.accept);
+    const fileInput = container.querySelector('input[type="file"]');
     Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
     await act(async () => {
       Simulate.change(fileInput);
@@ -589,19 +637,7 @@ describe('EmptyTaskComposer', () => {
   });
 
   it('keeps a phone-uploaded attachment removed across later polls in the same document', async () => {
-    const attachmentDrafts = new Map();
-    const phoneUploadSessions = new Map();
-    const composerDraftStore = {
-      inputDrafts: new Map(),
-      structuredMentionDrafts: new Map(),
-      attachmentDrafts,
-      phoneUploadSessions,
-      persist: vi.fn(),
-    };
-    api.createMobileUploadSession.mockResolvedValueOnce({
-      session_id: 'live-upload',
-      upload_url: '/mobile-upload/live-upload',
-    });
+    const composerDraftStore = createDraftWithPhoneUpload('live-upload');
     api.getMobileUploadSession.mockResolvedValue({
       session_id: 'live-upload',
       files: [{
@@ -615,15 +651,7 @@ describe('EmptyTaskComposer', () => {
     });
 
     await mountComposer({ composerDraftStore });
-    await act(async () => {
-      Simulate.click(container.querySelector('button.v3-composer-plus'));
-      await Promise.resolve();
-    });
-    await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="手机扫码上传"]'));
-      await flushPromises();
-    });
-    await vi.waitFor(() => expect(attachmentDrafts.get('new-task')).toHaveLength(1));
+    await vi.waitFor(() => expect(composerDraftStore.getAttachmentDraft('new-task')).toHaveLength(1));
 
     // The file was added through the poll path in THIS document, so the
     // phone-upload file-key ref knows it; removal must still stick.
@@ -631,13 +659,14 @@ describe('EmptyTaskComposer', () => {
       Simulate.click(container.querySelector('[aria-label="移除附件：live-brief.pdf"]'));
       await flushPromises();
     });
-    expect(attachmentDrafts.get('new-task') ?? []).toEqual([]);
+    expect(composerDraftStore.getAttachmentDraft('new-task')).toEqual([]);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000);
       await flushPromises();
     });
-    expect(attachmentDrafts.get('new-task') ?? []).toEqual([]);
+    expect(api.getMobileUploadSession).toHaveBeenCalledTimes(2);
+    expect(composerDraftStore.getAttachmentDraft('new-task')).toEqual([]);
     expect(container.querySelector('[aria-label="移除附件：live-brief.pdf"]')).toBeNull();
   });
 
@@ -666,8 +695,7 @@ describe('EmptyTaskComposer', () => {
     await act(async () => {
       Simulate.click(container.querySelector('button.v3-composer-plus'));
     });
-    const fileInput = [...container.querySelectorAll('input[type="file"]')]
-      .find((input) => !input.accept);
+    const fileInput = container.querySelector('input[type="file"]');
     const file = new File(['second upload'], 'pending.pdf', { type: 'application/pdf' });
     Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
     await act(async () => {
@@ -850,8 +878,7 @@ describe('EmptyTaskComposer', () => {
     await act(async () => {
       Simulate.click(container.querySelector('button.v3-composer-plus'));
     });
-    const fileInput = [...container.querySelectorAll('input[type="file"]')]
-      .find((input) => !input.accept);
+    const fileInput = container.querySelector('input[type="file"]');
     Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
     await act(async () => {
       Simulate.change(fileInput);
@@ -904,8 +931,7 @@ describe('EmptyTaskComposer', () => {
     await act(async () => {
       Simulate.click(container.querySelector('button.v3-composer-plus'));
     });
-    const fileInput = [...container.querySelectorAll('input[type="file"]')]
-      .find((input) => !input.accept);
+    const fileInput = container.querySelector('input[type="file"]');
     Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
     await act(async () => {
       Simulate.change(fileInput);
@@ -958,8 +984,7 @@ describe('EmptyTaskComposer', () => {
     await act(async () => {
       Simulate.click(container.querySelector('button.v3-composer-plus'));
     });
-    const fileInput = [...container.querySelectorAll('input[type="file"]')]
-      .find((input) => !input.accept);
+    const fileInput = container.querySelector('input[type="file"]');
     Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
     await act(async () => {
       Simulate.change(fileInput);
@@ -1079,31 +1104,13 @@ describe('EmptyTaskComposer', () => {
   });
 
   it('persists phone-uploaded attachments when navigation unmounts the composer during polling', async () => {
-    const attachmentDrafts = new Map();
-    const composerDraftStore = {
-      inputDrafts: new Map(),
-      structuredMentionDrafts: new Map(),
-      attachmentDrafts,
-      persist: vi.fn(),
-    };
+    const composerDraftStore = createDraftWithPhoneUpload('draft-upload');
     let resolvePoll;
-    api.createMobileUploadSession.mockResolvedValueOnce({
-      session_id: 'draft-upload',
-      upload_url: '/mobile-upload/draft-upload',
-    });
     api.getMobileUploadSession.mockReturnValueOnce(new Promise((resolve) => {
       resolvePoll = resolve;
     }));
 
     await mountComposer({ composerDraftStore });
-    await act(async () => {
-      Simulate.click(container.querySelector('button.v3-composer-plus'));
-      await Promise.resolve();
-    });
-    await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="手机扫码上传"]'));
-      await Promise.resolve();
-    });
     await vi.waitFor(() => expect(api.getMobileUploadSession).toHaveBeenCalledWith('draft-upload'));
 
     await act(async () => {
@@ -1124,7 +1131,9 @@ describe('EmptyTaskComposer', () => {
       await flushPromises();
     });
 
-    expect(attachmentDrafts.get('new-task')).toEqual([
+    sessionStorage.clear();
+    const restored = createComposerDraftStore('7');
+    expect(restored.getAttachmentDraft('new-task')).toEqual([
       expect.objectContaining({
         type: 'file',
         name: 'phone-brief.pdf',
@@ -1133,40 +1142,24 @@ describe('EmptyTaskComposer', () => {
         }),
       }),
     ]);
-    expect(composerDraftStore.persist).toHaveBeenCalled();
   });
 
   it('resumes a persisted phone upload session after the new-task composer remounts', async () => {
-    const attachmentDrafts = new Map();
-    const phoneUploadSessions = new Map();
-    const composerDraftStore = {
-      inputDrafts: new Map(),
-      structuredMentionDrafts: new Map(),
-      attachmentDrafts,
-      phoneUploadSessions,
-      persist: vi.fn(),
-    };
-    api.createMobileUploadSession.mockResolvedValueOnce({
-      session_id: 'new-task-resume',
-      upload_url: '/mobile-upload/new-task-resume',
-    });
+    const composerDraftStore = createComposerDraftStore('7');
+    const session = { session_id: 'new-task-resume', upload_url: '/mobile-upload/new-task-resume' };
+    api.createMobileUploadSession.mockResolvedValueOnce(session);
     api.getMobileUploadSession.mockResolvedValue({
       session_id: 'new-task-resume',
       files: [],
     });
 
     await mountComposer({ composerDraftStore });
-    await act(async () => {
-      Simulate.click(container.querySelector('button.v3-composer-plus'));
-      await Promise.resolve();
-    });
-    await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="手机扫码上传"]'));
-      await flushPromises();
-    });
-    await vi.waitFor(() => expect(phoneUploadSessions.get('new-task')).toMatchObject({
-      session_id: 'new-task-resume',
-    }));
+    const dialog = await openPhoneUpload();
+    expect(api.createMobileUploadSession).toHaveBeenCalledWith('');
+    expect(dialog.querySelector('[aria-label="QR code"] svg')).not.toBeNull();
+    expect(dialog.textContent).toContain(window.location.origin + session.upload_url);
+    expect(composerDraftStore.getPhoneUploadSession('new-task')).toMatchObject(session);
+    expect(api.getMobileUploadSession).toHaveBeenCalledWith('new-task-resume');
 
     await act(async () => root.unmount());
     root = createRoot(container);
@@ -1181,11 +1174,40 @@ describe('EmptyTaskComposer', () => {
         mime_type: 'application/pdf',
       }],
     });
-    await mountComposer({ composerDraftStore });
-    await vi.waitFor(() => expect(attachmentDrafts.get('new-task')).toHaveLength(1));
+    const restored = createComposerDraftStore('7');
+    await mountComposer({ composerDraftStore: restored });
+    await vi.waitFor(() => expect(restored.getAttachmentDraft('new-task')).toHaveLength(1));
 
-    expect(attachmentDrafts.get('new-task')[0].content.payload.file_key)
+    expect(api.getMobileUploadSession).toHaveBeenNthCalledWith(2, 'new-task-resume');
+    expect(document.querySelector('[role="dialog"][aria-label="手机扫码上传"]')).toBeNull();
+    expect(restored.getAttachmentDraft('new-task')[0].content.payload.file_key)
       .toBe('new-task-resume.pdf');
+    const reopened = await openPhoneUpload();
+    expect(reopened.textContent).toContain(window.location.origin + session.upload_url);
+    expect(api.createMobileUploadSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the draft when phone upload creation fails and allows retrying from the menu', async () => {
+    const composerDraftStore = createComposerDraftStore('7');
+    api.createMobileUploadSession
+      .mockRejectedValueOnce(new Error('手机上传暂不可用'))
+      .mockResolvedValueOnce({ session_id: 'retry', upload_url: '/mobile-upload/retry' });
+    api.getMobileUploadSession.mockResolvedValue({ session_id: 'retry', files: [] });
+    await mountComposer({ composerDraftStore });
+    await typeInto(container.querySelector('textarea'), '保留这份草稿');
+
+    const dialog = await openPhoneUpload();
+    expect(dialog.textContent).toContain('手机上传暂不可用');
+    expect(composerDraftStore.getPhoneUploadSession('new-task')).toBeNull();
+    expect(api.getMobileUploadSession).not.toHaveBeenCalled();
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    expect(dialog.isConnected).toBe(false);
+
+    const retried = await openPhoneUpload();
+    expect(retried.textContent).not.toContain('手机上传暂不可用');
+    expect(retried.querySelector('[aria-label="QR code"] svg')).not.toBeNull();
+    expect(api.getMobileUploadSession).toHaveBeenCalledWith('retry');
+    expect(composerDraftStore.getInputDraft('new-task')).toBe('保留这份草稿');
   });
 
   it('shows voice input on the new task composer and inserts the final transcript', async () => {
@@ -1964,10 +1986,10 @@ describe('EmptyTaskComposer', () => {
       type: 'image',
       mime_type: 'image/jpeg',
     };
+    const composerDraftStore = createComposerDraftStore('7');
     api.createMobileUploadSession.mockResolvedValueOnce({
       session_id: 'draft-upload',
       upload_url: '/mobile-upload/draft-upload',
-      api_upload_url: '/api/mobile-upload/sessions/draft-upload/files',
     });
     api.getMobileUploadSession
       .mockResolvedValueOnce({ session_id: 'draft-upload', files: [] })
@@ -1987,17 +2009,11 @@ describe('EmptyTaskComposer', () => {
       return resolvedTopic;
     });
     const onActivateTopic = vi.fn();
-    await mountComposer({ onResolveAgentTopic, onActivateTopic });
+    await mountComposer({ composerDraftStore, onResolveAgentTopic, onActivateTopic });
 
-    await act(async () => {
-      Simulate.click(container.querySelector('button.v3-composer-plus'));
-    });
-    await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="手机扫码上传"]'));
-      await flushPromises();
-    });
-
-    expect(api.createMobileUploadSession).toHaveBeenCalledWith('');
+    const dialog = await openPhoneUpload();
+    await act(async () => { dialog.querySelector('button[aria-label="关闭手机上传"]').click(); });
+    expect(dialog.isConnected).toBe(false);
     expect(api.getMobileUploadSession).toHaveBeenCalledWith('draft-upload');
 
     const textarea = container.querySelector('textarea.v3-composer-input');
@@ -2005,6 +2021,7 @@ describe('EmptyTaskComposer', () => {
     await pressEnter(textarea);
 
     expect(api.getMobileUploadSession).toHaveBeenCalledTimes(2);
+    expect(composerDraftStore.getPhoneUploadSession('new-task')).toBeNull();
     expect(onResolveAgentTopic).toHaveBeenCalledTimes(1);
     expect(api.sendMessage).toHaveBeenCalledWith(
       'p2p_1_21',

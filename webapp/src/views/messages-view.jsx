@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { openWithoutSavedAccounts } from '../utils/account-sessions';
-import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Image, ImageDown, LoaderCircle, Pencil, Smartphone, Trash2, Users } from 'lucide-react';
-import { Download, FileText, RefreshCw, X } from '../widgets/desktop-icons';
+import { ArrowLeft, Bookmark, BookOpen, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, ImageDown, LoaderCircle, Pencil, Trash2, Users } from 'lucide-react';
+import { Download, RefreshCw, X } from '../widgets/desktop-icons';
 import { api, resolveMediaURL, wsSendMessage, wsSendTaskControl, wsSendTyping, wsSendRead, wsSendArtifactResultReceipt, onWSMessage, updateTopicSeq, isWSConnected } from '../api';
 import t from '../i18n';
 import ChatMessage, { createCloudArtifactPreviewFile, downloadableMediaURL, FilePreviewPanel, FileVersionAction, hasWorkingSources, workingWikiInjections } from '../widgets/chat-message';
@@ -15,9 +15,9 @@ import Avatar from '../widgets/avatar';
 import CloudArtifactsPanel from '../widgets/cloud-artifacts-panel';
 import WikiMemoryPanel from '../widgets/wiki-memory-panel';
 import { isCloudWorkerPending } from '../cloud-worker-pending';
-import QRCode from '../widgets/qr-code';
 import { attachmentFromContentBlock, attachmentIdentity, clearChatAttachmentDrag, hasChatAttachmentDrag, readChatAttachmentDrag } from '../chat-attachment-drag';
-import ChatComposer from '../widgets/chat-composer';
+import ChatComposer, { ComposerAttachmentMenu } from '../widgets/chat-composer';
+import PhoneUploadDialog from '../widgets/phone-upload-dialog';
 import WorkbenchAttachmentButton from '../widgets/workbench-attachment-button';
 import AnnotationDraftCards from '../widgets/annotation-draft-cards';
 import PreviewComposerToolbar from '../widgets/preview-composer-toolbar';
@@ -28,7 +28,6 @@ import { canForkConversation, forkAnchorMessageId, forkComposerNotice, forkMidTu
 import PublicationRepairPanel from '../widgets/skillhub-publication-repair-panel';
 import { useConversationFork } from '../utils/use-conversation-fork';
 import CommandPalette, { commandMatchesDraft } from '../widgets/command-palette';
-import { SavedPromptButton, useSavedPrompts } from '../widgets/saved-prompts';
 import PwaDownloadLink from '../widgets/pwa-download-link';
 import {
   OFFICE_SAVE_NOTICE,
@@ -109,7 +108,7 @@ import { screenshotFile } from '../utils/gateway-annotation-screenshots';
 import { useSidebarAnnotationDrafts } from './use-sidebar-annotation-drafts';
 import { useShowThinkingPreference } from '../utils/show-thinking-preference';
 import { CONVERSATION_ACTIVITY_TIMEOUT, EXECUTION_LABELS, isConversationProcessMessage, isLiquidLight, mergeConversationTaskStatus, useLiquidConversation } from '../utils/liquid-conversation';
-import { IMAGE_UPLOAD_ACCEPT, MAX_ATTACHMENT_SIZE, MAX_ATTACHMENT_SIZE_MB, formatUploadErrorMessage, inferAttachmentType, validateImageUpload } from '../utils/upload-rules';
+import { MAX_ATTACHMENT_SIZE, MAX_ATTACHMENT_SIZE_MB, formatUploadErrorMessage, inferAttachmentType, validateImageUpload } from '../utils/upload-rules';
 import { describeResourceLoadError, REQUEST_ERROR_CODE } from '../utils/request-error';
 import {
   artifactContextRefFromSnapshot,
@@ -517,13 +516,6 @@ function loadPreviewWidth() {
 
 function savePreviewWidth(width) {
   writeStorageValue(PREVIEW_WIDTH_STORAGE_KEY, String(Math.round(width)));
-}
-
-function resolvePhoneUploadLink(uploadUrl) {
-  if (!uploadUrl) return '';
-  if (/^https?:\/\//i.test(uploadUrl)) return uploadUrl;
-  const normalizedPath = uploadUrl.startsWith('/') ? uploadUrl : `/${uploadUrl}`;
-  return `${window.location.origin}${normalizedPath}`;
 }
 
 function imageGalleryItemId(message, blockIndex, payload) {
@@ -1267,7 +1259,6 @@ export default function MessagesView({
   const [mentionFilter, setMentionFilter] = useState('');
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
-  const savedPrompts = useSavedPrompts(user.uid);
   const [commandActiveIndex, setCommandActiveIndex] = useState(0);
   const [replyTo, setReplyTo] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
@@ -1469,7 +1460,9 @@ export default function MessagesView({
   const [verifiedArtifactRefresh, setVerifiedArtifactRefresh] = useState(null);
   const [previewWidth, setPreviewWidth] = useState(() => loadPreviewWidth());
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
-  const [historyHasNewer, setHistoryHasNewer] = useState(false);
+  const [newerHistoryCursor, setNewerHistoryCursor] = useState(0);
+  const historyHasNewer = newerHistoryCursor > 0;
+  const [newerHistoryNotice, setNewerHistoryNotice] = useState('');
   const [historySourceNotice, setHistorySourceNotice] = useState('');
   const historyAroundRef = useRef(0);
   const [historyLoaded, setHistoryLoaded] = useState(false);
@@ -1740,8 +1733,6 @@ export default function MessagesView({
   const pendingOlderHistoryAnchorRef = useRef(null);
   const stickToBottomRef = useRef(true);
   const lastTimelineScrollTopRef = useRef(0);
-  const fileInputRef = useRef(null);
-  const imageInputRef = useRef(null);
   const textareaRef = useRef(null);
   const mentionRangeRef = useRef(null);
   const dragDepthRef = useRef(0);
@@ -1761,6 +1752,8 @@ export default function MessagesView({
   const historyLoadingRef = useRef(false);
   const historyAbortControllerRef = useRef(null);
   const olderHistoryAbortControllerRef = useRef(null);
+  const newerHistoryAbortControllerRef = useRef(null);
+  const newerAutoFillCountRef = useRef(0);
   const galleryAbortControllerRef = useRef(null);
   const galleryCursorRef = useRef({ offset: 0, beforeId: 0, hasMore: false });
   const autoHistoryPageCountRef = useRef(0);
@@ -3950,6 +3943,7 @@ export default function MessagesView({
       }
       historyAbortControllerRef.current?.abort();
       olderHistoryAbortControllerRef.current?.abort();
+      newerHistoryAbortControllerRef.current?.abort();
       galleryAbortControllerRef.current?.abort();
       questionIndexAbortControllerRef.current?.abort();
       questionJumpAbortControllerRef.current?.abort();
@@ -4639,6 +4633,10 @@ export default function MessagesView({
     const requestID = ++historyRequestRef.current;
     historyAbortControllerRef.current?.abort();
     olderHistoryAbortControllerRef.current?.abort();
+    newerHistoryAbortControllerRef.current?.abort();
+    newerHistoryAbortControllerRef.current = null;
+    newerAutoFillCountRef.current = 0;
+    setNewerHistoryNotice('');
     const controller = new AbortController();
     historyAbortControllerRef.current = controller;
     olderHistoryAbortControllerRef.current = null;
@@ -4654,7 +4652,7 @@ export default function MessagesView({
     // The visible window is still anchored until the latest request succeeds.
     if (!toLatest) {
       historyAroundRef.current = 0;
-      setHistoryHasNewer(false);
+      setNewerHistoryCursor(0);
     }
     setOlderHistoryError('');
     loadingOlderRef.current = false;
@@ -4685,7 +4683,6 @@ export default function MessagesView({
       if (activeTopicRef.current !== targetTopic || historyRequestRef.current !== requestID) return;
       const sourceMissing = Boolean(aroundId && !anchorId);
       historyAroundRef.current = anchorId;
-      setHistoryHasNewer(Boolean(workbenchSource && anchorId && res.has_newer === true));
       if (sourceMissing) setHistorySourceNotice('原消息已无法定位，已显示最新聊天记录。');
       if (sourceMissing || toLatest) {
         stickToBottomRef.current = true;
@@ -4705,6 +4702,11 @@ export default function MessagesView({
         (latestID, message) => Math.max(latestID, historyMessageID(message)),
         0,
       );
+      // Track the REST window separately from live replies. Its bottom may
+      // still be in the middle of a turn when restoring a reading position.
+      const hasNewer = anchorId > 0 && res.has_newer === true;
+      setNewerHistoryCursor(hasNewer ? newestHistoryID || anchorId : 0);
+      if (hasNewer) stickToBottomRef.current = false;
       if (!anchorId && newestHistoryID > 0) updateTopicSeq(targetTopic, newestHistoryID);
       const replaceWindow = Boolean(aroundId || toLatest);
       const reachesLatest = !anchorId || res.has_newer === false;
@@ -4777,6 +4779,78 @@ export default function MessagesView({
       void loadHistory(topic, failed.aroundId, failed.options);
     } else void loadHistory(topic);
   };
+
+  const loadNewerHistory = useCallback(async () => {
+    if (!newerHistoryCursor || historyLoadingRef.current || newerHistoryAbortControllerRef.current) return;
+    const controller = new AbortController();
+    newerHistoryAbortControllerRef.current = controller;
+    const requestID = historyRequestRef.current;
+    const currentRequest = () => !controller.signal.aborted
+      && activeTopicRef.current === topic && historyRequestRef.current === requestID;
+    setNewerHistoryNotice('');
+    try {
+      // An around_id page puts half its rows after the anchor. Keep the
+      // existing DOM and prepend cursor, appending only that newer half.
+      const res = await api.getMessages(topic, PAGE_SIZE * 2, 0, false, 0, {
+        aroundId: newerHistoryCursor, signal: controller.signal, timeoutMs: HISTORY_REQUEST_TIMEOUT_MS,
+      });
+      if (!currentRequest()) return;
+      const rows = (res.messages || []).filter(row => historyMessageID(row) > newerHistoryCursor);
+      const nextID = rows.reduce((id, row) => Math.max(id, historyMessageID(row)), newerHistoryCursor);
+      if (res.has_newer !== false && !rows.length) {
+        setNewerHistoryNotice('后续消息未加载。');
+        return;
+      }
+      const { visibleMessages } = normalizeHistoryMessages(rows);
+      const reachedLatest = res.has_newer === false;
+      const cached = reachedLatest ? historyCacheRef.current.get(historyCacheKey(user.uid, topic)) : null;
+      const live = cached?.messages.filter(row => row._liveDelivery && historyMessageID(row) > nextID) || [];
+      const streams = new Set(visibleMessages.map(getStreamId).filter(Boolean));
+      const delivered = new Set(visibleMessages.map(row => row.client_msg_id || row.metadata?.client_msg_id).filter(Boolean));
+      setMessages(current => mergeMessages([...visibleMessages, ...live], current.filter(row =>
+        !(row._streaming && streams.has(getStreamId(row))) && !(row._pending && delivered.has(row.client_msg_id))
+      )));
+      historyOffsetRef.current += rows.length;
+      setNewerHistoryCursor(reachedLatest ? 0 : nextID);
+      if (reachedLatest) {
+        historyAroundRef.current = 0;
+        updateTopicSeq(topic, nextID);
+      }
+    } catch {
+      if (currentRequest()) setNewerHistoryNotice('后续消息加载失败。');
+    } finally {
+      if (newerHistoryAbortControllerRef.current === controller) newerHistoryAbortControllerRef.current = null;
+    }
+  }, [newerHistoryCursor, topic, user.uid]);
+
+  // A collapsed last page can leave the reader at the real end without
+  // another scroll event. Only then resume following incoming replies.
+  useLayoutEffect(() => {
+    if (!historyHasNewer && !historyLoadingRef.current && isTimelineAtBottom(timelineRef.current)) {
+      stickToBottomRef.current = true;
+    }
+  }, [historyHasNewer]);
+
+  // Tool calls often collapse to one row. A short page may never produce a
+  // scroll event, so keep filling until the reader has room to scroll.
+  useEffect(() => {
+    if (!historyHasNewer || !historyLoaded || refreshingHistory || newerHistoryNotice || historyError
+      || (previewExpanded && !previewContextOpen) || conversationShareMode) return;
+    const timeline = timelineRef.current;
+    if (!timeline?.clientHeight) return;
+    if (timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop > HISTORY_AUTO_LOAD_THRESHOLD) {
+      newerAutoFillCountRef.current = 0;
+      return;
+    }
+    if (newerHistoryAbortControllerRef.current) return;
+    if (newerAutoFillCountRef.current >= HISTORY_AUTO_FILL_MAX_PAGES) {
+      setNewerHistoryNotice('后续消息较多。');
+      return;
+    }
+    newerAutoFillCountRef.current += 1;
+    void loadNewerHistory();
+  }, [historyHasNewer, historyLoaded, refreshingHistory, newerHistoryNotice, historyError,
+    previewExpanded, previewContextOpen, conversationShareMode, loadNewerHistory]);
 
   const loadOlderHistory = useCallback(async ({ automatic = false } = {}) => {
     if (historyLoadingRef.current || loadingOlderRef.current || !hasMoreHistoryRef.current) return;
@@ -6253,7 +6327,7 @@ export default function MessagesView({
 
   const selectCommand = (command) => {
     if (!command?.name) return;
-    const text = command.text || command.name;
+    const text = command.name;
     setInput(text);
     updateComposerDraft(topic, text);
     updateStructuredMentionDraft(topic, []);
@@ -6322,7 +6396,7 @@ export default function MessagesView({
       }
       if (e.key === 'Enter' && !e.shiftKey) {
         const selected = commandOptions[Math.min(commandActiveIndex, commandOptions.length - 1)];
-        if (selected.text || selected.name !== input.trim()) {
+        if (selected.name !== input.trim()) {
           e.preventDefault();
           selectCommand(selected);
           return;
@@ -6354,7 +6428,7 @@ export default function MessagesView({
     setInput(val);
     updateComposerDraft(topic, val);
     updateStructuredMentionDraft(topic, nextStructuredMentions);
-    const nextCommandDraft = commandMatchesDraft(val, savedPrompts.rows);
+    const nextCommandDraft = commandMatchesDraft(val);
     setShowCommandPalette(Boolean(nextCommandDraft?.commands.length));
     setCommandActiveIndex(0);
     // Detect @mention trigger
@@ -6529,7 +6603,7 @@ export default function MessagesView({
     }
   };
 
-  const uploadAttachmentFiles = async (files, requestedType, expectedRevision, retrying = false) => {
+  const uploadAttachmentFiles = async (files, expectedRevision, retrying = false) => {
     const fileList = Array.from(files || []).filter(Boolean);
     if (fileList.length === 0 || sendingTopics.current.has(topic) || readRecovery().upload
       || activeTopicRef.current !== topic) return;
@@ -6551,7 +6625,7 @@ export default function MessagesView({
     try {
       for (const entry of batch) {
         const file = retrying ? entry.file : entry;
-        const type = retrying ? entry.requestedType : requestedType;
+        const type = retrying ? entry.requestedType : undefined;
         const uploaded = await uploadAttachmentFile(file, type, uploadTopic, uploadRevision,
           (reason, retryable) => failures.push({
             name: file.name || '附件', reason, requestedType: type, file: retryable ? file : null,
@@ -6577,24 +6651,10 @@ export default function MessagesView({
     }
   };
 
-  const handleFileUpload = async (e, type) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (!files || files.length === 0) return;
-    await uploadAttachmentFiles(files, type);
-  };
-
-  const openAttachmentPicker = (inputRef) => {
-    if (isUploadingAttachment || sendingTopics.current.has(topic)) return;
-    setAttachmentStatus(null);
-    if (inputRef.current) {
-      inputRef.current.value = '';
-      inputRef.current.click();
-    }
-  };
-
   const openPhoneUploadDialog = async () => {
     if (!topic || phoneUploadDialogOpen || sendingTopics.current.has(topic)) return;
+    setAttachmentMenuOpen(false);
+    setShowCommandPalette(false);
     const sessionTopic = topic;
     setPhoneUploadDialogOpen(true);
     setPhoneUploadError('');
@@ -6632,13 +6692,6 @@ export default function MessagesView({
     }
   };
 
-  const closePhoneUploadDialog = () => {
-    setPhoneUploadDialogOpen(false);
-    setPhoneUploadError('');
-  };
-
-  const phoneUploadLink = resolvePhoneUploadLink(phoneUploadSession?.upload_url);
-
   useEffect(() => {
     if (!phoneUploadSession?.session_id) return undefined;
     if (phoneUploadTopicRef.current !== topic) return undefined;
@@ -6646,15 +6699,6 @@ export default function MessagesView({
     const timer = setInterval(() => syncPhoneUploads(), 2000);
     return () => clearInterval(timer);
   }, [phoneUploadSession?.session_id, syncPhoneUploads, topic]);
-
-  useEffect(() => {
-    if (!phoneUploadDialogOpen) return undefined;
-    const handleEscape = (event) => {
-      if (event.key === 'Escape') closePhoneUploadDialog();
-    };
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [phoneUploadDialogOpen]);
 
   const hasSupportedAttachmentDrag = (dataTransfer) => (
     hasFileDrag(dataTransfer) || hasChatAttachmentDrag(dataTransfer)
@@ -6730,7 +6774,7 @@ export default function MessagesView({
       return;
     }
 
-    await uploadAttachmentFiles(files, undefined, dropRevision);
+    await uploadAttachmentFiles(files, dropRevision);
   };
 
   const handlePaste = async (e) => {
@@ -6880,7 +6924,7 @@ export default function MessagesView({
       return searchable.includes(mentionFilter);
     }),
   ];
-  const commandDraft = commandMatchesDraft(input, savedPrompts.rows);
+  const commandDraft = commandMatchesDraft(input);
   const commandOptions = commandDraft?.commands || [];
   const commandPaletteVisible = showCommandPalette
     && !showMentionPicker
@@ -8420,8 +8464,13 @@ export default function MessagesView({
     lastTimelineScrollTopRef.current = currentScrollTop;
     if (movedUp && !isTimelineAtBottom(el)) {
       stickToBottomRef.current = false;
-    } else if (isTimelineAtBottom(el)) {
+    } else if (isTimelineAtBottom(el) && !historyHasNewer) {
       stickToBottomRef.current = true;
+    }
+    if (historyHasNewer && !newerHistoryNotice && !conversationShareMode && currentScrollTop > previousScrollTop
+      && el.scrollHeight - currentScrollTop - el.clientHeight <= HISTORY_AUTO_LOAD_THRESHOLD) {
+      newerAutoFillCountRef.current = 0;
+      void loadNewerHistory();
     }
     if (scrollPositionChanged) readingSnapshot.current = null;
     if (scrollPositionChanged
@@ -8842,7 +8891,7 @@ export default function MessagesView({
       if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented
         || gatewayAnnotationCapture || gatewayAnnotationMode !== 'off'
         || phoneUploadDialogOpen || previewImageId || conversationSharePreviewOpen) return;
-      if (event.target instanceof Element && event.target.closest('.cloud-artifact-confirm, .cc-workbench-picker, .cc-version-dialog, .cc-saved-prompts')) return;
+      if (event.target instanceof Element && event.target.closest('.cloud-artifact-confirm, .cc-workbench-picker, .cc-version-dialog')) return;
       if (chatColumnRef.current?.parentElement?.querySelector(
         '.file-annotation-editor:not([data-mode="off"]), .cloud-artifacts-overflow[open]',
       )) return;
@@ -9102,12 +9151,13 @@ export default function MessagesView({
                   mentionDisplayNames={mentionDisplayNames}
                   workingOnly
                   workingComplete={group.workingComplete}
+                  replyArriving={group.keepsReplyIdentity && !group.workingComplete && processState === 'running'}
                   replyStreaming={liquidConversation && group.conversationStreaming}
                   memoryBranchActive={processState === 'running' && !group.conversationStreaming}
                   onWikiInjection={wikiMemoryEnabled && botUid > 0 ? timelineGroupAction('wiki', group.renderKey) : undefined}
                   activeInjection={injectionOpen ? wikiInjection.selected : undefined}
-                  executionState={liquidConversation ? processState : undefined}
-                  executionNote={liquidConversation && conversationTaskForGroup(group)?.state === 'failed'
+                  executionState={liquidConversation || !['idle', 'running', 'replied'].includes(processState) ? processState : undefined}
+                  executionNote={processState === 'failed' && conversationTaskForGroup(group)?.state === 'failed'
                     ? String(conversationTaskForGroup(group).error || conversationTaskForGroup(group).summary || '') : undefined}
                   showThinking={showThinking}
                   isConsecutive={group.isConsecutive}
@@ -9228,6 +9278,15 @@ export default function MessagesView({
           );
         })}
         </TableReadingContext.Provider>
+          {historyHasNewer && newerHistoryNotice && !conversationShareMode && (
+            <div className="v3-history-state is-compact" role="status">
+              <span>{newerHistoryNotice}</span>
+              <button type="button" className="v3-history-retry" onClick={() => {
+                newerAutoFillCountRef.current = 0;
+                void loadNewerHistory();
+              }}>继续加载</button>
+            </div>
+          )}
           {runtimePlan && !hasPersistedRuntimePlan && <RuntimePlanCard plan={runtimePlan} />}
           {conversationNotice && (
             <div className="cc-conversation-notice" role="status">{conversationNotice}</div>
@@ -9385,14 +9444,19 @@ export default function MessagesView({
               : undefined,
         }}
         attachmentOpen={attachmentMenuOpen}
-        attachmentDisabled={Boolean(fileDrafts) || conversationFork.blocked || isUploadingAttachment || isSendingMessage}
+        attachmentDisabled={Boolean(fileDrafts) || composerBlocked}
         onAttachmentToggle={() => {
           setAttachmentMenuOpen((open) => !open);
         }}
         attachmentMenu={(
-          <div className={`v3-attachment-menu${attachmentMenuOpen ? ' is-open' : ''}`} aria-hidden={!attachmentMenuOpen}>
-            <button type="button" onClick={() => { setAttachmentMenuOpen(false); openAttachmentPicker(imageInputRef); }}><Image size={16} /><span>上传图片</span></button>
-            <button type="button" onClick={() => { setAttachmentMenuOpen(false); openAttachmentPicker(fileInputRef); }}><FileText size={16} /><span>上传文件</span></button>
+          <ComposerAttachmentMenu
+            open={attachmentMenuOpen}
+            disabled={Boolean(fileDrafts) || composerBlocked}
+            onBrowse={() => { setAttachmentMenuOpen(false); setAttachmentStatus(null); setShowCommandPalette(false); }}
+            onFiles={uploadAttachmentFiles}
+            onPhoneUpload={openPhoneUploadDialog}
+            onMention={isGroup ? () => { setAttachmentMenuOpen(false); openMentionPicker(); } : undefined}
+          >
             {!fileDrafts && !composerBlocked && <WorkbenchAttachmentButton
               key={JSON.stringify(['workbench', user.uid, topic])}
               userId={user.uid} draftKey={topic} draftStore={composerDraftStoreRef.current}
@@ -9405,13 +9469,7 @@ export default function MessagesView({
                 return true;
               }}
             />}
-            <button type="button" aria-label="手机扫码上传" data-tooltip="手机扫码上传" onClick={() => { setAttachmentMenuOpen(false); openPhoneUploadDialog(); }}><Smartphone size={16} /><span>手机扫码上传</span></button>
-            {!fileDrafts && !composerBlocked && <SavedPromptButton key={JSON.stringify([user.uid, topic])}
-              prompts={savedPrompts} draft={input} returnFocusRef={textareaRef}
-              onOpen={() => { setAttachmentMenuOpen(false); setShowCommandPalette(false); }}
-              onInsert={value => handleInputChange({ target: { value, selectionStart: value.length } })} />}
-            {isGroup && <button type="button" aria-label="@机器人" onClick={() => { setAttachmentMenuOpen(false); openMentionPicker(); }}><span className="v3-at-sign">@</span><span>提及机器人</span></button>}
-          </div>
+          </ComposerAttachmentMenu>
         )}
         onSend={handleComposerSend}
         sendLabel={!fileDrafts && canQueueComposerDraft ? '排队发送' : undefined}
@@ -9483,10 +9541,8 @@ export default function MessagesView({
               <div className="v3-gateway-annotation-notice" role="status">
                 {fileDrafts.sending ? fileDrafts.progress : fileDrafts.retryPrefix
                   ? '上次发送结果未确认。请先重试，新增批注会保留。'
-                  : fileDrafts === fileAnnotationDraftSummary && fileDrafts.entries.length > 1
+                  : fileDrafts.entries.length > 1
                   ? `${fileDrafts.entries.length} 条批注将合并为一条消息发送，可在下方补充共同要求。`
-                  : fileDrafts.supplement?.trim()
-                  ? `补充说明会附在每条批注中（共 ${fileDrafts.entries.length} 条）`
                   : '本次仅发送批注，可在下方补充共同要求。'}
                 {(input || replyTo || pendingAttachments.length > 0) && '原聊天草稿已保留。'}
               </div>
@@ -9631,7 +9687,7 @@ export default function MessagesView({
               <div className="v3-live-input-status" role="status">停止只影响当前工作，排队的消息会继续发送。</div>
             )}
             {activeBotWorking && !(canStopActiveBotWorking && hasQueuedMessages) && (
-              <div className="v3-live-input-status" role="status">
+              <div className={`v3-live-input-status${!workingForOtherMember && !isStopRequested && (showThinking || liquidConversation) ? ' oc-visually-hidden' : ''}`} role="status">
                 {canStopActiveBotWorking
                   ? (isStopRequested ? '已请求 CatsCo 停止当前工作。' : 'CatsCo 正在处理，可点击红色按钮停止。')
                   : (workingForOtherMember ? 'CatsCo 正在回复其他成员。' : 'CatsCo 正在处理。')}
@@ -9641,7 +9697,7 @@ export default function MessagesView({
               <ComposerRecovery
                 recovery={recovery}
                 attachmentCount={pendingAttachments.length}
-                onRetryFiles={files => uploadAttachmentFiles(files, undefined, undefined, true)}
+                onRetryFiles={files => uploadAttachmentFiles(files, undefined, true)}
                 onRemoveFiles={() => recoveryStore.updateRecovery(topic, { failedFiles: [] })}
                 onRetrySend={!retryingDraft || composerSendDisabled ? null : handleComposerSend}
                 onDismiss={() => recoveryStore.updateRecovery(topic, { retry: { ...recovery.retry, message: '' } })}
@@ -9667,42 +9723,13 @@ export default function MessagesView({
         )}
         modelInfo={modelInfo}
       />
-      <input ref={imageInputRef} type="file" accept={IMAGE_UPLOAD_ACCEPT} multiple style={{ display: 'none' }} onChange={(e) => handleFileUpload(e, 'image')} />
-      <input ref={fileInputRef} type="file" multiple style={{ display: 'none' }} onChange={(e) => handleFileUpload(e, 'file')} />
       {phoneUploadDialogOpen && (
-        <div
-          className="v3-phone-upload-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="手机扫码上传"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) closePhoneUploadDialog();
-          }}
-        >
-          <div className="v3-phone-upload-modal">
-            <div className="v3-phone-upload-header">
-              <div>
-                <div className="v3-phone-upload-title">手机扫码上传</div>
-                <div className="v3-phone-upload-subtitle">用手机打开后可多选图片或文件上传到当前会话。</div>
-              </div>
-              <button className="v3-tool" type="button" aria-label="关闭手机上传" onClick={closePhoneUploadDialog}>
-                <X size={16} strokeWidth={2} />
-              </button>
-            </div>
-            <div className="v3-phone-upload-body">
-              {phoneUploadError ? (
-                <div className="v3-phone-upload-error">{phoneUploadError}</div>
-              ) : phoneUploadLink ? (
-                <>
-                  <QRCode value={phoneUploadLink} size={180} />
-                  <div className="v3-phone-upload-link">{phoneUploadLink}</div>
-                </>
-              ) : (
-                <div className="v3-phone-upload-loading">正在创建上传入口...</div>
-              )}
-            </div>
-          </div>
-        </div>
+        <PhoneUploadDialog
+          session={phoneUploadSession}
+          error={phoneUploadError}
+          subtitle="用手机打开后可多选图片或文件上传到当前会话。"
+          onClose={() => setPhoneUploadDialogOpen(false)}
+        />
       )}
       </div>
         {artifactPanelRenderOrder.map((panelTopic) => {

@@ -566,7 +566,7 @@ export default function FileAnnotationEditor({
         annotations: queue.map(({ id, kind, body, target }) => ({ id, kind, body, target })),
         ...(note ? { supplement: note } : {}),
       });
-      if (!fileAnnotations) throw new Error('这批批注内容过长或定位无效，请缩短评论或减少批注后重试。');
+      if (!fileAnnotations) throw new Error('这批批注内容过长或定位无效。批注和定位信息合计不能超过 16 KiB，请缩短评论或检查选区。');
       const images = [];
       for (const [index, draft] of queue.entries()) {
         assertCurrent();

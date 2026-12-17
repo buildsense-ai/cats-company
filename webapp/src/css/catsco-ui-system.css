@@ -4352,12 +4352,12 @@ html[data-theme="liquid"] .oc-auth-btn {
   white-space: nowrap;
 }
 
-/* Keep the execution record and its grouped reply visually connected. */
-.oc-working-group .v3-message.is-peer .v3-message-bubble {
+/* Tighten the gap only after the first-line placeholder gives way to the reply. */
+.oc-working-group .v3-message.is-peer .v3-message-bubble:where(:not(:has(> .cc-reply-layout-spacer))) {
   padding-block-end: 3px;
 }
 
-.oc-working-group:has(.cc-chat-activity:not(:empty)) .v3-message.is-peer .v3-working-process {
+.oc-working-group:has(.cc-chat-activity:not(:empty)):not(:has(.cc-reply-layout-spacer)) .v3-message.is-peer .v3-working-process {
   margin-block-end: 2px;
 }
 
@@ -13417,6 +13417,11 @@ html[data-theme="liquid"] .v3-message.is-self:is(.has-file-only, .has-image-layo
 
 .v3-message.has-image-layout .v3-message-content {
   gap: 8px;
+}
+
+/* Image-only messages and grouped deliverables already space items with gap. */
+.v3-message:not(.has-image-layout) .v3-message-content > * + :is(.v3-attachment-card, .oc-rich-image-attachment) {
+  margin-top: 8px;
 }
 
 .v3-message .v3-attachment-card.v3-artifact-card {

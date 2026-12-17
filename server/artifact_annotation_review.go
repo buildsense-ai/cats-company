@@ -233,10 +233,21 @@ func (h *ArtifactOpenBindingHandler) readAnnotationConversation(w http.ResponseW
 				blocks = append(blocks, types.ContentBlock{Type: block.Type, Text: block.Text, Payload: block.Payload})
 			}
 		}
-		result = append(result, map[string]any{
+		entry := map[string]any{
 			"id": message.ID, "from_agent": message.FromUID == agent, "content": content,
 			"msg_type": displayType, "content_blocks": blocks,
-		})
+		}
+		// Only expose the reviewer's own comment text for this application.
+		if raw, ok := message.Metadata[gatewayAnnotationsMetadataKey]; ok && message.FromUID == viewer {
+			if doc, err := normalizeGatewayAnnotations(raw); err == nil && doc != nil && doc.AgentUID == agent && doc.AppID == app && len(doc.Annotations) > 1 {
+				comments := make([]string, 0, len(doc.Annotations))
+				for _, note := range doc.Annotations {
+					comments = append(comments, note.Body)
+				}
+				entry["annotation_comments"] = comments
+			}
+		}
+		result = append(result, entry)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": result})
 }

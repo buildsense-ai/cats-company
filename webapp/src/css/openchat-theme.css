@@ -1647,7 +1647,7 @@ body {
   min-width: 0;
 }
 
-.v3-app-annotation-previews .v3-file-annotation-evidence-button {
+.v3-app-annotation-previews li > .v3-file-annotation-evidence-item > button {
   display: block;
   width: 100%;
   aspect-ratio: 3 / 2;
@@ -1656,7 +1656,7 @@ body {
   background: var(--cc-panel);
 }
 
-.v3-app-annotation-previews .v3-file-annotation-evidence-button > img {
+.v3-app-annotation-previews li > .v3-file-annotation-evidence-item > button > img {
   display: block;
   width: 100%;
   height: 100%;
@@ -1665,11 +1665,11 @@ body {
   border-radius: 0;
 }
 
-.v3-app-annotation-previews .v3-file-annotation-evidence-button > img + span {
+.v3-app-annotation-previews li > .v3-file-annotation-evidence-item > button > img + span {
   display: none;
 }
 
-.v3-app-annotation-previews .v3-file-annotation-evidence-button:hover {
+.v3-app-annotation-previews li > .v3-file-annotation-evidence-item > button:hover {
   border-color: var(--v3-text-muted);
 }
 
@@ -1696,51 +1696,6 @@ body {
 
 .v3-app-annotation-previews[data-expanded="true"] li:first-child { padding-top: 0; }
 .v3-app-annotation-previews[data-expanded="true"] li + li { border-top: 1px solid var(--v3-border); }
-
-/* File annotation cards share the selection list styles below. */
-.v3-gateway-annotation-card {
-  margin: 0 0 8px;
-  border: 1px solid var(--v3-border);
-  border-radius: var(--v3-radius);
-  padding: 8px 10px;
-  background: color-mix(in srgb, var(--cc-accent) 6%, transparent);
-  font-size: 13px;
-}
-
-.v3-gateway-annotation-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.v3-gateway-annotation-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--v3-text-main);
-  font-weight: 600;
-  font-size: 12px;
-}
-
-.v3-gateway-annotation-toggle {
-  margin-left: auto;
-  border: 0;
-  background: transparent;
-  color: var(--v3-text-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.v3-gateway-annotation-toggle:focus-visible {
-  outline: 2px solid var(--v3-primary);
-  outline-offset: 2px;
-}
 
 .v3-gateway-annotation-list {
   margin: 0;

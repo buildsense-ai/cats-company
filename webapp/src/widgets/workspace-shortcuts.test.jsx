@@ -4,9 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { recentApps, rememberApp } from '../utils/recent-apps';
 import { RunningTasks, RecentAppTrigger } from './sidebar-access';
 import { quickActions, useTaskJourney } from './task-journey';
-import { useSavedPrompts, readPrompts } from './saved-prompts';
 import { restoreAttachment } from './file-version-sources';
-import { commandMatchesDraft } from './command-palette';
 
 let container;
 let root;
@@ -61,7 +59,7 @@ it('retains the main click while supporting keyboard access and Escape in recent
 const entry = (id, state, expires) => ({ chat: { id, name: '任务' + id }, status: { state }, expires });
 it('pulses only the executing count and keeps the open progress list accessible when work ends', () => {
   render(<RunningTasks items={[entry(1, 'running'), entry(2, 'waiting'), entry(3, 'running')]} />);
-  const trigger = button('执行中 2，等待中 1');
+  const trigger = button('任务进度，执行中 2，等待中 1');
   expect(trigger.textContent).toBe('执行中2');
   expect(trigger.querySelector('svg')).toBeNull();
   expect(trigger.querySelector('.cc-live-task-count').dataset.state).toBe('running');
@@ -81,7 +79,7 @@ it('pulses only the executing count and keeps the open progress list accessible 
 it('retains the target under the pointer when it finishes and appends new work', () => {
   const select = vi.fn();
   render(<RunningTasks items={[entry(1, 'running'), entry(2, 'waiting')]} onSelect={select} />);
-  click(button('执行中 1，等待中 1'));
+  click(button('任务进度，执行中 1，等待中 1'));
   render(<RunningTasks items={[entry(3, 'running'), entry(2, 'waiting'), entry(1, 'completed')]} onSelect={select} />);
   const rows = button('任务进度').querySelectorAll('button');
   expect([...rows].map(r => r.textContent)).toEqual(['任务1已完成', '任务2等待中', '任务3执行中']);
@@ -93,7 +91,7 @@ it('retains the target under the pointer when it finishes and appends new work',
 it('removes the last expired task without requiring another websocket message', () => {
   vi.useFakeTimers();
   render(<RunningTasks items={[entry(1, 'running', Date.now() + 600)]} />);
-  expect(button('执行中 1')).toBeTruthy();
+  expect(button('任务进度，执行中 1')).toBeTruthy();
   act(() => { vi.advanceTimersByTime(700); });
   expect(container.textContent).toBe('');
 });
@@ -129,26 +127,6 @@ it('uses group agent membership even without a running status, once per assistan
   list.find(item => item.label === '助手').run();
   expect(index.handleSelectAgent).toHaveBeenCalledWith(agent);
   expect(quickActions({ uid: 2, index }).every(item => item.group === '快捷操作')).toBe(true);
-});
-
-it('creates, updates and deletes local prompts without replacing built-in commands', () => {
-  let saved;
-  function Prompts({ uid }) {
-    saved = useSavedPrompts(uid);
-    return null;
-  }
-  render(<Prompts uid={1} />);
-  const row = { id: 'test', label: 'clear', text: '整理为表格' };
-  act(() => saved.save(row));
-  expect(commandMatchesDraft('/clear', saved.rows).commands.map(c => c.name)).toEqual(['/saved-test','/clear']);
-  expect(commandMatchesDraft('/', saved.rows, false).commands).toHaveLength(1);
-  act(() => saved.save({ ...row, text: '配上图' }));
-  expect(readPrompts(1)[0].text).toBe('配上图');
-  render(<Prompts uid={2} />);
-  expect(saved.rows).toEqual([]);
-  render(<Prompts uid={1} />);
-  act(() => saved.save(row, true));
-  expect(readPrompts(1)).toEqual([]);
 });
 
 it('restores only the original loaded attachment without requesting annotation or opening external URLs', () => {

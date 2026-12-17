@@ -14,6 +14,7 @@ import inventory from './icon-preview-data.json';
 import VoiceHoldWave from './icon-preview-voice';
 import LoadingState from '../widgets/loading-state';
 import HistoryLoadingState from '../widgets/history-loading-state';
+import AgentReplyDots from '../widgets/agent-reply-dots';
 import { IdentityCat } from '../components/identity-onboarding';
 import AgentCapabilityVisualization from '../widgets/agent-capability-visualization';
 import Avatar from '../widgets/avatar';
@@ -115,7 +116,7 @@ function AnimatedIcons({paused}) {
       <MotionCard title="连接状态" description="在线 / 重连脉冲 / 离线"><div className="ip-status-row">{[['online','在线'],['reconnecting','重连'],['offline','离线']].map(([cls,label])=><span key={cls}><i className={`v3-status-dot ${cls}`}/>{label}</span>)}</div></MotionCard>
       <MotionCard title="正在输入" description="文字脉冲 · 1200ms"><span className="v3-peer-typing-label">正在输入…</span></MotionCard>
       <MotionCard title="流式输出光标" description="光标闪烁 · 1000ms"><span className="oc-streaming-cursor">▍</span></MotionCard>
-      <MotionCard title="液态浅色工作状态" description="三点依次脉冲，仅在液态浅色中使用"><div className="ip-liquid-sample" data-theme="liquid"><span className="cc-working-dots"><i/><i/><i/></span></div></MotionCard>
+      <MotionCard title="思考与执行" description="五点交替跳动，各主题共用"><AgentReplyDots /></MotionCard>
       <MotionCard title="旧版输入提示" description="源码中保留的三点样式"><div className="oc-typing-dots"><span/><span/><span/></div></MotionCard>
       <MotionCard title="语音输入" description="实际输入栏波形，使用模拟音量"><VoiceExample paused={paused}/></MotionCard>
     </div>

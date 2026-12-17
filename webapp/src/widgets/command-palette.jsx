@@ -1,4 +1,5 @@
 import React from 'react';
+import './command-palette.css';
 
 export const CHAT_COMMANDS = [
   { name: '/compact', label: '压缩上下文', description: '保存检查点并整理较早的对话' },
@@ -7,13 +8,13 @@ export const CHAT_COMMANDS = [
   { name: '/clear', label: '清空上下文', description: '清空当前会话的上下文' },
 ];
 
-export function commandMatchesDraft(value, saved = [], includeBuiltins = true) {
+export function commandMatchesDraft(value) {
   const match = /^\s*\/([^\s]*)$/u.exec(String(value || ''));
   if (!match) return null;
   const query = match[1].toLowerCase();
-  const commands = (includeBuiltins ? [...saved, ...CHAT_COMMANDS] : saved).filter((command) => (
+  const commands = CHAT_COMMANDS.filter((command) => (
     !query
-      || (!command.text && command.name.slice(1).startsWith(query))
+      || command.name.slice(1).startsWith(query)
       || command.label.toLowerCase().includes(query)
   ));
   return { query, commands };
@@ -49,7 +50,7 @@ export default function CommandPalette({ commands, activeIndex, onSelect, onHigh
           onMouseEnter={() => onHighlight?.(index)}
           onClick={event => { if (event.detail === 0) onSelect(command); }}
         >
-          <span className="oc-command-name">{command.text ? '常用指令' : command.name}</span>
+          <span className="oc-command-name">{command.name}</span>
           <span className="oc-command-copy">
             <span className="oc-command-label">{command.label}</span>
             <span className="oc-command-description">{command.description}</span>

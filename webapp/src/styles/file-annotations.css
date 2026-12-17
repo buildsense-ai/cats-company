@@ -5,11 +5,65 @@
   gap: 6px;
   margin-top: 8px;
 }
-.v3-gateway-annotation-copy > .v3-file-annotation-evidence { margin-top: 4px; }
+.v3-file-annotation { max-width: 100%; margin-bottom: 0; }
+.v3-file-annotation .v3-app-annotation-toggle {
+  max-width: 100%;
+  white-space: nowrap;
+}
+.v3-file-annotation .v3-app-annotation-toggle svg { flex: none; }
+.v3-file-annotation .v3-app-annotation-toggle span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v3-annotation-summary .v3-app-annotation-previews[data-expanded] {
+  width: 414px;
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+.v3-annotation-summary .v3-app-annotation-previews:has(li:only-child) { width: 320px; }
+.v3-annotation-summary .v3-app-annotation-previews:has(li:nth-child(2):last-child) { width: 248px; }
+.v3-annotation-summary .v3-app-annotation-previews:has(li:nth-child(3):last-child) { width: 318px; }
+.v3-annotation-summary .v3-app-annotation-previews[data-expanded="false"] li {
+  flex: 1;
+  max-width: 122px;
+}
+.v3-annotation-summary .v3-app-annotation-previews[data-expanded="true"] li:last-child { padding-bottom: 0; }
+.v3-file-annotation-text { min-width: 0; }
+.v3-file-annotation-text:only-child { grid-column: 1 / -1; }
+.v3-file-annotation-position {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+  color: var(--v3-text-muted);
+  font-size: 12px;
+}
+.v3-file-annotation-position > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v3-file-annotation-position .v3-file-annotation-evidence-button {
+  min-height: 24px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--v3-border);
+}
+.v3-file-annotation-position .v3-file-annotation-evidence-button:is(:hover, :focus-visible) {
+  color: var(--v3-text-main);
+  text-decoration-color: currentColor;
+}
 .v3-file-annotation-supplement {
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--v3-border);
+  margin-top: 8px;
+  color: var(--v3-text-main);
+  font-size: 14px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

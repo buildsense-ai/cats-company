@@ -228,7 +228,7 @@ describe('FileAnnotationEditor', () => {
     await stageRegions(3, i => i + '注'.repeat(1900));
     await act(async () => summary.onSend());
     expect(summary.entries).toHaveLength(3);
-    expect(summary.error).toContain('过长');
+    expect(summary.error).toContain('16 KiB');
     expect(api.uploadImage).not.toHaveBeenCalled();
     expect(api.sendFileAnnotations).not.toHaveBeenCalled();
   });

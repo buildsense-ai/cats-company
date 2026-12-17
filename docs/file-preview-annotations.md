@@ -40,6 +40,8 @@ One press of Send creates one message in the original conversation. The client p
 
 The document limit is 20 comments and 16 KiB of JSON. Oversized batches stay in the editor for correction. For each selection with evidence, both image blocks carry the same `payload.annotation_id` as the corresponding comment's `id`. A text-only selection has no images. The server restores comment order and places `full` before `crop` within each pair. The agent receives the comment numbers associated with each pair, including when some comments have no screenshots.
 
+In chat, the filename and selection count form one disclosure. A batch with screenshots shows up to five linked previews. Expanding the batch shows each comment with its position and any additional evidence. Images without a matching selection remain available separately.
+
 Deploy the server first. It accepts older single-comment requests without image IDs. Older servers accept only one screenshot pair.
 
 ## Target shapes
