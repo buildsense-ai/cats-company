@@ -24,6 +24,13 @@ describe('normalizeUserProfile', () => {
       .toMatchObject({ created_at: '2026-09-18T01:02:03Z' });
   });
 
+  test('preserves opt-in artifact_v2_enabled flag only when explicitly true', () => {
+    expect(normalizeUserProfile({ id: 8, username: 'cats', artifact_v2_enabled: true }))
+      .toMatchObject({ artifact_v2_enabled: true });
+    expect('artifact_v2_enabled' in normalizeUserProfile({ id: 8, username: 'cats', artifact_v2_enabled: false }))
+      .toBe(false);
+  });
+
   test('returns null when no profile is available', () => {
     expect(normalizeUserProfile(null)).toBeNull();
   });

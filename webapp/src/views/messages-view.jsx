@@ -1284,7 +1284,7 @@ export default function MessagesView({
   const [activeArtifactV2App, setActiveArtifactV2App] = useState(null);
   useEffect(() => {
     const uid = Number(user?.uid || 0);
-    if (!uid || typeof api.listArtifactV2Apps !== 'function') {
+    if (!uid || user?.artifact_v2_enabled !== true || typeof api.listArtifactV2Apps !== 'function') {
       setArtifactV2State((current) => (current.enabled ? DISABLED_ARTIFACT_V2_STATE : current));
       return undefined;
     }
@@ -1296,7 +1296,7 @@ export default function MessagesView({
     return () => {
       cancelled = true;
     };
-  }, [user?.uid]);
+  }, [user?.uid, user?.artifact_v2_enabled]);
   const gatewayAnnotationBindingRef = useRef(null);
   const pendingGatewayAnnotationStartRef = useRef(null);
   const gatewayAnnotationContextRef = useRef(null);

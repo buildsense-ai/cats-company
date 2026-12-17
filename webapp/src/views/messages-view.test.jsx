@@ -7323,7 +7323,10 @@ describe('MessagesView composer draft isolation', () => {
         items: [{ id: 'q-v2-1', clientId: 'q-v2-1', text: 'Queued follow up', status: 'failed' }],
         waitFor: { task: { topic_id: topic, source_uid: 440, run_id: 'run-1', state: 'completed', updated_at: '2026-06-01T12:00:00Z' }, nextRun: false },
       }));
-      await mountTopic(root, topic, { composerQueueStore });
+      await mountTopic(root, topic, {
+        user: { ...user, artifact_v2_enabled: true },
+        composerQueueStore,
+      });
       await act(async () => { await flushPromises(); });
 
       // Clicking "Open in Sidebar" on the chat link opens the plain handoff iframe.
@@ -7410,7 +7413,7 @@ describe('MessagesView composer draft isolation', () => {
 
     sourceJourney.enabled = true;
     try {
-      await mountTopic(root, topic);
+      await mountTopic(root, topic, { user: { ...user, artifact_v2_enabled: true } });
       await act(async () => { await flushPromises(); });
 
       const openBtn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('Open in Sidebar'));
@@ -7433,6 +7436,7 @@ describe('MessagesView composer draft isolation', () => {
       // Reopen the sidebar on the New Artifacts tab: it MUST show the list,
       // NOT re-mount the previously closed V2 preview iframe!
       await mountTopic(root, topic, {
+        user: { ...user, artifact_v2_enabled: true },
         cloudArtifactsRequest: { agentUid: 441, requestId: 1, initialTab: 'artifact_v2' },
       });
       await act(async () => { await flushPromises(); });
@@ -7445,20 +7449,27 @@ describe('MessagesView composer draft isolation', () => {
     }
   });
 
-  it('caches a 404 Artifact V2 probe per signed-in viewer UID across MessagesView remounts', async () => {
+  it('skips probing /api/v1/artifact-v2/apps when artifact_v2_enabled is not advertised and caches probes when enabled', async () => {
     api.getAgents.mockResolvedValue({ agents: [] });
     api.getMessages.mockResolvedValue({ messages: [] });
     api.listArtifactV2Apps.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
 
+    // Legacy deployment without artifact_v2_enabled on /api/me -> ZERO requests / ZERO 404s.
     await mountTopic(root, 'p2p_1_442');
+    await act(async () => { await flushPromises(); });
+    expect(api.listArtifactV2Apps).not.toHaveBeenCalled();
+
+    // When advertised on /api/me, a failed probe is still cached once per viewer UID.
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    const v2User = { ...user, artifact_v2_enabled: true };
+    await mountTopic(root, 'p2p_1_442', { user: v2User });
     await act(async () => { await flushPromises(); });
     expect(api.listArtifactV2Apps).toHaveBeenCalledTimes(1);
 
-    // Unmount and remount MessagesView with the exact same signed-in viewer UID ->
-    // MUST NOT issue a second 404 probe.
     await act(async () => { root.unmount(); });
     root = createRoot(container);
-    await mountTopic(root, 'p2p_1_443');
+    await mountTopic(root, 'p2p_1_443', { user: v2User });
     await act(async () => { await flushPromises(); });
     expect(api.listArtifactV2Apps).toHaveBeenCalledTimes(1);
   });
