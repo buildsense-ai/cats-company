@@ -143,6 +143,10 @@ func (h *ArtifactV2Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/external/sessions/{topic}/messages", h.HandleExternalSessionMessage)
 	mux.HandleFunc("POST /v1/external/sessions/inject", h.HandleExternalSessionMessage)
 	mux.HandleFunc("GET /api/v1/artifact-v2/apps", h.HandleListApps)
+	mux.HandleFunc("GET /api/v1/artifact-v2/apps/{id}/grant-context", h.HandleGetGrantContext)
+	mux.HandleFunc("PUT /api/v1/artifact-v2/apps/{id}/grant", h.HandlePutGrant)
+	mux.HandleFunc("PATCH /api/v1/artifact-v2/apps/{id}/grant/{grantID}", h.HandlePatchGrant)
+	mux.HandleFunc("DELETE /api/v1/artifact-v2/apps/{id}/grant/{grantID}", h.HandleDeleteGrant)
 }
 
 type artifactV2VerifyResponse struct {
@@ -293,7 +297,7 @@ func computeArtifactV2MAC(secret []byte, prefix, payloadB64 string) []byte {
 }
 
 func isValidArtifactV2Ref(id string) bool {
-	if len(id) == 0 || len(id) > 128 {
+	if len(id) == 0 || len(id) > 128 || id == "." || id == ".." {
 		return false
 	}
 	for i := 0; i < len(id); i++ {
@@ -303,6 +307,31 @@ func isValidArtifactV2Ref(id string) bool {
 		}
 	}
 	return true
+}
+
+func (h *ArtifactV2Handler) authenticateHumanBearer(r *http.Request) (*types.User, int, string) {
+	if h == nil || h.db == nil || r == nil {
+		return nil, http.StatusUnauthorized, "unauthorized"
+	}
+	token := extractArtifactV2Bearer(r)
+	if token == "" {
+		return nil, http.StatusUnauthorized, "unauthorized"
+	}
+	claims, err := ParseToken(token)
+	if err != nil || claims == nil {
+		return nil, http.StatusUnauthorized, "unauthorized"
+	}
+	active, status, errMsg := activeUserByID(claims.UID, h.db.GetUser)
+	if status != 0 || active == nil {
+		if status == 0 {
+			return nil, http.StatusUnauthorized, "unauthorized"
+		}
+		return nil, status, errMsg
+	}
+	if active.AccountType != types.AccountHuman {
+		return nil, http.StatusForbidden, "human_account_required"
+	}
+	return active, 0, ""
 }
 
 func (h *ArtifactV2Handler) authenticateUserFromRequest(r *http.Request) *types.User {
