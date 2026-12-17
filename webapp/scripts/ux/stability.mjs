@@ -137,6 +137,33 @@ async function checkTable(page, btn, shot) {
   return {...width, offset};
 }
 
+async function checkSidebarViewport(page, btn) {
+  const desktop = page.viewportSize();
+  const sidebar = page.locator('#catsco-function-sidebar');
+  const backdrop = page.locator('.v3-mobile-sidebar-backdrop');
+  const main = page.locator('.v3-main');
+  await btn('收起左侧栏').click();
+  await btn('展开左侧栏').waitFor();
+  await sidebar.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const rail = await sidebar.boundingBox();
+
+  await page.setViewportSize({width:390, height:844});
+  await backdrop.waitFor({state:'attached'});
+  const box = await main.boundingBox();
+  assert(Math.abs(box.x) < 1 && Math.abs(box.width - 390) < 1, 'Desktop rail left space on mobile');
+  assert(await backdrop.isDisabled(), 'Closed drawer still intercepts input');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await btn('打开左侧栏').click();
+  const drawer = await sidebar.boundingBox();
+  assert(Math.abs(drawer.x) < 1 && Math.abs(drawer.width - (await main.boundingBox()).x) < 1,
+    'Reduced motion left the drawer and chat out of sync');
+  await backdrop.click({position:{x:370, y:400}});
+  await btn('打开左侧栏').waitFor();
+  await page.setViewportSize(desktop);
+  await btn('展开左侧栏').waitFor();
+  assert.equal((await sidebar.boundingBox()).width, rail.width, 'Mobile menu changed desktop preference');
+}
+
 async function checkHistory(page, btn, shot) {
   const list = page.locator('.v3-chat-list').first();
   const rows = list.locator(':scope > .cc-history-item');
@@ -284,6 +311,10 @@ export async function checkStability({page, txt, btn, site, outputDir, theme}) {
     assert.deepEqual(await pane.evaluate(readingPosition), anchor, 'Rapid switches lost reading position');
     await verifyColumn();
     await shot('restored');
+    if (theme === 'light') {
+      stage = 'desktop rail to mobile drawer and back';
+      await checkSidebarViewport(page, btn);
+    }
     return {anchor, search, history, table, restore, draftRestored:true, rapidSwitch:true};
   } catch (error) {
     await shot('failure').catch(() => {});

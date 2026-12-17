@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,9 +52,11 @@ type Config struct {
 	// SystemDiskCategory and SystemDiskGB describe what the provider accepts.
 	// SystemDiskGB must cover the image size: GPU images are 100 GiB and asking
 	// for less is rejected with InvalidSystemDiskSize.LessThanImageSize.
-	SystemDiskCategory      string `json:"system_disk_category,omitempty"`
-	SystemDiskGB            int    `json:"system_disk_gb,omitempty"`
-	InternetMaxBandwidthOut int    `json:"internet_max_bandwidth_out,omitempty"`
+	SystemDiskCategory string `json:"system_disk_category,omitempty"`
+	// Disk overrides are valid only for explicitly enabled instance types.
+	SystemDiskByInstanceType map[string]string `json:"system_disk_by_instance_type,omitempty"`
+	SystemDiskGB             int               `json:"system_disk_gb,omitempty"`
+	InternetMaxBandwidthOut  int               `json:"internet_max_bandwidth_out,omitempty"`
 	// KeyPairName is preferred over a password when set.
 	KeyPairName           string `json:"key_pair_name,omitempty"`
 	EnableTrafficMetering bool   `json:"enable_traffic_metering,omitempty"`
@@ -125,6 +128,11 @@ func (c *Client) endpointFor(region, query string) string {
 func New(cfg Config, accessKeyID, accessKeySecret string) (*Client, error) {
 	if strings.TrimSpace(cfg.RegionID) == "" || strings.TrimSpace(cfg.ImageID) == "" {
 		return nil, errors.New("aliyun rental configuration is incomplete")
+	}
+	for sku, disk := range cfg.SystemDiskByInstanceType {
+		if strings.TrimSpace(sku) == "" || !slices.Contains(cfg.InstanceTypes, sku) || (disk != "cloud_ssd" && disk != "cloud_efficiency" && disk != "cloud_essd") {
+			return nil, errors.New("invalid aliyun rental instance type or system disk override")
+		}
 	}
 	if strings.TrimSpace(accessKeyID) == "" || strings.TrimSpace(accessKeySecret) == "" {
 		return nil, errors.New("aliyun rental credentials are missing")

@@ -27,12 +27,20 @@ The parent UI supplies only the original `topic_id`, `message_id`, and filtered 
 All three endpoints require the user's normal authenticated session:
 
 - `POST /api/files/open-bindings` with `{topic_id, message_id, attachment_index}` returns a `catsco.file-open-binding.v1` object with `open_ref`, `topic_id`, `expires_at`, and `source`.
-- `POST /api/files/annotations` takes `{open_ref, client_msg_id, file_annotations, content_blocks?}`. `file_annotations` has contract `catsco.file-annotations.v1`, the exact canonical `source`, and bounded `annotations`.
+- `POST /api/files/annotations` takes `{open_ref, client_msg_id, file_annotations, content_blocks?}`. `file_annotations` has contract `catsco.file-annotations.v1`, the exact canonical `source`, ordered `annotations`, and an optional shared `supplement` of up to 2,000 characters.
 - `DELETE /api/files/open-bindings/{open_ref}` releases the open instance.
 
 The opaque reference is held only by the parent UI. It is bound to the actor and actual auth session, expires with the session or the binding TTL, and is revoked when the editor closes. It is not persisted in message metadata. Restarting the service or using a different replica invalidates process-local references; reopening the file creates a new reference.
 
 The submit endpoint derives its destination and user-visible content on the server. It rechecks access and the source version, validates optional owned JPEG uploads, then uses normal message persistence, idempotency, history, and recipient delivery. Ordinary message endpoints cannot turn client-provided `file_annotations` into authoritative bound annotations.
+
+## Sending several comments together
+
+One press of Send creates one message in the original conversation. The client prepares all screenshot uploads before submitting the document. The server checks the entire batch before publishing it. A failed upload leaves all drafts in the editor. Retrying an unchanged batch after a lost response reuses the same `client_msg_id` and uploaded images. The editor keeps comments added during the attempt for the next send.
+
+The document limit is 20 comments and 16 KiB of JSON. Oversized batches stay in the editor for correction. For each selection with evidence, both image blocks carry the same `payload.annotation_id` as the corresponding comment's `id`. A text-only selection has no images. The server restores comment order and places `full` before `crop` within each pair. The agent receives the comment numbers associated with each pair, including when some comments have no screenshots.
+
+Deploy the server first. It accepts older single-comment requests without image IDs. Older servers accept only one screenshot pair.
 
 ## Target shapes
 

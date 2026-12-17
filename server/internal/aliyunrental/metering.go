@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/openchat/openchat/server/internal/rental"
@@ -73,6 +74,69 @@ func (c *Client) BillEvidence(ctx context.Context, instanceID string, day time.T
 	return nil, errors.New("Aliyun bill pagination incomplete")
 }
 
+const (
+	egressNamespace = "acs_ecs_dashboard"
+	egressMetric    = "InternetOutRate"
+)
+
+func (c *Client) TrafficMeteringEnabled() bool { return c.cfg.EnableTrafficMetering }
+
+// PreflightTraffic is an explicit read-only operator check, including when
+// metering is off. Use an existing instance and a known, fully published
+// window. It never creates a resource, enables collection or records usage.
+func (c *Client) PreflightTraffic(ctx context.Context, m rental.Machine, from, to time.Time) error {
+	usage, err := c.readTraffic(ctx, m, from, to)
+	if err != nil {
+		return err
+	}
+	if usage.Through.IsZero() || usage.Incomplete {
+		return errors.New("Aliyun traffic preflight requires continuous published samples")
+	}
+	return nil
+}
+
+// Verify the provider's own metric definition before interpreting any value.
+// In particular, B/s, byte totals and unknown units cannot be treated as bit/s.
+func (c *Client) egressRateScale(ctx context.Context, host string) (float64, error) {
+	var r struct {
+		Success   bool
+		Code      json.Number
+		Resources struct {
+			Resource []struct {
+				Namespace, MetricName, Unit, Dimensions, Statistics, Periods string
+			}
+		}
+	}
+	params := map[string]string{"Namespace": egressNamespace, "MetricName": egressMetric}
+	if err := c.callEndpoint(ctx, host, cmsVersion, "DescribeMetricMetaList", params, &r); err != nil {
+		return 0, err
+	}
+	if !r.Success || r.Code != "200" || len(r.Resources.Resource) != 1 {
+		return 0, errors.New("Aliyun traffic metadata unavailable")
+	}
+	metric := r.Resources.Resource[0]
+	has := func(list, value string) bool {
+		for _, item := range strings.Split(list, ",") {
+			if strings.TrimSpace(item) == value {
+				return true
+			}
+		}
+		return false
+	}
+	if metric.Namespace != egressNamespace || metric.MetricName != egressMetric ||
+		!has(metric.Dimensions, "instanceId") || !has(metric.Statistics, "Average") || !has(metric.Periods, "60") {
+		return 0, errors.New("unexpected Aliyun traffic metric definition")
+	}
+	switch strings.TrimSpace(metric.Unit) {
+	case "bit/s", "bits/s", "bps":
+		return 1, nil
+	case "Kbit/s", "kbit/s", "Kbps", "kbps":
+		return 1000, nil
+	default:
+		return 0, errors.New("unsupported Aliyun traffic unit")
+	}
+}
+
 type metricPoint struct {
 	Timestamp  int64    `json:"timestamp"`
 	InstanceID string   `json:"instanceId"`
@@ -82,7 +146,14 @@ type metricPoint struct {
 // Traffic integrates consecutive, fully elapsed 60-second InternetOutRate
 // datapoints (bit/s). A missing point is not zero traffic.
 func (c *Client) Traffic(ctx context.Context, m rental.Machine, from, to time.Time) (rental.TrafficUsage, error) {
-	if !c.cfg.EnableTrafficMetering || m.Internal || !m.PublicIPAttached || m.ID == "" || from.IsZero() {
+	if !c.TrafficMeteringEnabled() {
+		return rental.TrafficUsage{}, nil
+	}
+	return c.readTraffic(ctx, m, from, to)
+}
+
+func (c *Client) readTraffic(ctx context.Context, m rental.Machine, from, to time.Time) (rental.TrafficUsage, error) {
+	if m.Internal || !m.PublicIPAttached || m.ID == "" || from.IsZero() {
 		return rental.TrafficUsage{}, nil
 	}
 	start := from.UTC().Truncate(time.Minute)
@@ -99,14 +170,20 @@ func (c *Client) Traffic(ctx context.Context, m rental.Machine, from, to time.Ti
 		return rental.TrafficUsage{}, errors.New("Aliyun traffic range too large")
 	}
 	dimensions, _ := json.Marshal([]map[string]string{{"instanceId": m.ID}})
-	host := "cms." + c.machineRegion(m.Region) + ".aliyuncs.com"
-	params := map[string]string{"Namespace": "acs_ecs_dashboard", "MetricName": "InternetOutRate", "Period": "60", "StartTime": strconv.FormatInt(start.UnixMilli(), 10), "EndTime": strconv.FormatInt(stop.UnixMilli(), 10), "Dimensions": string(dimensions), "Length": "1000"}
+	// CloudMonitor's regional OpenAPI endpoint uses the metrics prefix.
+	host := "metrics." + c.machineRegion(m.Region) + ".aliyuncs.com"
+	params := map[string]string{"Namespace": egressNamespace, "MetricName": egressMetric, "Period": "60", "StartTime": strconv.FormatInt(start.UnixMilli(), 10), "EndTime": strconv.FormatInt(stop.UnixMilli(), 10), "Dimensions": string(dimensions), "Length": "1000"}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
+	scale, err := c.egressRateScale(ctx, host)
+	if err != nil {
+		return rental.TrafficUsage{}, err
+	}
 	points := make(map[int64]float64)
 	for page := 0; page < 4; page++ {
 		var r struct {
-			Code       string
+			Code       json.Number
+			Period     json.Number
 			Success    bool
 			Datapoints string
 			NextToken  string
@@ -114,7 +191,7 @@ func (c *Client) Traffic(ctx context.Context, m rental.Machine, from, to time.Ti
 		if err := c.callEndpoint(ctx, host, cmsVersion, "DescribeMetricList", params, &r); err != nil {
 			return rental.TrafficUsage{}, err
 		}
-		if !r.Success || r.Code != "200" {
+		if !r.Success || r.Code != "200" || r.Period != "60" {
 			return rental.TrafficUsage{}, errors.New("Aliyun traffic sample unavailable")
 		}
 		var batch []metricPoint
@@ -131,7 +208,7 @@ func (c *Client) Traffic(ctx context.Context, m rental.Machine, from, to time.Ti
 			if _, ok := points[p.Timestamp]; ok {
 				return rental.TrafficUsage{}, errors.New("duplicate Aliyun traffic point")
 			}
-			points[p.Timestamp] = *p.Average
+			points[p.Timestamp] = *p.Average * scale
 		}
 		if r.NextToken == "" {
 			return contiguousEgress(start, stop, points)
@@ -150,14 +227,20 @@ func contiguousEgress(start, stop time.Time, points map[int64]float64) (rental.T
 	for t := start; t.Before(stop); t = t.Add(time.Minute) {
 		rate, ok := points[t.UnixMilli()]
 		if !ok {
-			break
+			out.Incomplete = true
+			continue
 		}
 		total += rate * 60 / 8
 		if total >= float64(math.MaxInt64) {
 			return rental.TrafficUsage{}, errors.New("Aliyun traffic overflow")
 		}
-		out.Through = t.Add(time.Minute)
+		// After a gap, only use actual samples as a lower bound for
+		// budget protection. Never extrapolate or bill across that gap.
+		if !out.Incomplete {
+			out.Through = t.Add(time.Minute)
+			out.Bytes = int64(math.Ceil(total))
+		}
 	}
-	out.Bytes = int64(math.Ceil(total))
+	out.BudgetBytes = int64(math.Ceil(total))
 	return out, nil
 }

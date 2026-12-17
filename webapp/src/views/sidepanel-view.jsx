@@ -550,6 +550,14 @@ function AccountChatList({
   }, [user?.uid]);
 
   useLayoutEffect(() => {
+    // The anchors of these popovers are replaced when switching rail layouts.
+    setOpenFriendMenuId('');
+    setOpenChatMenuKey('');
+    setOpenProjectMenuId(null);
+    setShowContactActions(false);
+    clearTimeout(compactHistoryCloseTimerRef.current);
+    setCompactHistoryPanel(null);
+    setCompactHistoryTooltip(null);
     if (compact) {
       scrollCollapsedRef.current = { contacts: false, projects: false };
       setScrollCollapsed({ contacts: false, projects: false });

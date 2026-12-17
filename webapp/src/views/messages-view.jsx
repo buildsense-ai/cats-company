@@ -16,7 +16,6 @@ import CloudArtifactsPanel from '../widgets/cloud-artifacts-panel';
 import WikiMemoryPanel from '../widgets/wiki-memory-panel';
 import { isCloudWorkerPending } from '../cloud-worker-pending';
 import QRCode from '../widgets/qr-code';
-import { TutorialEmptyState, TutorialTaskModal, TutorialTaskPicker, TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
 import { attachmentFromContentBlock, attachmentIdentity, clearChatAttachmentDrag, hasChatAttachmentDrag, readChatAttachmentDrag } from '../chat-attachment-drag';
 import ChatComposer from '../widgets/chat-composer';
 import WorkbenchAttachmentButton from '../widgets/workbench-attachment-button';
@@ -779,7 +778,9 @@ export function replayDraft(message) {
   if (attachments.some(item => !item)) throw new Error('原消息的附件已不可用，请检查附件后再发送。');
   const blockText = blocks.filter(block => block.type === 'text' && typeof block.text === 'string')
     .map(block => block.text).join('\n\n');
-  const legacy = typeof message?.content === 'string' ? message.content : '';
+  // An acknowledged local echo can still have display names in content.
+  const content = message?._canonical_content ?? message?.content;
+  const legacy = typeof content === 'string' ? content : '';
   const text = blockText || (legacy === summarizeAttachments(attachments) ? '' : legacy);
   const selections = [];
   // Only targets recorded on the original message are eligible. Typing a
@@ -795,6 +796,37 @@ export function replayDraft(message) {
     }
   }
   return { text, attachments, selections };
+}
+
+function editableReplayDraft(message, displayNames) {
+  const draft = replayDraft(message);
+  if (!displayNames || !draft.selections.length) return draft;
+
+  // Work from the recorded offsets. A typed @usr… without a mention must
+  // remain ordinary text, even if that user is a member of this group.
+  let text = '';
+  let offset = 0;
+  let caret;
+  const bodyEnd = draft.text.trimEnd().length;
+  const selections = draft.selections.sort((a, b) => a.start - b.start).map(selection => {
+    const { target, start, end } = selection;
+    const label = displayNames[parseUid(target)]?.trim();
+    // Textareas normalize Windows line endings before reporting offsets.
+    text += draft.text.slice(offset, start).replace(/\r\n?/g, '\n');
+    // Older messages can put a trailing mention in a separate paragraph.
+    // Keep the cursor on the instruction so further typing won't edit the name.
+    if (end === bodyEnd && /\n[ \t]*\n[ \t]*$/.test(text)) {
+      text = text.trimEnd();
+      caret = text.length;
+      if (text) text += ' ';
+    }
+    const tokenStart = text.length;
+    text += structuredMentionToken({ target, label });
+    offset = end;
+    return { target, ...(label ? { label } : {}), start: tokenStart, end: text.length };
+  });
+  if (caret === undefined) text += draft.text.slice(offset).replace(/\r\n?/g, '\n');
+  return { ...draft, text, selections, caret };
 }
 
 const stopResultMessages = {
@@ -1021,8 +1053,6 @@ export default function MessagesView({
   isGroup,
   groupId,
   topicAvatarUrl,
-  localAssistantStatus = 'connected',
-  onOpenDesktopConnect,
   onResolveAgentTopic,
   onActivateTopic,
   takeInitialAgentReply,
@@ -1424,12 +1454,6 @@ export default function MessagesView({
   const [phoneUploadDialogOpen, setPhoneUploadDialogOpen] = useState(false);
   const [phoneUploadSession, setPhoneUploadSession] = useState(null);
   const [phoneUploadError, setPhoneUploadError] = useState('');
-  const [showTutorialPicker, setShowTutorialPicker] = useState(false);
-  const [selectedTutorialTask, setSelectedTutorialTask] = useState(null);
-  const [tutorialTasks, setTutorialTasks] = useState(TUTORIAL_TASKS);
-  const [tutorialDismissed, setTutorialDismissed] = useState(() => (
-    readStorageValue(tutorialDismissStorageKey(user.uid, topic)) === '1'
-  ));
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
   const [availableAgents, setAvailableAgents] = useState([]);
   const [cloudWorkers, setCloudWorkers] = useState([]);
@@ -1713,6 +1737,11 @@ export default function MessagesView({
   const readRecovery = useCallback(() => recoveryStore.readRecovery(topic), [recoveryStore, topic]);
   const recovery = useSyncExternalStore(recoveryStore.subscribe, readRecovery);
   const isUploadingAttachment = Boolean(recovery.upload);
+  const closeDraftSuggestions = useCallback(() => {
+    setShowMentionPicker(false);
+    mentionRangeRef.current = null;
+    setShowCommandPalette(false);
+  }, []);
   const closeEdit = useCallback(() => {
     setEditStores(current => {
       if (!current.has(topic)) return current;
@@ -1720,8 +1749,11 @@ export default function MessagesView({
       next.delete(topic);
       return next;
     });
-    if (activeTopicRef.current === topic) setAttachmentStatus(null);
-  }, [topic]);
+    if (activeTopicRef.current === topic) {
+      closeDraftSuggestions();
+      setAttachmentStatus(null);
+    }
+  }, [topic, closeDraftSuggestions]);
   const pendingAttachmentsRef = useRef([]);
   const previewWidthRef = useRef(previewWidth);
   const phoneUploadFileKeysRef = useRef(new Set());
@@ -3596,23 +3628,6 @@ export default function MessagesView({
     setCloudArtifactsListOpen(true);
     setCloudArtifactsReturnOpen(false);
   }, [clearActiveArtifactFocus]);
-
-  useEffect(() => {
-    setTutorialDismissed(readStorageValue(tutorialDismissStorageKey(user.uid, topic)) === '1');
-  }, [topic, user.uid]);
-
-  useEffect(() => {
-    let cancelled = false;
-    api.getTutorialTasks()
-      .then((data) => {
-        const tasks = Array.isArray(data.tasks) ? data.tasks.filter((task) => task && task.prompt).slice(0, Number(data.limit) || 6) : [];
-        if (!cancelled && tasks.length > 0) setTutorialTasks(tasks);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const clearRuntimePlan = useCallback(() => {
     if (runtimePlanClearTimer.current) {
@@ -5634,7 +5649,7 @@ export default function MessagesView({
         && attachmentsStillMatch
         // The payload counter also moves on mention-draft writes, which the
         // checks above do not compare. Mid-send mention writes only happen
-        // alongside an input-draft rewrite (edit-resend, tutorial prompts),
+        // alongside an input-draft rewrite (such as edit-resend),
         // where skipping this clear is correct anyway, so an unchanged
         // counter reliably means "same payload, no newer draft".
         && readComposerDraftMutationRevision(composerDraftStoreRef.current, topic)
@@ -6229,18 +6244,18 @@ export default function MessagesView({
     const nextCommandDraft = commandMatchesDraft(val, savedPrompts.rows);
     setShowCommandPalette(Boolean(nextCommandDraft?.commands.length));
     setCommandActiveIndex(0);
-    if (!val.trim()) {
-      setAttachmentStatus((current) => (
-        current?.source === 'edit-resend' ? null : current
-      ));
-    }
-
     // Detect @mention trigger
     if (isGroup) {
       const cursorPos = e.target.selectionStart;
       const textBeforeCursor = val.slice(0, cursorPos);
       const atMatch = textBeforeCursor.match(/@([^@\s]*)$/u);
-      if (atMatch) {
+      // Deleting text after an existing @token must not open the picker and
+      // turn the next Enter into a new recipient selection.
+      const existingToken = atMatch && (
+        nextStructuredMentions.some(selection => selection.end === cursorPos)
+        || (val.length < input.length && input.startsWith(textBeforeCursor) && /\s/u.test(input.charAt(cursorPos)))
+      );
+      if (atMatch && !existingToken) {
         setShowMentionPicker(true);
         setMentionFilter(atMatch[1].toLowerCase());
         setMentionActiveIndex(0);
@@ -6844,13 +6859,9 @@ export default function MessagesView({
       || availableAgentUIDs.has(parseUid(peerMember.user_id)),
     );
   }, [availableAgentUIDs, isTwoPersonGroupWithCurrentUser, members, user.uid]);
-  const supportsTutorialTasks = isGroup
-    ? Boolean(
-      isAgentTask
-      || groupInfo?.has_bot
-      || members.some((member) => member?.is_bot),
-    )
-    : peerIsBot;
+  const groupHasBot = isGroup && (
+    isAgentTask || groupInfo?.has_bot || members.some(member => member?.is_bot)
+  );
   // A failed copy stays fenced server-side even after its banner is dismissed,
   // so the composer has to keep saying why it cannot send. Without this the
   // banner disappears and the disabled input looks broken for no reason.
@@ -6862,7 +6873,7 @@ export default function MessagesView({
       ? (
         isOneUserOneAgentGroup
           ? '输入指令，我帮您完成'
-          : (supportsTutorialTasks ? '输入消息，@机器人即可回复' : '输入消息')
+          : (groupHasBot ? '输入消息，@机器人即可回复' : '输入消息')
       )
       : (peerIsBot ? '输入指令，我帮您完成' : '输入消息'));
   const displayName = isGroup ? (groupInfo?.name || topicName || topic) : (resolvedPeerProfile?.display_name || resolvedPeerProfile?.username || topicName || topic);
@@ -8013,28 +8024,25 @@ export default function MessagesView({
     user.uid,
   ]);
 
-  const openTutorialTask = (task) => {
-    setShowTutorialPicker(false);
-    setSelectedTutorialTask(task);
-  };
+  // Editing and failed-send recovery share a temporary buffer per topic.
+  // Both paths must leave the original draft available on cancel or send.
 
-  const dismissTutorialEmptyState = () => {
-    writeStorageValue(tutorialDismissStorageKey(user.uid, topic), '1');
-    setTutorialDismissed(true);
-  };
+  const pendingEditFocus = useRef(null);
+  useLayoutEffect(() => {
+    const pending = pendingEditFocus.current;
+    if (!pending) return;
+    if (pending.buffer !== editStore) {
+      pendingEditFocus.current = null;
+      return;
+    }
+    // The draft store syncs the textarea in a separate render.
+    if (pending.input !== input) return;
+    pendingEditFocus.current = null;
+    textareaRef.current?.focus({ preventScroll: true });
+    textareaRef.current?.setSelectionRange(pending.caret, pending.caret);
+  }, [editStore, input]);
 
-  const applyTutorialPrompt = (prompt) => {
-    setInput(prompt);
-    updateComposerDraft(topic, prompt);
-    updateStructuredMentionDraft(topic, []);
-    setAttachmentStatus({ tone: 'success', message: '已填入示例任务，你可以直接发送。' });
-    setSelectedTutorialTask(null);
-    window.setTimeout(() => {
-      textareaRef.current?.focus();
-    }, 0);
-  };
-
-  const openEdit = useCallback(({ input, attachments, mentions, reply, failedSend }) => {
+  const openEdit = useCallback(({ input, attachments, mentions, reply, failedSend, caret = input.length }) => {
     const buffer = { failedSend, recovery: createComposerQueueStore(), current: {
       inputDrafts: new Map([[topic, input]]),
       structuredMentionDrafts: new Map([[topic, mentions]]),
@@ -8042,34 +8050,24 @@ export default function MessagesView({
       replyDrafts: new Map([[topic, reply]]),
       phoneUploadSessions: new Map(),
     } };
+    pendingEditFocus.current = { buffer, input, caret };
+    closeDraftSuggestions();
     setEditStores(current => new Map(current).set(topic, buffer));
-  }, [topic]);
+  }, [topic, closeDraftSuggestions]);
   const handleEditMessage = useCallback((message, originalReply = null) => {
     if (sendingTopics.current.has(topic) || isUploadingAttachment) return;
     let replay;
     try {
-      replay = replayDraft(message);
+      replay = editableReplayDraft(message, isGroup ? mentionDisplayNames : null);
     } catch (error) {
       setAttachmentStatus({ tone: 'error', message: error.message });
       return;
     }
     const { text: originalText, attachments: restoredAttachments, selections } = replay;
     if (!originalText.trim() && restoredAttachments.length === 0) return;
-    openEdit({ input: originalText, attachments: restoredAttachments, mentions: selections, reply: originalReply });
-    setAttachmentStatus({
-      tone: 'success',
-      source: 'edit-resend',
-      message: restoredAttachments.length > 0
-        ? `已将原文字和 ${restoredAttachments.length} 个附件放回输入框，修改后可重新发送。`
-        : '已将原指令放回输入框，修改后可重新发送。',
-    });
-    window.setTimeout(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(originalText.length, originalText.length);
-    }, 0);
-  }, [topic, isUploadingAttachment, openEdit]);
+    openEdit({ input: originalText, attachments: restoredAttachments, mentions: selections, reply: originalReply, caret: replay.caret });
+    setAttachmentStatus(null);
+  }, [topic, isUploadingAttachment, openEdit, isGroup, mentionDisplayNames]);
 
   const questionNavigationItems = useMemo(
     () => mergeQuestionNavigationItems(
@@ -8901,7 +8899,7 @@ export default function MessagesView({
                   )}
                 </section>
               )}
-              {historyLoaded && <div className="v3-date-divider">
+              {historyLoaded && messages.length > 0 && <div className="v3-date-divider">
                 <span>聊天记录</span>
               </div>}
               {historySourceNotice && <div className="cc-conversation-notice" role="status">{historySourceNotice}</div>}
@@ -8950,10 +8948,6 @@ export default function MessagesView({
             <LoaderCircle className="is-spinning" size={15} aria-hidden="true" />
             <span>{t('loading')}</span>
           </div>
-        )}
-        
-        {supportsTutorialTasks && historyLoaded && !historyError && messages.length === 0 && !runtimePlan && !peerTyping && !tutorialDismissed && (
-          <TutorialEmptyState tasks={tutorialTasks} onSelectTask={openTutorialTask} onDismiss={dismissTutorialEmptyState} />
         )}
 
         <TableReadingContext.Provider value={tableReading}>
@@ -9307,7 +9301,7 @@ export default function MessagesView({
         onSend={handleComposerSend}
         sendLabel={!fileDrafts && canQueueComposerDraft ? '排队发送' : undefined}
         sendAriaLabel={fileDrafts ? (fileDrafts.sending ? '正在发送批注'
-          : !fileDrafts.canSend ? '完成当前批注后发送' : `发送 ${fileDrafts.entries.length} 条批注`) : undefined}
+          : !fileDrafts.canSend ? '完成当前批注后发送' : fileDrafts.sendLabel || `发送 ${fileDrafts.entries.length} 条批注`) : undefined}
         sendPending={Boolean(fileDrafts?.sending)}
         hasPendingContext={Boolean(fileDrafts)}
         queue={hasQueuedMessages && (
@@ -9342,6 +9336,11 @@ export default function MessagesView({
             !editStore && !fileDrafts && gatewayAnnotationDrafts.length > 0,
           );
           if (!hasAnnotationBar && !replyTo && !fileDrafts && !editStore && !failedSend) return null;
+          const hasSavedDraft = editStore && (
+            readComposerInputDraft(normalDraftStore.current, topic).trim()
+            || readComposerAttachmentDraft(normalDraftStore.current, topic).length
+            || readComposerReplyDraft(normalDraftStore.current, topic)
+          );
           return (
           <>
             {failedSend && !editStore && !fileDrafts && (
@@ -9353,16 +9352,25 @@ export default function MessagesView({
               </div>
             )}
             {editStore && !fileDrafts && (
-              <div className="v3-composer-queue-row">
-                <span className="v3-composer-queue-text">正在编辑旧消息，原草稿已保留</span>
-                <button type="button" className="v3-composer-queue-action" disabled={isSendingMessage || isUploadingAttachment} onClick={closeEdit}>取消编辑</button>
+              <div className="v3-composer-edit">
+                <Pencil size={14} aria-hidden="true" />
+                <span role="status">
+                  {editStore.failedSend ? '正在编辑未发送消息' : '正在编辑消息'}
+                  {hasSavedDraft ? ' · 原草稿已保留' : ''}
+                </span>
+                <button type="button" className="v3-composer-queue-action" disabled={isSendingMessage || isUploadingAttachment}
+                  onClick={() => { closeEdit(); textareaRef.current?.focus({ preventScroll: true }); }}>取消编辑</button>
               </div>
             )}
             {fileDrafts?.error && <p className="v3-file-annotation-send-error" role="alert">{fileDrafts.error}</p>}
             {fileDrafts && <>
               <AnnotationDraftCards {...fileDrafts} />
               <div className="v3-gateway-annotation-notice" role="status">
-                {fileDrafts.sending ? fileDrafts.progress : fileDrafts.supplement?.trim()
+                {fileDrafts.sending ? fileDrafts.progress : fileDrafts.retryPrefix
+                  ? '上次发送结果未确认。请先重试，新增批注会保留。'
+                  : fileDrafts === fileAnnotationDraftSummary && fileDrafts.entries.length > 1
+                  ? `${fileDrafts.entries.length} 条批注将合并为一条消息发送，可在下方补充共同要求。`
+                  : fileDrafts.supplement?.trim()
                   ? `补充说明会附在每条批注中（共 ${fileDrafts.entries.length} 条）`
                   : '本次仅发送批注，可在下方补充共同要求。'}
                 {(input || replyTo || pendingAttachments.length > 0) && '原聊天草稿已保留。'}
@@ -9760,26 +9768,6 @@ export default function MessagesView({
         />
       )}
       {detachDialog}
-      {showTutorialPicker && (
-        <TutorialTaskPicker
-          tasks={tutorialTasks}
-          onClose={() => setShowTutorialPicker(false)}
-          onSelectTask={openTutorialTask}
-        />
-      )}
-      {selectedTutorialTask && (
-        <TutorialTaskModal
-          task={selectedTutorialTask}
-          desktopReady={localAssistantStatus === 'connected'}
-          onClose={() => setSelectedTutorialTask(null)}
-          onBack={() => {
-            setSelectedTutorialTask(null);
-            setShowTutorialPicker(true);
-          }}
-          onApplyPrompt={applyTutorialPrompt}
-          onOpenDesktopConnect={onOpenDesktopConnect}
-        />
-      )}
       {conversationSharePreviewOpen && conversationSharePreviewImage && typeof document !== 'undefined' && createPortal(
         <div
           className="cc-conversation-share-preview-backdrop"
@@ -9891,10 +9879,6 @@ export default function MessagesView({
       )}
     </>
   );
-}
-
-function tutorialDismissStorageKey(uid, topic) {
-  return `cc_tutorial_empty_dismissed:v1:${uid || 'anon'}:${topic || 'unknown'}`;
 }
 
 function hasFileDrag(dataTransfer) {

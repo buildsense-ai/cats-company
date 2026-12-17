@@ -233,6 +233,7 @@ type ecsRentalMachine struct {
 	StartedAt        time.Time           `json:"started_at"`
 	ReadyAt          time.Time           `json:"ready_at"`
 	DueAt            time.Time           `json:"due_at"`
+	TermRevision     int64               `json:"term_revision,omitempty"`
 	HardDeadline     time.Time           `json:"hard_deadline"`
 	ReleasedAt       time.Time           `json:"released_at"`
 	CreateUncertain  bool                `json:"create_uncertain,omitempty"`
@@ -249,6 +250,10 @@ type ecsRentalMachine struct {
 	Problem          string              `json:"problem,omitempty"`
 	ReviewSince      time.Time           `json:"review_since,omitzero"`
 	ReviewReason     string              `json:"review_reason,omitempty"`
+
+	TrafficIncomplete  bool  `json:"traffic_incomplete,omitempty"`
+	TrafficBudgetBytes int64 `json:"traffic_budget_bytes,omitempty"`
+	trafficEnabled     *bool
 
 	ReleaseTrafficChecked bool `json:"release_traffic_checked,omitempty"`
 	// BillSource is "cloud" when ChargedUnits came from the provider bill, and
@@ -324,7 +329,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		}
 		if args.Action == "preview" {
 			rental.ID = ""
-			return computeTaskResult(rentalView(rental, doc, now), "云主机预占试算，不扣费、不锁库存。核实输入和依赖可用性，按工作量估算峰值内存、磁盘和安装、计算、回传所需时间，留出余量；缺依据先做小规模验证。准备好交给用户确认时再 quote。")
+			return computeTaskResult(rentalView(rental, doc, now), "云主机预占试算，不扣费、不锁库存。核实输入和依赖可用性，按工作量估算峰值内存、磁盘和安装、计算、回传所需时间，留出余量；缺依据先做小规模验证。准备好交给用户确认时再 quote。"+trafficNotice(doc, now))
 		}
 		if err := h.store.CreateECSRentalQuote(ctx, rental); err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
@@ -355,6 +360,8 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		return serviceToolError("compute_quote_expired"), nil, nil
 	case errors.Is(err, store.ErrModelCreditInsufficient):
 		return serviceToolError("compute_credit_insufficient"), nil, nil
+	case errors.Is(err, store.ErrECSJobReleaseBlocked):
+		return jobError(ecsJobReleaseBlockedMessage(err))
 	case errors.Is(err, store.ErrComputeTaskConflict):
 		if args.Action == "release" {
 			return serviceToolError("invalid_compute_rental: release 需要已确认租约，machine_index 必须在机器列表范围内"), nil, nil
@@ -367,6 +374,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	if json.Unmarshal(rental.Document, &doc) != nil {
 		return serviceToolError("compute_rental_unavailable"), nil, nil
 	}
+	h.refreshTrafficConfig(doc)
 	if args.Action == "bill_evidence" {
 		return h.publicECSBillEvidence(ctx, *rental, doc, args.MachineIndex)
 	}
@@ -403,7 +411,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	if rental.State == store.ECSRentalProvisioning {
 		message += "。" + ecsWaitForReady
 	}
-	return computeTaskResult(rentalView(*rental, doc, now), message)
+	return computeTaskResult(rentalView(*rental, doc, now), message+trafficNotice(doc, now))
 }
 
 func ecsQuoteResult(r store.ECSRental, doc ecsRentalDocument, now time.Time) (*mcp.CallToolResult, any, error) {
@@ -411,7 +419,7 @@ func ecsQuoteResult(r store.ECSRental, doc ecsRentalDocument, now time.Time) (*m
 	if view["quote_expired"] == true {
 		return computeTaskResult(view, "报价已过期，未预占积分。重新报价后须由用户重新确认。")
 	}
-	return computeTaskResult(view, fmt.Sprintf("云主机 %d 台，最高预占 %s 积分（含开通窗口、租期、宽限和流量预算，不等于实扣）。按服务器时间报价尚有效，剩余约 %d 秒。立即展示配置、购买模式、估算依据和到期时间；有延迟先查 status，以 quote_expired 为准。只在用户明确同意该报价后确认一次，资源回收后结算。", len(doc.Machines), computeCreditText(r.MaxUnits), view["quote_remaining_seconds"]))
+	return computeTaskResult(view, fmt.Sprintf("云主机 %d 台，最高预占 %s 积分（含开通窗口、租期、宽限和流量预算，不等于实扣）。按服务器时间报价尚有效，剩余约 %d 秒。立即展示配置、购买模式、估算依据和到期时间；有延迟先查 status，以 quote_expired 为准。只在用户明确同意该报价后确认一次，资源回收后结算。", len(doc.Machines), computeCreditText(r.MaxUnits), view["quote_remaining_seconds"])+trafficNotice(doc, now))
 }
 
 func ecsRandomHex(size int) (string, error) {
@@ -482,6 +490,7 @@ func (h *ECSRentalHandler) quote(ctx context.Context, uid, botUID int64, request
 		rental.MaxUnits += compute + traffic
 	}
 	h.snapshotHardware(ctx, doc.Machines)
+	h.refreshTrafficConfig(doc)
 	rental.CreatedAt = now.Add(time.Since(started))
 	rental.ExpiresAt = rental.CreatedAt.Add(ecsQuoteTTL)
 	rental.Document, err = json.Marshal(doc)
@@ -558,7 +567,14 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 		if r.ReleaseMask&(1<<i) != 0 {
 			v["release_requested"] = true
 		}
-		trafficObserved := m.TrafficVerified && !m.TrafficThrough.IsZero()
+		if status, notice := m.trafficStatus(now); status != "" {
+			v["egress_metering"], v["egress_notice"] = status, notice
+			v["egress_budget_enforced"] = status == "monitoring"
+			if m.TrafficBudgetBytes > m.billableTrafficBytes() {
+				v["egress_budget_observed_bytes"] = m.TrafficBudgetBytes
+			}
+		}
+		trafficObserved := m.verifiedTraffic()
 		if trafficObserved {
 			v["observed_egress_bytes"] = m.LastTrafficBytes
 			v["egress_observed_through"] = m.TrafficThrough
@@ -787,13 +803,13 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 		"purchase_mode":                map[string]any{"type": "string", "enum": []string{"on_demand", "spot"}, "description": "默认 on_demand（按量），适合需要稳定运行的任务。spot（仅阿里云）可能更便宜，但随时可能被抢占回收，只适合可中断重跑的任务，不自动切回按量。"},
 		"flavor":                       map[string]any{"type": "string", "description": "目录中的实例规格"},
 		"image_id":                     map[string]any{"type": "string", "description": "目录中的镜像 ID"},
-		"disk_type":                    map[string]any{"type": "string", "description": "目录中的系统盘类型"},
+		"disk_type":                    map[string]any{"type": "string", "description": "目录中的系统盘类型。规格给出 disk_type 时必须使用该值，否则从 system_disks 选择。"},
 		"disk_gib":                     map[string]any{"type": "integer", "minimum": 1, "description": "系统盘容量 GiB"},
 		"data_disks":                   map[string]any{"type": "array", "description": "可选数据盘清单，盘型和容量范围见 catalog。", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": diskProperties, "required": []string{"type", "gib"}}},
 		"bandwidth_mbps":               map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "公网峰值 Mbps。按出向流量计费，峰值限制传输速率。"},
 		"duration_seconds":             map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "从该机器 ready 开始的预计使用秒数。按量实例通常保留至到期；抢占式实例可能更早被云厂商回收，这个值不是可用时长保证。"},
 		"remind_before_expiry_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": cfg.MaxDurationSeconds - 60, "description": "可选。到期前多少秒主动提醒一次（经通知机器人唤起你），用于在长任务被回收前保存结果或安排续期。缺省 0 表示只在到期时提醒。"},
-		"egress_budget_gb":             map[string]any{"type": "integer", "minimum": 1, "maximum": 10000, "description": "出向流量预算 GB，用于预占和巡检。采样有延迟，流量可能超过该预算才开始回收。"},
+		"egress_budget_gb":             map[string]any{"type": "integer", "minimum": 1, "maximum": 10000, "description": "出向流量预算 GB。阿里云按预算预占，计量未启用或缺样时无法可靠地自动回收，须向用户说明 egress_notice。采样有延迟，预算不是硬限额。"},
 	}
 	required := []string{"flavor", "image_id", "disk_type", "disk_gib", "bandwidth_mbps", "duration_seconds", "egress_budget_gb"}
 	machine := map[string]any{"type": "object", "additionalProperties": false, "properties": machineProperties, "required": required}
@@ -879,12 +895,12 @@ func (h *ECSRentalHandler) adjustTerm(ctx context.Context, r store.ECSRental, do
 		if m.Price.HourlyUnits <= 0 {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
 		}
-		units = (m.Price.HourlyUnits*int64(delta) + 3599) / 3600
+		units = estimatedRentalUnits(int64(delta), m.Price.HourlyUnits, 3600)
 		if units <= 0 {
 			units = 1
 		}
 	}
-	adjusted, err := h.store.AdjustECSRental(ctx, r.UID, r.ID, index, delta, units, now)
+	adjusted, err := h.store.AdjustECSRental(ctx, r.UID, r.ID, index, delta, units, now, m.TermRevision)
 	switch {
 	case errors.Is(err, store.ErrComputeTaskConflict):
 		return serviceToolError("compute_rental_busy: 这台机器正在被后台任务处理，请稍后重试"), nil, nil
@@ -901,6 +917,7 @@ func (h *ECSRentalHandler) adjustTerm(ctx context.Context, r store.ECSRental, do
 	if json.Unmarshal(adjusted.Document, &updated) != nil {
 		return serviceToolError("compute_rental_unavailable"), nil, nil
 	}
+	h.refreshTrafficConfig(updated)
 	view := rentalView(*adjusted, updated, now)
 	if delta > 0 {
 		return computeTaskResult(view, fmt.Sprintf("第 %d 台云主机延长 %d 秒，追加预占 %s 积分，新到期时间 %s。", index+1, delta, computeCreditText(units), updated.Machines[index].DueAt.Format(time.RFC3339)))

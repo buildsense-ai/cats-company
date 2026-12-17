@@ -1562,7 +1562,18 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       .map((block, index) => ({ ...block, __imageBlockIndex: index }))
       .filter((block) => ['image', 'file', 'audio', 'voice', 'card'].includes(block.type))
   ), [storedBlocks]);
-  const regularRichBlocks = fileAnnotationDoc ? richBlocks.filter(block => !fileAnnotationEvidenceLabel(block)) : richBlocks;
+  const workingAnnotationDoc = useMemo(() => gatewayAnnotationsOf(message), [message]);
+  const appPreviews = useMemo(() => {
+    if (fileAnnotationDoc || !workingAnnotationDoc || workingAnnotationDoc.annotations.length < 2) return null;
+    // Only group explicitly linked selections. Leave ordinary attachments and
+    // legacy screenshots in the normal message flow.
+    const previews = workingAnnotationDoc.annotations.map(note => richBlocks.find(block =>
+      block.type === 'image' && block.payload?.annotation_id === note.id
+      && block.payload.screenshot_role === 'crop' && block.payload.url));
+    return previews.every(Boolean) ? previews : null;
+  }, [fileAnnotationDoc, workingAnnotationDoc, richBlocks]);
+  const regularRichBlocks = fileAnnotationDoc ? richBlocks.filter(block => !fileAnnotationEvidenceLabel(block))
+    : appPreviews ? richBlocks.filter(block => !appPreviews.includes(block)) : richBlocks;
   const annotationSummaryPrefix = fileAnnotationDoc
     ? `对文件「${fileAnnotationDoc.source.name}」做了 ${fileAnnotationDoc.annotations.length} 处批注：` : '';
   const storedTextBlocks = useMemo(() => (
@@ -1826,11 +1837,6 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     };
   }, [messageActionsOpen, moreActionsOpen]);
 
-  const workingAnnotationDoc = useMemo(
-    () => gatewayAnnotationsOf(message),
-    [message],
-  );
-
   if (!replyPending && !hasText && richBlocks.length === 0 && workingBlocks.length === 0 && !workingAnnotationDoc && !fileAnnotationDoc) return null;
 
   const hasQuote = Boolean(replyMessage || Number(message.reply_to) > 0);
@@ -1913,18 +1919,21 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
               <span className="v3-message-text">{'\u00a0'}</span>
             </div>
           )}
-          {workingAnnotationDoc && <GatewayAnnotationCard doc={workingAnnotationDoc} />}
+          {workingAnnotationDoc && <GatewayAnnotationCard key={message.id || message.seq_id}
+            doc={workingAnnotationDoc} messageText={renderedTextContent}
+            renderPreview={appPreviews && (index => {
+              const block = appPreviews[index];
+              return <ImageContent payload={block.payload} evidenceLabel={`第 ${index + 1} 处标注的截图`}
+                imageGallery={imageGallery} onOpenImage={onOpenImage}
+                imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} />;
+            })} />}
           {(fileAnnotationDoc || hasText || regularRichBlocks.length > 0) && (
             <div className="v3-message-content" ref={replyContentRef}>
               {fileAnnotationDoc && (
-                <FileAnnotationCard doc={fileAnnotationDoc}>
-                  {richBlocks.map(block => {
-                    const label = fileAnnotationEvidenceLabel(block);
-                    return label ? <ImageContent key={block.__imageBlockIndex} payload={block.payload}
-                      evidenceLabel={label} imageGallery={imageGallery} onOpenImage={onOpenImage}
-                      imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} /> : null;
-                  }).filter(Boolean)}
-                </FileAnnotationCard>
+                <FileAnnotationCard doc={fileAnnotationDoc} evidence={richBlocks.filter(fileAnnotationEvidenceLabel)}
+                  renderEvidence={block => <ImageContent key={block.__imageBlockIndex} payload={block.payload}
+                    evidenceLabel={fileAnnotationEvidenceLabel(block)} imageGallery={imageGallery} onOpenImage={onOpenImage}
+                    imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} />} />
               )}
               {hasArtifactFirstSummary && !hasImageLayout ? (
                 <>
@@ -4498,48 +4507,58 @@ function formatFileSize(bytes) {
 
 const GATEWAY_ANNOTATION_KIND_LABELS = { element: '元素', text: '文本', region: '区域' };
 
-// Review card for gateway app annotations attached to a sent message.
-// doc is already contract-normalized; this layer only renders.
-function GatewayAnnotationCard({ doc }) {
+// App comments usually double as the visible chat text. Only show additional
+// comments in the details, keeping their association with each selection.
+function GatewayAnnotationCard({ doc, messageText, renderPreview }) {
   const [expanded, setExpanded] = useState(false);
-  const items = doc.annotations || [];
-  const visible = expanded ? items : items.slice(0, 3);
+  const items = doc.annotations;
+  const text = typeof messageText === 'string' ? messageText.trim() : '';
+  const single = items.length === 1;
+  const body = single ? items[0].body.trim() : '';
+  const comment = text.replace(/^批注 \d+（本批共 \d+ 条）\n/, '');
+  const showBodyBelow = single && !text;
+  const repeated = single && (showBodyBelow || comment === body || comment.startsWith(`${body}\n\n共同要求：`));
   return (
-    <div className="v3-gateway-annotation-card" data-contract={doc.contract_version}>
-      <div className="v3-gateway-annotation-head">
-        <span className="v3-gateway-annotation-title">
-          <Bookmark size={14} aria-hidden="true" />
-          应用标注 · {doc.app_id} · {doc.page?.path || '/'}
-          {doc.page?.revision ? <span className="v3-gateway-annotation-revision">（{doc.page.revision}）</span> : null}
-        </span>
-        {items.length > 3 && (
-          <button
-            type="button"
-            className="v3-gateway-annotation-toggle"
-            aria-expanded={expanded}
-            onClick={() => setExpanded(value => !value)}
-          >
-            {expanded ? '收起' : `全部 ${items.length} 条`}
-          </button>
+    <>
+      <div className="v3-app-annotation" data-contract={doc.contract_version}>
+        <button type="button" className="v3-app-annotation-toggle" aria-expanded={expanded}
+          onClick={event => {
+            event.stopPropagation();
+            setExpanded(value => !value);
+          }}>
+          <Bookmark size={13} aria-hidden="true" />
+          应用标注{!single && ` · ${items.length} 处`}
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+        {renderPreview ? (
+          <ol className="v3-app-annotation-previews" data-expanded={expanded}
+            onClick={event => event.stopPropagation()}>
+            {items.map((annotation, index) => (
+              <li key={annotation.id}>
+                {renderPreview(index)}
+                {expanded && <span>{annotation.body}</span>}
+              </li>
+            ))}
+          </ol>
+        ) : expanded && (
+          <div className="v3-app-annotation-details">
+            <div>{doc.app_id} · {doc.page.path}{doc.page.revision && `（${doc.page.revision}）`}</div>
+            <ul className="v3-gateway-annotation-list">
+              {items.map(annotation => (
+                <li key={annotation.id} className="v3-gateway-annotation-item">
+                  <span className="v3-gateway-annotation-kind">{GATEWAY_ANNOTATION_KIND_LABELS[annotation.kind]}</span>
+                  <span className="v3-gateway-annotation-copy">
+                    {annotation.label && <strong>{annotation.label}</strong>}
+                    <span>{gatewayAnnotationTargetSummary(annotation.kind, annotation.target)}</span>
+                    {!repeated && <span className="v3-app-annotation-comment">{annotation.body}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </div>
-      <ul className="v3-gateway-annotation-list">
-        {visible.map((annotation) => {
-          const summary = gatewayAnnotationTargetSummary(annotation.kind, annotation.target);
-          return (
-            <li key={annotation.id} className="v3-gateway-annotation-item">
-              <span className={`v3-gateway-annotation-kind is-${annotation.kind}`}>
-                {GATEWAY_ANNOTATION_KIND_LABELS[annotation.kind] || annotation.kind}
-              </span>
-              <span className="v3-gateway-annotation-copy">
-                {annotation.label ? <strong>{annotation.label}</strong> : null}
-                <em>{summary}</em>
-                <span>{annotation.body}</span>
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+      {showBodyBelow && <div className="v3-message-text">{body}</div>}
+    </>
   );
 }

@@ -176,7 +176,18 @@ describe('secondary surface design contract', () => {
     expect(skillHubCss).toContain('.cc-skillhub-card-footer button');
   });
 
+  it('moves the mobile drawer and chat together and fades a non-blocking backdrop', () => {
+    for (const selector of ['.v3-sidebar', '.v3-main']) {
+      expect(css).toContain(selector + ' {\n    transition: transform var(--cc-mobile-drawer-motion)');
+    }
+    expect(css).toMatch(/\.v3-app \.v3-mobile-sidebar-backdrop\s*\{[^}]*pointer-events: none;[^}]*transition: opacity var\(--cc-mobile-drawer-motion\);/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.v3-app \.v3-mobile-sidebar-backdrop,\s*\.v3-sidebar,\s*\.v3-main\s*\{\s*transition: none;/);
+    expect(tinodeWebSource).toContain('disabled={!mobileSidebarOpen}');
+  });
+
   it('keeps mobile sidebar controls distinct from desktop collapsing', () => {
+    expect(tinodeWebSource).toContain('const appSidebarCollapsed = !isMobileSidebar && savedSidebarCollapsed;');
+    expect(tinodeWebSource).not.toContain('saveAppSidebarCollapsed(false)');
     expect(tinodeWebSource).toContain('v3-sidebar-collapse-btn v3-sidebar-desktop-collapse-btn');
     expect(tinodeWebSource).toContain('aria-expanded={!appSidebarCollapsed}');
     expect(tinodeWebSource).toContain('appSidebarCollapsed ? <SidebarOpen size={18} /> : <SidebarClose size={18} />');

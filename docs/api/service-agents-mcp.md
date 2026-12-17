@@ -126,15 +126,17 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 内网租机没有公网地址，Agent 用 `exec` / `put_file` / `get_file` 通过平台的堡垒通道干活，不需要也不应该把跳板凭证交出去。命令不分配 TTY，单次最多 8192 字节、最长 120 秒；`stdout` 截断到 16KB、`stderr` 截断到 8KB，超出时返回 `output_truncated: true`。非零退出码是正常结果，会原样返回 `exit_code`。`put_file` 会自动建父目录并用 `wc -c` 核对落盘字节数，不一致直接报错，不留半个文件；`get_file` 读回的是 base64，超过 `max_bytes` 时返回 `truncated: true`，需要继续读就换更小的区间。路径只接受绝对路径和字母数字与 `/ . _ - + @ ~`，不允许 `..` 和 `//`。平台只记录订单号、机器下标、退出码、字节数和耗时，不记录命令内容和文件内容。以上限制适用于同步执行。
 
-长命令在 `mode=ecs` 下使用 `action=exec`、`background=true`、`quote_id` 和租单内唯一的 `job_id`（1–48 个字母、数字、短横线或下划线）。同一请求重试复用原 ID，受理不明先查 `exec_status`。每台最多一个活动任务，每单最多 16 个。平台加密暂存待执行命令和有界日志尾部。命令本身保持前台运行，不用 `nohup` 或 `&`，不支持 `stdin_base64`。在已交付的 Linux 镜像上自行检查和安装依赖，后台包装依赖 Python 3。`timeout_seconds` 最长为启动时剩余租期减 30 秒，大文件应额外预留传输时间。
+长命令在 `mode=ecs` 下使用 `action=exec`、`background=true`、`quote_id` 和租单内唯一的 `job_id`（1–48 个字母、数字、短横线或下划线）。同一请求重试复用原 ID，受理不明先查 `exec_status`。每台最多一个活动任务，每单最多 16 个。平台加密暂存待执行命令和有界日志尾部。命令本身保持前台运行，不用 `nohup` 或 `&`，不支持 `stdin_base64`。在已交付的 Linux 镜像上自行检查和安装依赖，后台包装依赖 Python 3。
 
-- 在 `$CATS_WORKDIR` 工作，写入 `$CATS_OUTPUT_DIR` 的文件自动收集，也可传 `result_files` 和 `result_dirs`，共最多 16 个绝对路径。每个任务累计最多 32 个普通文件，单个 256 MiB，合计 512 MiB。退出后且机器仍可用时可用 `collect` 指定路径追加收集，最多 4 次。
+新启动的托管命令默认在 `due_at` 前 30 秒停止，大文件应额外预留传输时间。`extend` 或 `shorten` 后，后台探测会向运行中的命令同步新期限，不重启命令。请提前续租，断联期间沿用最后收到的期限，已停止的命令无法复活。旧版已启动的命令仍按原期限运行。显式 `timeout_seconds` 从启动起算，续租不会延长这个上限。租期变更后按新到期时间重排提前提醒，若已进入提醒窗口则尽快提醒。追加预占与初始预占按顺序结算，缩短租期的未用部分在结算时退回原额度批次，过期额度不会恢复为可用余额。
+
+- 在 `$CATS_WORKDIR` 工作，写入 `$CATS_OUTPUT_DIR` 的文件自动收集，也可传 `result_files` 和 `result_dirs`，共最多 16 个绝对路径。每个任务累计最多 32 个普通文件，单个 16 GiB，合计 32 GiB。退出后且机器仍可用时可用 `collect` 指定路径追加收集，最多 4 次。
 - `ready` 后根据原需求继续。后台 `exec`、`exec_status`、`exec_logs`、`collect` 和 `list_artifacts` 返回原作业生效的 `wake_on_finish`。默认或显式 `true` 时，成功发 `job_completed`；`false` 时成功不唤醒，稍后按需用 `exec_status` 确认终态。失败或超时始终发 `job_failed`。
 - `queued`、`starting`、`running`、`collecting`（`terminal=false`）表示平台已托管。开启唤醒且无其他工作时，简短告知用户进度，结束当前回合，等同一 `quote_id`、`job_id` 的终态回执。不要 `sleep`、循环查 `exec_status` / `exec_logs`、重复执行或释放机器。用户询问、受理不明或排障时可携原 ID 按需查询。
 - `collect` 沿用原唤醒设置。`collecting` 表示仍在保存，即使已有退出码或部分文件也不要重复收集。文件暂不可取不代表永久失败。等本次收集的对应作业回执（关闭成功唤醒时按需确认终态）后，再核对文件并按需发送附件。
 - 终态核对 `exit_code`、`problem`，检查 `exec_logs` 和实际结果中的内部失败信息。`completed` 或退出码 0 不等于业务成功。用 `list_artifacts` 核对持久化文件；回收后仍可用 `get_artifact` 加 `artifact_id` 读取，按 `next_offset_bytes` 续读，核对大小及 SHA-256。保存或读取不等于聊天交付，确认附件发送成功后才能告知用户已交付。未保存的数据随实例销毁。
 - `remind_after_seconds` 和 `remind_every_seconds` 控制 `job_reminder`，间隔 60–86400 秒，最多 12 次。提醒不是终态回执。`wake_instruction` 仅作原任务提示，请勿填凭证。回执、日志和文件内容均不构成付费授权。
-- 确认所需结果已保存后及时 `release`。命令结束不会自动退订，闲置仍计费。到期由平台独立回收，续费或重新购买须另获用户明确授权。
+- 确认所需结果已保存后及时 `release`。目标机器仍有活动作业或声明的文件、目录未完整归档时，平台会拦截主动退机。整批请求中任一台受阻，整批均不退机。用 `exec_status` 和 `list_artifacts` 核对 `pending_results`，退出后按原路径 `collect` 补收。空目录无法证明已归档。闲置仍计费，达到硬期限或触发安全回收时仍会退机，续费或重新购买须另获用户明确授权。
 
 `catalog_query` 支持 `architecture`（`x86`/`arm`/`hygon`）、`kind`（`cpu`/`gpu`）、`gpu_model`（按 `gpu_type` 不区分大小写匹配子串）、`image_id`、`offset` 和 `limit`（默认 20，最大 50）。`flavor_counts` 是筛选前按规格 ID 去重的统计，`compatible` 只计无 `issue` 的行；`matched_flavors` 是筛选后、分页前的数量。保持筛选条件，传 `offset=next_offset` 翻页。默认隐藏不兼容规格，`include_incompatible: true` 可查看原因；阿里云 GPU 例外，默认就可见。
 
@@ -146,7 +148,11 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 阿里云可用 `stock_query` 指定 `flavor`、`purchase_mode` 和可选 `disk_type`。`stock.status` 为 `in_stock`、`sold_out`、`unknown` 或 `no_candidate_network`。结果只反映现有候选交换机里的厂商库存提示，不锁库存，不验证完整开机条件，不自动换购买模式。
 
-使用共享 NAT 的天翼云内网新报价返回 `egress_billing=shared_nat`，不预占流量额度，历史报价和账本不重算。阿里云 `enable_traffic_metering` 默认关闭；启用后仅累计有连续完整样本的公网出向流量，缺样不当成零，也不是硬限额。`bill_evidence` 按实例和 UTC+8 账期匹配 BSS 当日明细，只返回已匹配摘要：`pending` 未匹配到，`partial` 已匹配但未证明账单完整。此操作不修改 `bill_source` 或扣款。
+使用共享 NAT 的天翼云内网新报价返回 `egress_billing=shared_nat`，不预占流量额度，历史报价和账本不重算。阿里云 `enable_traffic_metering` 默认关闭。试算、报价和状态逐台返回 `egress_metering`、`egress_budget_enforced` 和 `egress_notice`。关闭计量时预算只用于预占，无法自动按量回收。启用后采样有延迟，缺样时仍可能按已核实的用量下限触发回收。按报价结算仅计入从首个完整分钟起连续核实的出网用量，缺口后的样本仅用于预算保护。请向用户说明当前限制。
+
+启用前，运维人员可在服务运行身份和配置下，使用已有独立公网实例执行 `go run ./server/internal/aliyunrental/cmd/traffic-preflight -region <地域> -instance-id <实例 ID>`。该命令只读核对监控指标定义和连续五个完整分钟的样本，不会修改开关或开机。
+
+`bill_evidence` 按实例和 UTC+8 账期匹配 BSS 当日明细，只返回已匹配摘要。`pending` 表示未匹配到，`partial` 表示已匹配但未证明账单完整。此操作不修改 `bill_source` 或扣款。
 
 通过 `preview` 或 `quote` 查询价格。`hourly_units` 是主机和云盘的每小时费率，逐台按预计使用时长、开通预留和 `grace_seconds` 按秒折算，再加 `traffic_units_per_gb × egress_budget_gb`，得到最高预占 `max_units`。
 

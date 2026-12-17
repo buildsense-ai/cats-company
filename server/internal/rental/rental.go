@@ -73,6 +73,8 @@ type Flavor struct {
 	GPUType       string  `json:"gpu_type,omitempty"`
 	GPUMemoryGiB  float64 `json:"gpu_memory_gib,omitempty"`
 	GPUCountKnown bool    `json:"gpu_count_known,omitempty"`
+	// DiskType pins one of the catalog system disks when the choice depends on the flavor.
+	DiskType string `json:"disk_type,omitempty"`
 	// CPUInfo is the provider's architecture label (x86, Hygon, ARM, ...).
 	// Exposing it lets a caller pick a flavor the configured image can boot.
 	CPUInfo      string `json:"cpu_info,omitempty"`
@@ -193,6 +195,11 @@ type Bill struct {
 type TrafficUsage struct {
 	Bytes   int64
 	Through time.Time
+	// Incomplete signals gaps in the requested window. BudgetBytes can include
+	// verified buckets after a gap for reclamation only. Settlement still uses
+	// just the contiguous prefix (Bytes, Through).
+	Incomplete  bool
+	BudgetBytes int64
 }
 
 // Client is what a provider must implement to back a rental.

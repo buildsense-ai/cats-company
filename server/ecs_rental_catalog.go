@@ -80,7 +80,7 @@ func catalogFlavors(c rental.Catalog, provider string, q ecsCatalogQuery, discov
 				continue
 			}
 			for _, disk := range c.SystemDisks {
-				if disk.MaxGB >= image.MinDiskGB {
+				if (f.DiskType == "" || disk.Type == f.DiskType) && disk.MaxGB >= image.MinDiskGB {
 					item.CompatibleImageIDs = append(item.CompatibleImageIDs, image.ID)
 					break
 				}

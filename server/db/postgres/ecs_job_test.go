@@ -196,24 +196,26 @@ func TestPostgresECSJobLeaseReceiptsAndReopen(t *testing.T) {
 		t.Fatalf("collect document: %s", collect.Document)
 	}
 	collect.NextAt = time.Time{}
+	collect.Document = json.RawMessage(`{"State":"completed"}`)
 	if err := db.SaveECSJob(ctx, *collect, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.CreateECSJob(ctx, other); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ReopenECSJob(ctx, j, j.Document); !errors.Is(err, store.ErrComputeTaskConflict) {
+	if err := db.ReopenECSJob(ctx, j, collect.Document); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("another job active: %v", err)
 	}
 	last := claim()
 	last.NextAt = time.Time{}
+	last.Document = json.RawMessage(`{"State":"completed"}`)
 	if err := db.SaveECSJob(ctx, *last, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.RequestECSRentalRelease(ctx, uid, j.RentalID, &j.MachineIndex, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ReopenECSJob(ctx, j, j.Document); !errors.Is(err, store.ErrComputeTaskConflict) {
+	if err := db.ReopenECSJob(ctx, j, collect.Document); !errors.Is(err, store.ErrComputeTaskConflict) {
 		t.Fatalf("reopen released machine: %v", err)
 	}
 	j.ID = "after-release"

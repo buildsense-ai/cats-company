@@ -358,6 +358,16 @@ describe('CatsCo shell styling', () => {
     expect(liquidBrandMarkRule).toContain('filter: none;');
   });
 
+  it('animates the desktop toggle without delaying sidebar resizing or squeezing rows', () => {
+    expect(css).toMatch(/@property --cc-sidebar-reveal\s*\{[^}]*inherits: false;/);
+    const motion = css.split('@media (min-width: 769px) and (prefers-reduced-motion: no-preference) {')[1];
+    expect(motion).toContain('.v3-app[data-sidebar-motion="desktop"]:not(.sidebar-resizing) > .v3-sidebar {');
+    expect(motion).toContain('transition: --cc-sidebar-reveal var(--cc-motion-content)');
+    expect(css).toMatch(/\.v3-app > \.v3-sidebar\.collapsed\s*\{\s*--cc-sidebar-reveal: 0;/);
+    expect(css).toMatch(/\.v3-sidebar > \.cc-sidebar-content-shell\s*\{\s*width: var\(--cc-sidebar-inner-width\);/);
+    expect(ruleFor('.v3-profile-footer')).toContain('width: var(--cc-sidebar-inner-width, 100%);');
+  });
+
   it('keeps sidebar chrome fixed while the navigation list owns overflow', () => {
     const headerRule = ruleFor('.v3-sidebar-header');
     const collapsedHeaderRule = ruleFor('.v3-sidebar.collapsed .v3-sidebar-header');
@@ -1692,7 +1702,7 @@ describe('CatsCo shell styling', () => {
     const footerRule = ruleFor('.v3-sidebar.collapsed .v3-profile-footer');
     const avatarRule = ruleFor('.v3-sidebar.collapsed .v3-profile-avatar.oc-avatar');
 
-    expect(footerRule).toContain('width: 100%;');
+    expect(footerRule).not.toContain('width: 100%;');
     expect(footerRule).toContain('min-height: 64px;');
     expect(avatarRule).toContain('transition: transform 150ms ease;');
     expect(css).toContain('.v3-sidebar.collapsed .v3-profile-footer:hover .v3-profile-avatar.oc-avatar');

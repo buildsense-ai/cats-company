@@ -707,7 +707,7 @@ html[data-theme="liquid"] .oc-auth-btn {
 .v3-sidebar:not(.collapsed) .cc-sidebar-invite {
   justify-content: flex-start;
   gap: 8px;
-  width: calc(100% - 16px);
+  width: calc(var(--cc-sidebar-inner-width, 100%) - 16px);
   height: 36px;
   min-height: 36px;
   padding-inline: 10px;
@@ -1088,7 +1088,6 @@ html[data-theme="liquid"] .oc-auth-btn {
 }
 
 .v3-sidebar.collapsed .v3-profile-footer {
-  width: 100%;
   min-height: 64px;
   padding: 0;
   justify-content: center;
@@ -1290,6 +1289,89 @@ html[data-theme="liquid"] .oc-auth-btn {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
+}
+
+/* Interpolate only the open fraction. Dragging the divider and resizing the
+   window still change the preferred width immediately. */
+@property --cc-sidebar-reveal {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+
+@media (min-width: 769px) and (prefers-reduced-motion: no-preference) {
+  .v3-app > .v3-sidebar {
+    --cc-sidebar-reveal: 1;
+    --cc-sidebar-expanded-width: var(--cc-sidebar-user-width, var(--cc-sidebar-width));
+    --cc-sidebar-inner-width: calc(var(--cc-sidebar-expanded-width) - 1px);
+    width: calc(var(--cc-sidebar-collapsed) + (var(--cc-sidebar-expanded-width) - var(--cc-sidebar-collapsed)) * var(--cc-sidebar-reveal));
+    flex-basis: auto;
+  }
+
+  .v3-app[data-sidebar-motion="desktop"]:not(.sidebar-resizing) > .v3-sidebar {
+    transition: --cc-sidebar-reveal var(--cc-motion-content) cubic-bezier(.28, .65, .3, 1);
+  }
+
+  .v3-app > .v3-sidebar.collapsed {
+    --cc-sidebar-reveal: 0;
+    --cc-sidebar-inner-width: calc(var(--cc-sidebar-collapsed) - 1px);
+  }
+
+  /* Clip the list at its final width so labels and scroll anchors stay put. */
+  .v3-sidebar > .cc-sidebar-content-shell {
+    width: var(--cc-sidebar-inner-width);
+    --cc-sidebar-reveal: inherit;
+    opacity: min(1, var(--cc-sidebar-reveal) * 1.35);
+  }
+
+  .v3-sidebar.collapsed > .cc-sidebar-content-shell {
+    opacity: calc(1 - var(--cc-sidebar-reveal) * .75);
+  }
+
+  /* The toggle follows the edge even before there's room for search. */
+  .v3-app > .v3-sidebar .v3-sidebar-header {
+    --cc-sidebar-reveal: inherit;
+    --cc-toggle-inset: calc((var(--cc-sidebar-collapsed) - 1px - var(--cc-header-action-size)) / 2);
+    justify-content: flex-end;
+    padding-inline-end: calc(var(--cc-toggle-inset) + (8px - var(--cc-toggle-inset)) * var(--cc-sidebar-reveal));
+  }
+
+  .v3-app > .v3-sidebar .v3-brand-title {
+    --cc-sidebar-reveal: inherit;
+    display: inline-flex;
+    max-width: calc(100% - 2 * var(--cc-header-action-size));
+    margin-inline-end: auto;
+    overflow: hidden;
+    opacity: clamp(0, (var(--cc-sidebar-reveal) - .8) * 5, 1);
+  }
+
+  .v3-sidebar .v3-brand-title > span { flex-shrink: 0; }
+
+  .v3-sidebar .v3-sidebar-header-actions {
+    --cc-sidebar-reveal: inherit;
+    position: relative;
+    align-self: flex-start;
+    /* Keep the button centered as the header switches between 44.8 and 54px. */
+    margin-top: calc((44.8px + 9.2px * var(--cc-sidebar-reveal) - var(--cc-header-action-size)) / 2);
+    margin-left: 0;
+  }
+
+  .v3-sidebar .v3-sidebar-header-search-btn {
+    --cc-sidebar-reveal: inherit;
+    position: absolute;
+    right: calc(100% + 2px);
+    opacity: clamp(0, (var(--cc-sidebar-reveal) - .15) * 4, 1);
+  }
+
+  .v3-sidebar > .cc-sidebar-invite {
+    align-self: flex-start;
+    margin-inline-start: 8px;
+    white-space: nowrap;
+  }
+
+  .v3-sidebar.collapsed > .cc-sidebar-invite {
+    margin-inline-start: calc((var(--cc-sidebar-inner-width) - 42px) / 2);
+  }
 }
 
 .relay-access-copy-btn,
@@ -3989,7 +4071,7 @@ html[data-theme="liquid"] .oc-auth-btn {
 }
 
 .v3-profile-footer {
-  width: 100%;
+  width: var(--cc-sidebar-inner-width, 100%);
   min-height: 62px;
   flex: 0 0 auto;
   padding: 10px 14px;
@@ -5237,10 +5319,32 @@ html[data-theme='liquid'][data-liquid-variant='green'] .v3-composer-notices {
   border-radius: 27px 27px 0 0;
 }
 
-.v3-composer-context:has(.oc-reply-bar, .v3-file-annotation-cards) {
+.v3-composer-context:has(.oc-reply-bar, .v3-file-annotation-cards, .v3-composer-edit) {
   border-bottom: 0;
   background: transparent;
   padding: 7px 8px 0;
+}
+
+.v3-composer-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 8px;
+  padding: 0 0 3px 4px;
+  border-bottom: 1px solid var(--cc-border);
+  color: var(--cc-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.v3-composer-edit .v3-composer-queue-action {
+  margin-inline-start: auto;
+  color: var(--cc-muted);
+}
+
+.v3-composer-edit .v3-composer-queue-action:hover:not(:disabled) {
+  color: var(--cc-text);
+  background: transparent;
 }
 
 .v3-file-annotation-cards {
@@ -12713,13 +12817,7 @@ html[data-theme="liquid"] button:focus-visible {
   outline-offset: 2px;
 }
 
-html[data-theme="liquid"] .cc-tutorial-card:hover {
-  border-color: rgba(86, 98, 217, 0.34);
-  background: rgba(86, 98, 217, 0.08);
-}
-
 html[data-theme="liquid"] :is(
-  .cc-tutorial-card-icon,
   .cc-agent-selected-skill-icon,
   .cc-agent-skill-option-icon
 ) {
