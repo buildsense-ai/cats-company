@@ -12713,13 +12713,7 @@ html[data-theme="liquid"] button:focus-visible {
   outline-offset: 2px;
 }
 
-html[data-theme="liquid"] .cc-tutorial-card:hover {
-  border-color: rgba(86, 98, 217, 0.34);
-  background: rgba(86, 98, 217, 0.08);
-}
-
 html[data-theme="liquid"] :is(
-  .cc-tutorial-card-icon,
   .cc-agent-selected-skill-icon,
   .cc-agent-skill-option-icon
 ) {

@@ -33,7 +33,6 @@ import FeedbackModal from '../widgets/feedback-modal';
 import DesktopConnectModal from '../widgets/desktop-connect-modal';
 import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
 import { useAppReviewUnload } from '../utils/use-app-review-unload';
-import { hasRoutableDesktopDevice } from '../widgets/catsco-desktop-shared';
 import RelayAccessModal from '../widgets/plans/catsco-plans-modal';
 import CloudArtifactsPanel from '../widgets/cloud-artifacts-panel';
 import StandaloneCloudArtifactsPanel from '../widgets/standalone-cloud-artifacts-panel';
@@ -763,7 +762,6 @@ function TinodeWebApp({ location }) {
   const [showWorkspaceOnboardingReplay, setShowWorkspaceOnboardingReplay] = useState(false);
   const [workspaceOnboardingDismissedInSession, setWorkspaceOnboardingDismissedInSession] = useState(false);
   const [desktopModalMode, setDesktopModalMode] = useState('connect');
-  const [localAgentStatus, setLocalAgentStatus] = useState('checking');
   const [showRelayModal, setShowRelayModal] = useState(false);
   const [openRelayPlanChooser, setOpenRelayPlanChooser] = useState(false);
   const [relayLinkHandled, setRelayLinkHandled] = useState(false);
@@ -1626,36 +1624,6 @@ function TinodeWebApp({ location }) {
     };
   }, [user?.uid, persistUser, clearAuthenticatedSession]);
 
-  const refreshLocalAgentStatus = useCallback(async () => {
-    if (!user?.uid) return;
-    try {
-      setLocalAgentStatus((status) => (status === 'connected' ? status : 'checking'));
-      const res = await api.getDevices();
-      if (hasRoutableDesktopDevice(res.devices || [])) {
-        setLocalAgentStatus('connected');
-        return;
-      }
-      setLocalAgentStatus('disconnected');
-    } catch (error) {
-      console.warn('Failed to check desktop agent connection:', error);
-      setLocalAgentStatus('unknown');
-    }
-  }, [user?.uid]);
-
-  useEffect(() => {
-    if (!user?.uid) return undefined;
-    let cancelled = false;
-    refreshLocalAgentStatus().catch(() => {
-      if (!cancelled) setLocalAgentStatus('unknown');
-    });
-    const onDataChanged = () => refreshLocalAgentStatus().catch(() => {});
-    window.addEventListener('cc:data-changed', onDataChanged);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('cc:data-changed', onDataChanged);
-    };
-  }, [user?.uid, refreshLocalAgentStatus]);
-
   useEffect(() => {
     if (!user?.uid) return;
 
@@ -2136,7 +2104,6 @@ function TinodeWebApp({ location }) {
     try {
       const agentUid = device?.botUid;
       if (!agentUid) {
-        setLocalAgentStatus('connected');
         closeDesktopConnectModal();
         window.dispatchEvent(new Event('cc:data-changed'));
         return;
@@ -2144,7 +2111,6 @@ function TinodeWebApp({ location }) {
       const res = await api.getAgents();
       const agent = (res.agents || []).find((candidate) => String(candidate.uid || candidate.id) === String(agentUid));
       if (agent) await activateAgentTopic(agent);
-      setLocalAgentStatus('connected');
       closeDesktopConnectModal();
       window.dispatchEvent(new Event('cc:data-changed'));
     } catch (error) {
@@ -2546,11 +2512,9 @@ function TinodeWebApp({ location }) {
                 isGroup={activeTopic.isGroup || (activeTopic.topicId && activeTopic.topicId.startsWith('grp_'))}
                 groupId={activeTopic.groupId}
                 topicAvatarUrl={activeTopic.avatar_url}
-                localAssistantStatus={localAgentStatus}
                 onAgentModelChange={handleActiveAgentModelChange}
                 onActiveAgentChange={handleActiveAgentChange}
                 onDeviceGroupLoaded={handleDeviceGroupLoaded}
-                onOpenDesktopConnect={() => openDesktopModal('connect')}
                 onResolveAgentTopic={resolveAgentTopic}
                 onActivateTopic={activateResolvedTopic}
                 takeInitialAgentReply={takeInitialAgentReply}
@@ -2682,7 +2646,6 @@ function TinodeWebApp({ location }) {
           userId={user.uid}
           onClose={closeDesktopConnectModal}
           onConnected={desktopModalMode === 'computers' ? () => window.dispatchEvent(new Event('cc:devices-changed')) : handleDesktopConnected}
-          onStatusChange={(status) => setLocalAgentStatus(status)}
           initialMode={desktopModalMode === 'computers' && groupDeviceSharing ? 'group-devices' : desktopModalMode}
           topicId={desktopModalMode === 'computers' ? activeTopicId : ''}
           draftDeviceId={draftDeviceId}
