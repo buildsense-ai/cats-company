@@ -305,6 +305,10 @@ func TestArtifactV2DisabledWhenURLUnset(t *testing.T) {
 		{http.MethodPost, "/v1/external/sessions/p2p_7_9/messages"},
 		{http.MethodPost, "/v1/external/sessions/inject"},
 		{http.MethodGet, "/api/v1/artifact-v2/apps"},
+		{http.MethodGet, "/api/v1/artifact-v2/apps/art_1/grant-context"},
+		{http.MethodPut, "/api/v1/artifact-v2/apps/art_1/grant"},
+		{http.MethodPatch, "/api/v1/artifact-v2/apps/art_1/grant/grt_1"},
+		{http.MethodDelete, "/api/v1/artifact-v2/apps/art_1/grant/grt_1"},
 	} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
@@ -1806,4 +1810,949 @@ func TestArtifactV2SidebarPrivateBotOwnerIsolation(t *testing.T) {
 	}
 	drain(aliceClient.send)
 	drain(bobClient.send)
+}
+
+func TestArtifactV2GrantProxyAuthAndValidation(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-grant-proxy-auth-secret")
+
+	var (
+		mu            sync.Mutex
+		upstreamCalls int
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		upstreamCalls++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:     upstream.URL,
+		AppDomain:   "app.catsco.fun",
+		GrantSecret: "v2-grant-secret",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	aliceJWT, err := GenerateToken(7, "alice", "alice@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken alice: %v", err)
+	}
+	botJWT, err := GenerateToken(9, "xiaoba", "xiaoba@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken bot: %v", err)
+	}
+	disabledJWT, err := GenerateToken(11, "disabled_user", "disabled@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken disabled: %v", err)
+	}
+	aliceCookie := signedIdentityValue(7, time.Now().Add(time.Hour), "alice")
+
+	endpoints := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/artifact-v2/apps/art_todo/grant-context", ""},
+		{http.MethodPut, "/api/v1/artifact-v2/apps/art_todo/grant", `{"topic_id":"p2p_7_9"}`},
+		{http.MethodPatch, "/api/v1/artifact-v2/apps/art_todo/grant/grt_1", `{"status":"paused"}`},
+		{http.MethodDelete, "/api/v1/artifact-v2/apps/art_todo/grant/grt_1", ""},
+	}
+
+	for _, ep := range endpoints {
+		// 1. Missing credentials -> 401
+		req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s (no auth) = %d, want 401", ep.method, ep.path, rec.Code)
+		}
+
+		// 2. Cookie-only (no Bearer JWT) -> 401 (JSON APIs must enforce Bearer JWT)
+		req = httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+		req.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s (cookie-only) = %d, want 401", ep.method, ep.path, rec.Code)
+		}
+
+		// 3. Invalid Bearer JWT -> 401
+		req = httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+		req.Header.Set("Authorization", "Bearer not-a-jwt")
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s (invalid jwt) = %d, want 401", ep.method, ep.path, rec.Code)
+		}
+
+		// 4. Bot JWT -> 403
+		req = httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+		req.Header.Set("Authorization", "Bearer "+botJWT)
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s (bot jwt) = %d, want 403", ep.method, ep.path, rec.Code)
+		}
+
+		// 5. Disabled human user -> 403
+		req = httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+		req.Header.Set("Authorization", "Bearer "+disabledJWT)
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s (disabled jwt) = %d, want 403", ep.method, ep.path, rec.Code)
+		}
+	}
+
+	// 6. Path traversal / unsafe path segments -> 400
+	badPaths := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/artifact-v2/apps/%2e%2e/grant-context", ""},
+		{http.MethodGet, "/api/v1/artifact-v2/apps/art%2f1/grant-context", ""},
+		{http.MethodPut, "/api/v1/artifact-v2/apps/%2e%2e/grant", `{"topic_id":"p2p_7_9"}`},
+		{http.MethodPatch, "/api/v1/artifact-v2/apps/art_todo/grant/%2e%2e", `{"status":"paused"}`},
+		{http.MethodPatch, "/api/v1/artifact-v2/apps/art_todo/grant/grt%2f1", `{"status":"paused"}`},
+		{http.MethodDelete, "/api/v1/artifact-v2/apps/art_todo/grant/%2e%2e", ""},
+		{http.MethodDelete, "/api/v1/artifact-v2/apps/%2e/grant/grt_1", ""},
+	}
+	for _, tc := range badPaths {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+aliceJWT)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s %s = %d (%s), want 400", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	mu.Lock()
+	calls := upstreamCalls
+	mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("rejected auth/validation requests must not hit upstream, got %d calls", calls)
+	}
+}
+
+func TestArtifactV2GrantContextProxy(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-grant-context-secret")
+
+	type capturedUp struct {
+		Method string
+		Path   string
+		Auth   string
+		Cookie string
+	}
+	var (
+		mu       sync.Mutex
+		captured []capturedUp
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		captured = append(captured, capturedUp{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Auth:   r.Header.Get("Authorization"),
+			Cookie: r.Header.Get("Cookie"),
+		})
+		mu.Unlock()
+
+		uid, _, _, ok := readArtifactIdentityCookie(r)
+		if !ok || uid <= 0 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+
+		switch r.URL.Path {
+		case "/v1/apps/todo-app/access", "/v1/apps/art_todo/access":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"allowed":       true,
+				"app_id":        "art_todo",
+				"slug":          "todo-app",
+				"title":         "Todo App",
+				"visibility":    "private",
+				"authenticated": true,
+				"session_injection": map[string]any{
+					"enabled":      true,
+					"default_mode": "follow_active",
+					"reason":       "Send task reminders to your chat",
+				},
+			})
+		case "/v1/apps/art_todo/grants":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"grants": []map[string]any{
+					{
+						"id":                "grt_alice_1",
+						"artifact_id":       "art_todo",
+						"user_id":           "7",
+						"target_session_id": "p2p_7_9",
+						"harness_label":     "XiaoBa",
+						"mode":              "follow_active",
+						"status":            "active",
+					},
+				},
+			})
+		case "/v1/apps/art_static/access":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"allowed":       true,
+				"app_id":        "art_static",
+				"slug":          "static-viewer",
+				"title":         "Static Viewer",
+				"visibility":    "public",
+				"authenticated": true,
+			})
+		case "/v1/apps/art_static/grants":
+			writeJSON(w, http.StatusOK, map[string]any{"grants": []any{}})
+		case "/v1/apps/art_denied/access":
+			writeJSON(w, http.StatusForbidden, map[string]any{"allowed": false, "reason": "private"})
+		case "/v1/apps/art_disallowed/access":
+			writeJSON(w, http.StatusOK, map[string]any{"allowed": false, "reason": "not allowed"})
+		default:
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+		}
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:     upstream.URL,
+		AppDomain:   "app.catsco.fun",
+		GrantSecret: "v2-grant-secret",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	aliceJWT, err := GenerateToken(7, "alice", "alice@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken alice: %v", err)
+	}
+	charlieJWT, err := GenerateToken(10, "charlie", "charlie@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken charlie: %v", err)
+	}
+
+	// 1. Slug lookup returns session_injection + current grant + Alice's eligible Bot sessions only
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/artifact-v2/apps/todo-app/grant-context", nil)
+	req.Header.Set("Authorization", "Bearer "+aliceJWT)
+	req.AddCookie(&http.Cookie{Name: "main_session", Value: "must-not-forward"})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET grant-context = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", rec.Header().Get("Cache-Control"))
+	}
+
+	var ctxResp struct {
+		SessionInjection *struct {
+			Enabled     bool   `json:"enabled"`
+			DefaultMode string `json:"default_mode"`
+			Reason      string `json:"reason"`
+		} `json:"session_injection"`
+		Grant *struct {
+			ID              string `json:"id"`
+			ArtifactID      string `json:"artifact_id"`
+			UserID          string `json:"user_id"`
+			TargetSessionID string `json:"target_session_id"`
+			HarnessLabel    string `json:"harness_label"`
+			Mode            string `json:"mode"`
+			Status          string `json:"status"`
+		} `json:"grant"`
+		Sessions []struct {
+			TopicID string `json:"topic_id"`
+			Name    string `json:"name"`
+			IsGroup bool   `json:"is_group"`
+		} `json:"sessions"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&ctxResp); err != nil {
+		t.Fatalf("decode grant-context: %v", err)
+	}
+	if ctxResp.SessionInjection == nil || !ctxResp.SessionInjection.Enabled ||
+		ctxResp.SessionInjection.DefaultMode != "follow_active" ||
+		ctxResp.SessionInjection.Reason != "Send task reminders to your chat" {
+		t.Fatalf("unexpected session_injection: %+v", ctxResp.SessionInjection)
+	}
+	if ctxResp.Grant == nil || ctxResp.Grant.ID != "grt_alice_1" ||
+		ctxResp.Grant.TargetSessionID != "p2p_7_9" ||
+		ctxResp.Grant.Mode != "follow_active" ||
+		ctxResp.Grant.Status != "active" {
+		t.Fatalf("unexpected grant: %+v", ctxResp.Grant)
+	}
+
+	gotTopics := map[string]bool{}
+	for _, s := range ctxResp.Sessions {
+		gotTopics[s.TopicID] = true
+		if s.TopicID == "p2p_7_9" && (s.Name != "XiaoBa" || s.IsGroup) {
+			t.Errorf("unexpected p2p_7_9 session entry: %+v", s)
+		}
+		if s.TopicID == "grp_50" && (s.Name != "Alice XiaoBa Group" || !s.IsGroup) {
+			t.Errorf("unexpected grp_50 session entry: %+v", s)
+		}
+	}
+	if !gotTopics["p2p_7_9"] || !gotTopics["grp_50"] || len(ctxResp.Sessions) != 2 {
+		t.Fatalf("unexpected sessions list: %+v", ctxResp.Sessions)
+	}
+
+	// Verify upstream requests forwarded ONLY catsco_artifact_id cookie and resolved canonical art_todo for /grants
+	mu.Lock()
+	if len(captured) != 2 {
+		mu.Unlock()
+		t.Fatalf("upstream calls = %d, want 2 (%+v)", len(captured), captured)
+	}
+	if captured[0].Path != "/v1/apps/todo-app/access" || captured[1].Path != "/v1/apps/art_todo/grants" {
+		mu.Unlock()
+		t.Fatalf("unexpected upstream paths: %+v", captured)
+	}
+	for i, c := range captured {
+		if c.Auth != "" {
+			mu.Unlock()
+			t.Fatalf("upstream[%d] leaked Authorization header: %q", i, c.Auth)
+		}
+		if !strings.Contains(c.Cookie, artifactIdentityCookieName+"=") || strings.Contains(c.Cookie, "main_session") {
+			mu.Unlock()
+			t.Fatalf("upstream[%d] Cookie must contain ONLY %s, got %q", i, artifactIdentityCookieName, c.Cookie)
+		}
+	}
+	mu.Unlock()
+
+	// 2. Display-only artifact + user with no eligible Bot conversations -> null session_injection, null grant, sessions:[]
+	staticReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifact-v2/apps/art_static/grant-context", nil)
+	staticReq.Header.Set("Authorization", "Bearer "+charlieJWT)
+	staticRec := httptest.NewRecorder()
+	mux.ServeHTTP(staticRec, staticReq)
+	if staticRec.Code != http.StatusOK {
+		t.Fatalf("static grant-context = %d (%s), want 200", staticRec.Code, staticRec.Body.String())
+	}
+	rawStatic := staticRec.Body.String()
+	for _, want := range []string{`"session_injection":null`, `"grant":null`, `"sessions":[]`} {
+		if !strings.Contains(rawStatic, want) {
+			t.Errorf("static grant-context missing %s in %s", want, rawStatic)
+		}
+	}
+
+	// 3. Upstream 403 / allowed:false / 404 propagate cleanly
+	for _, tc := range []struct {
+		ref      string
+		wantCode int
+	}{
+		{"art_denied", http.StatusForbidden},
+		{"art_disallowed", http.StatusForbidden},
+		{"art_missing", http.StatusNotFound},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/artifact-v2/apps/"+tc.ref+"/grant-context", nil)
+		r.Header.Set("Authorization", "Bearer "+aliceJWT)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.wantCode {
+			t.Errorf("GET grant-context %s = %d (%s), want %d", tc.ref, w.Code, w.Body.String(), tc.wantCode)
+		}
+	}
+}
+
+func TestArtifactV2GrantPutProxy(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-grant-put-secret")
+
+	type capturedPost struct {
+		Path   string
+		Auth   string
+		Cookie string
+		Body   struct {
+			GrantToken         string `json:"grant_token"`
+			UserID             string `json:"user_id"`
+			TargetSessionID    string `json:"target_session_id"`
+			HarnessLabel       string `json:"harness_label"`
+			Mode               string `json:"mode"`
+			AllowCreateSession *bool  `json:"allow_create_session"`
+			Status             string `json:"status"`
+		}
+	}
+	var (
+		mu       sync.Mutex
+		allPaths []string
+		posts    []capturedPost
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		allPaths = append(allPaths, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+
+		if r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if uid, _, _, ok := readArtifactIdentityCookie(r); !ok || uid != 7 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+
+		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == "/v1/apps/todo-app" || r.URL.Path == "/v1/apps/art_todo"):
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":    "art_todo",
+				"slug":  "todo-app",
+				"title": "Todo App",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/art_forbidden":
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "access_denied"})
+		case r.Method == http.MethodGet:
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/art_todo/grants":
+			var rec capturedPost
+			rec.Path = r.URL.Path
+			rec.Auth = r.Header.Get("Authorization")
+			rec.Cookie = r.Header.Get("Cookie")
+			if err := json.NewDecoder(r.Body).Decode(&rec.Body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			posts = append(posts, rec)
+			mu.Unlock()
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"id":                "grt_put_1",
+				"artifact_id":       "art_todo",
+				"user_id":           rec.Body.UserID,
+				"target_session_id": rec.Body.TargetSessionID,
+				"harness_label":     rec.Body.HarnessLabel,
+				"mode":              rec.Body.Mode,
+				"status":            rec.Body.Status,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:     upstream.URL,
+		AppDomain:   "app.catsco.fun",
+		GrantSecret: "v2-grant-secret",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	aliceJWT, err := GenerateToken(7, "alice", "alice@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken alice: %v", err)
+	}
+
+	doPut := func(appRef, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/artifact-v2/apps/"+appRef+"/grant", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+aliceJWT)
+		req.AddCookie(&http.Cookie{Name: "main_session", Value: "do-not-forward"})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Validation & cross-user topic rejections must NOT call upstream
+	for _, tc := range []struct {
+		name     string
+		body     string
+		wantCode int
+	}{
+		{"invalid json", `{bad`, http.StatusBadRequest},
+		{"missing topic_id", `{"mode":"follow_active"}`, http.StatusBadRequest},
+		{"invalid mode", `{"topic_id":"p2p_7_9","mode":"auto"}`, http.StatusBadRequest},
+		{"bob bot p2p", `{"topic_id":"p2p_8_12"}`, http.StatusForbidden},
+		{"bob private group", `{"topic_id":"grp_51"}`, http.StatusForbidden},
+		{"human only p2p", `{"topic_id":"p2p_7_8"}`, http.StatusForbidden},
+	} {
+		rec := doPut("todo-app", tc.body)
+		if rec.Code != tc.wantCode {
+			t.Errorf("%s: status = %d (%s), want %d", tc.name, rec.Code, rec.Body.String(), tc.wantCode)
+		}
+	}
+	mu.Lock()
+	if len(allPaths) != 0 {
+		mu.Unlock()
+		t.Fatalf("rejected PUTs must not hit upstream, got %v", allPaths)
+	}
+	mu.Unlock()
+
+	// 2. Valid PUT with slug ref and explicit mode=follow_active
+	okRec := doPut("todo-app", `{"topic_id":"p2p_7_9","mode":"follow_active"}`)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("PUT grant follow_active = %d (%s), want 200", okRec.Code, okRec.Body.String())
+	}
+	if okRec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", okRec.Header().Get("Cache-Control"))
+	}
+	var putResp struct {
+		Grant struct {
+			ID              string `json:"id"`
+			ArtifactID      string `json:"artifact_id"`
+			TargetSessionID string `json:"target_session_id"`
+			HarnessLabel    string `json:"harness_label"`
+			Mode            string `json:"mode"`
+			Status          string `json:"status"`
+		} `json:"grant"`
+	}
+	if err := json.NewDecoder(okRec.Body).Decode(&putResp); err != nil {
+		t.Fatalf("decode PUT grant response: %v", err)
+	}
+	if putResp.Grant.ID != "grt_put_1" || putResp.Grant.ArtifactID != "art_todo" ||
+		putResp.Grant.TargetSessionID != "p2p_7_9" || putResp.Grant.HarnessLabel != "XiaoBa" ||
+		putResp.Grant.Mode != "follow_active" || putResp.Grant.Status != "active" {
+		t.Fatalf("unexpected PUT grant response: %+v", putResp)
+	}
+
+	mu.Lock()
+	if len(posts) != 1 {
+		mu.Unlock()
+		t.Fatalf("upstream POST count = %d, want 1", len(posts))
+	}
+	p1 := posts[0]
+	mu.Unlock()
+	if p1.Path != "/v1/apps/art_todo/grants" || p1.Auth != "" ||
+		!strings.Contains(p1.Cookie, artifactIdentityCookieName+"=") ||
+		strings.Contains(p1.Cookie, "main_session") {
+		t.Fatalf("unexpected upstream request headers/path: %+v", p1)
+	}
+	if p1.Body.UserID != "7" || p1.Body.TargetSessionID != "p2p_7_9" || p1.Body.HarnessLabel != "XiaoBa" ||
+		p1.Body.Mode != "follow_active" || p1.Body.Status != "active" ||
+		p1.Body.AllowCreateSession == nil || *p1.Body.AllowCreateSession != false || p1.Body.GrantToken == "" {
+		t.Fatalf("unexpected upstream POST body: %+v", p1.Body)
+	}
+
+	// Prove the minted grant_token works end-to-end with /v1/external/sessions/inject
+	injReq := httptest.NewRequest(http.MethodPost, "/v1/external/sessions/inject",
+		strings.NewReader(`{"artifact_id":"art_todo","user_id":"7","session_id":"p2p_7_9","message":"Hello from PUT grant"}`))
+	injReq.Header.Set("Content-Type", "application/json")
+	injReq.Header.Set("Authorization", "Bearer "+p1.Body.GrantToken)
+	injRec := httptest.NewRecorder()
+	mux.ServeHTTP(injRec, injReq)
+	if injRec.Code != http.StatusOK {
+		t.Fatalf("inject with PUT grant_token = %d (%s), want 200", injRec.Code, injRec.Body.String())
+	}
+
+	// 3. Valid PUT with omitted mode defaults to pinned_session and resolves group display name
+	pinRec := doPut("art_todo", `{"topic_id":"grp_50"}`)
+	if pinRec.Code != http.StatusOK {
+		t.Fatalf("PUT grant default mode = %d (%s), want 200", pinRec.Code, pinRec.Body.String())
+	}
+	mu.Lock()
+	if len(posts) != 2 {
+		mu.Unlock()
+		t.Fatalf("upstream POST count = %d, want 2", len(posts))
+	}
+	p2 := posts[1]
+	mu.Unlock()
+	if p2.Body.Mode != "pinned_session" || p2.Body.HarnessLabel != "Alice XiaoBa Group" || p2.Body.TargetSessionID != "grp_50" {
+		t.Fatalf("unexpected default-mode upstream POST body: %+v", p2.Body)
+	}
+
+	// 4. Upstream 403 / 404 on artifact resolution propagate cleanly without POST /grants
+	if rec := doPut("art_forbidden", `{"topic_id":"p2p_7_9"}`); rec.Code != http.StatusForbidden {
+		t.Errorf("forbidden artifact PUT = %d, want 403", rec.Code)
+	}
+	if rec := doPut("art_missing", `{"topic_id":"p2p_7_9"}`); rec.Code != http.StatusNotFound {
+		t.Errorf("missing artifact PUT = %d, want 404", rec.Code)
+	}
+	mu.Lock()
+	finalPostCount := len(posts)
+	mu.Unlock()
+	if finalPostCount != 2 {
+		t.Fatalf("failed artifact lookups must not POST /grants, count = %d want 2", finalPostCount)
+	}
+}
+
+func TestArtifactV2GrantPatchAndDeleteProxy(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-grant-patch-delete-secret")
+
+	type capturedReq struct {
+		Method string
+		Path   string
+		Auth   string
+		Cookie string
+		Body   map[string]any
+	}
+	var (
+		mu       sync.Mutex
+		captured []capturedReq
+		curGrant = map[string]any{
+			"id":                "grt_1",
+			"artifact_id":       "art_todo",
+			"user_id":           "7",
+			"target_session_id": "p2p_7_9",
+			"harness_label":     "XiaoBa",
+			"mode":              "pinned_session",
+			"status":            "active",
+		}
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var bodyMap map[string]any
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&bodyMap)
+		}
+		mu.Lock()
+		captured = append(captured, capturedReq{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Auth:   r.Header.Get("Authorization"),
+			Cookie: r.Header.Get("Cookie"),
+			Body:   bodyMap,
+		})
+		mu.Unlock()
+
+		if r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if uid, _, _, ok := readArtifactIdentityCookie(r); !ok || uid != 7 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+
+		switch r.Method + " " + r.URL.Path {
+		case "PATCH /v1/apps/art_todo/grants/grt_1":
+			mu.Lock()
+			if s, ok := bodyMap["status"].(string); ok && s != "" {
+				curGrant["status"] = s
+			}
+			if m, ok := bodyMap["mode"].(string); ok && m != "" {
+				curGrant["mode"] = m
+			}
+			out := map[string]any{}
+			for k, v := range curGrant {
+				out[k] = v
+			}
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, out)
+		case "PATCH /v1/apps/art_todo/grants/grt_forbidden", "DELETE /v1/apps/art_todo/grants/grt_forbidden":
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+		case "PATCH /v1/apps/art_todo/grants/grt_missing", "DELETE /v1/apps/art_todo/grants/grt_missing":
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		case "DELETE /v1/apps/art_todo/grants/grt_1":
+			w.WriteHeader(http.StatusNoContent)
+		case "DELETE /v1/apps/art_todo/grants/grt_ok200":
+			writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:     upstream.URL,
+		AppDomain:   "app.catsco.fun",
+		GrantSecret: "v2-grant-secret",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	aliceJWT, err := GenerateToken(7, "alice", "alice@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken alice: %v", err)
+	}
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+aliceJWT)
+		req.AddCookie(&http.Cookie{Name: "main_session", Value: "do-not-forward"})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. PATCH validation rejects bad payloads without calling upstream
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"invalid json", `{bad`},
+		{"empty update", `{}`},
+		{"invalid status", `{"status":"revoked"}`},
+		{"invalid mode", `{"mode":"auto"}`},
+	} {
+		rec := doReq(http.MethodPatch, "/api/v1/artifact-v2/apps/art_todo/grant/grt_1", tc.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("PATCH %s = %d (%s), want 400", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+	mu.Lock()
+	if len(captured) != 0 {
+		mu.Unlock()
+		t.Fatalf("rejected PATCH requests must not call upstream, got %+v", captured)
+	}
+	mu.Unlock()
+
+	// 2. PATCH pause
+	rec := doReq(http.MethodPatch, "/api/v1/artifact-v2/apps/art_todo/grant/grt_1", `{"status":"paused"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH pause = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", rec.Header().Get("Cache-Control"))
+	}
+	var patchResp struct {
+		Grant struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Mode   string `json:"mode"`
+		} `json:"grant"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&patchResp); err != nil {
+		t.Fatalf("decode PATCH pause: %v", err)
+	}
+	if patchResp.Grant.ID != "grt_1" || patchResp.Grant.Status != "paused" || patchResp.Grant.Mode != "pinned_session" {
+		t.Fatalf("unexpected PATCH pause response: %+v", patchResp)
+	}
+
+	// 3. PATCH mode only -> follow_active
+	rec = doReq(http.MethodPatch, "/api/v1/artifact-v2/apps/art_todo/grant/grt_1", `{"mode":"follow_active"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH mode = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&patchResp); err != nil {
+		t.Fatalf("decode PATCH mode: %v", err)
+	}
+	if patchResp.Grant.Status != "paused" || patchResp.Grant.Mode != "follow_active" {
+		t.Fatalf("unexpected PATCH mode response: %+v", patchResp)
+	}
+
+	// 4. PATCH resume + pinned_session
+	rec = doReq(http.MethodPatch, "/api/v1/artifact-v2/apps/art_todo/grant/grt_1", `{"status":"active","mode":"pinned_session"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH resume+mode = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&patchResp); err != nil {
+		t.Fatalf("decode PATCH resume+mode: %v", err)
+	}
+	if patchResp.Grant.Status != "active" || patchResp.Grant.Mode != "pinned_session" {
+		t.Fatalf("unexpected PATCH resume+mode response: %+v", patchResp)
+	}
+
+	// 5. PATCH upstream 403 / 404 propagation
+	if r := doReq(http.MethodPatch, "/api/v1/artifact-v2/apps/art_todo/grant/grt_forbidden", `{"status":"paused"}`); r.Code != http.StatusForbidden {
+		t.Errorf("PATCH forbidden = %d, want 403", r.Code)
+	}
+	if r := doReq(http.MethodPatch, "/api/v1/artifact-v2/apps/art_todo/grant/grt_missing", `{"status":"paused"}`); r.Code != http.StatusNotFound {
+		t.Errorf("PATCH missing = %d, want 404", r.Code)
+	}
+
+	// 6. DELETE (upstream 204 and upstream 200) -> 200 {"revoked":true}
+	for _, gid := range []string{"grt_1", "grt_ok200"} {
+		delRec := doReq(http.MethodDelete, "/api/v1/artifact-v2/apps/art_todo/grant/"+gid, "")
+		if delRec.Code != http.StatusOK {
+			t.Fatalf("DELETE %s = %d (%s), want 200", gid, delRec.Code, delRec.Body.String())
+		}
+		var delResp struct {
+			Revoked bool `json:"revoked"`
+		}
+		if err := json.NewDecoder(delRec.Body).Decode(&delResp); err != nil || !delResp.Revoked {
+			t.Fatalf("DELETE %s body = %s, want {\"revoked\":true}", gid, delRec.Body.String())
+		}
+	}
+
+	// 7. DELETE upstream 403 / 404 propagation
+	if r := doReq(http.MethodDelete, "/api/v1/artifact-v2/apps/art_todo/grant/grt_forbidden", ""); r.Code != http.StatusForbidden {
+		t.Errorf("DELETE forbidden = %d, want 403", r.Code)
+	}
+	if r := doReq(http.MethodDelete, "/api/v1/artifact-v2/apps/art_todo/grant/grt_missing", ""); r.Code != http.StatusNotFound {
+		t.Errorf("DELETE missing = %d, want 404", r.Code)
+	}
+
+	// Verify EVERY upstream call forwarded ONLY signed catsco_artifact_id cookie (never Authorization or main_session)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(captured) != 9 {
+		t.Fatalf("upstream calls = %d, want 9", len(captured))
+	}
+	if _, hasMode := captured[0].Body["mode"]; hasMode {
+		t.Errorf("pause PATCH should omit mode, got %+v", captured[0].Body)
+	}
+	if _, hasStatus := captured[1].Body["status"]; hasStatus {
+		t.Errorf("mode-only PATCH should omit status, got %+v", captured[1].Body)
+	}
+	for i, c := range captured {
+		if c.Auth != "" {
+			t.Errorf("upstream[%d] leaked Authorization: %q", i, c.Auth)
+		}
+		if !strings.Contains(c.Cookie, artifactIdentityCookieName+"=") || strings.Contains(c.Cookie, "main_session") {
+			t.Errorf("upstream[%d] Cookie must contain ONLY %s, got %q", i, artifactIdentityCookieName, c.Cookie)
+		}
+	}
+}
+
+func TestArtifactV2GrantFallbackPageStyleAndMode(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-grant-fallback-secret")
+
+	var (
+		mu          sync.Mutex
+		postedModes []string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/apps/art_todo" {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":    "art_todo",
+				"slug":  "todo-app",
+				"title": "Todo App",
+			})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/apps/art_todo/grants" {
+			var body struct {
+				Mode string `json:"mode"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			postedModes = append(postedModes, body.Mode)
+			mu.Unlock()
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"id":          "grt_html_1",
+				"artifact_id": "art_todo",
+				"mode":        body.Mode,
+				"status":      "active",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:     upstream.URL,
+		AppDomain:   "app.catsco.fun",
+		GrantSecret: "v2-grant-secret",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	aliceCookie := signedIdentityValue(7, time.Now().Add(time.Hour), "alice")
+	aliceJWT, err := GenerateToken(7, "alice", "alice@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	returnURL := "https://todo-app.app.catsco.fun/settings"
+
+	// 1. GET /oauth/artifact-grant renders neutral light card with mode options & cancel link to return_url
+	req := httptest.NewRequest(http.MethodGet,
+		"/oauth/artifact-grant?artifact_id=art_todo&return_url="+url.QueryEscape(returnURL), nil)
+	req.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /oauth/artifact-grant = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "#0f1115") || strings.Contains(body, "#181c24") {
+		t.Errorf("fallback HTML should use neutral light styling instead of legacy dark theme")
+	}
+	for _, want := range []string{
+		`name="mode"`,
+		`value="pinned_session"`,
+		`value="follow_active"`,
+		`href="` + returnURL + `"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("fallback grant HTML missing %q:\n%s", want, body)
+		}
+	}
+	csrfToken := extractHiddenInput(t, body, "csrf_token")
+
+	// 2. GET without return_url includes close button and honors ?mode=follow_active pre-selection
+	noRetReq := httptest.NewRequest(http.MethodGet,
+		"/oauth/artifact-grant?artifact_id=art_todo&mode=follow_active", nil)
+	noRetReq.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	noRetRec := httptest.NewRecorder()
+	mux.ServeHTTP(noRetRec, noRetReq)
+	if noRetRec.Code != http.StatusOK {
+		t.Fatalf("GET without return_url = %d, want 200", noRetRec.Code)
+	}
+	noRetBody := noRetRec.Body.String()
+	if !strings.Contains(noRetBody, "window.close()") {
+		t.Errorf("fallback grant HTML without return_url should provide close action")
+	}
+	if !strings.Contains(noRetBody, `value="follow_active" checked`) {
+		t.Errorf("?mode=follow_active should pre-select follow_active:\n%s", noRetBody)
+	}
+
+	// 3. POST form with mode=follow_active forwards mode upstream
+	form := url.Values{
+		"artifact_id": {"art_todo"},
+		"topic_id":    {"p2p_7_9"},
+		"mode":        {"follow_active"},
+		"csrf_token":  {csrfToken},
+	}
+	postReq := httptest.NewRequest(http.MethodPost, "/oauth/artifact-grant", strings.NewReader(form.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	postRec := httptest.NewRecorder()
+	mux.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("POST form with mode=follow_active = %d (%s), want 200", postRec.Code, postRec.Body.String())
+	}
+	if strings.Contains(postRec.Body.String(), "#0f1115") {
+		t.Errorf("confirmation HTML should use neutral light styling")
+	}
+
+	// 4. POST JSON with explicit mode=follow_active and invalid mode rejection
+	badModeReq := httptest.NewRequest(http.MethodPost, "/oauth/artifact-grant",
+		strings.NewReader(`{"artifact_id":"art_todo","topic_id":"p2p_7_9","mode":"invalid"}`))
+	badModeReq.Header.Set("Content-Type", "application/json")
+	badModeReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	badModeRec := httptest.NewRecorder()
+	mux.ServeHTTP(badModeRec, badModeReq)
+	if badModeRec.Code != http.StatusBadRequest {
+		t.Errorf("POST invalid mode = %d, want 400", badModeRec.Code)
+	}
+
+	jsonReq := httptest.NewRequest(http.MethodPost, "/oauth/artifact-grant",
+		strings.NewReader(`{"artifact_id":"art_todo","topic_id":"p2p_7_9","mode":"pinned_session"}`))
+	jsonReq.Header.Set("Content-Type", "application/json")
+	jsonReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	jsonRec := httptest.NewRecorder()
+	mux.ServeHTTP(jsonRec, jsonReq)
+	if jsonRec.Code != http.StatusOK {
+		t.Fatalf("POST JSON mode=pinned_session = %d (%s), want 200", jsonRec.Code, jsonRec.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(postedModes) != 2 || postedModes[0] != "follow_active" || postedModes[1] != "pinned_session" {
+		t.Fatalf("upstream posted modes = %v, want [follow_active pinned_session]", postedModes)
+	}
 }
