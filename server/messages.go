@@ -258,10 +258,8 @@ func (h *MessageHandler) sendMessage(w http.ResponseWriter, r *http.Request, req
 			}
 		}
 	}
-	if h.hub != nil && !result.Duplicate && payload.ArtifactTaskRef == nil && payload.ArtifactContextRef == nil && req.Metadata[artifactV2IDMetadataKey] != nil {
-		if sidebar := h.hub.resolveArtifactV2Sidebar(r.Context(), uid, req.TopicID, req.Metadata); sidebar != nil {
-			payload.ArtifactContextRef = sidebar
-		}
+	if sidebar := h.hub.resolveTurnArtifactV2Sidebar(r.Context(), uid, req.TopicID, result.Duplicate, payload.ArtifactTaskRef, payload.ArtifactContextRef, req.Metadata); sidebar != nil {
+		payload.ArtifactContextRef = sidebar
 	}
 
 	resp := map[string]interface{}{

@@ -1902,10 +1902,8 @@ func (h *Hub) handlePub(client *Client, msg *MsgClientPub) {
 			payload.ArtifactContextRef = sidebar
 		}
 	}
-	if !result.Duplicate && payload.ArtifactTaskRef == nil && payload.ArtifactContextRef == nil && client.accountType == types.AccountHuman && msg.Metadata[artifactV2IDMetadataKey] != nil {
-		if sidebar := h.resolveArtifactV2Sidebar(context.Background(), uid, topic, msg.Metadata); sidebar != nil {
-			payload.ArtifactContextRef = sidebar
-		}
+	if sidebar := h.resolveTurnArtifactV2Sidebar(context.Background(), uid, topic, result.Duplicate, payload.ArtifactTaskRef, payload.ArtifactContextRef, msg.Metadata); sidebar != nil {
+		payload.ArtifactContextRef = sidebar
 	}
 	if payload.ArtifactTaskRef != nil {
 		if failure := h.deliverPersistedArtifactTaskMessage(
@@ -2256,10 +2254,8 @@ func (h *Hub) handleGroupPub(client *Client, msg *MsgClientPub, topic string, pa
 			payload.ArtifactContextRef = sidebar
 		}
 	}
-	if !result.Duplicate && payload.ArtifactTaskRef == nil && payload.ArtifactContextRef == nil && client.accountType == types.AccountHuman && msg.Metadata[artifactV2IDMetadataKey] != nil {
-		if sidebar := h.resolveArtifactV2Sidebar(context.Background(), uid, topic, msg.Metadata); sidebar != nil {
-			payload.ArtifactContextRef = sidebar
-		}
+	if sidebar := h.resolveTurnArtifactV2Sidebar(context.Background(), uid, topic, result.Duplicate, payload.ArtifactTaskRef, payload.ArtifactContextRef, msg.Metadata); sidebar != nil {
+		payload.ArtifactContextRef = sidebar
 	}
 	if payload.ArtifactTaskRef != nil {
 		if failure := h.deliverPersistedArtifactTaskMessage(

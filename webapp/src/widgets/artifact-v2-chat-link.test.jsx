@@ -25,7 +25,7 @@ describe('ChatMessage Artifact V2 link detection', () => {
     created_at: '2026-06-01T12:00:00Z',
   };
 
-  it('hides Open in Sidebar when artifactV2Enabled is false and shows it after prop toggle (React.memo)', async () => {
+  it('hides Open in Sidebar when artifactV2 is disabled and shows it after prop toggle (React.memo)', async () => {
     const onOpenArtifactV2 = vi.fn();
     await act(async () => {
       root.render(
@@ -35,17 +35,14 @@ describe('ChatMessage Artifact V2 link detection', () => {
           isGroup={false}
           senderName="XiaoBa"
           senderIsBot
-          artifactV2Enabled={false}
-          artifactV2AppDomain="app.catsco.fun"
-          artifactV2Apps={[{ id: 'art_123', slug: 'my-todo', title: 'My Todo App', url: 'https://my-todo.app.catsco.fun' }]}
-          onOpenArtifactV2={onOpenArtifactV2}
+          artifactV2={null}
         />,
       );
     });
 
     expect(container.textContent).not.toContain('Open in Sidebar');
 
-    // Re-render with the exact same message reference while toggling artifactV2Enabled -> true.
+    // Re-render with the exact same message reference while toggling artifactV2 -> enabled object.
     await act(async () => {
       root.render(
         <ChatMessage
@@ -54,10 +51,12 @@ describe('ChatMessage Artifact V2 link detection', () => {
           isGroup={false}
           senderName="XiaoBa"
           senderIsBot
-          artifactV2Enabled
-          artifactV2AppDomain="app.catsco.fun"
-          artifactV2Apps={[{ id: 'art_123', slug: 'my-todo', title: 'My Todo App', url: 'https://my-todo.app.catsco.fun' }]}
-          onOpenArtifactV2={onOpenArtifactV2}
+          artifactV2={{
+            enabled: true,
+            appDomain: 'app.catsco.fun',
+            apps: [{ id: 'art_123', slug: 'my-todo', title: 'My Todo App', url: 'https://my-todo.app.catsco.fun' }],
+            onOpen: onOpenArtifactV2,
+          }}
         />,
       );
     });
@@ -79,7 +78,7 @@ describe('ChatMessage Artifact V2 link detection', () => {
     }));
   });
 
-  it('respects custom artifactV2AppDomain and deduplicates repeated links', async () => {
+  it('respects custom artifactV2.appDomain and deduplicates repeated links', async () => {
     const onOpenArtifactV2 = vi.fn();
     const customMsg = {
       id: 102,
@@ -97,10 +96,12 @@ describe('ChatMessage Artifact V2 link detection', () => {
           isGroup={false}
           senderName="XiaoBa"
           senderIsBot
-          artifactV2Enabled
-          artifactV2AppDomain="app.staging.catsco.fun"
-          artifactV2Apps={[]}
-          onOpenArtifactV2={onOpenArtifactV2}
+          artifactV2={{
+            enabled: true,
+            appDomain: 'app.staging.catsco.fun',
+            apps: [],
+            onOpen: onOpenArtifactV2,
+          }}
         />,
       );
     });
