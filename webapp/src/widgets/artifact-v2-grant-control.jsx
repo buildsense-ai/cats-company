@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../api';
 import './artifact-v2-grant-control.css';
 
@@ -21,6 +21,7 @@ export default function ArtifactV2GrantControl({
   reloadKey = 0,
 }) {
   const [loaded, setLoaded] = useState(false);
+  const [freshContextKey, setFreshContextKey] = useState('');
   const [sessionInjection, setSessionInjection] = useState(null);
   const [grant, setGrant] = useState(null);
   const [sessions, setSessions] = useState([]);
@@ -30,7 +31,38 @@ export default function ArtifactV2GrantControl({
   const [fallbackTopicId, setFallbackTopicId] = useState('');
   const anchorRef = useRef(null);
   const autoReboundKeyRef = useRef('');
+  const autoRebindAbortRef = useRef(null);
   const loadedAppIdRef = useRef('');
+  const activeAppIdRef = useRef('');
+  const mountedRef = useRef(true);
+  const mutationSeqRef = useRef(0);
+  const fallbackSelectId = useId();
+  const sessionSelectId = useId();
+
+  const normalizedAppId = String(appId || '').trim();
+  const currentTopicId = String(topicId || '').trim();
+  activeAppIdRef.current = normalizedAppId;
+
+  const abortAutoRebind = () => {
+    if (autoRebindAbortRef.current) {
+      autoRebindAbortRef.current.abort();
+      autoRebindAbortRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortAutoRebind();
+    };
+  }, []);
+
+  useEffect(() => {
+    abortAutoRebind();
+    mutationSeqRef.current += 1;
+    setSaving(false);
+  }, [normalizedAppId]);
 
   useEffect(() => {
     setOpen(false);
@@ -67,6 +99,9 @@ export default function ArtifactV2GrantControl({
 
   useEffect(() => {
     const id = String(appId || '').trim();
+    const reqTopicId = String(topicId || '').trim();
+    setFreshContextKey('');
+
     if (!id || typeof api.getArtifactV2GrantContext !== 'function') {
       loadedAppIdRef.current = '';
       setLoaded(false);
@@ -87,6 +122,7 @@ export default function ArtifactV2GrantControl({
 
     if (!isActive) return undefined;
 
+    const requestContextKey = `${id}|${reqTopicId}|${reloadKey || 0}`;
     const controller = new AbortController();
     let cancelled = false;
     setError('');
@@ -105,6 +141,7 @@ export default function ArtifactV2GrantControl({
             : String(nextSessions[0]?.topic_id || '')
         ));
         setLoaded(true);
+        setFreshContextKey(requestContextKey);
       })
       .catch(() => {
         if (cancelled) return;
@@ -120,18 +157,22 @@ export default function ArtifactV2GrantControl({
       cancelled = true;
       controller.abort();
     };
-  }, [appId, isActive, reloadKey]);
+  }, [appId, topicId, isActive, reloadKey]);
 
-  const currentTopicId = String(topicId || '').trim();
+  const expectedContextKey = normalizedAppId && isActive
+    ? `${normalizedAppId}|${currentTopicId}|${reloadKey || 0}`
+    : '';
   const isCurrentTopicEligible = Boolean(currentTopicId)
     && sessions.some((item) => item?.topic_id === currentTopicId);
 
   useEffect(() => {
-    const id = String(appId || '').trim();
+    const id = normalizedAppId;
     if (
       !loaded
       || !isActive
       || !id
+      || !expectedContextKey
+      || freshContextKey !== expectedContextKey
       || !currentTopicId
       || !isCurrentTopicEligible
       || saving
@@ -148,25 +189,56 @@ export default function ArtifactV2GrantControl({
     if (autoReboundKeyRef.current === rebindKey) return undefined;
     autoReboundKeyRef.current = rebindKey;
 
+    abortAutoRebind();
+    const controller = new AbortController();
+    autoRebindAbortRef.current = controller;
     let cancelled = false;
+
     Promise.resolve(api.putArtifactV2Grant(id, {
       topic_id: currentTopicId,
       mode: 'follow_active',
-    }))
+    }, { signal: controller.signal }))
       .then((res) => {
-        if (cancelled) return;
+        if (autoRebindAbortRef.current === controller) {
+          autoRebindAbortRef.current = null;
+        }
+        if (
+          cancelled
+          || controller.signal.aborted
+          || !mountedRef.current
+          || activeAppIdRef.current !== id
+        ) {
+          return;
+        }
         if (res?.grant) {
           setGrant(res.grant);
         }
       })
       .catch(() => {
+        if (autoRebindAbortRef.current === controller) {
+          autoRebindAbortRef.current = null;
+        }
         // Silent auto-rebind failure must not disrupt viewing or retry in a loop.
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
+      if (autoRebindAbortRef.current === controller) {
+        autoRebindAbortRef.current = null;
+      }
     };
-  }, [appId, currentTopicId, grant, isActive, isCurrentTopicEligible, loaded, saving]);
+  }, [
+    currentTopicId,
+    expectedContextKey,
+    freshContextKey,
+    grant,
+    isActive,
+    isCurrentTopicEligible,
+    loaded,
+    normalizedAppId,
+    saving,
+  ]);
 
   const shouldRender = loaded && (Boolean(sessionInjection?.enabled) || Boolean(grant));
   if (!shouldRender) return null;
@@ -187,43 +259,66 @@ export default function ArtifactV2GrantControl({
         ? '跟随当前'
         : targetLabel;
 
-  const handleGrantTopic = async (targetTopicId, mode) => {
-    const id = String(appId || '').trim();
-    const chosenTopic = String(targetTopicId || '').trim();
-    if (!id || !chosenTopic || saving || typeof api.putArtifactV2Grant !== 'function') return;
+  const runGrantMutation = async (fn, { onSuccess, fallbackError }) => {
+    const requestAppId = normalizedAppId;
+    if (!requestAppId || saving) return;
+    abortAutoRebind();
+    const seq = mutationSeqRef.current + 1;
+    mutationSeqRef.current = seq;
+    const isCurrent = () => (
+      mountedRef.current
+      && activeAppIdRef.current === requestAppId
+      && mutationSeqRef.current === seq
+    );
     setSaving(true);
     setError('');
     try {
-      const res = await api.putArtifactV2Grant(id, {
-        topic_id: chosenTopic,
-        mode: normalizeGrantMode(mode),
-      });
-      if (res?.grant) {
-        setGrant(res.grant);
-      }
+      const res = await fn(requestAppId);
+      if (!isCurrent()) return;
+      onSuccess?.(res);
     } catch (err) {
-      setError(err?.message || '授权更新失败，请稍后重试');
+      if (!isCurrent()) return;
+      setError(err?.message || fallbackError);
     } finally {
-      setSaving(false);
+      if (isCurrent()) {
+        setSaving(false);
+      }
     }
   };
 
+  const handleGrantTopic = async (targetTopicId, mode) => {
+    const chosenTopic = String(targetTopicId || '').trim();
+    if (!chosenTopic || typeof api.putArtifactV2Grant !== 'function') return;
+    await runGrantMutation(
+      (requestAppId) => api.putArtifactV2Grant(requestAppId, {
+        topic_id: chosenTopic,
+        mode: normalizeGrantMode(mode),
+      }),
+      {
+        onSuccess: (res) => {
+          if (res?.grant) {
+            setGrant(res.grant);
+          }
+        },
+        fallbackError: '授权更新失败，请稍后重试',
+      },
+    );
+  };
+
   const handlePatchGrant = async (patch) => {
-    const id = String(appId || '').trim();
     const grantId = String(grant?.id || '').trim();
-    if (!id || !grantId || saving || typeof api.patchArtifactV2Grant !== 'function') return;
-    setSaving(true);
-    setError('');
-    try {
-      const res = await api.patchArtifactV2Grant(id, grantId, patch);
-      if (res?.grant) {
-        setGrant(res.grant);
-      }
-    } catch (err) {
-      setError(err?.message || '授权更新失败，请稍后重试');
-    } finally {
-      setSaving(false);
-    }
+    if (!grantId || typeof api.patchArtifactV2Grant !== 'function') return;
+    await runGrantMutation(
+      (requestAppId) => api.patchArtifactV2Grant(requestAppId, grantId, patch),
+      {
+        onSuccess: (res) => {
+          if (res?.grant) {
+            setGrant(res.grant);
+          }
+        },
+        fallbackError: '授权更新失败，请稍后重试',
+      },
+    );
   };
 
   const handleModeChange = async (nextMode) => {
@@ -243,22 +338,20 @@ export default function ArtifactV2GrantControl({
   };
 
   const handleRevokeGrant = async () => {
-    const id = String(appId || '').trim();
     const grantId = String(grant?.id || '').trim();
-    if (!id || !grantId || saving || typeof api.deleteArtifactV2Grant !== 'function') return;
-    setSaving(true);
-    setError('');
-    try {
-      await api.deleteArtifactV2Grant(id, grantId);
-      setGrant(null);
-      if (!sessionInjection?.enabled) {
-        setOpen(false);
-      }
-    } catch (err) {
-      setError(err?.message || '撤销授权失败，请稍后重试');
-    } finally {
-      setSaving(false);
-    }
+    if (!grantId || typeof api.deleteArtifactV2Grant !== 'function') return;
+    await runGrantMutation(
+      (requestAppId) => api.deleteArtifactV2Grant(requestAppId, grantId),
+      {
+        onSuccess: () => {
+          setGrant(null);
+          if (!sessionInjection?.enabled) {
+            setOpen(false);
+          }
+        },
+        fallbackError: '撤销授权失败，请稍后重试',
+      },
+    );
   };
 
   const hasTargetInSessions = Boolean(grant?.target_session_id)
@@ -314,11 +407,11 @@ export default function ArtifactV2GrantControl({
                   </p>
                   {sessions.length > 0 && (
                     <div className="artifact-v2-grant-field">
-                      <label className="artifact-v2-grant-field-label" htmlFor="artifact-v2-grant-fallback-select">
+                      <label className="artifact-v2-grant-field-label" htmlFor={fallbackSelectId}>
                         选择助手对话
                       </label>
                       <select
-                        id="artifact-v2-grant-fallback-select"
+                        id={fallbackSelectId}
                         className="artifact-v2-grant-select"
                         aria-label="选择助手对话"
                         value={fallbackTopicId}
@@ -387,11 +480,11 @@ export default function ArtifactV2GrantControl({
 
               {grantMode === 'pinned_session' && (
                 <div className="artifact-v2-grant-field">
-                  <label className="artifact-v2-grant-field-label" htmlFor="artifact-v2-grant-session-select">
+                  <label className="artifact-v2-grant-field-label" htmlFor={sessionSelectId}>
                     绑定对话
                   </label>
                   <select
-                    id="artifact-v2-grant-session-select"
+                    id={sessionSelectId}
                     className="artifact-v2-grant-select"
                     aria-label="绑定对话"
                     value={String(grant.target_session_id || '')}

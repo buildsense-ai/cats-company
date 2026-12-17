@@ -549,7 +549,11 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     expect(popover.textContent).toContain('当前对话');
 
     const select = popover.querySelector('select');
+    const selectLabel = popover.querySelector('label');
     expect(select).toBeTruthy();
+    expect(select.id).toBeTruthy();
+    expect(select.id).not.toBe('artifact-v2-grant-fallback-select');
+    expect(selectLabel?.getAttribute('for')).toBe(select.id);
     await act(async () => {
       const valueSetter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
       valueSetter.call(select, 'p2p_7_10');
@@ -860,10 +864,14 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     await flush();
 
     expect(api.putArtifactV2Grant).toHaveBeenCalledTimes(1);
-    expect(api.putArtifactV2Grant).toHaveBeenCalledWith('art_follow', {
-      topic_id: 'p2p_7_10',
-      mode: 'follow_active',
-    });
+    expect(api.putArtifactV2Grant).toHaveBeenCalledWith(
+      'art_follow',
+      {
+        topic_id: 'p2p_7_10',
+        mode: 'follow_active',
+      },
+      { signal: expect.any(AbortSignal) },
+    );
 
     // Re-rendering active panel does NOT duplicate the PUT.
     await act(async () => {
@@ -880,5 +888,397 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     });
     const popover = container.querySelector('[role="dialog"].artifact-v2-grant-popover');
     expect(popover?.textContent).toContain('XiaoBa');
+  });
+
+  it('waits for fresh grant-context before follow_active auto-rebind on reactivation or topic switch and skips if paused, pinned, or revoked elsewhere', async () => {
+    const sessions = [
+      { topic_id: 'p2p_7_9', name: 'Saturday', is_group: false },
+      { topic_id: 'p2p_7_10', name: 'XiaoBa', is_group: false },
+    ];
+    const makeDeferred = () => {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const renderPanel = ({ appId, topicId, isActive, openKey }) => (
+      <FeedbackProvider>
+        <CloudArtifactsPanel
+          agentUid={9}
+          topicId={topicId}
+          tab="artifact_v2"
+          isActive={isActive}
+          onClose={vi.fn()}
+          artifactV2Enabled
+          artifactV2AppDomain="app.catsco.fun"
+          initialArtifactV2={{
+            id: appId,
+            slug: appId,
+            title: appId,
+            url: `https://${appId}.app.catsco.fun`,
+            openKey,
+          }}
+        />
+      </FeedbackProvider>
+    );
+
+    const activeFollowGrant = (appId) => ({
+      id: `grant_${appId}`,
+      artifact_id: appId,
+      user_id: '7',
+      target_session_id: 'p2p_7_9',
+      harness_label: 'Saturday',
+      mode: 'follow_active',
+      status: 'active',
+    });
+
+    // Case 1: Parked panel reactivation (isActive: false -> true) waits for fresh grant-context;
+    // if server now says status: "paused", MUST NOT call putArtifactV2Grant.
+    api.getArtifactV2GrantContext.mockResolvedValueOnce({
+      session_injection: { enabled: true, default_mode: 'follow_active' },
+      grant: activeFollowGrant('art_case1'),
+      sessions,
+    });
+    await act(async () => {
+      root.render(renderPanel({ appId: 'art_case1', topicId: 'p2p_7_9', isActive: true, openKey: 1 }));
+    });
+    await flush();
+    expect(container.querySelector('.artifact-v2-grant-trigger')?.textContent.trim()).toBe('跟随当前');
+    expect(api.putArtifactV2Grant).not.toHaveBeenCalled();
+
+    // Park the panel
+    await act(async () => {
+      root.render(renderPanel({ appId: 'art_case1', topicId: 'p2p_7_9', isActive: false, openKey: 1 }));
+    });
+    await flush();
+
+    // Reactivate on another eligible topic while grant-context is still in-flight
+    const deferredPaused = makeDeferred();
+    api.getArtifactV2GrantContext.mockReturnValue(deferredPaused.promise);
+    await act(async () => {
+      root.render(renderPanel({ appId: 'art_case1', topicId: 'p2p_7_10', isActive: true, openKey: 1 }));
+    });
+    await flush();
+    expect(api.putArtifactV2Grant).not.toHaveBeenCalled();
+
+    // Fresh response shows grant was paused elsewhere -> still MUST NOT auto-rebind
+    await act(async () => {
+      deferredPaused.resolve({
+        session_injection: { enabled: true, default_mode: 'follow_active' },
+        grant: { ...activeFollowGrant('art_case1'), status: 'paused' },
+        sessions,
+      });
+    });
+    await flush();
+    expect(api.putArtifactV2Grant).not.toHaveBeenCalled();
+    expect(container.querySelector('.artifact-v2-grant-trigger')?.textContent.trim()).toBe('已暂停');
+
+    // Case 2: Active topicId switch waits for fresh grant-context; if now pinned_session, MUST NOT auto-rebind.
+    api.getArtifactV2GrantContext.mockResolvedValueOnce({
+      session_injection: { enabled: true, default_mode: 'follow_active' },
+      grant: activeFollowGrant('art_case2'),
+      sessions,
+    });
+    await act(async () => {
+      root.render(renderPanel({ appId: 'art_case2', topicId: 'p2p_7_9', isActive: true, openKey: 2 }));
+    });
+    await flush();
+    expect(api.putArtifactV2Grant).not.toHaveBeenCalled();
+
+    const deferredPinned = makeDeferred();
+    api.getArtifactV2GrantContext.mockReturnValue(deferredPinned.promise);
+    await act(async () => {
+      root.render(renderPanel({ appId: 'art_case2', topicId: 'p2p_7_10', isActive: true, openKey: 2 }));
+    });
+    await flush();
+    expect(api.putArtifactV2Grant).not.toHaveBeenCalled();
+
+    await act(async () => {
+      deferredPinned.resolve({
+        session_injection: { enabled: true, default_mode: 'follow_active' },
+        grant: { ...activeFollowGrant('art_case2'), mode: 'pinned_session' },
+        sessions,
+      });
+    });
+    await flush();
+    expect(api.putArtifactV2Grant).not.toHaveBeenCalled();
+    expect(container.querySelector('.artifact-v2-grant-trigger')?.textContent.trim()).toBe('Saturday');
+
+    // Case 3: Active topicId switch where grant was revoked elsewhere (grant: null) -> MUST NOT auto-rebind.
+    api.getArtifactV2GrantContext.mockResolvedValueOnce({
+      session_injection: { enabled: true, default_mode: 'follow_active' },
+      grant: activeFollowGrant('art_case3'),
+      sessions,
+    });
+    await act(async () => {
+      root.render(renderPanel({ appId: 'art_case3', topicId: 'p2p_7_9', isActive: true, openKey: 3 }));
+    });
+    await flush();
+    expect(api.putArtifactV2Grant).not.toHaveBeenCalled();
+
+    const deferredRevoked = makeDeferred();
+    api.getArtifactV2GrantContext.mockReturnValue(deferredRevoked.promise);
+    await act(async () => {
+      root.render(renderPanel({ appId: 'art_case3', topicId: 'p2p_7_10', isActive: true, openKey: 3 }));
+    });
+    await flush();
+    expect(api.putArtifactV2Grant).not.toHaveBeenCalled();
+
+    await act(async () => {
+      deferredRevoked.resolve({
+        session_injection: { enabled: true, default_mode: 'follow_active' },
+        grant: null,
+        sessions,
+      });
+    });
+    await flush();
+    expect(api.putArtifactV2Grant).not.toHaveBeenCalled();
+    expect(container.querySelector('.artifact-v2-grant-trigger')?.textContent.trim()).toBe('未注入');
+  });
+
+  it('aborts in-flight auto-rebind on manual grant action and isolates in-flight mutations when switching apps', async () => {
+    const sessions = [
+      { topic_id: 'p2p_7_9', name: 'Saturday', is_group: false },
+      { topic_id: 'p2p_7_10', name: 'XiaoBa', is_group: false },
+    ];
+    const makeDeferred = () => {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const renderApp = (appId, topicId, openKey) => (
+      <FeedbackProvider>
+        <CloudArtifactsPanel
+          agentUid={9}
+          topicId={topicId}
+          tab="artifact_v2"
+          isActive
+          onClose={vi.fn()}
+          artifactV2Enabled
+          artifactV2AppDomain="app.catsco.fun"
+          initialArtifactV2={{
+            id: appId,
+            slug: appId,
+            title: appId,
+            url: `https://${appId}.app.catsco.fun`,
+            openKey,
+          }}
+        />
+      </FeedbackProvider>
+    );
+
+    // 1. In-flight auto-rebind receives AbortSignal and is aborted when user triggers a manual PATCH.
+    api.getArtifactV2GrantContext.mockResolvedValueOnce({
+      session_injection: { enabled: true, default_mode: 'follow_active' },
+      grant: {
+        id: 'grant_auto',
+        artifact_id: 'art_auto',
+        user_id: '7',
+        target_session_id: 'p2p_7_9',
+        harness_label: 'Saturday',
+        mode: 'follow_active',
+        status: 'active',
+      },
+      sessions,
+    });
+    const deferredAutoRebind = makeDeferred();
+    let capturedSignal = null;
+    api.putArtifactV2Grant.mockImplementationOnce((_id, _body, options) => {
+      capturedSignal = options?.signal || null;
+      return deferredAutoRebind.promise;
+    });
+    api.patchArtifactV2Grant.mockResolvedValueOnce({
+      grant: {
+        id: 'grant_auto',
+        artifact_id: 'art_auto',
+        user_id: '7',
+        target_session_id: 'p2p_7_9',
+        harness_label: 'Saturday',
+        mode: 'follow_active',
+        status: 'paused',
+      },
+    });
+
+    await act(async () => {
+      root.render(renderApp('art_auto', 'p2p_7_10', 1));
+    });
+    await flush();
+
+    expect(api.putArtifactV2Grant).toHaveBeenCalledTimes(1);
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedSignal.aborted).toBe(false);
+
+    // User opens popover and manually pauses while auto-rebind is still in-flight.
+    const triggerAuto = container.querySelector('.artifact-v2-grant-trigger');
+    await act(async () => {
+      triggerAuto.click();
+    });
+    const pauseAutoBtn = [...container.querySelectorAll('.artifact-v2-grant-popover button')]
+      .find((b) => b.textContent.trim() === '暂停注入');
+    expect(pauseAutoBtn).toBeTruthy();
+    await act(async () => {
+      pauseAutoBtn.click();
+    });
+    await flush();
+
+    expect(capturedSignal.aborted).toBe(true);
+    expect(container.querySelector('.artifact-v2-grant-trigger')?.textContent.trim()).toBe('已暂停');
+
+    // Late resolution of the aborted auto-rebind MUST NOT overwrite the paused state.
+    await act(async () => {
+      deferredAutoRebind.resolve({
+        grant: {
+          id: 'grant_auto',
+          artifact_id: 'art_auto',
+          user_id: '7',
+          target_session_id: 'p2p_7_10',
+          harness_label: 'XiaoBa',
+          mode: 'follow_active',
+          status: 'active',
+        },
+      });
+    });
+    await flush();
+    expect(container.querySelector('.artifact-v2-grant-trigger')?.textContent.trim()).toBe('已暂停');
+
+    // 2. Switching appId while a manual PATCH is in-flight does not leak saving or overwrite the new app's grant/error.
+    const contextsByApp = {
+      art_a: {
+        session_injection: { enabled: true, default_mode: 'pinned_session' },
+        grant: {
+          id: 'grant_a',
+          artifact_id: 'art_a',
+          user_id: '7',
+          target_session_id: 'p2p_7_9',
+          harness_label: 'Saturday',
+          mode: 'pinned_session',
+          status: 'active',
+        },
+        sessions,
+      },
+      art_b: {
+        session_injection: { enabled: true, default_mode: 'pinned_session' },
+        grant: {
+          id: 'grant_b',
+          artifact_id: 'art_b',
+          user_id: '7',
+          target_session_id: 'p2p_7_10',
+          harness_label: 'XiaoBa',
+          mode: 'pinned_session',
+          status: 'active',
+        },
+        sessions,
+      },
+      art_c: {
+        session_injection: { enabled: true, default_mode: 'pinned_session' },
+        grant: {
+          id: 'grant_c',
+          artifact_id: 'art_c',
+          user_id: '7',
+          target_session_id: 'p2p_7_9',
+          harness_label: 'Saturday',
+          mode: 'pinned_session',
+          status: 'active',
+        },
+        sessions,
+      },
+    };
+    api.getArtifactV2GrantContext.mockImplementation(async (id) => (
+      contextsByApp[id] || { session_injection: null, grant: null, sessions }
+    ));
+
+    await act(async () => {
+      root.render(renderApp('art_a', 'p2p_7_9', 2));
+    });
+    await flush();
+
+    const triggerA = container.querySelector('.artifact-v2-grant-trigger');
+    await act(async () => {
+      triggerA.click();
+    });
+    const pauseABtn = [...container.querySelectorAll('.artifact-v2-grant-popover button')]
+      .find((b) => b.textContent.trim() === '暂停注入');
+    const deferredPatchA = makeDeferred();
+    api.patchArtifactV2Grant.mockReturnValueOnce(deferredPatchA.promise);
+    await act(async () => {
+      pauseABtn.click();
+    });
+    await flush();
+    expect(pauseABtn.disabled).toBe(true);
+
+    // Switch to art_b while art_a's PATCH is still pending.
+    await act(async () => {
+      root.render(renderApp('art_b', 'p2p_7_9', 3));
+    });
+    await flush();
+
+    const triggerB = container.querySelector('.artifact-v2-grant-trigger');
+    expect(triggerB?.textContent.trim()).toBe('XiaoBa');
+    await act(async () => {
+      triggerB.click();
+    });
+    const pauseBBtn = [...container.querySelectorAll('.artifact-v2-grant-popover button')]
+      .find((b) => b.textContent.trim() === '暂停注入');
+    expect(pauseBBtn).toBeTruthy();
+    // saving must NOT be leaked from art_a!
+    expect(pauseBBtn.disabled).toBe(false);
+
+    // Also verify select/label DOM IDs are unique (generated via useId, not hardcoded).
+    const selectB = container.querySelector('.artifact-v2-grant-popover select');
+    const labelB = container.querySelector('.artifact-v2-grant-popover label');
+    expect(selectB?.id).toBeTruthy();
+    expect(selectB?.id).not.toBe('artifact-v2-grant-session-select');
+    expect(labelB?.getAttribute('for')).toBe(selectB?.id);
+
+    // Resolving art_a's stale PATCH MUST NOT overwrite art_b's grant.
+    await act(async () => {
+      deferredPatchA.resolve({
+        grant: {
+          id: 'grant_a',
+          artifact_id: 'art_a',
+          user_id: '7',
+          target_session_id: 'p2p_7_9',
+          harness_label: 'Saturday',
+          mode: 'pinned_session',
+          status: 'paused',
+        },
+      });
+    });
+    await flush();
+    expect(container.querySelector('.artifact-v2-grant-trigger')?.textContent.trim()).toBe('XiaoBa');
+
+    // 3. Switching appId while a manual DELETE rejects MUST NOT leak error or clear the new app's grant.
+    const deferredDeleteB = makeDeferred();
+    api.deleteArtifactV2Grant.mockReturnValueOnce(deferredDeleteB.promise);
+    const revokeBBtn = [...container.querySelectorAll('.artifact-v2-grant-popover button')]
+      .find((b) => b.textContent.trim() === '撤销授权');
+    await act(async () => {
+      revokeBBtn.click();
+    });
+    await flush();
+
+    await act(async () => {
+      root.render(renderApp('art_c', 'p2p_7_9', 4));
+    });
+    await flush();
+
+    await act(async () => {
+      deferredDeleteB.reject(new Error('stale delete error'));
+    });
+    await flush();
+
+    const triggerC = container.querySelector('.artifact-v2-grant-trigger');
+    expect(triggerC?.textContent.trim()).toBe('Saturday');
+    await act(async () => {
+      triggerC.click();
+    });
+    expect(container.querySelector('.artifact-v2-grant-error')).toBeNull();
   });
 });
