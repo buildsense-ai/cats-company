@@ -1,9 +1,10 @@
+import { modelProjects, suggestProject } from '../utils/tide-tasks';
 import { useSessionOperations } from '../utils/session-operations';
 import { reviewAgentFriend, reviewKey } from '../utils/agent-friend-review';
 import React, { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { RunningTasks } from '../widgets/sidebar-access';
 import { createPortal } from 'react-dom';
-import { api, onWSMessage, updateTopicSeq } from '../api';
+import { api, getAuthRevision, onWSMessage, updateTopicSeq } from '../api';
 import t from '../i18n';
 import CreateGroup from '../widgets/create-group';
 import AddFriend from '../widgets/add-friend';
@@ -18,7 +19,7 @@ import { readStorageValue, writeStorageValue } from '../utils/storage-access';
 import { isConversationProcessMessage } from '../utils/liquid-conversation';
 import { createSingleFlightRunner } from '../utils/single-flight-runner';
 import { conversationChatWindow, SIDEBAR_CHAT_RENDER_LIMIT, SIDEBAR_CHAT_RENDER_STEP } from '../utils/sidebar-chat-window';
-import { Users, UserRound, UserPlus, Zap, Trash2, Smartphone, Settings2, Check, Pencil, TextCursorInput, ChevronRight, UserX, Ban, Bell, BellOff, LoaderCircle, FolderOpen, FolderPlus, ListChecks } from 'lucide-react';
+import { Users, UserRound, UserPlus, Zap, Trash2, Smartphone, Settings2, Check, Pencil, TextCursorInput, ChevronRight, UserX, Ban, Bell, BellOff, LoaderCircle, FolderOpen, FolderPlus, WandSparkles, ListChecks } from 'lucide-react';
 import { AssistantBadge, Folder, History, MoreHorizontal, Pin, Plus, Search, X } from '../widgets/desktop-icons';
 
 const SIDEBAR_COLLAPSED_STORAGE_PREFIX = 'cc_sidebar_collapsed_v1';
@@ -196,6 +197,7 @@ function saveDismissedTaskStatuses(uid, next) {
 }
 
 function SidebarSectionHeader({
+  dropProps,
   className = '',
   label,
   expanded,
@@ -208,6 +210,7 @@ function SidebarSectionHeader({
 }) {
   return (
     <div
+      {...dropProps}
       ref={sectionRef}
       className={`v3-chat-section cc-sidebar-section-row cc-top-level-section ${className}`.trim()}
       data-expanded={expanded ? 'true' : 'false'}
@@ -355,6 +358,7 @@ export default function ChatListView(props) {
 }
 
 function AccountChatList({
+  tide = false, onCompletedCount,
   activeTopic,
   shortcutsRef,
   onSelectTopic,
@@ -413,6 +417,7 @@ function AccountChatList({
   const agentPendingRequests = receivedRequests.filter(request => !operations.get(reviewKey(request.agent_uid, request))?.reviewed);
   const [pinnedGroupIds, setPinnedGroupIds] = useState(() => loadPinnedGroupIds(user?.uid));
   const [pinnedHistoryIds, setPinnedHistoryIds] = useState(() => loadPinnedHistoryIds(user?.uid));
+  const [showHidden, setShowHidden] = useState(false);
   const [hiddenHistoryIds, setHiddenHistoryIds] = useState(() => loadHiddenHistoryIds(user?.uid));
   const [openFriendMenuId, setOpenFriendMenuId] = useState('');
   const [openChatMenuKey, setOpenChatMenuKey] = useState('');
@@ -1714,6 +1719,11 @@ function AccountChatList({
     ...visibleRecentChats.filter((chat) => !chat.isGroup && isHistoryTask(chat)),
     ...mergedGroups.filter(isHistoryTask),
   ]), [visibleRecentChats, mergedGroups]);
+  useEffect(() => {
+    if (conversationsLoaded && !conversationsError) {
+      onCompletedCount?.(selectableTaskChats.filter(chat => chat.taskStatus?.state === 'completed').length);
+    }
+  }, [selectableTaskChats, conversationsLoaded, conversationsError, onCompletedCount]);
   const compactChats = selectableTaskChats.slice(0, 12);
   const taskActivity = useMemo(() => selectableTaskChats.flatMap(chat => {
     const status = resolvedSidebarTaskStatus(chat);
@@ -2209,11 +2219,11 @@ function AccountChatList({
     }
   };
 
-  const handleAssignProject = async (project) => {
-    if (!projectPickerTask || !project?.id) return;
-    setProjectActionTopicId(projectPickerTask.id);
+  const handleAssignProject = async (project, chat = projectPickerTask) => {
+    if (!chat || !project?.id) return;
+    setProjectActionTopicId(chat.id);
     try {
-      await api.assignProjectTopic(project.id, projectPickerTask.id);
+      await api.assignProjectTopic(project.id, chat.id);
       expandProject(project.id);
       await loadAll();
       closeProjectDialog();
@@ -2777,6 +2787,7 @@ function AccountChatList({
             {renderConversationMutedIndicator(chat)}
             {kindLabel && <span className={`cc-item-kind cc-item-kind-${kindLabel === '群聊' || kindLabel === '群组' ? 'group' : kindLabel === '单聊' ? 'direct' : 'agent'}`}>{kindLabel}</span>}
           </span>
+          {tide && !projectIdFor(chat) && <small className="tide-time">{displayTimeForChat(chat)}</small>}
           {fallback && <span className="cc-chat-row-preview">{fallback}</span>}
         </>
       )}
@@ -2825,9 +2836,115 @@ function AccountChatList({
     );
   };
 
-  const historyTaskSelectionRowProps = (chat, selected) => {
-    if (!historySelectionMode) return {};
+  const [organizing, setOrganizing] = useState(false);
+  const organizeTideTasks = async () => {
+    if (organizing) return;
+    setOrganizing(true);
+    try {
+      await suggestMoves();
+    } finally { setOrganizing(false); }
+  };
+  const suggestMoves = async () => {
+    const examples = new Map();
+    for (const task of selectableTaskChats) {
+      const id = Number(projectIdFor(task));
+      if (id) examples.set(id, [...(examples.get(id) || []), task.name, task.preview]);
+    }
+    const rows = [];
+    const tasks = sortedConversationChats.slice(0, 30);
+    if (!tasks.length || !projects.length) {
+      feedback.notify({message:'请先创建项目，并确保有待整理的任务。'});
+      return;
+    }
+    const revision = getAuthRevision();
+    for (let i = 0; i < tasks.length; i += 4) {
+      if (revision !== getAuthRevision()) return;
+      await Promise.all(tasks.slice(i, i+4).map(async chat => {
+        let messages = [];
+        try {
+          const result = await api.getMessages(chat.id, 12, 0, true, 0, { timeoutMs: 5000 });
+          messages = result?.messages || [];
+        } catch { /* Fall back to the conversation preview. */ }
+        rows.push({chat,messages});
+      }));
+    }
+    if (revision !== getAuthRevision()) return;
+    let matches;
+    let fallback = false;
+    try {
+      matches = await modelProjects(api, agents[0], projects, examples, rows, () => revision === getAuthRevision());
+    } catch {
+      fallback = true;
+      matches = rows.map(({chat,messages}) => ({chat,project:suggestProject(chat,projects,messages,examples)})).filter(row=>row.project);
+    }
+    if (revision !== getAuthRevision()) return;
+    if (!matches.length) {
+      feedback.notify({ message: (fallback ? '模型不可用，已改用本地匹配。' : '') + '最近的对话暂时没有明确归属，可以多选后拖入项目。' });
+      return;
+    }
+    const confirmed = await feedback.confirm({
+      title: fallback ? '模型不可用，按本地匹配结果移动？' : '按模型建议整理这些任务？',
+      message: matches.map(({ chat, project }) => chat.name + ' → ' + project.name).join('\n'),
+      confirmLabel: '确认移动',
+    });
+    if (!confirmed || revision !== getAuthRevision()) return;
+    const results = await Promise.allSettled(matches.map(({ chat, project }) => api.assignProjectTopic(project.id, chat.id)));
+    await loadAll();
+    const failed = results.filter(item => item.status === 'rejected').length;
+    feedback.notify({ message: failed ? failed + ' 项未移动，请重试' : '已整理 ' + matches.length + ' 个任务' });
+  };
+
+  const [draggedTask, setDraggedTask] = useState(null);
+  const [dropTarget, setDropTarget] = useState(null);
+  const endTaskDrag = () => {
+    setDraggedTask(null);
+    setDropTarget(null);
+  };
+
+  // Only accept drags started by this sidebar. File drops belong to the composer.
+  const taskDropProps = (project = null) => {
+    const id = Number(project?.id || 0);
+    if (!tide || !draggedTask || batchAction) return {};
+    const tasks = historySelectionMode ? selectedHistoryTasks : [draggedTask];
+    if (!tasks.some(task => projectIdFor(task) !== id)) return {};
     return {
+      'data-tide-drop': dropTarget === id ? 'active' : 'ready',
+      onDragOver(event) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        setDropTarget(id);
+      },
+      onDragLeave(event) {
+        if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null);
+      },
+      onDrop(event) {
+        event.preventDefault();
+        endTaskDrag();
+        if (historySelectionMode) {
+          if (project) handleBatchAssignProject(project);
+          else handleBatchRemoveFromProject();
+        } else if (project) handleAssignProject(project, draggedTask);
+        else handleRemoveFromProject(draggedTask);
+      },
+    };
+  };
+
+  const historyTaskSelectionRowProps = (chat, selected) => {
+    const draggable = tide && !compact && !projectActionTopicId && !editingHistoryTopicId
+      && !batchAction && (!historySelectionMode || selected);
+    const dragProps = draggable ? {
+        draggable: true,
+        onDragStart(event) {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('application/x-catsco-task', 'move');
+          setDraggedTask(chat);
+          if (projectsCollapsed && !projectIdFor(chat)) toggleCollapsed('projects');
+        },
+        onDragEnd: endTaskDrag,
+      } : {};
+    if (!historySelectionMode) return dragProps;
+    return {
+      ...dragProps,
       role: 'checkbox',
       tabIndex: batchAction ? -1 : 0,
       'aria-checked': selected,
@@ -2847,7 +2964,7 @@ function AccountChatList({
   const renderTaskLeading = (chat) => (
     historySelectionMode
       ? renderTaskSelectionControl(chat)
-      : <TaskAgentIcon chat={chat} agentById={agentById} onlineUsers={onlineUsers} />
+      : tide ? null : <TaskAgentIcon chat={chat} agentById={agentById} onlineUsers={onlineUsers} />
   );
 
   const renderTaskControls = (chat, menuKey, { showPin = false, showTime = false } = {}) => {
@@ -3562,7 +3679,7 @@ function AccountChatList({
         </nav>
       )}
 
-      {!compact && <div className="cc-sidebar-tools">
+      {!compact && !tide && <div className="cc-sidebar-tools">
         <button type="button" className="cc-sidebar-primary cc-sidebar-new-task-entry" onClick={() => openNewTaskDialog()}>
           <Plus size={17} />
           <span>新建任务</span>
@@ -3589,8 +3706,9 @@ function AccountChatList({
 
         {/* 历史任务：只承载单人 + Agent 与多人 + Agent 两种工作会话 */}
         <SidebarSectionHeader
+          dropProps={taskDropProps()}
           className={`cc-conversation-section${historySelectionMode ? ' cc-history-selection-section' : ''}${(isSearching || !projectsCollapsed) ? ' cc-section-after-expanded-content' : ''}`}
-          label={historySelectionMode ? '选择历史任务' : '历史任务'}
+          label={historySelectionMode ? '选择历史任务' : tide ? '最近任务' : '历史任务'}
           sectionRef={conversationsSectionRef}
           expanded={!collapsed.conversations}
           onToggle={() => toggleCollapsed('conversations')}
@@ -3608,7 +3726,8 @@ function AccountChatList({
               >
                 {historySelectionMode ? <Check size={15} strokeWidth={2.4} /> : <ListChecks size={15} />}
               </button>
-              {!historySelectionMode && (
+              {tide && !historySelectionMode && <button type="button" className="cc-section-add" onClick={onOpenSearch} title="搜索任务" aria-label="搜索任务"><Search size={16}/></button>}
+              {!tide && !historySelectionMode && (
                 <button type="button" className="cc-section-add" onClick={() => openNewTaskDialog()} title="新建任务" aria-label="新建任务">
                   <Plus size={15} />
                 </button>
@@ -3622,6 +3741,7 @@ function AccountChatList({
               : <div className="cc-sidebar-empty cc-conversation-empty">选择一个 Agent 开始新任务</div>
         ) : (
           <>
+            <div className={tide ? "q-recent-scroll" : undefined} style={tide ? undefined : {display:"contents"}}>
             {conversationChats.map(renderConversationRow)}
             {hiddenConversationCount > 0 && (
               <button
@@ -3633,10 +3753,11 @@ function AccountChatList({
                 显示更多任务（还有 {hiddenConversationCount} 个）
               </button>
             )}
+            </div>
           </>
         ))}
 
-        {/* 联系人：好友与 Agent 共用入口，通过行内类型软区分 */}
+        {!tide && <>
         <SidebarSectionHeader
           className="cc-contacts-section"
           label="联系人"
@@ -3741,6 +3862,7 @@ function AccountChatList({
             )}
           </>
         )}
+        </>}
         <SidebarSectionHeader
           className={`cc-project-section${(isSearching || !contactsCollapsed) ? ' cc-section-after-expanded-content' : ''}`}
           label="项目"
@@ -3779,7 +3901,7 @@ function AccountChatList({
             const { expanded, tasks: projectTasks, hiddenTaskCount = 0 } = projectRows;
             return (
               <React.Fragment key={project.id}>
-                <SidebarItemRow className="cc-project-row">
+                <SidebarItemRow className="cc-project-row" {...taskDropProps(project)}>
                   <button
                     type="button"
                     className="cc-project-item cc-sidebar-row-main"
@@ -3887,6 +4009,9 @@ function AccountChatList({
           })
         ))}
 
+        {tide && !historySelectionMode && <button className="tide-organize" type="button" disabled={organizing} title="用账号模型分析最近 30 项任务的消息片段，可能消耗模型额度，确认后才移动" onClick={organizeTideTasks}>
+          <WandSparkles size={16}/>{organizing ? '正在阅读近期对话…' : '自动整理对话为项目'}
+        </button>}
         </div>
         {isSearching && !hasSearchResults && (
           <div className="cc-search-empty" style={{ padding: 40, textAlign: 'center', color: 'var(--v3-text-muted)', fontSize: '13px' }}>没有匹配结果</div>
@@ -3894,6 +4019,14 @@ function AccountChatList({
 
       </div>}
 
+      {tide && !historySelectionMode && <div className="tide-recent">
+        {showHidden && <div>
+          {chats.filter(chat => hiddenHistoryIds.has(String(chat.id))).map(chat =>
+            <button type="button" key={chat.id} onClick={() => restoreHistoryTask(chat.id)}>{chat.name} · 恢复</button>)}
+          {!chats.some(chat => hiddenHistoryIds.has(String(chat.id))) && <p>暂无可恢复的任务</p>}
+        </div>}
+        <button type="button" aria-expanded={showHidden} onClick={() => setShowHidden(!showHidden)}><Trash2 size={15}/>最近删除</button>
+      </div>}
       {!compact && historySelectionMode && (
         <section
           className="cc-history-batch-bar"

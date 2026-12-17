@@ -1,3 +1,5 @@
+import UserReferralsPanel from './user-referrals-panel';
+import { TidePass, TideInvite } from './tide-objects';
 import { enterpriseContactUrl } from './plans/enterprise-contact';
 import { openWithoutSavedAccounts } from '../utils/account-sessions';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -830,7 +832,7 @@ function EnterprisePlanCard() {
   );
 }
 
-export default function RelayAccessModal({ onClose, initialPlanSlug = '', initialPlanChooserOpen = false, showFreePlan = true, planPresentationOverrides = {}, teamPlanContent = null, enterprisePlanContent = null, planChooserNote = '', planOffers = null, planChooserOffers = null, personalPlanExcludedSlugs = [], returnFocusRef }) {
+export default function RelayAccessModal({ visuals, tide = false, onClose, initialPlanSlug = '', initialPlanChooserOpen = false, showFreePlan = true, planPresentationOverrides = {}, teamPlanContent = null, enterprisePlanContent = null, planChooserNote = '', planOffers = null, planChooserOffers = null, personalPlanExcludedSlugs = [], returnFocusRef }) {
   const feedback = useFeedback();
   const [config, setConfig] = useState(FALLBACK_CONFIG);
   const [relayKey, setRelayKey] = useState(null);
@@ -1729,10 +1731,54 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
     </>
   );
 
+  const redemption = commercialEnabled ? (
+    <details className="relay-access-redeem-disclosure">
+      <summary>
+        <span>
+          <strong>兑换邀请码</strong>
+          <em>已有邀请码时使用</em>
+        </span>
+        <span>填写</span>
+      </summary>
+      <div className="relay-access-invite-section">
+        <span id="relay-access-invite-help">兑换成功后，套餐权益会直接加入当前账号。</span>
+        <form
+          className="relay-access-invite-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            redeemInvite();
+          }}
+        >
+          <label className="oc-visually-hidden" htmlFor="relay-access-invite-code">邀请码</label>
+          <input
+            id="relay-access-invite-code"
+            name="invite_code"
+            value={inviteCode}
+            onChange={(event) => setInviteCode(event.target.value)}
+            placeholder="输入邀请码…"
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby="relay-access-invite-help"
+            disabled={inviteLoading}
+          />
+          <button type="submit" disabled={inviteLoading}>
+            {inviteLoading ? '兑换中…' : copied === 'invite' ? '已兑换' : '兑换'}
+          </button>
+        </form>
+      </div>
+    </details>
+  ) : commercial ? (
+    <div className="relay-access-token-note">
+      <Gift size={16} />
+      <span>{commercial?.note || '套餐和邀请码仍在内部测试。当前额度、API Key 和模型调用不受影响。'}</span>
+    </div>
+  ) : <InlineFeedback tone="error">套餐权益读取失败，请关闭后重试。</InlineFeedback>;
+
   return (
     <div className="oc-modal-overlay" onClick={onClose}>
       <div
         ref={modalRef}
+        data-q-account={tide ? commercialView : undefined}
         className="oc-modal relay-access-modal relay-access-account cc-settings-secondary-surface"
         role="dialog"
         aria-modal="true"
@@ -1743,8 +1789,8 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
       >
         <div className="oc-modal-header relay-access-header cc-settings-secondary-header">
           <div className="cc-settings-secondary-header-copy">
-            <h3 id="relay-access-dialog-title" tabIndex={-1} className="cc-dialog-reading-focus">套餐与权益</h3>
-            <p id="relay-access-dialog-description">查看当前用量、套餐权益与订单记录。</p>
+            <h3 id="relay-access-dialog-title" tabIndex={-1} className="cc-dialog-reading-focus">{tide ? '账户中心' : '套餐与权益'}</h3>
+            <p id="relay-access-dialog-description">{tide ? '管理套餐、订单、开发者凭证与好友邀请。' : '查看当前用量、套餐权益与订单记录。'}</p>
           </div>
           <button ref={closeButtonRef} type="button" onClick={onClose} aria-label="关闭">
             <X size={18} />
@@ -1776,9 +1822,24 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
               </span>
             </div>
 
+            {tide && <TidePass visuals={visuals} title={currentQuota.title} value={currentQuota.meta} caption={currentQuota.detail} details={[currentQuota.meta, currentQuota.buckets || currentQuota.note || currentQuota.detail, currentQuota.frozenNote, currentQuota.period]}/>}
+            {tide && <nav className="q-accounts" aria-label="账户功能">
+              {[
+                ['plans',CreditCard,'额度与权益','套餐与充值'],
+                ['orders',ReceiptText,'订单记录',commercialOrders.length ? commercialOrders.length + ' 笔订单' : '购买与续费'],
+                ['developer',KeyRound,'开发者','API Key 与接入'],
+                ['invite',Gift,'邀请好友','邀请与兑换'],
+              ].map(([id,Icon,label,caption]) => <button type="button" key={id} data-id={id}
+                aria-pressed={commercialView === id} onClick={() => setCommercialView(id)}>
+                <Icon size={19} strokeWidth={1.65}/><span>{label}<small>{caption}</small></span>
+              </button>)}
+            </nav>}
             <div className={`relay-access-current-quota ${currentQuota.className}`}>
               <div className="relay-access-current-quota-head">
-                <div className="relay-access-current-quota-heading">
+                {tide ? <div className="q-plan-status">
+                  <small>当前套餐</small>
+                  <strong>{activePackages.length ? activePackages.map(item=>item.plan_name || item.plan_slug).filter(Boolean).join(' · ') || commercialState.label : commercialState.label}</strong>
+                </div> : <div className="relay-access-current-quota-heading">
                   <span>{currentQuota.title}{quotaUsedValue ? ' · 已用' : ''}</span>
                   <div className="relay-access-current-quota-reading">
                     <strong>
@@ -1789,7 +1850,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                     </strong>
                     <em>{currentQuota.detail}</em>
                   </div>
-                </div>
+                </div>}
                 <div className="relay-access-current-quota-actions">
                   {salePlans.length > 0 && (
                     <button
@@ -1815,12 +1876,12 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                       window.dispatchEvent(new CustomEvent('cc:open-cloud-worker-manager', { detail: { showAll: true } }));
                     }}
                   >
-                    机器配置升配
+                    {tide ? '升级云端设备' : '机器配置升配'}
                   </button>
                 </div>
               </div>
               <div
-                className="relay-access-quota-bar"
+                className="relay-access-quota-bar" hidden={tide && !quotaUsedValue && !hasCreditAccount}
                 role="progressbar"
                 aria-label="套餐总用量"
                 aria-valuemin={0}
@@ -1866,7 +1927,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
 
             </>}
             <div className="relay-access-billing-toolbar">
-              <SlidingSegments value={commercialView}
+              {!tide && <SlidingSegments value={commercialView}
                 className="relay-access-billing-tabs"
                 role="tablist"
                 aria-label="套餐信息"
@@ -1899,7 +1960,7 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                   订单记录
                   {commercialOrders.length > 0 && <span>{commercialOrders.length}</span>}
                 </button>
-              </SlidingSegments>
+              </SlidingSegments>}
               {commercialView === 'orders' && commercialOrders.length > 0 && availableOrderFilters.length > 1 && (
                 <SlidingSegments value={orderFilter} className="relay-access-order-filters" role="group" aria-label="筛选订单">
                   {availableOrderFilters.map((filter) => (
@@ -1987,17 +2048,17 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
               <div
                 id="relay-access-entitlements-panel"
                 className="relay-access-billing-panel"
-                role="tabpanel"
-                aria-labelledby="relay-access-entitlements-tab"
+                role={tide ? "region" : "tabpanel"} aria-label={tide ? "额度与权益" : undefined}
+                aria-labelledby={tide ? undefined : "relay-access-entitlements-tab"}
               >
                 {commercialCatalog?.credit_topup?.enabled && !topupAvailable && <p>支付宝充值通道暂不可用。</p>}
-                <CreditTopupForm config={commercialCatalog?.credit_topup} disabled={!topupAvailable || Boolean(paymentLoading)} onSelect={plan => {
+                <CreditTopupForm tide={tide} config={commercialCatalog?.credit_topup} disabled={!topupAvailable || Boolean(paymentLoading)} onSelect={plan => {
                   setPaymentChannel('alipay_page');
                   purchaseFromChooserRef.current = false;
                   setCheckoutOrder(null);
                   setPurchasePlan(plan);
                 }} />
-                {commercialEnabled && activePackages.length > 0 && (
+                {!tide && commercialEnabled && activePackages.length > 0 && (
                   <div className="relay-access-entitlement-band">
                     <div className="relay-access-package-list">
                       {activePackages.map((item) => (
@@ -2013,55 +2074,14 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
                   </div>
                 )}
 
-                {commercialEnabled && activePackages.length === 0 && (
+                {!tide && commercialEnabled && activePackages.length === 0 && (
                   <div className="relay-access-token-note">
                     <Gift size={16} />
                     <span>当前没有有效套餐。你可以选购套餐或兑换套餐邀请码；特殊灰度由管理员配置。</span>
                   </div>
                 )}
 
-                {commercialEnabled ? (
-                  <details className="relay-access-redeem-disclosure">
-                    <summary>
-                      <span>
-                        <strong>兑换邀请码</strong>
-                        <em>已有邀请码时使用</em>
-                      </span>
-                      <span>填写</span>
-                    </summary>
-                    <div className="relay-access-invite-section">
-                      <span id="relay-access-invite-help">兑换成功后，套餐权益会直接加入当前账号。</span>
-                      <form
-                        className="relay-access-invite-form"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          redeemInvite();
-                        }}
-                      >
-                        <label className="oc-visually-hidden" htmlFor="relay-access-invite-code">邀请码</label>
-                        <input
-                          id="relay-access-invite-code"
-                          name="invite_code"
-                          value={inviteCode}
-                          onChange={(event) => setInviteCode(event.target.value)}
-                          placeholder="输入邀请码…"
-                          autoComplete="off"
-                          spellCheck={false}
-                          aria-describedby="relay-access-invite-help"
-                          disabled={inviteLoading}
-                        />
-                        <button type="submit" disabled={inviteLoading}>
-                          {inviteLoading ? '兑换中…' : copied === 'invite' ? '已兑换' : '兑换'}
-                        </button>
-                      </form>
-                    </div>
-                  </details>
-                ) : commercial ? (
-                  <div className="relay-access-token-note">
-                    <Gift size={16} />
-                    <span>{commercial?.note || '套餐和邀请码仍在内部测试。当前额度、API Key 和模型调用不受影响。'}</span>
-                  </div>
-                ) : <InlineFeedback tone="error">套餐权益读取失败，请关闭后重试。</InlineFeedback>}
+                {!tide && redemption}
                 {commercialEnabled && !commercialEnforced && (
                   <div className="oc-settings-secondary">
                     {commercial?.note || '当前为内测账单，购买记录不会自动改变已有模型额度。'}
@@ -2074,8 +2094,8 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
               <div
                 id="relay-access-orders-panel"
                 className="relay-access-billing-panel"
-                role="tabpanel"
-                aria-labelledby="relay-access-orders-tab"
+                role={tide ? "region" : "tabpanel"} aria-label={tide ? "订单记录" : undefined}
+                aria-labelledby={tide ? undefined : "relay-access-orders-tab"}
               >
                 {ordersState === 'loading' && <p role="status">正在读取订单…</p>}
                 {ordersState === 'failed' && <div role="alert" className="relay-access-order-empty">
@@ -2152,7 +2172,11 @@ export default function RelayAccessModal({ onClose, initialPlanSlug = '', initia
             )}
           </section>
 
-          {!loading && <>
+          {!loading && tide && commercialView === 'invite' && <section className="q-invite">
+            {redemption}
+            <TideInvite visuals={visuals}/><UserReferralsPanel shareFirst/>
+          </section>}
+          {!loading && (!tide || commercialView === 'developer') && <>
           <div className="relay-access-developer-sections">
             <details className="relay-access-tool-disclosure relay-access-key-disclosure" open>
               <summary>

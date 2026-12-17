@@ -5,6 +5,7 @@ import { Simulate } from 'react-dom/test-utils';
 vi.mock('../api', () => ({
   resolveMediaURL: url => url,
   api: {
+    getDevices: vi.fn(),
     updateMe: vi.fn(),
     uploadFile: vi.fn(),
     getUserReferrals: vi.fn(),
@@ -96,11 +97,14 @@ describe('ProfileEditor settings', () => {
     expect(onThemeChange).toHaveBeenCalledWith('dark');
     expect(document.activeElement).toBe(radios[1]);
     await act(async () => Simulate.keyDown(radios[1], { key: 'ArrowDown' }));
+    expect(onThemeChange).toHaveBeenLastCalledWith('tide');
+    expect(document.activeElement).toBe(radios[2]);
+    await act(async () => Simulate.keyDown(radios[2], { key: 'ArrowDown' }));
     const input = container.querySelector('[aria-label="液态主题密码"]');
     await act(async () => Simulate.change(input, { target: { value: 'invalid' } }));
     await act(async () => Simulate.submit(input.form));
     expect(document.activeElement).toBe(input);
-    expect(radios[2].getAttribute('aria-checked')).toBe('false');
+    expect(radios[3].getAttribute('aria-checked')).toBe('false');
   });
 
   it('starts at the heading and keeps both Tab directions inside the dialog', async () => {
@@ -116,13 +120,18 @@ describe('ProfileEditor settings', () => {
     expect(document.activeElement).toBe(save);
   });
 
-  it('shows four explicit themes and selects an available theme', async () => {
+  it('shows five explicit themes and selects an available theme', async () => {
     const onThemeChange = vi.fn();
     await renderEditor({ onThemeChange });
 
     const picker = container.querySelector('[role="radiogroup"][aria-label="界面主题"]');
     expect(picker).toBeTruthy();
-    expect(picker.querySelectorAll('[role="radio"]')).toHaveLength(4);
+    expect(picker.querySelectorAll('[role="radio"]')).toHaveLength(5);
+    const clearSky = picker.querySelector('[aria-label="晴间主题"]');
+    expect(clearSky.disabled).toBe(false);
+    expect(clearSky.classList.contains('is-locked')).toBe(false);
+    await act(async () => Simulate.click(clearSky));
+    expect(onThemeChange).toHaveBeenCalledWith('tide');
     expect(container.querySelector('[aria-label="浅色主题"]').getAttribute('aria-checked')).toBe('true');
 
     await act(async () => Simulate.click(container.querySelector('[aria-label="深色主题"]')));

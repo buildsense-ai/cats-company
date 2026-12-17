@@ -1,3 +1,5 @@
+import { JournalFields, readJournal, journalKey, saveJournal, siteURL } from './tide-journal';
+import { AndroidPass, TideDevices } from './tide-objects';
 import React, { useEffect, useRef, useState } from 'react';
 import { saveDraft, useSessionOperations } from '../utils/session-operations';
 import { api } from '../api';
@@ -31,6 +33,7 @@ import {
   Moon,
   Pencil,
   ShieldCheck,
+  CloudSun,
   Sun,
   UserRound,
   UserRoundPlus,
@@ -40,6 +43,7 @@ import {
 const THEME_OPTIONS = [
   { id: 'light', label: '浅色', description: '明亮、克制的工作界面。', Icon: Sun },
   { id: 'dark', label: '深色', description: '低亮度的专注工作界面。', Icon: Moon },
+  { id: 'tide', label: '晴间', description: '暖纸色工作台，可切换天气与夜空。', Icon: CloudSun },
   { id: 'liquid', label: '液态浅色', description: '浅色玻璃、蓝紫折射的通透界面。', Icon: Droplets },
   { id: 'liquid-green', label: '液态绿色', description: '深色玻璃、绿色高光的经典界面。', Icon: Droplets },
 ];
@@ -56,7 +60,7 @@ const MOBILE_PANE_LABELS = {
 
 export default function ProfileEditor({
   user,
-  theme = 'light',
+  theme = 'light', tideStart = 'appearance',
   onThemeChange,
   liquidThemeAccess = { loading: false, unlocked: false },
   onUnlockLiquidTheme,
@@ -79,6 +83,8 @@ export default function ProfileEditor({
   const mobileBackRef = useRef(null);
   const draftKey = 'profile-draft:' + (user?.uid || user?.id);
   const draft = useSessionOperations().get(draftKey);
+  const [pictureBusy, setPictureBusy] = useState(false);
+  const [journal, changeJournal] = useState(() => draft?.journal || readJournal(journalKey(user)));
   const [displayName, setDisplayName] = useState(draft?.displayName ?? user?.display_name ?? '');
   const [avatarUrl, setAvatarUrl] = useState(draft?.avatarUrl ?? user?.avatar_url ?? '');
   const [uploading, setUploading] = useState(false);
@@ -96,6 +102,13 @@ export default function ProfileEditor({
   const [liquidPassword, setLiquidPassword] = useState('');
   const [liquidPasswordLoading, setLiquidPasswordLoading] = useState(false);
   const [liquidPasswordError, setLiquidPasswordError] = useState('');
+  const tide = theme === 'tide';
+  const standalone = tide && tideStart === 'profile';
+  const icons = {devices:Laptop,profile:UserRound,account:ShieldCheck,appearance:Sun,notifications:BellRing,support:BookOpen};
+  const identity = ['devices','profile','account'].includes(tideStart);
+  const [pane, setPane] = useState(tideStart);
+  const headings = identity ? {devices:'我的设备', profile:'个人资料', account:'账号安全'}
+    : {appearance:'外观与主题', notifications:'消息通知', support:'帮助与反馈'};
   const [mobilePane, setMobilePane] = useState('home');
   const [showReferrals, setShowReferrals] = useState(false);
   const referralsOpen = showReferrals || mobilePane === 'referrals';
@@ -161,13 +174,26 @@ export default function ProfileEditor({
   };
 
   const handleSave = async () => {
-    if (saving || uploading || failedAvatar) return;
+    if (saving || uploading || pictureBusy || failedAvatar) return;
+    if (tide && pane === 'profile' && journal.site.trim() && !siteURL(journal.site)) return setError('请填写以 https:// 或 http:// 开头的网址');
     setSaving(true);
     setError('');
     try {
-      const updated = await api.updateMe(displayName.trim(), avatarUrl || '');
+      const editJournal = tide && pane === 'profile';
+      const changed = displayName.trim() !== (user.display_name || '') || avatarUrl !== (user.avatar_url || '');
+      const updated = !editJournal || changed ? await api.updateMe(displayName.trim(), avatarUrl || '') : null;
+      if (updated && onSaved) onSaved(updated);
+      if (editJournal) {
+        try {
+          saveJournal(journalKey(user), {...journal, title:journal.title.trim() || '晴间手记',
+            nickname:journal.nickname.trim(), site:journal.site.trim()});
+        } catch {
+          setError((updated ? '账号资料已更新。' : '') + '名片保存失败，请检查浏览器存储空间。');
+          return;
+        }
+      }
       saveDraft(draftKey, null);
-      if (onSaved) onSaved(updated);
+
       onClose();
     } catch (err) {
       setError(err.message || t('error_server'));
@@ -234,7 +260,7 @@ export default function ProfileEditor({
 
   const openMobileDestination = (callback) => {
     if (saving || uploading) return;
-    saveDraft(draftKey, { displayName, avatarUrl });
+    saveDraft(draftKey, { displayName, avatarUrl, journal });
     onClose();
     callback?.();
   };
@@ -246,7 +272,7 @@ export default function ProfileEditor({
         className="oc-modal oc-profile-editor-modal cc-settings-secondary-surface"
         role="dialog"
         tabIndex={-1}
-        data-mobile-pane={mobilePane}
+        data-mobile-pane={tide ? pane : mobilePane} data-tide-pane={tide ? pane : undefined} data-standalone={standalone || undefined}
         aria-modal="true"
         aria-labelledby="profile-editor-dialog-title"
         aria-describedby="profile-editor-dialog-description"
@@ -254,8 +280,8 @@ export default function ProfileEditor({
       >
         <div className="oc-profile-editor-header cc-settings-secondary-header">
           <div className="cc-settings-secondary-header-copy">
-            <h3 id="profile-editor-dialog-title" tabIndex={-1} className="cc-dialog-reading-focus">设置与资料</h3>
-            <p id="profile-editor-dialog-description">资料需保存，外观与使用偏好即时生效。</p>
+            <h3 id="profile-editor-dialog-title" tabIndex={-1} className="cc-dialog-reading-focus">{standalone ? '编辑个人资料' : tide ? identity ? '账号与设备' : '设置' : '设置与资料'}</h3>
+            <p id="profile-editor-dialog-description">{standalone ? '修改头像、昵称和个人主页。' : tide && identity ? '管理个人资料、运行设备与账号安全。' : tide ? '管理主题、通知与帮助。' : '资料需保存，外观与使用偏好即时生效。'}</p>
           </div>
           <button
             type="button"
@@ -280,7 +306,24 @@ export default function ProfileEditor({
           )}
           <strong>{mobilePane === 'referrals' ? t('referrals_title') : MOBILE_PANE_LABELS[mobilePane]}</strong>
         </div>
-        <div className="oc-profile-editor-scroll">
+        {tide && !standalone && <nav className="tide-switch tide-pref-nav" aria-label={identity?'账号与设备':'设置'}>
+          {Object.entries(headings).map(([key,label]) => {
+            const Icon = icons[key];
+            return <button key={key} type="button" aria-pressed={key === pane} onClick={() => setPane(key)}>
+              <Icon size={17} aria-hidden="true"/>{label}</button>;
+          })}</nav>}
+        <div className="oc-profile-editor-scroll" key={tide ? pane : 'default'}>
+          {tide && pane === 'devices' && <TideDevices user={user} edit={() => setPane('profile')}
+            connect={() => openMobileDestination(onOpenDesktopConnect)}
+            upgrade={() => openMobileDestination(() => window.dispatchEvent(new CustomEvent('cc:open-cloud-worker-manager', { detail: {showAll:true} })))}/>}
+          {tide && pane === 'support' && <div className="tide-support">
+            <AndroidPass/>
+            {onOpenDownload && <><h3>桌面客户端</h3><p>下载桌面端，连接工作电脑并管理本地任务。</p>
+            <button className="oc-btn oc-btn-default" onClick={()=>openMobileDestination(onOpenDownload)}><Download size={16}/> 下载客户端</button></>}
+            <h3>意见反馈</h3><p>遇到问题或有新的想法？可以附上截图，把细节告诉我们。</p>
+            <button className="oc-btn oc-btn-primary" onClick={() => openMobileDestination(onOpenFeedback)}>写反馈</button>
+            <a href="/privacy.html" target="_blank" rel="noreferrer">隐私政策 ↗</a>
+          </div>}
           <div className="oc-profile-mobile-home">
             <section className="oc-profile-mobile-home-section" aria-labelledby="mobile-settings-account-title">
               <h4 id="mobile-settings-account-title">账户</h4>
@@ -309,11 +352,13 @@ export default function ProfileEditor({
                     <ChevronRight size={21} aria-hidden="true" />
                   </button>
                 )}
+                {theme !== 'tide' && (
                 <button type="button" onClick={() => setMobilePane('referrals')}>
                   <span className="oc-profile-mobile-home-icon" aria-hidden="true"><UserRoundPlus size={24} /></span>
                   <span>{t('referrals_title')}</span>
                   <ChevronRight size={21} aria-hidden="true" />
                 </button>
+                )}
               </div>
             </section>
 
@@ -447,19 +492,20 @@ export default function ProfileEditor({
                     />
                   </div>
                 </div>
-                <div className="oc-profile-identity-card oc-profile-mobile-settings-row">
+                {!standalone && <div className="oc-profile-identity-card oc-profile-mobile-settings-row">
                   <span className="oc-profile-mobile-row-icon" aria-hidden="true"><Fingerprint size={22} /></span>
                   <div className="oc-profile-mobile-row-copy">
                     <div className="oc-profile-identity-label">我的 UID</div>
                     <div className="oc-profile-identity-value">{userUID || '-'}</div>
-                    <div className="oc-settings-secondary">别人按 UID 搜索时，用这个数字加你或你的虚拟员工。</div>
+                    <div className="oc-settings-secondary">{tide ? '此编号用于识别你的账号。' : '别人按 UID 搜索时，用这个数字加你或你的虚拟员工。'}</div>
                   </div>
                   <button type="button" className="oc-btn oc-btn-default" onClick={handleCopyUID} disabled={!userUID}>
                     复制
                   </button>
-                </div>
+                </div>}
               </div>
             </div>
+            {tide && pane === 'profile' && <JournalFields onBusy={setPictureBusy} page={journal} change={changeJournal} name={displayName || user.username}/>}
             {copyStatus && <div className="oc-settings-secondary" style={{ marginTop: -6, marginBottom: 12 }}>{copyStatus}</div>}
           </div>
           {onThemeChange && (
@@ -528,7 +574,7 @@ export default function ProfileEditor({
             </div>
           )}
           <div className="oc-profile-mobile-pane oc-profile-mobile-pane-notifications">
-            <NotificationSettings user={user} />
+            {(!tide || pane === 'notifications') && <NotificationSettings user={user} />}
           </div>
           <div className="oc-profile-account-section oc-profile-mobile-pane oc-profile-mobile-pane-account">
             <div className="oc-settings-section-title oc-profile-mobile-section-title">账号</div>
@@ -548,7 +594,7 @@ export default function ProfileEditor({
                   </button>
                 )}
               </div>
-              {onOpenRelay && (
+              {!tide && onOpenRelay && (
                 <div className="oc-settings-section oc-profile-account-item">
                   <div className="oc-settings-section-title">开发者工具</div>
                   <button
@@ -568,6 +614,7 @@ export default function ProfileEditor({
               )}
             </div>
           </div>
+          {theme !== 'tide' && (
           <section className="oc-settings-section oc-profile-mobile-pane oc-profile-mobile-pane-referrals">
             <div className="oc-referrals-entry">
               <div id="profile-referrals-title" className="oc-settings-section-title">{t('referrals_title')}</div>
@@ -593,6 +640,7 @@ export default function ProfileEditor({
               {referralsOpen && <UserReferralsPanel />}
             </div>
           </section>
+          )}
           <div className="oc-profile-behavior-section oc-profile-mobile-pane oc-profile-mobile-pane-behavior">
             <div className="oc-settings-section-title oc-profile-mobile-section-title">AI 行为</div>
             <p className="oc-settings-secondary">显示偏好即时生效，并保存在当前浏览器。</p>
@@ -619,10 +667,14 @@ export default function ProfileEditor({
           </div>}
         </div>
         <div className="oc-settings-actions oc-profile-editor-actions">
+          {tide && pane === 'account' && <div className="tide-settings-links">
+            {onSwitchAccount && <button type="button" onClick={() => openMobileDestination(onSwitchAccount)}>切换账号</button>}
+            <button type="button" onClick={() => openMobileDestination(onLogout)}>退出登录</button>
+          </div>}
           <button className="oc-btn oc-btn-default" onClick={closeEditor} disabled={saving || uploading}>关闭</button>
-          <button className="oc-btn oc-btn-primary" onClick={handleSave} disabled={saving || uploading || !!failedAvatar}>
+          {(!tide || pane === 'profile') && <button className="oc-btn oc-btn-primary" onClick={handleSave} disabled={saving || uploading || pictureBusy || !!failedAvatar}>
             {saving ? '保存中…' : uploading ? '头像上传中…' : '保存资料'}
-          </button>
+          </button>}
         </div>
       </div>
     </div>

@@ -91,6 +91,7 @@ describe('entry bundle split', () => {
       '../css/catsco-app-focus.css',
       '../css/library-workspace.css',
       '../css/catsco-liquid-messages.css',
+      '../css/tide.css',
     ]);
   });
 

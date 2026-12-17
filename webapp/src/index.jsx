@@ -43,10 +43,10 @@ const requestedThemePreview = import.meta.env.DEV
   : '';
 const developmentWorkspacePreview = import.meta.env.DEV && (
   import.meta.env.VITE_DEV_BYPASS_AUTH === 'true'
-  || ['light', 'dark', 'liquid', 'liquid-green'].includes(requestedThemePreview)
+  || ['light', 'dark', 'liquid', 'liquid-green', 'tide'].includes(requestedThemePreview)
 );
 
-applyDocumentTheme(['light', 'dark', 'liquid', 'liquid-green'].includes(requestedThemePreview)
+applyDocumentTheme(['light', 'dark', 'liquid', 'liquid-green', 'tide'].includes(requestedThemePreview)
   ? requestedThemePreview : readStorageValue(THEME_STORAGE_KEY));
 startPwaInstallLifecycle();
 

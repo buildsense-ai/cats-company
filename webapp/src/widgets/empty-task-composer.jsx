@@ -109,6 +109,7 @@ const isAuthenticationError = (error) => Number(error?.status) === 401
 export default function EmptyTaskComposer({
   userId,
   heading = null,
+  tide = false,
   className = 'cc-empty-composer-wrap',
   placeholder = '输入指令，我帮您完成',
   initialAgent,
@@ -1045,7 +1046,8 @@ export default function EmptyTaskComposer({
         setAttachmentStatus(null);
       }
 
-      await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId: sent?.seq_id || sent?.id });
+      await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId: sent?.seq_id || sent?.id,
+        ...(tide ? { titleSource: [text, ...attachments.map(file => file.name)].filter(Boolean).join(' ') } : {}) });
       window.dispatchEvent(new Event('cc:data-changed'));
     } catch (error) {
       if (taskCreated && !messageSent) window.dispatchEvent(new Event('cc:data-changed'));
@@ -1063,7 +1065,7 @@ export default function EmptyTaskComposer({
       sendInFlightRef.current = false;
       if (mountedRef.current) setIsSubmitting(false);
     }
-  }, [clearDraftAfterSend, composerDraftStore, normalizedDraftKey, revisionStore, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
+  }, [tide, clearDraftAfterSend, composerDraftStore, normalizedDraftKey, revisionStore, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
 
   const insertPrompt = text => {
     handleInputChange({ target: { value: text } });
@@ -1112,9 +1114,11 @@ export default function EmptyTaskComposer({
           return true;
         }}
       />}
+      {!tide && (
       <button type="button" aria-label="手机扫码上传" data-tooltip="手机扫码上传" onClick={openPhoneUploadDialog}>
         <Smartphone size={16} /><span>手机扫码上传</span>
       </button>
+      )}
       {userId && <SavedPromptButton key={userId} prompts={savedPrompts} draft={input} returnFocusRef={textareaRef}
         onOpen={() => { setAttachmentMenuOpen(false); setPromptIndex(-1); }} onInsert={insertPrompt} />}
     </div>
@@ -1122,7 +1126,7 @@ export default function EmptyTaskComposer({
 
   const selectedAgentIndex = agents.findIndex((agent) => agentKey(agent) === String(selectedAgentId || ''));
   const showAgentWheel = agents.length > 0 || (agentsLoading && !agentsError);
-  const agentSelector = (
+  const agentSelector = !tide && (
     <section
       className="cc-new-task-agent-selector"
       aria-label="选择任务助手"

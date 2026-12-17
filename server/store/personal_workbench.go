@@ -3,13 +3,14 @@ package store
 import "context"
 
 type PersonalWorkbenchDefinition struct {
-	Title       string   `json:"title"`
-	Bio         string   `json:"bio"`
-	Layout      string   `json:"layout"`
-	HiddenIDs   []string `json:"hiddenIds"`
-	Modules     []string `json:"modules"`
-	Shortcuts   []string `json:"shortcuts"`
-	FavoriteIDs []string `json:"favoriteIds"`
+	DeviceAliases map[string]string `json:"deviceAliases,omitempty"`
+	Title         string            `json:"title"`
+	Bio           string            `json:"bio"`
+	Layout        string            `json:"layout"`
+	HiddenIDs     []string          `json:"hiddenIds"`
+	Modules       []string          `json:"modules"`
+	Shortcuts     []string          `json:"shortcuts"`
+	FavoriteIDs   []string          `json:"favoriteIds"`
 }
 
 type PersonalWorkbench struct {

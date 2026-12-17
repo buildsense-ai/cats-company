@@ -94,7 +94,9 @@ vi.mock('../widgets/mobile-channel-bind-modal', () => ({
 }));
 
 vi.mock('../api', () => ({
+  getAuthRevision: () => 1,
   api: {
+    getMessages: vi.fn(),
     getConversations: vi.fn(),
     forkConversation: vi.fn(),
     getConversationFork: vi.fn(),
@@ -1785,6 +1787,50 @@ describe('ChatListView sidebar sections', () => {
       Simulate.click(container.querySelector('[aria-label="Release Review Task 更多操作"]'));
     });
     expect(document.querySelector('[aria-label="从列表移除 Release Review Task"]')).toBeNull();
+  });
+
+  it('only organizes unassigned tasks with one matching project after confirmation', async () => {
+    window.confirm = vi.fn(() => true);
+    api.getProjects.mockResolvedValue({ projects: [{ id: 12, name: 'Website' }, { id: 13, name: 'Docs' }] });
+    api.getConversations.mockResolvedValue({
+      conversations: ['Website review', 'Docs Website', 'Website assigned'].map((name, i) => ({
+        id: 'p2p_7_' + (42 + i), friend_id: 42 + i, name, is_bot: true, is_group: false,
+        project_id: i === 2 ? 13 : 0,
+      })),
+    });
+    await mount({ tide: true });
+    await act(async () => Simulate.click(container.querySelector('.tide-organize')));
+    expect(window.confirm).toHaveBeenCalled();
+    expect(api.assignProjectTopic).toHaveBeenCalledTimes(1);
+    expect(api.assignProjectTopic).toHaveBeenCalledWith(12, 'p2p_7_42');
+  });
+
+  it('moves a Tide task into a project and back without duplicating it', async () => {
+    let assigned = false;
+    api.getProjects.mockResolvedValue({ projects: [{ id: 12, name: 'Website' }] });
+    api.getConversations.mockImplementation(async () => ({
+      conversations: [{
+        id: 'p2p_7_42', friend_id: 42, name: 'One task', is_bot: true, is_group: false,
+        project_id: assigned ? 12 : 0,
+      }],
+    }));
+    api.assignProjectTopic.mockImplementation(async () => { assigned = true; });
+    api.removeProjectTopic.mockImplementation(async () => { assigned = false; });
+    await mount({ tide: true });
+    const move = async (target) => {
+      const dataTransfer = { setData: vi.fn() };
+      const tasks = container.querySelectorAll('.cc-history-item');
+      expect(tasks).toHaveLength(1);
+      await act(async () => Simulate.dragStart(tasks[0], { dataTransfer }));
+      await act(async () => Simulate.drop(container.querySelector(target), { dataTransfer }));
+    };
+    await move('.cc-project-row');
+    expect(api.assignProjectTopic).toHaveBeenCalledWith(12, 'p2p_7_42');
+    expect(container.querySelector('.cc-project-task-item')).toBeTruthy();
+    await move('.cc-conversation-section');
+    expect(api.removeProjectTopic).toHaveBeenCalledWith('p2p_7_42');
+    expect(container.querySelector('.cc-project-task-item')).toBeNull();
+    expect(container.querySelectorAll('.cc-history-item')).toHaveLength(1);
   });
 
   it('assigns a history task to an existing project from the row menu', async () => {
@@ -5204,6 +5250,26 @@ describe('ChatListView sidebar sections', () => {
     expect(selectedRows.join('|')).toContain('Recent project task');
     expect(selectedRows.join('|')).not.toContain('Middle history task');
     expect(container.querySelector('.cc-history-batch-summary')?.textContent).toContain('已选 2 项');
+  });
+
+  it('drags a Tide selection to a project without enabling drag on unselected rows', async () => {
+    api.getConversations.mockResolvedValue({
+      conversations: [42, 43, 44].map(id => ({
+        id: 'p2p_7_' + id, friend_id: id, name: 'Task ' + id, is_group: false, is_bot: true,
+      })),
+    });
+    api.getProjects.mockResolvedValue({ projects: [{ id: 12, name: 'Website' }] });
+    await mount({ tide: true });
+    expect(container.querySelector('.cc-contacts-section')).toBeNull();
+    await act(async () => Simulate.click(container.querySelector('[aria-label="选择历史任务"]')));
+    const rows = container.querySelectorAll('.cc-history-item');
+    for (const row of [rows[0], rows[1]]) await act(async () => Simulate.click(row));
+    expect(rows[2].draggable).toBe(false);
+    const dataTransfer = { setData: vi.fn() };
+    await act(async () => Simulate.dragStart(rows[0], { dataTransfer }));
+    await act(async () => Simulate.drop(container.querySelector('.cc-project-row'), { dataTransfer }));
+    expect(api.assignProjectTopic).toHaveBeenCalledTimes(2);
+    expect(api.assignProjectTopic.mock.calls.map(args => args[0])).toEqual([12, 12]);
   });
 
   it('moves selected tasks to a project and keeps only failed selections for retry', async () => {

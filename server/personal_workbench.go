@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/openchat/openchat/server/store"
@@ -83,6 +84,15 @@ func (h *PersonalWorkbenchHandler) Save(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx := r.Context()
 	app := store.PersonalWorkbench{ID: r.PathValue("app_id"), Revision: body.Revision, Definition: body.Definition}
+	// Older workbench clients omit aliases. Preserve them under the same revision check.
+	if app.Definition.DeviceAliases == nil {
+		current, err := h.db.GetPersonalWorkbench(ctx, owner)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			personalWorkbenchError(w, 500, "personal_workbench_unavailable")
+			return
+		}
+		app.Definition.DeviceAliases = current.Definition.DeviceAliases
+	}
 	updated, err := h.db.SavePersonalWorkbench(ctx, owner, app)
 	if err != nil {
 		personalWorkbenchError(w, http.StatusInternalServerError, "personal_workbench_unavailable")
@@ -109,6 +119,16 @@ func (h *PersonalWorkbenchHandler) Save(w http.ResponseWriter, r *http.Request) 
 }
 
 func normalizePersonalWorkbench(value *store.PersonalWorkbenchDefinition) bool {
+	if len(value.DeviceAliases) > 128 {
+		return false
+	}
+	for id, alias := range value.DeviceAliases {
+		if id == "" || len(id) > 256 || strings.TrimSpace(id) != id ||
+			alias == "" || strings.TrimSpace(alias) != alias || utf8.RuneCountInString(alias) > 24 ||
+			strings.IndexFunc(id, unicode.IsControl) >= 0 || strings.IndexFunc(alias, unicode.IsControl) >= 0 {
+			return false
+		}
+	}
 	value.Title = strings.TrimSpace(value.Title)
 	value.Bio = strings.TrimSpace(value.Bio)
 	if value.Title == "" || utf8.RuneCountInString(value.Title) > 60 || utf8.RuneCountInString(value.Bio) > 240 {
@@ -170,7 +190,7 @@ func readPersonalWorkbenchJSON(w http.ResponseWriter, r *http.Request, target in
 }
 
 func writePersonalWorkbench(w http.ResponseWriter, app store.PersonalWorkbench) {
-	writeJSON(w, http.StatusOK, map[string]interface{}{"app": app})
+	writeJSON(w, http.StatusOK, map[string]interface{}{"app": app, "deviceAliasSync": true})
 }
 
 func personalWorkbenchError(w http.ResponseWriter, status int, code string) {

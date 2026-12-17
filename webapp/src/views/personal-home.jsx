@@ -1,3 +1,4 @@
+import { TideFolders, TideMove, useTideFolders } from '../widgets/tide-folders';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { rememberApp } from '../utils/recent-apps';
@@ -122,7 +123,7 @@ function downloadHome(html) {
 }
 
 export default function PersonalHome({
-  user, app, guidedVisit, onFinishGuide, reviewDrafts, onSave, onResolveAgent, onOpenTopic, onAddAssistant, onOpenProfile,
+  tide = false, embedded = false, user, app, guidedVisit, onFinishGuide, reviewDrafts, onSave, onResolveAgent, onOpenTopic, onAddAssistant, onOpenProfile,
   onRetrySettings, settingsLoading, canCustomize,
 }) {
   const dialogs = useFeedback();
@@ -153,6 +154,9 @@ export default function PersonalHome({
   const { favoriteKeys, toggleFavorite } = useAppFavorites(user.uid);
   const appFavorites = useMemo(() => new Set(favoriteKeys), [favoriteKeys]);
   const items = useMemo(() => [...files.items, ...apps.items].sort(newestFirst), [files.items, apps.items]);
+  const archive = useTideFolders(tide ? key + ':tide-folders' : '');
+  const folder = tide && archive.folders[archive.active];
+  const moved = () => setSelected(null);
   const [categoryId, setCategoryId] = useState(() => readStorageValue(categoryKey, 'sessionStorage') || recentCategory.id);
   const [savedPosition] = useState(() => {
     const position = readResultPosition(resultKey);
@@ -217,6 +221,7 @@ export default function PersonalHome({
   const shortcutSet = new Set(home.modules.includes('shortcuts') ? home.shortcuts : []);
   const includeItem = item => home.modules.includes(item.section) || shortcutSet.has(item.id);
   const categoryItems = displayed.filter(item => {
+    if (folder && !folder.ids.includes(item.id)) return false;
     switch (category.id) {
       case 'recent': return includeItem(item);
       case 'favorites': return includeItem(item) && isFavorite(item);
@@ -225,7 +230,7 @@ export default function PersonalHome({
     }
   });
   if (category.id === 'favorites' && appFavorites.size && apps.shared?.length) {
-    categoryItems.push(...apps.shared.filter(item => !hiddenIds.has(item.id) && includeItem(item) && isFavorite(item)));
+    categoryItems.push(...apps.shared.filter(item => (!folder || folder.ids.includes(item.id)) && !hiddenIds.has(item.id) && includeItem(item) && isFavorite(item)));
     categoryItems.sort(newestFirst);
   }
   if (category.id === 'shortcuts') categoryItems.sort((a, b) => home.shortcuts.indexOf(a.id) - home.shortcuts.indexOf(b.id));
@@ -696,7 +701,7 @@ export default function PersonalHome({
     if (gallery && galleryIndex < 0 && !loading) setGallery(null);
   }, [gallery, galleryIndex, loading]);
 
-  const gridLayout = !searching && home.layout === 'grid';
+  const gridLayout = !tide && !searching && home.layout === 'grid';
 
   const mixedGrid = gridLayout && ['recent', 'favorites'].includes(category.id) && resultItems.some(item => item.section !== 'app');
   function renderItem(item) {
@@ -723,7 +728,7 @@ export default function PersonalHome({
         cacheKey={descriptor && JSON.stringify([user.uid, descriptor.key, item.updatedAt])} />
       <span className="cc-personal-item-copy">
         <strong title={item.title}>{item.title}</strong>
-        {(searching || (!media && !mixedGrid)) && <small title={item.source}>{item.source}</small>}
+        {(tide || searching || (!media && !mixedGrid)) && <small title={item.source}>{item.source}</small>}
       </span>
     </>;
     let card = <div className={cardClass}>{content}</div>;
@@ -750,11 +755,12 @@ export default function PersonalHome({
           : <a className={cardClass} href={link} target="_blank" rel="noreferrer" aria-label={label}>{content}</a>;
       }
     }
-    return <li key={item.id} data-workbench-result={item.id} data-item-kind={item.section}
+    return <li key={item.id} draggable={tide || undefined} onDragStart={tide ? e => e.dataTransfer.setData('application/x-tide-item', item.id) : undefined} data-workbench-result={item.id} data-item-kind={item.section}
       className={`${editing || showActions ? 'has-actions' : ''}${showActions && media ? ' has-media-actions' : ''}${checked ? ' is-selected' : ''}`}>
       {card}
       {openingApp === item.id && <small role="status" className="cc-personal-app-status">正在打开…</small>}
       {launchFailure === item.id && <div role="alert" className="cc-personal-app-status">暂时无法打开。<button type="button" onClick={() => openApp(item)}>重试</button></div>}
+      {tide && <TideMove item={item} state={archive} selected={selected} onMoved={moved}/>}
       {searching && <div className="cc-personal-result-details">
         {!isNaN(date) && <time dateTime={item.updatedAt}>{resultDate.format(date)}</time>}
       </div>}
@@ -794,7 +800,8 @@ export default function PersonalHome({
     onOpenWindow={openingApp ? undefined : () => openApp(launch.item, true)}
     footer={<>{detachDialog}{launchFailure && <p role="alert">暂时无法打开新页面，请重试。</p>}</>} />;
 
-  return <main className="cc-personal-home" ref={homeRef} onScroll={rememberAnchor} aria-label="个人工作台" data-artifact-id={app.id} data-artifact-kind="personal-workbench"
+  const Root = embedded ? 'section' : 'main';
+  return <Root className="cc-personal-home" ref={homeRef} onScroll={rememberAnchor} aria-label={tide ? "个人仓库" : "个人工作台"} data-artifact-id={app.id} data-artifact-kind="personal-workbench"
     onWheelCapture={() => { if (resultReturnRef.current) clearResultPosition(); }}>
     <div className="cc-personal-shell">
       {(filePreview || showWorkbenchActions) && <header className="cc-personal-top">
@@ -831,7 +838,8 @@ export default function PersonalHome({
                 返回修改建议
               </button>
             </div>}
-            <section className="cc-personal-cover">
+            {tide && <div className="tide-vault-title"><h1>个人仓库</h1></div>}
+            <section className="cc-personal-cover" hidden={tide}>
               <div className="cc-personal-cover-heading">
                 <div className={`cc-personal-identity${onOpenProfile && !annotating ? ' is-interactive' : ''}`}>
                   <Avatar name={user.display_name || user.username || home.title} src={user.avatar_url} size={46} identityFallback />
@@ -851,7 +859,7 @@ export default function PersonalHome({
                   <RefreshCw size={16} className={settingsLoading ? 'cc-spin' : undefined} aria-hidden="true" />
                 </button>}
               </div>
-              <div className="cc-personal-assistant" aria-label="助手" role="group">
+              {!tide && <div className="cc-personal-assistant" aria-label="助手" role="group">
                 {selectedAgent ? <div className="cc-personal-assistant-selector">
                   <button type="button" className="cc-personal-assistant-identity cc-personal-assistant-details" aria-haspopup="dialog"
                     aria-label={`${isOwnedAgent(selectedAgent) ? '管理' : '查看资料'} ${agentName(selectedAgent)}`}
@@ -877,14 +885,15 @@ export default function PersonalHome({
                 <button type="button" className="oc-btn oc-btn-primary" disabled={(!agents && !agentError) || opening}
                   onClick={findAssistant}>{assistantAction}</button>
                 {annotationAnchor('助手入口')}
-              </div>
+              </div>}
             </section>
+            {tide && <TideFolders state={archive} items={displayed.filter(includeItem)} selected={selected} onMoved={moved}/>}
             {visibleSections.length > 0 && <div className="cc-personal-discovery">
               <div className="cc-personal-categories" role="group" aria-label={searching ? '搜索范围' : '内容分类'}>
                 {categories.map(({ id, label, Icon }) => <button type="button" key={id}
                   ref={category.id === id ? categoryButtonRef : undefined} aria-pressed={category.id === id}
                   aria-controls="cc-personal-category-items" onClick={() => pickCategory(id)}>
-                  <Icon size={15} aria-hidden="true" />{label}
+                  <Icon size={15} aria-hidden="true" />{tide && id === 'app' ? '造物' : tide && id === 'recent' ? '全部' : label}
                 </button>)}
               </div>
               <div className="cc-personal-searchbox" role="search">
@@ -902,7 +911,7 @@ export default function PersonalHome({
                 </button>}
               {annotationAnchor('分类与搜索')}
             </div>}
-            {showIntro && !editing && <section className="cc-personal-intro" aria-label="个人工作台引导">
+            {showIntro && !tide && !editing && <section className="cc-personal-intro" aria-label="个人工作台引导">
               <div><strong>你的工作台</strong><p>会话里的图片、文件和你创建的应用会自动汇集到这里。</p></div>
               <button type="button" className="oc-btn oc-btn-default" onClick={() => {
                 setShowIntro(false);
@@ -1043,5 +1052,5 @@ export default function PersonalHome({
           if (!chatOpen) openEditChat();
         }} />}
     </div>
-  </main>;
+  </Root>;
 }
