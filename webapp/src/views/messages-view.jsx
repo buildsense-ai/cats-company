@@ -772,7 +772,9 @@ export function replayDraft(message) {
   if (attachments.some(item => !item)) throw new Error('原消息的附件已不可用，请检查附件后再发送。');
   const blockText = blocks.filter(block => block.type === 'text' && typeof block.text === 'string')
     .map(block => block.text).join('\n\n');
-  const legacy = typeof message?.content === 'string' ? message.content : '';
+  // An acknowledged local echo can still have display names in content.
+  const content = message?._canonical_content ?? message?.content;
+  const legacy = typeof content === 'string' ? content : '';
   const text = blockText || (legacy === summarizeAttachments(attachments) ? '' : legacy);
   const selections = [];
   // Only targets recorded on the original message are eligible. Typing a
@@ -788,6 +790,37 @@ export function replayDraft(message) {
     }
   }
   return { text, attachments, selections };
+}
+
+function editableReplayDraft(message, displayNames) {
+  const draft = replayDraft(message);
+  if (!displayNames || !draft.selections.length) return draft;
+
+  // Work from the recorded offsets. A typed @usr… without a mention must
+  // remain ordinary text, even if that user is a member of this group.
+  let text = '';
+  let offset = 0;
+  let caret;
+  const bodyEnd = draft.text.trimEnd().length;
+  const selections = draft.selections.sort((a, b) => a.start - b.start).map(selection => {
+    const { target, start, end } = selection;
+    const label = displayNames[parseUid(target)]?.trim();
+    // Textareas normalize Windows line endings before reporting offsets.
+    text += draft.text.slice(offset, start).replace(/\r\n?/g, '\n');
+    // Older messages can put a trailing mention in a separate paragraph.
+    // Keep the cursor on the instruction so further typing won't edit the name.
+    if (end === bodyEnd && /\n[ \t]*\n[ \t]*$/.test(text)) {
+      text = text.trimEnd();
+      caret = text.length;
+      if (text) text += ' ';
+    }
+    const tokenStart = text.length;
+    text += structuredMentionToken({ target, label });
+    offset = end;
+    return { target, ...(label ? { label } : {}), start: tokenStart, end: text.length };
+  });
+  if (caret === undefined) text += draft.text.slice(offset).replace(/\r\n?/g, '\n');
+  return { ...draft, text, selections, caret };
 }
 
 const stopResultMessages = {
@@ -1693,6 +1726,11 @@ export default function MessagesView({
   const readRecovery = useCallback(() => recoveryStore.readRecovery(topic), [recoveryStore, topic]);
   const recovery = useSyncExternalStore(recoveryStore.subscribe, readRecovery);
   const isUploadingAttachment = Boolean(recovery.upload);
+  const closeDraftSuggestions = useCallback(() => {
+    setShowMentionPicker(false);
+    mentionRangeRef.current = null;
+    setShowCommandPalette(false);
+  }, []);
   const closeEdit = useCallback(() => {
     setEditStores(current => {
       if (!current.has(topic)) return current;
@@ -1700,8 +1738,11 @@ export default function MessagesView({
       next.delete(topic);
       return next;
     });
-    if (activeTopicRef.current === topic) setAttachmentStatus(null);
-  }, [topic]);
+    if (activeTopicRef.current === topic) {
+      closeDraftSuggestions();
+      setAttachmentStatus(null);
+    }
+  }, [topic, closeDraftSuggestions]);
   const pendingAttachmentsRef = useRef([]);
   const previewWidthRef = useRef(previewWidth);
   const phoneUploadFileKeysRef = useRef(new Set());
@@ -6204,18 +6245,18 @@ export default function MessagesView({
     const nextCommandDraft = commandMatchesDraft(val);
     setShowCommandPalette(Boolean(nextCommandDraft?.commands.length));
     setCommandActiveIndex(0);
-    if (!val.trim()) {
-      setAttachmentStatus((current) => (
-        current?.source === 'edit-resend' ? null : current
-      ));
-    }
-
     // Detect @mention trigger
     if (isGroup) {
       const cursorPos = e.target.selectionStart;
       const textBeforeCursor = val.slice(0, cursorPos);
       const atMatch = textBeforeCursor.match(/@([^@\s]*)$/u);
-      if (atMatch) {
+      // Deleting text after an existing @token must not open the picker and
+      // turn the next Enter into a new recipient selection.
+      const existingToken = atMatch && (
+        nextStructuredMentions.some(selection => selection.end === cursorPos)
+        || (val.length < input.length && input.startsWith(textBeforeCursor) && /\s/u.test(input.charAt(cursorPos)))
+      );
+      if (atMatch && !existingToken) {
         setShowMentionPicker(true);
         setMentionFilter(atMatch[1].toLowerCase());
         setMentionActiveIndex(0);
@@ -8009,7 +8050,22 @@ export default function MessagesView({
     }, 0);
   };
 
-  const openEdit = useCallback(({ input, attachments, mentions, reply, failedSend }) => {
+  const pendingEditFocus = useRef(null);
+  useLayoutEffect(() => {
+    const pending = pendingEditFocus.current;
+    if (!pending) return;
+    if (pending.buffer !== editStore) {
+      pendingEditFocus.current = null;
+      return;
+    }
+    // The draft store syncs the textarea in a separate render.
+    if (pending.input !== input) return;
+    pendingEditFocus.current = null;
+    textareaRef.current?.focus({ preventScroll: true });
+    textareaRef.current?.setSelectionRange(pending.caret, pending.caret);
+  }, [editStore, input]);
+
+  const openEdit = useCallback(({ input, attachments, mentions, reply, failedSend, caret = input.length }) => {
     const buffer = { failedSend, recovery: createComposerQueueStore(), current: {
       inputDrafts: new Map([[topic, input]]),
       structuredMentionDrafts: new Map([[topic, mentions]]),
@@ -8017,34 +8073,24 @@ export default function MessagesView({
       replyDrafts: new Map([[topic, reply]]),
       phoneUploadSessions: new Map(),
     } };
+    pendingEditFocus.current = { buffer, input, caret };
+    closeDraftSuggestions();
     setEditStores(current => new Map(current).set(topic, buffer));
-  }, [topic]);
+  }, [topic, closeDraftSuggestions]);
   const handleEditMessage = useCallback((message, originalReply = null) => {
     if (sendingTopics.current.has(topic) || isUploadingAttachment) return;
     let replay;
     try {
-      replay = replayDraft(message);
+      replay = editableReplayDraft(message, isGroup ? mentionDisplayNames : null);
     } catch (error) {
       setAttachmentStatus({ tone: 'error', message: error.message });
       return;
     }
     const { text: originalText, attachments: restoredAttachments, selections } = replay;
     if (!originalText.trim() && restoredAttachments.length === 0) return;
-    openEdit({ input: originalText, attachments: restoredAttachments, mentions: selections, reply: originalReply });
-    setAttachmentStatus({
-      tone: 'success',
-      source: 'edit-resend',
-      message: restoredAttachments.length > 0
-        ? `已将原文字和 ${restoredAttachments.length} 个附件放回输入框，修改后可重新发送。`
-        : '已将原指令放回输入框，修改后可重新发送。',
-    });
-    window.setTimeout(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(originalText.length, originalText.length);
-    }, 0);
-  }, [topic, isUploadingAttachment, openEdit]);
+    openEdit({ input: originalText, attachments: restoredAttachments, mentions: selections, reply: originalReply, caret: replay.caret });
+    setAttachmentStatus(null);
+  }, [topic, isUploadingAttachment, openEdit, isGroup, mentionDisplayNames]);
 
   const questionNavigationItems = useMemo(
     () => mergeQuestionNavigationItems(
@@ -9291,6 +9337,11 @@ export default function MessagesView({
             !editStore && !fileDrafts && gatewayAnnotationDrafts.length > 0,
           );
           if (!hasAnnotationBar && !replyTo && !fileDrafts && !editStore && !failedSend) return null;
+          const hasSavedDraft = editStore && (
+            readComposerInputDraft(normalDraftStore.current, topic).trim()
+            || readComposerAttachmentDraft(normalDraftStore.current, topic).length
+            || readComposerReplyDraft(normalDraftStore.current, topic)
+          );
           return (
           <>
             {failedSend && !editStore && !fileDrafts && (
@@ -9302,9 +9353,14 @@ export default function MessagesView({
               </div>
             )}
             {editStore && !fileDrafts && (
-              <div className="v3-composer-queue-row">
-                <span className="v3-composer-queue-text">正在编辑旧消息，原草稿已保留</span>
-                <button type="button" className="v3-composer-queue-action" disabled={isSendingMessage || isUploadingAttachment} onClick={closeEdit}>取消编辑</button>
+              <div className="v3-composer-edit">
+                <Pencil size={14} aria-hidden="true" />
+                <span role="status">
+                  {editStore.failedSend ? '正在编辑未发送消息' : '正在编辑消息'}
+                  {hasSavedDraft ? ' · 原草稿已保留' : ''}
+                </span>
+                <button type="button" className="v3-composer-queue-action" disabled={isSendingMessage || isUploadingAttachment}
+                  onClick={() => { closeEdit(); textareaRef.current?.focus({ preventScroll: true }); }}>取消编辑</button>
               </div>
             )}
             {fileDrafts?.error && <p className="v3-file-annotation-send-error" role="alert">{fileDrafts.error}</p>}

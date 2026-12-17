@@ -364,6 +364,7 @@ import MessagesView, {
   mergeCloudWorkerSnapshots,
   reconcileRenderedGroupConsecutiveness,
   reconcileStructuredMentionSelections,
+  replayDraft,
   shouldConvertPastedTextToDocument,
 } from './messages-view';
 import { TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
@@ -2915,6 +2916,7 @@ describe('MessagesView composer draft isolation', () => {
     for (const send of [false, true]) {
       await act(async () => Simulate.click(container.querySelector('.mock-edit-message[data-message-id="8"]')));
       expect(input.value).toBe('历史内容');
+      expect(container.querySelector('.v3-composer-edit').textContent).toContain('原草稿已保留');
       expect(container.querySelector('.v3-composer-attachment-chip')).toBeNull();
       await act(async () => {
         if (send) Simulate.keyDown(input, { key: 'Enter' });
@@ -2922,6 +2924,8 @@ describe('MessagesView composer draft isolation', () => {
         await flushPromises();
       });
       expect(input.value).toBe('保留原文');
+      expect(container.querySelector('.v3-composer-edit')).toBeNull();
+      if (!send) expect(document.activeElement).toBe(input);
       expect(container.querySelector('.v3-composer-attachment-chip')).toBeTruthy();
     }
     expect(api.sendMessage.mock.calls[0][1].content_blocks).toBeUndefined();
@@ -2952,6 +2956,52 @@ describe('MessagesView composer draft isolation', () => {
     }
   });
 
+  it('uses the protocol text to recover mentions from an acknowledged local echo', () => {
+    const replay = replayDraft({ content: '@小猫 请看', _canonical_content: '@usr559 请看', mentions: ['usr559'] });
+    expect(replay.text).toBe('@usr559 请看');
+    expect(collectStructuredMentionTargets(replay.text, replay.selections)).toEqual(['usr559']);
+  });
+
+  it('edits recorded mentions by name, preserving body paragraphs and the original recipients', async () => {
+    api.getGroupInfo.mockResolvedValueOnce({ group: { id: 80 }, members: [
+      { user_id: 43, display_name: '小猫', is_bot: true },
+      { user_id: 559, display_name: '云准助手', is_bot: true },
+    ] });
+    const body = '@usr43 看看\n\n第二段';
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 68, from_uid: 1, type: 'text', content: body.replaceAll('\n', '\r\n') + '\r\n\r\n\r\n\r\n@usr559',
+      metadata: { mentions: ['usr559', 'usr43'] },
+    }] });
+    await mountTopic(root, 'grp_80', { isGroup: true, groupId: 80 });
+    await act(async () => Simulate.click(container.querySelector('.mock-edit-message[data-message-id="68"]')));
+    const input = container.querySelector('textarea.v3-composer-input');
+    expect(input.value).toBe('@小猫 看看\n\n第二段 @云准助手');
+    expect(input.selectionStart).toBe('@小猫 看看\n\n第二段'.length);
+    await act(async () => typeDraft(input, input.value.replace('第二段', '第二段的图片')));
+    await act(async () => { Simulate.keyDown(input, { key: 'Enter' }); await flushPromises(); });
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', expect.objectContaining({
+      content: body + '的图片 @usr559',
+    }), undefined, ['usr43', 'usr559']);
+  });
+
+  it('does not notify deleted mentions or turn literal IDs in an old message into selections', async () => {
+    api.getGroupInfo.mockResolvedValueOnce({ group: { id: 80 }, members: [
+      { user_id: 43, display_name: '小猫', is_bot: true },
+      { user_id: 559, display_name: '云准助手', is_bot: true },
+    ] });
+    api.getMessages.mockResolvedValueOnce({ messages: [{
+      id: 68, from_uid: 1, type: 'text', content: '保留\n\n@usr43\n\n@usr559', mentions: ['usr559'],
+    }] });
+    await mountTopic(root, 'grp_80', { isGroup: true, groupId: 80 });
+    await act(async () => Simulate.click(container.querySelector('.mock-edit-message[data-message-id="68"]')));
+    const input = container.querySelector('textarea.v3-composer-input');
+    expect(input.value).toBe('保留\n\n@usr43 @云准助手');
+    await act(async () => typeDraft(input, '保留\n\n@usr43'));
+    expect(container.querySelector('.oc-mention-item')).toBeNull();
+    await act(async () => { Simulate.keyDown(input, { key: 'Enter' }); await flushPromises(); });
+    expect(api.sendMessage).toHaveBeenCalledWith('grp_80', expect.objectContaining({ content: '保留\n\n@usr43' }), undefined);
+  });
+
   it('places a previous user instruction back into the composer for editing', async () => {
     api.getMessages.mockResolvedValueOnce({
       messages: [{
@@ -2980,8 +3030,8 @@ describe('MessagesView composer draft isolation', () => {
     const textarea = container.querySelector('textarea.v3-composer-input');
     expect(textarea.value).toBe('Please review this instruction again.');
     expect(document.activeElement).toBe(textarea);
-    expect(container.querySelector('.v3-attachment-notice')?.textContent)
-      .toContain('已将原指令放回输入框');
+    expect(container.querySelector('.v3-composer-edit [role="status"]').textContent).toBe('正在编辑消息');
+    expect(container.querySelector('.v3-attachment-notice')).toBeNull();
 
     await act(async () => {
       typeDraft(textarea, '');
@@ -3018,8 +3068,8 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('textarea.v3-composer-input').value).toBe('描述这张图');
     expect(container.querySelectorAll('.v3-composer-attachment-chip')).toHaveLength(1);
     expect(container.querySelector('[aria-label="预览图片：cat.png"]')).not.toBeNull();
-    expect(container.textContent).toContain('原文字和 1 个附件');
-    expect(container.querySelector('.v3-attachment-notice').textContent).toContain('修改后可重新发送');
+    expect(container.querySelectorAll('.v3-composer-edit')).toHaveLength(1);
+    expect(container.querySelector('.v3-attachment-notice')).toBeNull();
   });
 
   it('restores attachments from serialized content blocks', async () => {
@@ -3048,7 +3098,7 @@ describe('MessagesView composer draft isolation', () => {
 
     expect(container.querySelector('textarea.v3-composer-input').value).toBe('描述这张 Safari 图片');
     expect(container.querySelector('[aria-label="预览图片：safari.png"]')).not.toBeNull();
-    expect(container.textContent).toContain('原文字和 1 个附件');
+    expect(container.querySelector('.v3-attachment-notice')).toBeNull();
   });
 
   it('keeps legacy message content when attachment blocks have no text block', async () => {
