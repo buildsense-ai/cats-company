@@ -22,6 +22,7 @@ const (
 	artifactContextMetadataKey       = "artifact_context"
 	artifactPageContextMetadataKey   = "artifact_page_context"
 	artifactContextRefMetadataKey    = "artifact_context_ref"
+	artifactV2IDMetadataKey          = "artifact_v2_id"
 	artifactRefContract              = "catsco.artifact-ref.v1"
 	artifactPageContextContract      = "catsco.artifact-page-context.v1"
 	artifactContextResolutionTimeout = 1500 * time.Millisecond
@@ -196,7 +197,8 @@ func metadataWithoutArtifactContext(metadata map[string]interface{}) map[string]
 	for key, value := range metadata {
 		if key == artifactRefMetadataKey || key == artifactContextMetadataKey ||
 			key == artifactPageContextMetadataKey || key == artifactContextRefMetadataKey ||
-			key == artifactTaskRefMetadataKey || key == artifactSidebarOpenRefKey || key == artifactSidebarContextKey {
+			key == artifactTaskRefMetadataKey || key == artifactSidebarOpenRefKey || key == artifactSidebarContextKey ||
+			key == artifactV2IDMetadataKey {
 			continue
 		}
 		next[key] = value

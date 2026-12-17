@@ -10,6 +10,7 @@ import { FadingMarkdown, FadingText, LiquidReplySurface, useReplyReveal } from '
 import AgentReplyDots from './agent-reply-dots';
 import Avatar from './avatar';
 import { resolveMediaURL } from '../api';
+import { findArtifactV2LinksInText } from '../utils/artifact-v2';
 import { responseErrorMessage } from '../auth-session';
 import { fetchWithRequestError } from '../utils/request-error';
 import { canDragChatAttachment, clearChatAttachmentDrag, writeChatAttachmentDrag } from '../chat-attachment-drag';
@@ -1425,7 +1426,7 @@ export function fileAnnotationSourceForPreview(message, payload, topicId = '') {
   return index < 0 ? null : { topic_id: topic, message_id: messageId, attachment_index: index };
 }
 
-function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, onWikiInjection, activeInjection }) {
+function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, artifactV2Enabled = false, artifactV2AppDomain = '', artifactV2Apps = [], onOpenArtifactV2, onWikiInjection, activeInjection }) {
   const selectedQuote = message.metadata?.reply_excerpt;
   const { quotedText, quoteSource } = useMemo(() => {
     const validRange = Number.isSafeInteger(selectedQuote?.start) && selectedQuote.start >= 0
@@ -1612,6 +1613,10 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
             imageGallery={imageGallery}
             onOpenImage={onOpenImage}
             onOpenArtifactApp={onOpenArtifactApp}
+            artifactV2Enabled={artifactV2Enabled}
+            artifactV2AppDomain={artifactV2AppDomain}
+            artifactV2Apps={artifactV2Apps}
+            onOpenArtifactV2={onOpenArtifactV2}
           />
         </div>
       );
@@ -1625,6 +1630,10 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     mentionDisplayNames,
     onPreviewFile,
     onOpenArtifactApp,
+    artifactV2Enabled,
+    artifactV2AppDomain,
+    artifactV2Apps,
+    onOpenArtifactV2,
     displayTextBlocks,
   ]);
   const renderedMessageText = hasText && (parsed ? (
@@ -1645,6 +1654,10 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       onPreviewFile={onPreviewFile}
       activePreviewFile={activePreviewFile}
       onOpenArtifactApp={onOpenArtifactApp}
+      artifactV2Enabled={artifactV2Enabled}
+      artifactV2AppDomain={artifactV2AppDomain}
+      artifactV2Apps={artifactV2Apps}
+      onOpenArtifactV2={onOpenArtifactV2}
       softStream={softStream}
       replyArrival={liquidConversation && !isSelf ? message._replyArrival : undefined}
       immediateReveal={!liquidConversation || isSelf || message._stopped || ['failed', 'cancelled'].includes(executionState)}
@@ -2114,6 +2127,10 @@ export function chatMessagePropsEqual(prevProps, nextProps) {
     prevProps.onPreviewFile === nextProps.onPreviewFile &&
     prevProps.annotationTopicId === nextProps.annotationTopicId &&
     prevProps.onOpenArtifactApp === nextProps.onOpenArtifactApp &&
+    prevProps.artifactV2Enabled === nextProps.artifactV2Enabled &&
+    prevProps.artifactV2AppDomain === nextProps.artifactV2AppDomain &&
+    prevProps.onOpenArtifactV2 === nextProps.onOpenArtifactV2 &&
+    (prevProps.artifactV2Apps === nextProps.artifactV2Apps || !messageMayContainHTTPURL(nextProps.message)) &&
     prevProps.activePreviewFile === nextProps.activePreviewFile &&
     (prevProps.knownArtifacts === nextProps.knownArtifacts || !messageMayContainHTTPURL(nextProps.message)) &&
     (prevProps.imageGallery === nextProps.imageGallery || !messageMayContainImage(nextProps.message)) &&
@@ -2179,7 +2196,7 @@ function splitPlainTextParagraphs(text) {
     .map((paragraph) => paragraph.replace(/^[\t \u3000]+/, ''));
 }
 
-function TextContent({ content, softStream = false, replyArrival, immediateReveal = false, onRevealChange, isGroup, mentionDisplayNames = {}, knownArtifacts = [], onPreviewFile, activePreviewFile, onOpenArtifactApp }) {
+function TextContent({ content, softStream = false, replyArrival, immediateReveal = false, onRevealChange, isGroup, mentionDisplayNames = {}, knownArtifacts = [], onPreviewFile, activePreviewFile, onOpenArtifactApp, artifactV2Enabled = false, artifactV2AppDomain = '', artifactV2Apps = [], onOpenArtifactV2 }) {
   const receivedText = useMemo(() => messageContentText(content), [content]);
   const reveal = useReplyReveal(receivedText, softStream, { arrival: replyArrival, immediate: immediateReveal });
   React.useLayoutEffect(() => { onRevealChange?.(reveal.animate); }, [onRevealChange, reveal.animate]);
@@ -2198,6 +2215,14 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
     () => findKnownArtifactsInText(receivedText, knownArtifacts),
     [receivedText, knownArtifacts],
   );
+  const matchedArtifactV2Links = useMemo(() => {
+    if (!artifactV2Enabled || typeof onOpenArtifactV2 !== 'function') return [];
+    const legacyURLs = new Set(matchedArtifacts.map((item) => normalizeArtifactURL(item?.url)).filter(Boolean));
+    return findArtifactV2LinksInText(receivedText, {
+      appDomain: artifactV2AppDomain,
+      apps: artifactV2Apps,
+    }).filter((link) => !legacyURLs.has(normalizeArtifactURL(link.url)));
+  }, [artifactV2AppDomain, artifactV2Apps, artifactV2Enabled, matchedArtifacts, onOpenArtifactV2, receivedText]);
   // The link is hidden from its first character rather than once it is complete.
   // Waiting for completion made the paragraph shrink by an entire URL in a single
   // tick, which read as the message jumping between "has a link" and "has a card".
@@ -2250,6 +2275,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
           activePreviewFile={activePreviewFile}
           onOpenArtifactApp={onOpenArtifactApp}
         />
+        <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
       </>
     );
   }
@@ -2259,6 +2285,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
       <>
         <pre className="oc-plain-text-table">{plainText}</pre>
         <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
+        <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
       </>
     );
   }
@@ -2288,6 +2315,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
             ))}
           </div>
           <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
+          <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
         </>
       );
     }
@@ -2298,6 +2326,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
           {renderGroupText(plainTextParagraphs[0])}
         </span>
         <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
+        <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
       </>
     );
   }
@@ -2311,6 +2340,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
           ))}
         </div>
         <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
+        <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
       </>
     );
   }
@@ -2319,6 +2349,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
     <>
       <span className="oc-plain-text-paragraph is-first" style={{ whiteSpace: 'pre-wrap' }}><FadingText text={plainTextParagraphs[0]} enabled={false} tail={reveal.animate} /></span>
       <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
+      <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
     </>
   );
 }
@@ -2464,6 +2495,41 @@ function ArtifactMessageCards({ artifacts, onPreviewFile, activePreviewFile, onO
           activePreviewFile={activePreviewFile}
           onOpenArtifactApp={onOpenArtifactApp}
         />
+      ))}
+    </div>
+  );
+}
+
+function ArtifactV2MessageLinks({ links, onOpenArtifactV2 }) {
+  if (!Array.isArray(links) || links.length === 0 || typeof onOpenArtifactV2 !== 'function') return null;
+  return (
+    <div className="v3-message-artifact-list v3-message-artifact-v2-list">
+      {links.map((link) => (
+        <div className="v3-attachment-card v3-artifact-card v3-artifact-v2-card" key={link.url}>
+          <button
+            className="v3-artifact-main"
+            onClick={() => onOpenArtifactV2(link)}
+            title={`Open in Sidebar: ${link.title}`}
+            type="button"
+          >
+            <div className="v3-attachment-icon"><Globe size={18} strokeWidth={1.5} /></div>
+            <div className="v3-attachment-info">
+              <span className="v3-attachment-name" title={link.title}>{link.title}</span>
+              <span className="v3-attachment-size">{link.hostname}</span>
+            </div>
+          </button>
+          <div className="v3-artifact-actions">
+            <button
+              className="v3-artifact-action"
+              onClick={() => onOpenArtifactV2(link)}
+              title="Open in Sidebar"
+              aria-label={`Open in Sidebar ${link.title}`}
+              type="button"
+            >
+              <Eye size={15} /><span>Open in Sidebar</span>
+            </button>
+          </div>
+        </div>
       ))}
     </div>
   );

@@ -236,6 +236,48 @@ func (s *artifactV2TestStore) IsChannelManagedGroup(_ int64) (bool, error) {
 	return false, nil
 }
 
+func (s *artifactV2TestStore) IsUserBot(id int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u, ok := s.users[id]; ok {
+		return u.AccountType == types.AccountBot, nil
+	}
+	return false, nil
+}
+
+func (s *artifactV2TestStore) SaveMessageWithMetadata(topicID string, fromUID int64, content string, _ []types.ContentBlock, _, _, msgType string, _ int64, clientMsgID string, metadata map[string]interface{}) (int64, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if clientMsgID != "" {
+		key := topicID + ":" + clientMsgID
+		if existingID, ok := s.clientMsgIDs[key]; ok {
+			return existingID, true, nil
+		}
+	}
+	s.nextMsgID++
+	var metaCopy map[string]interface{}
+	if metadata != nil {
+		metaCopy = make(map[string]interface{}, len(metadata))
+		for k, v := range metadata {
+			metaCopy[k] = v
+		}
+	}
+	msg := &types.Message{
+		ID:        s.nextMsgID,
+		TopicID:   topicID,
+		FromUID:   fromUID,
+		Content:   content,
+		MsgType:   msgType,
+		Metadata:  metaCopy,
+		CreatedAt: time.Now().UTC(),
+	}
+	s.messages = append(s.messages, msg)
+	if clientMsgID != "" {
+		s.clientMsgIDs[topicID+":"+clientMsgID] = msg.ID
+	}
+	return msg.ID, false, nil
+}
+
 func TestArtifactV2DisabledWhenURLUnset(t *testing.T) {
 	t.Setenv("CATSCO_ARTIFACT_V2_URL", "")
 	t.Setenv("CATSCO_ARTIFACT_V2_INTERNAL_SECRET", "internal-secret")
@@ -262,6 +304,7 @@ func TestArtifactV2DisabledWhenURLUnset(t *testing.T) {
 		{http.MethodPost, "/oauth/artifact-grant"},
 		{http.MethodPost, "/v1/external/sessions/p2p_7_9/messages"},
 		{http.MethodPost, "/v1/external/sessions/inject"},
+		{http.MethodGet, "/api/v1/artifact-v2/apps"},
 	} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
@@ -956,5 +999,370 @@ func TestArtifactV2ExternalSessionMessageInjection(t *testing.T) {
 	db.mu.Unlock()
 	if gotCount != 2 {
 		t.Errorf("rejected requests must not persist messages, total = %d want 2", gotCount)
+	}
+}
+
+func TestArtifactV2ListAppsProxy(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-list-apps-jwt-secret")
+
+	type capturedReq struct {
+		Method string
+		Path   string
+		Query  string
+		Auth   string
+		Cookie string
+	}
+	var (
+		mu             sync.Mutex
+		captured       []capturedReq
+		upstreamStatus = http.StatusOK
+		upstreamBody   = `{
+			"artifacts": [
+				{"id":"art_own","slug":"my-todo","title":"My Todo","owner_id":"7","visibility":"private","url":"https://my-todo.app.catsco.fun"},
+				{"id":"art_friend","slug":"bob-board","title":"Bob Board","owner_id":"8","visibility":"friends","url":"https://bob-board.app.catsco.fun"},
+				{"id":"art_pub","slug":"pub-calc","title":"Public Calc","owner_id":"10","visibility":"public","url":"https://pub-calc.app.catsco.fun"}
+			]
+		}`
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		captured = append(captured, capturedReq{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Query:  r.URL.RawQuery,
+			Auth:   r.Header.Get("Authorization"),
+			Cookie: r.Header.Get("Cookie"),
+		})
+		status := upstreamStatus
+		body := upstreamBody
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:       upstream.URL,
+		AppDomain:     "app.catsco.fun",
+		HandoffSecret: "v2-handoff-secret",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	// 1. Unauthenticated caller -> 401 and no upstream request
+	unauthRec := httptest.NewRecorder()
+	mux.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/v1/artifact-v2/apps", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/v1/artifact-v2/apps = %d, want 401", unauthRec.Code)
+	}
+	mu.Lock()
+	if len(captured) != 0 {
+		mu.Unlock()
+		t.Fatalf("unauthenticated request must not call upstream, got %d calls", len(captured))
+	}
+	mu.Unlock()
+
+	// 2. Signed-in JWT caller receives all visible apps (own + friend + public) + app_domain
+	aliceJWT, err := GenerateToken(7, "alice", "alice@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	jwtReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifact-v2/apps?mine=false&visibility=public", nil)
+	jwtReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	jwtRec := httptest.NewRecorder()
+	mux.ServeHTTP(jwtRec, jwtReq)
+	if jwtRec.Code != http.StatusOK {
+		t.Fatalf("JWT GET /api/v1/artifact-v2/apps = %d (%s), want 200", jwtRec.Code, jwtRec.Body.String())
+	}
+	if jwtRec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", jwtRec.Header().Get("Cache-Control"))
+	}
+	var listResp struct {
+		Apps      []map[string]any `json:"apps"`
+		AppDomain string           `json:"app_domain"`
+	}
+	if err := json.NewDecoder(jwtRec.Body).Decode(&listResp); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	if listResp.AppDomain != "app.catsco.fun" {
+		t.Errorf("app_domain = %q, want app.catsco.fun", listResp.AppDomain)
+	}
+	if len(listResp.Apps) != 3 {
+		t.Fatalf("apps count = %d, want 3 (%+v)", len(listResp.Apps), listResp.Apps)
+	}
+	if listResp.Apps[0]["id"] != "art_own" || listResp.Apps[1]["visibility"] != "friends" || listResp.Apps[2]["slug"] != "pub-calc" {
+		t.Fatalf("unexpected apps payload: %+v", listResp.Apps)
+	}
+
+	mu.Lock()
+	if len(captured) != 1 || captured[0].Path != "/v1/apps" || captured[0].Auth != "Bearer "+aliceJWT {
+		mu.Unlock()
+		t.Fatalf("unexpected upstream request: %+v", captured)
+	}
+	if !strings.Contains(captured[0].Query, "visibility=public") {
+		mu.Unlock()
+		t.Fatalf("expected visibility query param forwarded, got %q", captured[0].Query)
+	}
+	mu.Unlock()
+
+	// 3. Signed-in cookie caller forwards catsco_artifact_id cookie; null artifacts normalizes to []
+	mu.Lock()
+	upstreamBody = `{"artifacts":null}`
+	mu.Unlock()
+	aliceCookie := signedIdentityValue(7, time.Now().Add(time.Hour), "alice")
+	cookieReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifact-v2/apps", nil)
+	cookieReq.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	cookieRec := httptest.NewRecorder()
+	mux.ServeHTTP(cookieRec, cookieReq)
+	if cookieRec.Code != http.StatusOK {
+		t.Fatalf("cookie GET /api/v1/artifact-v2/apps = %d (%s), want 200", cookieRec.Code, cookieRec.Body.String())
+	}
+	if !strings.Contains(cookieRec.Body.String(), `"apps":[]`) {
+		t.Errorf("empty upstream list should serialize as apps:[], got %s", cookieRec.Body.String())
+	}
+	mu.Lock()
+	if len(captured) != 2 || !strings.Contains(captured[1].Cookie, artifactIdentityCookieName+"=") {
+		mu.Unlock()
+		t.Fatalf("cookie request did not forward cookie: %+v", captured)
+	}
+	mu.Unlock()
+
+	// 4. Upstream 500 -> 502 Bad Gateway
+	mu.Lock()
+	upstreamStatus = http.StatusInternalServerError
+	upstreamBody = `{"error":"boom"}`
+	mu.Unlock()
+	errReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifact-v2/apps", nil)
+	errReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	errRec := httptest.NewRecorder()
+	mux.ServeHTTP(errRec, errReq)
+	if errRec.Code != http.StatusBadGateway {
+		t.Errorf("upstream 500 -> %d, want 502", errRec.Code)
+	}
+}
+
+func TestArtifactV2SidebarDelivery(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-sidebar-jwt-secret")
+
+	var (
+		mu             sync.Mutex
+		accessRequests []string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uid, _, _, ok := (ArtifactIdentityConfig{}).readCookie(r)
+		if !ok || uid != 7 {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"allowed": false, "authenticated": false})
+			return
+		}
+		mu.Lock()
+		accessRequests = append(accessRequests, r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/v1/apps/art_todo/access":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"allowed":         true,
+				"app_id":          "art_todo",
+				"slug":            "todo-app",
+				"title":           "Todo App",
+				"visibility":      "private",
+				"authenticated":   true,
+				"visitor_user_id": "7",
+			})
+		case "/v1/apps/art_secret/access":
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"allowed":       false,
+				"authenticated": true,
+				"reason":        "private artifact",
+			})
+		default:
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+		}
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	// Add Bob (human uid=8) to Alice's XiaoBa group (grp_50) so group fanout tests human non-leak.
+	db.groupMembers[50] = append(db.groupMembers[50], &types.GroupMember{UserID: 8, Role: "member"})
+
+	hub := NewHub(db, nil)
+	msgHandler := NewMessageHandler(db, hub)
+
+	aliceClient := &Client{hub: hub, uid: 7, accountType: types.AccountHuman, send: make(chan []byte, 32)}
+	bobClient := &Client{hub: hub, uid: 8, accountType: types.AccountHuman, send: make(chan []byte, 32)}
+	botClient := &Client{hub: hub, uid: 9, accountType: types.AccountBot, send: make(chan []byte, 32)}
+	hub.mu.Lock()
+	hub.clients[7] = map[*Client]struct{}{aliceClient: {}}
+	hub.clients[8] = map[*Client]struct{}{bobClient: {}}
+	hub.clients[9] = map[*Client]struct{}{botClient: {}}
+	hub.mu.Unlock()
+
+	aliceJWT, err := GenerateToken(7, "alice", "alice@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+
+	readDelivery := func(t *testing.T, ch <-chan []byte, label string) ServerMessage {
+		t.Helper()
+		for {
+			select {
+			case raw := <-ch:
+				var msg ServerMessage
+				if err := json.Unmarshal(raw, &msg); err != nil {
+					t.Fatalf("%s invalid json: %v (%s)", label, err, raw)
+				}
+				if msg.Data == nil {
+					continue // skip ctrl acks
+				}
+				return msg
+			default:
+				t.Fatalf("%s missing data delivery", label)
+				return ServerMessage{}
+			}
+		}
+	}
+
+	sendHTTP := func(t *testing.T, topic, clientMsgID string, meta map[string]interface{}) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(SendMessageRequest{
+			TopicID:     topic,
+			ClientMsgID: clientMsgID,
+			Type:        "text",
+			Content:     json.RawMessage(`"help me update this app"`),
+			Metadata:    meta,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/messages/send", strings.NewReader(string(body)))
+		req.Header.Set("Authorization", "Bearer "+aliceJWT)
+		rec := httptest.NewRecorder()
+		JWTAuthMiddlewareWithDB(db)(msgHandler.HandleSendMessage)(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/messages/send (%s) = %d (%s)", clientMsgID, rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+
+	baseMeta := map[string]interface{}{
+		"artifact_v2_id":          "art_todo",
+		artifactSidebarContextKey: map[string]string{"id": "forged", "title": "forged"},
+		"custom_note":             "keep",
+	}
+
+	// 1. When V2 resolver is NOT attached (CATSCO_ARTIFACT_V2_URL unset), artifact_v2_id is still scrubbed everywhere.
+	recDisabled := sendHTTP(t, "p2p_7_9", "v2-disabled", baseMeta)
+	if strings.Contains(recDisabled.Body.String(), "artifact_v2_id") || strings.Contains(recDisabled.Body.String(), "artifact_sidebar") {
+		t.Fatalf("HTTP response leaked artifact context when disabled: %s", recDisabled.Body.String())
+	}
+	if !strings.Contains(recDisabled.Body.String(), `"custom_note":"keep"`) {
+		t.Fatalf("HTTP response dropped unrelated metadata: %s", recDisabled.Body.String())
+	}
+	botDisabled := readDelivery(t, botClient.send, "bot-disabled")
+	_ = readDelivery(t, aliceClient.send, "alice-disabled")
+	if _, found := botDisabled.Data.Metadata[artifactSidebarContextKey]; found {
+		t.Fatalf("bot must not receive artifact_sidebar when V2 is disabled: %+v", botDisabled.Data.Metadata)
+	}
+	if _, found := botDisabled.Data.Metadata["artifact_v2_id"]; found {
+		t.Fatalf("bot must never receive raw artifact_v2_id: %+v", botDisabled.Data.Metadata)
+	}
+
+	// 2. Attach V2 sidebar resolver.
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:       upstream.URL,
+		AppDomain:     "app.catsco.fun",
+		HandoffSecret: "v2-handoff-secret",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+	hub.SetArtifactV2SidebarResolver(h)
+
+	assertSidebar := func(t *testing.T, msg ServerMessage, label string, wantID, wantTitle string) {
+		t.Helper()
+		if _, rawFound := msg.Data.Metadata["artifact_v2_id"]; rawFound {
+			t.Fatalf("%s leaked raw artifact_v2_id: %+v", label, msg.Data.Metadata)
+		}
+		sidebar, found := msg.Data.Metadata[artifactSidebarContextKey].(map[string]interface{})
+		if wantID == "" {
+			if found {
+				t.Fatalf("%s must not receive artifact_sidebar, got %+v", label, sidebar)
+			}
+			return
+		}
+		if !found || sidebar["id"] != wantID || sidebar["title"] != wantTitle {
+			t.Fatalf("%s artifact_sidebar = %+v (found=%v), want id=%q title=%q", label, sidebar, found, wantID, wantTitle)
+		}
+	}
+
+	// 2a. HTTP POST /api/messages/send -> XiaoBa gets artifact_sidebar, Alice gets none, HTTP response strips both.
+	recHTTP := sendHTTP(t, "p2p_7_9", "v2-http-ok", baseMeta)
+	if strings.Contains(recHTTP.Body.String(), "artifact_v2_id") || strings.Contains(recHTTP.Body.String(), "artifact_sidebar") || strings.Contains(recHTTP.Body.String(), "forged") {
+		t.Fatalf("HTTP response leaked artifact context: %s", recHTTP.Body.String())
+	}
+	assertSidebar(t, readDelivery(t, botClient.send, "bot-http"), "bot-http", "art_todo", "Todo App")
+	assertSidebar(t, readDelivery(t, aliceClient.send, "alice-http"), "alice-http", "", "")
+
+	// 2b. WS P2P pub -> XiaoBa gets artifact_sidebar.
+	hub.handlePub(aliceClient, &MsgClientPub{
+		ID:          "ws-p2p-1",
+		ClientMsgID: "ws-p2p-1",
+		Topic:       "p2p_7_9",
+		Type:        "text",
+		Content:     json.RawMessage(`"ws p2p follow up"`),
+		Metadata:    baseMeta,
+	})
+	assertSidebar(t, readDelivery(t, botClient.send, "bot-ws-p2p"), "bot-ws-p2p", "art_todo", "Todo App")
+	// Drain any ctrl messages on aliceClient.
+	for len(aliceClient.send) > 0 {
+		<-aliceClient.send
+	}
+
+	// 2c. WS Group pub -> XiaoBa gets artifact_sidebar; human member Bob does NOT.
+	hub.handlePub(aliceClient, &MsgClientPub{
+		ID:          "ws-grp-1",
+		ClientMsgID: "ws-grp-1",
+		Topic:       "grp_50",
+		Type:        "text",
+		Content:     json.RawMessage(`"@XiaoBa check the right sidebar"`),
+		Metadata:    baseMeta,
+	})
+	assertSidebar(t, readDelivery(t, botClient.send, "bot-ws-group"), "bot-ws-group", "art_todo", "Todo App")
+	assertSidebar(t, readDelivery(t, bobClient.send, "bob-ws-group"), "bob-ws-group", "", "")
+	for len(aliceClient.send) > 0 {
+		<-aliceClient.send
+	}
+
+	// 2d. Denied (403) and missing (404) V2 artifacts must NOT attach artifact_sidebar.
+	sendHTTP(t, "p2p_7_9", "v2-denied", map[string]interface{}{"artifact_v2_id": "art_secret"})
+	assertSidebar(t, readDelivery(t, botClient.send, "bot-denied"), "bot-denied", "", "")
+	_ = readDelivery(t, aliceClient.send, "alice-denied")
+
+	sendHTTP(t, "p2p_7_9", "v2-missing", map[string]interface{}{"artifact_v2_id": "art_missing"})
+	assertSidebar(t, readDelivery(t, botClient.send, "bot-missing"), "bot-missing", "", "")
+	_ = readDelivery(t, aliceClient.send, "alice-missing")
+
+	// 3. Durable message history must NEVER persist artifact_v2_id or artifact_sidebar.
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if len(db.messages) < 5 {
+		t.Fatalf("expected at least 5 durable messages, got %d", len(db.messages))
+	}
+	for _, m := range db.messages {
+		if _, ok := m.Metadata["artifact_v2_id"]; ok {
+			t.Errorf("durable message %d persisted artifact_v2_id", m.ID)
+		}
+		if _, ok := m.Metadata[artifactSidebarContextKey]; ok {
+			t.Errorf("durable message %d persisted artifact_sidebar", m.ID)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(accessRequests) < 5 {
+		t.Errorf("expected upstream access checks, got %v", accessRequests)
 	}
 }

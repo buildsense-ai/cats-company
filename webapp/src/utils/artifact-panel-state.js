@@ -26,7 +26,7 @@ export const MAX_MOUNTED_ARTIFACT_PANELS = 8;
 // panel is a browser tab's worth of memory.
 export const MAX_PERSISTED_ARTIFACT_TOPICS = 24;
 
-const PANEL_TABS = ['active', 'deleted', 'files', 'gateway'];
+const PANEL_TABS = ['active', 'deleted', 'files', 'gateway', 'artifact_v2'];
 
 export function artifactPanelStorageKey(uid) {
   return `${ARTIFACT_PANEL_STORAGE_PREFIX}${String(uid ?? '')}`;
