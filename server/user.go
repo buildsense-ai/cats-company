@@ -107,6 +107,17 @@ type UserHandler struct {
 	skillHubProfileSync      func(context.Context, string) error
 	skillHubProfileSyncSlots chan struct{}
 	referralWorkerEnsure     func(int64)
+	artifactV2Enabled        bool
+}
+
+// SetArtifactV2Enabled exposes the opt-in Artifact V2 capability flag on
+// /api/me so the web client skips probing /api/v1/artifact-v2/apps when
+// CATSCO_ARTIFACT_V2_URL is unset.
+func (h *UserHandler) SetArtifactV2Enabled(enabled bool) {
+	if h == nil {
+		return
+	}
+	h.artifactV2Enabled = enabled
 }
 
 // SetSkillHubProfileSync keeps SkillHub's cached publisher display name aligned
@@ -675,7 +686,7 @@ func (h *UserHandler) HandleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	payload := map[string]interface{}{
 		"uid":          user.ID,
 		"username":     user.Username,
 		"email":        user.Email,
@@ -683,7 +694,11 @@ func (h *UserHandler) HandleMe(w http.ResponseWriter, r *http.Request) {
 		"avatar_url":   user.AvatarURL,
 		"account_type": user.AccountType,
 		"created_at":   user.CreatedAt,
-	})
+	}
+	if h.artifactV2Enabled {
+		payload["artifact_v2_enabled"] = true
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 // HandleUpdateMe handles POST /api/me/update — updates the authenticated user's profile.
@@ -712,7 +727,7 @@ func (h *UserHandler) HandleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load updated profile"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	payload := map[string]interface{}{
 		"uid":          user.ID,
 		"username":     user.Username,
 		"email":        user.Email,
@@ -720,7 +735,11 @@ func (h *UserHandler) HandleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		"avatar_url":   user.AvatarURL,
 		"account_type": user.AccountType,
 		"created_at":   user.CreatedAt,
-	})
+	}
+	if h.artifactV2Enabled {
+		payload["artifact_v2_enabled"] = true
+	}
+	writeJSON(w, http.StatusOK, payload)
 	h.synchronizeSkillHubPublisherProfile(uid, extractToken(r))
 }
 

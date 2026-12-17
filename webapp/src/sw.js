@@ -31,6 +31,10 @@ const neverCache = ({ url }) => (
     || url.pathname.startsWith('/local/')
     || url.pathname === '/uploads'
     || url.pathname.startsWith('/uploads/')
+    || url.pathname === '/auth'
+    || url.pathname.startsWith('/auth/')
+    || url.pathname === '/oauth'
+    || url.pathname.startsWith('/oauth/')
   )
 );
 
@@ -54,6 +58,8 @@ registerRoute(new NavigationRoute(navigationHandler, {
     /^\/v1(?:\/|$)/,
     /^\/local(?:\/|$)/,
     /^\/uploads(?:\/|$)/,
+    /^\/auth(?:\/|$)/,
+    /^\/oauth(?:\/|$)/,
     authenticationNavigation,
   ],
 }));

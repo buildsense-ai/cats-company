@@ -44,6 +44,14 @@ const proxy = {
     target: backendTarget,
     changeOrigin: true,
   },
+  '/auth': {
+    target: backendTarget,
+    changeOrigin: true,
+  },
+  '/oauth': {
+    target: backendTarget,
+    changeOrigin: true,
+  },
   '/v0': {
     target: backendTarget,
     changeOrigin: true,
