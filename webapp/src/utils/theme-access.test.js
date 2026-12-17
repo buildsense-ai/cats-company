@@ -13,6 +13,9 @@ import {
 
 describe('theme access', () => {
   it('normalizes supported themes and rejects unknown stored values', () => {
+    expect(normalizeTheme('tide')).toBe('tide');
+    expect(themeColor('tide')).toBe('#faf8f2');
+    expect(isLiquidTheme('tide')).toBe(false);
     expect(normalizeTheme('light')).toBe('light');
     expect(normalizeTheme('dark')).toBe('dark');
     expect(normalizeTheme('liquid')).toBe('liquid');

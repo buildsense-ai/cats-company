@@ -1,3 +1,4 @@
+import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AgentProfileView from '../views/agent-profile-view';
@@ -106,6 +107,7 @@ const isAuthenticationError = (error) => Number(error?.status) === 401
 export default function EmptyTaskComposer({
   userId,
   heading = null,
+  tide = false,
   className = 'cc-empty-composer-wrap',
   placeholder = '输入指令，我帮您完成',
   initialAgent,
@@ -1012,7 +1014,8 @@ export default function EmptyTaskComposer({
         setAttachmentStatus(null);
       }
 
-      await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId: sent?.seq_id || sent?.id });
+      await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId: sent?.seq_id || sent?.id,
+        ...(tide && ownedTaskAgent(agent) && taskModelEnabled(userId) ? { titleSource: [text, ...attachments.map(file => file.name)].filter(Boolean).join(' ') } : {}) });
       window.dispatchEvent(new Event('cc:data-changed'));
     } catch (error) {
       if (taskCreated && !messageSent) window.dispatchEvent(new Event('cc:data-changed'));
@@ -1030,7 +1033,7 @@ export default function EmptyTaskComposer({
       sendInFlightRef.current = false;
       if (mountedRef.current) setIsSubmitting(false);
     }
-  }, [clearDraftAfterSend, composerDraftStore, normalizedDraftKey, revisionStore, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
+  }, [tide, clearDraftAfterSend, composerDraftStore, normalizedDraftKey, revisionStore, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
 
   const handleKeyDown = (event) => {
     const nativeEvent = event.nativeEvent || event;
@@ -1052,7 +1055,7 @@ export default function EmptyTaskComposer({
       disabled={isSubmitting || isUploadingAttachment}
       onBrowse={() => { setAttachmentMenuOpen(false); setAttachmentStatus(null); }}
       onFiles={uploadAttachmentFiles}
-      onPhoneUpload={openPhoneUploadDialog}
+      onPhoneUpload={tide ? undefined : openPhoneUploadDialog}
     >
       {!isSubmitting && !isUploadingAttachment && <WorkbenchAttachmentButton
         key={JSON.stringify(['workbench', userId, normalizedDraftKey])}
@@ -1070,7 +1073,7 @@ export default function EmptyTaskComposer({
 
   const selectedAgentIndex = agents.findIndex((agent) => agentKey(agent) === String(selectedAgentId || ''));
   const showAgentWheel = agents.length > 0 || (agentsLoading && !agentsError);
-  const agentSelector = (
+  const agentSelector = !tide && (
     <section
       className="cc-new-task-agent-selector"
       aria-label="选择任务助手"

@@ -1,3 +1,6 @@
+import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
+import { journalKey, useJournal } from '../utils/tide-journal';
+import { Sparkles as TitleSparkle } from 'lucide-react';
 import React, { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import { RecoverableChunkErrorBoundary } from '../components/chunk-error-boundary';
 import { describeResourceLoadError } from '../utils/request-error';
@@ -11,6 +14,8 @@ import { pushTabCoordinator } from '../utils/push-tab-coordination';
 import { createSingleFlightRunner } from '../utils/single-flight-runner';
 import { cleanupPushForSession } from '../utils/push-session-cleanup';
 import t from '../i18n';
+import { TideAccount, TideGreeting, TideRail, TideBrand, TideSky } from '../widgets/tide-lazy';
+import { useTideScene } from '../utils/tide-scene';
 import ChatListView from './sidepanel-view';
 import FriendsView from './friends-view';
 import MessagesView from './messages-view';
@@ -223,7 +228,8 @@ const DEV_PREVIEW_PASSWORD = import.meta.env.VITE_DEV_PREVIEW_PASSWORD || 'demo1
 const requestedThemePreview = import.meta.env.DEV
   ? new URLSearchParams(window.location.search).get('theme_preview')
   : '';
-const DEV_THEME_PREVIEW = ['light', 'dark', 'liquid', 'liquid-green'].includes(requestedThemePreview)
+const TideLab = import.meta.env.VITE_QINGJIAN_DEMO === '1' ? lazy(() => import('../dev/tide-lab')) : null;
+const DEV_THEME_PREVIEW = ['light', 'dark', 'liquid', 'liquid-green', 'tide'].includes(requestedThemePreview)
   ? requestedThemePreview
   : '';
 const DEV_PREVIEW_USER = {
@@ -520,6 +526,12 @@ function TinodeWebApp({ location }) {
     setSessionRestoreAttempt((attempt) => attempt + 1);
   }, []);
   const [activeTab, setActiveTab] = useState(TABS.CHATS);
+  const [theme, setTheme] = useState(() => (
+    DEV_THEME_PREVIEW || normalizeTheme(readStorageValue(THEME_STORAGE_KEY))
+  ));
+  const tide = useTideScene(theme === 'tide');
+  const isTide = theme === 'tide';
+  const visuals = useJournal(isTide ? journalKey(user) : null);
   const [activeView, changeView] = useState(() => {
     if (isTablePreview(location)) return 'table-preview';
     const params = new URLSearchParams(search);
@@ -761,6 +773,24 @@ function TinodeWebApp({ location }) {
   }, [user?.uid]);
   const [onlineUsers, setOnlineUsers] = useState({});
   const [wsStatus, setWsStatus] = useState(user ? 'connecting' : 'disconnected');
+  const [profileStart, startProfile] = useState('appearance');
+  const [lastCount, setLastCount] = useState(null);
+  const completed = lastCount?.uid === viewerUid ? lastCount?.value : null;
+  const reportCompleted = useCallback(value => {
+    setLastCount(old => old?.uid === viewerUid && old?.value === value ? old : {uid:viewerUid,value});
+  }, [viewerUid]);
+  const [entry, setEntry] = useState(null);
+  const [realSpace, setRealSpace] = useState(false);
+  const openPrefs = pane => { startProfile(pane); setShowProfileEditor(true); };
+  const openHome = (view='tide-profile') => {
+    setMobileSidebarOpen(false);
+    setActiveView(view);
+  };
+  useEffect(() => {
+    if ((!isTide || !TideLab) && ['tide-profile','tide-studio'].includes(activeView)) setActiveView('chats');
+    if (activeView !== 'apps') setEntry(null);
+    setRealSpace(false);
+  }, [activeView, isTide]);
   const [showProfileEditor, setShowProfileEditor] = useState(false);
   const [showProfilePopover, setShowProfilePopover] = useState(false);
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
@@ -788,6 +818,7 @@ function TinodeWebApp({ location }) {
   const [serviceAgentsOpen, setServiceAgentsOpen] = useState(false);
   const recoveredProfileRef = useRef(null);
   const showAutomaticWorkspaceOnboarding = activeView === 'chats'
+    && !isTide
     && !downloadLinkPending
     && !showDesktopConnectModal
     && !showRelayModal
@@ -936,9 +967,6 @@ function TinodeWebApp({ location }) {
   const mobileSidebarOpen = isMobileSidebar && (manuallyOpenedSidebar || revealGuideDrawer);
   const appSidebarCollapsed = !isMobileSidebar && savedSidebarCollapsed;
   const [newTaskRequest, setNewTaskRequest] = useState(0);
-  const [theme, setTheme] = useState(() => (
-    DEV_THEME_PREVIEW || normalizeTheme(readStorageValue(THEME_STORAGE_KEY))
-  ));
   const [liquidThemeAccess, setLiquidThemeAccess] = useState(() => ({
     loading: false,
     unlocked: isLiquidTheme(DEV_THEME_PREVIEW) || isLiquidThemeUnlocked(),
@@ -1108,6 +1136,7 @@ function TinodeWebApp({ location }) {
     if (window.innerWidth > 768 || event.touches.length !== 1) return;
     const touch = event.touches[0];
     const target = event.target;
+    if (target?.closest?.('.tide-sky .celestial')) return;
     const sidebarWidth = getMobileSidebarWidth(window.innerWidth);
     if (!mobileSidebarOpen) {
       const fromMain = target?.closest?.('.v3-main');
@@ -1817,24 +1846,65 @@ function TinodeWebApp({ location }) {
   }, []);
 
   const createAgentTaskTopic = useCallback(async (agent, draft = {}) => {
-    const taskName = buildAgentTaskName(agent, draft);
+    const revision = getAuthRevision();
+    const taskName = (isTide && (await import('../utils/tide-tasks')).briefTitle(draft.text)) || buildAgentTaskName(agent, draft);
+    if (revision !== getAuthRevision()) throw new Error('账号已切换，请重试');
     return createAgentTaskTopicRecord({
       agent,
       taskName,
       projectId: draft.projectId,
       projectName: draft.projectName,
     });
-  }, []);
+  }, [isTide]);
 
+  const titleJobs = useRef(new Map());
+  const [titleStatus, setTitleStatus] = useState({});
+  const generateTitle = useCallback(async (topic, agent, source) => {
+    if (!topic?.groupId || titleJobs.current.has(topic.topicId)) return;
+    const id = topic.topicId;
+    const revision = getAuthRevision();
+    const active = () => getAuthRevision() === revision && titleJobs.current.get(id) === revision;
+    titleJobs.current.set(id, revision);
+    setTitleStatus(prev => ({...prev, [id]:'busy'}));
+    let failed = false;
+    try {
+      if (source) {
+        await new Promise(resolve => setTimeout(resolve, 1800));
+        if (!active() || !taskModelEnabled(user?.uid)) return;
+      }
+      const { summarizeTask } = await import('../utils/tide-tasks');
+      const name = await summarizeTask(api,topic,agent,source,active);
+      if (name && active()) {
+        setActiveTopic(prev => prev?.topicId === id && prev.name === topic.name ? {...prev,name} : prev);
+        window.dispatchEvent(new Event('cc:data-changed'));
+      }
+    } catch (error) {
+      if (active()) {
+        failed = true;
+        feedback.notify({tone:'warning',message:'任务标题生成失败，点击标题旁的星光重试。' + (error.name === 'AbortError' ? '模型响应超时。' : error.message || '')});
+      }
+    } finally {
+      if (titleJobs.current.get(id) === revision) {
+        titleJobs.current.delete(id);
+        setTitleStatus(prev => {
+          const next = {...prev};
+          if (failed) next[id] = 'failed';
+          else delete next[id];
+          return next;
+        });
+      }
+    }
+  }, [feedback,setActiveTopic,user?.uid]);
   const initialAgentReplyRef = useRef(null);
   const activateResolvedTopic = useCallback((nextTopic, initialReply) => {
     if (!nextTopic?.topicId) return;
     initialAgentReplyRef.current = initialReply?.agentUid && initialReply?.messageId
-      ? { ...initialReply, topicId: nextTopic.topicId } : null;
+      ? { messageId: initialReply.messageId, agentUid: initialReply.agentUid, topicId: nextTopic.topicId } : null;
     setTaskDraft(null);
     setEmptyTaskSelectedAgent(null);
     setActiveTopic(nextTopic);
-  }, [setActiveTopic]);
+    if (isTide && initialReply?.titleSource) void generateTitle(nextTopic,{uid:initialReply.agentUid},initialReply.titleSource);
+  }, [setActiveTopic,generateTitle,isTide]);
   const takeInitialAgentReply = useCallback((topicId) => {
     const reply = initialAgentReplyRef.current;
     // Both development mount effects can read the same handoff before it expires.
@@ -1923,6 +1993,7 @@ function TinodeWebApp({ location }) {
         invalidateComposerDraftRevision(store, NEW_TASK_DRAFT_KEY);
       }
 
+      if (destination.idea) writeComposerInputDraft(store, NEW_TASK_DRAFT_KEY, destination.idea);
       const agent = destination.agent || null;
       const agentUid = agent?.uid || agent?.id || 'new-task';
       const projectId = Math.max(0, Number(destination.projectId) || 0);
@@ -2215,8 +2286,17 @@ function TinodeWebApp({ location }) {
     setManagedGroup(group);
     setMobileSidebarOpen(false);
   };
+  const composerModel = isTide ? {
+    ...mobileModelInfo,
+    assistantPicture: visuals.images?.assistant,
+    control: <BotModelSelector currentModelName={currentModelName} agentModelState={displayedAgentModel} activeAgent={displayedActiveAgent} />,
+    scene: tide[0],
+    device: () => openDesktopModal('computers'),
+    name: displayedActiveAgent?.display_name || displayedActiveAgent?.name,
+  } : mobileModelInfo;
   const renderLocalAssistantBar = (conversationActions = null) => (
     <LocalAssistantBar
+      tide={isTide}
       agentModelState={displayedAgentModel}
       activeAgent={displayedActiveAgent}
       deviceAgent={deviceAgent}
@@ -2230,19 +2310,28 @@ function TinodeWebApp({ location }) {
       title={activeTopic?.name || taskDraftTitle(taskDraft || persistedTaskContext)}
       journey={journey}
       mobileModelInfo={mobileModelInfo}
-      onNewTask={() => setNewTaskRequest((request) => request + 1)}
+      onNewTask={isTide ? () => handleNewTask() : () => setNewTaskRequest((request) => request + 1)}
+      summaryState={titleStatus[activeTopicId]}
+      onSummarize={isTide && activeTopic?.isAgentTask && ownedTaskAgent(displayedActiveAgent || deviceAgent)
+        ? () => {
+          if (!taskModelEnabled(user?.uid)) {
+            feedback.notify({message:'请先在设置的外观与主题中开启「使用模型命名和整理任务」。'});
+            return;
+          }
+          void generateTitle(activeTopic, displayedActiveAgent || deviceAgent);
+        } : undefined}
       onRenameTitle={activeTopic ? handleRenameActiveTopic : undefined}
       relayAdminAllowed={relayAdminAllowed}
       onOpenRelayAdmin={() => setRelayAdminPath((path) => path ?? '/local/usage-admin')}
-      onOpenServiceAgents={serviceAgentsAllowed ? () => setServiceAgentsOpen(true) : undefined}
+      onOpenServiceAgents={!isTide && serviceAgentsAllowed ? () => setServiceAgentsOpen(true) : undefined}
       conversationActions={conversationActions}
     />
   );
   const localAssistantBar = renderLocalAssistantBar();
-
   return (
     <div
       ref={appShellRef}
+      data-tide-space={isTide && activeView !== 'chats' ? activeView : undefined}
       className={`v3-app${isSidebarResizing ? ' sidebar-resizing' : ''}${mobileSidebarOpen ? ' mobile-sidebar-open' : ''}`}
       data-sidebar-motion={sidebarMotion}
       style={{ '--cc-sidebar-user-width': `${appSidebarWidth}px` }}
@@ -2272,7 +2361,8 @@ function TinodeWebApp({ location }) {
         className={`v3-sidebar${appSidebarCollapsed ? ' collapsed' : ''}${mobileSidebarOpen ? ' open' : ''}`}
         data-cc-tooltips="off"
       >
-        <div className="v3-sidebar-header">
+        {isTide && <TideRail view={activeView} create={handleNewTask} library={openLibraryTab} vault={openPersonalHome} />}
+        {!isTide && <div className="v3-sidebar-header">
           <div className="v3-brand-title" aria-hidden={appSidebarCollapsed}>
             <span className="catsco-brand-mark" aria-hidden="true" />
             <span className="catsco-brand-name" aria-label="CatsCo">CatsCo</span>
@@ -2302,11 +2392,12 @@ function TinodeWebApp({ location }) {
               {appSidebarCollapsed ? <SidebarOpen size={18} /> : <SidebarClose size={18} />}
             </button>
           </div>
-        </div>
-        
+        </div>}
         <div className="cc-sidebar-content-shell">
           <SidebarContent
             shortcutsRef={shortcutsRef}
+            onCompletedCount={isTide ? reportCompleted : undefined}
+            tide={theme === 'tide'}
             dialogReturnFocusRef={profileTriggerRef}
             activeTopic={visibleTopicId || null}
             onSelectTopic={handleSidebarTopicSelect}
@@ -2320,9 +2411,9 @@ function TinodeWebApp({ location }) {
             newTaskRequest={newTaskRequest}
             user={user}
             onlineUsers={onlineUsers}
-            compact={appSidebarCollapsed}
+            compact={!isTide && appSidebarCollapsed}
             unsentTopics={unsentTopics}
-            additionalSidebarTools={<>
+            additionalSidebarTools={!isTide && <>
               <RecentAppTrigger uid={user.uid} key={user.uid} onOpen={openRecentApp}>{trigger => <LibrarySidebarButton
                 trigger={trigger}
                 buttonRef={setLibraryGuideTarget}
@@ -2363,7 +2454,10 @@ function TinodeWebApp({ location }) {
           <UserRoundPlus size={17} aria-hidden="true" />
           {!appSidebarCollapsed && <span>{t('referrals_entry')}</span>}
         </button>
-        <ProfileFooter
+        {isTide ? <TideAccount user={user} avatar={visuals.images?.rail} triggerRef={profileTriggerRef} active={activeView === 'tide-profile'}
+          onHome={() => TideLab ? openHome() : openPrefs('profile')} onSettings={() => openPrefs('appearance')}
+          onStudio={() => TideLab ? openHome('tide-studio') : openLibraryTab('apps')}
+          onAccount={() => setShowRelayModal(true)} onDevices={() => openPrefs('devices')} /> : <ProfileFooter
           triggerRef={profileTriggerRef}
           user={user}
           wsStatus={wsStatus}
@@ -2377,7 +2471,7 @@ function TinodeWebApp({ location }) {
             }
             setShowProfilePopover((open) => !open);
           }}
-        />
+        />}
 
         {showProfilePopover && !mobileProfileSettingsDirect && (
           <ProfilePopover
@@ -2427,6 +2521,7 @@ function TinodeWebApp({ location }) {
       </div>
       
       <div className="v3-main">
+        {isTide && <TideBrand toggle={toggleAppSidebar} collapsed={appSidebarCollapsed} showName={activeView === 'chats' && !activeTopic} />}
         <button
           type="button"
           className="v3-mobile-sidebar-toggle"
@@ -2442,12 +2537,27 @@ function TinodeWebApp({ location }) {
         <div className="v3-main-body">
           {/* A view owns its loading handoff; navigation must retire that region. */}
           <div id="catsco-main-content" tabIndex={-1} key={libraryOpen ? 'library' : activeView} data-loading-region="" className="v3-main-content">
+            {isTide && TideLab && realSpace && ['apps','skillhub'].includes(activeView) &&
+              <div className="q-demo"><button onClick={() => setRealSpace(false)}>返回原型示例</button></div>}
             <FeatureLoadBoundary view={activeView} onBack={() => setActiveView('chats')}>
-            {TablePreview && activeView === 'table-preview' ? (
+            {isTide && TideLab && !realSpace && ['apps','skillhub','tide-studio','tide-profile'].includes(activeView) ? (
+              <Suspense fallback={<SecondaryViewLoading label="正在打开空间" />}>
+                <TideLab key={user.uid + activeView + entry} view={activeView} onHome={openHome}
+                  homeProps={{ user, tide, vault: <PersonalWorkbenchApp tide embedded key={user.uid} user={user} reviewDrafts={appReviewDrafts}
+                    onResolveAgent={resolveAgentTopic} onOpenTopic={openPersonalHomeTopic} onOpenProfile={() => openPrefs('profile')} />, tideEntry: entry, onLibrary: openLibraryTab, onVault: openPersonalHome,
+                    onIdea: idea => handleNewTask({idea}), onEdit: () => openPrefs('profile'),
+                    onSettings: () => openPrefs('appearance'), onAccount: () => setShowRelayModal(true),
+                    onTideEntry: value => { setEntry(value); openLibraryTab('apps'); } }}/>
+                <div className="q-demo">本地示例
+                  {['apps','skillhub'].includes(activeView) &&
+                    <button onClick={() => setRealSpace(true)}>真实数据 ↗</button>}
+                </div>
+              </Suspense>
+            ) : TablePreview && activeView === 'table-preview' ? (
               <Suspense fallback={<SecondaryViewLoading label="正在打开表格" />}><TablePreview /></Suspense>
             ) : activeView === 'personal-home' ? (
               <Suspense fallback={<SecondaryViewLoading label="正在打开工作台" kind="apps" />}>
-                <PersonalWorkbenchApp key={user.uid} user={user} reviewDrafts={appReviewDrafts}
+                <PersonalWorkbenchApp tide={isTide} key={user.uid} user={user} reviewDrafts={appReviewDrafts}
                   guidedVisit={guidedPersonalHome}
                   onFinishGuide={() => {
                     setGuidedPersonalHome(false);
@@ -2468,7 +2578,7 @@ function TinodeWebApp({ location }) {
                   {libraryTourStep ? <div className="cc-first-visit-library-title">
                     <button type="button" className="cc-first-visit-trigger" aria-label="返回工作台" title="返回工作台" onClick={returnFromLibrary}><ArrowLeft size={18} aria-hidden="true" /></button>
                     <h1 id="cc-library-title">应用与能力</h1>
-                  </div> : <h1 id="cc-library-title">应用与能力</h1>}
+                  </div> : <h1 id="cc-library-title">{isTide ? '造物库' : '应用与能力'}</h1>}
                   <SlidingSegments value={activeView} className="cc-library-tabs" keyboardTabs role="tablist" aria-label="应用与能力">
                     <button ref={appsTabGuideRef} type="button" role="tab" id="cc-library-apps-tab" aria-controls="cc-library-apps-panel"
                       aria-selected={activeView === 'apps'} onClick={() => {
@@ -2479,12 +2589,12 @@ function TinodeWebApp({ location }) {
                         };
                         if (skillHubNavigateRef.current) skillHubNavigateRef.current(openApps);
                         else openApps();
-                      }}>应用</button>
+                      }}>{isTide ? '造物' : '应用'}</button>
                     <button type="button" role="tab" id="cc-library-skills-tab" aria-controls="cc-library-skills-panel"
                       aria-selected={activeView === 'skillhub'} onClick={() => {
                         if (libraryTourStep === 'apps') setLibraryTourStep('catalogue');
                         if (activeView !== 'skillhub') openLibraryTab('skillhub');
-                      }}>SkillHub</button>
+                      }}>{isTide ? '技能库' : 'SkillHub'}</button>
                   </SlidingSegments>
                   {libraryTourStep === 'apps' && <AnchoredGuideLoupe anchorRef={appsTabGuideRef} step="library-apps"
                     description={activeView === 'apps' ? '创建或收到的应用会出现在这里。下一步去看看能力库。' : '「应用」里可以直接打开别人分享的工具。'}
@@ -2551,13 +2661,15 @@ function TinodeWebApp({ location }) {
                 onBackToSearch={() => setSearchOpen(true)}
                 composerDraftStore={composerDraftStoreRef.current}
                 composerQueueStore={composerQueueStore}
-                modelInfo={mobileModelInfo}
+                modelInfo={composerModel}
               />
             ) : (
               <div className={`v3-message-workspace${standaloneCloudArtifactsRequest ? ' has-preview' : ''}${standaloneCloudArtifactsRequest && standaloneCloudArtifactsExpanded ? ' cc-app-focus' : ''}`}>
                 <div className="v3-chat-column">
-                  {localAssistantBar}
+                  {!isTide && localAssistantBar}
                   <NoActiveTask
+                    completed={completed}
+                    tide={theme === 'tide' && !showOnboardingPreview ? tide : null}
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
                     allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
                       && !showDesktopConnectModal && !showRelayModal && !showProfileEditor && !showReferralsDialog && !showAccountSwitcher}
@@ -2573,7 +2685,7 @@ function TinodeWebApp({ location }) {
                     onResolveAgentTopic={createDraftAgentTaskTopic}
                     onAcquireTaskTransition={acquireDraftTaskTransition}
                     onActivateTopic={activateResolvedTopic}
-                    modelInfo={mobileModelInfo}
+                    modelInfo={composerModel}
                   />
                 </div>
                 {standaloneCloudArtifactsRequest && (
@@ -2631,7 +2743,7 @@ function TinodeWebApp({ location }) {
       />
 
       {showProfileEditor && (
-        <ProfileEditor
+        <ProfileEditor tideStart={profileStart}
           returnFocusRef={profileTriggerRef}
           user={user}
           theme={theme}
@@ -2716,7 +2828,7 @@ function TinodeWebApp({ location }) {
       )}
 
       {showRelayModal && (
-        <RelayAccessModal
+        <RelayAccessModal visuals={isTide ? visuals : undefined} tide={isTide}
           returnFocusRef={profileTriggerRef}
           initialPlanChooserOpen={openRelayPlanChooser}
           initialPlanSlug={requestedOpen === 'relay' && !relayLinkHandled ? new URLSearchParams(search).get('plan') || '' : ''}
@@ -2760,7 +2872,7 @@ function setNotificationPosition(property, value) {
   }
 }
 
-export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = activeAgent, deviceButtonRef, currentModelName, onDownload, onOpenCloudArtifacts, topicId = '', groupDeviceSharing = false, onManageGroup, title, onRenameTitle, relayAdminAllowed = false, onOpenRelayAdmin, onOpenServiceAgents, mobileModelInfo = null, onNewTask, conversationActions = null, journey }) {
+export function LocalAssistantBar({ tide = false, summaryState, onSummarize, agentModelState, activeAgent, deviceAgent = activeAgent, deviceButtonRef, currentModelName, onDownload, onOpenCloudArtifacts, topicId = '', groupDeviceSharing = false, onManageGroup, title, onRenameTitle, relayAdminAllowed = false, onOpenRelayAdmin, onOpenServiceAgents, mobileModelInfo = null, onNewTask, conversationActions = null, journey }) {
   const DeviceIcon = groupDeviceSharing ? ShieldCheck : Laptop;
   const deviceLabel = groupDeviceSharing ? '设备与授权' : '电脑';
   const showDeviceTrigger = !topicId || groupDeviceSharing || Boolean(deviceAgent?.uid || deviceAgent?.id);
@@ -2844,17 +2956,20 @@ export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = 
 
   return (
     <header ref={barRef} className="v3-local-assistant-bar">
-      <div className="v3-model-select">
+      {!tide && <div className="v3-model-select">
         <BotModelSelector
           currentModelName={currentModelName}
           agentModelState={agentModelState}
           activeAgent={activeAgent}
         />
-      </div>
-      {journey ? <div className="v3-shell-title cc-task-journey">{journey}
+      </div>}
+      {!tide && journey ? <div className="v3-shell-title cc-task-journey">{journey}
         <EditableConversationTitle inline title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />
       </div> : <EditableConversationTitle title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />}
-      {mobileModelInfo && (
+      {onSummarize && <button type="button" className="q-summarize" data-state={summaryState}
+        aria-label="根据对话生成任务名" title={summaryState === 'busy' ? '正在总结…' : '根据对话生成任务名'}
+        disabled={summaryState === 'busy'} onClick={onSummarize}><TitleSparkle size={15}/></button>}
+      {!tide && mobileModelInfo && (
         <div
           className="v3-mobile-model-info"
           title={mobileModelInfo.title || undefined}
@@ -2864,7 +2979,7 @@ export function LocalAssistantBar({ agentModelState, activeAgent, deviceAgent = 
           {mobileModelInfo.quota && <span className={`v3-mobile-model-quota${mobileModelInfo.tone ? ` ${mobileModelInfo.tone}` : ''}`}>{mobileModelInfo.quota}</span>}
         </div>
       )}
-      <div className="v3-shell-actions">
+      <div className="v3-shell-actions" hidden={tide}>
         {onManageGroup && (
           <button type="button" className="v3-action-btn v3-shell-action-desktop cc-collaboration-trigger"
             aria-label="协作管理" title="协作管理" aria-haspopup="dialog" onClick={onManageGroup}>
@@ -2986,6 +3101,8 @@ function firstVisitGreeting(user, agent) {
 }
 
 function NoActiveTask({
+  completed,
+  tide,
   user,
   allowFirstVisitHint,
   libraryGuideTarget,
@@ -3001,14 +3118,16 @@ function NoActiveTask({
   onActivateTopic,
   modelInfo = null,
 }) {
-  const guideProgress = readStorageValue(firstVisitTourStorageKey(user.uid));
+  const guideProgress = !tide && readStorageValue(firstVisitTourStorageKey(user.uid));
   return (
     <main className="cc-empty-task">
+      {tide && <TideSky scene={tide[0]} onChange={tide[1]} />}
       <div className="cc-empty-task-inner">
         <EmptyTaskComposer
+          tide={Boolean(tide)}
           userId={user?.uid}
-          heading={<h1>{guideProgress && initialAgent?.first_task_started === false ? firstVisitGreeting(user, initialAgent) : formatEmptyTaskGreeting(user)}</h1>}
-          placeholder={guideProgress ? '说说你想做什么' : undefined}
+          heading={tide ? <TideGreeting completed={completed} user={user} scene={tide[0]} /> : <h1>{guideProgress && initialAgent?.first_task_started === false ? firstVisitGreeting(user, initialAgent) : formatEmptyTaskGreeting(user)}</h1>}
+          placeholder={tide ? '有什么想法，和我聊聊…' : guideProgress ? '说说你想做什么' : undefined}
           initialAgent={initialAgent}
           composerDraftStore={composerDraftStore}
           draftKey={draftKey}
@@ -3034,6 +3153,8 @@ function NoActiveTask({
 
 function SidebarContent({
   shortcutsRef,
+  onCompletedCount,
+  tide,
   dialogReturnFocusRef,
   unsentTopics,
   activeTopic,
@@ -3053,6 +3174,8 @@ function SidebarContent({
   return (
     <ChatListView
       shortcutsRef={shortcutsRef}
+      onCompletedCount={onCompletedCount}
+      tide={tide}
       dialogReturnFocusRef={dialogReturnFocusRef}
       unsentTopics={unsentTopics}
       activeTopic={activeTopic}
@@ -3107,6 +3230,7 @@ export function ProfilePopover({ compact = false, popoverRef, children, onLogout
           type="button"
           className="v3-popover-item danger"
           role="menuitem"
+          title="退出登录"
           aria-label="退出登录"
           onClick={onLogout}
         >

@@ -14,6 +14,7 @@ function hashName(name) {
 
 function resolveSrc(src) {
   if (!src) return null;
+  if (/^data:image\/webp;base64,/i.test(src)) return src;
   return resolveMediaURL(src);
 }
 

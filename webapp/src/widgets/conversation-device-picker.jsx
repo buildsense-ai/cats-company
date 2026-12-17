@@ -1,3 +1,5 @@
+import { useDeviceAliases } from '../utils/device-aliases';
+import { Cloud, Monitor, Pencil, Check } from 'lucide-react';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import GroupDeviceSharing from './group-device-sharing';
 import { AnchoredGuideLoupe } from './guide-loupe';
@@ -42,8 +44,12 @@ function taskDeviceSnapshot(snapshot, userId) {
 
 function DevicePicker({ topicId, agentId, agentName, onOpen, embedded, userId, draftDeviceId, onDraftDeviceChange, connectButton, onConfirmed, tourStep, onTourStep, onTourFinish, connectButtonRef }) {
   const [snapshot, setSnapshot] = useState(null);
+  const tide = document.documentElement.dataset.theme === 'tide';
+  const [editing, edit] = useState(null);
+  const [alias, typeAlias] = useState('');
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(false);
+  const {names,status:aliasStatus,saving:aliasBusy,save:saveAlias} = useDeviceAliases(userId,tide && (embedded || open));
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const sequence = useRef(0);
@@ -167,14 +173,14 @@ function DevicePicker({ topicId, agentId, agentName, onOpen, embedded, userId, d
   };
 
   const selected = snapshot?.devices?.find((device) => device.deviceId === snapshot.selected_device_id);
-  const cloudDefaultLabel = '云端';
+  const cloudDefaultLabel = tide && names.$cloud || '云端';
   const label = !snapshot ? (busy ? '读取中' : '状态待确认')
     : snapshot.status === 'choose_agent' ? '按 Bot 选择'
     : ['unspecified', 'needs_selection'].includes(snapshot.status) ? cloudDefaultLabel
     : snapshot.status === 'unavailable' ? `${selected?.displayName || snapshot.selected_device_id} · 离线`
       : selected?.displayName || selected?.deviceId || '请选择';
   const description = `默认设备${agentId ? `（${snapshot?.agent_name || agentName}）` : ''}：${label}`;
-  const showGuide = !tourStep && guideAvailable && !busy && !error && snapshot && draft !== null && available
+  const showGuide = !tide && !tourStep && guideAvailable && !busy && !error && snapshot && draft !== null && available
     && snapshot.status !== 'choose_agent';
   const content = <>
     <div className="cc-device-selection-heading">
@@ -194,7 +200,7 @@ function DevicePicker({ topicId, agentId, agentName, onOpen, embedded, userId, d
             {snapshot && snapshot.status !== 'choose_agent' && <label className="cc-device-option">
               <input type="radio" name={titleId} value="" checked={draft === ''}
                 disabled={busy} onChange={() => setDraft('')} />
-              <span><strong><span ref={cloudLabelRef}>{cloudDefaultLabel}</span></strong></span>
+              {tide && <Cloud size={21}/>}<span><strong><span ref={cloudLabelRef}>{cloudDefaultLabel}</span></strong></span>
             </label>}
             {snapshot?.foreignSelection && <label className="cc-device-option">
               <input type="radio" name={titleId} checked={draft === null} disabled />
@@ -210,11 +216,27 @@ function DevicePicker({ topicId, agentId, agentName, onOpen, embedded, userId, d
               return <label key={device.deviceId} className="cc-device-option" title={device.deviceId}>
                 <input type="radio" name={titleId} value={device.deviceId} checked={draft === device.deviceId}
                   disabled={busy || !device.routable} onChange={() => setDraft(device.deviceId)} />
-                <span><strong>{name}</strong>{duplicate && <small>{device.deviceId}</small>}</span>
+                {tide && <Monitor size={21}/>}<span><strong>{tide && names[device.deviceId] || name}</strong>{tide && names[device.deviceId] && <small>{name}</small>}{duplicate && <small>{device.deviceId}</small>}</span>
                 <span>{device.routable ? '在线' : '离线'}</span>
               </label>;
             })}
           </div>
+          {tide && snapshot && draft !== null && snapshot.status !== 'choose_agent' &&
+            <div className="q-alias">
+              {editing === draft ? <>
+                <input aria-label="设备别名" maxLength={24} autoFocus value={alias} placeholder="留空恢复原名"
+                  onChange={e => typeAlias(e.target.value)} onKeyDown={e => {
+                    if (e.key === 'Escape') { e.stopPropagation(); edit(null); }
+                    if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.nextElementSibling.click(); }
+                  }}/>
+                <button type="button" disabled={aliasBusy || aliasStatus === '读取中'} onClick={async () => {
+                  if (await saveAlias(draft || '$cloud',alias)) edit(null);
+                }}><Check size={15}/>保存</button>
+                <button type="button" onClick={() => edit(null)}>取消</button>
+              </> : <button type="button" onClick={() => { typeAlias(names[draft || '$cloud'] || ''); edit(draft); }}>
+                <Pencil size={13}/>重命名所选设备</button>}
+              <small aria-live="polite">{aliasBusy ? '保存中…' : aliasStatus}</small>
+            </div>}
           {showGuide && <AnchoredGuideLoupe anchorRef={cloudLabelRef} step="device-choice"
             description={snapshot.devices?.length ? '默认使用云端。要处理电脑上的文件，请选择对应的电脑。' : '现在可用云端。想整理桌面时，点「连接本机」。'}
             onDismiss={() => {
@@ -228,7 +250,7 @@ function DevicePicker({ topicId, agentId, agentName, onOpen, embedded, userId, d
           {snapshot && snapshot.status !== 'choose_agent' && !snapshot.devices?.length && <p className="cc-device-note">暂无已连接的电脑</p>}
           {snapshot?.status === 'unavailable' && <p className="cc-device-note" role="status">已选设备不可用</p>}
           {snapshot && snapshot.status !== 'choose_agent' && draft !== null && available && <p className="cc-device-note cc-guide-device-note">
-            <span aria-live="polite">{changed ? '确认后，' : ''}{draft ? `此任务的设备操作将交给「${snapshot.devices.find(device => device.deviceId === draft)?.displayName || draft}」。` : '此任务的设备操作使用云端环境。'}</span>
+            <span aria-live="polite">{changed ? '确认后，' : ''}{draft ? `此任务的设备操作将交给「${(tide && names[draft]) || snapshot.devices.find(device => device.deviceId === draft)?.displayName || draft}」。` : '此任务的设备操作使用云端环境。'}</span>
           </p>}
         </div>}
     </div>

@@ -9454,7 +9454,7 @@ export default function MessagesView({
             disabled={Boolean(fileDrafts) || composerBlocked}
             onBrowse={() => { setAttachmentMenuOpen(false); setAttachmentStatus(null); setShowCommandPalette(false); }}
             onFiles={uploadAttachmentFiles}
-            onPhoneUpload={openPhoneUploadDialog}
+            onPhoneUpload={modelInfo?.control ? undefined : openPhoneUploadDialog}
             onMention={isGroup ? () => { setAttachmentMenuOpen(false); openMentionPicker(); } : undefined}
           >
             {!fileDrafts && !composerBlocked && <WorkbenchAttachmentButton

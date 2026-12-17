@@ -102,3 +102,39 @@ func TestPersonalWorkbenchLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkbenchDeviceAliases(t *testing.T) {
+	db := &workbenchTestStore{apps: make(map[int64]store.PersonalWorkbench)}
+	h := NewPersonalWorkbenchHandler(db)
+	call := func(uid int64, body string, status int) store.PersonalWorkbench {
+		t.Helper()
+		method := "PUT"
+		if body == "" {
+			method = "POST"
+			body = "{}"
+		}
+		req := httptest.NewRequest(method, "/", strings.NewReader(body))
+		req.SetPathValue("app_id", db.apps[uid].ID)
+		req = req.WithContext(context.WithValue(req.Context(), uidKey, uid))
+		w := httptest.NewRecorder()
+		if method == "POST" {
+			h.Open(w, req)
+		} else {
+			h.Save(w, req)
+		}
+		if w.Code != status {
+			t.Fatalf("unexpected %d: %s", w.Code, w.Body)
+		}
+		return db.apps[uid]
+	}
+	call(1, "", 200)
+	call(1, `{"revision":1,"definition":{"title":"工作台","layout":"grid","deviceAliases":{"pc":"书房"}}}`, 200)
+	call(1, `{"revision":2,"definition":{"title":"新版","layout":"list"}}`, 200)
+	if call(1, "", 200).Definition.DeviceAliases["pc"] != "书房" || len(call(2, "", 200).Definition.DeviceAliases) != 0 {
+		t.Fatal("alias loss or cross-account disclosure")
+	}
+	call(1, `{"revision":3,"definition":{"title":"新版","layout":"list","deviceAliases":{"pc":" "}}}`, 400)
+	if len(call(1, `{"revision":3,"definition":{"title":"新版","layout":"list","deviceAliases":{}}}`, 200).Definition.DeviceAliases) != 0 {
+		t.Fatal("alias was not reset")
+	}
+}
