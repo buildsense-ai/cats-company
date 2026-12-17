@@ -8,6 +8,7 @@ import t from '../i18n';
 import { EXECUTION_LABELS, isConversationProcessMessage, useLiquidConversation } from '../utils/liquid-conversation';
 import { FadingMarkdown, FadingText, LiquidReplySurface, useReplyReveal } from './liquid-reply-motion';
 import AgentReplyDots from './agent-reply-dots';
+import useFileThumbnail from './use-file-thumbnail';
 import Avatar from './avatar';
 import { resolveMediaURL } from '../api';
 import { responseErrorMessage } from '../auth-session';
@@ -1167,11 +1168,10 @@ function ExecutionIdentity({ avatar, name, status, active, hasDetails = false })
 
 function revealActivity(node) {
   if (!node?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-  node.animate([{ opacity: .58, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }],
-    { duration: 165, easing: 'cubic-bezier(.23,1,.32,1)' });
+  node.animate([{ opacity: .72 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
 }
 
-function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
+function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, directReply, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
   const liquidConversation = useLiquidConversation();
   const [revealingNarratives, setRevealingNarratives] = useState({});
   const [open, setOpen] = useState(false);
@@ -1221,39 +1221,59 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
   const branchActive = (memoryBranchActive ?? running) && !finished && !replyStreaming;
   const branchActiveWithSnapshot = branchActive && memoryEvents.some(event => event.status === 'running');
   const active = !finished && !streamingNarrative && (running || replyPending === 'waiting');
+  const showDots = active && !branchActiveWithSnapshot;
   const currentStep = running && !finished && open && detailBlocks.findLast(item =>
     (item.type === 'tool_pair' && item.result === null && !item.isError && !item.ecs)
     || (item.type === 'subagent_group' && item.status === 'running'));
+  // Brief acknowledgements shouldn't compete with the actual answer. Show
+  // finishing only if it persists, without delaying failures or the answer.
+  const finishing = executionState === 'finishing' && !hasDetails;
+  const [showFinishing, setShowFinishing] = useState(false);
+  useEffect(() => {
+    if (!finishing) return;
+    const timer = window.setTimeout(() => setShowFinishing(true), 1200);
+    return () => {
+      window.clearTimeout(timer);
+      setShowFinishing(false);
+    };
+  }, [finishing]);
+  const reserveStatus = reserveReplyStatus || (finishing && !showFinishing);
   const activity = useRef(null);
   React.useLayoutEffect(() => {
     // Initial mount and reopening details establish a baseline. Only additions
     // to a running, already visible list get an entrance.
     const before = activity.current;
     const count = detailBlocks.length;
-    activity.current = { active, statusLabel, open, count, toolCount };
-    if (!before?.active) return;
-    if (before.statusLabel !== statusLabel && !reserveReplyStatus) {
+    // The first tool replaces a passive status with a native button. Continue
+    // the same animation clock across that change, including on slow replies.
+    const dotStart = showDots ? before?.dotStart ?? document.timeline?.currentTime : null;
+    if (showDots && before?.dotStart != null && before.hasDetails !== hasDetails) {
+      const dots = triggerRef.current?.querySelector('.cc-agent-reply-dots');
+      for (const animation of dots?.getAnimations?.({ subtree: true }) || []) {
+        animation.startTime = dotStart;
+      }
+    }
+    activity.current = { active, statusLabel, open, count, dotStart, hasDetails, reserveStatus };
+    if (!before) return;
+    if (!reserveStatus && (before.reserveStatus || (before.active && before.statusLabel !== statusLabel))) {
       revealActivity(triggerRef.current?.querySelector('.v3-working-label:not([hidden]), .cc-working-details-label'));
     }
-    if (!active || !running) return;
+    if (!before.active || !active || !running) return;
     if (open && before.open && count > before.count) {
       const rows = detailsRef.current?.querySelector('.v3-working-steps')?.children;
       if (rows) Array.from(rows).slice(before.count - count).forEach(revealActivity);
-    } else if (!open && toolCount > before.toolCount) {
-      revealActivity(triggerRef.current?.querySelector('.v3-working-summary'));
     }
-  }, [active, detailBlocks.length, open, reserveReplyStatus, running, statusLabel, toolCount]);
+  }, [active, detailBlocks.length, hasDetails, open, reserveStatus, running, showDots, statusLabel]);
 
   const statusContent = (
     <>
-      {!reserveReplyStatus && <span className="v3-working-label" hidden={hasDetails && complete && !stopped}>{statusLabel}</span>}
+      {!reserveStatus && <span className="v3-working-label" hidden={hasDetails && complete && !stopped}>{statusLabel}</span>}
       {hasDetails && <span className="cc-working-details-label">执行详情</span>}
+      {hasDetails
+        ? <span className="cc-working-dot-slot" aria-hidden="true">{showDots && <AgentReplyDots />}</span>
+        : showDots && <AgentReplyDots />}
       {hasDetails && summary && <span className="v3-working-summary">{summary}</span>}
       {hasDetails && <ChevronRight size={14} className="cc-disclosure-chevron" aria-hidden="true" />}
-      {replyPending === 'waiting' && <AgentReplyDots />}
-      {running && !streamingNarrative && !branchActiveWithSnapshot && (
-        <span className="cc-working-dots" aria-hidden="true"><i /><i /><i /></span>
-      )}
     </>
   );
   const planContent = planItem && showDetails ? (
@@ -1322,12 +1342,12 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
       {statusContent}
     </button>
   ) : (
-    <div ref={triggerRef} className="v3-working-status" role={reserveReplyStatus ? undefined : 'status'}
-      aria-hidden={reserveReplyStatus || undefined}>{statusContent}</div>
+    <div ref={triggerRef} className="v3-working-status" role={reserveStatus ? undefined : 'status'}
+      aria-hidden={reserveStatus || undefined}>{statusContent}</div>
   )) : null;
 
   return (
-    <div data-execution-state={executionState} className={`v3-working-process${planItem ? ' has-persistent-plan' : ''}${finished ? ' is-finished' : running ? ' is-running' : ' is-paused'}`}>
+    <div data-execution-state={executionState} className={`v3-working-process${directReply ? ' is-direct-reply' : ''}${planItem ? ' has-persistent-plan' : ''}${finished ? ' is-finished' : running ? ' is-running' : ' is-paused'}`}>
       <div className="cc-execution-disclosure">
         {identityAvatar && <ExecutionIdentity avatar={identityAvatar} name={agentName} active={active} status={statusControl} hasDetails={hasDetails} />}
         <div className="cc-chat-activity">
@@ -1609,10 +1629,10 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       .join('\n\n');
   }, [annotationSummaryPrefix, appSelections, storedBlocks, displayTextBlocks, content]);
   const hasText = useMemo(() => (
-    computeOnly || (workingOnly && executionState) ? false : typeof renderedTextContent === 'string'
+    workingOnly ? false : typeof renderedTextContent === 'string'
       ? renderedTextContent.trim().length > 0
       : renderedTextContent != null
-  ), [computeOnly, executionState, renderedTextContent, workingOnly]);
+  ), [renderedTextContent, workingOnly]);
   const workingProcessComplete = executionState ? ['replied', 'completed'].includes(executionState) : workingComplete || workingPlanComplete || (
     workingBlocks.length > 0
     && !workingOnly
@@ -1653,7 +1673,8 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   const imagePayload = singleAttachment?.payload || singleAttachment;
   const copyImage = singleAttachment?.type === 'image'
     || (singleAttachment?.type === 'file' && isImageFile(imagePayload));
-  const hasArtifactFirstSummary = artifactsFirst && regularRichBlocks.length > 0 && hasText;
+  const hasDeliverables = artifactsFirst && regularRichBlocks.length > 0;
+  const hasArtifactFirstSummary = hasDeliverables && hasText;
   const artifactFollowupSections = useMemo(() => {
     // Liquid replies share one presentation queue, including text delivered with files.
     if (liquidConversation) return null;
@@ -1694,6 +1715,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   const renderedMessageText = hasText && (parsed ? (
     <RichContent
       content={parsed}
+      agentReply={senderIsBot && !isSelf}
       onPreviewFile={onPreviewFile}
       activePreviewFile={activePreviewFile}
       imageGallery={imageGallery}
@@ -1863,14 +1885,20 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       || (item.type === 'tool_pair' && diaryToolView(item)))));
   const groupsExecutionIdentity = showsWorkingProcess && senderIsBot && !isConsecutive
     && (!hasQuote || (replyArriving && showsCompletedReply));
+  const directReply = groupsExecutionIdentity && !hasQuote && hasText && !parsed && !fileAnnotationDoc
+    && (reserveReplyStatus || showsCompletedReply);
   const senderAvatar = !isSelf && !isConsecutive ? <Avatar name={displayName} src={senderAvatarUrl}
     size={36} isBot={senderIsBot} className={`v3-avatar ${senderIsBot ? 'bot' : ''}`} style={{ borderRadius: 6 }} /> : null;
   const showStreamingCursor = message._streaming && !liquidConversation && !isAgentReplyStreaming;
   const isWorking = !isAgentReplyStreaming && (executionState ? executionState === 'running'
     : (workingOnly || message._streaming) && !workingProcessComplete && !message._stopped);
   const hideReplyFooter = workingOnly || replyPending || isAgentReplyStreaming || softStream || replyRevealing;
-  const reserveReplySpace = groupsExecutionIdentity && (replyPending === 'waiting' || reserveReplyStatus
-    || (replyArriving && replyRevealing));
+  // Reserve the first line below the status and the actions so a
+  // bottom-following transcript stays anchored when the reply arrives.
+  const reserveFirstLine = groupsExecutionIdentity && (replyPending === 'waiting'
+    || (workingOnly && replyArriving && isWorking && !workingPlanComplete));
+  const reserveReplySpace = reserveFirstLine || reserveReplyStatus
+    || (!workingOnly && senderIsBot && !isSelf && (isAgentReplyStreaming || replyRevealing));
   const quote = hasQuote && (
     <button type="button"
       className="v3-inline-reply"
@@ -1915,13 +1943,14 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
             <WorkingProcess blocks={workingBlocks} agentUid={diaryAgentUID(message.from_uid)} agentName={senderIsBot ? displayName : undefined}
               identityAvatar={groupsExecutionIdentity ? senderAvatar : null}
               complete={workingProcessComplete || showsCompletedReply} stopped={message._stopped} executionState={executionState} executionNote={executionNote}
-              replyPending={replyPending} reserveReplyStatus={reserveReplyStatus}
+              replyPending={replyPending} reserveReplyStatus={reserveReplyStatus || (directReply && replyRevealing)}
+              directReply={directReply}
               replyStreaming={replyStreaming} memoryBranchActive={memoryBranchActive} showDetails={showThinking}
               onWikiInjection={onWikiInjection} activeInjection={activeInjection} />
           )}
           {groupsExecutionIdentity && quote}
 
-          {reserveReplySpace && replyPending === 'waiting' && (
+          {reserveFirstLine && (
             <div className="v3-message-content cc-reply-layout-spacer" aria-hidden="true">
               <span className="v3-message-text">{'\u00a0'}</span>
             </div>
@@ -1943,13 +1972,14 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                     imageGallery={imageGallery} onOpenImage={onOpenImage}
                     imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} />} />
               )}
-              {hasArtifactFirstSummary && !hasImageLayout ? (
+              {hasDeliverables && !hasImageLayout ? (
                 <>
                   <div className="v3-message-deliverables" data-message-part="artifacts">
                     {regularRichBlocks.map((block, index) => (
                       <RichContent
                         key={`${block.type}-${index}`}
                         content={block}
+                        agentReply={senderIsBot && !isSelf}
                         onPreviewFile={onPreviewFile}
                         activePreviewFile={activePreviewFile}
                         imageGallery={imageGallery}
@@ -1958,14 +1988,14 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                       />
                     ))}
                   </div>
-                  <div className={`v3-message-followup-text${!parsed ? ' v3-message-text' : ''}`} data-message-part="summary">
+                  {hasText && <div className={`v3-message-followup-text${!parsed ? ' v3-message-text' : ''}`} data-message-part="summary">
                     {artifactFollowupSections || renderedMessageText}
                     {showStreamingCursor && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
-                  </div>
+                  </div>}
                 </>
               ) : (
                 <>
-                  {(artifactsFirst || hasImageLayout) && regularRichBlocks.map((block, index) => (
+                  {hasImageLayout && regularRichBlocks.map((block, index) => (
                     <RichContent
                       key={`${block.type}-${index}`}
                       content={block}
@@ -1993,6 +2023,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
                     <RichContent
                       key={`${block.type}-${index}`}
                       content={block}
+                      agentReply={senderIsBot && !isSelf}
                       onPreviewFile={onPreviewFile}
                       activePreviewFile={activePreviewFile}
                       imageGallery={imageGallery}
@@ -2617,7 +2648,7 @@ function ArtifactMessageCard({ artifact, onPreviewFile, activePreviewFile, onOpe
   );
 }
 
-function RichContent({ content, onPreviewFile, activePreviewFile, imageGallery = null, onOpenImage, imageId = '' }) {
+function RichContent({ content, agentReply, onPreviewFile, activePreviewFile, imageGallery = null, onOpenImage, imageId = '' }) {
   switch (content.type) {
     case 'image':
       return (
@@ -2632,7 +2663,7 @@ function RichContent({ content, onPreviewFile, activePreviewFile, imageGallery =
     case 'file':
     case 'audio':
     case 'voice':
-      return <FileContent payload={content.payload}
+      return <FileContent payload={content.payload} agentReply={agentReply && content.type === 'file'}
         onPreviewFile={onPreviewFile ? (payload, _type, startAnnotation) => onPreviewFile(payload, content.type, startAnnotation) : undefined}
         activePreviewFile={activePreviewFile} />;
     case 'link_preview':
@@ -3454,7 +3485,26 @@ function AudioContent({ payload, onPreviewFile, activePreviewFile }) {
   );
 }
 
-function FileContent({ payload, onPreviewFile, activePreviewFile, inlineMedia = true, actionRef = null }) {
+function AgentFileThumbnail({ descriptor, thumbnail, cacheKey }) {
+  const { surface, image, preview, needsPreview, onImageError } = useFileThumbnail({
+    descriptor, thumbnail, cacheKey, showFilePreview: true,
+  });
+  const [state, setState] = useState(preview ? 'cached' : 'pending');
+  const source = image || preview;
+  const fallback = state === 'error' || (!source && !needsPreview && Boolean(descriptor.url));
+  return (
+    <span ref={surface} className="cc-agent-file-thumbnail" aria-hidden="true"
+      data-load={fallback ? 'error' : state}>
+      <FileText size={18} strokeWidth={1.5} />
+      {source && !fallback && <img loading="lazy" decoding="async" alt="" draggable={false}
+        referrerPolicy="no-referrer" src={source}
+        onLoad={() => setState(previous => previous === 'cached' ? previous : 'ready')}
+        onError={() => image ? onImageError() : setState('error')} />}
+    </span>
+  );
+}
+
+function FileContent({ payload, agentReply, onPreviewFile, activePreviewFile, inlineMedia = true, actionRef = null }) {
   if (inlineMedia && payload && isInlineVideoFile(payload)) {
     return <VideoContent payload={payload} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} />;
   }
@@ -3464,6 +3514,10 @@ function FileContent({ payload, onPreviewFile, activePreviewFile, inlineMedia = 
   if (!payload) return null;
   const descriptor = previewFileDescriptor(payload);
   const { url, ext, canPreview, downloadURL, meta, sizeStr, key } = descriptor;
+  const showThumbnail = agentReply && !descriptor.isRemoteArtifact && (canPreview || (!url && isPreviewableFile(payload, ext)));
+  const thumbnail = showThumbnail && typeof payload.thumbnail === 'string' && isTrustedPreviewURL(payload.thumbnail)
+    ? resolveMediaURL(payload.thumbnail) : '';
+  const thumbnailKey = showThumbnail && JSON.stringify(['chat', key, payload.file_key, payload.updated_at, thumbnail]);
   const activeKey = activePreviewFile ? previewFileDescriptor(activePreviewFile)?.key : '';
   const isActive = canPreview && activeKey === key;
   const subtitle = [meta.label, sizeStr].filter(Boolean).join(' · ');
@@ -3482,13 +3536,16 @@ function FileContent({ payload, onPreviewFile, activePreviewFile, inlineMedia = 
       <button
         className="v3-artifact-main"
         onClick={openFile}
+        disabled={!url}
         ref={actionRef}
         title={canPreview ? '预览文件' : '打开或下载文件'}
         type="button"
       >
-        <div className="v3-attachment-icon">
+        {showThumbnail ? (
+          <AgentFileThumbnail key={thumbnailKey} descriptor={descriptor} thumbnail={thumbnail} cacheKey={thumbnailKey} />
+        ) : <div className="v3-attachment-icon">
           <FileText size={18} strokeWidth={1.5} />
-        </div>
+        </div>}
         <div className="v3-attachment-info">
           <span className="v3-attachment-name" title={payload.name || 'File'}>{payload.name || 'File'}</span>
           <span className="v3-attachment-size">{subtitle}</span>

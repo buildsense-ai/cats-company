@@ -136,7 +136,7 @@ export function RunningTasks({ items, onSelect }) {
   ].filter(Boolean).join('，') || '任务进度';
   return <>
     <button type="button" ref={anchor} className="cc-live-task-trigger" aria-expanded={Boolean(snapshot)}
-      aria-label={summary} title={summary}
+      aria-label={state ? '任务进度，' + summary : summary} title={summary}
       onClick={e => setSnapshot(snapshot ? null : { ids: live.map(row => row.chat.id), focus: !e.detail })}>
       {state ? <>
         {states[state][0]}

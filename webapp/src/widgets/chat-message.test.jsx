@@ -1865,6 +1865,7 @@ describe('ChatMessage rich file rendering', () => {
 
     const toggle = container.querySelector('.v3-working-toggle');
     expect(toggle.querySelector('.v3-working-summary').textContent).toBe('23 项');
+    expect(toggle.querySelectorAll('.cc-agent-reply-dots > span')).toHaveLength(executionState === 'running' ? 5 : 0);
     expect(toggle.getAttribute('aria-label')).toBe(`执行详情 23 项，${label}，展开任务步骤`);
     expect(container.textContent).not.toContain('0/4');
     await act(async () => Simulate.click(toggle));
@@ -2227,7 +2228,7 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelectorAll('.v3-message-content')).toHaveLength(0);
     expect(container.textContent).not.toContain('private reasoning');
     expect(container.querySelector('.v3-working-toggle')).toBeNull();
-    expect(container.querySelectorAll('.cc-working-dots i')).toHaveLength(3);
+    expect(container.querySelectorAll('.cc-agent-reply-dots > span')).toHaveLength(5);
   });
 
   it.each(['idle', 'disconnected', 'reconnecting', 'stopping', 'stop-requested', 'replied'])(
@@ -2240,9 +2241,9 @@ describe('ChatMessage rich file rendering', () => {
       const render = executionState => root.render(<ChatMessage message={message} workingOnly executionState={executionState}
         isSelf={false} senderIsBot senderName="CatsCo" />);
       await act(async () => render('running'));
-      expect(container.querySelectorAll('.cc-working-dots i')).toHaveLength(3);
+      expect(container.querySelectorAll('.cc-agent-reply-dots > span')).toHaveLength(5);
       await act(async () => render(state));
-      expect(container.querySelectorAll('.cc-working-dots')).toHaveLength(0);
+      expect(container.querySelector('.cc-agent-reply-dots')).toBeNull();
       expect(container.querySelector('.v3-working-process').dataset.executionState).toBe(state);
       expect(container.querySelector('.v3-working-label').textContent).not.toBe('已完成');
       expect(container.querySelector('.cc-process-message').textContent).toBe('公司已填好，手机号留空。');
@@ -2278,11 +2279,14 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelector('.v3-message-text')).toBe(surface);
     expect(container.querySelector('.cc-execution-identity-labels')).toBe(identity);
     expect(container.querySelector('.v3-working-status')).toBe(status);
-    expect(status.textContent).toBe('已完成');
+    expect(status.getAttribute('aria-hidden')).toBe('true');
+    expect(status.textContent).toBe('');
     expect(surface.textContent).toBe('');
     expect(container.querySelector('.v3-message-actions')).toBeNull();
     await advance(25);
     expect(surface.textContent).toBe('公司已填好。手机号留空。');
+    expect(status.getAttribute('aria-hidden')).toBeNull();
+    expect(status.textContent).toBe('已完成');
     expect(container.querySelector('.cc-reply-new-text')).toBeNull();
     expect(container.querySelector('.v3-message-footer')).not.toBeNull();
     expect(container.querySelector('button[aria-label="重新生成"]')).not.toBeNull();
@@ -2337,7 +2341,7 @@ describe('ChatMessage rich file rendering', () => {
         metadata: { presentation_role: 'process' } }]}
       executionState="running" workingOnly isSelf={false} senderIsBot senderName="CatsCo" />));
     expect(container.querySelector('.cc-process-message').textContent).toBe('');
-    expect(container.querySelector('.cc-working-dots')).toBeNull();
+    expect(container.querySelector('.cc-agent-reply-dots')).toBeNull();
   });
 
   it('does not report a stopped execution as complete', async () => {

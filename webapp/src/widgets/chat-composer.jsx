@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, LoaderCircle } from 'lucide-react';
+import { ChevronDown, LoaderCircle, Smartphone, Upload } from 'lucide-react';
 import { ArrowUp, AssistantBadge, FileText, Mic, Plus, Stop, X } from './desktop-icons';
 
 import { createStreamingSTTSession, isStreamingSTTSupported } from '../stt-client';
@@ -97,6 +97,34 @@ const VoiceHoldWave = React.memo(function VoiceHoldWave({ levelRef }) {
     </div>
   );
 });
+
+export function ComposerAttachmentMenu({ open, disabled, onBrowse, onFiles, onPhoneUpload, onMention, children }) {
+  const picker = useRef(null);
+  return (
+    <div className={`v3-attachment-menu${open ? ' is-open' : ''}`} aria-hidden={!open}>
+      <button type="button" disabled={disabled} onClick={() => {
+        onBrowse();
+        picker.current?.click();
+      }}>
+        <Upload size={16} aria-hidden="true" /><span>上传文件或图片</span>
+      </button>
+      <input ref={picker} type="file" multiple hidden onChange={event => {
+        const files = Array.from(event.target.files || []);
+        event.target.value = '';
+        if (files.length) onFiles(files);
+      }} />
+      {children}
+      <button type="button" disabled={disabled} aria-label="手机扫码上传" data-tooltip="手机扫码上传" onClick={onPhoneUpload}>
+        <Smartphone size={16} aria-hidden="true" /><span>手机扫码上传</span>
+      </button>
+      {onMention && (
+        <button type="button" aria-label="@机器人" onClick={onMention}>
+          <span className="v3-at-sign">@</span><span>提及机器人</span>
+        </button>
+      )}
+    </div>
+  );
+}
 
 export default function ChatComposer({
   className = '',

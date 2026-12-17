@@ -1,9 +1,21 @@
-/* Keep a single avatar animation through waiting and execution. */
+/* The dots carry activity. Keep the avatar anchored through the whole reply. */
 .v3-message.is-agent .cc-execution-identity > .v3-avatar {
   filter: none;
   opacity: 1;
   animation: none;
   will-change: auto;
+}
+
+/* Close the five-dot span and its 6px gap together so the count and chevron
+   settle next to the label instead of jumping horizontally when a reply starts. */
+.cc-working-dot-slot {
+  display: inline-flex;
+  flex: none;
+  inline-size: 36px;
+}
+.cc-working-dot-slot:empty {
+  inline-size: 0;
+  margin-inline-start: -6px;
 }
 
 .v3-working-steps > [aria-current="step"] :is(.v3-wpi-tool-header, .v3-wpi-subagent-toggle),
@@ -27,17 +39,65 @@
   font-size: 13px;
 }
 
+/* Reserve the preview once. Only the pixels inside its outline change. */
+.cc-agent-file-thumbnail {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 72px;
+  block-size: 42px;
+  margin-inline-end: 10px;
+  border-radius: 6px;
+  overflow: hidden;
+  color: var(--cc-text-secondary);
+  background: var(--cc-hover);
+}
+.cc-agent-file-thumbnail::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--cc-border);
+  border-radius: inherit;
+}
+.cc-agent-file-thumbnail img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+.cc-agent-file-thumbnail[data-load="pending"] svg { opacity: .45; }
+.cc-agent-file-thumbnail[data-load="pending"] img,
+.cc-agent-file-thumbnail:is([data-load="ready"], [data-load="cached"]) svg { opacity: 0; }
+
+@media (max-width: 520px) {
+  .cc-agent-file-thumbnail { inline-size: 52px; block-size: 32px; margin-inline-end: 8px; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .v3-message.is-agent .cc-execution-identity[data-active] > .v3-avatar {
-    animation: cc-active-avatar 2600ms ease-in-out infinite;
+  .cc-working-dot-slot:empty {
+    transition: inline-size 180ms ease-out, margin-inline-start 180ms ease-out;
+  }
+  .cc-agent-file-thumbnail[data-load="ready"] svg {
+    transition: opacity 260ms ease-out;
+  }
+  .cc-agent-file-thumbnail[data-load="ready"] img,
+  .v3-message.is-agent .oc-rich-image-trigger .oc-rich-image-thumb[data-load="ready"] {
+    animation: cc-agent-image-ready 260ms ease-out;
+  }
+  .v3-message.is-agent .oc-rich-image-trigger .oc-rich-image-thumb[data-load="pending"] {
+    background: var(--cc-hover);
+    box-shadow: inset 0 0 0 1px var(--cc-border);
   }
   .oc-rich-image-trigger .oc-rich-image-thumb[data-load="ready"] {
     animation: cc-chat-image-ready 170ms cubic-bezier(.23, 1, .32, 1);
   }
 }
-@keyframes cc-active-avatar {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: .9; transform: scale(.982); }
+@keyframes cc-agent-image-ready {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes cc-chat-image-ready {
   from { opacity: .35; }

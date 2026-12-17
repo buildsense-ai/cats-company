@@ -386,6 +386,7 @@ import {
 import {
   createComposerDraftStore,
   writeComposerInputDraft,
+  writeComposerPhoneUploadSession,
 } from '../utils/composer-draft-storage';
 import { promoGatewayApp, promoRegistryArtifact } from '../test-fixtures/promo-gateway';
 
@@ -503,24 +504,32 @@ function pasteInto(textarea, { text = '', files = [] } = {}) {
 }
 
 async function openPhoneUploadFromComposer(container) {
-  const attachmentButton = container.querySelector('button[aria-label="添加文件或图片"]');
-  expect(attachmentButton).not.toBeNull();
+  const toggle = container.querySelector('button[aria-label="添加文件或图片"]');
+  await act(async () => Simulate.click(toggle));
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  const button = container.querySelector('.v3-attachment-menu.is-open button[aria-label="手机扫码上传"]');
+  expect(button).not.toBeNull();
+  await act(async () => Simulate.click(button));
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  return button;
+}
 
+function draftWithPhoneUpload(sessionId = 'abc123') {
+  const store = createComposerDraftStore();
+  writeComposerPhoneUploadSession(store, 'p2p_1_2', { session_id: sessionId });
+  return store;
+}
+
+// Restore an existing session through the shared draft subscription. The
+// pending poll holds Send at the same point as a slow upload response.
+async function deferPhoneUploadPoll(store, topic = 'p2p_1_2') {
+  const poll = deferred();
+  api.getMobileUploadSession.mockReturnValueOnce(poll.promise);
   await act(async () => {
-    Simulate.click(attachmentButton);
-    await Promise.resolve();
+    writeComposerPhoneUploadSession(store, topic, { session_id: 'abc123' });
   });
-
-  expect(attachmentButton.getAttribute('aria-expanded')).toBe('true');
-  const phoneUploadButton = container.querySelector('button[aria-label="手机扫码上传"]');
-  expect(phoneUploadButton).not.toBeNull();
-
-  await act(async () => {
-    Simulate.click(phoneUploadButton);
-    await Promise.resolve();
-  });
-
-  return phoneUploadButton;
+  expect(api.getMobileUploadSession).toHaveBeenCalledWith('abc123');
+  return poll.resolve;
 }
 
 function deferred() {
@@ -1225,6 +1234,127 @@ describe('MessagesView composer draft isolation', () => {
     expect(rows()).toEqual(['90', '91', '92', '93']);
   });
 
+  describe('scrolling forward from a saved history window', () => {
+    afterEach(() => { api.getMessages.mockReset(); });
+    const topic = 'p2p_1_2';
+    const location = { messageLocationRequest: { topicId: topic, messageId: 40, requestId: 1, origin: 'personal-home' } };
+    const page = (ids, has_newer = true) => ({
+      messages: ids.map(id => ({ id, seq_id: id, topic_id: topic, from_uid: id % 2 ? 1 : 2,
+        type: 'text', content: '记录' + id })),
+      has_more: false, has_newer,
+    });
+    const ids = () => [...container.querySelectorAll('.v3-timeline [data-search-message-id]')]
+      .map(el => Number(el.dataset.searchMessageId));
+    const latest = () => container.querySelector('.cc-workbench-history-latest button');
+    const scroll = async (timeline, top) => act(async () => {
+      Simulate.wheel(timeline, { deltaY: top - timeline.scrollTop });
+      timeline.scrollTop = top;
+      Simulate.scroll(timeline);
+      await flushPromises();
+    });
+
+    it('keeps the restored row, appends overlapping pages once, then follows the real end', async () => {
+      const next = deferred();
+      api.getMessages.mockResolvedValueOnce(page([40, 41, 42]))
+        .mockResolvedValueOnce({ messages: [] })
+        .mockResolvedValueOnce(page([40, 41, 42]))
+        .mockReturnValueOnce(next.promise)
+        .mockResolvedValueOnce(page([43, 44, 45, 46], false));
+      await mountTopic(root, topic, location);
+      const timeline = container.querySelector('.v3-timeline');
+      let height = 1500;
+      Object.defineProperties(timeline, {
+        scrollHeight: { configurable: true, get: () => height },
+        clientHeight: { configurable: true, value: 500 },
+      });
+      await scroll(timeline, 500);
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      await mountTopic(root, 'p2p_1_3');
+      // jsdom does not clamp scrollTop when the second conversation empties the timeline.
+      timeline.scrollTop = 0;
+      await mountTopic(root, topic);
+      expect(api.getMessages.mock.calls.at(-1)[5].aroundId).toBe(40);
+      expect(latest()).toBeTruthy();
+      await scroll(timeline, 905);
+      await scroll(timeline, 1000);
+      expect(api.getMessages.mock.calls.filter(call => call[5]?.aroundId === 42)).toHaveLength(1);
+      height = 2500;
+      await act(async () => { next.resolve(page([41, 42, 43, 44])); await flushPromises(); });
+      expect(ids()).toEqual([40, 41, 42, 43, 44]);
+      expect(timeline.scrollTop).toBe(1000);
+      await scroll(timeline, 2000);
+      expect(api.getMessages.mock.calls.at(-1)[5].aroundId).toBe(44);
+      expect(ids()).toEqual([40, 41, 42, 43, 44, 45, 46]);
+      expect(latest()).toBeNull();
+      expect(updateTopicSeq).toHaveBeenCalledWith(topic, 46);
+    });
+
+    it('fills short windows without a scrollbar and stops on a non-advancing cursor', async () => {
+      const initial = deferred();
+      api.getMessages.mockReturnValueOnce(initial.promise)
+        .mockResolvedValueOnce(page([40, 41]))
+        .mockResolvedValueOnce(page([40, 41]))
+        .mockResolvedValueOnce(page([41, 42], false));
+      await mountTopic(root, topic, location);
+      const timeline = container.querySelector('.v3-timeline');
+      Object.defineProperties(timeline, {
+        scrollHeight: { configurable: true, value: 500 },
+        clientHeight: { configurable: true, value: 500 },
+      });
+      await act(async () => { initial.resolve(page([40])); await flushPromises(); });
+      expect(ids()).toEqual([40, 41]);
+      expect(api.getMessages.mock.calls.map(call => call[5]?.aroundId)).toEqual([40, 40, 41]);
+      const more = [...timeline.querySelectorAll('button')].find(button => button.textContent === '继续加载');
+      await act(async () => more.click());
+      expect(ids()).toEqual([40, 41, 42]);
+      expect(latest()).toBeNull();
+    });
+
+    it('allows retry after a network failure without skipping rows or losing a live reply', async () => {
+      const next = deferred();
+      api.getMessages.mockResolvedValueOnce(page([40, 41]))
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockReturnValueOnce(next.promise);
+      await mountTopic(root, topic, location);
+      const timeline = container.querySelector('.v3-timeline');
+      Object.defineProperties(timeline, {
+        scrollHeight: { configurable: true, value: 1500 },
+        clientHeight: { configurable: true, value: 500 },
+      });
+      await scroll(timeline, 1000);
+      expect(ids()).toEqual([40, 41]);
+      const more = [...timeline.querySelectorAll('button')].find(button => button.textContent === '继续加载');
+      await act(async () => more.click());
+      expect(api.getMessages.mock.calls.map(call => call[5]?.aroundId)).toEqual([40, 41, 41]);
+      await act(async () => wsHandler({ data: { topic, from: 'usr2', seq_id: 44, content: '实时回复' } }));
+      await act(async () => { next.resolve(page([41, 42, 43], false)); await flushPromises(); });
+      expect(ids()).toEqual([40, 41, 42, 43, 44]);
+      expect(latest()).toBeNull();
+    });
+
+    it.each(['switch', 'latest'])('discards a delayed next page after a %s navigation', async destination => {
+      const next = deferred();
+      api.getMessages.mockResolvedValueOnce(page([40, 41]))
+        .mockReturnValueOnce(next.promise)
+        .mockResolvedValueOnce(page([80], false));
+      await mountTopic(root, topic, location);
+      const timeline = container.querySelector('.v3-timeline');
+      Object.defineProperties(timeline, {
+        scrollHeight: { configurable: true, value: 1500 },
+        clientHeight: { configurable: true, value: 500 },
+      });
+      await scroll(timeline, 1000);
+      const request = api.getMessages.mock.calls.at(-1)[5];
+      expect(request.aroundId).toBe(41);
+      if (destination === 'switch') await mountTopic(root, 'p2p_1_3');
+      else await act(async () => latest().click());
+      expect(request.signal.aborted).toBe(true);
+      await act(async () => { next.resolve(page([41, 42], false)); await flushPromises(); });
+      expect(ids()).toEqual([80]);
+      expect(latest()).toBeNull();
+    });
+  });
+
   it('retries the same workbench message after a transient history failure', async () => {
     api.getMessages.mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }))
       .mockResolvedValueOnce({ messages: [{ id: 42, seq_id: 42, topic_id: 'p2p_1_2', from_uid: 2,
@@ -1696,20 +1826,20 @@ describe('MessagesView composer draft isolation', () => {
     expect(openConversationShareImageForManualSave).toHaveBeenCalledWith('data:image/png;base64,catsco-share');
   });
 
-  it('inserts the highlighted prompt instead of submitting a matching built-in command', async () => {
+  it('keeps /clear selected and leaves legacy saved prompts untouched', async () => {
     const key = 'catsco.saved-prompts.v1.' + user.uid;
-    localStorage.setItem(key, JSON.stringify([{ id: 'mine', label: 'clear 素材', text: '先列出可清理的素材' }]));
-    try {
-      await mountTopic(root, 'p2p_1_2');
-      const textarea = container.querySelector('textarea.v3-composer-input');
-      await act(async () => typeDraft(textarea, '/clear'));
-      expect(container.querySelector('[role="option"][aria-selected="true"]').textContent).toContain('clear 素材');
-      await act(async () => Simulate.keyDown(textarea, { key: 'Enter' }));
-      expect(textarea.value).toBe('先列出可清理的素材');
-      expect(api.sendMessage).not.toHaveBeenCalled();
-    } finally {
-      localStorage.removeItem(key);
-    }
+    const saved = JSON.stringify([{ id: 'mine', label: 'clear 素材', text: '先列出可清理的素材' }]);
+    localStorage.setItem(key, saved);
+
+    await mountTopic(root, 'p2p_1_2');
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(textarea, '/clear'));
+
+    const palette = container.querySelector('[role="listbox"][aria-label="可用命令"]');
+    expect(palette.querySelector('[aria-selected="true"]').textContent).toContain('/clear');
+    expect(palette.textContent).not.toContain('clear 素材');
+    expect(localStorage.getItem(key)).toBe(saved);
+    expect(api.sendMessage).not.toHaveBeenCalled();
   });
 
   it('preserves unsent drafts per topic when switching topics', async () => {
@@ -1820,7 +1950,7 @@ describe('MessagesView composer draft isolation', () => {
 
     const image = new File(['draft image'], 'draft.png', { type: 'image/png' });
     await mountTopic(root, 'p2p_1_2', { composerDraftStore });
-    const imageInput = container.querySelector('input[accept*="image/jpeg"]');
+    const imageInput = container.querySelector('input[type="file"]');
     await act(async () => {
       Simulate.change(imageInput, {
         target: {
@@ -1973,19 +2103,10 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('does not clear a newer draft written before an old send reaches its clear step', async () => {
-    const inputDrafts = new Map();
-    const composerDraftStore = {
-      inputDrafts,
-      structuredMentionDrafts: new Map(),
-      attachmentDrafts: new Map(),
-      persist: vi.fn(),
-    };
+    const composerDraftStore = draftWithPhoneUpload('send-delay');
+    const { inputDrafts } = composerDraftStore;
     let resolveSend;
     let resolvePoll;
-    api.createMobileUploadSession.mockResolvedValueOnce({
-      session_id: 'send-delay',
-      upload_url: '/mobile-upload/send-delay',
-    });
     api.getMobileUploadSession.mockReturnValueOnce(new Promise((resolve) => {
       resolvePoll = resolve;
     }));
@@ -1998,7 +2119,6 @@ describe('MessagesView composer draft isolation', () => {
       typeDraft(container.querySelector('textarea.v3-composer-input'), '旧消息');
       await Promise.resolve();
     });
-    await openPhoneUploadFromComposer(container);
     await act(async () => {
       Simulate.click(container.querySelector('button[aria-label="发送"]'));
       await Promise.resolve();
@@ -2028,19 +2148,9 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('includes a phone upload that resolves while Send is waiting for the final poll', async () => {
-    const attachmentDrafts = new Map();
-    const composerDraftStore = {
-      inputDrafts: new Map(),
-      structuredMentionDrafts: new Map(),
-      attachmentDrafts,
-      phoneUploadSessions: new Map(),
-      persist: vi.fn(),
-    };
+    const composerDraftStore = draftWithPhoneUpload('send-file');
+    const { attachmentDrafts } = composerDraftStore;
     const pendingPoll = deferred();
-    api.createMobileUploadSession.mockResolvedValueOnce({
-      session_id: 'send-file',
-      upload_url: '/mobile-upload/send-file',
-    });
     api.getMobileUploadSession.mockReturnValueOnce(pendingPoll.promise);
 
     await mountTopic(root, 'p2p_1_2', { composerDraftStore });
@@ -2048,7 +2158,6 @@ describe('MessagesView composer draft isolation', () => {
       typeDraft(container.querySelector('textarea.v3-composer-input'), '请把手机文件一起发送');
       await Promise.resolve();
     });
-    await openPhoneUploadFromComposer(container);
     await vi.waitFor(() => expect(api.getMobileUploadSession).toHaveBeenCalledTimes(1));
 
     await act(async () => {
@@ -2119,15 +2228,7 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('resumes a persisted phone upload session after the composer remounts', async () => {
-    const attachmentDrafts = new Map();
-    const phoneUploadSessions = new Map();
-    const composerDraftStore = {
-      inputDrafts: new Map(),
-      structuredMentionDrafts: new Map(),
-      attachmentDrafts,
-      phoneUploadSessions,
-      persist: vi.fn(),
-    };
+    const composerDraftStore = createComposerDraftStore('resume-upload');
     api.createMobileUploadSession.mockResolvedValueOnce({
       session_id: 'resume-file',
       upload_url: '/mobile-upload/resume-file',
@@ -2135,9 +2236,7 @@ describe('MessagesView composer draft isolation', () => {
 
     await mountTopic(root, 'p2p_1_2', { composerDraftStore });
     await openPhoneUploadFromComposer(container);
-    await vi.waitFor(() => expect(phoneUploadSessions.get('p2p_1_2')).toMatchObject({
-      session_id: 'resume-file',
-    }));
+    expect(api.getMobileUploadSession).toHaveBeenCalledWith('resume-file');
 
     await act(async () => root.unmount());
     root = createRoot(container);
@@ -2151,8 +2250,12 @@ describe('MessagesView composer draft isolation', () => {
         type: 'file',
       }],
     });
-    await mountTopic(root, 'p2p_1_2', { composerDraftStore });
+    const restoredStore = createComposerDraftStore('resume-upload');
+    const { attachmentDrafts } = restoredStore;
+    await mountTopic(root, 'p2p_1_2', { composerDraftStore: restoredStore });
     await vi.waitFor(() => expect(attachmentDrafts.get('p2p_1_2')).toHaveLength(1));
+    expect(api.getMobileUploadSession).toHaveBeenNthCalledWith(2, 'resume-file');
+    expect(api.createMobileUploadSession).toHaveBeenCalledTimes(1);
 
     expect(attachmentDrafts.get('p2p_1_2')[0].content.payload.file_key)
       .toBe('resume-file.txt');
@@ -2902,14 +3005,13 @@ describe('MessagesView composer draft isolation', () => {
     expect(listPendingVersions(topic, localStorage, user.uid)).toHaveLength(1);
   });
 
-  it('allows a text send after closing an empty QR session whose poll fails', async () => {
-    await mountTopic(root, 'p2p_1_2');
-    await openPhoneUploadFromComposer(container);
-    await act(async () => Simulate.click(container.querySelector('[aria-label="关闭手机上传"]')));
+  it('allows a text send when the final poll of an empty restored phone session fails', async () => {
+    await mountTopic(root, 'p2p_1_2', { composerDraftStore: draftWithPhoneUpload() });
     api.getMobileUploadSession.mockRejectedValueOnce(new Error('503'));
     const input = container.querySelector('textarea.v3-composer-input');
     await act(async () => typeDraft(input, '纯文字'));
     await act(async () => { Simulate.keyDown(input, { key: 'Enter' }); await flushPromises(); });
+    expect(api.getMobileUploadSession).toHaveBeenNthCalledWith(2, 'abc123');
     expect(api.sendMessage.mock.calls[0][1].content).toBe('纯文字');
   });
 
@@ -5595,14 +5697,10 @@ describe('MessagesView composer draft isolation', () => {
   });
 
   it('uses ordinary send to retrieve phone uploads that arrive just before sending during an active task', async () => {
-    await mountTopic(root, 'p2p_1_2');
+    await mountTopic(root, 'p2p_1_2', { composerDraftStore: draftWithPhoneUpload() });
     await publishTaskStatus('p2p_1_2', 2);
-    await openPhoneUploadFromComposer(container);
     const textarea = container.querySelector('textarea.v3-composer-input');
-    await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="关闭手机上传"]'));
-      typeDraft(textarea, '处理手机上传的文件');
-    });
+    await act(async () => typeDraft(textarea, '处理手机上传的文件'));
     api.getMobileUploadSession.mockResolvedValueOnce({ session_id: 'abc123', files: [{
       file_key: 'late.jpg', url: '/uploads/images/late.jpg', name: 'late.jpg', size: 1024,
       type: 'image', mime_type: 'image/jpeg',
@@ -6318,7 +6416,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(api.sendMessage).toHaveBeenCalledWith('grp_80', expect.objectContaining({ content: '@Wanyu 请处理', client_msg_id: expect.any(String) }), undefined);
   });
 
-  it('opens the bot picker from the toolbar and inserts at the cursor', async () => {
+  it('opens the bot picker from the group attachment menu and inserts at the cursor', async () => {
     api.getGroupInfo.mockResolvedValueOnce({
       group: { id: 80, name: 'Agent Room' },
       members: [
@@ -6338,7 +6436,14 @@ describe('MessagesView composer draft isolation', () => {
     });
     await act(async () => {
       textarea.setSelectionRange(1, 1);
-      Simulate.click(container.querySelector('button[aria-label="@机器人"]'));
+      Simulate.click(container.querySelector('button[aria-label="添加文件或图片"]'));
+    });
+    const actions = [...container.querySelectorAll('.v3-attachment-menu.is-open button')];
+    expect(actions.map(button => button.textContent)).toEqual([
+      '上传文件或图片', '从工作台选择', '手机扫码上传', '@提及机器人',
+    ]);
+    await act(async () => {
+      Simulate.click(container.querySelector('.v3-attachment-menu.is-open button[aria-label="@机器人"]'));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
@@ -7322,7 +7427,11 @@ describe('MessagesView composer draft isolation', () => {
     api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
     api.listArtifactApps.mockResolvedValue({ apps: [promoGatewayApp] });
     api.requestArtifactLaunch.mockResolvedValue({ launch_url: `${origin}/_launch/sidebar`, open_binding: binding });
-    await mountTopic(root, topic, { cloudArtifactsRequest: { agentUid: 440, requestId: 1, initialTab: 'gateway' } });
+    const composerDraftStore = createComposerDraftStore();
+    await mountTopic(root, topic, {
+      composerDraftStore,
+      cloudArtifactsRequest: { agentUid: 440, requestId: 1, initialTab: 'gateway' },
+    });
     await act(async () => { await flushPromises(); });
     await act(async () => {
       Simulate.click(container.querySelector('.cloud-artifact-main'));
@@ -7336,12 +7445,8 @@ describe('MessagesView composer draft isolation', () => {
       type: 'text', content: 'First send', metadata: { artifact_sidebar_open_ref: openRef },
       client_msg_id: expect.any(String),
     }, undefined);
-    const pendingPoll = deferred();
-    api.createMobileUploadSession.mockResolvedValueOnce({ session_id: 'send-file', upload_url: '/mobile-upload/send-file' });
-    api.getMobileUploadSession.mockReturnValueOnce(pendingPoll.promise);
     await act(async () => { typeDraft(container.querySelector('textarea.v3-composer-input'), 'Second send'); });
-    await openPhoneUploadFromComposer(container);
-    await vi.waitFor(() => expect(api.getMobileUploadSession).toHaveBeenCalledTimes(1));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore, topic);
     await act(async () => { Simulate.click(container.querySelector('button[aria-label="发送"]')); });
     expect(api.sendMessage).toHaveBeenCalledTimes(1);
     await act(async () => {
@@ -7351,7 +7456,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(activeGatewayFrame(container)).toBeFalsy();
     expect(api.revokeArtifactOpenBinding).toHaveBeenCalledWith(openRef);
     await act(async () => {
-      pendingPoll.resolve({ session_id: 'send-file', files: [] });
+      resolvePoll({ session_id: 'abc123', files: [] });
       await flushPromises();
     });
     expect(api.createArtifactContextSnapshot).not.toHaveBeenCalled();
@@ -9223,7 +9328,7 @@ describe('MessagesView composer draft isolation', () => {
   it('shows an inline error when an unsupported image is selected', async () => {
     await mountTopic(root, 'p2p_1_2');
 
-    const input = container.querySelector('input[accept*="image/jpeg"]');
+    const input = container.querySelector('input[type="file"]');
     const invalidImage = new File(['<svg></svg>'], 'vector.svg', { type: 'image/svg+xml' });
 
     await act(async () => {
@@ -9252,7 +9357,7 @@ describe('MessagesView composer draft isolation', () => {
 
     await mountTopic(root, 'p2p_1_2');
 
-    const input = container.querySelector('input[accept*="image/jpeg"]');
+    const input = container.querySelector('input[type="file"]');
     const image = new File(['hello'], 'cat.jpg', { type: 'image/jpeg' });
 
     await act(async () => {
@@ -9336,7 +9441,7 @@ describe('MessagesView composer draft isolation', () => {
 
     await mountTopic(root, 'p2p_1_2');
 
-    const input = container.querySelector('input[accept*="image/jpeg"]');
+    const input = container.querySelector('input[type="file"]');
     const firstImage = new File(['first'], 'cat.jpg', { type: 'image/jpeg' });
     const secondImage = new File(['second'], 'dog.jpg', { type: 'image/jpeg' });
 
@@ -9364,14 +9469,66 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('.v3-composer-attachment-chip')).toBeNull();
   });
 
+  it('opens a single unrestricted multi-file picker from the simplified attachment menu', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    const toggle = container.querySelector('button[aria-label="添加文件或图片"]');
+    await act(async () => Simulate.click(toggle));
+
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const actions = [...container.querySelectorAll('.v3-attachment-menu.is-open button')];
+    expect(actions.map(button => button.textContent)).toEqual(['上传文件或图片', '从工作台选择', '手机扫码上传']);
+    const inputs = container.querySelectorAll('input[type="file"]');
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].multiple).toBe(true);
+    expect(inputs[0].hasAttribute('accept')).toBe(false);
+    const openPicker = vi.spyOn(inputs[0], 'click');
+
+    await act(async () => Simulate.click(actions[0]));
+
+    expect(openPicker).toHaveBeenCalledTimes(1);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(api.createMobileUploadSession).not.toHaveBeenCalled();
+    expect(api.getMobileUploadSession).not.toHaveBeenCalled();
+  });
+
+  it('uploads and sends mixed files and images using MIME type and extension fallback', async () => {
+    const pdf = new File(['report'], 'report.pdf', { type: 'application/pdf' });
+    const screenshot = new File(['screen'], 'screenshot', { type: 'image/png' });
+    const photo = new File(['photo'], 'photo.JPG');
+    const files = [pdf, screenshot, photo];
+    for (const file of files) {
+      api.uploadFile.mockResolvedValueOnce({
+        name: file.name, file_key: file.name, size: file.size, mime_type: file.type,
+        url: `/uploads/${file === pdf ? 'files' : 'images'}/${file.name}`,
+      });
+    }
+    await mountTopic(root, 'p2p_1_2');
+    await act(async () => {
+      Simulate.change(container.querySelector('input[type="file"]'), { target: { files } });
+      await flushPromises();
+    });
+
+    expect(api.uploadFile.mock.calls).toEqual([[pdf, 'file'], [screenshot, 'image'], [photo, 'image']]);
+    expect(container.querySelectorAll('.v3-composer-attachment-chip')).toHaveLength(3);
+    await act(async () => {
+      Simulate.click(container.querySelector('button[aria-label="发送"]'));
+      await flushPromises();
+    });
+    const { content_blocks } = api.sendMessage.mock.calls[0][1];
+    expect(content_blocks.map(block => [block.type, block.payload.file_key])).toEqual([
+      ['file', 'report.pdf'], ['image', 'screenshot'], ['image', 'photo.JPG'],
+    ]);
+  });
+
   it('opens a phone upload QR dialog from the composer', async () => {
     await mountTopic(root, 'p2p_1_2');
 
     const phoneUploadButton = await openPhoneUploadFromComposer(container);
     expect(phoneUploadButton.getAttribute('data-tooltip')).toBe('手机扫码上传');
-
-    expect(container.textContent).toContain('手机扫码上传');
-    expect(container.textContent).toContain('/mobile-upload/');
+    expect(api.createMobileUploadSession).toHaveBeenCalledWith('p2p_1_2');
+    expect(api.getMobileUploadSession).toHaveBeenCalledWith('abc123');
+    expect(container.querySelector('.v3-phone-upload-link').textContent)
+      .toBe(`${window.location.origin}/mobile-upload/abc123`);
   });
 
   it('closes the phone upload dialog with Escape or a backdrop press', async () => {
@@ -9386,6 +9543,7 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('.v3-phone-upload-backdrop')).toBeNull();
 
     await openPhoneUploadFromComposer(container);
+    expect(api.createMobileUploadSession).toHaveBeenCalledTimes(1);
     const backdrop = container.querySelector('.v3-phone-upload-backdrop');
     expect(backdrop).not.toBeNull();
     await act(async () => {
@@ -9405,8 +9563,8 @@ describe('MessagesView composer draft isolation', () => {
     await mountTopic(root, 'p2p_1_2');
     await openPhoneUploadFromComposer(container);
 
-    expect(container.textContent).toContain('https://app.example.test/mobile-upload/lan123');
-    expect(container.textContent).not.toContain('localhost:6061https://app.example.test');
+    expect(container.querySelector('.v3-phone-upload-link').textContent)
+      .toBe('https://app.example.test/mobile-upload/lan123');
   });
 
   it('keeps syncing phone uploads after the QR dialog is closed', async () => {
@@ -9443,6 +9601,7 @@ describe('MessagesView composer draft isolation', () => {
 
     await mountTopic(root, 'p2p_1_2');
     await openPhoneUploadFromComposer(container);
+    expect(api.getMobileUploadSession).toHaveBeenCalledWith('sync-after-close');
 
     await act(async () => {
       vi.advanceTimersByTime(2000);
@@ -9455,9 +9614,8 @@ describe('MessagesView composer draft isolation', () => {
       .toContain('手机已上传 8 个附件');
     expect(container.querySelector('.v3-composer-attachments')).toBeNull();
 
-    await act(async () => {
-      Simulate.click(container.querySelector('button[aria-label="关闭手机上传"]'));
-    });
+    await act(async () => Simulate.click(container.querySelector('button[aria-label="关闭手机上传"]')));
+    expect(container.querySelector('.v3-phone-upload-backdrop')).toBeNull();
 
     await act(async () => {
       vi.advanceTimersByTime(2000);
@@ -9465,6 +9623,7 @@ describe('MessagesView composer draft isolation', () => {
     });
 
     expect(container.textContent).toContain('手机已上传 9 个附件');
+    expect(container.querySelectorAll('.v3-composer-attachment-chip')).toHaveLength(9);
     vi.useRealTimers();
   });
 
@@ -12686,11 +12845,6 @@ describe('MessagesView gateway annotation flow', () => {
       size: 12,
       mime_type: 'image/jpeg',
     });
-    api.createMobileUploadSession.mockResolvedValue({
-      session_id: 'abc123',
-      upload_url: '/mobile-upload/abc123',
-      api_upload_url: '/api/mobile-upload/sessions/abc123/files',
-    });
     api.getMobileUploadSession.mockResolvedValue({ session_id: 'abc123', files: [] });
     screenshotRequest.mockReset().mockResolvedValue(screenshotPair());
     useRealScreenshotHost.current = false;
@@ -13823,12 +13977,14 @@ describe('MessagesView legacy saved annotation regressions', () => {
   let container;
   let root;
   let wsHandler;
+  let composerDraftStore;
   const APP_ORIGIN = 'https://artifact.catsco.cc';
 
   beforeEach(() => {
     global.IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.clear();
     sessionStorage.clear();
+    composerDraftStore = createComposerDraftStore();
     artifactPreviewChannels.length = 0;
     vi.stubGlobal('BroadcastChannel', MockArtifactPreviewChannel);
     api.getMessages.mockResolvedValue({ messages: [] });
@@ -13873,11 +14029,6 @@ describe('MessagesView legacy saved annotation regressions', () => {
       size: 12,
       mime_type: 'image/jpeg',
     });
-    api.createMobileUploadSession.mockResolvedValue({
-      session_id: 'abc123',
-      upload_url: '/mobile-upload/abc123',
-      api_upload_url: '/api/mobile-upload/sessions/abc123/files',
-    });
     api.getMobileUploadSession.mockResolvedValue({ session_id: 'abc123', files: [] });
     isMobileConversationShareBrowser.mockReturnValue(false);
     wsHandler = null;
@@ -13904,6 +14055,7 @@ describe('MessagesView legacy saved annotation regressions', () => {
 
   async function openGatewayAppInSidebar(topic = 'p2p_1_2') {
     await mountTopic(root, topic, {
+      composerDraftStore,
       cloudArtifactsRequest: {
         requestId: 'req-annotations',
         agentUid: 7,
@@ -14348,8 +14500,6 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('R2 old send preparation cannot snapshot annotations from newly active topic', async () => {
-    let resolvePoll;
-    api.getMobileUploadSession.mockImplementationOnce(() => new Promise((resolve) => { resolvePoll = resolve; }));
     const frame = await openGatewayAppInSidebar('p2p_1_2');
     const page = { path: '/board', revision: 'r1' };
     const connect = await followupReady(frame, page);
@@ -14357,8 +14507,7 @@ describe('MessagesView legacy saved annotation regressions', () => {
     await act(async () => {
       typeDraft(container.querySelector('.v3-composer textarea'), 'topic1-body');
     });
-    await openPhoneUploadFromComposer(container);
-    await vi.waitFor(() => expect(resolvePoll).toBeTypeOf('function'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
     // Send topic A: the send's phone-upload poll is parked unresolved.
     await act(async () => {
       const sendButton = [...container.querySelectorAll('button')]
@@ -14393,7 +14542,7 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('R2 success after skipped preclear retains annotations added while request pending', async () => {
-    let resolveSend; let resolvePoll;
+    let resolveSend;
     api.sendArtifactAnnotations.mockImplementationOnce(() => new Promise((resolve) => { resolveSend = resolve; }));
     const frame = await openGatewayAppInSidebar();
     const page = { path: '/board', revision: 'r1' };
@@ -14402,9 +14551,7 @@ describe('MessagesView legacy saved annotation regressions', () => {
     await act(async () => {
       typeDraft(container.querySelector('.v3-composer textarea'), 'old-body');
     });
-    api.getMobileUploadSession.mockImplementationOnce(() => new Promise((resolve) => { resolvePoll = resolve; }));
-    await openPhoneUploadFromComposer(container);
-    await vi.waitFor(() => expect(resolvePoll).toBeTypeOf('function'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
     await sendMessageAndFlush();
     await act(async () => {
       typeDraft(container.querySelector('.v3-composer textarea'), 'new-body-before-clear');
@@ -14428,7 +14575,7 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('R2 success may not wipe pending annotations if ordinary draft returned to snapshot body', async () => {
-    let resolveSend; let resolvePoll;
+    let resolveSend;
     api.sendArtifactAnnotations.mockImplementationOnce(() => new Promise((resolve) => { resolveSend = resolve; }));
     const frame = await openGatewayAppInSidebar();
     const page = { path: '/board', revision: 'r1' };
@@ -14437,9 +14584,7 @@ describe('MessagesView legacy saved annotation regressions', () => {
     await act(async () => {
       typeDraft(container.querySelector('.v3-composer textarea'), 'original-body');
     });
-    api.getMobileUploadSession.mockImplementationOnce(() => new Promise((resolve) => { resolvePoll = resolve; }));
-    await openPhoneUploadFromComposer(container);
-    await vi.waitFor(() => expect(resolvePoll).toBeTypeOf('function'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
     await sendMessageAndFlush();
     await act(async () => {
       typeDraft(container.querySelector('.v3-composer textarea'), 'new-body');
@@ -14467,15 +14612,12 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('R3 new same-bucket capture during preparation survives successful snapshot send', async () => {
-    let resolvePoll;
     const frame = await openGatewayAppInSidebar();
     const page = {path:'/board', revision:'r1'};
     const connect = await followupReady(frame,page);
     await followupCapture(frame,connect,page,'sent','original-comment');
     await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'original-body'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(resolve=>{resolvePoll=resolve;}));
-    await openPhoneUploadFromComposer(container);
-    await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
     await sendMessageAndFlush();
     await followupCapture(frame,connect,page,'new-preparation','new-preparation-comment');
     await act(async()=>{resolvePoll({session_id:'abc123',files:[]});await Promise.resolve();});
@@ -14543,15 +14685,14 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('R3 existing row edited during skipped preparation survives success',async()=>{
-    let resolvePoll,resolveSend;
+    let resolveSend;
     api.sendArtifactAnnotations.mockImplementationOnce(()=>new Promise(resolve=>{resolveSend=resolve;}));
     const frame=await openGatewayAppInSidebar();const page={path:'/board',revision:'r1'};
     const connect=await followupReady(frame,page);
     await followupCapture(frame,connect,page,'edit','original-comment');
     await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'old-body'));
     await act(async()=>container.querySelector('.v3-gateway-annotation-bar-body').click());
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(resolve=>{resolvePoll=resolve;}));
-    await openPhoneUploadFromComposer(container);await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
     await sendMessageAndFlush();
     await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'new-body'));
     await act(async()=>{resolvePoll({session_id:'abc123',files:[]});await Promise.resolve();});
@@ -14586,11 +14727,10 @@ describe('MessagesView legacy saved annotation regressions', () => {
 
   test('R3 auth changed during preparation blocks old annotation request',async()=>{
     const auth=await import('../auth-session');auth.setToken('r3-old-session');
-    let resolvePoll;const frame=await openGatewayAppInSidebar();const page={path:'/board',revision:'r1'};
+    const frame=await openGatewayAppInSidebar();const page={path:'/board',revision:'r1'};
     const connect=await followupReady(frame,page);await followupCapture(frame,connect,page,'auth','old-session-comment');
     await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'send'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(resolve=>{resolvePoll=resolve;}));
-    await openPhoneUploadFromComposer(container);await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
     await sendMessageAndFlush();
     await act(async()=>{auth.setToken(null);auth.setToken('r3-new-session');resolvePoll({session_id:'abc123',files:[]});await Promise.resolve();});
     await vi.waitFor(()=>expect(container.querySelector('.v3-composer-box')?.getAttribute('aria-busy')).toBe('false'));
@@ -14656,15 +14796,13 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('Reviewer same-content delete recreate during preparation keeps newer version', async () => {
-    let resolvePoll;
     const frame=await openGatewayAppInSidebar(); const page={path:'/board',revision:'r1'};
     const connect=await followupReady(frame,page);
     await followupCapture(frame,connect,page,'aba','same-comment');
     const read=() => JSON.parse(sessionStorage.getItem('catsco_gateway_annotation_drafts:v1:1'))['p2p_1_2|7|saturday-demo'];
     const oldRevision=read()[0].draft_revision;
     await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'send'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(resolve=>{resolvePoll=resolve;}));
-    await openPhoneUploadFromComposer(container); await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
     await sendMessageAndFlush();
     await act(async()=>container.querySelector('.v3-gateway-annotation-bar-clear').click());
     await followupCapture(frame,connect,page,'aba','same-comment');
@@ -14678,11 +14816,9 @@ describe('MessagesView legacy saved annotation regressions', () => {
   test('Reviewer legacy page-certified same-content recreate during preparation protects ABA', async () => {
     const bucket='p2p_1_2|7|saturday-demo'; const page={path:'/board',revision:'r1'};
     sessionStorage.setItem('catsco_gateway_annotation_drafts:v1:1',JSON.stringify({[bucket]:[{id:'legacy-aba',kind:'element',body:'same-comment',target:{element_id:'submit-btn',selector:'button#submit-btn'},page}],[`${bucket}.meta`]:{topic_id:'p2p_1_2',agent_uid:7,app_id:'saturday-demo'}}));
-    let resolvePoll;
     const frame=await openGatewayAppInSidebar();const connect=await followupReady(frame,page);
     await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'send'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(resolve=>{resolvePoll=resolve;}));
-    await openPhoneUploadFromComposer(container);await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
     await sendMessageAndFlush();
     await act(async()=>container.querySelector('.v3-gateway-annotation-bar-clear').click());
     await followupCapture(frame,connect,page,'legacy-aba','same-comment');
@@ -14746,12 +14882,11 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('R4 repeated retry with refused preclear and later successful cleanup preserves unseen same-ID edit',async()=>{
-    let resolvePoll,resolveSend;
+    let resolveSend;
     const {frame,connect,page}=await reviewerQuotaRecovery();
     await act(async()=>container.querySelector('.v3-gateway-annotation-bar-body').click());
     await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'retry'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(r=>{resolvePoll=r;}));
-    await openPhoneUploadFromComposer(container);await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
     api.sendArtifactAnnotations.mockImplementationOnce(()=>new Promise(r=>{resolveSend=r;}));await sendMessageAndFlush();
     await act(async()=>typeDraft(container.querySelector('.v3-gateway-annotation-bar-edit'),'new-preparation-edit'));
     await act(async()=>Simulate.keyDown(container.querySelector('.v3-gateway-annotation-bar-edit'),{key:'Enter'}));
@@ -14808,9 +14943,10 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('R4 prepared snapshot new page guard must not read drift from newly active other topic',async()=>{
-    let resolvePoll;const frame=await openGatewayAppInSidebar();const page={path:'/board',revision:'r1'};const c=await followupReady(frame,page);
+    const frame=await openGatewayAppInSidebar();const page={path:'/board',revision:'r1'};const c=await followupReady(frame,page);
     await followupCapture(frame,c,page,'topic-a','old-topic');await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'body-a'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(r=>{resolvePoll=r;}));await openPhoneUploadFromComposer(container);await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));await sendMessageAndFlush();
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
+    await sendMessageAndFlush();
     await mountTopic(root,'p2p_1_3');const next=await openGatewayAppInSidebar('p2p_1_3');const c2=await followupReady(next,page);await followupCapture(next,c2,page,'topic-b','other-topic');
     await act(async()=>{sdkMessage(next,{type:'catsco.gateway.annotation.page.v1',contract_version:'catsco.gateway-annotation-bridge.v1',session_id:c2.session_id,page:{path:'/new',revision:'r2'}});await flushPromises();});
     await act(async()=>{resolvePoll({session_id:'abc123',files:[]});await flushPromises();});
@@ -14831,9 +14967,10 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('R5 reload same app to new revision during preparation must reject original page snapshot',async()=>{
-    let resolvePoll;const frame=await openGatewayAppInSidebar();const page={path:'/board',revision:'r1'};const c=await followupReady(frame,page);
+    const frame=await openGatewayAppInSidebar();const page={path:'/board',revision:'r1'};const c=await followupReady(frame,page);
     await followupCapture(frame,c,page,'old','old-page-comment');await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'first'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(r=>{resolvePoll=r;}));await openPhoneUploadFromComposer(container);await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));await sendMessageAndFlush();
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
+    await sendMessageAndFlush();
     await followupReady(frame,{path:'/board',revision:'r2'});
     expect(container.textContent).toContain('页面已切换');
     await act(async()=>{resolvePoll({session_id:'abc123',files:[]});await flushPromises();});
@@ -14847,9 +14984,10 @@ describe('MessagesView legacy saved annotation regressions', () => {
   });
 
   test('R5 clear during preparation is not undone by late request failure',async()=>{
-    let resolvePoll,rejectSend;api.sendArtifactAnnotations.mockImplementationOnce(()=>new Promise((_,r)=>{rejectSend=r;}));const frame=await openGatewayAppInSidebar();const page={path:'/board',revision:'r1'};const c=await followupReady(frame,page);
+    let rejectSend;api.sendArtifactAnnotations.mockImplementationOnce(()=>new Promise((_,r)=>{rejectSend=r;}));const frame=await openGatewayAppInSidebar();const page={path:'/board',revision:'r1'};const c=await followupReady(frame,page);
     await followupCapture(frame,c,page,'deleted','deleted-comment');await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'first'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(r=>{resolvePoll=r;}));await openPhoneUploadFromComposer(container);await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));await sendMessageAndFlush();
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
+    await sendMessageAndFlush();
     await act(async()=>container.querySelector('.v3-gateway-annotation-bar-clear').click());expect(sessionStorage.getItem('catsco_gateway_annotation_drafts:v1:1')).toBeNull();
     await act(async()=>{resolvePoll({session_id:'abc123',files:[]});await flushPromises();});await vi.waitFor(()=>expect(rejectSend).toBeTypeOf('function'));
     await act(async()=>{rejectSend(new Error('network'));await flushPromises();});
@@ -14858,12 +14996,14 @@ describe('MessagesView legacy saved annotation regressions', () => {
 
 
   test('R5 same app reload same page during preparation remains sendable control',async()=>{
-    let resolvePoll;const f=await openGatewayAppInSidebar();const p={path:'/board',revision:'r1'};const c=await followupReady(f,p);await followupCapture(f,c,p,'old','same-page');await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'first'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(r=>{resolvePoll=r;}));await openPhoneUploadFromComposer(container);await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));await sendMessageAndFlush();await followupReady(f,p);await act(async()=>{resolvePoll({session_id:'abc123',files:[]});await flushPromises();});expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    const f=await openGatewayAppInSidebar();const p={path:'/board',revision:'r1'};const c=await followupReady(f,p);await followupCapture(f,c,p,'old','same-page');await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'first'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
+    await sendMessageAndFlush();await followupReady(f,p);await act(async()=>{resolvePoll({session_id:'abc123',files:[]});await flushPromises();});expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
   });
   test('R5 live drift on original unchanged binding still blocks preparation control',async()=>{
-    let resolvePoll;const f=await openGatewayAppInSidebar();const p={path:'/board',revision:'r1'};const c=await followupReady(f,p);await followupCapture(f,c,p,'old','same-page');await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'first'));
-    api.getMobileUploadSession.mockImplementationOnce(()=>new Promise(r=>{resolvePoll=r;}));await openPhoneUploadFromComposer(container);await vi.waitFor(()=>expect(resolvePoll).toBeTypeOf('function'));await sendMessageAndFlush();await act(async()=>{sdkMessage(f,{type:'catsco.gateway.annotation.page.v1',contract_version:'catsco.gateway-annotation-bridge.v1',session_id:c.session_id,page:{path:'/new',revision:'r2'}});await flushPromises();});await act(async()=>{resolvePoll({session_id:'abc123',files:[]});await flushPromises();});expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    const f=await openGatewayAppInSidebar();const p={path:'/board',revision:'r1'};const c=await followupReady(f,p);await followupCapture(f,c,p,'old','same-page');await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'first'));
+    const resolvePoll = await deferPhoneUploadPoll(composerDraftStore);
+    await sendMessageAndFlush();await act(async()=>{sdkMessage(f,{type:'catsco.gateway.annotation.page.v1',contract_version:'catsco.gateway-annotation-bridge.v1',session_id:c.session_id,page:{path:'/new',revision:'r2'}});await flushPromises();});await act(async()=>{resolvePoll({session_id:'abc123',files:[]});await flushPromises();});expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
   });
   test('R5 reload after failure restoration correctly catches page mismatch control',async()=>{
     let reject;api.sendArtifactAnnotations.mockImplementationOnce(()=>new Promise((_,r)=>{reject=r;}));const f=await openGatewayAppInSidebar();const p={path:'/board',revision:'r1'};const c=await followupReady(f,p);await followupCapture(f,c,p,'old','old-page');await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'first'));await sendMessageAndFlush();await act(async()=>{reject(new Error('network'));await flushPromises();});await followupReady(f,{path:'/new',revision:'r2'});await act(async()=>typeDraft(container.querySelector('.v3-composer textarea'),'retry'));await sendMessageAndFlush();expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
