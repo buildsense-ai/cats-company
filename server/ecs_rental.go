@@ -361,7 +361,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	case errors.Is(err, store.ErrModelCreditInsufficient):
 		return serviceToolError("compute_credit_insufficient"), nil, nil
 	case errors.Is(err, store.ErrECSJobReleaseBlocked):
-		return jobError(ecsJobReleaseBlockedMessage(err))
+		return serviceToolError(ecsJobReleaseBlockedMessage(err)), nil, nil
 	case errors.Is(err, store.ErrComputeTaskConflict):
 		if args.Action == "release" {
 			return serviceToolError("invalid_compute_rental: release 需要已确认租约，machine_index 必须在机器列表范围内"), nil, nil
@@ -579,22 +579,10 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 			v["observed_egress_bytes"] = m.LastTrafficBytes
 			v["egress_observed_through"] = m.TrafficThrough
 		}
-		if !terminal && m.Delivered {
-			started := m.Cloud.CreatedAt
-			if started.IsZero() {
-				started = m.StartedAt
-			}
-			end := now
-			if !m.ReleasedAt.IsZero() {
-				end = m.ReleasedAt
-			}
-			if !started.IsZero() {
-				seconds := int64(max(time.Duration(0), end.Sub(started)) / time.Second)
-				compute := estimatedRentalUnits(seconds, m.Price.HourlyUnits, 3600)
+		if !terminal {
+			if compute, egress, total, ok := m.quotedUsage(now); ok {
 				v["estimated_compute_units"] = compute
 				if trafficObserved {
-					egress := estimatedRentalUnits(m.LastTrafficBytes, m.Price.TrafficUnitsPerGB, 1_000_000_000)
-					total := min(m.MaxUnits, compute+egress)
 					v["estimated_egress_units"], v["estimated_units"] = egress, total
 					estimatedUnits += total
 					estimates++

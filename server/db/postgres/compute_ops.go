@@ -51,8 +51,9 @@ CROSS JOIN LATERAL (
  AND (request_id='ecs-rental:'||r.id OR request_id ~ '^ecs-rental:[A-Za-z0-9_-]+:extend:[0-9]+:[0-9]+$')
 ) l(reserved,charged,released,expired)
 CROSS JOIN LATERAL (
- SELECT count(*),count(*) FILTER (WHERE created_at <= $3::timestamptz-interval '15 minutes')
- FROM ecs_rental_receipts WHERE rental_id=r.id AND delivered_at IS NULL
+ SELECT count(*),count(*) FILTER (WHERE o.created_at <= $3::timestamptz-interval '15 minutes')
+ FROM ecs_rental_receipts o CROSS JOIN (SELECT $3::timestamptz AS as_of) sweep ` + ecsReceiptValidity + `
+ WHERE o.rental_id=r.id AND o.delivered_at IS NULL AND o.suppressed_at IS NULL AND NOT validity.expired
 ) p(pending,stale)
 WHERE r.confirmed_at <= $3 AND ((r.confirmed_at >= $1 AND r.confirmed_at < $2) OR r.next_at IS NOT NULL) `
 

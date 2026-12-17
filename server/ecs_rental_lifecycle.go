@@ -487,7 +487,7 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 			// is deleted, so waiting for them would hold the customer's credits
 			// for days. Charge the quoted price for the delivered time instead and
 			// mark the source so the cloud bill can be reconciled later.
-			m.ChargedUnits, m.Billed, m.State = min(m.estimatedSettlementUnits(), m.MaxUnits), true, "done"
+			m.ChargedUnits, m.Billed, m.State = m.estimatedSettlementUnits(), true, "done"
 			m.BillSource = ecsBillSourceQuote
 		}
 		m.ReviewSince, m.ReviewReason, m.Problem = time.Time{}, "", ""
@@ -495,25 +495,36 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 	return recovery
 }
 
-// estimatedSettlementUnits charges the quoted hourly price for the delivered
-// time, plus any observed egress. The provider publishes on-demand bills days
-// after deletion, so a missing bill must not keep the customer's credits held.
 func (m *ecsRentalMachine) estimatedSettlementUnits() int64 {
-	if m.Price.HourlyUnits <= 0 {
-		return 0
-	}
+	_, _, total, _ := m.quotedUsage(time.Time{})
+	return total
+}
+
+// quotedUsage bounds delivered compute independently of disk and EIP cleanup.
+// A live estimate also stops at asOf; settlement uses only recorded endpoints.
+func (m *ecsRentalMachine) quotedUsage(asOf time.Time) (compute, egress, total int64, ok bool) {
 	from := m.ReadyAt
 	if from.IsZero() {
 		from = m.StartedAt
 	}
-	if m.ReleasedAt.Before(from) {
-		return 0
+	if !m.Delivered || from.IsZero() || m.Price.HourlyUnits <= 0 {
+		return 0, 0, 0, false
 	}
-	units := estimatedRentalUnits(int64(m.ReleasedAt.Sub(from)/time.Second), m.Price.HourlyUnits, 3600)
+	end := asOf
+	for _, stop := range []time.Time{m.Cloud.GoneAt, m.HardDeadline, m.ReleasedAt} {
+		if !stop.Before(from) && (end.IsZero() || stop.Before(end)) {
+			end = stop
+		}
+	}
+	if end.Before(from) {
+		return 0, 0, 0, false
+	}
+	seconds := int64(end.Sub(from) / time.Second)
+	compute = min(m.MaxUnits, estimatedRentalUnits(seconds, m.Price.HourlyUnits, 3600))
 	if bytes := m.billableTrafficBytes(); bytes > 0 && m.Price.TrafficUnitsPerGB > 0 {
-		units = min(units+estimatedRentalUnits(bytes, m.Price.TrafficUnitsPerGB, 1_000_000_000), maxComputeJSONInteger)
+		egress = estimatedRentalUnits(bytes, m.Price.TrafficUnitsPerGB, 1_000_000_000)
 	}
-	return units
+	return compute, egress, min(m.MaxUnits, maxComputeJSONInteger, compute+egress), true
 }
 
 func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m *ecsRentalMachine, now time.Time, firstAttempt bool) {
