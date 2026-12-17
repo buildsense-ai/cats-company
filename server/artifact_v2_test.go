@@ -1,0 +1,960 @@
+package server
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/openchat/openchat/server/store"
+	"github.com/openchat/openchat/server/store/types"
+)
+
+type artifactV2TestStore struct {
+	store.Store
+	mu           sync.Mutex
+	users        map[int64]*types.User
+	friends      map[[2]int64]bool
+	botOwners    map[int64]int64
+	groups       map[int64]*types.Group
+	groupMembers map[int64][]*types.GroupMember
+	groupMuted   map[[2]int64]bool
+	topics       map[string]bool
+	messages     []*types.Message
+	clientMsgIDs map[string]int64
+	nextMsgID    int64
+}
+
+func newArtifactV2TestStore() *artifactV2TestStore {
+	return &artifactV2TestStore{
+		users: map[int64]*types.User{
+			7:  {ID: 7, Username: "alice", DisplayName: "Alice", AccountType: types.AccountHuman, State: 0},
+			8:  {ID: 8, Username: "bob", DisplayName: "Bob", AccountType: types.AccountHuman, State: 0},
+			9:  {ID: 9, Username: "xiaoba", DisplayName: "XiaoBa", AccountType: types.AccountBot, State: 0},
+			10: {ID: 10, Username: "charlie", DisplayName: "", AccountType: types.AccountHuman, State: 0},
+			11: {ID: 11, Username: "disabled_user", DisplayName: "Disabled", AccountType: types.AccountHuman, State: 1},
+			12: {ID: 12, Username: "bob_bot", DisplayName: "BobBot", AccountType: types.AccountBot, State: 0},
+		},
+		friends: map[[2]int64]bool{
+			{7, 8}: true,
+			{8, 7}: true,
+		},
+		botOwners: map[int64]int64{
+			9:  7,
+			12: 8,
+		},
+		groups: map[int64]*types.Group{
+			50: {ID: 50, Name: "Alice XiaoBa Group", OwnerID: 7, AgentIDs: []int64{9}},
+			51: {ID: 51, Name: "Bob Private Group", OwnerID: 8, AgentIDs: []int64{12}},
+		},
+		groupMembers: map[int64][]*types.GroupMember{
+			50: {{UserID: 7, Role: "owner"}, {UserID: 9, Role: "member", IsBot: true}},
+			51: {{UserID: 8, Role: "owner"}, {UserID: 12, Role: "member", IsBot: true}},
+		},
+		groupMuted:   map[[2]int64]bool{},
+		topics:       map[string]bool{},
+		clientMsgIDs: map[string]int64{},
+		nextMsgID:    100,
+	}
+}
+
+func (s *artifactV2TestStore) GetUser(id int64) (*types.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u, ok := s.users[id]; ok {
+		cp := *u
+		return &cp, nil
+	}
+	return nil, nil
+}
+
+func (s *artifactV2TestStore) AreFriends(uid1, uid2 int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.friends[[2]int64{uid1, uid2}], nil
+}
+
+func (s *artifactV2TestStore) GetFriends(uid int64) ([]*types.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*types.User
+	for pair, ok := range s.friends {
+		if !ok || pair[0] != uid {
+			continue
+		}
+		if u, exists := s.users[pair[1]]; exists {
+			cp := *u
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (s *artifactV2TestStore) GetBotOwner(botUID int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.botOwners[botUID], nil
+}
+
+func (s *artifactV2TestStore) ListBotsByOwner(ownerUID int64) ([]map[string]interface{}, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []map[string]interface{}
+	for botID, owner := range s.botOwners {
+		if owner != ownerUID {
+			continue
+		}
+		if u, ok := s.users[botID]; ok {
+			out = append(out, map[string]interface{}{
+				"id":           u.ID,
+				"username":     u.Username,
+				"display_name": u.DisplayName,
+			})
+		}
+	}
+	return out, nil
+}
+
+func (s *artifactV2TestStore) GetUserGroups(uid int64) ([]*types.Group, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*types.Group
+	for gid, members := range s.groupMembers {
+		for _, m := range members {
+			if m.UserID == uid {
+				if g, ok := s.groups[gid]; ok {
+					cp := *g
+					out = append(out, &cp)
+				}
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *artifactV2TestStore) GetGroup(id int64) (*types.Group, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g, ok := s.groups[id]; ok {
+		cp := *g
+		return &cp, nil
+	}
+	return nil, nil
+}
+
+func (s *artifactV2TestStore) IsGroupMember(groupID, uid int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.groupMembers[groupID] {
+		if m.UserID == uid {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *artifactV2TestStore) GetGroupMembers(groupID int64) ([]*types.GroupMember, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*types.GroupMember(nil), s.groupMembers[groupID]...), nil
+}
+
+func (s *artifactV2TestStore) IsMemberMuted(groupID, uid int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.groupMuted[[2]int64{groupID, uid}], nil
+}
+
+func (s *artifactV2TestStore) GetLatestMessagesForTopics(_ []string) (map[string]*types.Message, error) {
+	return map[string]*types.Message{}, nil
+}
+
+func (s *artifactV2TestStore) CreateTopic(id, _ string, _ int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.topics[id] = true
+	return nil
+}
+
+func (s *artifactV2TestStore) SaveMessage(topicID string, fromUID int64, content string, msgType string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextMsgID++
+	msg := &types.Message{
+		ID:        s.nextMsgID,
+		TopicID:   topicID,
+		FromUID:   fromUID,
+		Content:   content,
+		MsgType:   msgType,
+		CreatedAt: time.Now().UTC(),
+	}
+	s.messages = append(s.messages, msg)
+	return msg.ID, nil
+}
+
+func (s *artifactV2TestStore) SaveMessageIdempotent(topicID string, fromUID int64, content string, _ []types.ContentBlock, _, _, msgType string, _ int64, clientMsgID string) (int64, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if clientMsgID != "" {
+		key := topicID + ":" + clientMsgID
+		if existingID, ok := s.clientMsgIDs[key]; ok {
+			return existingID, true, nil
+		}
+	}
+	s.nextMsgID++
+	msg := &types.Message{
+		ID:        s.nextMsgID,
+		TopicID:   topicID,
+		FromUID:   fromUID,
+		Content:   content,
+		MsgType:   msgType,
+		CreatedAt: time.Now().UTC(),
+	}
+	s.messages = append(s.messages, msg)
+	if clientMsgID != "" {
+		s.clientMsgIDs[topicID+":"+clientMsgID] = msg.ID
+	}
+	return msg.ID, false, nil
+}
+
+func (s *artifactV2TestStore) CheckBotAccess(botUID, userUID int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.botOwners[botUID] == userUID, nil
+}
+
+func (s *artifactV2TestStore) IsChannelManagedGroup(_ int64) (bool, error) {
+	return false, nil
+}
+
+func TestArtifactV2DisabledWhenURLUnset(t *testing.T) {
+	t.Setenv("CATSCO_ARTIFACT_V2_URL", "")
+	t.Setenv("CATSCO_ARTIFACT_V2_INTERNAL_SECRET", "internal-secret")
+	t.Setenv("CATSCO_ARTIFACT_V2_HANDOFF_SECRET", "handoff-secret")
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	h := NewArtifactV2HandlerFromEnv(db, hub, NewConversationHandler(db, hub))
+	if h.Enabled() {
+		t.Fatal("adapter must remain disabled when CATSCO_ARTIFACT_V2_URL is unset")
+	}
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/internal/auth/verify"},
+		{http.MethodGet, "/internal/auth/verify"},
+		{http.MethodGet, "/auth/artifact-handoff?redirect=https://demo.app.catsco.fun/"},
+		{http.MethodGet, "/oauth/artifact-grant?artifact_id=art_1"},
+		{http.MethodPost, "/oauth/artifact-grant"},
+		{http.MethodPost, "/v1/external/sessions/p2p_7_9/messages"},
+		{http.MethodPost, "/v1/external/sessions/inject"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want 404 when disabled", tc.method, tc.path, rec.Code)
+		}
+	}
+}
+
+func TestArtifactV2InternalAuthVerify(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-test-jwt-secret")
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	const internalSecret = "v2-internal-shared-secret"
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:        "https://artifacts.catsco.cc",
+		AppDomain:      "app.catsco.fun",
+		HandoffSecret:  "v2-handoff-secret",
+		InternalSecret: internalSecret,
+	}, db, hub, NewConversationHandler(db, hub))
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	bobJWT, err := GenerateToken(8, "bob", "bob@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	disabledJWT, err := GenerateToken(11, "disabled_user", "disabled@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	aliceCookie := signedIdentityValue(7, time.Now().Add(time.Hour), "alice")
+	charlieLegacyCookie := legacySignedIdentityValue(10, time.Now().Add(time.Hour))
+
+	// 1. Missing or wrong shared secret -> 403
+	for name, secret := range map[string]string{
+		"missing secret": "",
+		"wrong secret":   "wrong-secret",
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/internal/auth/verify?friend_of_owner=7", nil)
+		req.Header.Set("Authorization", "Bearer "+bobJWT)
+		if secret != "" {
+			req.Header.Set("X-Artifact-V2-Secret", secret)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s: status = %d, want 403", name, rec.Code)
+		}
+	}
+
+	type verifyResp struct {
+		Authenticated bool   `json:"authenticated"`
+		UserID        string `json:"user_id"`
+		DisplayName   string `json:"display_name"`
+		IsFriend      bool   `json:"is_friend"`
+	}
+	call := func(t *testing.T, req *http.Request) verifyResp {
+		t.Helper()
+		req.Header.Set("X-Artifact-V2-Secret", internalSecret)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s = %d (%s)", req.Method, req.URL.String(), rec.Code, rec.Body.String())
+		}
+		var out verifyResp
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatalf("decode verify response: %v", err)
+		}
+		return out
+	}
+
+	// 2. GET with Bearer JWT + friend_of_owner (exact http_verifier.go wire format)
+	req := httptest.NewRequest(http.MethodGet, "/internal/auth/verify?friend_of_owner=7", nil)
+	req.Header.Set("Authorization", "Bearer "+bobJWT)
+	got := call(t, req)
+	if !got.Authenticated || got.UserID != "8" || got.DisplayName != "Bob" || !got.IsFriend {
+		t.Fatalf("bob JWT friend of alice = %+v", got)
+	}
+
+	// 3. POST with catsco_artifact_id cookie + non-friend check
+	req = httptest.NewRequest(http.MethodPost, "/internal/auth/verify?friend_of_owner=10", nil)
+	req.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	got = call(t, req)
+	if !got.Authenticated || got.UserID != "7" || got.DisplayName != "Alice" || got.IsFriend {
+		t.Fatalf("alice cookie vs charlie = %+v", got)
+	}
+
+	// 4. Legacy cookie resolves DisplayName fallback to Username ("charlie") and self is_friend=true
+	req = httptest.NewRequest(http.MethodPost, "/internal/auth/verify?friend_of_owner=10", nil)
+	req.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: charlieLegacyCookie})
+	got = call(t, req)
+	if !got.Authenticated || got.UserID != "10" || got.DisplayName != "charlie" || !got.IsFriend {
+		t.Fatalf("charlie legacy cookie self = %+v", got)
+	}
+
+	// 5. Friend-only lookup via query params (PAT / app-session caller via http_verifier.go)
+	req = httptest.NewRequest(http.MethodGet, "/internal/auth/verify?user_id=8&friend_of_owner=7", nil)
+	got = call(t, req)
+	if !got.Authenticated || got.UserID != "8" || got.DisplayName != "Bob" || !got.IsFriend {
+		t.Fatalf("PAT friend-only lookup (query) = %+v", got)
+	}
+
+	// 6. Friend-only lookup via POST JSON body
+	req = httptest.NewRequest(http.MethodPost, "/internal/auth/verify", strings.NewReader(`{"user_id":"10","friend_of_owner":"7"}`))
+	req.Header.Set("Content-Type", "application/json")
+	got = call(t, req)
+	if !got.Authenticated || got.UserID != "10" || got.DisplayName != "charlie" || got.IsFriend {
+		t.Fatalf("PAT friend-only lookup (JSON) = %+v", got)
+	}
+
+	// 7. Disabled account or invalid credentials -> authenticated=false
+	req = httptest.NewRequest(http.MethodPost, "/internal/auth/verify", nil)
+	req.Header.Set("Authorization", "Bearer "+disabledJWT)
+	got = call(t, req)
+	if got.Authenticated {
+		t.Fatalf("disabled account must not authenticate: %+v", got)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/internal/auth/verify", nil)
+	req.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: "forged.deadbeef"})
+	got = call(t, req)
+	if got.Authenticated {
+		t.Fatalf("forged cookie must not authenticate: %+v", got)
+	}
+}
+
+func verifyIndependentHandoffCode(t *testing.T, secret, code string) (userID, displayName, slug, nonce string, exp int64) {
+	t.Helper()
+	parts := strings.Split(code, ".")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		t.Fatalf("malformed handoff_code: %q", code)
+	}
+	gotSig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode handoff sig: %v", err)
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("catsco-handoff-v1:"))
+	mac.Write([]byte(parts[0]))
+	wantSig := mac.Sum(nil)
+	if !hmac.Equal(gotSig, wantSig) {
+		t.Fatalf("handoff_code HMAC signature mismatch")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatalf("decode handoff payload: %v", err)
+	}
+	var claims struct {
+		UserID      string `json:"user_id"`
+		DisplayName string `json:"display_name"`
+		Slug        string `json:"slug"`
+		Nonce       string `json:"nonce"`
+		Exp         int64  `json:"exp"`
+	}
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		t.Fatalf("unmarshal handoff claims: %v", err)
+	}
+	return claims.UserID, claims.DisplayName, claims.Slug, claims.Nonce, claims.Exp
+}
+
+func TestArtifactV2Handoff(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-handoff-jwt-secret")
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	const handoffSecret = "shared-handoff-secret-0123456789"
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:       "https://artifacts.catsco.cc",
+		AppDomain:     "app.catsco.fun",
+		HandoffSecret: handoffSecret,
+	}, db, hub, NewConversationHandler(db, hub))
+	h.now = func() time.Time { return fixedNow }
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	aliceCookie := signedIdentityValue(7, time.Now().Add(time.Hour), "alice")
+	bobJWT, err := GenerateToken(8, "bob", "bob@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+
+	// 1. Callback redirect from catsco-artifacts on .cc domain with cookie
+	callbackTarget := "https://todo-app.app.catsco.fun/__catsco_auth?next=%2Ftasks%3Fsort%3Ddue"
+	req := httptest.NewRequest(http.MethodGet, "/auth/artifact-handoff?redirect="+url.QueryEscape(callbackTarget), nil)
+	req.Host = "app.catsco.cc"
+	req.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf(".cc callback handoff = %d (%s), want 302", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", rec.Header().Get("Cache-Control"))
+	}
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse Location: %v", err)
+	}
+	if loc.Scheme != "https" || loc.Host != "todo-app.app.catsco.fun" || loc.Path != "/__catsco_auth" {
+		t.Fatalf("unexpected Location: %s", loc.String())
+	}
+	if gotNext := loc.Query().Get("next"); gotNext != "/tasks?sort=due" {
+		t.Errorf("next = %q, want /tasks?sort=due", gotNext)
+	}
+	uid, name, slug, nonce1, exp := verifyIndependentHandoffCode(t, handoffSecret, loc.Query().Get("code"))
+	if uid != "7" || name != "Alice" || slug != "todo-app" || nonce1 == "" || exp != fixedNow.Add(30*time.Second).Unix() {
+		t.Fatalf("unexpected handoff claims: uid=%q name=%q slug=%q nonce=%q exp=%d", uid, name, slug, nonce1, exp)
+	}
+
+	// 2. Direct app URL on .cn domain with Bearer JWT -> rewrites to /__catsco_auth?code=...&next=...
+	directTarget := "https://todo-app.app.catsco.fun/board?tab=2"
+	req = httptest.NewRequest(http.MethodGet, "/auth/artifact-handoff?redirect="+url.QueryEscape(directTarget), nil)
+	req.Host = "app.catsco.cn"
+	req.Header.Set("Authorization", "Bearer "+bobJWT)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf(".cn direct handoff = %d (%s), want 302", rec.Code, rec.Body.String())
+	}
+	loc2, _ := url.Parse(rec.Header().Get("Location"))
+	if loc2.Host != "todo-app.app.catsco.fun" || loc2.Path != "/__catsco_auth" || loc2.Query().Get("next") != "/board?tab=2" {
+		t.Fatalf("unexpected direct handoff Location: %s", loc2.String())
+	}
+	uid2, name2, slug2, nonce2, _ := verifyIndependentHandoffCode(t, handoffSecret, loc2.Query().Get("code"))
+	if uid2 != "8" || name2 != "Bob" || slug2 != "todo-app" || nonce2 == "" || nonce2 == nonce1 {
+		t.Fatalf("unexpected .cn handoff claims: uid=%q name=%q slug=%q nonce=%q", uid2, name2, slug2, nonce2)
+	}
+
+	// 3. Open-redirect next param inside /__catsco_auth is sanitized away
+	evilNext := "https://todo-app.app.catsco.fun/__catsco_auth?next=https://evil.example/steal"
+	req = httptest.NewRequest(http.MethodGet, "/auth/artifact-handoff?redirect="+url.QueryEscape(evilNext), nil)
+	req.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("sanitized next handoff = %d, want 302", rec.Code)
+	}
+	loc3, _ := url.Parse(rec.Header().Get("Location"))
+	if loc3.Query().Get("next") != "" {
+		t.Errorf("unsafe next must be stripped, got %q", loc3.Query().Get("next"))
+	}
+
+	// 4. Untrusted redirect targets must be rejected with 400
+	badRedirects := []string{
+		"",
+		"https://evil.com/__catsco_auth",
+		"https://todo-app.app.catsco.fun.evil.com/__catsco_auth",
+		"https://app.catsco.fun/__catsco_auth",
+		"https://a.b.app.catsco.fun/__catsco_auth",
+		"https://user:pass@todo-app.app.catsco.fun/__catsco_auth",
+		"http://todo-app.app.catsco.fun/__catsco_auth",
+		"javascript:alert(1)",
+	}
+	for _, bad := range badRedirects {
+		req := httptest.NewRequest(http.MethodGet, "/auth/artifact-handoff?redirect="+url.QueryEscape(bad), nil)
+		req.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("redirect %q = %d, want 400", bad, rec.Code)
+		}
+	}
+
+	// 5. Unauthenticated browser GET redirects to /login?next=...; API GET gets 401
+	browserReq := httptest.NewRequest(http.MethodGet, "/auth/artifact-handoff?redirect="+url.QueryEscape(callbackTarget), nil)
+	browserReq.Header.Set("Accept", "text/html,application/xhtml+xml")
+	browserRec := httptest.NewRecorder()
+	mux.ServeHTTP(browserRec, browserReq)
+	if browserRec.Code != http.StatusFound || !strings.HasPrefix(browserRec.Header().Get("Location"), "/login?next=") {
+		t.Fatalf("unauth browser handoff = %d loc=%q, want 302 to /login?next=...", browserRec.Code, browserRec.Header().Get("Location"))
+	}
+
+	apiReq := httptest.NewRequest(http.MethodGet, "/auth/artifact-handoff?redirect="+url.QueryEscape(callbackTarget), nil)
+	apiReq.Header.Set("Accept", "application/json")
+	apiRec := httptest.NewRecorder()
+	mux.ServeHTTP(apiRec, apiReq)
+	if apiRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth api handoff = %d, want 401", apiRec.Code)
+	}
+}
+
+func extractHiddenInput(t *testing.T, htmlBody, name string) string {
+	t.Helper()
+	re := regexp.MustCompile(`name="` + regexp.QuoteMeta(name) + `"\s+value="([^"]*)"`)
+	m := re.FindStringSubmatch(htmlBody)
+	if len(m) < 2 {
+		t.Fatalf("hidden input %q not found in HTML:\n%s", name, htmlBody)
+	}
+	return m[1]
+}
+
+func TestArtifactV2GrantFlow(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-grant-jwt-secret")
+
+	type capturedGrantReq struct {
+		Path   string
+		Cookie string
+		Auth   string
+		Body   struct {
+			GrantToken         string `json:"grant_token"`
+			UserID             string `json:"user_id"`
+			TargetSessionID    string `json:"target_session_id"`
+			HarnessLabel       string `json:"harness_label"`
+			AllowCreateSession *bool  `json:"allow_create_session"`
+			Status             string `json:"status"`
+		}
+	}
+	var (
+		mu       sync.Mutex
+		captured []capturedGrantReq
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rec capturedGrantReq
+		rec.Path = r.URL.Path
+		rec.Cookie = r.Header.Get("Cookie")
+		rec.Auth = r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&rec.Body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		captured = append(captured, rec)
+		mu.Unlock()
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"id":                "grt_test_1",
+			"artifact_id":       "art_todo",
+			"user_id":           rec.Body.UserID,
+			"target_session_id": rec.Body.TargetSessionID,
+			"status":            "active",
+		})
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:        upstream.URL,
+		AppDomain:      "app.catsco.fun",
+		HandoffSecret:  "v2-handoff-secret",
+		InternalSecret: "v2-internal-secret",
+		GrantSecret:    "v2-grant-secret",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	aliceCookie := signedIdentityValue(7, time.Now().Add(time.Hour), "alice")
+	returnURL := "https://todo-app.app.catsco.fun/settings"
+
+	// 1. GET /oauth/artifact-grant lists Alice's XiaoBa topics only
+	getReq := httptest.NewRequest(http.MethodGet,
+		"/oauth/artifact-grant?artifact_id=art_todo&slug=todo-app&user_id=7&return_url="+url.QueryEscape(returnURL), nil)
+	getReq.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, getReq)
+
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /oauth/artifact-grant = %d (%s), want 200", getRec.Code, getRec.Body.String())
+	}
+	if ct := getRec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Errorf("Content-Type = %q, want text/html", ct)
+	}
+	if getRec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", getRec.Header().Get("Cache-Control"))
+	}
+	htmlBody := getRec.Body.String()
+	for _, want := range []string{"p2p_7_9", "XiaoBa", "grp_50", "Alice XiaoBa Group", "todo-app"} {
+		if !strings.Contains(htmlBody, want) {
+			t.Errorf("grant HTML missing %q:\n%s", want, htmlBody)
+		}
+	}
+	for _, forbid := range []string{"p2p_8_12", "grp_51", "p2p_7_8", "BobBot"} {
+		if strings.Contains(htmlBody, forbid) {
+			t.Errorf("grant HTML leaked forbidden topic %q", forbid)
+		}
+	}
+	csrfToken := extractHiddenInput(t, htmlBody, "csrf_token")
+
+	// 2. GET rejects mismatched user_id hint and untrusted return_url
+	wrongHintReq := httptest.NewRequest(http.MethodGet, "/oauth/artifact-grant?artifact_id=art_todo&user_id=8", nil)
+	wrongHintReq.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	wrongHintRec := httptest.NewRecorder()
+	mux.ServeHTTP(wrongHintRec, wrongHintReq)
+	if wrongHintRec.Code != http.StatusForbidden {
+		t.Errorf("mismatched user_id hint = %d, want 403", wrongHintRec.Code)
+	}
+
+	badRetReq := httptest.NewRequest(http.MethodGet, "/oauth/artifact-grant?artifact_id=art_todo&return_url=https://evil.com/x", nil)
+	badRetReq.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+	badRetRec := httptest.NewRecorder()
+	mux.ServeHTTP(badRetRec, badRetReq)
+	if badRetRec.Code != http.StatusBadRequest {
+		t.Errorf("untrusted return_url = %d, want 400", badRetRec.Code)
+	}
+
+	// 3. POST rejects bad CSRF token, foreign topic, and human-only topic without calling upstream
+	postForm := func(values url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/oauth/artifact-grant", strings.NewReader(values.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: artifactIdentityCookieName, Value: aliceCookie})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := postForm(url.Values{
+		"artifact_id": {"art_todo"},
+		"slug":        {"todo-app"},
+		"topic_id":    {"p2p_7_9"},
+		"csrf_token":  {"invalid-csrf"},
+	}); rec.Code != http.StatusForbidden {
+		t.Errorf("invalid csrf = %d, want 403", rec.Code)
+	}
+
+	for _, badTopic := range []string{"p2p_8_12", "grp_51", "p2p_7_8"} {
+		rec := postForm(url.Values{
+			"artifact_id": {"art_todo"},
+			"slug":        {"todo-app"},
+			"topic_id":    {badTopic},
+			"csrf_token":  {csrfToken},
+		})
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("unauthorized topic %q = %d (%s), want 403", badTopic, rec.Code, rec.Body.String())
+		}
+	}
+
+	mu.Lock()
+	if len(captured) != 0 {
+		t.Fatalf("rejected requests must not call upstream, got %d calls", len(captured))
+	}
+	mu.Unlock()
+
+	// 4. Valid POST creates Session Grant on catsco-artifacts and redirects to return_url
+	okRec := postForm(url.Values{
+		"artifact_id": {"art_todo"},
+		"slug":        {"todo-app"},
+		"topic_id":    {"p2p_7_9"},
+		"return_url":  {returnURL},
+		"csrf_token":  {csrfToken},
+	})
+	if okRec.Code != http.StatusSeeOther {
+		t.Fatalf("valid POST grant = %d (%s), want 303", okRec.Code, okRec.Body.String())
+	}
+	if okRec.Header().Get("Location") != returnURL {
+		t.Errorf("Location = %q, want %q", okRec.Header().Get("Location"), returnURL)
+	}
+	if okRec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", okRec.Header().Get("Cache-Control"))
+	}
+
+	mu.Lock()
+	if len(captured) != 1 {
+		mu.Unlock()
+		t.Fatalf("upstream grant calls = %d, want 1", len(captured))
+	}
+	got := captured[0]
+	mu.Unlock()
+
+	if got.Path != "/v1/apps/art_todo/grants" {
+		t.Errorf("upstream path = %q, want /v1/apps/art_todo/grants", got.Path)
+	}
+	if !strings.Contains(got.Cookie, artifactIdentityCookieName+"=") {
+		t.Errorf("upstream Cookie missing %s: %q", artifactIdentityCookieName, got.Cookie)
+	}
+	if got.Body.GrantToken == "" || got.Body.UserID != "7" || got.Body.TargetSessionID != "p2p_7_9" || got.Body.Status != "active" {
+		t.Fatalf("unexpected upstream grant body: %+v", got.Body)
+	}
+	if got.Body.AllowCreateSession == nil || *got.Body.AllowCreateSession != false {
+		t.Errorf("allow_create_session must be explicitly false, got %v", got.Body.AllowCreateSession)
+	}
+	if got.Body.HarnessLabel != "XiaoBa" {
+		t.Errorf("harness_label = %q, want XiaoBa", got.Body.HarnessLabel)
+	}
+
+	// 5. Valid POST without return_url renders confirmation HTML
+	confirmRec := postForm(url.Values{
+		"artifact_id": {"art_todo"},
+		"slug":        {"todo-app"},
+		"topic_id":    {"grp_50"},
+		"csrf_token":  {csrfToken},
+	})
+	if confirmRec.Code != http.StatusOK || !strings.Contains(confirmRec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("confirm POST without return_url = %d ct=%q", confirmRec.Code, confirmRec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(confirmRec.Body.String(), "Alice XiaoBa Group") {
+		t.Errorf("confirmation HTML missing chosen conversation name:\n%s", confirmRec.Body.String())
+	}
+}
+
+func TestArtifactV2ExternalSessionMessageInjection(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-inject-jwt-secret")
+
+	var (
+		mu         sync.Mutex
+		grantToken string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			GrantToken string `json:"grant_token"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		grantToken = body.GrantToken
+		mu.Unlock()
+		writeJSON(w, http.StatusCreated, map[string]any{"id": "grt_live_1", "status": "active"})
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	const internalSecret = "v2-internal-secret"
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:        upstream.URL,
+		AppDomain:      "app.catsco.fun",
+		HandoffSecret:  "v2-handoff-secret",
+		InternalSecret: internalSecret,
+		GrantSecret:    "v2-grant-secret",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	// Mint a real grant_token through the public /oauth/artifact-grant seam.
+	aliceJWT, err := GenerateToken(7, "alice", "alice@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	grantReq := httptest.NewRequest(http.MethodPost, "/oauth/artifact-grant",
+		strings.NewReader(`{"artifact_id":"art_todo","slug":"todo-app","topic_id":"p2p_7_9"}`))
+	grantReq.Header.Set("Content-Type", "application/json")
+	grantReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	grantRec := httptest.NewRecorder()
+	mux.ServeHTTP(grantRec, grantReq)
+	if grantRec.Code != http.StatusOK {
+		t.Fatalf("setup grant failed: %d (%s)", grantRec.Code, grantRec.Body.String())
+	}
+	mu.Lock()
+	token := grantToken
+	mu.Unlock()
+	if token == "" {
+		t.Fatal("upstream did not receive grant_token")
+	}
+
+	// Attach online Alice and online XiaoBa clients to Hub to observe real fanout.
+	aliceClient := &Client{hub: hub, uid: 7, accountType: types.AccountHuman, send: make(chan []byte, 16)}
+	botClient := &Client{hub: hub, uid: 9, accountType: types.AccountBot, send: make(chan []byte, 16)}
+	hub.mu.Lock()
+	hub.clients[7] = map[*Client]struct{}{aliceClient: {}}
+	hub.clients[9] = map[*Client]struct{}{botClient: {}}
+	hub.mu.Unlock()
+
+	readFanout := func(t *testing.T, ch <-chan []byte, label string) ServerMessage {
+		t.Helper()
+		select {
+		case raw := <-ch:
+			var msg ServerMessage
+			if err := json.Unmarshal(raw, &msg); err != nil || msg.Data == nil {
+				t.Fatalf("%s invalid fanout (%v): %s", label, err, raw)
+			}
+			return msg
+		default:
+			t.Fatalf("%s did not receive fanned-out message", label)
+			return ServerMessage{}
+		}
+	}
+
+	// 1. POST /v1/external/sessions/{topic}/messages delivers visible prefixed message
+	injReq := httptest.NewRequest(http.MethodPost, "/v1/external/sessions/p2p_7_9/messages",
+		strings.NewReader(`{"artifact_id":"art_todo","user_id":"7","message":"Summarize today's urgent tasks"}`))
+	injReq.Header.Set("Content-Type", "application/json")
+	injReq.Header.Set("Authorization", "Bearer "+token)
+	injReq.Header.Set("X-Artifact-V2-Secret", internalSecret)
+	injRec := httptest.NewRecorder()
+	mux.ServeHTTP(injRec, injReq)
+
+	if injRec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/external/sessions/p2p_7_9/messages = %d (%s), want 200", injRec.Code, injRec.Body.String())
+	}
+	var injResp struct {
+		MessageID string `json:"message_id"`
+		SessionID string `json:"session_id"`
+	}
+	if err := json.NewDecoder(injRec.Body).Decode(&injResp); err != nil {
+		t.Fatalf("decode inject response: %v", err)
+	}
+	if injResp.MessageID == "" || injResp.SessionID != "p2p_7_9" {
+		t.Fatalf("unexpected inject response: %+v", injResp)
+	}
+
+	const wantText = "[Artifact: todo-app] Summarize today's urgent tasks"
+	db.mu.Lock()
+	if len(db.messages) != 1 || db.messages[0].TopicID != "p2p_7_9" || db.messages[0].FromUID != 7 || db.messages[0].Content != wantText {
+		db.mu.Unlock()
+		t.Fatalf("unexpected persisted messages: %+v", db.messages)
+	}
+	db.mu.Unlock()
+
+	aliceMsg := readFanout(t, aliceClient.send, "alice")
+	botMsg := readFanout(t, botClient.send, "xiaoba")
+	for label, m := range map[string]ServerMessage{"alice": aliceMsg, "xiaoba": botMsg} {
+		if m.Data.Topic != "p2p_7_9" || m.Data.From != "usr7" || m.Data.Content != wantText {
+			t.Errorf("%s received topic=%q from=%q content=%v, want %q", label, m.Data.Topic, m.Data.From, m.Data.Content, wantText)
+		}
+	}
+
+	// 2. POST /v1/external/sessions/inject matches catsco-artifacts chathub.HTTPClient directly
+	hubReq := httptest.NewRequest(http.MethodPost, "/v1/external/sessions/inject",
+		strings.NewReader(`{"artifact_id":"art_todo","user_id":"7","session_id":"p2p_7_9","message":"Check calendar"}`))
+	hubReq.Header.Set("Content-Type", "application/json")
+	hubReq.Header.Set("Authorization", "Bearer "+token)
+	hubRec := httptest.NewRecorder()
+	mux.ServeHTTP(hubRec, hubReq)
+	if hubRec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/external/sessions/inject = %d (%s), want 200", hubRec.Code, hubRec.Body.String())
+	}
+	_ = readFanout(t, aliceClient.send, "alice-2")
+	botMsg2 := readFanout(t, botClient.send, "xiaoba-2")
+	if botMsg2.Data.Content != "[Artifact: todo-app] Check calendar" {
+		t.Errorf("chathub inject content = %v", botMsg2.Data.Content)
+	}
+
+	// 3. Rejections: missing/tampered token, wrong secret, wrong topic, wrong user, wrong artifact, empty message
+	badCases := []struct {
+		name       string
+		path       string
+		authHeader string
+		secretHdr  string
+		body       string
+		wantCode   int
+	}{
+		{"missing token", "/v1/external/sessions/p2p_7_9/messages", "", "", `{"message":"hi"}`, http.StatusUnauthorized},
+		{"tampered token", "/v1/external/sessions/p2p_7_9/messages", "Bearer " + token + "tamper", "", `{"message":"hi"}`, http.StatusUnauthorized},
+		{"wrong internal secret", "/v1/external/sessions/p2p_7_9/messages", "Bearer " + token, "wrong", `{"message":"hi"}`, http.StatusForbidden},
+		{"wrong topic", "/v1/external/sessions/p2p_8_12/messages", "Bearer " + token, "", `{"message":"hi"}`, http.StatusForbidden},
+		{"wrong user_id", "/v1/external/sessions/p2p_7_9/messages", "Bearer " + token, "", `{"user_id":"8","message":"hi"}`, http.StatusForbidden},
+		{"wrong artifact_id", "/v1/external/sessions/p2p_7_9/messages", "Bearer " + token, "", `{"artifact_id":"art_other","message":"hi"}`, http.StatusForbidden},
+		{"empty message", "/v1/external/sessions/p2p_7_9/messages", "Bearer " + token, "", `{"message":"   "}`, http.StatusBadRequest},
+	}
+	for _, tc := range badCases {
+		r := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		if tc.authHeader != "" {
+			r.Header.Set("Authorization", tc.authHeader)
+		}
+		if tc.secretHdr != "" {
+			r.Header.Set("X-Artifact-V2-Secret", tc.secretHdr)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.wantCode {
+			t.Errorf("%s: status = %d (%s), want %d", tc.name, w.Code, w.Body.String(), tc.wantCode)
+		}
+	}
+
+	// 4. Disabled user is rejected even with previously minted grant_token
+	db.mu.Lock()
+	db.users[7].State = 1
+	db.mu.Unlock()
+	disabledReq := httptest.NewRequest(http.MethodPost, "/v1/external/sessions/p2p_7_9/messages",
+		strings.NewReader(`{"message":"should fail"}`))
+	disabledReq.Header.Set("Content-Type", "application/json")
+	disabledReq.Header.Set("Authorization", "Bearer "+token)
+	disabledRec := httptest.NewRecorder()
+	mux.ServeHTTP(disabledRec, disabledReq)
+	if disabledRec.Code != http.StatusForbidden {
+		t.Errorf("disabled user = %d (%s), want 403", disabledRec.Code, disabledRec.Body.String())
+	}
+
+	db.mu.Lock()
+	gotCount := len(db.messages)
+	db.mu.Unlock()
+	if gotCount != 2 {
+		t.Errorf("rejected requests must not persist messages, total = %d want 2", gotCount)
+	}
+}

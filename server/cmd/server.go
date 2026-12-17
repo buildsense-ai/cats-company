@@ -1176,6 +1176,10 @@ func main() {
 	// and no bot's sidebar would ever show it.
 	mux.HandleFunc("/api/artifacts/apps", authWithDB(artifactAppsHandler.HandleApps))
 	mux.HandleFunc("/api/artifacts/apps/", authWithDB(artifactAppsHandler.HandleApps))
+	// Strictly opt-in Artifact V2 thin adapter (completely inactive when CATSCO_ARTIFACT_V2_URL is unset).
+	if artifactV2Handler := server.NewArtifactV2HandlerFromEnv(db, hub, conversationHandler); artifactV2Handler.Enabled() {
+		artifactV2Handler.RegisterRoutes(mux)
+	}
 	mux.HandleFunc("/api/agents", jwtAuthWithDB(agentHandler.HandleListAgents))
 	// Service-agents invocation surface (MCP over Streamable HTTP; design §3.3).
 	// Registered only when the configured platform store supports service-agent
