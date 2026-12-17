@@ -115,9 +115,19 @@ func (c *Client) Catalog(ctx context.Context) (rental.Catalog, error) {
 }
 
 func (c *Client) catalogOptions(region string, flavors []rental.Flavor) rental.Catalog {
-	category := c.cfg.SystemDiskCategory
-	if category == "" {
-		category = "cloud_essd"
+	_, category := c.systemDisk(rental.Spec{})
+	disks := []rental.DiskLimit{{Type: category, MinGB: c.defaultDiskGB(), MaxGB: 500}}
+	if len(c.cfg.SystemDiskByInstanceType) > 0 {
+		for i, f := range flavors {
+			if !c.wanted(f.ID) {
+				continue
+			}
+			_, disk := c.systemDisk(rental.Spec{FlavorName: f.ID})
+			flavors[i].DiskType = disk
+			if !slices.ContainsFunc(disks, func(d rental.DiskLimit) bool { return d.Type == disk }) {
+				disks = append(disks, rental.DiskLimit{Type: disk, MinGB: c.defaultDiskGB(), MaxGB: 500})
+			}
+		}
 	}
 	return rental.Catalog{
 		RegionID: region,
@@ -126,7 +136,7 @@ func (c *Client) catalogOptions(region string, flavors []rental.Flavor) rental.C
 		Images: []rental.Image{{
 			ID: c.cfg.ImageID, Name: "configured image", Type: 1, MinDiskGB: c.defaultDiskGB(), CPUType: "x86",
 		}},
-		SystemDisks: []rental.DiskLimit{{Type: category, MinGB: c.defaultDiskGB(), MaxGB: 500}},
+		SystemDisks: disks,
 		RefreshedAt: c.now().UTC(),
 	}
 }
@@ -177,7 +187,7 @@ func purchaseStrategy(mode string) (string, error) {
 // separately, so the total is the sum of the detail lines.
 func (c *Client) validateRentalSpec(spec rental.Spec) error {
 	size, disk := c.systemDisk(spec)
-	_, supportedDisk := c.systemDisk(rental.Spec{})
+	_, supportedDisk := c.systemDisk(rental.Spec{FlavorName: spec.FlavorName})
 	if strings.TrimSpace(spec.FlavorName) == "" || !c.wanted(spec.FlavorName) || (spec.ImageID != "" && spec.ImageID != c.cfg.ImageID) || disk != supportedDisk || size < c.defaultDiskGB() || size > 500 || len(spec.DataDisks) != 0 {
 		return fmt.Errorf("%w: instance, image or disk is not in the rental catalog", ErrRejected)
 	}

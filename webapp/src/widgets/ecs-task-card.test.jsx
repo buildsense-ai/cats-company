@@ -195,6 +195,14 @@ const gpu = { id: 'ecs.a100', gpu_type: 'NVIDIA A100', gpu_count: 2, rental_enab
   issue: 'rental_not_enabled', compatible_image_ids: [], ram_gb: 128.5 };
 const catalog = (flavors = [gpu], extra = {}) => ({ mode: 'ecs', catalog: { provider: 'aliyun', flavors, ...extra } });
 
+it('shows the exact GPU H catalog label without guessing a chip name or exposing arbitrary labels', () => {
+  const card = render([catalogUse('a'), result('a', catalog([
+    { ...gpu, gpu_type: 'GPU H' }, { ...gpu, id: 'ecs.other', gpu_type: 'GPU H private' },
+  ]))]);
+  expect([...card.querySelectorAll('tbody strong')].map(x => x.textContent)).toEqual(['规格 1 · GPU H', '规格 2 · 型号未知']);
+  expect(card.textContent).not.toMatch(/H20|private/);
+});
+
 it('merges paginated discovery by ID and does not infer stock, GPU count, capacity or authorization', () => {
   const enabled = { id: machine.spec.flavor, gpu_type: 'A10', rental_enabled: true, compatible_image_ids: ['private'] };
   const card = render([catalogUse('a'), catalogUse('b'),
