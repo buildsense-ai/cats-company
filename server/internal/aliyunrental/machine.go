@@ -63,6 +63,9 @@ func (c *Client) systemDisk(spec rental.Spec) (int, string) {
 		size = c.defaultDiskGB()
 	}
 	if category == "" {
+		category = c.cfg.SystemDiskByInstanceType[spec.FlavorName]
+	}
+	if category == "" {
 		category = c.cfg.SystemDiskCategory
 	}
 	if category == "" {

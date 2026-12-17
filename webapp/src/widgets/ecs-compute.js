@@ -48,6 +48,7 @@ function catalogAvailability({ rental_enabled: enabled, issue, compatible_image_
 export function gpuModel(value) {
   if (typeof value !== 'string' || value.length > 64) return '';
   const model = value.trim().replace(/^(?:NVIDIA|AMD|Intel) +/i, '');
+  if (model === 'GPU H') return model;
   return /^(?:(?:GeForce|Tesla|Quadro|Radeon|Instinct|RTX|GTX|PRO|RX|Arc|Ascend) +)*[a-z]{0,3}\d{1,5}[a-z]{0,3}(?:[ -](?:Ti|Super|Ada|Generation|Laptop|GPU|PCIe|SXM\d?|NVL|\d{1,3}G(?:i?B)?))*$/i.test(model)
     ? model : '';
 }

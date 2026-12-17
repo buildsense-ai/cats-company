@@ -787,7 +787,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 		"purchase_mode":                map[string]any{"type": "string", "enum": []string{"on_demand", "spot"}, "description": "默认 on_demand（按量），适合需要稳定运行的任务。spot（仅阿里云）可能更便宜，但随时可能被抢占回收，只适合可中断重跑的任务，不自动切回按量。"},
 		"flavor":                       map[string]any{"type": "string", "description": "目录中的实例规格"},
 		"image_id":                     map[string]any{"type": "string", "description": "目录中的镜像 ID"},
-		"disk_type":                    map[string]any{"type": "string", "description": "目录中的系统盘类型"},
+		"disk_type":                    map[string]any{"type": "string", "description": "目录中的系统盘类型。规格给出 disk_type 时必须使用该值，否则从 system_disks 选择。"},
 		"disk_gib":                     map[string]any{"type": "integer", "minimum": 1, "description": "系统盘容量 GiB"},
 		"data_disks":                   map[string]any{"type": "array", "description": "可选数据盘清单，盘型和容量范围见 catalog。", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": diskProperties, "required": []string{"type", "gib"}}},
 		"bandwidth_mbps":               map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "公网峰值 Mbps。按出向流量计费，峰值限制传输速率。"},
