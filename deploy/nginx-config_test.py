@@ -47,6 +47,11 @@ def main() -> None:
                 "uploads must not be rejected below the 300MB product limit"
             )
     _assert_live_api_resolution(config)
+    for route in ("location = /auth/artifact-handoff", "location = /oauth/artifact-grant"):
+        if route not in config:
+            raise AssertionError(
+                f"web container nginx must proxy {route!r} to $api_upstream before SPA fallback"
+            )
 
 
 if __name__ == "__main__":
