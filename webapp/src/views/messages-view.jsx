@@ -1004,6 +1004,48 @@ function pruneConversationTasks(tasks) {
   return next;
 }
 
+const DISABLED_ARTIFACT_V2_STATE = Object.freeze({ enabled: false, appDomain: '', apps: [] });
+const artifactV2ProbeCache = new Map();
+const artifactV2ProbeInflight = new Map();
+
+export function resetArtifactV2ProbeCache() {
+  artifactV2ProbeCache.clear();
+  artifactV2ProbeInflight.clear();
+}
+
+function probeArtifactV2ForSession(uid, authRevision) {
+  const key = `${uid}:${authRevision}`;
+  if (artifactV2ProbeCache.has(key)) {
+    return Promise.resolve(artifactV2ProbeCache.get(key));
+  }
+  if (artifactV2ProbeInflight.has(key)) {
+    return artifactV2ProbeInflight.get(key);
+  }
+  const promise = Promise.resolve(api.listArtifactV2Apps())
+    .then((result) => {
+      const next = result && Array.isArray(result.apps)
+        ? {
+          enabled: true,
+          appDomain: String(result.app_domain || '').trim(),
+          apps: result.apps,
+        }
+        : DISABLED_ARTIFACT_V2_STATE;
+      artifactV2ProbeCache.set(key, next);
+      return next;
+    })
+    .catch(() => {
+      // 404 / unconfigured backend keeps Artifact V2 hidden with zero UI noise
+      // and avoids repeating probes across MessagesView remounts in the same session.
+      artifactV2ProbeCache.set(key, DISABLED_ARTIFACT_V2_STATE);
+      return DISABLED_ARTIFACT_V2_STATE;
+    })
+    .finally(() => {
+      artifactV2ProbeInflight.delete(key);
+    });
+  artifactV2ProbeInflight.set(key, promise);
+  return promise;
+}
+
 export default function MessagesView({
   topBar = null,
   renderTopBar,
@@ -1238,28 +1280,22 @@ export default function MessagesView({
   const gatewayAnnotationPageChangedRef = useRef(false);
   const gatewaySidebarOpenSampler = useRef(null);
   const artifactV2SidebarSampler = useRef(null);
-  const [artifactV2State, setArtifactV2State] = useState({ enabled: false, appDomain: '', apps: [] });
+  const [artifactV2State, setArtifactV2State] = useState(DISABLED_ARTIFACT_V2_STATE);
   const [activeArtifactV2App, setActiveArtifactV2App] = useState(null);
   useEffect(() => {
     const uid = Number(user?.uid || 0);
     if (!uid || typeof api.listArtifactV2Apps !== 'function') {
-      setArtifactV2State((current) => (current.enabled ? { enabled: false, appDomain: '', apps: [] } : current));
+      setArtifactV2State((current) => (current.enabled ? DISABLED_ARTIFACT_V2_STATE : current));
       return undefined;
     }
-    const controller = new AbortController();
-    Promise.resolve(api.listArtifactV2Apps({ signal: controller.signal }))
-      .then((result) => {
-        if (controller.signal.aborted || !result || !Array.isArray(result.apps)) return;
-        setArtifactV2State({
-          enabled: true,
-          appDomain: String(result.app_domain || '').trim(),
-          apps: result.apps,
-        });
-      })
-      .catch(() => {
-        // 404 / unconfigured backend keeps Artifact V2 hidden with zero UI noise.
-      });
-    return () => controller.abort();
+    let cancelled = false;
+    probeArtifactV2ForSession(uid, getAuthRevision()).then((next) => {
+      if (cancelled) return;
+      setArtifactV2State(next);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [user?.uid]);
   const gatewayAnnotationBindingRef = useRef(null);
   const pendingGatewayAnnotationStartRef = useRef(null);
@@ -3253,6 +3289,7 @@ export default function MessagesView({
     setPendingArtifactRefresh(null);
     clearActiveArtifactFocus();
     setPreviewFile(null);
+    setActiveArtifactV2App(null);
     setCloudArtifactsAgentUID(0);
     setCloudArtifactsListOpen(false);
     setCloudArtifactsReturnOpen(false);
@@ -3372,6 +3409,7 @@ export default function MessagesView({
     setPendingArtifactRefresh(null);
     clearActiveArtifactFocus();
     setPreviewFile(null);
+    setActiveArtifactV2App(null);
     setCloudArtifactsAgentUID(0);
     setCloudArtifactsListOpen(false);
     setCloudArtifactsReturnOpen(false);
@@ -3471,6 +3509,17 @@ export default function MessagesView({
     setCloudArtifactsReturnOpen(false);
     setCloudArtifactsListOpen(true);
   }, [artifactV2State.enabled, clearActiveArtifactFocus, cloudArtifactsAgentUID, topic, writeArtifactPanelEntry]);
+
+  const artifactV2Config = useMemo(() => (
+    artifactV2State.enabled
+      ? {
+        enabled: true,
+        appDomain: artifactV2State.appDomain,
+        apps: artifactV2State.apps,
+        onOpen: openArtifactV2InSidebar,
+      }
+      : null
+  ), [artifactV2State.appDomain, artifactV2State.apps, artifactV2State.enabled, openArtifactV2InSidebar]);
 
   // Open the application the user just named, right away.
   //
@@ -9040,10 +9089,7 @@ export default function MessagesView({
                   imageGallery={imageGallery}
                   onOpenImage={openImagePreview}
                   onOpenArtifactApp={openArtifactApp}
-                  artifactV2Enabled={artifactV2State.enabled}
-                  artifactV2AppDomain={artifactV2State.appDomain}
-                  artifactV2Apps={artifactV2State.apps}
-                  onOpenArtifactV2={artifactV2State.enabled ? openArtifactV2InSidebar : undefined}
+                  artifactV2={artifactV2Config}
                 />
               </div>
             );
@@ -9147,10 +9193,7 @@ export default function MessagesView({
                 imageGallery={imageGallery}
                 onOpenImage={openImagePreview}
                 onOpenArtifactApp={openArtifactApp}
-                artifactV2Enabled={artifactV2State.enabled}
-                artifactV2AppDomain={artifactV2State.appDomain}
-                artifactV2Apps={artifactV2State.apps}
-                onOpenArtifactV2={artifactV2State.enabled ? openArtifactV2InSidebar : undefined}
+                artifactV2={artifactV2Config}
               />
             </div>
           );

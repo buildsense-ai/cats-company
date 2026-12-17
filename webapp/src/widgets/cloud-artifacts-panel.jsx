@@ -163,6 +163,84 @@ function artifactTagList(artifact) {
   return Array.isArray(artifact?.tags) ? artifact.tags : [];
 }
 
+const PANEL_TAB_META = {
+  files: { title: '文件', loadingLabel: '正在读取文件', errorFallback: '聊天文件读取失败', emptyText: '当前聊天还没有文件' },
+  gateway: { title: '应用', loadingLabel: '正在读取应用', errorFallback: '应用清单读取失败', emptyText: '你还没有发布应用。' },
+  artifact_v2: { title: 'New Artifacts', loadingLabel: '正在读取应用', errorFallback: '应用清单读取失败', emptyText: '暂无可见的新版 Artifact。' },
+  active: { title: '旧版应用', loadingLabel: '正在读取成果', errorFallback: '成果读取失败', emptyText: '这个 Agent 还没有共享成果' },
+  deleted: { title: '回收站', loadingLabel: '正在读取成果', errorFallback: '成果读取失败', emptyText: '回收站是空的' },
+};
+
+function ArtifactV2PreviewActions({ preview, title, onRefresh, onOpenNewTab }) {
+  if (!preview) return null;
+  return (
+    <>
+      <button type="button" className="v3-tool" onClick={onRefresh} aria-label="刷新应用" title="刷新应用">
+        <RefreshCw size={16} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className="v3-tool"
+        aria-label={`在新页面打开 ${title}`}
+        title="新页面打开"
+        onClick={onOpenNewTab}
+      >
+        <ExternalLink size={16} aria-hidden="true" />
+      </button>
+    </>
+  );
+}
+
+function ArtifactV2TabBody({ preview, title, apps, onOpenApp }) {
+  if (preview) {
+    return (
+      <div
+        className="cloud-artifacts-v2-viewer"
+        style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+      >
+        <iframe
+          className="cloud-artifacts-v2-frame"
+          key={preview.reloadKey}
+          src={preview.handoffURL}
+          title={title}
+          sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads"
+          style={{ flex: 1, width: '100%', border: 0, background: '#fff' }}
+        />
+      </div>
+    );
+  }
+  if (!Array.isArray(apps) || apps.length === 0) return null;
+  return (
+    <div className="cloud-artifacts-list cloud-artifacts-v2-list">
+      {apps.map((app) => {
+        const appTitle = String(app?.title || app?.slug || app?.id || '').trim();
+        const visibility = String(app?.visibility || '').trim();
+        return (
+          <article className="cloud-artifact-item" key={app?.id || app?.slug || app?.url}>
+            <button
+              type="button"
+              className="cloud-artifact-main"
+              onClick={() => onOpenApp(app)}
+              aria-label={`Open ${appTitle}`}
+            >
+              <span className="cloud-artifact-kind-icon application" aria-hidden="true">
+                <Cloud size={22} />
+              </span>
+              <div className="cloud-artifact-copy">
+                <h4>{appTitle}</h4>
+                <p>
+                  {app?.slug && <span>{app.slug}</span>}
+                  {visibility && <span>{visibility}</span>}
+                </p>
+              </div>
+            </button>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function CloudArtifactsPanel({
   agentUid,
   topicId,
@@ -180,7 +258,6 @@ export default function CloudArtifactsPanel({
   artifactV2AppDomain = '',
   artifactV2SidebarSampler,
   initialArtifactV2 = null,
-  onArtifactV2Opened,
   onArtifactV2Closed,
   workspaceFullscreen = false,
   onToggleWorkspaceFullscreen,
@@ -224,14 +301,13 @@ export default function CloudArtifactsPanel({
   const consumedInitialV2Ref = useRef(null);
   const isGatewayPreviewOpen = tab === 'gateway' && Boolean(gatewayPreview);
   const isArtifactV2PreviewOpen = artifactV2Enabled && tab === 'artifact_v2' && Boolean(v2Preview);
-  // Gateway exposes focus mode only while an app iframe is open. The other
+  const isAppPreviewOpen = isGatewayPreviewOpen || isArtifactV2PreviewOpen;
+  // App tabs expose focus mode only while an app iframe is open. The other
   // cloud tabs are themselves workspace content and can always be expanded.
-  const workspacePreviewActive = tab === 'gateway'
-    ? Boolean(gatewayPreview)
-    : tab === 'artifact_v2'
-      ? Boolean(v2Preview)
-      : Boolean(onToggleWorkspaceFullscreen);
-  const workspaceFullscreenLabel = (tab === 'gateway' && gatewayPreview) || isArtifactV2PreviewOpen
+  const workspacePreviewActive = tab === 'gateway' || tab === 'artifact_v2'
+    ? isAppPreviewOpen
+    : Boolean(onToggleWorkspaceFullscreen);
+  const workspaceFullscreenLabel = isAppPreviewOpen
     ? '应用'
     : '云内容';
   useEffect(() => {
@@ -520,8 +596,13 @@ export default function CloudArtifactsPanel({
     v2PreviewRef.current = nextPreview;
     setV2Preview(nextPreview);
     setError('');
-    onArtifactV2Opened?.(nextPreview);
-  }, [artifactV2AppDomain, artifactV2Enabled, onArtifactV2Opened]);
+  }, [artifactV2AppDomain, artifactV2Enabled]);
+
+  const openArtifactV2InNewTab = useCallback(() => {
+    const current = v2PreviewRef.current;
+    if (!current?.handoffURL) return;
+    requestDetach(current, () => window.open(current.handoffURL, '_blank', 'noopener,noreferrer'));
+  }, [requestDetach]);
 
   // The cloud picker can change the controlled tab without using selectTab.
   // Once approved, retire the binding along with the unmounted iframe.
@@ -632,9 +713,7 @@ export default function CloudArtifactsPanel({
       if (tab === 'files' && append) {
         failedFilePageRef.current = { append, beforeId, beforeCreatedAt };
       }
-      const fallbackText = tab === 'files'
-        ? '聊天文件读取失败'
-        : tab === 'gateway' || tab === 'artifact_v2' ? '应用清单读取失败' : '成果读取失败';
+      const fallbackText = PANEL_TAB_META[tab]?.errorFallback || '成果读取失败';
       setError(err?.message === 'artifact_gateway_unavailable'
         ? '应用清单暂时不可用，请稍后重试'
         : err.message || fallbackText);
@@ -1313,28 +1392,19 @@ export default function CloudArtifactsPanel({
       : [{ key: 'results', label: '', items: visible }];
     return { visibleArtifacts: visible, artifactGroups: groups };
   }, [scopedArtifacts, selectedTags]);
+  const tabMeta = PANEL_TAB_META[tab] || PANEL_TAB_META.active;
   const emptyText = tab === 'active'
     ? selectedTags.length > 0 && scopedArtifacts.length > 0
       ? '没有匹配所选标签的成果'
       : effectiveArtifactScope === 'current'
         ? '当前任务还没有共享成果'
-        : '这个 Agent 还没有共享成果'
-    : tab === 'files'
-      ? '当前聊天还没有文件'
-      : tab === 'gateway'
-        // The catalogue belongs to the signed-in user rather than to the
-        // conversation's Agent, so an empty one is phrased that way.
-        ? '你还没有发布应用。'
-        : tab === 'artifact_v2'
-          ? '暂无可见的新版 Artifact。'
-          : '回收站是空的';
-  const visibleCount = tab === 'files'
-    ? files.length
-    : tab === 'gateway'
-      ? gatewayPreview ? 1 : gatewayApps.length
-      : tab === 'artifact_v2'
-        ? v2Preview ? 1 : v2Apps.length
-        : visibleArtifacts.length;
+        : tabMeta.emptyText
+    : tabMeta.emptyText;
+  const visibleCount = {
+    files: files.length,
+    gateway: gatewayPreview ? 1 : gatewayApps.length,
+    artifact_v2: v2Preview ? 1 : v2Apps.length,
+  }[tab] ?? visibleArtifacts.length;
   const artifactTabSelected = tab === 'active' || tab === 'deleted';
   const isOwner = viewerRelation === 'owner';
   const uploaderCount = useMemo(() => (
@@ -1349,16 +1419,14 @@ export default function CloudArtifactsPanel({
   const hasAgent = Number(agentUid || 0) > 0;
   const gatewayTitle = gatewayPreview?.title || gatewayPreview?.id || '';
   const v2Title = v2Preview?.title || v2Preview?.slug || v2Preview?.id || '';
-  const showSectionTabs = !isGatewayPreviewOpen && !isArtifactV2PreviewOpen && !artifactTabSelected
+  const showSectionTabs = !isAppPreviewOpen && !artifactTabSelected
     && ((Boolean(topicId) && hasAgent) || artifactV2Enabled);
   const sectionTabsId = React.useId();
   const headerTitle = isGatewayPreviewOpen
     ? gatewayTitle
     : isArtifactV2PreviewOpen
       ? v2Title
-      : {
-        files: '文件', gateway: '应用', artifact_v2: 'New Artifacts', active: '旧版应用', deleted: '回收站',
-      }[tab];
+      : tabMeta.title;
   const legacyReturnTab = topicId && legacyReturnTabRef.current === 'files' ? 'files' : 'gateway';
   const backLabel = isGatewayPreviewOpen
     ? '返回应用列表'
@@ -1646,23 +1714,14 @@ export default function CloudArtifactsPanel({
               </button>
             )}
             {isArtifactV2PreviewOpen && (
-              <>
-                <button type="button" className="v3-tool" onClick={() => handleRefresh()} aria-label="刷新应用" title="刷新应用">
-                  <RefreshCw size={16} aria-hidden="true" />
-                </button>
-                <a
-                  className="v3-tool"
-                  href={v2Preview.handoffURL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`在新页面打开 ${v2Title}`}
-                  title="新页面打开"
-                >
-                  <ExternalLink size={16} aria-hidden="true" />
-                </a>
-              </>
+              <ArtifactV2PreviewActions
+                preview={v2Preview}
+                title={v2Title}
+                onRefresh={() => handleRefresh()}
+                onOpenNewTab={openArtifactV2InNewTab}
+              />
             )}
-            {!isGatewayPreviewOpen && !isArtifactV2PreviewOpen && (
+            {!isAppPreviewOpen && (
               <button type="button" className="v3-tool" onClick={handleRefresh} disabled={loading} aria-label="刷新当前栏目" title="刷新当前栏目">
                 <RefreshCw size={16} aria-hidden="true" className={loading ? 'is-spinning' : ''} />
               </button>
@@ -1719,7 +1778,7 @@ export default function CloudArtifactsPanel({
           )}
         </header>
 
-        <div data-loading-region="" className={`cloud-artifacts-body${isGatewayPreviewOpen || isArtifactV2PreviewOpen ? ' is-app-preview' : ''}${loading && !error && visibleCount === 0 ? ' is-loading' : ''}`}
+        <div data-loading-region="" className={`cloud-artifacts-body${isAppPreviewOpen ? ' is-app-preview' : ''}${loading && !error && visibleCount === 0 ? ' is-loading' : ''}`}
           id={showSectionTabs ? `${sectionTabsId}-content` : undefined}
           role={showSectionTabs ? 'tabpanel' : undefined}
           aria-labelledby={showSectionTabs ? `${sectionTabsId}-${tab}` : undefined}>
@@ -1781,7 +1840,7 @@ export default function CloudArtifactsPanel({
           {loading && !error && visibleCount === 0 && (
             <LoadingState
               kind={tab === 'files' ? 'document' : 'apps'}
-              label={tab === 'files' ? '正在读取文件' : tab === 'gateway' || tab === 'artifact_v2' ? '正在读取应用' : '正在读取成果'}
+              label={tabMeta.loadingLabel}
             />
           )}
           {!filePageError && recoveryNotice}
@@ -1816,49 +1875,13 @@ export default function CloudArtifactsPanel({
               )}
             </>
           )}
-          {isArtifactV2PreviewOpen && (
-            <div
-              className="cloud-artifacts-v2-viewer"
-              style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
-            >
-              <iframe
-                className="cloud-artifacts-v2-frame"
-                key={v2Preview.reloadKey}
-                src={v2Preview.handoffURL}
-                title={v2Title}
-                sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads"
-                style={{ flex: 1, width: '100%', border: 0, background: '#fff' }}
-              />
-            </div>
-          )}
-          {artifactV2Enabled && tab === 'artifact_v2' && !v2Preview && v2Apps.length > 0 && (
-            <div className="cloud-artifacts-list cloud-artifacts-v2-list">
-              {v2Apps.map((app) => {
-                const appTitle = String(app?.title || app?.slug || app?.id || '').trim();
-                const visibility = String(app?.visibility || '').trim();
-                return (
-                  <article className="cloud-artifact-item" key={app?.id || app?.slug || app?.url}>
-                    <button
-                      type="button"
-                      className="cloud-artifact-main"
-                      onClick={() => openArtifactV2(app)}
-                      aria-label={`Open ${appTitle}`}
-                    >
-                      <span className="cloud-artifact-kind-icon application" aria-hidden="true">
-                        <Cloud size={22} />
-                      </span>
-                      <div className="cloud-artifact-copy">
-                        <h4>{appTitle}</h4>
-                        <p>
-                          {app?.slug && <span>{app.slug}</span>}
-                          {visibility && <span>{visibility}</span>}
-                        </p>
-                      </div>
-                    </button>
-                  </article>
-                );
-              })}
-            </div>
+          {artifactV2Enabled && tab === 'artifact_v2' && (
+            <ArtifactV2TabBody
+              preview={v2Preview}
+              title={v2Title}
+              apps={v2Apps}
+              onOpenApp={openArtifactV2}
+            />
           )}
           {tab === 'gateway' && gatewayPreview && (
             <div

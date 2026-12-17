@@ -1426,7 +1426,7 @@ export function fileAnnotationSourceForPreview(message, payload, topicId = '') {
   return index < 0 ? null : { topic_id: topic, message_id: messageId, attachment_index: index };
 }
 
-function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, artifactV2Enabled = false, artifactV2AppDomain = '', artifactV2Apps = [], onOpenArtifactV2, onWikiInjection, activeInjection }) {
+function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, artifactV2 = null, onWikiInjection, activeInjection }) {
   const selectedQuote = message.metadata?.reply_excerpt;
   const { quotedText, quoteSource } = useMemo(() => {
     const validRange = Number.isSafeInteger(selectedQuote?.start) && selectedQuote.start >= 0
@@ -1613,10 +1613,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
             imageGallery={imageGallery}
             onOpenImage={onOpenImage}
             onOpenArtifactApp={onOpenArtifactApp}
-            artifactV2Enabled={artifactV2Enabled}
-            artifactV2AppDomain={artifactV2AppDomain}
-            artifactV2Apps={artifactV2Apps}
-            onOpenArtifactV2={onOpenArtifactV2}
+            artifactV2={artifactV2}
           />
         </div>
       );
@@ -1630,10 +1627,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
     mentionDisplayNames,
     onPreviewFile,
     onOpenArtifactApp,
-    artifactV2Enabled,
-    artifactV2AppDomain,
-    artifactV2Apps,
-    onOpenArtifactV2,
+    artifactV2,
     displayTextBlocks,
   ]);
   const renderedMessageText = hasText && (parsed ? (
@@ -1654,10 +1648,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       onPreviewFile={onPreviewFile}
       activePreviewFile={activePreviewFile}
       onOpenArtifactApp={onOpenArtifactApp}
-      artifactV2Enabled={artifactV2Enabled}
-      artifactV2AppDomain={artifactV2AppDomain}
-      artifactV2Apps={artifactV2Apps}
-      onOpenArtifactV2={onOpenArtifactV2}
+      artifactV2={artifactV2}
       softStream={softStream}
       replyArrival={liquidConversation && !isSelf ? message._replyArrival : undefined}
       immediateReveal={!liquidConversation || isSelf || message._stopped || ['failed', 'cancelled'].includes(executionState)}
@@ -2127,10 +2118,12 @@ export function chatMessagePropsEqual(prevProps, nextProps) {
     prevProps.onPreviewFile === nextProps.onPreviewFile &&
     prevProps.annotationTopicId === nextProps.annotationTopicId &&
     prevProps.onOpenArtifactApp === nextProps.onOpenArtifactApp &&
-    prevProps.artifactV2Enabled === nextProps.artifactV2Enabled &&
-    prevProps.artifactV2AppDomain === nextProps.artifactV2AppDomain &&
-    prevProps.onOpenArtifactV2 === nextProps.onOpenArtifactV2 &&
-    (prevProps.artifactV2Apps === nextProps.artifactV2Apps || !messageMayContainHTTPURL(nextProps.message)) &&
+    (prevProps.artifactV2 === nextProps.artifactV2 || (
+      Boolean(prevProps.artifactV2?.enabled) === Boolean(nextProps.artifactV2?.enabled) &&
+      prevProps.artifactV2?.appDomain === nextProps.artifactV2?.appDomain &&
+      prevProps.artifactV2?.onOpen === nextProps.artifactV2?.onOpen &&
+      (prevProps.artifactV2?.apps === nextProps.artifactV2?.apps || !messageMayContainHTTPURL(nextProps.message))
+    )) &&
     prevProps.activePreviewFile === nextProps.activePreviewFile &&
     (prevProps.knownArtifacts === nextProps.knownArtifacts || !messageMayContainHTTPURL(nextProps.message)) &&
     (prevProps.imageGallery === nextProps.imageGallery || !messageMayContainImage(nextProps.message)) &&
@@ -2196,7 +2189,7 @@ function splitPlainTextParagraphs(text) {
     .map((paragraph) => paragraph.replace(/^[\t \u3000]+/, ''));
 }
 
-function TextContent({ content, softStream = false, replyArrival, immediateReveal = false, onRevealChange, isGroup, mentionDisplayNames = {}, knownArtifacts = [], onPreviewFile, activePreviewFile, onOpenArtifactApp, artifactV2Enabled = false, artifactV2AppDomain = '', artifactV2Apps = [], onOpenArtifactV2 }) {
+function TextContent({ content, softStream = false, replyArrival, immediateReveal = false, onRevealChange, isGroup, mentionDisplayNames = {}, knownArtifacts = [], onPreviewFile, activePreviewFile, onOpenArtifactApp, artifactV2 = null }) {
   const receivedText = useMemo(() => messageContentText(content), [content]);
   const reveal = useReplyReveal(receivedText, softStream, { arrival: replyArrival, immediate: immediateReveal });
   React.useLayoutEffect(() => { onRevealChange?.(reveal.animate); }, [onRevealChange, reveal.animate]);
@@ -2215,6 +2208,10 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
     () => findKnownArtifactsInText(receivedText, knownArtifacts),
     [receivedText, knownArtifacts],
   );
+  const artifactV2Enabled = Boolean(artifactV2?.enabled);
+  const artifactV2AppDomain = artifactV2?.appDomain || '';
+  const artifactV2Apps = artifactV2?.apps;
+  const onOpenArtifactV2 = artifactV2?.onOpen;
   const matchedArtifactV2Links = useMemo(() => {
     if (!artifactV2Enabled || typeof onOpenArtifactV2 !== 'function') return [];
     const legacyURLs = new Set(matchedArtifacts.map((item) => normalizeArtifactURL(item?.url)).filter(Boolean));

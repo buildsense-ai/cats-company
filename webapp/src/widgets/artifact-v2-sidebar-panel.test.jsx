@@ -224,4 +224,74 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     expect(v2Sampler.current?.()).toBe('art_link');
     expect(api.requestArtifactLaunch).not.toHaveBeenCalled();
   });
+
+  it('gates Open in new tab for V2 preview behind DetachSessionConfirm', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      await act(async () => {
+        root.render(
+          <FeedbackProvider>
+            <CloudArtifactsPanel
+              agentUid={9}
+              topicId="p2p_7_9"
+              tab="artifact_v2"
+              isActive
+              onClose={vi.fn()}
+              artifactV2Enabled
+              artifactV2AppDomain="app.catsco.fun"
+              initialArtifactV2={{
+                id: 'art_link',
+                slug: 'demo-app',
+                title: 'Demo App',
+                url: 'https://demo-app.app.catsco.fun/dashboard?v=2',
+                openKey: 1,
+              }}
+            />
+          </FeedbackProvider>,
+        );
+      });
+      await flush();
+
+      // Must NOT render a bare <a target="_blank"> bypassing detach confirmation.
+      expect(container.querySelector('a[aria-label="在新页面打开 Demo App"]')).toBeNull();
+      const newTabBtn = container.querySelector('button[aria-label="在新页面打开 Demo App"]');
+      expect(newTabBtn).toBeTruthy();
+
+      // Clicking triggers confirmation dialog without opening immediately.
+      await act(async () => {
+        newTabBtn.click();
+      });
+      expect(openSpy).not.toHaveBeenCalled();
+      const dialog = document.querySelector('[role="alertdialog"]');
+      expect(dialog).toBeTruthy();
+      expect(dialog.textContent).toContain('新页面打开，则不再绑定会话');
+
+      // Cancelling dismisses dialog without opening.
+      const cancelBtn = [...dialog.querySelectorAll('button')].find((btn) => btn.textContent.trim() === '取消');
+      expect(cancelBtn).toBeTruthy();
+      await act(async () => {
+        cancelBtn.click();
+      });
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
+      // Re-opening and confirming opens the handoff URL in a new tab with noopener,noreferrer.
+      await act(async () => {
+        newTabBtn.click();
+      });
+      const confirmBtn = [...document.querySelectorAll('[role="alertdialog"] button')].find((btn) => btn.textContent.trim() === '仍然打开');
+      expect(confirmBtn).toBeTruthy();
+      await act(async () => {
+        confirmBtn.click();
+      });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(openSpy).toHaveBeenCalledWith(
+        '/auth/artifact-handoff?redirect=https%3A%2F%2Fdemo-app.app.catsco.fun%2Fdashboard%3Fv%3D2',
+        '_blank',
+        'noopener,noreferrer',
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

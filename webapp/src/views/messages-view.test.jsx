@@ -365,6 +365,7 @@ import MessagesView, {
   mergeCloudWorkerSnapshots,
   reconcileRenderedGroupConsecutiveness,
   reconcileStructuredMentionSelections,
+  resetArtifactV2ProbeCache,
   shouldConvertPastedTextToDocument,
 } from './messages-view';
 import { TUTORIAL_TASKS } from '../widgets/tutorial-tasks';
@@ -988,6 +989,7 @@ describe('MessagesView composer draft isolation', () => {
     // this mock leaks its value into every later test: clearAllMocks() in
     // afterEach clears calls but keeps mockResolvedValue.
     api.listArtifactApps.mockResolvedValue({ apps: [] });
+    resetArtifactV2ProbeCache();
     api.listArtifactV2Apps.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
     feedbackConfirm.mockReset();
     feedbackConfirm.mockResolvedValue(true);
@@ -1264,6 +1266,7 @@ describe('MessagesView composer draft isolation', () => {
     async function setup() {
       api.getAgents.mockResolvedValue({ agents: [{ uid: 440, topic_id: data.topic, is_bot: true, account_type: 'bot', cloud_artifacts_enabled: true }] });
       api.listArtifactApps.mockResolvedValue({ apps: [] });
+    resetArtifactV2ProbeCache();
     api.listArtifactV2Apps.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
       await mountTopic(root, data.topic);
       await act(async () => { await flushPromises(); });
@@ -7379,6 +7382,87 @@ describe('MessagesView composer draft isolation', () => {
     }
   });
 
+  it('clears activeArtifactV2App when closing the sidebar so reopening shows the New Artifacts list', async () => {
+    const topic = 'p2p_1_441';
+    const v2App = {
+      id: 'art_v2_close',
+      slug: 'close-test',
+      title: 'Close Test App',
+      visibility: 'private',
+      url: 'https://close-test.app.catsco.fun',
+    };
+    api.getAgents.mockResolvedValue({ agents: [{ uid: 441, is_bot: true, cloud_artifacts_enabled: false }] });
+    api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
+    api.listArtifactApps.mockResolvedValue({ apps: [] });
+    api.listArtifactV2Apps.mockResolvedValue({ apps: [v2App], app_domain: 'app.catsco.fun' });
+    api.getMessages.mockResolvedValue({
+      messages: [
+        {
+          id: 502,
+          topic_id: topic,
+          from_uid: 441,
+          type: 'text',
+          content: 'Check https://close-test.app.catsco.fun/ now',
+          created_at: '2026-06-01T12:00:00Z',
+        },
+      ],
+    });
+
+    sourceJourney.enabled = true;
+    try {
+      await mountTopic(root, topic);
+      await act(async () => { await flushPromises(); });
+
+      const openBtn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('Open in Sidebar'));
+      expect(openBtn).toBeTruthy();
+      await act(async () => {
+        Simulate.click(openBtn);
+        await flushPromises();
+      });
+      expect(container.querySelector('iframe.cloud-artifacts-v2-frame')).toBeTruthy();
+
+      // Close the entire sidebar via closeSidePanel ("关闭侧栏").
+      const closeBtn = container.querySelector('button[aria-label="关闭侧栏"]');
+      expect(closeBtn).toBeTruthy();
+      await act(async () => {
+        Simulate.click(closeBtn);
+        await flushPromises();
+      });
+      expect(container.querySelector('iframe.cloud-artifacts-v2-frame')).toBeNull();
+
+      // Reopen the sidebar on the New Artifacts tab: it MUST show the list,
+      // NOT re-mount the previously closed V2 preview iframe!
+      await mountTopic(root, topic, {
+        cloudArtifactsRequest: { agentUid: 441, requestId: 1, initialTab: 'artifact_v2' },
+      });
+      await act(async () => { await flushPromises(); });
+
+      expect(container.querySelector('iframe.cloud-artifacts-v2-frame')).toBeNull();
+      expect(container.querySelector('.cloud-artifacts-v2-list')).toBeTruthy();
+      expect(container.textContent).toContain('Close Test App');
+    } finally {
+      sourceJourney.enabled = false;
+    }
+  });
+
+  it('caches a 404 Artifact V2 probe per signed-in viewer UID across MessagesView remounts', async () => {
+    api.getAgents.mockResolvedValue({ agents: [] });
+    api.getMessages.mockResolvedValue({ messages: [] });
+    api.listArtifactV2Apps.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
+
+    await mountTopic(root, 'p2p_1_442');
+    await act(async () => { await flushPromises(); });
+    expect(api.listArtifactV2Apps).toHaveBeenCalledTimes(1);
+
+    // Unmount and remount MessagesView with the exact same signed-in viewer UID ->
+    // MUST NOT issue a second 404 probe.
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    await mountTopic(root, 'p2p_1_443');
+    await act(async () => { await flushPromises(); });
+    expect(api.listArtifactV2Apps).toHaveBeenCalledTimes(1);
+  });
+
   it('stores the visible Artifact snapshot separately and attaches only its opaque ref', async () => {
     const artifact = {
       id: 'lesson-game',
@@ -10906,6 +10990,7 @@ describe('MessagesView composer draft isolation', () => {
     });
     api.getCloudArtifacts.mockResolvedValue({ artifacts: [] });
     api.listArtifactApps.mockResolvedValue({ apps: [] });
+    resetArtifactV2ProbeCache();
     api.listArtifactV2Apps.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
 
     await mountTopic(root, 'p2p_1_365');
