@@ -20,12 +20,143 @@ import (
 )
 
 const (
-	artifactV2GrantPrefix    = "catsco-grant-v1:"
-	artifactV2GrantTokenVer  = "cgt1"
-	artifactV2CSRFPrefix     = "catsco-grant-csrf-v1:"
-	artifactV2CSRFTTL        = 15 * time.Minute
-	artifactV2MaxInjectRunes = 16000
+	artifactV2GrantPrefix           = "catsco-grant-v1:"
+	artifactV2GrantTokenVer         = "cgt1"
+	artifactV2CSRFPrefix            = "catsco-grant-csrf-v1:"
+	artifactV2CSRFTTL               = 15 * time.Minute
+	artifactV2MaxInjectRunes        = 16000
+	artifactV2GrantModePinned       = "pinned_session"
+	artifactV2GrantModeFollowActive = "follow_active"
+	artifactV2GrantStatusActive     = "active"
+	artifactV2GrantStatusPaused     = "paused"
 )
+
+type artifactV2GrantProxyContext struct {
+	user    *types.User
+	appRef  string
+	grantID string
+}
+
+type artifactV2UpstreamOptions struct {
+	method         string
+	endpoint       string
+	payload        []byte
+	maxBodyBytes   int64
+	allowCreated   bool
+	allowNoContent bool
+	badRequestErr  string
+	notFoundErr    string
+	upstreamErr    string
+}
+
+func (h *ArtifactV2Handler) requireGrantProxyContext(w http.ResponseWriter, r *http.Request, requireGrantID bool) (artifactV2GrantProxyContext, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.Enabled() || h.db == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_v2_unavailable"})
+		return artifactV2GrantProxyContext{}, false
+	}
+	user, status, errMsg := h.authenticateHumanBearer(r)
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": errMsg})
+		return artifactV2GrantProxyContext{}, false
+	}
+	appRef := strings.TrimSpace(r.PathValue("id"))
+	if !isValidArtifactV2Ref(appRef) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_artifact_ref"})
+		return artifactV2GrantProxyContext{}, false
+	}
+	var grantID string
+	if requireGrantID {
+		grantID = strings.TrimSpace(r.PathValue("grantID"))
+		if !isValidArtifactV2Ref(grantID) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_id"})
+			return artifactV2GrantProxyContext{}, false
+		}
+	}
+	return artifactV2GrantProxyContext{
+		user:    user,
+		appRef:  appRef,
+		grantID: grantID,
+	}, true
+}
+
+func (h *ArtifactV2Handler) doUpstreamGrantJSON(
+	ctx context.Context,
+	user *types.User,
+	opts artifactV2UpstreamOptions,
+) (json.RawMessage, int, string) {
+	notFoundErr := firstNonEmpty(opts.notFoundErr, "artifact_not_found")
+	upstreamErr := firstNonEmpty(opts.upstreamErr, "artifact_v2_upstream_error")
+	maxBodyBytes := opts.maxBodyBytes
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = 64 << 10
+	}
+
+	var bodyReader io.Reader
+	if opts.payload != nil {
+		bodyReader = bytes.NewReader(opts.payload)
+	}
+	upReq, err := http.NewRequestWithContext(ctx, opts.method, opts.endpoint, bodyReader)
+	if err != nil {
+		return nil, http.StatusInternalServerError, "upstream_request_failed"
+	}
+	if opts.payload != nil {
+		upReq.Header.Set("Content-Type", "application/json")
+	}
+	upReq.Header.Set("Accept", "application/json")
+	h.attachUpstreamIdentityCookie(upReq, user)
+
+	resp, err := h.httpClient.Do(upReq)
+	if err != nil {
+		return nil, http.StatusBadGateway, upstreamErr
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusCreated:
+		if !opts.allowCreated {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+			return nil, http.StatusBadGateway, upstreamErr
+		}
+	case http.StatusNoContent:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		if opts.allowNoContent {
+			return nil, 0, ""
+		}
+		return nil, http.StatusBadGateway, upstreamErr
+	case http.StatusBadRequest:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		if opts.badRequestErr != "" {
+			return nil, http.StatusBadRequest, opts.badRequestErr
+		}
+		return nil, http.StatusBadGateway, upstreamErr
+	case http.StatusUnauthorized, http.StatusForbidden:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, http.StatusForbidden, "artifact_access_denied"
+	case http.StatusNotFound:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, http.StatusNotFound, notFoundErr
+	default:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, http.StatusBadGateway, upstreamErr
+	}
+
+	if opts.allowNoContent {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, 0, ""
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return nil, http.StatusBadGateway, "artifact_v2_upstream_read_failed"
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return nil, http.StatusBadGateway, "artifact_v2_invalid_response"
+	}
+	return json.RawMessage(trimmed), 0, ""
+}
 
 type artifactV2CanonicalApp struct {
 	ID    string `json:"id"`
@@ -173,35 +304,17 @@ func (h *ArtifactV2Handler) resolveCanonicalArtifact(ctx context.Context, user *
 	if !isValidArtifactV2Ref(ref) {
 		return artifactV2CanonicalApp{}, http.StatusBadRequest, "invalid_artifact_ref"
 	}
-	endpoint := fmt.Sprintf("%s/v1/apps/%s", h.cfg.BaseURL, url.PathEscape(ref))
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return artifactV2CanonicalApp{}, http.StatusInternalServerError, "upstream_request_failed"
-	}
-	upReq.Header.Set("Accept", "application/json")
-	h.attachUpstreamIdentityCookie(upReq, user)
-
-	resp, err := h.httpClient.Do(upReq)
-	if err != nil {
-		return artifactV2CanonicalApp{}, http.StatusBadGateway, "artifact_v2_upstream_error"
-	}
-	defer resp.Body.Close()
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return artifactV2CanonicalApp{}, http.StatusNotFound, "artifact_not_found"
-	case http.StatusUnauthorized, http.StatusForbidden:
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return artifactV2CanonicalApp{}, http.StatusForbidden, "artifact_access_denied"
-	default:
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return artifactV2CanonicalApp{}, http.StatusBadGateway, "artifact_v2_upstream_error"
+	raw, status, errCode := h.doUpstreamGrantJSON(ctx, user, artifactV2UpstreamOptions{
+		method:       http.MethodGet,
+		endpoint:     fmt.Sprintf("%s/v1/apps/%s", h.cfg.BaseURL, url.PathEscape(ref)),
+		maxBodyBytes: 64 << 10,
+	})
+	if status != 0 {
+		return artifactV2CanonicalApp{}, status, errCode
 	}
 
 	var app artifactV2CanonicalApp
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&app); err != nil {
+	if err := json.Unmarshal(raw, &app); err != nil {
 		return artifactV2CanonicalApp{}, http.StatusBadGateway, "artifact_v2_invalid_response"
 	}
 	app.ID = strings.TrimSpace(app.ID)
@@ -279,7 +392,7 @@ func (h *ArtifactV2Handler) HandleArtifactGrantPage(w http.ResponseWriter, r *ht
 
 	defaultMode, ok := normalizeArtifactV2GrantMode(r.URL.Query().Get("mode"))
 	if !ok {
-		defaultMode = "pinned_session"
+		defaultMode = artifactV2GrantModePinned
 	}
 
 	var buf bytes.Buffer
@@ -519,10 +632,10 @@ func (h *ArtifactV2Handler) resolveGrantTopicName(ctx context.Context, uid int64
 func normalizeArtifactV2GrantMode(raw string) (string, bool) {
 	mode := strings.ToLower(strings.TrimSpace(raw))
 	switch mode {
-	case "", "pinned_session":
-		return "pinned_session", true
-	case "follow_active":
-		return "follow_active", true
+	case "", artifactV2GrantModePinned:
+		return artifactV2GrantModePinned, true
+	case artifactV2GrantModeFollowActive:
+		return artifactV2GrantModeFollowActive, true
 	default:
 		return "", false
 	}
@@ -553,48 +666,21 @@ func (h *ArtifactV2Handler) registerGrantUpstream(
 		HarnessLabel:       strings.TrimSpace(harnessLabel),
 		Mode:               normalizedMode,
 		AllowCreateSession: &allowCreate,
-		Status:             "active",
+		Status:             artifactV2GrantStatusActive,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, http.StatusInternalServerError, "failed to encode grant payload"
 	}
-	endpoint := fmt.Sprintf("%s/v1/apps/%s/grants", h.cfg.BaseURL, url.PathEscape(artifactID))
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return nil, http.StatusInternalServerError, "upstream_request_failed"
-	}
-	upReq.Header.Set("Content-Type", "application/json")
-	upReq.Header.Set("Accept", "application/json")
-	h.attachUpstreamIdentityCookie(upReq, user)
-
-	resp, err := h.httpClient.Do(upReq)
-	if err != nil {
-		return nil, http.StatusBadGateway, "failed to register session grant"
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if err != nil {
-		return nil, http.StatusBadGateway, "artifact_v2_upstream_read_failed"
-	}
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusCreated:
-	case http.StatusBadRequest:
-		return nil, http.StatusBadRequest, "invalid_grant_request"
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, http.StatusForbidden, "artifact_access_denied"
-	case http.StatusNotFound:
-		return nil, http.StatusNotFound, "artifact_not_found"
-	default:
-		return nil, http.StatusBadGateway, "failed to register session grant"
-	}
-
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || !json.Valid(trimmed) {
-		return nil, http.StatusBadGateway, "artifact_v2_invalid_response"
-	}
-	return json.RawMessage(trimmed), 0, ""
+	return h.doUpstreamGrantJSON(ctx, user, artifactV2UpstreamOptions{
+		method:        http.MethodPost,
+		endpoint:      fmt.Sprintf("%s/v1/apps/%s/grants", h.cfg.BaseURL, url.PathEscape(artifactID)),
+		payload:       raw,
+		maxBodyBytes:  64 << 10,
+		allowCreated:  true,
+		badRequestErr: "invalid_grant_request",
+		upstreamErr:   "failed to register session grant",
+	})
 }
 
 func (h *ArtifactV2Handler) mintGrantToken(claims artifactV2GrantClaims) (string, error) {
@@ -820,51 +906,18 @@ func (h *ArtifactV2Handler) HandleExternalSessionMessage(w http.ResponseWriter, 
 }
 
 func (h *ArtifactV2Handler) HandleGetGrantContext(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if !h.Enabled() || h.db == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_v2_unavailable"})
+	proxyCtx, ok := h.requireGrantProxyContext(w, r, false)
+	if !ok {
 		return
 	}
-	user, status, errMsg := h.authenticateHumanBearer(r)
+
+	accessRaw, status, errCode := h.doUpstreamGrantJSON(r.Context(), proxyCtx.user, artifactV2UpstreamOptions{
+		method:       http.MethodGet,
+		endpoint:     fmt.Sprintf("%s/v1/apps/%s/access", h.cfg.BaseURL, url.PathEscape(proxyCtx.appRef)),
+		maxBodyBytes: 64 << 10,
+	})
 	if status != 0 {
-		writeJSON(w, status, map[string]string{"error": errMsg})
-		return
-	}
-	appRef := strings.TrimSpace(r.PathValue("id"))
-	if !isValidArtifactV2Ref(appRef) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_artifact_ref"})
-		return
-	}
-
-	accessEndpoint := fmt.Sprintf("%s/v1/apps/%s/access", h.cfg.BaseURL, url.PathEscape(appRef))
-	accessReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, accessEndpoint, nil)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "upstream_request_failed"})
-		return
-	}
-	accessReq.Header.Set("Accept", "application/json")
-	h.attachUpstreamIdentityCookie(accessReq, user)
-
-	accessResp, err := h.httpClient.Do(accessReq)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_upstream_error"})
-		return
-	}
-	defer accessResp.Body.Close()
-
-	switch accessResp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		_, _ = io.Copy(io.Discard, io.LimitReader(accessResp.Body, 4<<10))
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "artifact_not_found"})
-		return
-	case http.StatusUnauthorized, http.StatusForbidden:
-		_, _ = io.Copy(io.Discard, io.LimitReader(accessResp.Body, 4<<10))
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "artifact_access_denied"})
-		return
-	default:
-		_, _ = io.Copy(io.Discard, io.LimitReader(accessResp.Body, 4<<10))
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_upstream_error"})
+		writeJSON(w, status, map[string]string{"error": errCode})
 		return
 	}
 
@@ -873,7 +926,7 @@ func (h *ArtifactV2Handler) HandleGetGrantContext(w http.ResponseWriter, r *http
 		AppID            string                      `json:"app_id"`
 		SessionInjection *artifactV2SessionInjection `json:"session_injection,omitempty"`
 	}
-	if err := json.NewDecoder(io.LimitReader(accessResp.Body, 64<<10)).Decode(&access); err != nil {
+	if err := json.Unmarshal(accessRaw, &access); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_invalid_response"})
 		return
 	}
@@ -882,54 +935,32 @@ func (h *ArtifactV2Handler) HandleGetGrantContext(w http.ResponseWriter, r *http
 		return
 	}
 
-	canonicalID := firstNonEmpty(strings.TrimSpace(access.AppID), appRef)
+	canonicalID := firstNonEmpty(strings.TrimSpace(access.AppID), proxyCtx.appRef)
 	if !isValidArtifactV2Ref(canonicalID) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_invalid_response"})
 		return
 	}
 
-	grantsEndpoint := fmt.Sprintf("%s/v1/apps/%s/grants", h.cfg.BaseURL, url.PathEscape(canonicalID))
-	grantsReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, grantsEndpoint, nil)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "upstream_request_failed"})
-		return
-	}
-	grantsReq.Header.Set("Accept", "application/json")
-	h.attachUpstreamIdentityCookie(grantsReq, user)
-
-	grantsResp, err := h.httpClient.Do(grantsReq)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_upstream_error"})
-		return
-	}
-	defer grantsResp.Body.Close()
-
-	switch grantsResp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		_, _ = io.Copy(io.Discard, io.LimitReader(grantsResp.Body, 4<<10))
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "artifact_not_found"})
-		return
-	case http.StatusUnauthorized, http.StatusForbidden:
-		_, _ = io.Copy(io.Discard, io.LimitReader(grantsResp.Body, 4<<10))
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "artifact_access_denied"})
-		return
-	default:
-		_, _ = io.Copy(io.Discard, io.LimitReader(grantsResp.Body, 4<<10))
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_upstream_error"})
+	grantsRaw, status, errCode := h.doUpstreamGrantJSON(r.Context(), proxyCtx.user, artifactV2UpstreamOptions{
+		method:       http.MethodGet,
+		endpoint:     fmt.Sprintf("%s/v1/apps/%s/grants", h.cfg.BaseURL, url.PathEscape(canonicalID)),
+		maxBodyBytes: 256 << 10,
+	})
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": errCode})
 		return
 	}
 
 	var grantsPayload struct {
 		Grants []json.RawMessage `json:"grants"`
 	}
-	if err := json.NewDecoder(io.LimitReader(grantsResp.Body, 256<<10)).Decode(&grantsPayload); err != nil {
+	if err := json.Unmarshal(grantsRaw, &grantsPayload); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_invalid_response"})
 		return
 	}
 
 	grantRaw := json.RawMessage("null")
-	userIDStr := strconv.FormatInt(user.ID, 10)
+	userIDStr := strconv.FormatInt(proxyCtx.user.ID, 10)
 	for _, raw := range grantsPayload.Grants {
 		var meta struct {
 			UserID string `json:"user_id"`
@@ -948,7 +979,7 @@ func (h *ArtifactV2Handler) HandleGetGrantContext(w http.ResponseWriter, r *http
 		break
 	}
 
-	sessions, err := h.listGrantableConversations(r.Context(), user.ID)
+	sessions, err := h.listGrantableConversations(r.Context(), proxyCtx.user.ID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to list conversations"})
 		return
@@ -965,19 +996,8 @@ func (h *ArtifactV2Handler) HandleGetGrantContext(w http.ResponseWriter, r *http
 }
 
 func (h *ArtifactV2Handler) HandlePutGrant(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if !h.Enabled() || h.db == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_v2_unavailable"})
-		return
-	}
-	user, status, errMsg := h.authenticateHumanBearer(r)
-	if status != 0 {
-		writeJSON(w, status, map[string]string{"error": errMsg})
-		return
-	}
-	appRef := strings.TrimSpace(r.PathValue("id"))
-	if !isValidArtifactV2Ref(appRef) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_artifact_ref"})
+	proxyCtx, ok := h.requireGrantProxyContext(w, r, false)
+	if !ok {
 		return
 	}
 
@@ -999,20 +1019,20 @@ func (h *ArtifactV2Handler) HandlePutGrant(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_mode"})
 		return
 	}
-	if !h.isGrantableAgentTopic(user.ID, topicID) {
+	if !h.isGrantableAgentTopic(proxyCtx.user.ID, topicID) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "topic_not_allowed"})
 		return
 	}
 
-	app, resolveStatus, resolveErr := h.resolveCanonicalArtifact(r.Context(), user, appRef)
+	app, resolveStatus, resolveErr := h.resolveCanonicalArtifact(r.Context(), proxyCtx.user, proxyCtx.appRef)
 	if resolveStatus != 0 {
 		writeJSON(w, resolveStatus, map[string]string{"error": resolveErr})
 		return
 	}
 
-	topicName := h.resolveGrantTopicName(r.Context(), user.ID, topicID)
+	topicName := h.resolveGrantTopicName(r.Context(), proxyCtx.user.ID, topicID)
 	grantToken, err := h.mintGrantToken(artifactV2GrantClaims{
-		UserID:     user.ID,
+		UserID:     proxyCtx.user.ID,
 		TopicID:    topicID,
 		ArtifactID: app.ID,
 		Slug:       app.Slug,
@@ -1023,7 +1043,7 @@ func (h *ArtifactV2Handler) HandlePutGrant(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	grantRaw, upStatus, upErr := h.registerGrantUpstream(r.Context(), user, app.ID, topicID, topicName, mode, grantToken)
+	grantRaw, upStatus, upErr := h.registerGrantUpstream(r.Context(), proxyCtx.user, app.ID, topicID, topicName, mode, grantToken)
 	if upStatus != 0 {
 		writeJSON(w, upStatus, map[string]string{"error": upErr})
 		return
@@ -1035,24 +1055,8 @@ func (h *ArtifactV2Handler) HandlePutGrant(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *ArtifactV2Handler) HandlePatchGrant(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if !h.Enabled() || h.db == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_v2_unavailable"})
-		return
-	}
-	user, status, errMsg := h.authenticateHumanBearer(r)
-	if status != 0 {
-		writeJSON(w, status, map[string]string{"error": errMsg})
-		return
-	}
-	appRef := strings.TrimSpace(r.PathValue("id"))
-	if !isValidArtifactV2Ref(appRef) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_artifact_ref"})
-		return
-	}
-	grantID := strings.TrimSpace(r.PathValue("grantID"))
-	if !isValidArtifactV2Ref(grantID) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_id"})
+	proxyCtx, ok := h.requireGrantProxyContext(w, r, true)
+	if !ok {
 		return
 	}
 
@@ -1067,7 +1071,7 @@ func (h *ArtifactV2Handler) HandlePatchGrant(w http.ResponseWriter, r *http.Requ
 
 	patchPayload := make(map[string]string, 2)
 	if rawStatus := strings.ToLower(strings.TrimSpace(body.Status)); rawStatus != "" {
-		if rawStatus != "active" && rawStatus != "paused" {
+		if rawStatus != artifactV2GrantStatusActive && rawStatus != artifactV2GrantStatusPaused {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_status"})
 			return
 		}
@@ -1092,101 +1096,38 @@ func (h *ArtifactV2Handler) HandlePatchGrant(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	endpoint := fmt.Sprintf("%s/v1/apps/%s/grants/%s", h.cfg.BaseURL, url.PathEscape(appRef), url.PathEscape(grantID))
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPatch, endpoint, bytes.NewReader(raw))
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "upstream_request_failed"})
-		return
-	}
-	upReq.Header.Set("Content-Type", "application/json")
-	upReq.Header.Set("Accept", "application/json")
-	h.attachUpstreamIdentityCookie(upReq, user)
-
-	resp, err := h.httpClient.Do(upReq)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_upstream_error"})
-		return
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_upstream_read_failed"})
-		return
-	}
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusBadRequest:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_update"})
-		return
-	case http.StatusUnauthorized, http.StatusForbidden:
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "artifact_access_denied"})
-		return
-	case http.StatusNotFound:
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "grant_not_found"})
-		return
-	default:
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_upstream_error"})
-		return
-	}
-
-	trimmed := bytes.TrimSpace(respBody)
-	if len(trimmed) == 0 || !json.Valid(trimmed) {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_invalid_response"})
+	grantRaw, status, errCode := h.doUpstreamGrantJSON(r.Context(), proxyCtx.user, artifactV2UpstreamOptions{
+		method:        http.MethodPatch,
+		endpoint:      fmt.Sprintf("%s/v1/apps/%s/grants/%s", h.cfg.BaseURL, url.PathEscape(proxyCtx.appRef), url.PathEscape(proxyCtx.grantID)),
+		payload:       raw,
+		maxBodyBytes:  64 << 10,
+		badRequestErr: "invalid_grant_update",
+		notFoundErr:   "grant_not_found",
+	})
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": errCode})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"grant": json.RawMessage(trimmed),
+		"grant": grantRaw,
 	})
 }
 
 func (h *ArtifactV2Handler) HandleDeleteGrant(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if !h.Enabled() || h.db == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_v2_unavailable"})
+	proxyCtx, ok := h.requireGrantProxyContext(w, r, true)
+	if !ok {
 		return
 	}
-	user, status, errMsg := h.authenticateHumanBearer(r)
+
+	_, status, errCode := h.doUpstreamGrantJSON(r.Context(), proxyCtx.user, artifactV2UpstreamOptions{
+		method:         http.MethodDelete,
+		endpoint:       fmt.Sprintf("%s/v1/apps/%s/grants/%s", h.cfg.BaseURL, url.PathEscape(proxyCtx.appRef), url.PathEscape(proxyCtx.grantID)),
+		allowNoContent: true,
+		notFoundErr:    "grant_not_found",
+	})
 	if status != 0 {
-		writeJSON(w, status, map[string]string{"error": errMsg})
+		writeJSON(w, status, map[string]string{"error": errCode})
 		return
 	}
-	appRef := strings.TrimSpace(r.PathValue("id"))
-	if !isValidArtifactV2Ref(appRef) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_artifact_ref"})
-		return
-	}
-	grantID := strings.TrimSpace(r.PathValue("grantID"))
-	if !isValidArtifactV2Ref(grantID) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_id"})
-		return
-	}
-
-	endpoint := fmt.Sprintf("%s/v1/apps/%s/grants/%s", h.cfg.BaseURL, url.PathEscape(appRef), url.PathEscape(grantID))
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodDelete, endpoint, nil)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "upstream_request_failed"})
-		return
-	}
-	upReq.Header.Set("Accept", "application/json")
-	h.attachUpstreamIdentityCookie(upReq, user)
-
-	resp, err := h.httpClient.Do(upReq)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_upstream_error"})
-		return
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusNoContent:
-		writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
-	case http.StatusUnauthorized, http.StatusForbidden:
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "artifact_access_denied"})
-	case http.StatusNotFound:
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "grant_not_found"})
-	default:
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_upstream_error"})
-	}
+	writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
 }

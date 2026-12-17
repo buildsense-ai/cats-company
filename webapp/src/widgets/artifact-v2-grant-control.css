@@ -103,10 +103,10 @@
   width: 100%;
   min-height: 32px;
   padding: 6px 10px;
-  border: 1px solid #18181b;
+  border: 1px solid var(--cc-action-bg, #18181b);
   border-radius: 7px;
-  background: #18181b;
-  color: #ffffff;
+  background: var(--cc-action-bg, #18181b);
+  color: var(--cc-on-action, #ffffff);
   font: inherit;
   font-size: 12px;
   font-weight: 500;
@@ -115,7 +115,8 @@
 }
 
 .artifact-v2-grant-primary-btn:hover:not(:disabled) {
-  background: #27272a;
+  border-color: var(--cc-action-bg-hover, #27272a);
+  background: var(--cc-action-bg-hover, #27272a);
 }
 
 .artifact-v2-grant-primary-btn:disabled {
@@ -235,7 +236,7 @@
 }
 
 .artifact-v2-grant-link-btn.is-danger:hover:not(:disabled) {
-  color: #dc2626;
+  color: var(--cc-danger-text, #dc2626);
 }
 
 .artifact-v2-grant-link-btn:disabled {
@@ -246,5 +247,5 @@
 .artifact-v2-grant-error {
   margin: 0;
   font-size: 11px;
-  color: #dc2626;
+  color: var(--cc-danger-text, #dc2626);
 }
