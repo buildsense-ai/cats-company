@@ -37,6 +37,9 @@ func TestECSJobReleaseCheckpoint(t *testing.T) {
 		{"nested dir", `{"State":"failed","Args":{"result_dirs":["/out"]},"Artifacts":[{"artifact_id":"x","path":"/out/sub/f"}]}`, false},
 		{"archive failed", `{"State":"failed","Problem":"artifacts_incomplete","Args":{"result_dirs":["/out"]},"Artifacts":[{"artifact_id":"x","path":"/out/f"}]}`, true},
 		{"prior collect", `{"State":"completed","Pending":{"result_dirs":["/out"]},"Artifacts":[{"artifact_id":"x","path":"/out/f"}]}`, true},
+		{"legacy automatic", `{"State":"failed","Problem":"artifacts_incomplete","Exit":0}`, true},
+		{"unverified output", `{"State":"failed","Pending":{"output_dir":true}}`, true},
+		{"unsaved manifest", `{"State":"failed","Unsaved":{"id":""}}`, true},
 		{"invalid declaration", `{"State":"completed","Args":{"result_dirs":1}}`, true},
 		{"unknown", `{}`, true},
 	} {
@@ -104,6 +107,37 @@ func TestPostgresECSJobRelease(t *testing.T) {
 	finish(`{"State":"completed","Args":{"result_dirs":["/data"]},"Artifacts":[{"artifact_id":"x","path":"/data/a"}]}`)
 	if r, err := db.RequestECSRentalRelease(ctx, uid, j.RentalID, nil, now); err != nil || r == nil || r.ReleaseMask != 31 {
 		t.Fatalf("archived release: %+v %v", r, err)
+	}
+}
+
+func TestPostgresECSJobOutputRetryDiscard(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx := t.Context()
+	uid := createCreditTopupTestUser(t, db, "output-retry")
+	j := seedECSJobRental(t, db, uid, "output-retry")
+	_, err := db.db.ExecContext(ctx, `INSERT INTO ecs_jobs(rental_id,job_id,machine_index,document) VALUES
+		($1,'legacy',0,'{"State":"failed","Problem":"artifacts_incomplete","Exit":0}'),
+		($1,'partial',0,'{"State":"failed","Problem":"results_pending","Exit":0,"Pending":{"output_dir":true},"Args":{"result_files":["/a"]},"Artifacts":[{"artifact_id":"saved","path":"/a"}]}')`, j.RentalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range []*int{nil, &j.MachineIndex} {
+		var block *store.ECSJobReleaseBlock
+		_, err := db.RequestECSRentalRelease(ctx, uid, j.RentalID, index, j.NextAt)
+		if !errors.As(err, &block) || block.Active || block.JobID != "legacy" {
+			t.Fatalf("ordinary release: %+v, %v", block, err)
+		}
+	}
+	plan, err := db.PreviewECSDiscard(ctx, uid, j.RentalID, 0)
+	if err != nil || plan.PendingJobs != 2 {
+		t.Fatalf("discard preview: %+v, %v", plan, err)
+	}
+	if err := db.ConfirmECSDiscard(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	r, err := db.GetECSRental(ctx, uid, j.RentalID)
+	if err != nil || r == nil || r.ReleaseMask != 1 {
+		t.Fatalf("discard release: %+v, %v", r, err)
 	}
 }
 

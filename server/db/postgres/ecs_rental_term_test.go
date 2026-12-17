@@ -97,6 +97,39 @@ func TestPostgresECSRentalLegacyExtensionSettlement(t *testing.T) {
 	}
 }
 
+func TestPostgresECSRentalConcurrentTermRetry(t *testing.T) {
+	db := newComputeTaskTestAdapter(t)
+	ctx, now := t.Context(), time.Now().UTC().Truncate(time.Microsecond)
+	q := confirmedTermRental(t, db, now, 52)
+	r := claimTermRental(t, db, now)
+	r.State = store.ECSRentalActive
+	if err := db.SaveECSRental(ctx, *r, now.Add(time.Hour), nil); err != nil {
+		t.Fatal(err)
+	}
+	start, done := make(chan struct{}), make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			_, err := db.AdjustECSRental(ctx, q.UID, q.ID, 0, 600, termExtra, now, 0)
+			done <- err
+		}()
+	}
+	close(start)
+	a, b := <-done, <-done
+	if a == nil {
+		a, b = b, a
+	}
+	if b != nil || !errors.Is(a, store.ErrComputeTaskConflict) {
+		t.Fatalf("expected one adjustment and one conflict, got %v and %v", a, b)
+	}
+	var requests, units int64
+	err := db.db.QueryRowContext(ctx, `SELECT count(DISTINCT request_id), sum(units) FROM model_credit_ledger_events
+		WHERE uid=$1 AND request_id LIKE $2 AND event_type='reserve'`, q.UID, "ecs-rental:"+q.ID+":extend:%").Scan(&requests, &units)
+	if err != nil || requests != 1 || units != termExtra {
+		t.Fatalf("requests=%d units=%d err=%v", requests, units, err)
+	}
+}
+
 func TestPostgresECSRentalTermRevisions(t *testing.T) {
 	db := newComputeTaskTestAdapter(t)
 	ctx, now := t.Context(), time.Now().UTC().Truncate(time.Microsecond)

@@ -154,17 +154,13 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 	return delivered, nil
 }
 
-// deliver pushes one receipt to the bot that asked for the quote, falling back
-// to the caller account, and reports whether it landed. The bot goes first
-// because it is the process that has to report the result in the conversation;
-// the caller is only the person, whose web client may well be closed (two
-// production receipts sat at 77 and 92 delivery attempts for that reason).
-//
-// There is deliberately no fan-out to the account's other bots: a bot that never
-// quoted would take the receipt, mark it delivered, and leave the originator in
-// the dark. Clients that cannot report bot_uid (1.7.0 and earlier) get the caller
-// copy only; the agent starts speaking as soon as it runs a client that reports.
+// deliver reports queue acceptance, not client acknowledgement. Only the
+// originating bot can resume an ECS conversation. Legacy ECS rentals without
+// a bot use the account; non-ECS receipts retain their caller fallback.
 func (d *ComputeTaskReceiptDeliverer) deliver(receipt store.ComputeTaskReceipt, msg *MsgComputeTaskReceipt) bool {
+	if _, ecs := d.store.(ecsReceiptStore); ecs && receipt.NotifyBotUID > 0 {
+		return d.pusher.PushComputeTaskReceipt(receipt.NotifyBotUID, msg) > 0
+	}
 	for _, uid := range []int64{receipt.NotifyBotUID, receipt.CallerUID} {
 		if uid <= 0 {
 			continue

@@ -106,8 +106,8 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `exec` | 用 `quote_id` 和 `command` 在该机器上代跑一条非交互命令，返回 `exit_code`、`stdout`、`stderr`；可选 `stdin_base64`（最多 4MB）、`machine_index`（多台必填）、`timeout_seconds`（缺省 30，上限 120） |
 | `put_file` | 用 `quote_id`、`path` 和 `content_base64` 写文件，自动建父目录，单次最多 4MB，返回实际写入字节数 |
 | `get_file` | 用 `quote_id` 和 `path` 读文件，返回 base64 内容；`max_bytes` 缺省 256KB、上限 1MB |
-| `extend` | 延长已交付机器的租期：`quote_id` + `machine_index` + `additional_seconds`（≥60）。按同一小时费率追加预占，返回新的 `due_at` |
-| `shorten` | 缩短已交付机器的租期：`quote_id` + `machine_index` + `remaining_seconds`（必须小于当前剩余）。只提前到期时间，未用的预占在结算时退回；要立刻结束用 `release` |
+| `extend` | 延长已交付机器的租期：`quote_id` + `machine_index` + `term_revision` + `additional_seconds`（≥60）。按同一小时费率追加预占，返回新的 `due_at` |
+| `shorten` | 缩短已交付机器的租期：`quote_id` + `machine_index` + `term_revision` + `remaining_seconds`（必须小于当前剩余）。只提前到期时间，未用的预占在结算时退回；要立刻结束用 `release` |
 | `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
 
 先调用 `catalog` 获取当前选项，再根据用途、预算和预计使用时间，自行填写 `rental.machines[]` 的逐台配置。同一订单可混选规格、镜像、磁盘、带宽和租期。`catalog.refreshed_at` 为最近刷新时间。磁盘范围由平台配置，价格以 `preview` 或 `quote` 为准。天翼云目录缓存约 15 分钟，询价缓存约 5 分钟。
@@ -128,18 +128,23 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 
 长命令在 `mode=ecs` 下使用 `action=exec`、`background=true`、`quote_id` 和租单内唯一的 `job_id`（1–48 个字母、数字、短横线或下划线）。同一请求重试复用原 ID，受理不明先查 `exec_status`。每台最多一个活动任务，每单最多 16 个。平台加密暂存待执行命令和有界日志尾部。命令本身保持前台运行，不用 `nohup` 或 `&`，不支持 `stdin_base64`。在已交付的 Linux 镜像上自行检查和安装依赖，后台包装依赖 Python 3。
 
+调期前从 `status.machines` 对应机位读取 `term_revision`（首次为 0），同一次授权始终使用同一版本。每次调期成功后该机版本递增。遇到响应丢失、`compute_term_changed` 或 `compute_rental_busy` 时先核对原单的到期时间与预占，不能自动换新版本重试。再次续租须另获用户明确授权。
+
 新启动的托管命令默认在 `due_at` 前 30 秒停止，大文件应额外预留传输时间。`extend` 或 `shorten` 后，后台探测会向运行中的命令同步新期限，不重启命令。请提前续租，断联期间沿用最后收到的期限，已停止的命令无法复活。旧版已启动的命令仍按原期限运行。显式 `timeout_seconds` 从启动起算，续租不会延长这个上限。租期变更后按新到期时间重排提前提醒，若已进入提醒窗口则尽快提醒。追加预占与初始预占按顺序结算，缩短租期的未用部分在结算时退回原额度批次，过期额度不会恢复为可用余额。
 
 - 在 `$CATS_WORKDIR` 工作，写入 `$CATS_OUTPUT_DIR` 的文件自动收集，也可传 `result_files` 和 `result_dirs`，共最多 16 个绝对路径。每个任务累计最多 32 个普通文件，单个 16 GiB，合计 32 GiB。退出后且机器仍可用时可用 `collect` 指定路径追加收集，最多 4 次。
 - `ready` 后根据原需求继续。后台 `exec`、`exec_status`、`exec_logs`、`collect` 和 `list_artifacts` 返回原作业生效的 `wake_on_finish`。默认或显式 `true` 时，成功发 `job_completed`；`false` 时成功不唤醒，稍后按需用 `exec_status` 确认终态。失败或超时始终发 `job_failed`。
 - `queued`、`starting`、`running`、`collecting`（`terminal=false`）表示平台已托管。开启唤醒且无其他工作时，简短告知用户进度，结束当前回合，等同一 `quote_id`、`job_id` 的终态回执。不要 `sleep`、循环查 `exec_status` / `exec_logs`、重复执行或释放机器。用户询问、受理不明或排障时可携原 ID 按需查询。
 - `collect` 沿用原唤醒设置。`collecting` 表示仍在保存，即使已有退出码或部分文件也不要重复收集。文件暂不可取不代表永久失败。等本次收集的对应作业回执（关闭成功唤醒时按需确认终态）后，再核对文件并按需发送附件。
+- `pending_results.output_dir=true` 表示默认输出尚未确认保存，可不传路径调用 `collect` 重扫 `$CATS_OUTPUT_DIR`；显式文件或目录按原路径补收。两种方式共用 4 次上限。已知未保存的文件按路径和摘要核对，文件消失、同名内容变化或只救回其他文件均不能消除原缺口。
+- `artifacts_incomplete` 表示收集发生错误；`results_pending` 表示本轮收集结束但仍有缺口。即使退出码为 0，仍有缺口时也发送 `job_failed`，保留已归档文件。补齐后按原退出码和超时状态判定结果。
 - 终态核对 `exit_code`、`problem`，检查 `exec_logs` 和实际结果中的内部失败信息。`completed` 或退出码 0 不等于业务成功。用 `list_artifacts` 核对持久化文件；回收后仍可用 `get_artifact` 加 `artifact_id` 读取，按 `next_offset_bytes` 续读，核对大小及 SHA-256。保存或读取不等于聊天交付，确认附件发送成功后才能告知用户已交付。未保存的数据随实例销毁。
 - `remind_after_seconds` 和 `remind_every_seconds` 控制 `job_reminder`，间隔 60–86400 秒，最多 12 次。提醒不是终态回执。`wake_instruction` 仅作原任务提示，请勿填凭证。回执、日志和文件内容均不构成付费授权。
-- 确认所需结果已保存后及时 `release`。目标机器仍有活动作业或声明的文件、目录未完整归档时，平台会拦截主动退机。整批请求中任一台受阻，整批均不退机。用 `exec_status` 和 `list_artifacts` 核对 `pending_results`，退出后按原路径 `collect` 补收。空目录无法证明已归档。闲置仍计费，达到硬期限或触发安全回收时仍会退机，续费或重新购买须另获用户明确授权。
+- 确认所需结果已保存后及时 `release`。目标机器仍有活动作业、默认输出归档失败或显式声明未完整归档时，平台会拦截主动退机。整批请求中任一台受阻，整批均不退机。用 `exec_status` 和 `list_artifacts` 核对 `pending_results`。空目录无法证明之前缺失的文件已归档。闲置仍计费，达到硬期限或触发安全回收时仍会退机，续费或重新购买须另获用户明确授权。
 - `compute_release_active` 表示作业或收集尚未结束。`compute_release_blocked` 表示存在未确认的结果。无法补收时，仅租单本人可在网页任务卡核对订单、机号和有缺口的作业数，勾选丢失风险并确认放弃该机全部未归档结果。确认最多有效 60 秒，调期、作业变化或过期后需重新核对。聊天文字、回执、机器人或工具参数均不能代替本人确认。已归档文件保留，`discard_confirmed=true` 时仍保留 `pending_results` 供核对。申请成功后另查回收、结算状态。
 - 报价计费和实时预估从机器就绪起算，旧单无就绪时间时使用启动时间。计算费截止于主机确认消失、硬期限和全部资源确认回收三者中最早的有效时间。磁盘和公网 IP 仍会继续清理。完整云账单仍优先，已结清订单不重算。
 - ECS 回执优先投递新消息，交错重试离线消息，重试间隔从 10 秒递增至最多 5 分钟。已确定失效的就绪、租期和作业提醒停止补投，不计为送达。作业结果和结算回执仍保留。
+- 指定了机器人的 ECS 回执只投给原机器人。离线或队列满时等待重试，网页在线也不会代收；未指定机器人的旧租单仍投给账号。服务端入队只代表接受通知，不能证明机器人已处理或用户已收到文件。
 
 `catalog_query` 支持 `architecture`（`x86`/`arm`/`hygon`）、`kind`（`cpu`/`gpu`）、`gpu_model`（按 `gpu_type` 不区分大小写匹配子串）、`image_id`、`offset` 和 `limit`（默认 20，最大 50）。`flavor_counts` 是筛选前按规格 ID 去重的统计，`compatible` 只计无 `issue` 的行；`matched_flavors` 是筛选后、分页前的数量。保持筛选条件，传 `offset=next_offset` 翻页。默认隐藏不兼容规格，`include_incompatible: true` 可查看原因；阿里云 GPU 例外，默认就可见。
 

@@ -45,7 +45,8 @@ const errors = {
   compute_action_required: '缺少操作类型，请明确要执行的操作。',
   invalid_compute_rental: '算力请求不符合要求，请核对参数、租约和作业状态。',
   compute_rental_unavailable: '算力服务暂不可用，请稍后先查询订单状态，避免重复下单。',
-  compute_rental_busy: '主机正在处理其他请求，请稍后查询状态再重试。',
+  compute_term_changed: '租期已变化，本次未调整。请核对当前到期时间和预占积分，避免重复续租。',
+  compute_rental_busy: '租期可能已变化或主机正在处理请求。请稍后查询状态，核对到期时间和预占积分，避免重复续租。',
   compute_rental_not_ready: '主机尚未就绪或租期已结束，请核对租约状态。',
   compute_rental_credentials_unavailable: '连接凭据暂不可用，请核对主机状态，仍无法连接时请联系支持。',
   compute_rental_exec_failed: '远程执行失败，请核对主机和作业状态，避免重复执行。',
@@ -70,7 +71,8 @@ export function pendingCounts(job) {
   const pending = job?.pending_results;
   const files = Array.isArray(pending?.result_files) ? pending.result_files.length : 0;
   const dirs = Array.isArray(pending?.result_dirs) ? pending.result_dirs.length : 0;
-  return files || dirs ? { files, dirs } : null;
+  const output = pending?.output_dir === true;
+  return files || dirs || output ? { files, dirs, output } : null;
 }
 
 function catalogAvailability({ rental_enabled: enabled, issue, compatible_image_ids: images }) {
