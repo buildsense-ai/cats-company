@@ -179,6 +179,38 @@ func TestComputeTaskReceiptRetainedWhileCallerOffline(t *testing.T) {
 	}
 }
 
+type ecsDeliveryFixture struct {
+	store.ECSRentalStore
+	*fakeComputeTaskReceiptStore
+}
+
+func (s ecsDeliveryFixture) ListUndeliveredECSRentalReceipts(ctx context.Context, limit int) ([]store.ComputeTaskReceipt, error) {
+	return s.ListUndeliveredComputeTaskReceipts(ctx, limit)
+}
+
+func (s ecsDeliveryFixture) TouchECSRentalReceiptDelivery(ctx context.Context, id string) error {
+	return s.TouchComputeTaskReceiptDelivery(ctx, id)
+}
+
+func (s ecsDeliveryFixture) MarkECSRentalReceiptDelivered(ctx context.Context, id string) error {
+	return s.MarkComputeTaskReceiptDelivered(ctx, id)
+}
+
+func TestComputeTaskReceiptECSReconnectAndInvalidPayload(t *testing.T) {
+	good := rentalReceipt(store.ECSRental{ID: "ecs_reconnect", UID: 9}, "settled", nil, time.Now(), "ok")
+	legacy := store.ComputeTaskReceipt{ReceiptID: "older", CallerUID: 8, Payload: json.RawMessage(`{"receipt_id":"older","status":"failed"}`)}
+	st := newFakeComputeTaskReceiptStore(store.ComputeTaskReceipt{ReceiptID: "bad", Payload: json.RawMessage(`{}`)}, legacy, good)
+	pusher := &fakeComputeTaskReceiptPusher{online: 1, offlineUIDs: map[int64]bool{9: true}}
+	d := NewComputeTaskReceiptDeliverer(ecsReceiptStore{ecsDeliveryFixture{fakeComputeTaskReceiptStore: st}}, pusher)
+	if n, err := d.SweepOnce(t.Context()); err != nil || n != 1 || !st.delivered["older"] || st.delivered["bad"] || st.attempts["bad"] != 1 || st.attempts[good.ReceiptID] != 1 {
+		t.Fatalf("initial sweep delivered=%d store=%+v err=%v", n, st, err)
+	}
+	pusher.offlineUIDs = nil
+	if n, err := d.SweepOnce(t.Context()); err != nil || n != 1 || !st.delivered[good.ReceiptID] || st.delivered["bad"] || len(pusher.pushed) != 3 {
+		t.Fatalf("reconnect delivered=%d store=%+v err=%v", n, st, err)
+	}
+}
+
 // 载荷异常（理论上不可达）不能永久阻塞扫描：直接标送达，拉取通道仍是真相。
 func TestComputeTaskReceiptInvalidPayloadDoesNotBlockSweep(t *testing.T) {
 	broken := store.ComputeTaskReceipt{ReceiptID: "ctr_broken", QuoteID: "hpc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", CallerUID: 443,

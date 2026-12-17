@@ -1220,6 +1220,9 @@ func main() {
 			defer stopRentals()
 			ecsRentals.SetJobStorage(taskStorage)
 			ecsRentals.UseChatLinks(uploadHandler)
+			discardIP := httpLimiter.LimitIP(server.HTTPRateLimitConfig{Name: "ecs_discard_ip", Limit: 120, Window: time.Minute, Burst: 20})
+			discardUser := httpLimiter.LimitUser(server.HTTPRateLimitConfig{Name: "ecs_discard_user", Limit: 20, Window: time.Minute, Burst: 6})
+			mux.HandleFunc("POST /api/ecs-rentals/discard-release", chainHTTP(ecsRentals.HandleDiscardRelease, discardIP, ownerAuthWithDB, discardUser))
 			if taskInputs {
 				inputIP := httpLimiter.LimitIP(server.HTTPRateLimitConfig{Name: "task_input_ip", Limit: 300, Window: time.Minute, Burst: 40})
 				inputUser := httpLimiter.LimitUser(server.HTTPRateLimitConfig{Name: "task_input_user", Limit: 120, Window: time.Minute, Burst: 20})

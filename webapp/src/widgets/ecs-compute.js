@@ -35,6 +35,44 @@ function isOrderId(id) {
   return typeof id === 'string' && /^ecs_[a-f0-9]{32}$/.test(id);
 }
 
+const errors = {
+  compute_credit_insufficient: '可用积分不足。请补充积分，或缩短租期、降低配置后重新报价。',
+  compute_release_blocked: '上次退机被拦截，仍有未归档结果。当时主机仍在计费，请及时核对租约并补收结果。',
+  compute_release_active: '退机被拦截，作业仍在运行或收集结果，主机仍在计费。请等待作业结束并核对结果。',
+  compute_quote_expired: '报价已过期，请重新报价并核对费用。',
+  compute_quote_mismatch: '报价与当前请求不符，请核对订单和配置后重新报价。',
+  compute_task_not_found: '找不到任务或无权访问，请核对账号、订单和作业编号。',
+  compute_action_required: '缺少操作类型，请明确要执行的操作。',
+  invalid_compute_rental: '算力请求不符合要求，请核对参数、租约和作业状态。',
+  compute_rental_unavailable: '算力服务暂不可用，请稍后先查询订单状态，避免重复下单。',
+  compute_rental_busy: '主机正在处理其他请求，请稍后查询状态再重试。',
+  compute_rental_not_ready: '主机尚未就绪或租期已结束，请核对租约状态。',
+  compute_rental_credentials_unavailable: '连接凭据暂不可用，请核对主机状态，仍无法连接时请联系支持。',
+  compute_rental_exec_failed: '远程执行失败，请核对主机和作业状态，避免重复执行。',
+  compute_rental_file_failed: '文件传输失败，请核对文件大小和读写权限。',
+};
+
+// Only an explicit, paired release error can nominate one machine for a live check.
+function toolFailure(input, text) {
+  if (typeof text !== 'string' || text.length > 65536) return null;
+  const code = /^([a-z_]+)(?=:|$)/.exec(text)?.[1];
+  if (!Object.hasOwn(errors, code)) return null;
+  const failure = { label: errors[code] };
+  if (input.action !== 'release' || code !== 'compute_release_blocked' || !isOrderId(input.quote_id)) return failure;
+  const target = /^compute_release_blocked: machine_index=(0|[1-9]\d?) job_id=[\w-]{1,48}(?![\w-])/.exec(text);
+  if (!target || text.slice(target[0].length).includes('machine_index=')) return failure;
+  const index = Number(target[1]);
+  if (index < 32 && (input.machine_index === undefined || input.machine_index === index)) failure.blockedIndex = index;
+  return failure;
+}
+
+export function pendingCounts(job) {
+  const pending = job?.pending_results;
+  const files = Array.isArray(pending?.result_files) ? pending.result_files.length : 0;
+  const dirs = Array.isArray(pending?.result_dirs) ? pending.result_dirs.length : 0;
+  return files || dirs ? { files, dirs } : null;
+}
+
 function catalogAvailability({ rental_enabled: enabled, issue, compatible_image_ids: images }) {
   // Discovery-only rows also have an empty image list. Check authorization first.
   if (enabled === false || issue === 'rental_not_enabled') return '仅发现';
@@ -173,9 +211,10 @@ export function ecsToolPairs(blocks) {
     const result = block.content ?? block.text;
     if (call.received && call.result === result && pair.isError === !!block.is_error) continue;
     pair.isError = !!block.is_error;
+    pair.ecs.failure = !call.received && block.is_error === true ? toolFailure(input, result) : null;
     const snapshot = !call.received && !pair.isError && pair.ecs.visible && readSnapshot(input, result);
     pair.ecs.snapshot = snapshot || null;
-    pair.result = pair.isError ? '调用失败' : !pair.ecs.visible ? '返回内容已隐藏'
+    pair.result = pair.isError ? pair.ecs.failure?.label || '调用失败' : !pair.ecs.visible ? '返回内容已隐藏'
       : snapshot ? snapshot.label : '无法核实返回状态';
     call.received = true;
     call.result = result;
@@ -201,7 +240,8 @@ export function ecsCards(blocks, finished) {
     const action = item.input.action;
     const status = snapshot || {
       stage: null,
-      label: item.isError ? '调用失败' : (item.result || finished) ? '状态未知' : '等待回执',
+      label: item.isError ? item.ecs.failure?.label || '调用失败' : (item.result || finished) ? '状态未知' : '等待回执',
+      blockedIndex: item.ecs.failure?.blockedIndex,
     };
     if (action === 'catalog') {
       pages.push(status);
@@ -216,6 +256,11 @@ export function ecsCards(blocks, finished) {
     if (!orders.has(id)) orders.set(id, { order: key, jobs: new Map() });
     const card = orders.get(id);
     card.current = status;
+    // Keep a blocked target across a follow-up inspection of its outstanding results only.
+    const data = snapshot?.data;
+    if (status.blockedIndex != null) card.blockedIndex = status.blockedIndex;
+    else if (!data?.job_id || data.machine_index !== card.blockedIndex || data.terminal !== true
+      || data.discard_confirmed || !pendingCounts(data)) card.blockedIndex = null;
     if (snapshot?.data.job_id) card.jobs.set(snapshot.data.job_id, status);
     else if (snapshot) card.rental = status;
   }

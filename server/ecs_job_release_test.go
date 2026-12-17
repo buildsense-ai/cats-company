@@ -33,7 +33,11 @@ func TestECSJobReleaseBlockedResponse(t *testing.T) {
 			t.Fatalf("release: %+v, %v", res, err)
 		}
 		text := res.Content[0].(*mcp.TextContent).Text
-		if !strings.Contains(text, "machine_index=0 job_id=sum-1") || !strings.Contains(text, "exec_status") || strings.Contains(text, "private") || strings.Contains(text, "list_artifacts") == active {
+		prefix := "compute_release_blocked: "
+		if active {
+			prefix = "compute_release_active: "
+		}
+		if !strings.HasPrefix(text, prefix+"machine_index=0 job_id=sum-1") || !strings.Contains(text, "exec_status") || strings.Contains(text, "private") || strings.Contains(text, "list_artifacts") == active {
 			t.Fatalf("active=%t: %s", active, text)
 		}
 	}

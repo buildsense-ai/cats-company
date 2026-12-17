@@ -113,18 +113,25 @@ func checkECSJobRelease(ctx context.Context, tx *sql.Tx, rentalID string, mask u
 	return rows.Err()
 }
 
+type ecsReleaseCheckpoint struct {
+	State, Problem string
+	Args, Pending  store.ECSJobResults
+	Artifacts      []store.ECSJobArtifact
+	DiscardedAt    time.Time
+}
+
+func (d ecsReleaseCheckpoint) pending() bool {
+	return !d.Pending.Empty() || !d.Args.Missing(d.Artifacts, d.Problem).Empty()
+}
+
 func checkECSJobCheckpoint(block store.ECSJobReleaseBlock, raw json.RawMessage) error {
-	var doc struct {
-		State, Problem string
-		Args, Pending  store.ECSJobResults
-		Artifacts      []store.ECSJobArtifact
-	}
+	var doc ecsReleaseCheckpoint
 	if block.Active || json.Unmarshal(raw, &doc) != nil {
 		return &block
 	}
 	switch doc.State {
 	case "completed", "failed", "timeout":
-		if doc.Pending.Empty() && doc.Args.Missing(doc.Artifacts, doc.Problem).Empty() {
+		if !doc.pending() {
 			return nil
 		}
 	case "queued", "starting", "running", "collecting":

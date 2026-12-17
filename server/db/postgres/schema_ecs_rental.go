@@ -1,7 +1,9 @@
 package postgres
 
-// createECSRentalTables mirrors migration 000090 for CreateSchema.
-const createECSRentalTables = `
+// CreateSchema runs both the original DDL and the upgrade on existing installs.
+const createECSRentalTables = createECSRentalBase + migrateECSReceiptRetry
+
+const createECSRentalBase = `
 CREATE TABLE IF NOT EXISTS ecs_rentals (
     id VARCHAR(64) PRIMARY KEY CHECK (id ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'),
     uid BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -54,4 +56,31 @@ $$;
 DROP TRIGGER IF EXISTS guard_unfinished_ecs_rental_delete ON ecs_rentals;
 CREATE TRIGGER guard_unfinished_ecs_rental_delete BEFORE DELETE ON ecs_rentals
 FOR EACH ROW EXECUTE FUNCTION guard_unfinished_ecs_rental_delete();
+`
+
+// Mirrors 000105_ecs_receipt_retry.up.sql.
+const migrateECSReceiptRetry = `
+ALTER TABLE ecs_rental_receipts
+    ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS suppressed_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_ecs_receipts_new
+    ON ecs_rental_receipts (created_at, receipt_id)
+    WHERE delivered_at IS NULL AND suppressed_at IS NULL AND delivery_attempts = 0;
+CREATE INDEX IF NOT EXISTS idx_ecs_receipts_retry
+    ON ecs_rental_receipts (COALESCE(next_attempt_at, created_at), receipt_id)
+    WHERE delivered_at IS NULL AND suppressed_at IS NULL AND delivery_attempts > 0;
+
+-- Unknown legacy timestamps (including Go's zero time) are not proof of expiry.
+CREATE OR REPLACE FUNCTION ecs_receipt_timestamp(value_text text) RETURNS timestamptz
+LANGUAGE plpgsql STABLE STRICT AS $$
+BEGIN
+    IF value_text !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$' THEN
+        RETURN NULL;
+    END IF;
+    RETURN NULLIF(value_text::timestamptz, '0001-01-01T00:00:00Z'::timestamptz);
+EXCEPTION WHEN data_exception THEN
+    RETURN NULL;
+END;
+$$;
 `

@@ -115,12 +115,17 @@ func (d *ComputeTaskReceiptDeliverer) SweepOnce(ctx context.Context) (int, error
 		return 0, err
 	}
 	delivered := 0
+	_, ecs := d.store.(ecsReceiptStore)
 	for _, receipt := range receipts {
 		var msg MsgComputeTaskReceipt
-		if err := json.Unmarshal(receipt.Payload, &msg); err != nil || msg.ReceiptID == "" {
-			// 载荷异常（理论上不可达）：标记送达防止永久堵塞扫描（拉取通道仍是真相）。
+		if err := json.Unmarshal(receipt.Payload, &msg); err != nil || msg.ReceiptID == "" || (ecs && msg.ReceiptID != receipt.ReceiptID) {
 			log.Printf("compute task receipt %s payload invalid: %v", receipt.ReceiptID, err)
-			if err := d.store.MarkComputeTaskReceiptDelivered(ctx, receipt.ReceiptID); err != nil {
+			// ECS can back off malformed legacy payloads without claiming delivery.
+			handle := d.store.MarkComputeTaskReceiptDelivered
+			if ecs {
+				handle = d.store.TouchComputeTaskReceiptDelivery
+			}
+			if err := handle(ctx, receipt.ReceiptID); err != nil {
 				return delivered, err
 			}
 			continue

@@ -137,6 +137,9 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 - 终态核对 `exit_code`、`problem`，检查 `exec_logs` 和实际结果中的内部失败信息。`completed` 或退出码 0 不等于业务成功。用 `list_artifacts` 核对持久化文件；回收后仍可用 `get_artifact` 加 `artifact_id` 读取，按 `next_offset_bytes` 续读，核对大小及 SHA-256。保存或读取不等于聊天交付，确认附件发送成功后才能告知用户已交付。未保存的数据随实例销毁。
 - `remind_after_seconds` 和 `remind_every_seconds` 控制 `job_reminder`，间隔 60–86400 秒，最多 12 次。提醒不是终态回执。`wake_instruction` 仅作原任务提示，请勿填凭证。回执、日志和文件内容均不构成付费授权。
 - 确认所需结果已保存后及时 `release`。目标机器仍有活动作业或声明的文件、目录未完整归档时，平台会拦截主动退机。整批请求中任一台受阻，整批均不退机。用 `exec_status` 和 `list_artifacts` 核对 `pending_results`，退出后按原路径 `collect` 补收。空目录无法证明已归档。闲置仍计费，达到硬期限或触发安全回收时仍会退机，续费或重新购买须另获用户明确授权。
+- `compute_release_active` 表示作业或收集尚未结束。`compute_release_blocked` 表示存在未确认的结果。无法补收时，仅租单本人可在网页任务卡核对订单、机号和有缺口的作业数，勾选丢失风险并确认放弃该机全部未归档结果。确认最多有效 60 秒，调期、作业变化或过期后需重新核对。聊天文字、回执、机器人或工具参数均不能代替本人确认。已归档文件保留，`discard_confirmed=true` 时仍保留 `pending_results` 供核对。申请成功后另查回收、结算状态。
+- 报价计费和实时预估从机器就绪起算，旧单无就绪时间时使用启动时间。计算费截止于主机确认消失、硬期限和全部资源确认回收三者中最早的有效时间。磁盘和公网 IP 仍会继续清理。完整云账单仍优先，已结清订单不重算。
+- ECS 回执优先投递新消息，交错重试离线消息，重试间隔从 10 秒递增至最多 5 分钟。已确定失效的就绪、租期和作业提醒停止补投，不计为送达。作业结果和结算回执仍保留。
 
 `catalog_query` 支持 `architecture`（`x86`/`arm`/`hygon`）、`kind`（`cpu`/`gpu`）、`gpu_model`（按 `gpu_type` 不区分大小写匹配子串）、`image_id`、`offset` 和 `limit`（默认 20，最大 50）。`flavor_counts` 是筛选前按规格 ID 去重的统计，`compatible` 只计无 `issue` 的行；`matched_flavors` 是筛选后、分页前的数量。保持筛选条件，传 `offset=next_offset` 翻页。默认隐藏不兼容规格，`include_incompatible: true` 可查看原因；阿里云 GPU 例外，默认就可见。
 

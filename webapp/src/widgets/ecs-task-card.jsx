@@ -1,6 +1,7 @@
 import React from 'react';
 import { ChevronRight, Cpu } from 'lucide-react';
-import { ecsCards, gpuModel } from './ecs-compute';
+import { ecsCards, gpuModel, pendingCounts } from './ecs-compute';
+import DiscardRelease from './ecs-discard-release';
 import './ecs-task-card.css';
 
 const stages = ['评估', '确认', '开通', '运行', '交付 / 结算'];
@@ -41,20 +42,39 @@ function hardwareText(hw) {
   return parts.join(' · ');
 }
 
+function egressNotice(machine) {
+  const provider = machine?.spec?.provider ?? machine?.provider;
+  if ((provider && provider !== 'aliyun') || machine?.egress_billing === 'shared_nat') return '';
+  switch (machine?.egress_metering) {
+    case 'disabled': return '出网计量未启用。预算仅用于预占，无法到量自动回收，未核实流量不计费。';
+    case 'pending': return '出网计量等待首个核实样本，暂不能自动执行预算，请自行控制出网。';
+    case 'incomplete': return ['releasing', 'awaiting_bill', 'done'].includes(machine.state)
+      ? '出网计量不完整。按报价结算只计缺口前的连续样本，后续核实用量仅用于判断到量回收。'
+      : '出网计量不完整，预算可能失效。已核实用量到量仍会回收，未核实流量不计费。';
+    case 'unknown': return '出网计量能力未知，无法自动执行预算，请自行控制出网。';
+    case 'unavailable': return '出网计量不可用。无核实样本，无法自动执行预算，未核实流量不计费。';
+    case 'monitoring': return '出网监控中。已核实用量达到预算后开始回收，采样延迟可能导致超额。';
+    case 'ended': return '出网监控已结束，按报价结算只计已核实的连续样本。';
+    default: return '';
+  }
+}
+
 function MachineSummary({ machines, showTerms }) {
   const groups = new Map();
   machines.forEach((machine, index) => {
     // Keep distinct offers apart even if their public hardware labels match.
     const spec = machine?.spec;
     const hardware = hardwareText(machine?.hardware);
-    const key = JSON.stringify([machine?.provider, spec, hardware, machine?.hourly_units, machine?.max_units]);
-    const group = groups.get(key) || { hardware, term: duration(spec?.duration_seconds), numbers: [] };
+    const notice = egressNotice(machine);
+    const key = JSON.stringify([machine?.provider, spec, hardware, machine?.hourly_units, machine?.max_units, notice]);
+    const group = groups.get(key) || { hardware, notice, term: duration(spec?.duration_seconds), numbers: [] };
     group.numbers.push(index + 1);
     groups.set(key, group);
   });
-  return [...groups.values()].map(({ hardware, term, numbers }) => <div className="cc-ecs-machine" key={numbers[0]}>
+  return [...groups.values()].map(({ hardware, notice, term, numbers }) => <div className="cc-ecs-machine" key={numbers[0]}>
     {numbers.join('、')} 号机 × {numbers.length} 台{showTerms && ` · 租期 ${term}`}
     {hardware ? <div className="cc-ecs-hardware">每台 {hardware}</div> : ' · 硬件未知'}
+    {notice && <small>{notice}</small>}
   </div>);
 }
 
@@ -225,10 +245,14 @@ function recovery(job) {
 function JobSummary({ job, label, number, showLabel }) {
   const files = job.artifacts;
   const known = Array.isArray(files) && files.length <= 32 && files.every(file => file && typeof file === 'object' && !Array.isArray(file));
-  const advice = recovery(job);
-  if (!showLabel && !advice && !(known && (files.length || job.terminal === true))) return null;
+  const missing = pendingCounts(job);
+  const discarded = job.discard_confirmed === true;
+  const advice = missing && job.problem === 'artifacts_incomplete' ? null : recovery(job);
+  if (!showLabel && !missing && !advice && !(known && (files.length || job.terminal === true))) return null;
   return <div className="cc-ecs-note">
     {showLabel && <>作业 {number}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`} · {label}</>}
+    {missing && <small>归档不完整，尚有 {missing.files} 个文件、{missing.dirs} 个目录未归档。
+      {discarded ? '已确认放弃这些结果。' : '请在租期内按原路径补收并核对清单，再申请退机。'}</small>}
     {known && files.length > 0 && <div>已归档 {files.length} 个文件，交付待核验 · 待交付文件请取回并发送至原会话。</div>}
     {known && !files.length && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
     {advice && <small>{advice}</small>}
@@ -240,6 +264,8 @@ function Progress({ card }) {
   const data = rental?.data;
   const terminal = ['settled', 'failed'].includes(data?.state);
   const machines = machinesOf(data);
+  const index = card.blockedIndex;
+  const discarded = [...jobs.values()].some(({ data }) => data.discard_confirmed === true && data.machine_index === index);
   return <>
     {rental && <div className="cc-ecs-note">
       {current !== rental && `租约回执：${rental.label} · `}
@@ -253,8 +279,11 @@ function Progress({ card }) {
       {data.state === 'provisioning' && <div>请等待主机就绪后再执行作业，避免重复下单。</div>}
       {data.state === 'failed' && <small>请核对开通结果和预占释放情况，再决定是否重新下单。</small>}
     </div>}
+    {index != null && current.blockedIndex == null && <small>此前 {index + 1} 号机退机被拦截，请及时核对计费状态。</small>}
     {[...jobs.values()].map((job, i) => <JobSummary key={job.data.job_id} job={job.data} label={job.label}
       number={i + 1} showLabel={jobs.size > 1 || current !== job} />)}
+    {index != null && !discarded && !terminal && !machines[index]?.release_requested &&
+      <DiscardRelease key={index} order={card.order} index={index} />}
     {(rental || jobs.size > 0) && <Details title="任务详情">
       {rental ? <Configuration data={data} /> : <div>报价编号 · {card.order}</div>}
       {[...jobs.values()].map(({ data: job, label }, i) => <div key={job.job_id}>

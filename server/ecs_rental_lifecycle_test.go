@@ -358,7 +358,8 @@ func TestECSRentalViewEstimatesOnlyObservedTraffic(t *testing.T) {
 	}}}
 	view := rentalView(lease, doc, released.Add(time.Hour))
 	machine := view["machines"].([]map[string]any)[0]
-	if machine["estimated_compute_units"] != int64(1_206_667) || machine["observed_egress_bytes"] != nil || view["estimated_units"] != nil || machine["estimated_egress_units"] != nil {
+	// Before ReadyAt was recorded, use StartedAt, not the provider's creation time.
+	if machine["estimated_compute_units"] != int64(1_810_000) || machine["observed_egress_bytes"] != nil || view["estimated_units"] != nil || machine["estimated_egress_units"] != nil {
 		t.Fatalf("legacy view must freeze compute after release and omit unverified traffic: %+v", view)
 	}
 	doc.Machines[0].LastTrafficBytes = 0
@@ -366,12 +367,12 @@ func TestECSRentalViewEstimatesOnlyObservedTraffic(t *testing.T) {
 	doc.Machines[0].TrafficVerified = true
 	view = rentalView(lease, doc, released.Add(time.Hour))
 	machine = view["machines"].([]map[string]any)[0]
-	if machine["observed_egress_bytes"] != int64(0) || machine["estimated_egress_units"] != int64(0) || view["estimated_units"] != int64(1_206_667) || machine["egress_observed_through"] != doc.Machines[0].TrafficThrough {
+	if machine["observed_egress_bytes"] != int64(0) || machine["estimated_egress_units"] != int64(0) || view["estimated_units"] != int64(1_810_000) || machine["egress_observed_through"] != doc.Machines[0].TrafficThrough {
 		t.Fatalf("a sampled zero must be distinguishable from missing traffic: %+v", view)
 	}
 	doc.Machines[0].LastTrafficBytes = 207_461_294
 	view = rentalView(lease, doc, released.Add(time.Hour))
-	if view["estimated_units"] != int64(8_675_274) || view["charged_units"] != nil {
+	if view["estimated_units"] != int64(9_278_607) || view["charged_units"] != nil {
 		t.Fatalf("expected monitoring estimate and no actual charge: %+v", view)
 	}
 	lease.State, lease.ChargedUnits = store.ECSRentalSettled, 5_000_000
@@ -507,6 +508,88 @@ func TestECSRentalReviewContinuesDiscoveryAndReleasesLateInstance(t *testing.T) 
 	}
 	if strings.Contains(output, "name lookup unavailable") {
 		t.Fatal("provider error text leaked into recovery diagnostic")
+	}
+}
+
+func TestECSRentalComputeStopsBeforeAttachmentCleanup(t *testing.T) {
+	ready := time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
+	gone := ready.Add(38_444 * time.Millisecond)
+	diskGone := ready.Add(2_184_935 * time.Millisecond)
+	m := ecsRentalMachine{
+		State: "releasing", Delivered: true, StartedAt: ready.Add(-time.Minute), ReadyAt: ready,
+		HardDeadline: ready.Add(10 * time.Minute), MaxUnits: 40_000_000,
+		Price: ctyunrental.Price{HourlyUnits: 40_000_000, TrafficUnitsPerGB: 36_000_000},
+		Cloud: ctyunrental.Machine{ID: "vm", CreatedAt: ready.Add(-time.Second), GoneAt: gone,
+			EIPID: "eip", Disks: []ctyunrental.Disk{{ID: "system"}}},
+	}
+	cloud := &ecsLifecycleCloud{}
+	h := &ECSRentalHandler{cloud: cloud}
+	h.advanceMachine(t.Context(), 38, &m, gone)
+	if m.State != "releasing" || m.Billed || !m.ReleasedAt.IsZero() || !m.NextCheck.Equal(gone.Add(ecsPollInterval)) {
+		t.Fatalf("must continue checking attachments: %+v", m)
+	}
+	const want int64 = 422_223
+	for _, at := range []time.Time{gone, ready.Add(30 * time.Minute)} {
+		view := rentalView(store.ECSRental{State: store.ECSRentalReleasing}, ecsRentalDocument{Machines: []ecsRentalMachine{m}}, at)
+		machine := view["machines"].([]map[string]any)[0]
+		if machine["estimated_compute_units"] != want || machine["estimated_units"] != nil || view["estimated_units"] != nil {
+			t.Fatalf("estimate at %v must freeze compute without assuming zero traffic: %+v", at, view)
+		}
+	}
+	cloud.resourceGone = true
+	m.Cloud.EIPGoneAt = diskGone.Add(-time.Minute)
+	m.Cloud.Disks[0].GoneAt = diskGone
+	h.advanceMachine(t.Context(), 38, &m, diskGone.Add(-time.Millisecond))
+	if m.State != "awaiting_bill" || !m.ReleasedAt.Equal(diskGone) || !m.NextCheck.Equal(diskGone) {
+		t.Fatalf("full release must still include the last disk: %+v", m)
+	}
+	h.advanceMachine(t.Context(), 38, &m, m.NextCheck)
+	if m.ChargedUnits != want || m.BillSource != ecsBillSourceQuote || !m.ReleasedAt.Equal(diskGone) {
+		t.Fatalf("quote settlement charged for attachment cleanup: %+v", m)
+	}
+}
+
+func TestECSRentalQuotedUsageBounds(t *testing.T) {
+	start := time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
+	old, early, late := start.Add(-time.Second), start.Add(10*time.Second), start.Add(time.Minute)
+	var zero time.Time
+	for _, tc := range []struct {
+		name                     string
+		ready, started           time.Time
+		gone, deadline, released time.Time
+		cap, compute, total      int64
+	}{
+		{"deadline", start, old, late, early, late, 100, 10, 13},
+		{"release", start, old, late, late, early, 100, 10, 13},
+		{"legacy", zero, start, zero, zero, early, 100, 10, 13},
+		{"stale observations", start, old, old, old, early, 100, 10, 13},
+		{"stale release", start, old, early, late, old, 100, 10, 13},
+		{"immediate loss", start, old, start, late, late, 100, 0, 3},
+		{"compute cap", start, old, early, late, late, 8, 8, 8},
+		{"total cap", start, old, early, late, late, 11, 10, 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := ecsRentalMachine{
+				Delivered: true, StartedAt: tc.started, ReadyAt: tc.ready, HardDeadline: tc.deadline, ReleasedAt: tc.released,
+				Cloud: ctyunrental.Machine{CreatedAt: old, GoneAt: tc.gone}, MaxUnits: tc.cap,
+				Price:           ctyunrental.Price{HourlyUnits: 3600, TrafficUnitsPerGB: 3},
+				TrafficVerified: true, TrafficThrough: early, LastTrafficBytes: 1_000_000_000,
+			}
+			view := rentalView(store.ECSRental{State: store.ECSRentalAwaitingBill}, ecsRentalDocument{Machines: []ecsRentalMachine{m}}, late)
+			machine := view["machines"].([]map[string]any)[0]
+			if machine["estimated_compute_units"] != tc.compute || machine["estimated_egress_units"] != int64(3) ||
+				view["estimated_units"] != tc.total || m.estimatedSettlementUnits() != tc.total {
+				t.Fatalf("estimate=%+v settlement=%d", view, m.estimatedSettlementUnits())
+			}
+		})
+	}
+	m := ecsRentalMachine{Delivered: true, MaxUnits: 100, Price: ctyunrental.Price{HourlyUnits: 3600}, ReleasedAt: late}
+	if m.estimatedSettlementUnits() != 0 {
+		t.Fatal("missing start must not produce a charge")
+	}
+	m.ReadyAt, m.ReleasedAt = start, old
+	if m.estimatedSettlementUnits() != 0 {
+		t.Fatal("missing valid endpoint must not produce a charge")
 	}
 }
 

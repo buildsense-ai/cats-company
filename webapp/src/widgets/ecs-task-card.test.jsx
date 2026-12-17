@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import ChatMessage, { hasWorkingSources } from './chat-message';
+import { setToken } from '../auth-session';
 
 const order = 'ecs_' + 'a'.repeat(32);
 const other = 'ecs_' + 'b'.repeat(32);
@@ -394,4 +395,165 @@ it('rejects missing, conflicting, failed, mis-scoped and narrative local evidenc
     expect(card.querySelectorAll('tbody tr')).toHaveLength(1);
     expect(card.textContent).not.toContain('本机');
   }
+});
+
+it('localizes per-machine egress impact on trials, quotes and rental updates without copying notices', () => {
+  const cases = [['disabled', '仅用于预占'], ['pending', '等待首个核实样本'], ['incomplete', '到量仍会回收'],
+    ['unknown', '能力未知'], ['unavailable', '无核实样本'], ['monitoring', '采样延迟可能导致超额'], ['ended', '只计已核实']];
+  const machines = cases.map(([egress_metering]) => ({ ...machine, egress_metering, egress_notice: 'private' }));
+  const data = { ...preview, machines };
+  const card = render([use('p', 'preview'), result('p', data), use('q', 'quote'), result('q', { ...data, quote_id: order }),
+    ...status('s', 'active', other, { machines })]);
+  const groups = [...card.querySelectorAll('tbody tr'), el.querySelectorAll('.cc-ecs')[1]];
+  for (const group of groups) {
+    const rows = group.querySelectorAll('.cc-ecs-machine');
+    expect(rows).toHaveLength(cases.length);
+    cases.forEach(([, effect], i) => expect(rows[i].textContent).toContain(effect));
+  }
+  expandTools();
+  expect(el.textContent).not.toMatch(/private|disabled|pending|monitoring/);
+  expect(render(status('s', 'active', order, { machines: [{ ...machine, egress_metering: 'private' },
+    { ...machines[0], egress_billing: 'shared_nat' }] })).textContent).not.toMatch(/private|仅用于预占/);
+});
+
+it('keeps pending counts visible next to archived files, even after the owner discards them', () => {
+  const info = { terminal: true, machine_index: 0, artifacts: [{ path: 'private' }],
+    pending_results: { result_files: ['private', 'secret'], result_dirs: ['private'] } };
+  const card = render(job('j', 'completed', 'a', info));
+  expect(card.textContent).toContain('已归档 1 个文件');
+  expect(card.textContent).toContain('2 个文件、1 个目录未归档');
+  expect(card.textContent).toContain('补收');
+  expandTools();
+  expect(el.textContent).not.toMatch(/private|secret|已交付|归档完整/);
+  render(job('j', 'completed', 'a', { ...info, problem: 'artifacts_incomplete', discard_confirmed: true }));
+  expect(card.textContent).toContain('2 个文件、1 个目录未归档');
+  expect(card.textContent).toContain('已确认放弃');
+  expect(card.textContent).not.toContain('补收');
+  expect(card.querySelector('button')).toBeNull();
+});
+
+const errorResult = content => ({ type: 'tool_result', tool_use_id: 'r', content, is_error: true });
+const blocked = 'compute_release_blocked: machine_index=1 job_id=secret 诊断信息';
+const release = use('r', 'release', { quote_id: order });
+it.each([
+  ['compute_credit_insufficient', '补充积分'], ['compute_quote_expired', '重新报价'],
+  ['compute_quote_mismatch', '核对订单'], ['compute_release_active', '等待作业结束'],
+  ['compute_rental_busy', '稍后查询状态'], ['compute_task_not_found', '核对账号'],
+  ['unknown', '调用失败'],
+])('maps only the stable error prefix %s', (code, advice) => {
+  const card = render([release, errorResult(`${code}: machine_index=1 job_id=secret ${blocked}`)]);
+  expect(card.textContent).toContain(advice);
+  expect(card.querySelector('button')).toBeNull();
+  expandTools();
+  expect(el.innerHTML).not.toMatch(/secret|compute_release_|诊断信息/);
+});
+
+it('requires one unambiguous release failure matching this order and machine', () => {
+  for (const blocks of [[release, { ...errorResult(blocked), is_error: false }], [release, errorResult(`log ${blocked}`)],
+    [release, errorResult(blocked.replace('=1', '=32'))], [release, errorResult(blocked), errorResult('unknown')],
+    [release, release, errorResult(blocked)], [use('r', 'status', { quote_id: order }), errorResult(blocked)],
+    [use('r', 'release', { quote_id: 'bad' }), errorResult(blocked)],
+    [use('r', 'release', { quote_id: order, machine_index: 0 }), errorResult(blocked)],
+    [release, errorResult(blocked), ...status('s', 'settled')]]) {
+    expect(render(blocks).querySelector('button')).toBeNull();
+  }
+});
+
+describe('owner discard and single-machine release', () => {
+  const target = { quote_id: order, machine_index: 1 };
+  const response = (data, status = 200) => ({ status, json: async () => data });
+  const review = extra => response({ ...target, pending_jobs: 2, confirmation: 'v1:opaque',
+    expires_at: new Date(Date.now() + 60000).toISOString(), ...extra });
+  const click = async node => act(async () => node.click());
+  beforeEach(() => {
+    setToken('test-token');
+    vi.stubGlobal('fetch', vi.fn());
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    act(() => setToken(null));
+  });
+
+  it('checks the live target on demand, then requires an explicit acknowledgment and one confirm', async () => {
+    fetch.mockResolvedValueOnce(review()).mockResolvedValueOnce(response({ ...target, release_requested: true }));
+    const card = render([release, errorResult(blocked)]);
+    expect(fetch).not.toHaveBeenCalled();
+    await click(card.querySelector('button'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, request] = fetch.mock.calls[0];
+    expect(url).toBe('/api/ecs-rentals/discard-release');
+    expect(request).toMatchObject({ method: 'POST', mode: 'same-origin', redirect: 'error', credentials: 'omit',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' } });
+    expect(JSON.parse(request.body)).toEqual({ ...target, action: 'preview' });
+    for (const text of [order, '2 号机', '2 个作业', '仍在计费', '永久丢失']) expect(card.textContent).toContain(text);
+    const confirm = card.querySelector('.cc-ecs-actions button:last-child');
+    expect(confirm.disabled).toBe(true);
+    await click(card.querySelector('input'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(el.innerHTML).not.toMatch(/secret|opaque|test-token/);
+    await act(async () => { confirm.click(); confirm.click(); });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ ...target, action: 'confirm',
+      confirmation: 'v1:opaque', discard_unarchived: true });
+    expect(card.textContent).toContain('已申请 2 号机退机');
+    expect(card.querySelector('button')).toBeNull();
+  });
+
+  it.each([[409, '状态已变化'], [401, '重新登录'], [403, '无权操作'], [404, '找不到该订单']])(
+    'invalidates a failed confirmation on HTTP %i', async (status, text) => {
+      fetch.mockResolvedValueOnce(review()).mockResolvedValueOnce(response({ error: 'secret' }, status));
+      const card = render([release, errorResult(blocked)]);
+      await click(card.querySelector('button'));
+      await click(card.querySelector('input'));
+      await click(card.querySelector('.cc-ecs-actions button:last-child'));
+      expect(card.textContent).toContain(text);
+      expect(card.textContent).not.toMatch(/secret|已申请/);
+      expect(card.querySelector('input')).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+  it('drops stale reviews on cancel, timeout, and identity changes without submitting', async () => {
+    vi.useFakeTimers();
+    fetch.mockResolvedValue(review());
+    const card = render([release, errorResult(blocked)]);
+    await click(card.querySelector('button'));
+    await click(card.querySelector('.cc-ecs-actions button'));
+    await click(card.querySelector('button'));
+    act(() => vi.advanceTimersByTime(60001));
+    expect(card.textContent).toContain('已过期');
+    fetch.mockResolvedValue(review());
+    await click(card.querySelector('button'));
+    await click(card.querySelector('input'));
+    act(() => setToken(null));
+    expect(card.querySelector('input')).toBeNull();
+    await click(card.querySelector('button'));
+    expect(card.textContent).toContain('重新登录');
+    expect(fetch.mock.calls.map(([, req]) => JSON.parse(req.body).action)).toEqual(['preview', 'preview', 'preview']);
+  });
+
+  it('rejects mismatched or malformed review data and never prints the response', async () => {
+    const card = render([release, errorResult(blocked)]);
+    for (const extra of [{ quote_id: other }, { machine_index: 0 }, { confirmation: '' }, { pending_jobs: 0 }, { expires_at: 'secret' }]) {
+      fetch.mockResolvedValueOnce(review(extra));
+      await click(card.querySelector('button'));
+      expect(card.querySelector('input')).toBeNull();
+      expect(card.textContent).toContain('无法核实');
+      expect(card.textContent).not.toMatch(/secret|opaque/);
+    }
+  });
+});
+
+it('keeps an explicit block through a pending job inspection until the owner discards or resolves it', () => {
+  const info = { machine_index: 1, terminal: true, pending_results: { result_dirs: ['private'] } };
+  const blocks = [use('r', 'release', { quote_id: order, machine_index: 1 }), errorResult(blocked),
+    ...job('j', 'completed', 'secret', info)];
+  const card = render(blocks);
+  expect(card.querySelector('button').textContent).toContain('2 号机');
+  render([...blocks, ...job('k', 'completed', 'secret', { ...info, discard_confirmed: true })]);
+  expect(card.textContent).toContain('1 个目录未归档');
+  expect(card.textContent).toContain('已确认放弃');
+  expect(card.querySelector('button')).toBeNull();
+  render([...blocks, ...job('k', 'completed', 'secret', { ...info, pending_results: {} })]);
+  expect(card.querySelector('button')).toBeNull();
 });
