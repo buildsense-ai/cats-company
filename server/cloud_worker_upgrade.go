@@ -698,7 +698,11 @@ func (h *CloudWorkerHandler) runMachineUpgradeScript(item appliedMachineUpgrade,
 	if reconciling {
 		lifecycle, lifecycleErr := h.lifecycleByName(op.UID, op.TenantName)
 		currentPlan, planErr := h.machineCurrentPlan(item.store, op.UID, op.TenantName)
-		if lifecycleErr != nil || lifecycle == nil || lifecycle.ID != op.LifecycleID || lifecycle.State != "active" || !lifecycle.PackageExpiresAt.After(time.Now()) || !h.tenantRunsOnPackedShared(op.TenantName) || planErr != nil || types.MachinePlanRank(currentPlan) > types.MachinePlanRank(op.ToPlan) {
+		// Renewal extends the machine, not the upgrade bought for the original term.
+		now := time.Now()
+		if lifecycleErr != nil || lifecycle == nil || lifecycle.ID != op.LifecycleID || lifecycle.State != "active" ||
+			!lifecycle.PackageExpiresAt.After(now) || !op.MachineExpiresAt.After(now) ||
+			!h.tenantRunsOnPackedShared(op.TenantName) || planErr != nil || types.MachinePlanRank(currentPlan) > types.MachinePlanRank(op.ToPlan) {
 			_, _ = item.store.MarkMachineUpgradeReconciling(op.OperationID, "机器生命周期或档位已变化，预占保留，待人工核实")
 			log.Printf("[cloud-worker] machine upgrade REVIEW_REQUIRED tenant=%s op=%s lifecycle_or_plan_changed", op.TenantName, op.OperationID)
 			return

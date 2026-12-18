@@ -17,8 +17,12 @@ import (
 // Keep one stateful adapter throughout the test: the recovery path must observe
 // the first attempt's effects without a test replacing the executable.
 func TestMachineUpgradeAutomaticMigrationRecovery(t *testing.T) {
-	for _, scenario := range []string{"lost-receipt", "settlement-failure"} {
+	for _, scenario := range []string{"lost-receipt", "settlement-failure", "renewed-after-upgrade-expiry", "early-renewal"} {
 		t.Run(scenario, func(t *testing.T) {
+			failure := "lost-receipt"
+			if scenario == "settlement-failure" {
+				failure = scenario
+			}
 			dir := t.TempDir()
 			calls := filepath.Join(dir, "calls")
 			script := filepath.Join(dir, "upgrade.sh")
@@ -35,11 +39,11 @@ if [ '%s' = lost-receipt ] && [ ! -f '%s/applied' ]; then
   exit 1
 fi
 printf '%%s\n' '{"plan":"pro","status":"noop","pending":false}'
-`, calls, scenario, dir, dir)
+`, calls, failure, dir, dir)
 			if runtime.GOOS == "windows" {
 				script = filepath.Join(dir, "upgrade.cmd")
 				body = fmt.Sprintf("@echo off\r\necho %%*>>\"%s\"\r\nif not \"%%*\"==\"--name bot-worker --plan pro --allow-migrate\" exit /b 2\r\n", calls)
-				if scenario == "lost-receipt" {
+				if failure == "lost-receipt" {
 					body += fmt.Sprintf("if not exist \"%s\\applied\" (\r\n type nul > \"%s\\applied\"\r\n echo {\"status\":\"failed\",\"pending\":true}\r\n exit /b 1\r\n)\r\n", dir, dir)
 				}
 				body += "echo {\"plan\":\"pro\",\"status\":\"noop\",\"pending\":false}\r\n"
@@ -74,11 +78,23 @@ printf '%%s\n' '{"plan":"pro","status":"noop","pending":false}'
 				t.Fatalf("replay re-executed: %d %+v", replay.Code, op)
 			}
 			op.UpdatedAt = time.Now().Add(-4 * time.Minute)
+			originalExpiry := h.credits.(*platformLifecycleStub).lifecycles[0].PackageExpiresAt
 			db.completeErr = nil
+			if scenario == "renewed-after-upgrade-expiry" || scenario == "early-renewal" {
+				h.credits.(*platformLifecycleStub).lifecycles[0].PackageExpiresAt = op.MachineExpiresAt.Add(30 * 24 * time.Hour)
+			}
+			if scenario == "renewed-after-upgrade-expiry" {
+				op.MachineExpiresAt = time.Now().Add(-time.Minute)
+				h.ReconcileMachineUpgrades()
+				data, err := os.ReadFile(calls)
+				if err != nil || strings.Count(string(data), "--allow-migrate") != 1 || op.Attempts != 2 || op.Status != types.MachineUpgradeStatusReconciling || !op.Held || op.Settled || db.balance != before-quote.CostUnits || len(db.terms) != 0 {
+					t.Fatalf("expired upgrade replayed after renewal: %+v calls=%s err=%v", op, data, err)
+				}
+				return
+			}
 			h.ReconcileMachineUpgrades()
 			term := db.terms["bot-worker"]
-			lifecycle, _ := h.lifecycleByName(77, "bot-worker")
-			if op.Status != types.MachineUpgradeStatusCompleted || op.Held || !op.Settled || op.Attempts != 2 || db.balance != before-quote.CostUnits || term == nil || lifecycle == nil || !term.ExpiresAt.Equal(op.MachineExpiresAt) || !term.ExpiresAt.Equal(lifecycle.PackageExpiresAt) {
+			if op.Status != types.MachineUpgradeStatusCompleted || op.Held || !op.Settled || op.Attempts != 2 || db.balance != before-quote.CostUnits || term == nil || !term.ExpiresAt.Equal(originalExpiry) || !term.ExpiresAt.Equal(op.MachineExpiresAt) {
 				t.Fatalf("recovery: %+v term=%+v balance=%d", op, term, db.balance)
 			}
 			h.ReconcileMachineUpgrades()
