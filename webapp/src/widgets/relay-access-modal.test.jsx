@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 
 vi.mock('../api', () => ({
   api: {
+    getUserReferrals: vi.fn().mockResolvedValue({}),
     getRelayConfig: vi.fn(),
     getRelayKey: vi.fn(),
     getRelayCommercial: vi.fn(),
@@ -124,6 +125,26 @@ describe('RelayAccessModal commercial rollout', () => {
     expect(api.createCreditTopupOrder.mock.calls[1][1]).toBe(first[1]);
     expect(api.createCommercialOrder).not.toHaveBeenCalled();
     expect(container.textContent).toContain('topup-a');
+  });
+
+  test('晴间滑动金额只更新点数，邀请码仅出现在邀请页', async () => {
+    api.getRelayCommercial.mockResolvedValue({enabled:true,summary:{entitlements:[],plans:[]}});
+    api.getCommercialCatalog.mockResolvedValue({enabled:true,plans:[],channels:[{id:'alipay_page'}],
+      credit_topup:{enabled:true,min_amount_fen:100,max_amount_fen:1000000,credits_per_cny:100,presets_fen:[1000,5000]}});
+    await renderModal({tide:true});
+    const slider = container.querySelector('input[type=range]');
+    const move = async value => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(slider,String(value));
+      slider.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    await move(100);
+    expect(container.querySelector('.credit-topup-total strong').textContent).toBe('1,000 点');
+    await move(300);
+    expect(container.querySelector('.credit-topup-amount input').value).toBe('10000');
+    expect(api.createCreditTopupOrder).not.toHaveBeenCalled();
+    expect(container.querySelector('.relay-access-redeem-disclosure')).toBeNull();
+    await act(async()=>container.querySelector('[data-id="invite"]').click());
+    expect(container.querySelector('.q-invite #relay-access-invite-code')).toBeTruthy();
   });
 
   async function renderModal(input = {}) {

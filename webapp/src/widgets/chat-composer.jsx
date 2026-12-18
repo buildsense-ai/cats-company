@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, LoaderCircle, Smartphone, Upload } from 'lucide-react';
+import { Cat, Paperclip, ChevronDown, LoaderCircle, Smartphone, Upload } from 'lucide-react';
 import { ArrowUp, AssistantBadge, FileText, Mic, Plus, Stop, X } from './desktop-icons';
 
 import { createStreamingSTTSession, isStreamingSTTSupported } from '../stt-client';
@@ -114,9 +114,9 @@ export function ComposerAttachmentMenu({ open, disabled, onBrowse, onFiles, onPh
         if (files.length) onFiles(files);
       }} />
       {children}
-      <button type="button" disabled={disabled} aria-label="手机扫码上传" data-tooltip="手机扫码上传" onClick={onPhoneUpload}>
+      {onPhoneUpload && <button type="button" disabled={disabled} aria-label="手机扫码上传" data-tooltip="手机扫码上传" onClick={onPhoneUpload}>
         <Smartphone size={16} aria-hidden="true" /><span>手机扫码上传</span>
-      </button>
+      </button>}
       {onMention && (
         <button type="button" aria-label="@机器人" onClick={onMention}>
           <span className="v3-at-sign">@</span><span>提及机器人</span>
@@ -793,7 +793,7 @@ export default function ChatComposer({
         aria-busy={agentReplyActive}
       >
         {boxOverlay}
-        {modelInfo && (
+        {modelInfo && !modelInfo.control && (
           <div
             className="v3-composer-model-info"
             title={modelInfo.title || undefined}
@@ -856,6 +856,12 @@ export default function ChatComposer({
           </div>
         )}
         <div className={`v3-composer-row${stop ? ' has-stop' : (hasComposerContent ? ' has-content' : ' is-empty')}${sendLabel ? ' has-labeled-send' : ''}`}>
+          {modelInfo?.control && <>
+            <div className="tide-model">{modelInfo.control}</div>
+            <button className="tide-device" type="button" onClick={modelInfo.device} title="设备管理">
+              {modelInfo.assistantPicture ? <img width="19" height="19" className="q-agent-icon" src={modelInfo.assistantPicture} alt=""/> : <Cat size={16}/>}{modelInfo.name || '设备'}
+            </button>
+          </>}
           {attachmentPickerVisible && <div ref={attachmentPickerRef} className="v3-attachment-picker">
             <button
               className="v3-tool v3-composer-plus"
@@ -866,7 +872,7 @@ export default function ChatComposer({
               disabled={attachmentDisabled}
               type="button"
             >
-              <Plus size={20} />
+              {modelInfo?.control ? <Paperclip size={17}/> : <Plus size={20} />}
             </button>
             {attachmentMenu}
           </div>}
@@ -983,7 +989,7 @@ export default function ChatComposer({
           </button>
         </div>
       </div>
-      {(showKeyboardHint || voiceFeedbackText || stopPending) && <div
+      {((showKeyboardHint && !modelInfo?.control) || voiceFeedbackText || stopPending) && <div
         className={`v3-composer-hint${voiceFeedbackTone ? ` ${voiceFeedbackTone}` : ''}`}
         aria-hidden={voiceNotice && !stopPending ? 'true' : undefined}
         role={stopPending ? 'status' : undefined}

@@ -6,11 +6,19 @@ export const SUPPORTED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'i
 export const IMAGE_UPLOAD_ACCEPT = '.jpg,.jpeg,.png,.gif,.webp,image/jpeg,image/png,image/gif,image/webp';
 export const VIDEO_UPLOAD_ACCEPT = '.mp4,.webm,.ogg,.ogv,.m4v,.mov,video/mp4,video/webm,video/ogg,video/x-m4v,video/quicktime';
 
+// Some systems label design originals (TIFF, EXR, PSD, RAW…) as image/*.
+// Upload those byte-for-byte as files; only web images use the image endpoint.
+const ORIGINAL_IMAGE_FILES = new Set((
+  'exr hdr rgbe pfm pic dpx cin tif tiff tga bmp dds ktx ktx2 basis ico avif heic heif jxl jp2 j2k ' +
+  'psd psb ai eps indd idml afdesign afphoto kra xcf sketch fig dng cr2 cr3 nef arw raf orf rw2 pef raw dwg dxf'
+).split(' '));
+
 export function inferAttachmentType(file, requestedType) {
   if (requestedType) return requestedType;
-  if (file?.type?.toLowerCase().startsWith('image/')) return 'image';
   const name = file?.name?.toLowerCase() || '';
   const extension = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
+  if (ORIGINAL_IMAGE_FILES.has(extension.slice(1))) return 'file';
+  if (file?.type?.toLowerCase().startsWith('image/')) return 'image';
   return SUPPORTED_IMAGE_EXTENSIONS.has(extension) ? 'image' : 'file';
 }
 

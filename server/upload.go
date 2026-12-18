@@ -71,7 +71,7 @@ var allowedUploadDirs = map[string]bool{
 	"tutorial": true,
 }
 
-var uploadFileNamePattern = regexp.MustCompile(`^\d{8}_[a-f0-9]{32}\.[a-z0-9]+$`)
+var uploadFileNamePattern = regexp.MustCompile(`^\d{8}_[a-f0-9]{32}\.[a-z0-9_]+$`)
 
 // Allowed image MIME types
 var allowedImageTypes = map[string]bool{
@@ -105,7 +105,7 @@ func uploadFileExtension(name string) string {
 }
 
 // Allowed file extensions (whitelist)
-var allowedFileExts = map[string]bool{
+var standardFileExts = map[string]bool{
 	".txt": true, ".pdf": true, ".doc": true, ".docx": true,
 	".xls": true, ".xlsx": true, ".ppt": true, ".pptx": true,
 	".zip": true, ".skill": true, ".rar": true, ".7z": true, ".apk": true,
@@ -120,6 +120,47 @@ var allowedFileExts = map[string]bool{
 	".c": true, ".cpp": true, ".h": true, ".css": true,
 	".yaml": true, ".yml": true, ".sql": true, ".sh": true,
 }
+
+// Keep project files and their sidecars downloadable even when the host MIME
+// database associates a suffix with an unrelated image, audio or text type.
+var projectFileExts = func() map[string]bool {
+	formats := []string{
+		// 3D interchange, native scenes, animation and game assets.
+		"glb gltf bin obj mtl fbx stl ply dae 3ds 3mf amf wrl x3d x3dv x3db off dxf lwo lws lxo cob",
+		"usd usda usdc usdz abc drc mesh meshopt vrm bvh b3d kmz kml skp 3dm blend blend1 blend2",
+		"max c4d ma mb hip hipnc hiplc hda hdalc hdanc ztl zpr zbp mud bip ksp uasset umap uproject unity unitypackage prefab asset",
+		// CAD, BIM, engineering drawings and point clouds.
+		"dwg dwf dwfx dwt dgn sat sab step stp stpz iges igs brep x_t x_b xmt_txt xmt_bin jt prt asm catpart catproduct catdrawing",
+		"sldprt sldasm slddrw ipt iam idw f3d f3z fcstd scad 3dxml par psm ifc ifcxml ifczip rvt rfa rte rft nwd nwc nwf pln pla bim gbxml",
+		"e57 las laz xyz pts ptx pcd rcp rcs splat ksplat spz geojson shp shx dbf prj gpkg dem asc",
+		// Render engines, lighting, simulation caches and materials.
+		"vrscene vrmesh vrmat vismat vrimg ass tx orbx ocs rib mtlx mdl ies ldt hdri cube 3dl ocio mat lib4d cgeo cproxy cxr udatasmith",
+		"vdb nvdb bgeo geo sim mdd pc2 mc mcx bphys cache vtu vtk msh inp foam sbs sbsar spp sbsprs spsm",
+		// Textures, design originals, RAW and production media (files only).
+		"exr hdr rgbe pfm pic dpx cin tif tiff tga bmp dds ktx ktx2 basis ico avif heic heif jxl jp2 j2k psd psb ai eps indd idml afdesign afphoto kra xcf sketch fig",
+		"dng cr2 cr3 nef arw raf orf rw2 pef raw aep aepx prproj mogrt drp dra fcpxml edl avi mkv mxf mpg mpeg mts m2ts flv wmv flac aif aiff srt vtt",
+		// Bundles and accompanying compute data.
+		"tar gz tgz bz2 tbz2 xz txz zst tzst lz4 npy npz h5 hdf5 h5ad h5mu loom parquet feather arrow tsv dat nc fits safetensors onnx gguf ipynb toml ini cfg log",
+	}
+	exts := make(map[string]bool)
+	for _, group := range formats {
+		for _, suffix := range strings.Fields(group) {
+			exts["."+suffix] = true
+		}
+	}
+	return exts
+}()
+
+var allowedFileExts = func() map[string]bool {
+	exts := make(map[string]bool, len(standardFileExts)+len(projectFileExts))
+	for ext := range standardFileExts {
+		exts[ext] = true
+	}
+	for ext := range projectFileExts {
+		exts[ext] = true
+	}
+	return exts
+}()
 
 // UploadHandler handles file upload requests.
 type UploadHandler struct {
@@ -598,6 +639,8 @@ func (h *UploadHandler) HandleServeFile(w http.ResponseWriter, r *http.Request) 
 			w.Header().Set("Content-Type", audioMime)
 		} else if textMime, ok := staticUploadTextMimeType(ext); ok {
 			w.Header().Set("Content-Type", textMime)
+		} else if projectFileExts[ext] {
+			w.Header().Set("Content-Type", "application/octet-stream")
 		} else if ext == ".apk" {
 			w.Header().Set("Content-Type", apkUploadMimeType)
 		}
@@ -1158,6 +1201,9 @@ func isUploadPreviewableExtension(ext string) bool {
 }
 
 func normalizedUploadMimeType(ext, headerType string) string {
+	if projectFileExts[ext] {
+		return "application/octet-stream"
+	}
 	if videoMime, ok := inlineVideoMimeType(ext); ok {
 		return videoMime
 	}
@@ -1210,6 +1256,9 @@ func normalizedUploadMetadata(ext, headerType string, file io.ReaderAt) (string,
 }
 
 func normalizedUploadExtension(ext, headerType string, file io.ReaderAt) string {
+	if projectFileExts[ext] {
+		return ext
+	}
 	mediaType, _, _ := mime.ParseMediaType(headerType)
 	if strings.EqualFold(mediaType, "audio/opus") {
 		// The web client intentionally keeps Opus download-only. A channel may

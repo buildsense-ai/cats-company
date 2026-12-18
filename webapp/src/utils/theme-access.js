@@ -6,6 +6,7 @@ export const LIQUID_THEME_UNLOCK_STORAGE_KEY = 'catsco_liquid_theme_unlocked_v1'
 
 const THEME_COLORS = {
   light: '#f8f8f8',
+  tide: '#faf8f2',
   dark: '#0f0f0f',
   liquid: '#f5f7fc',
   'liquid-green': '#151718',
@@ -20,7 +21,7 @@ export function isLiquidTheme(value) {
 }
 
 export function normalizeTheme(value) {
-  return value === 'light' || value === 'dark' || isLiquidTheme(value) ? value : DEFAULT_THEME;
+  return value === 'tide' || value === 'light' || value === 'dark' || isLiquidTheme(value) ? value : DEFAULT_THEME;
 }
 
 export function themeColor(value) {
