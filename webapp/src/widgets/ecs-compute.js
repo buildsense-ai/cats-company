@@ -68,6 +68,9 @@ function toolFailure(input, text) {
 }
 
 export function pendingCounts(job) {
+  const counts = job?.pending_counts;
+  if (counts && [counts.files, counts.dirs].every(n => Number.isSafeInteger(n) && n >= 0)
+    && typeof counts.output === 'boolean' && (counts.files || counts.dirs || counts.output)) return counts;
   const pending = job?.pending_results;
   const files = Array.isArray(pending?.result_files) ? pending.result_files.length : 0;
   const dirs = Array.isArray(pending?.result_dirs) ? pending.result_dirs.length : 0;
@@ -112,7 +115,7 @@ function catalogSnapshot(catalog) {
   return { label: '目录已返回', rows, paged, partial: catalog.discovery_partial === true };
 }
 
-function readSnapshot(input, result) {
+export function readSnapshot(input, result) {
   const data = resultView(result);
   const { action, quote_id: order, job_id: job } = input;
   if (action === 'catalog') return catalogSnapshot(data?.catalog);
@@ -230,10 +233,39 @@ export function hasEcsCard(item) {
   return item.ecs?.visible;
 }
 
+export const rentalEnded = data => ['settled', 'failed'].includes(data?.state)
+  || (data?.state === 'quoted' && data.quote_expired === true);
+export const jobEnded = data => ['completed', 'failed', 'timeout'].includes(data?.state);
+
+// History can be prepended or replayed. A collection can reopen a finished
+// job, but queued/running snapshots cannot. Only the server knows its round.
+export function newerSnapshot(previous, next) {
+  if (!previous || !next) return next || previous;
+  const a = previous.data, b = next.data;
+  if (a.job_id) {
+    if (a.collections != null && b.collections != null && a.collections !== b.collections) {
+      return a.collections > b.collections ? previous : next;
+    }
+    if (jobEnded(a)) {
+      if (b.state === 'collecting' && b.collections > 0 && a.collections == null) return next;
+      if (!jobEnded(b) || (a.discard_confirmed && !b.discard_confirmed)) return previous;
+    } else if (!jobEnded(b) && Object.keys(jobStates).indexOf(b.state) < Object.keys(jobStates).indexOf(a.state)) return previous;
+  } else {
+    if (rentalEnded(a) && a.state !== 'quoted' && a.state !== b.state) return previous;
+    if (Object.keys(rentalStates).indexOf(b.state) < Object.keys(rentalStates).indexOf(a.state)) return previous;
+    if (a.state === b.state && (a.quote_expired && !b.quote_expired || (Array.isArray(a.machines) && a.machines.some((m, i) => {
+      const other = b.machines?.[i];
+      return m?.term_revision > (other?.term_revision ?? 0) || (m?.release_requested && !other?.release_requested)
+        || (m?.state === 'ready' && ['planned', 'prepared', 'creating', 'provisioning', 'verified'].includes(other?.state));
+    })))) return previous;
+  }
+  return next;
+}
+
 // A WorkingProcess is scoped to one assistant turn. A preview has no order;
 // only a verified quote_id can connect a rental to its jobs. Keep the latest
 // observation per job, not just the last tool call in the turn.
-export function ecsCards(blocks, finished) {
+export function ecsCards(blocks, finished, live = new Map()) {
   const estimates = [];
   const orders = new Map();
   const pages = [];
@@ -263,13 +295,29 @@ export function ecsCards(blocks, finished) {
     if (status.blockedIndex != null) card.blockedIndex = status.blockedIndex;
     else if (!data?.job_id || data.machine_index !== card.blockedIndex || data.terminal !== true
       || data.discard_confirmed || !pendingCounts(data)) card.blockedIndex = null;
-    if (snapshot?.data.job_id) card.jobs.set(snapshot.data.job_id, status);
-    else if (snapshot) card.rental = status;
+    if (data?.job_id) {
+      card.current = newerSnapshot(card.jobs.get(data.job_id), status);
+      card.jobs.set(data.job_id, card.current);
+    } else if (snapshot) card.current = card.rental = newerSnapshot(card.rental, status);
   }
   const cards = [];
   for (const card of orders.values()) {
+    const entry = live.get(card.order);
+    if (entry && (card.rental || card.jobs.size)) {
+      card.rental = newerSnapshot(card.rental, entry.rental);
+      for (const [id, job] of entry.jobs) card.jobs.set(id, newerSnapshot(card.jobs.get(id), job));
+      card.stale = entry.stale;
+    }
+    if (card.current.data) {
+      const job = card.jobs.get(card.current.data.job_id);
+      card.current = rentalEnded(card.rental?.data) ? card.rental : job || card.rental;
+      if (card.rental?.data.state === 'quoted' && card.jobs.size) {
+        card.rental = null;
+        card.current = job || [...card.jobs.values()].at(-1);
+      }
+    }
     if (!card.jobs.size && card.current === card.rental && card.rental.data.state === 'quoted') {
-      estimates.push(card.rental);
+      estimates.push(card.stale ? { ...card.rental, stale: true } : card.rental);
     } else cards.push(card);
   }
   if (estimates.length || pages.length) {

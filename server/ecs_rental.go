@@ -55,7 +55,8 @@ type ecsAttachmentRecovery interface {
 }
 
 type ecsRentalConfig struct {
-	Cloud ctyunrental.Config `json:"cloud"`
+	Cloud            ctyunrental.Config `json:"cloud"`
+	SoftwareManifest string             `json:"software_manifest,omitempty"`
 	// Providers registers additional compute backends by name. "ctyun" always
 	// resolves to Cloud, so an existing single-provider file keeps working and
 	// every rental written before the provider field stays on ctyun.
@@ -270,6 +271,7 @@ type ecsRentalDocument struct {
 
 type ecsRentalArgs struct {
 	ecsJobArgs
+	SoftwareID        string          `json:"software_id,omitempty"`
 	Provider          string          `json:"provider,omitempty"`
 	Action            string          `json:"action"`
 	Rental            json.RawMessage `json:"rental"`
@@ -308,6 +310,8 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	args.QuoteID = strings.TrimSpace(args.QuoteID)
 	now := time.Now().UTC()
 	switch args.Action {
+	case "software_catalog":
+		return h.softwareCatalog()
 	case "catalog":
 		return h.publicECSCatalog(ctx, args, now)
 	case "stock":
@@ -330,7 +334,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		}
 		if args.Action == "preview" {
 			rental.ID = ""
-			return computeTaskResult(rentalView(rental, doc, now), "云主机预占试算，不扣费、不锁库存。核实输入和依赖可用性，按工作量估算峰值内存、磁盘和安装、计算、回传所需时间，留出余量；缺依据先做小规模验证。准备好交给用户确认时再 quote。"+trafficNotice(doc, now))
+			return computeTaskResult(rentalView(rental, doc, now), "云主机预占试算，不扣费、不锁库存。"+h.softwarePrepHint()+"核实输入和依赖可用性，按工作量估算峰值内存、磁盘和传输、安装、计算、回传所需时间，留出余量。缺依据先做小规模验证。准备好交给用户确认时再 quote。"+trafficNotice(doc, now))
 		}
 		if err := h.store.CreateECSRentalQuote(ctx, rental); err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil
@@ -349,7 +353,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		rental, err = h.store.RequestECSRentalRelease(ctx, uid, args.QuoteID, args.MachineIndex, now)
 	case "exec_status", "exec_logs", "collect", "list_artifacts", "get_artifact":
 		rental, err = h.store.GetECSRental(ctx, uid, args.QuoteID)
-	case "status", "bill_evidence", "credentials", "exec", "put_file", "get_file", "extend", "shorten":
+	case "status", "bill_evidence", "credentials", "exec", "put_file", "get_file", "extend", "shorten", "software_fetch":
 		rental, err = h.store.GetECSRental(ctx, uid, args.QuoteID)
 	default:
 		return serviceToolError("compute_action_required"), nil, nil
@@ -385,6 +389,8 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	switch args.Action {
 	case "exec_status", "exec_logs", "collect", "list_artifacts", "get_artifact":
 		return h.callJob(ctx, *rental, doc, args, now)
+	case "software_fetch":
+		return h.fetchSoftware(ctx, uid, *rental, doc, args)
 	case "exec":
 		// Normalize before callJob computes its digest so a retry with an
 		// explicit background=true still refers to the same command.
@@ -785,6 +791,11 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties["additional_seconds"] = map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "extend 使用。往后延长多少秒，按同一小时费率追加预占。"}
 	properties["remaining_seconds"] = map[string]any{"type": "integer", "minimum": 60, "description": "shorten 使用。缩短后还剩多少秒；必须小于当前剩余时间，未用的预占结算时退回。要直接结束用 release。"}
 	addJobSchema(properties)
+	if cfg.SoftwareManifest != "" {
+		action := properties["action"].(map[string]any)
+		action["enum"] = append(action["enum"].([]string), "software_catalog", "software_fetch")
+		properties["software_id"] = map[string]any{"type": "string", "maxLength": 160, "description": "software_fetch 必填，复制 software_catalog 的完整 software_id；同时传 quote_id，多台须指定 machine_index。"}
+	}
 	diskProperties := map[string]any{
 		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
 		"gib":  map[string]any{"type": "integer", "minimum": 1},
@@ -828,6 +839,8 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 			required = append(required, "quote_id", "max_units")
 		case "status", "release", "credentials", "bill_evidence":
 			required = append(required, "quote_id")
+		case "software_fetch":
+			required = append(required, "quote_id", "software_id")
 		case "exec":
 			required = append(required, "quote_id", "command")
 		case "exec_status", "exec_logs", "collect", "list_artifacts":

@@ -1,5 +1,6 @@
 import React from 'react';
 import { ChevronRight, Cpu } from 'lucide-react';
+import { useEcsLive } from './ecs-live';
 import { ecsCards, gpuModel, pendingCounts } from './ecs-compute';
 import DiscardRelease from './ecs-discard-release';
 import './ecs-task-card.css';
@@ -245,10 +246,11 @@ function recovery(job) {
 function JobSummary({ job, label, number, showLabel }) {
   const files = job.artifacts;
   const known = Array.isArray(files) && files.length <= 32 && files.every(file => file && typeof file === 'object' && !Array.isArray(file));
+  const count = valid(job.artifact_count) ? job.artifact_count : known ? files.length : null;
   const missing = pendingCounts(job);
   const discarded = job.discard_confirmed === true;
   const advice = missing && ['artifacts_incomplete', 'results_pending'].includes(job.problem) ? null : recovery(job);
-  if (!showLabel && !missing && !advice && !(known && (files.length || job.terminal === true))) return null;
+  if (!showLabel && !missing && !advice && !(count || (count === 0 && job.terminal === true))) return null;
   return <div className="cc-ecs-note">
     {showLabel && <>作业 {number}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`} · {label}</>}
     {missing && <small>归档不完整。
@@ -259,8 +261,8 @@ function JobSummary({ job, label, number, showLabel }) {
           ? '请在租期内按原路径补收，并核对默认输出和指定路径的清单。'
           : '请在租期内补收默认输出并核对清单，再申请退机。')
           : '请在租期内按原路径补收并核对清单，再申请退机。'}</small>}
-    {known && files.length > 0 && <div>已归档 {files.length} 个文件，交付待核验 · 待交付文件请取回并发送至原会话。</div>}
-    {known && !files.length && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
+    {count > 0 && <div>已归档 {count} 个文件，交付待核验 · 待交付文件请取回并发送至原会话。</div>}
+    {count === 0 && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
     {advice && <small>{advice}</small>}
   </div>;
 }
@@ -333,7 +335,8 @@ function Catalog({ catalog, embedded }) {
 }
 
 export default function EcsTaskCards({ blocks, finished }) {
-  return ecsCards(blocks, finished).map((card, index) => {
+  const live = useEcsLive(blocks);
+  return ecsCards(blocks, finished, live).map((card, index) => {
     const { estimates, catalog } = card;
     if (catalog && !estimates) return <Catalog key="catalog" catalog={catalog} />;
     const current = estimates ? estimates.find(row => row.stage === 1) || estimates.find(row => row.data) || estimates.at(-1) : card.current;
@@ -347,6 +350,7 @@ export default function EcsTaskCards({ blocks, finished }) {
       {current.stage != null && <ol aria-label="算力阶段">{stages.map((name, i) =>
         <li key={name} aria-current={i === current.stage ? 'step' : undefined}>{name}</li>)}</ol>}
       {estimates ? <Comparison estimates={estimates} /> : <Progress card={card} />}
+      {(card.stale || estimates?.some(row => row.stale)) && <small>暂时无法更新，显示上次已知状态。</small>}
       {catalog && <Catalog catalog={catalog} embedded />}
     </section>;
   });
