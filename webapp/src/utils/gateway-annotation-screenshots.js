@@ -64,7 +64,8 @@ export function screenshotFile(image) {
   let decoded;
   try { decoded = atob(encoded); } catch { throw new Error('截图数据无效，请重新捕获'); }
   if (!decoded.length || decoded.length > 2 * 1024 * 1024) throw new Error('截图大小无效，请重新捕获');
-  const bytes = Uint8Array.from(decoded, char => char.charCodeAt(0));
+  const bytes = new Uint8Array(decoded.length);
+  for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
   return new File([bytes], `gateway-${image.role}.jpg`, { type: 'image/jpeg' });
 }
 

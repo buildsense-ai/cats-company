@@ -104,7 +104,6 @@ import {
   artifactOpenBindingUsable,
 } from '../gateway-annotations';
 import { createGatewayWebMcpHost } from '../gateway-webmcp';
-import { screenshotFile } from '../utils/gateway-annotation-screenshots';
 import { useSidebarAnnotationDrafts } from './use-sidebar-annotation-drafts';
 import { useShowThinkingPreference } from '../utils/show-thinking-preference';
 import { CONVERSATION_ACTIVITY_TIMEOUT, EXECUTION_LABELS, isConversationProcessMessage, isLiquidLight, mergeConversationTaskStatus, useLiquidConversation } from '../utils/liquid-conversation';
@@ -2592,7 +2591,7 @@ export default function MessagesView({
       || result.screenshots[0].role !== 'full' || result.screenshots[1].role !== 'crop') {
       throw new Error('应用未返回完整的视口和选区截图，请重试');
     }
-    result.screenshots.forEach(screenshotFile);
+    // The host already validated both JPEGs. Build Files only on upload.
     return { screenshots: result.screenshots, warnings: result.warnings };
   }, [assertInlineAnnotationCurrent]);
 
