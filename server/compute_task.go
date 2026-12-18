@@ -828,9 +828,11 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			"按预计使用秒数计时，任务做完或不再需要就立刻用 release 退订，用多少算多少，闲置会继续计时扣费。需要长任务时可以给每台机器设 remind_before_expiry_seconds，平台会在到期前主动提醒；不设则在到期时提醒一次。" +
 			"到时未完成的任务会被回收。extend 延长会按同一费率追加预占，shorten 缩短租期。两者须带本次授权依据的 status 中对应机器的 term_revision，响应不明先查原单，不得自动换版本重试。不再使用时确认结果已保存后 release。\n" + tool.Description
 		addECSRentalInputSchema(tool.InputSchema.(map[string]any), rentals.cfg)
+		prep := "mode=ecs：" + rentals.softwarePrepHint()
 		if rentals.cfg.SoftwareManifest != "" {
-			tool.Description = "mode=ecs 需要 Blender 等软件时，租前先用 action=software_catalog 查平台软件库、版本和地域。机器 ready 后优先用 software_fetch 传 quote_id、machine_index、software_id 拉取校验包，再用 exec 从返回的 path 解包使用。" + tool.Description
+			prep += "有匹配的同地域包时，机器 ready 后用 software_fetch 传 quote_id、machine_index、software_id 拉取校验包，再用 exec 从返回的 path 解包使用。"
 		}
+		tool.Description = prep + tool.Description
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args struct {

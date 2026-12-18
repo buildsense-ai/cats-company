@@ -84,13 +84,15 @@ func (h *ECSRentalHandler) softwareManifest() (*softwareManifest, error) {
 	return &m, nil
 }
 
-const softwareSourceHint = "缺包时，能联网就优先试可信国内镜像（如 Blender 可试南京大学镜像），先小段测速，403 换源，超时优先断点续传。用户本地已有匹配的安装包时，比较上传和拉取总耗时，经同意可用任务输入提前上传（如已启用）。使用前核对版本、架构和官方 SHA-256。"
+const deviceChoiceHint = "先按工作负载选设备。对 Blender Cycles 光追等支持 GPU 加速的任务，报价前比较可用的单卡 GPU 与 CPU 方案的预计总耗时（准备、计算、回传）和积分，说明选择依据；无法比较时说明实际限制。"
+const softwareRegionHint = "软件库地域仅表示内网软件源覆盖，不限制算力选择，不能仅因有内网包就选 CPU。"
+const softwareSourceHint = "缺包时（包括 GPU 所在地域无包），能联网就优先试可信国内镜像（如 Blender 可试南京大学镜像），先小段测速，403 换源，超时优先断点续传。用户本地已有匹配的安装包时，比较上传和拉取总耗时，经同意可用任务输入提前上传（如已启用）。使用前核对版本、架构和官方 SHA-256。"
 
 func (h *ECSRentalHandler) softwarePrepHint() string {
 	if h.cfg.SoftwareManifest != "" {
-		return "租前先查 software_catalog，优先用同地域内网软件库。" + softwareSourceHint
+		return deviceChoiceHint + "租前用 action=software_catalog 查版本和地域。" + softwareRegionHint + softwareSourceHint
 	}
-	return "租前先确认软件来源。" + softwareSourceHint
+	return deviceChoiceHint + "租前先确认软件来源。" + softwareSourceHint
 }
 
 func softwareSourceError(code string) *mcp.CallToolResult {
@@ -106,7 +108,8 @@ func (h *ECSRentalHandler) softwareCatalog() (*mcp.CallToolResult, any, error) {
 	for _, p := range m.Packages {
 		packages = append(packages, map[string]any{"software_id": p.id(), "name": p.Name, "version": p.Version, "platform": p.Platform, "filename": path.Base(p.Key), "bytes": p.Bytes, "sha256": p.SHA256})
 	}
-	return computeTaskResult(map[string]any{"mode": "ecs", "regions": slices.Sorted(maps.Keys(m.Buckets)), "packages": packages}, "按地域和平台选包，机器 ready 后用 software_fetch 从内网拉取，再用 exec 解包。"+softwareSourceHint)
+	hint := softwareRegionHint + deviceChoiceHint + "有匹配的同地域包时，机器 ready 后用 software_fetch 从内网拉取校验，再用 exec 解包。" + softwareSourceHint
+	return computeTaskResult(map[string]any{"mode": "ecs", "regions": slices.Sorted(maps.Keys(m.Buckets)), "packages": packages}, hint)
 }
 
 func (h *ECSRentalHandler) softwareRegion(m ecsRentalMachine) string {
