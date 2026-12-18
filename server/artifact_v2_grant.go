@@ -20,12 +20,143 @@ import (
 )
 
 const (
-	artifactV2GrantPrefix    = "catsco-grant-v1:"
-	artifactV2GrantTokenVer  = "cgt1"
-	artifactV2CSRFPrefix     = "catsco-grant-csrf-v1:"
-	artifactV2CSRFTTL        = 15 * time.Minute
-	artifactV2MaxInjectRunes = 16000
+	artifactV2GrantPrefix           = "catsco-grant-v1:"
+	artifactV2GrantTokenVer         = "cgt1"
+	artifactV2CSRFPrefix            = "catsco-grant-csrf-v1:"
+	artifactV2CSRFTTL               = 15 * time.Minute
+	artifactV2MaxInjectRunes        = 16000
+	artifactV2GrantModePinned       = "pinned_session"
+	artifactV2GrantModeFollowActive = "follow_active"
+	artifactV2GrantStatusActive     = "active"
+	artifactV2GrantStatusPaused     = "paused"
 )
+
+type artifactV2GrantProxyContext struct {
+	user    *types.User
+	appRef  string
+	grantID string
+}
+
+type artifactV2UpstreamOptions struct {
+	method         string
+	endpoint       string
+	payload        []byte
+	maxBodyBytes   int64
+	allowCreated   bool
+	allowNoContent bool
+	badRequestErr  string
+	notFoundErr    string
+	upstreamErr    string
+}
+
+func (h *ArtifactV2Handler) requireGrantProxyContext(w http.ResponseWriter, r *http.Request, requireGrantID bool) (artifactV2GrantProxyContext, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.Enabled() || h.db == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_v2_unavailable"})
+		return artifactV2GrantProxyContext{}, false
+	}
+	user, status, errMsg := h.authenticateHumanBearer(r)
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": errMsg})
+		return artifactV2GrantProxyContext{}, false
+	}
+	appRef := strings.TrimSpace(r.PathValue("id"))
+	if !isValidArtifactV2Ref(appRef) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_artifact_ref"})
+		return artifactV2GrantProxyContext{}, false
+	}
+	var grantID string
+	if requireGrantID {
+		grantID = strings.TrimSpace(r.PathValue("grantID"))
+		if !isValidArtifactV2Ref(grantID) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_id"})
+			return artifactV2GrantProxyContext{}, false
+		}
+	}
+	return artifactV2GrantProxyContext{
+		user:    user,
+		appRef:  appRef,
+		grantID: grantID,
+	}, true
+}
+
+func (h *ArtifactV2Handler) doUpstreamGrantJSON(
+	ctx context.Context,
+	user *types.User,
+	opts artifactV2UpstreamOptions,
+) (json.RawMessage, int, string) {
+	notFoundErr := firstNonEmpty(opts.notFoundErr, "artifact_not_found")
+	upstreamErr := firstNonEmpty(opts.upstreamErr, "artifact_v2_upstream_error")
+	maxBodyBytes := opts.maxBodyBytes
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = 64 << 10
+	}
+
+	var bodyReader io.Reader
+	if opts.payload != nil {
+		bodyReader = bytes.NewReader(opts.payload)
+	}
+	upReq, err := http.NewRequestWithContext(ctx, opts.method, opts.endpoint, bodyReader)
+	if err != nil {
+		return nil, http.StatusInternalServerError, "upstream_request_failed"
+	}
+	if opts.payload != nil {
+		upReq.Header.Set("Content-Type", "application/json")
+	}
+	upReq.Header.Set("Accept", "application/json")
+	h.attachUpstreamIdentityCookie(upReq, user)
+
+	resp, err := h.httpClient.Do(upReq)
+	if err != nil {
+		return nil, http.StatusBadGateway, upstreamErr
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusCreated:
+		if !opts.allowCreated {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+			return nil, http.StatusBadGateway, upstreamErr
+		}
+	case http.StatusNoContent:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		if opts.allowNoContent {
+			return nil, 0, ""
+		}
+		return nil, http.StatusBadGateway, upstreamErr
+	case http.StatusBadRequest:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		if opts.badRequestErr != "" {
+			return nil, http.StatusBadRequest, opts.badRequestErr
+		}
+		return nil, http.StatusBadGateway, upstreamErr
+	case http.StatusUnauthorized, http.StatusForbidden:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, http.StatusForbidden, "artifact_access_denied"
+	case http.StatusNotFound:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, http.StatusNotFound, notFoundErr
+	default:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, http.StatusBadGateway, upstreamErr
+	}
+
+	if opts.allowNoContent {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, 0, ""
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return nil, http.StatusBadGateway, "artifact_v2_upstream_read_failed"
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return nil, http.StatusBadGateway, "artifact_v2_invalid_response"
+	}
+	return json.RawMessage(trimmed), 0, ""
+}
 
 type artifactV2CanonicalApp struct {
 	ID    string `json:"id"`
@@ -34,9 +165,21 @@ type artifactV2CanonicalApp struct {
 }
 
 type artifactV2GrantTopic struct {
-	TopicID string
-	Name    string
-	IsGroup bool
+	TopicID string `json:"topic_id"`
+	Name    string `json:"name"`
+	IsGroup bool   `json:"is_group"`
+}
+
+type artifactV2SessionInjection struct {
+	Enabled     bool   `json:"enabled"`
+	DefaultMode string `json:"default_mode,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+type artifactV2GrantContextResponse struct {
+	SessionInjection *artifactV2SessionInjection `json:"session_injection"`
+	Grant            json.RawMessage             `json:"grant"`
+	Sessions         []artifactV2GrantTopic      `json:"sessions"`
 }
 
 type artifactV2GrantClaims struct {
@@ -53,46 +196,85 @@ type artifactV2CSRFClaims struct {
 	Exp        int64  `json:"exp"`
 }
 
-const artifactV2GrantBaseCSS = `body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f1115; color: #f3f4f6; margin: 0; padding: 24px; }
-.card { max-width: 480px; margin: 40px auto; background: #181c24; border: 1px solid #2b3240; border-radius: 12px; padding: 24px; }
-h1 { font-size: 18px; margin: 0 0 8px; }
-p { font-size: 14px; color: #b8c0cc; line-height: 1.5; }
-label.opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin: 8px 0; border: 1px solid #2b3240; border-radius: 8px; cursor: pointer; }
-label.opt:hover { border-color: #4f7cff; }
-button { margin-top: 16px; width: 100%; padding: 10px 16px; border: none; border-radius: 8px; background: #4f7cff; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
-button:disabled { opacity: 0.5; cursor: not-allowed; }
-.meta { font-size: 12px; color: #8c96a6; margin-top: 12px; }`
+const artifactV2GrantBaseCSS = `* { box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; background: #f7f8fa; color: #111827; margin: 0; padding: 24px 16px; -webkit-font-smoothing: antialiased; }
+.card { max-width: 460px; margin: 40px auto; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 24px; box-shadow: 0 1px 3px rgba(17, 24, 39, 0.05); }
+h1 { font-size: 17px; font-weight: 600; color: #111827; margin: 0 0 8px; line-height: 1.4; }
+p { font-size: 13.5px; color: #4b5563; line-height: 1.6; margin: 0 0 14px; }
+.section-label { font-size: 12px; font-weight: 500; color: #6b7280; margin: 16px 0 8px; }
+label.opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin: 6px 0; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px; cursor: pointer; font-size: 13.5px; color: #111827; transition: border-color 0.15s ease, background 0.15s ease; }
+label.opt:hover { border-color: #9ca3af; background: #f9fafb; }
+label.opt input[type="radio"] { accent-color: #111827; margin: 0; }
+label.opt small { color: #6b7280; font-size: 12px; }
+.mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mode-grid label.opt { margin: 0; align-items: flex-start; }
+.mode-title { display: block; font-weight: 500; font-size: 13px; color: #111827; }
+.mode-desc { display: block; font-size: 11.5px; color: #6b7280; margin-top: 2px; }
+.actions { display: flex; gap: 10px; margin-top: 20px; }
+.btn-primary, .btn-secondary { flex: 1; display: inline-flex; align-items: center; justify-content: center; padding: 9px 14px; border-radius: 8px; font-size: 13.5px; font-weight: 500; cursor: pointer; text-decoration: none; transition: background 0.15s ease, border-color 0.15s ease; }
+.btn-primary { border: 1px solid #111827; background: #111827; color: #ffffff; }
+.btn-primary:hover { background: #1f2937; }
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-secondary { border: 1px solid #d1d5db; background: #ffffff; color: #374151; }
+.btn-secondary:hover { background: #f9fafb; border-color: #9ca3af; }
+.meta { font-size: 12px; color: #6b7280; margin: 16px 0 0; }`
 
 var artifactV2GrantFormTmpl = template.Must(template.New("artifact_v2_grant_form").Parse(`<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Authorize Artifact Session Grant</title>
+<title>授权会话注入 · CatsCompany</title>
 <style>` + artifactV2GrantBaseCSS + `</style>
 </head>
 <body>
 <div class="card">
-  <h1>Authorize Artifact Session Grant / 授权应用向会话发消息</h1>
-  <p>Artifact <strong>{{.DisplayLabel}}</strong> requests permission to send visible messages to one of your existing XiaoBa conversations as <strong>{{.UserName}}</strong>.</p>
+  <h1>授权应用向会话发送消息</h1>
+  <p>应用 <strong>{{.DisplayLabel}}</strong> 请求以 <strong>{{.UserName}}</strong> 的身份向你选择的对话发送可见消息。</p>
   {{if .Topics}}
   <form method="POST" action="/oauth/artifact-grant">
     <input type="hidden" name="artifact_id" value="{{.ArtifactID}}">
     <input type="hidden" name="slug" value="{{.Slug}}">
     <input type="hidden" name="return_url" value="{{.ReturnURL}}">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="section-label">选择目标对话</div>
     {{range $i, $t := .Topics}}
     <label class="opt">
       <input type="radio" name="topic_id" value="{{$t.TopicID}}"{{if eq $i 0}} checked{{end}} required>
       <span>{{$t.Name}} <small>({{$t.TopicID}})</small></span>
     </label>
     {{end}}
-    <button type="submit">Approve Grant / 确认授权</button>
+    <div class="section-label">绑定模式</div>
+    <div class="mode-grid">
+      <label class="opt">
+        <input type="radio" name="mode" value="pinned_session"{{if ne .DefaultMode "follow_active"}} checked{{end}}>
+        <span><span class="mode-title">固定会话</span><span class="mode-desc">始终发送到所选对话</span></span>
+      </label>
+      <label class="opt">
+        <input type="radio" name="mode" value="follow_active"{{if eq .DefaultMode "follow_active"}} checked{{end}}>
+        <span><span class="mode-title">跟随当前对话</span><span class="mode-desc">在侧栏切换时自动更新</span></span>
+      </label>
+    </div>
+    <div class="actions">
+      {{if .ReturnURL}}
+      <a class="btn-secondary" href="{{.ReturnURL}}">取消</a>
+      {{else}}
+      <button type="button" class="btn-secondary" onclick="window.close()">取消</button>
+      {{end}}
+      <button type="submit" class="btn-primary">允许注入</button>
+    </div>
   </form>
   {{else}}
-  <p>No eligible XiaoBa conversations were found for your account.</p>
+  <p>当前账号下暂无可授权的 Bot 对话。</p>
+  <div class="actions">
+    {{if .ReturnURL}}
+    <a class="btn-secondary" href="{{.ReturnURL}}">返回</a>
+    {{else}}
+    <button type="button" class="btn-secondary" onclick="window.close()">关闭</button>
+    {{end}}
+  </div>
   {{end}}
-  <p class="meta">You can pause or revoke this Session Grant at any time in the Artifact Control Plane.</p>
+  <p class="meta">你可以随时在侧栏顶部或应用控制台中切换对话、暂停或撤销授权。</p>
 </div>
 </body>
 </html>`))
@@ -102,14 +284,17 @@ var artifactV2GrantConfirmTmpl = template.Must(template.New("artifact_v2_grant_c
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Session Grant Approved</title>
+<title>已完成授权 · CatsCompany</title>
 <style>` + artifactV2GrantBaseCSS + `</style>
 </head>
 <body>
 <div class="card">
-  <h1>Session Grant Approved / 已完成授权</h1>
-  <p>Artifact <strong>{{.DisplayLabel}}</strong> can now post visible messages to <strong>{{.TopicName}}</strong> ({{.TopicID}}).</p>
-  <p>You may close this tab and return to your Artifact.</p>
+  <h1>已完成会话注入授权</h1>
+  <p>应用 <strong>{{.DisplayLabel}}</strong> 现在可以向 <strong>{{.TopicName}}</strong>（{{.TopicID}}）发送可见消息。</p>
+  <p>你可以关闭此标签页并返回应用。</p>
+  <div class="actions">
+    <button type="button" class="btn-secondary" onclick="window.close()">关闭页面</button>
+  </div>
 </div>
 </body>
 </html>`))
@@ -119,35 +304,17 @@ func (h *ArtifactV2Handler) resolveCanonicalArtifact(ctx context.Context, user *
 	if !isValidArtifactV2Ref(ref) {
 		return artifactV2CanonicalApp{}, http.StatusBadRequest, "invalid_artifact_ref"
 	}
-	endpoint := fmt.Sprintf("%s/v1/apps/%s", h.cfg.BaseURL, url.PathEscape(ref))
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return artifactV2CanonicalApp{}, http.StatusInternalServerError, "upstream_request_failed"
-	}
-	upReq.Header.Set("Accept", "application/json")
-	h.attachUpstreamIdentityCookie(upReq, user)
-
-	resp, err := h.httpClient.Do(upReq)
-	if err != nil {
-		return artifactV2CanonicalApp{}, http.StatusBadGateway, "artifact_v2_upstream_error"
-	}
-	defer resp.Body.Close()
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return artifactV2CanonicalApp{}, http.StatusNotFound, "artifact_not_found"
-	case http.StatusUnauthorized, http.StatusForbidden:
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return artifactV2CanonicalApp{}, http.StatusForbidden, "artifact_access_denied"
-	default:
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return artifactV2CanonicalApp{}, http.StatusBadGateway, "artifact_v2_upstream_error"
+	raw, status, errCode := h.doUpstreamGrantJSON(ctx, user, artifactV2UpstreamOptions{
+		method:       http.MethodGet,
+		endpoint:     fmt.Sprintf("%s/v1/apps/%s", h.cfg.BaseURL, url.PathEscape(ref)),
+		maxBodyBytes: 64 << 10,
+	})
+	if status != 0 {
+		return artifactV2CanonicalApp{}, status, errCode
 	}
 
 	var app artifactV2CanonicalApp
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&app); err != nil {
+	if err := json.Unmarshal(raw, &app); err != nil {
 		return artifactV2CanonicalApp{}, http.StatusBadGateway, "artifact_v2_invalid_response"
 	}
 	app.ID = strings.TrimSpace(app.ID)
@@ -223,6 +390,11 @@ func (h *ArtifactV2Handler) HandleArtifactGrantPage(w http.ResponseWriter, r *ht
 		return
 	}
 
+	defaultMode, ok := normalizeArtifactV2GrantMode(r.URL.Query().Get("mode"))
+	if !ok {
+		defaultMode = artifactV2GrantModePinned
+	}
+
 	var buf bytes.Buffer
 	err = artifactV2GrantFormTmpl.Execute(&buf, struct {
 		ArtifactID   string
@@ -231,6 +403,7 @@ func (h *ArtifactV2Handler) HandleArtifactGrantPage(w http.ResponseWriter, r *ht
 		UserName     string
 		ReturnURL    string
 		CSRFToken    string
+		DefaultMode  string
 		Topics       []artifactV2GrantTopic
 	}{
 		ArtifactID:   app.ID,
@@ -239,6 +412,7 @@ func (h *ArtifactV2Handler) HandleArtifactGrantPage(w http.ResponseWriter, r *ht
 		UserName:     artifactV2DisplayName(user),
 		ReturnURL:    returnURL,
 		CSRFToken:    csrfToken,
+		DefaultMode:  defaultMode,
 		Topics:       topics,
 	})
 	if err != nil {
@@ -271,7 +445,7 @@ func (h *ArtifactV2Handler) HandleArtifactGrantSubmit(w http.ResponseWriter, r *
 		return
 	}
 
-	var artifactID, artifactParam, slug, topicID, returnURL, csrfToken string
+	var artifactID, artifactParam, slug, topicID, modeParam, returnURL, csrfToken string
 	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(contentType, "application/json") {
 		var body struct {
@@ -279,6 +453,7 @@ func (h *ArtifactV2Handler) HandleArtifactGrantSubmit(w http.ResponseWriter, r *
 			Artifact   string `json:"artifact"`
 			Slug       string `json:"slug"`
 			TopicID    string `json:"topic_id"`
+			Mode       string `json:"mode"`
 			ReturnURL  string `json:"return_url"`
 			CSRFToken  string `json:"csrf_token"`
 		}
@@ -290,6 +465,7 @@ func (h *ArtifactV2Handler) HandleArtifactGrantSubmit(w http.ResponseWriter, r *
 		artifactParam = strings.TrimSpace(body.Artifact)
 		slug = strings.TrimSpace(body.Slug)
 		topicID = strings.TrimSpace(body.TopicID)
+		modeParam = strings.TrimSpace(body.Mode)
 		returnURL = strings.TrimSpace(body.ReturnURL)
 		csrfToken = strings.TrimSpace(body.CSRFToken)
 	} else {
@@ -302,6 +478,7 @@ func (h *ArtifactV2Handler) HandleArtifactGrantSubmit(w http.ResponseWriter, r *
 		artifactParam = strings.TrimSpace(r.FormValue("artifact"))
 		slug = strings.TrimSpace(r.FormValue("slug"))
 		topicID = strings.TrimSpace(r.FormValue("topic_id"))
+		modeParam = strings.TrimSpace(r.FormValue("mode"))
 		returnURL = strings.TrimSpace(r.FormValue("return_url"))
 		csrfToken = strings.TrimSpace(r.FormValue("csrf_token"))
 	}
@@ -309,6 +486,11 @@ func (h *ArtifactV2Handler) HandleArtifactGrantSubmit(w http.ResponseWriter, r *
 	artifactRef := firstNonEmpty(artifactID, artifactParam, slug)
 	if artifactRef == "" || topicID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "artifact_id and topic_id are required"})
+		return
+	}
+	mode, ok := normalizeArtifactV2GrantMode(modeParam)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_mode"})
 		return
 	}
 
@@ -352,8 +534,8 @@ func (h *ArtifactV2Handler) HandleArtifactGrantSubmit(w http.ResponseWriter, r *
 		return
 	}
 
-	if err := h.registerGrantUpstream(r.Context(), user, app.ID, topicID, topicName, grantToken); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to register session grant"})
+	if _, status, errCode := h.registerGrantUpstream(r.Context(), user, app.ID, topicID, topicName, mode, grantToken); status != 0 {
+		writeJSON(w, status, map[string]string{"error": errCode})
 		return
 	}
 
@@ -447,17 +629,34 @@ func (h *ArtifactV2Handler) resolveGrantTopicName(ctx context.Context, uid int64
 	return topicID
 }
 
+func normalizeArtifactV2GrantMode(raw string) (string, bool) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", artifactV2GrantModePinned:
+		return artifactV2GrantModePinned, true
+	case artifactV2GrantModeFollowActive:
+		return artifactV2GrantModeFollowActive, true
+	default:
+		return "", false
+	}
+}
+
 func (h *ArtifactV2Handler) registerGrantUpstream(
 	ctx context.Context,
 	user *types.User,
-	artifactID, topicID, harnessLabel, grantToken string,
-) error {
+	artifactID, topicID, harnessLabel, mode, grantToken string,
+) (json.RawMessage, int, string) {
+	normalizedMode, ok := normalizeArtifactV2GrantMode(mode)
+	if !ok {
+		return nil, http.StatusBadRequest, "invalid_grant_mode"
+	}
 	allowCreate := false
 	payload := struct {
 		GrantToken         string `json:"grant_token"`
 		UserID             string `json:"user_id"`
 		TargetSessionID    string `json:"target_session_id"`
 		HarnessLabel       string `json:"harness_label,omitempty"`
+		Mode               string `json:"mode"`
 		AllowCreateSession *bool  `json:"allow_create_session"`
 		Status             string `json:"status"`
 	}{
@@ -465,31 +664,23 @@ func (h *ArtifactV2Handler) registerGrantUpstream(
 		UserID:             strconv.FormatInt(user.ID, 10),
 		TargetSessionID:    topicID,
 		HarnessLabel:       strings.TrimSpace(harnessLabel),
+		Mode:               normalizedMode,
 		AllowCreateSession: &allowCreate,
-		Status:             "active",
+		Status:             artifactV2GrantStatusActive,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return nil, http.StatusInternalServerError, "failed to encode grant payload"
 	}
-	endpoint := fmt.Sprintf("%s/v1/apps/%s/grants", h.cfg.BaseURL, url.PathEscape(artifactID))
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	upReq.Header.Set("Content-Type", "application/json")
-	h.attachUpstreamIdentityCookie(upReq, user)
-
-	resp, err := h.httpClient.Do(upReq)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("upstream grant endpoint returned %d", resp.StatusCode)
-	}
-	return nil
+	return h.doUpstreamGrantJSON(ctx, user, artifactV2UpstreamOptions{
+		method:        http.MethodPost,
+		endpoint:      fmt.Sprintf("%s/v1/apps/%s/grants", h.cfg.BaseURL, url.PathEscape(artifactID)),
+		payload:       raw,
+		maxBodyBytes:  64 << 10,
+		allowCreated:  true,
+		badRequestErr: "invalid_grant_request",
+		upstreamErr:   "failed to register session grant",
+	})
 }
 
 func (h *ArtifactV2Handler) mintGrantToken(claims artifactV2GrantClaims) (string, error) {
@@ -712,4 +903,231 @@ func (h *ArtifactV2Handler) HandleExternalSessionMessage(w http.ResponseWriter, 
 		"from_uid":   claims.UserID,
 		"content":    formatted,
 	})
+}
+
+func (h *ArtifactV2Handler) HandleGetGrantContext(w http.ResponseWriter, r *http.Request) {
+	proxyCtx, ok := h.requireGrantProxyContext(w, r, false)
+	if !ok {
+		return
+	}
+
+	accessRaw, status, errCode := h.doUpstreamGrantJSON(r.Context(), proxyCtx.user, artifactV2UpstreamOptions{
+		method:       http.MethodGet,
+		endpoint:     fmt.Sprintf("%s/v1/apps/%s/access", h.cfg.BaseURL, url.PathEscape(proxyCtx.appRef)),
+		maxBodyBytes: 64 << 10,
+	})
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": errCode})
+		return
+	}
+
+	var access struct {
+		Allowed          bool                        `json:"allowed"`
+		AppID            string                      `json:"app_id"`
+		SessionInjection *artifactV2SessionInjection `json:"session_injection,omitempty"`
+	}
+	if err := json.Unmarshal(accessRaw, &access); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_invalid_response"})
+		return
+	}
+	if !access.Allowed {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "artifact_access_denied"})
+		return
+	}
+
+	canonicalID := firstNonEmpty(strings.TrimSpace(access.AppID), proxyCtx.appRef)
+	if !isValidArtifactV2Ref(canonicalID) {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_invalid_response"})
+		return
+	}
+
+	grantsRaw, status, errCode := h.doUpstreamGrantJSON(r.Context(), proxyCtx.user, artifactV2UpstreamOptions{
+		method:       http.MethodGet,
+		endpoint:     fmt.Sprintf("%s/v1/apps/%s/grants", h.cfg.BaseURL, url.PathEscape(canonicalID)),
+		maxBodyBytes: 256 << 10,
+	})
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": errCode})
+		return
+	}
+
+	var grantsPayload struct {
+		Grants []json.RawMessage `json:"grants"`
+	}
+	if err := json.Unmarshal(grantsRaw, &grantsPayload); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "artifact_v2_invalid_response"})
+		return
+	}
+
+	grantRaw := json.RawMessage("null")
+	userIDStr := strconv.FormatInt(proxyCtx.user.ID, 10)
+	for _, raw := range grantsPayload.Grants {
+		var meta struct {
+			UserID string `json:"user_id"`
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			continue
+		}
+		if uid := strings.TrimSpace(meta.UserID); uid != "" && uid != userIDStr {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(meta.Status), "revoked") {
+			continue
+		}
+		grantRaw = raw
+		break
+	}
+
+	sessions, err := h.listGrantableConversations(r.Context(), proxyCtx.user.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to list conversations"})
+		return
+	}
+	if sessions == nil {
+		sessions = []artifactV2GrantTopic{}
+	}
+
+	writeJSON(w, http.StatusOK, artifactV2GrantContextResponse{
+		SessionInjection: access.SessionInjection,
+		Grant:            grantRaw,
+		Sessions:         sessions,
+	})
+}
+
+func (h *ArtifactV2Handler) HandlePutGrant(w http.ResponseWriter, r *http.Request) {
+	proxyCtx, ok := h.requireGrantProxyContext(w, r, false)
+	if !ok {
+		return
+	}
+
+	var body struct {
+		TopicID string `json:"topic_id"`
+		Mode    string `json:"mode,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	topicID := strings.TrimSpace(body.TopicID)
+	if topicID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "topic_id is required"})
+		return
+	}
+	mode, ok := normalizeArtifactV2GrantMode(body.Mode)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_mode"})
+		return
+	}
+	if !h.isGrantableAgentTopic(proxyCtx.user.ID, topicID) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "topic_not_allowed"})
+		return
+	}
+
+	app, resolveStatus, resolveErr := h.resolveCanonicalArtifact(r.Context(), proxyCtx.user, proxyCtx.appRef)
+	if resolveStatus != 0 {
+		writeJSON(w, resolveStatus, map[string]string{"error": resolveErr})
+		return
+	}
+
+	topicName := h.resolveGrantTopicName(r.Context(), proxyCtx.user.ID, topicID)
+	grantToken, err := h.mintGrantToken(artifactV2GrantClaims{
+		UserID:     proxyCtx.user.ID,
+		TopicID:    topicID,
+		ArtifactID: app.ID,
+		Slug:       app.Slug,
+		IssuedAt:   h.now().UTC().Unix(),
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "grant_token_mint_failed"})
+		return
+	}
+
+	grantRaw, upStatus, upErr := h.registerGrantUpstream(r.Context(), proxyCtx.user, app.ID, topicID, topicName, mode, grantToken)
+	if upStatus != 0 {
+		writeJSON(w, upStatus, map[string]string{"error": upErr})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"grant": grantRaw,
+	})
+}
+
+func (h *ArtifactV2Handler) HandlePatchGrant(w http.ResponseWriter, r *http.Request) {
+	proxyCtx, ok := h.requireGrantProxyContext(w, r, true)
+	if !ok {
+		return
+	}
+
+	var body struct {
+		Status string `json:"status,omitempty"`
+		Mode   string `json:"mode,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+
+	patchPayload := make(map[string]string, 2)
+	if rawStatus := strings.ToLower(strings.TrimSpace(body.Status)); rawStatus != "" {
+		if rawStatus != artifactV2GrantStatusActive && rawStatus != artifactV2GrantStatusPaused {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_status"})
+			return
+		}
+		patchPayload["status"] = rawStatus
+	}
+	if rawMode := strings.TrimSpace(body.Mode); rawMode != "" {
+		mode, ok := normalizeArtifactV2GrantMode(rawMode)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant_mode"})
+			return
+		}
+		patchPayload["mode"] = mode
+	}
+	if len(patchPayload) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "status or mode is required"})
+		return
+	}
+
+	raw, err := json.Marshal(patchPayload)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to encode patch payload"})
+		return
+	}
+
+	grantRaw, status, errCode := h.doUpstreamGrantJSON(r.Context(), proxyCtx.user, artifactV2UpstreamOptions{
+		method:        http.MethodPatch,
+		endpoint:      fmt.Sprintf("%s/v1/apps/%s/grants/%s", h.cfg.BaseURL, url.PathEscape(proxyCtx.appRef), url.PathEscape(proxyCtx.grantID)),
+		payload:       raw,
+		maxBodyBytes:  64 << 10,
+		badRequestErr: "invalid_grant_update",
+		notFoundErr:   "grant_not_found",
+	})
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": errCode})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"grant": grantRaw,
+	})
+}
+
+func (h *ArtifactV2Handler) HandleDeleteGrant(w http.ResponseWriter, r *http.Request) {
+	proxyCtx, ok := h.requireGrantProxyContext(w, r, true)
+	if !ok {
+		return
+	}
+
+	_, status, errCode := h.doUpstreamGrantJSON(r.Context(), proxyCtx.user, artifactV2UpstreamOptions{
+		method:         http.MethodDelete,
+		endpoint:       fmt.Sprintf("%s/v1/apps/%s/grants/%s", h.cfg.BaseURL, url.PathEscape(proxyCtx.appRef), url.PathEscape(proxyCtx.grantID)),
+		allowNoContent: true,
+		notFoundErr:    "grant_not_found",
+	})
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": errCode})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
 }

@@ -7511,8 +7511,8 @@ describe('MessagesView composer draft isolation', () => {
       });
       await act(async () => { await flushPromises(); });
 
-      // Clicking "Open in Sidebar" on the chat link opens the plain handoff iframe.
-      const openBtn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('Open in Sidebar'));
+      // Clicking "在侧栏打开" on the chat link opens the plain handoff iframe.
+      const openBtn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('在侧栏打开'));
       expect(openBtn).toBeTruthy();
       await act(async () => {
         Simulate.click(openBtn);
@@ -7598,7 +7598,7 @@ describe('MessagesView composer draft isolation', () => {
       await mountTopic(root, topic, { user: { ...user, artifact_v2_enabled: true } });
       await act(async () => { await flushPromises(); });
 
-      const openBtn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('Open in Sidebar'));
+      const openBtn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('在侧栏打开'));
       expect(openBtn).toBeTruthy();
       await act(async () => {
         Simulate.click(openBtn);
