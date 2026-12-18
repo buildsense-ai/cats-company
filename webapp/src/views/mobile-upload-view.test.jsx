@@ -76,13 +76,13 @@ describe('MobileUploadView', () => {
       await Promise.resolve();
     });
 
-    const accept = container.querySelector('input[type="file"]').getAttribute('accept');
-    expect(accept).toContain('.mp4');
-    expect(accept).toContain('.webm');
-    expect(accept).toContain('.ogg');
-    expect(accept).toContain('.ogv');
-    expect(accept).toContain('.m4v');
-    expect(accept).toContain('.mov');
-    expect(accept).toContain('video/ogg');
+    const input = container.querySelector('input[type="file"]');
+    expect(input.hasAttribute('accept')).toBe(false);
+    const files = ['mp4', 'webm', 'ogg', 'ogv', 'm4v', 'mov', 'glb', 'tiff'].map((ext) =>
+      new File(['data'], `sample.${ext}`, { type: ext === 'tiff' ? 'image/tiff' : '' }));
+    await act(async () => {
+      Simulate.change(input, { target: { files, value: '' } });
+    });
+    expect(api.uploadMobileSessionFile.mock.calls).toEqual(files.map((file) => ['session-1', file, 'file']));
   });
 });
