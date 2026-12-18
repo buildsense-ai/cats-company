@@ -36,6 +36,7 @@ import PwaDownloadLink from './pwa-download-link';
 import LoadingState from './loading-state';
 import SlidingSegments from './sliding-segments';
 import { artifactReviewURL } from './artifact-annotation-permissions';
+import ArtifactV2GrantControl from './artifact-v2-grant-control';
 
 const CLOUD_ARTIFACTS_CHANGED_EVENT = 'cc:cloud-artifacts-changed';
 const FILTER_POPOVER_GAP = 8;
@@ -171,10 +172,16 @@ const PANEL_TAB_META = {
   deleted: { title: '回收站', loadingLabel: '正在读取成果', errorFallback: '成果读取失败', emptyText: '回收站是空的' },
 };
 
-function ArtifactV2PreviewActions({ preview, title, onRefresh, onOpenNewTab }) {
+function ArtifactV2PreviewActions({ preview, title, topicId, isActive, onRefresh, onOpenNewTab }) {
   if (!preview) return null;
   return (
     <>
+      <ArtifactV2GrantControl
+        appId={preview.id}
+        topicId={topicId}
+        isActive={isActive}
+        reloadKey={preview.reloadKey}
+      />
       <button type="button" className="v3-tool" onClick={onRefresh} aria-label="刷新应用" title="刷新应用">
         <RefreshCw size={16} aria-hidden="true" />
       </button>
@@ -1717,6 +1724,8 @@ export default function CloudArtifactsPanel({
               <ArtifactV2PreviewActions
                 preview={v2Preview}
                 title={v2Title}
+                topicId={topicId}
+                isActive={isActive}
                 onRefresh={() => handleRefresh()}
                 onOpenNewTab={openArtifactV2InNewTab}
               />
@@ -2076,8 +2085,10 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
   const [textOnly, setTextOnly] = useState(Boolean(savedEvidence && !savedEvidence.capture));
   const screenshotGenerationRef = useRef(0);
   const screenshotControllerRef = useRef(null);
+  const [queuedAdd, setQueuedAdd] = useState(null);
   const captureScreenshot = useCallback(async () => {
     const generation = ++screenshotGenerationRef.current;
+    setQueuedAdd(null);
     screenshotControllerRef.current?.abort();
     const controller = new AbortController();
     screenshotControllerRef.current = controller;
@@ -2174,10 +2185,26 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
       window.removeEventListener('scroll', scrolled, true);
     };
   }, [capture, onCancel]);
-  const submit = async () => {
+  // Only local drafts can be added early. Sending to the conversation always
+  // needs an explicit action after the user has the finished drafts.
+  const canQueue = Boolean(draftLabel && !savedEvidence && screenshotState === 'capturing');
+  useLayoutEffect(() => {
+    // A new pointer selection in the embedded app invalidates the previous
+    // screenshot before the host can receive it. Protect a confirmed add only.
+    const frame = capture.frame;
+    if (!frame || queuedAdd === null || capture.invalidated) return undefined;
+    const previous = frame.style.pointerEvents;
+    frame.style.pointerEvents = 'none';
+    return () => { frame.style.pointerEvents = previous; };
+  }, [capture, queuedAdd]);
+  const submit = useCallback(async () => {
     const comment = body.trim();
-    if (capture.invalidated || !comment || Array.from(comment).length > 2000 || sendingRef.current || screenshotState === 'capturing'
-      || (!textOnly && screenshotState !== 'ready')) return;
+    if (capture.invalidated || !comment || Array.from(comment).length > 2000 || sendingRef.current) return;
+    if (canQueue) {
+      setQueuedAdd(screenshotGenerationRef.current);
+      return;
+    }
+    if (!textOnly && screenshotState !== 'ready') return;
     sendingRef.current = true;
     setPending(true); setError('');
     try {
@@ -2192,14 +2219,24 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
       sendingRef.current = false;
       if (activeRef.current) setPending(false);
     }
-  };
+  }, [body, canQueue, capture, includeViewport, onSubmit, review, screenshot, screenshotState, textOnly]);
+  useEffect(() => {
+    if (queuedAdd === null || screenshotState === 'capturing') return;
+    setQueuedAdd(null);
+    if (queuedAdd !== screenshotGenerationRef.current || capture.invalidated || screenshotState !== 'ready') return;
+    if (screenshot.warnings.length && !screenshot.maskedOnly) {
+      setShowScreenshots(true);
+      return;
+    }
+    void submit();
+  }, [capture, queuedAdd, screenshot, screenshotState, submit]);
   const elementLabel = /^[\w-]+ (?:"(.*)"|\[(.*)\])$/.exec(capture?.label || '');
   const targetSummary = capture?.target?.text || elementLabel?.[1] || elementLabel?.[2]
     || (capture?.kind === 'element' ? '所选元素' : '所选区域');
   const commentLength = Array.from(body.trim()).length;
   const destination = review ? destinationLabel : `发送至${destinationLabel}`;
   const attachmentLabel = textOnly ? '仅文字与定位'
-    : screenshotState === 'capturing' ? '正在生成截图…'
+    : screenshotState === 'capturing' ? (queuedAdd !== null ? '截图完成后可继续框选' : '正在生成截图…')
       : screenshot?.maskedOnly ? '已遮挡输入内容 · 查看'
         : screenshot?.warnings?.length ? '截图可能不完整' : review ? (includeViewport ? '视口和选区 · 查看' : '选区截图 · 查看') : '查看截图';
   const outline = !savedEvidence && !capture?.invalidated && capture?.target?.rect && <div ref={outlineRef}
@@ -2207,14 +2244,15 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
   const change = event => {
     const value = event.currentTarget.value;
     if (capture) capture.body = value;
+    setQueuedAdd(null);
     setBody(value);
     onBodyChange?.(value);
   };
-  const sendDisabled = capture.invalidated || pending || !commentLength || commentLength > 2000
-    || screenshotState === 'capturing' || (!textOnly && screenshotState !== 'ready');
+  const sendDisabled = capture.invalidated || pending || queuedAdd !== null || !commentLength || commentLength > 2000
+    || (!canQueue && !textOnly && screenshotState !== 'ready');
   const evidenceAvailable = capture && !capture.invalidated && screenshotState !== 'failed';
   const evidenceToggle = evidenceAvailable && <button type="button"
-    className="gateway-annotation-evidence-toggle" aria-expanded={showScreenshots}
+    className="gateway-annotation-evidence-toggle" aria-expanded={showScreenshots} aria-live="polite"
     onClick={() => setShowScreenshots(visible => !visible)}>{attachmentLabel}</button>;
   const evidence = capture && <>
     {screenshotState === 'stale' && <p className="file-annotation-popover-error" role="alert">{screenshotError}</p>}
@@ -2240,6 +2278,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
           if (savedEvidence) {
             setTextOnly(event.currentTarget.checked);
           } else if (event.currentTarget.checked) {
+            setQueuedAdd(null);
             setIncludeViewport(false);
             screenshotGenerationRef.current += 1;
             screenshotControllerRef.current?.abort();
@@ -2276,13 +2315,11 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
         disabled={pending} onChange={change} />
       {evidence}
       <div className="file-annotation-composer-tools">
-        {review && draftLabel && screenshotState === 'capturing'
-          ? <span className="file-annotation-capture-pending" role="status">正在生成截图…</span>
-          : evidenceToggle}
+        {evidenceToggle}
         <div className="gateway-annotation-popover-actions file-annotation-popover-actions">
           <button type="button" className="file-annotation-cancel" aria-label="取消批注" onClick={onCancel}>取消</button>
           <button type="button" title={draftLabel ? undefined : destination} disabled={sendDisabled}
-            onClick={() => void submit()}>{draftLabel || (pending ? '发送中…' : '发送')}</button>
+            onClick={() => void submit()}>{queuedAdd !== null ? '添加中…' : draftLabel || (pending ? '发送中…' : '发送')}</button>
         </div>
       </div>
     </section>

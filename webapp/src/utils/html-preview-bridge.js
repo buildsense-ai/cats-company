@@ -212,12 +212,14 @@ export function connectHTMLPreview(frame, nonce, active = false) {
   };
   channel.port1.start();
   frame.contentWindow.postMessage({ contract: CONTRACT, nonce }, '*', [channel.port2]);
+  if (active) preloadRenderer();
   channel.port1.postMessage({ type: 'mode', active });
   return connection;
 }
 
 export function setHTMLPreviewMode(frame, active) {
   const connection = connections.get(frame);
+  if (connection && active) preloadRenderer();
   if (connection) { connection.active = active; connection.port.postMessage({ type: 'mode', active }); }
 }
 
@@ -228,6 +230,18 @@ export function alignHTMLPreview(from, to) {
   const target = connections.get(to);
   if (!view || !target) return;
   target.port.postMessage({ type: 'scroll', x: view.scroll_x, y: view.scroll_y });
+}
+
+function preloadRenderer() {
+  if (rendererSource || document.querySelector(`link[rel="preload"][href="${RENDERER}"]`)) return;
+  const link = document.createElement('link');
+  link.rel = 'preload';
+  link.as = 'script';
+  link.href = RENDERER;
+  link.integrity = INTEGRITY;
+  link.crossOrigin = 'anonymous';
+  link.onerror = () => link.remove();
+  document.head.appendChild(link);
 }
 
 function loadRenderer() {
@@ -265,8 +279,8 @@ export async function captureHTMLPreview(frame, target, { signal } = {}) {
       || JSON.stringify(target.viewport) !== JSON.stringify(connection.viewport)) throw failure('stale', 'HTML 页面已变化，请重新框选');
   };
   check();
-  const render = await loadRenderer(); check();
-  const result = await connection.capture(target.viewport, signal); check();
+  const [render, result] = await Promise.all([loadRenderer(), connection.capture(target.viewport, signal)]);
+  check();
   // This separate static snapshot allows DOM rendering while the interactive
   // preview keeps its opaque origin. Scripts, navigation and forms are disabled.
   const snapshot = document.createElement('iframe');

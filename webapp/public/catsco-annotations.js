@@ -165,6 +165,23 @@
   var rendererPromise = null;
   var verifiedRenderer = null;
 
+  // Fetch while the user picks a target. Only the integrity-checked script
+  // in loadRenderer executes the bundle, on an actual screenshot request.
+  var rendererPreload = null;
+  function preloadRenderer() {
+    if (rendererPreload || rendererPromise) return;
+    var link = document.createElement('link');
+    link.rel = 'preload';
+    link.as = 'script';
+    link.href = new URL(RENDERER_URL, window.location.origin).href;
+    link.integrity = RENDERER_INTEGRITY;
+    link.crossOrigin = 'anonymous';
+    link.setAttribute('data-html2canvas-ignore', '');
+    rendererPreload = link;
+    link.onerror = function () { link.remove(); rendererPreload = null; };
+    (document.head || document.documentElement).appendChild(link);
+  }
+
   function loadRenderer() {
     // Always load the pinned self-hosted bundle with SRI, even when the app
     // already defines window.html2canvas: an arbitrary app-provided renderer
@@ -1413,15 +1430,13 @@
       if (!selected || !handshakeId(payload.request_id) || payload.selection_id !== selected.id
         || !isPlainObject(payload.page) || payload.page.path !== selected.page.path
         || (payload.page.revision || '') !== (selected.page.revision || '')) return;
-      // A new request never cancels a run that is already inside the
-      // renderer: it is refused as busy so the in-flight pair still lands.
-      if (state.rendering) {
+      // A duplicate request must not preempt an active or waiting capture.
+      if (state.screenshotJob) {
         post({ type: TYPE_SCREENSHOT_RESULT, contract_version: BRIDGE_CONTRACT,
           session_id: state.session, request_id: payload.request_id, selection_id: selected.id,
           page: selected.page, error: { code: 'capture-busy' } });
         return;
       }
-      cancelScreenshot('superseded');
       var job = { session: state.session, request: payload.request_id, selection: selected, canceled: false };
       state.screenshotJob = job;
       function current() {
@@ -1458,31 +1473,44 @@
           watchSelectedFrame(snapshot, selected.frameListeners.signal, onCaptureEnvironmentChanged);
         }
       }
-      state.rendering = true;
-      loadRenderer().then(function () {
-        if (!current()) throw new Error('stale-document');
-        var renderer = verifiedRenderer;
-        // The verified bundle is called directly; the application global is
-        // irrelevant here (and may be absent, which is the normal case).
-        if (typeof renderer !== 'function') throw new Error('renderer-unavailable');
-        checkFramePlan(plan);
-        return renderScreenshot(plan, renderer, current);
-      }).then(function (bitmap) {
-        if (!current()) throw new Error('stale-document');
-        checkFramePlan(plan);
-        var screenshots = screenshotPair(bitmap, rect, env);
-        if (!current()) throw new Error('stale-document');
-        state.screenshotJob = null;
-        post({ type: TYPE_SCREENSHOT_RESULT, contract_version: BRIDGE_CONTRACT,
-          session_id: job.session, request_id: job.request, selection_id: selected.id, page: selected.page,
-          screenshots: screenshots, warnings: Array.from(budget.warnings) });
-      }).catch(function (error) {
-        var message = error && typeof error.message === 'string' ? error.message : '';
-        var allowed = ['renderer-unavailable', 'stale-document', 'bad-geometry', 'image-too-large', 'encode-failed', 'canvas-unavailable'];
-        // Send a bounded category, never raw parser messages or CSS values.
-        var unsupportedStyle = /^Attempting to parse an unsupported (?:color|image) function\b/.test(message);
-        fail(allowed.indexOf(message) >= 0 ? message : unsupportedStyle ? 'unsupported-style' : 'capture-failed');
-      }).finally(function () { state.rendering = false; });
+      // A canceled renderer cannot be interrupted. Keep only the current
+      // selection, with its scroll guards, and resume as soon as it exits.
+      if (state.rendering) {
+        job.resume = start;
+        return;
+      }
+      start();
+      async function start() {
+        job.resume = null;
+        state.rendering = true;
+        try {
+          await loadRenderer();
+          if (!current()) throw new Error('stale-document');
+          var renderer = verifiedRenderer;
+          // The verified bundle is called directly; the application global is
+          // irrelevant here (and may be absent, which is the normal case).
+          if (typeof renderer !== 'function') throw new Error('renderer-unavailable');
+          checkFramePlan(plan);
+          var bitmap = await renderScreenshot(plan, renderer, current);
+          if (!current()) throw new Error('stale-document');
+          checkFramePlan(plan);
+          var screenshots = screenshotPair(bitmap, rect, env);
+          if (!current()) throw new Error('stale-document');
+          state.screenshotJob = null;
+          post({ type: TYPE_SCREENSHOT_RESULT, contract_version: BRIDGE_CONTRACT,
+            session_id: job.session, request_id: job.request, selection_id: selected.id, page: selected.page,
+            screenshots: screenshots, warnings: Array.from(budget.warnings) });
+        } catch (error) {
+          var message = error && typeof error.message === 'string' ? error.message : '';
+          var allowed = ['renderer-unavailable', 'stale-document', 'bad-geometry', 'image-too-large', 'encode-failed', 'canvas-unavailable'];
+          // Send a bounded category, never raw parser messages or CSS values.
+          var unsupportedStyle = /^Attempting to parse an unsupported (?:color|image) function\b/.test(message);
+          fail(allowed.indexOf(message) >= 0 ? message : unsupportedStyle ? 'unsupported-style' : 'capture-failed');
+        } finally {
+          state.rendering = false;
+          state.screenshotJob?.resume?.();
+        }
+      }
     }
 
     function elementTarget(element) {
@@ -1598,6 +1626,7 @@
       document.documentElement.classList.toggle('catsco-annotation-select-surface', mode === 'select');
       if (state.mode !== mode) { clearSelection(); invalidateScreenshot(); }
       state.mode = mode;
+      if (mode === 'select') preloadRenderer();
       teardownOverlay();
       if (mode !== 'off') {
         activeOverlay().setBadge(modeHints[mode] || '');

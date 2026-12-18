@@ -7,6 +7,8 @@ import {
   GATEWAY_ANNOTATIONS_CONTRACT,
   GATEWAY_HOST_CONNECT_TYPE,
   GATEWAY_HOST_REPLY_TYPE,
+  GATEWAY_SCREENSHOT_REQUEST_TYPE,
+  GATEWAY_SCREENSHOT_RESULT_TYPE,
   GATEWAY_SDK_PAGE_TYPE,
   GATEWAY_SDK_READY_TYPE,
   GATEWAY_SDK_REPLY_ACK_TYPE,
@@ -279,6 +281,79 @@ describe('host screenshot request guards', () => {
     expect((await settled).code).toBe(code);
     expect((await settled).message).not.toContain('private details');
     f.host.dispose();
+  });
+
+  function busyFixture() {
+    const f = readyWithSelection();
+    const requests = () => f.h.posted.filter(entry => entry.message.type === GATEWAY_SCREENSHOT_REQUEST_TYPE)
+      .map(entry => entry.message);
+    const respond = (request, fields = { error: { code: 'capture-busy' } }) =>
+      f.send({ ...request, type: GATEWAY_SCREENSHOT_RESULT_TYPE, ...fields });
+    return { ...f, requests, respond };
+  }
+
+  it('waits for a busy renderer and only accepts the latest request for the same selection', async () => {
+    vi.useFakeTimers();
+    const f = busyFixture();
+    try {
+      const result = f.capture().catch(error => error);
+      const [first] = f.requests();
+      f.respond(first);
+      f.respond(first);
+      expect(f.requests()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.requests()).toHaveLength(2);
+      const retry = f.requests()[1];
+      expect(retry.request_id).not.toEqual(first.request_id);
+      expect(retry).toEqual({ ...first, request_id: expect.any(String) });
+      f.respond(first, { error: { code: 'capture-failed' } });
+      f.respond(retry, { screenshots: [image('full', 1000, 500), image('crop', 232, 132)], warnings: [] });
+      await expect(result).resolves.toMatchObject({ request_id: retry.request_id, selection_id: 'sel-1' });
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(f.requests()).toHaveLength(2);
+    } finally { f.host.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each(['abort', 'page', 'unbind', 'off', 'escape', 'dispose', 'supersede'])('cancels a busy wait on %s', async reason => {
+    vi.useFakeTimers();
+    const f = busyFixture();
+    try {
+      const controller = new AbortController();
+      const result = f.capture({ signal: controller.signal }).catch(error => error);
+      f.respond(f.requests()[0]);
+      if (reason === 'abort') controller.abort();
+      if (reason === 'page') f.send({ type: GATEWAY_SDK_PAGE_TYPE, page: { path: '/board', revision: 'r1' } });
+      if (reason === 'unbind') f.setBinding(null);
+      if (reason === 'off') f.host.setMode('off');
+      if (reason === 'escape') f.send({ type: GATEWAY_SDK_MODE_TYPE, mode: 'off', page: { path: '/board', revision: 'r1' } });
+      if (reason === 'dispose') f.host.dispose();
+      if (reason === 'supersede') f.capture().catch(() => {});
+      await vi.advanceTimersByTimeAsync(20000);
+      expect((await result).code).toMatch(/^(canceled|stale-document|superseded)$/);
+      expect(f.requests()).toHaveLength(reason === 'supersede' ? 2 : 1);
+    } finally { f.host.dispose(); vi.useRealTimers(); }
+  });
+
+  it('bounds repeated busy replies by the original capture timeout', async () => {
+    vi.useFakeTimers();
+    const f = busyFixture();
+    try {
+      const result = f.capture().catch(error => error);
+      let count = 0;
+      for (let i = 0; i < 200; i++) {
+        const sent = f.requests();
+        if (sent.length > count) {
+          count = sent.length;
+          f.respond(sent.at(-1));
+        }
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect((await result).code).toBe('capture-timeout');
+      expect(count).toBeGreaterThan(1);
+      expect(count).toBeLessThan(40);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(f.requests()).toHaveLength(count);
+    } finally { f.host.dispose(); vi.useRealTimers(); }
   });
 
   it('advertises screenshot support from ready and resolves one validated pair', async () => {

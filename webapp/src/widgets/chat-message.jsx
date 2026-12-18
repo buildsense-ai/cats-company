@@ -98,6 +98,15 @@ function gatewayAnnotationsOf(message) {
   return normalized;
 }
 
+// A single comment may also be embedded in the legacy display text. Keep
+// unrelated text untouched, including a message that merely starts the same.
+function appAnnotationSupplement(text, body) {
+  if (!body || typeof text !== 'string') return null;
+  const comment = text.replace(/^批注 \d+（本批共 \d+ 条）\n/, '');
+  if (comment === body) return '';
+  return comment.startsWith(body + '\n\n共同要求：') ? comment.slice(body.length).trimStart() : null;
+}
+
 function gatewayAnnotationTargetSummary(kind, target) {
   if (kind === 'region' && target?.rect) {
     const rect = target.rect;
@@ -1601,18 +1610,24 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
   ), [storedBlocks]);
   const workingAnnotationDoc = useMemo(() => gatewayAnnotationsOf(message), [message]);
   const appSelections = useMemo(() => {
-    if (fileAnnotationDoc || !workingAnnotationDoc || workingAnnotationDoc.annotations.length < 2) return null;
-    // Never guess screenshot positions from attachment order. Older messages
-    // and unrelated images can lack the explicit selection id.
+    if (fileAnnotationDoc || !workingAnnotationDoc) return null;
+    const single = workingAnnotationDoc.annotations.length === 1;
+    // Single selections predate annotation_id. Only claim their canonical
+    // screenshot blocks, never an unrelated image or a different ID.
     const linked = new Set();
     const rows = workingAnnotationDoc.annotations.map(note => {
-      const images = richBlocks.filter(block => block.type === 'image' && block.payload?.url
-        && block.payload.annotation_id === note.id && ['crop', 'full'].includes(block.payload.screenshot_role));
+      const images = richBlocks.filter(block => {
+        const payload = block.payload;
+        if (block.type !== 'image' || !payload?.url || !['crop', 'full'].includes(payload.screenshot_role)) return false;
+        if (payload.annotation_id != null) return payload.annotation_id === note.id;
+        return single && payload.name === `gateway-${payload.screenshot_role}.jpg`;
+      });
       images.forEach(image => linked.add(image));
       const preview = images.find(image => image.payload.screenshot_role === 'crop') || images[0];
       return { note, preview, others: images.filter(image => image !== preview) };
     });
-    return { rows, linked, summary: `应用标注 · ${rows.length} 处` };
+    if (single && !linked.size) return null;
+    return { rows, linked, summary: single ? null : `应用标注 · ${rows.length} 处` };
   }, [fileAnnotationDoc, workingAnnotationDoc, richBlocks]);
   const regularRichBlocks = fileAnnotationDoc ? richBlocks.filter(block => !fileAnnotationEvidenceLabel(block))
     : appSelections ? richBlocks.filter(block => !appSelections.linked.has(block)) : richBlocks;
@@ -1625,26 +1640,26 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
         && block.presentation_role !== 'process',
     )
   ), [storedBlocks]);
+  const singleAppBody = appSelections?.rows.length === 1 ? appSelections.rows[0].note.body : '';
   const displayTextBlocks = useMemo(() => (
     storedTextBlocks
-      .map((block) => ({
-        ...block,
-        text: artifactsFirst
-          ? removeRedundantArtifactAnnouncement(block.text, richBlocks)
-          : block.text,
-      }))
+      .map((block) => {
+        const text = appAnnotationSupplement(block.text, singleAppBody) ?? block.text;
+        return { ...block, text: artifactsFirst ? removeRedundantArtifactAnnouncement(text, richBlocks) : text };
+      })
       .filter((block) => block.text?.trim() && block.text !== appSelections?.summary
         && (!annotationSummaryPrefix || !block.text.startsWith(annotationSummaryPrefix)))
-  ), [annotationSummaryPrefix, appSelections, artifactsFirst, richBlocks, storedTextBlocks]);
+  ), [annotationSummaryPrefix, appSelections, artifactsFirst, richBlocks, storedTextBlocks, singleAppBody]);
   const renderedTextContent = useMemo(() => {
     if (storedBlocks.length === 0) {
       if (appSelections && content === appSelections.summary) return '';
       return annotationSummaryPrefix && typeof content === 'string' && content.startsWith(annotationSummaryPrefix) ? '' : content;
     }
+    if (singleAppBody && !storedTextBlocks.length) return appAnnotationSupplement(content, singleAppBody) ?? content;
     return displayTextBlocks
       .map((block) => block.text)
       .join('\n\n');
-  }, [annotationSummaryPrefix, appSelections, storedBlocks, displayTextBlocks, content]);
+  }, [annotationSummaryPrefix, appSelections, storedBlocks, storedTextBlocks, displayTextBlocks, content, singleAppBody]);
   const hasText = useMemo(() => (
     workingOnly ? false : typeof renderedTextContent === 'string'
       ? renderedTextContent.trim().length > 0
@@ -1684,8 +1699,8 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
   }, [message.created_at]);
   const displayName = senderName || message.from_name || `User ${message.from_uid || ''}`;
   const copyText = useMemo(() => (
-    buildMessageCopyText(content, annotationSummaryPrefix ? storedTextBlocks.map(block => block.text).join('\n\n') || content : renderedTextContent, richBlocks, parsed)
-  ), [annotationSummaryPrefix, content, renderedTextContent, richBlocks, parsed, storedTextBlocks]);
+    buildMessageCopyText(content, annotationSummaryPrefix || singleAppBody ? storedTextBlocks.map(block => block.text).join('\n\n') || content : renderedTextContent, richBlocks, parsed)
+  ), [annotationSummaryPrefix, content, renderedTextContent, richBlocks, parsed, storedTextBlocks, singleAppBody]);
   const singleAttachment = parsed || (richBlocks.length === 1 ? richBlocks[0] : null);
   const imagePayload = singleAttachment?.payload || singleAttachment;
   const copyImage = singleAttachment?.type === 'image'
@@ -2617,7 +2632,7 @@ function ArtifactV2MessageLinks({ links, onOpenArtifactV2 }) {
           <button
             className="v3-artifact-main"
             onClick={() => onOpenArtifactV2(link)}
-            title={`Open in Sidebar: ${link.title}`}
+            title={`在侧栏打开: ${link.title}`}
             type="button"
           >
             <div className="v3-attachment-icon"><Globe size={18} strokeWidth={1.5} /></div>
@@ -2630,11 +2645,11 @@ function ArtifactV2MessageLinks({ links, onOpenArtifactV2 }) {
             <button
               className="v3-artifact-action"
               onClick={() => onOpenArtifactV2(link)}
-              title="Open in Sidebar"
-              aria-label={`Open in Sidebar ${link.title}`}
+              title="在侧栏打开"
+              aria-label={`在侧栏打开 ${link.title}`}
               type="button"
             >
-              <Eye size={15} /><span>Open in Sidebar</span>
+              <Eye size={15} /><span>在侧栏打开</span>
             </button>
           </div>
         </div>
@@ -4660,10 +4675,9 @@ function GatewayAnnotationCard({ doc, messageText, selections, renderEvidence })
   const text = typeof messageText === 'string' ? messageText.trim() : '';
   const single = items.length === 1;
   const body = single ? items[0].body.trim() : '';
-  const comment = text.replace(/^批注 \d+（本批共 \d+ 条）\n/, '');
-  const showBodyBelow = single && !text;
+  const showBodyBelow = single && !text && !selections;
   const showSelections = selections && (selections.linked.size > 0 || !text);
-  const repeated = single && (showBodyBelow || comment === body || comment.startsWith(`${body}\n\n共同要求：`));
+  const repeated = showBodyBelow || appAnnotationSupplement(text, body) !== null;
   return (
     <>
       <div className={showSelections ? 'v3-app-annotation v3-annotation-summary' : 'v3-app-annotation'} data-contract={doc.contract_version}>

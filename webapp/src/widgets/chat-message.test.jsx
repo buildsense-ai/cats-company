@@ -4805,6 +4805,38 @@ describe('ChatMessage gateway annotation card', () => {
     }
   });
 
+  it.each(['', '\n\n共同要求：一起调整'])('compacts a single app screenshot pair without an annotation id (%s)', async extra => {
+    const body = '这里是什么？';
+    const content = body + extra;
+    const images = ['full', 'crop'].map(role => ({ type: 'image', payload: {
+      name: `gateway-${role}.jpg`, screenshot_role: role, url: `/uploads/images/${role}.jpg`,
+    } }));
+    await act(async () => root.render(<PreviewHarness isSelf message={{
+      id: 21, type: 'text', content,
+      content_blocks: [{ type: 'text', text: content }, ...images,
+        { type: 'image', payload: { ...images[1].payload, annotation_id: 'other', url: '/uploads/images/other.jpg' } }],
+      metadata: { gateway_annotations: {
+        contract_version: 'catsco.gateway-annotations.v1', agent_uid: 7, app_id: 'demo', page: { path: '/board' },
+        annotations: [{ id: 'a1', kind: 'element', body, target: { element_id: 'submit' } }],
+      } },
+    }} />));
+    const card = container.querySelector('.v3-app-annotation');
+    const toggle = card.querySelector('button');
+    for (const expanded of [false, true]) {
+      expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
+      expect(card.querySelector('img')?.getAttribute('src')).toBe('/uploads/images/crop.jpg');
+      expect(container.querySelectorAll('.oc-rich-image-thumb')).toHaveLength(2);
+      expect(container.querySelector('.oc-rich-image img')?.getAttribute('src')).toBe('/uploads/images/other.jpg');
+      expect(container.textContent.split(body)).toHaveLength(2);
+      if (extra) expect(container.textContent.split('一起调整')).toHaveLength(2);
+      expect(card.textContent.includes('#submit')).toBe(expanded);
+      expect(Boolean(card.querySelector('[aria-label="预览完整截图"]'))).toBe(expanded);
+      if (!expanded) await act(async () => toggle.click());
+    }
+    await act(async () => card.querySelector('[aria-label="预览完整截图"]').click());
+    expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/full.jpg');
+  });
+
   it('renders one file comment with compact evidence that opens the original screenshot', async () => {
     const content = '对文件「report.pdf」做了 1 处批注：[1] 把这个标题放大';
     const screenshot = { type: 'image', payload: { name: 'file-crop.jpg', url: '/uploads/images/crop.jpg', screenshot_role: 'crop' } };
