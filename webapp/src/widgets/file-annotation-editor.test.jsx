@@ -754,13 +754,51 @@ describe('FileAnnotationEditor', () => {
     expect(container.querySelector('textarea')).not.toBeNull();
     await act(async () => typeInto(container.querySelector('textarea'), 'Writing while capture verifies'));
     encodedPixels = 'data:image/jpeg;base64,/9j/2Q==';
-    await act(async () => { resolveBinding({ open_ref: 'fob_slow', source: BOUND_SOURCE }); });
     expect(button('添加批注').disabled).toBe(false);
-    expect(container.querySelector('textarea').value).toBe('Writing while capture verifies');
     await act(async () => button('添加批注').click());
+    expect(button('添加中').disabled).toBe(true);
+    dragRegion([420, 420], [560, 500]);
+    expect(api.sendFileAnnotations).not.toHaveBeenCalled();
+    await act(async () => { resolveBinding({ open_ref: 'fob_slow', source: BOUND_SOURCE }); });
+    expect(api.uploadImage).not.toHaveBeenCalled();
+    expect(api.sendFileAnnotations).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Writing while capture verifies');
     await act(async () => button('发送 1 条批注').click());
     const images = api.sendFileAnnotations.mock.calls[0][0].content_blocks.filter(block => block.type === 'image');
     expect(images[0].payload).toMatchObject({ width: 1200, height: 900 });
+    expect(api.sendFileAnnotations.mock.calls[0][0].file_annotations.annotations[0].target.rect.x).toBeCloseTo(.0625);
+  });
+
+  it.each(['cancel', 'edit', 'binding failure'])('does not apply an early file confirmation after %s', async action => {
+    let release, reject;
+    const api = makeApi({ openFileAnnotationBinding: vi.fn(() => new Promise((resolve, fail) => {
+      release = resolve; reject = fail;
+    })) });
+    mount({ api }); imageSurface();
+    await act(async () => button('框选区域').click());
+    dragRegion();
+    const editor = container.querySelector('.file-annotation-popover textarea');
+    await act(async () => typeInto(editor, '调整标题'));
+    await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })));
+    expect(button('添加中').disabled).toBe(true);
+    if (action === 'cancel') await act(async () => container.querySelector('.file-annotation-cancel').click());
+    if (action === 'edit') await act(async () => typeInto(editor, '修改后的标题'));
+    await act(async () => {
+      if (action === 'binding failure') reject(new Error('来源验证失败'));
+      else release({ open_ref: 'fob_slow', source: BOUND_SOURCE });
+    });
+    expect(button('发送 1 条批注')).toBeUndefined();
+    expect(api.uploadImage).not.toHaveBeenCalled();
+    if (action === 'cancel') expect(container.querySelector('.file-annotation-popover')).toBeNull();
+    if (action === 'edit') {
+      expect(editor.value).toBe('修改后的标题');
+      expect(button('添加批注').disabled).toBe(false);
+    }
+    if (action === 'binding failure') {
+      expect(editor.value).toBe('调整标题');
+      expect(button('添加批注').disabled).toBe(true);
+      expect(container.textContent).toContain('来源验证失败');
+    }
   });
 
   it('retries source verification without losing the selection or typed comment', async () => {

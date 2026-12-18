@@ -195,6 +195,7 @@ export default function FileAnnotationEditor({
     setError('');
     setShowSavedRegions(true);
     setCurrent(null);
+    setCapturing(false);
     finishSelectionDrag();
     setTextOnly(false);
     sentRef.current = new Set();
@@ -213,7 +214,7 @@ export default function FileAnnotationEditor({
     setCapturing(false);
     if (kind !== 'video') editingDraftIDRef.current = null;
     setCurrent(previous => (kind === 'video' || kind === 'html') && previous
-      ? { ...previous, stale: true, capture: null, failure: null } : null);
+      ? { ...previous, stale: true, capture: null, failure: null, queuedAdd: null } : null);
     if (message) setNotice(message);
   }, [finishSelectionDrag, kind]);
 
@@ -397,6 +398,7 @@ export default function FileAnnotationEditor({
   }, [contentRef, kind, openBinding]);
 
   const acceptTarget = useCallback(async (target, anchor = null) => {
+    if (currentRef.current?.queuedAdd) return false;
     const epoch = ++epochRef.current;
     captureControllerRef.current?.abort();
     const controller = new AbortController();
@@ -405,27 +407,41 @@ export default function FileAnnotationEditor({
     setCurrent({ target, anchor, capture: null });
     const result = needsScreenshot ? await captureTarget(target, epoch, controller.signal) : null;
     if (!mountedRef.current || epochRef.current !== epoch) return false;
-    setCurrent({ target, anchor, capture: result?.capture || null, failure: result?.failure });
+    setCurrent(previous => ({
+      target, anchor, capture: result?.capture || null, failure: result?.failure,
+      queuedAdd: result?.capture && !result.capture.warnings.length && previous?.target === target
+        ? previous.queuedAdd : null,
+    }));
     return true;
   }, [captureTarget, kind, needsScreenshot]);
 
   useLayoutEffect(() => {
-    // Opening the mobile keyboard during DOM rendering changes the visible
-    // preview bounds. Focus once its evidence (or error) is available.
-    if (current && !capturing && !selecting) inputRef.current?.focus({ preventScroll: true });
-  }, [current?.target, capturing, selecting]);
+    // Desktop users can type immediately. Opening a touch keyboard during
+    // capture could change the preview bounds.
+    if (current && !current.queuedAdd && !selecting && (!capturing || window.matchMedia?.('(pointer: fine)')?.matches)) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [current?.target, capturing, selecting, current?.queuedAdd]);
 
-  const addDraft = useCallback(event => {
+  const addDraft = useCallback((fromClick = false) => {
     const trimmed = body.trim();
-    if (!trimmed || commentLength > COMMENT_LIMIT || !current || current.stale || (needsScreenshot && !current.capture)) return;
+    if (!trimmed || commentLength > COMMENT_LIMIT || !current || current.stale) return;
     const editingID = editingDraftIDRef.current;
     if (!editingID && drafts.length >= FILE_ANNOTATION_MAX_ANNOTATIONS) {
       setNotice(`单次最多添加 ${FILE_ANNOTATION_MAX_ANNOTATIONS} 条批注，请先发送或删除部分批注。`);
       return;
     }
+    if (needsScreenshot && !current.capture) {
+      if (capturing && !editingID && !current.queuedAdd) {
+        const queuedAdd = { epoch: epochRef.current, fromClick };
+        setCurrent(previous => previous?.target === current.target && !previous.stale && !previous.failure && !previous.capture?.warnings?.length
+          ? { ...previous, queuedAdd } : previous);
+      }
+      return;
+    }
     const draft = {
       id: editingID || `fa_${globalThis.crypto.randomUUID()}`,
-      arrival: !editingID && sendInChat && event?.type === 'click'
+      arrival: !editingID && sendInChat && fromClick
         ? annotationArrival(fileRegion(contentRef.current, kind, current.target)?.rect) : null,
       kind,
       body: trimmed,
@@ -444,7 +460,13 @@ export default function FileAnnotationEditor({
     setCurrent(null);
     setBody('');
     setNotice('');
-  }, [body, commentLength, contentRef, current, drafts, isRegion, kind, needsScreenshot, sendInChat, textOnly, toolbar]);
+  }, [body, capturing, commentLength, contentRef, current, drafts, isRegion, kind, needsScreenshot, sendInChat, textOnly, toolbar]);
+
+  useEffect(() => {
+    if (!current?.queuedAdd || capturing || !current.capture) return;
+    if (current.queuedAdd.epoch !== epochRef.current || current.stale || !mountedRef.current) return;
+    addDraft(current.queuedAdd.fromClick);
+  }, [addDraft, capturing, current]);
 
   const editDraft = useCallback((draft) => {
     epochRef.current += 1; captureControllerRef.current?.abort();
@@ -650,7 +672,7 @@ export default function FileAnnotationEditor({
 
   const onPointerDown = useCallback((event) => {
     if (dragRef.current || (event.button != null && event.button !== 0)) return;
-    if (editingDraftIDRef.current) return;
+    if (editingDraftIDRef.current || currentRef.current?.queuedAdd) return;
     if (mode === 'cells') {
       const hit = cellFromPoint(event);
       if (hit) {
@@ -1133,7 +1155,10 @@ export default function FileAnnotationEditor({
           <strong className="file-annotation-popover-target">{kind === 'video' ? '视频帧 · ' : ''}{targetLabel(current.target)}</strong>
         </div>}
         <textarea ref={inputRef} aria-label="批注内容" placeholder="描述这里需要怎样修改…"
-          value={body} onChange={event => setBody(event.currentTarget.value)}
+          value={body} onChange={event => {
+            if (current.queuedAdd) setCurrent(previous => previous && { ...previous, queuedAdd: null });
+            setBody(event.currentTarget.value);
+          }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); addDraft(); }
@@ -1151,20 +1176,26 @@ export default function FileAnnotationEditor({
             }}>仅发送文字与定位</button>}
           </div>
         </div>}
+        {current.capture?.warnings?.length > 0 && <p role="status" className="file-annotation-countdown">
+          {current.capture.warnings.join('；')}
+        </p>}
         {commentLength >= COMMENT_COUNT_THRESHOLD &&
           <p className={`file-annotation-countdown${commentLength > COMMENT_LIMIT ? ' is-error' : ''}`}>
             {commentLength} / {COMMENT_LIMIT}
           </p>}
         <div className="file-annotation-composer-tools">
-          {needsScreenshot && capturing && <span className="file-annotation-capture-pending" role="status">正在生成截图…</span>}
+          {needsScreenshot && capturing && <span className="file-annotation-capture-pending" role="status">
+            {current.queuedAdd && isRegion ? '截图完成后可继续框选' : '正在生成截图…'}
+          </span>}
           {textOnly && <span className="file-annotation-capture-pending" role="status">仅文字与定位</span>}
           <div className="file-annotation-popover-actions">
             {editingId && editingDraft.isRegion && toolbar && kind === 'image' &&
               <button type="button" className="file-annotation-cancel file-annotation-mobile-delete" aria-label="删除批注"
                 title="删除批注" onClick={() => removeDraft(editingId)}><Trash2 size={15} aria-hidden="true" /></button>}
             <button type="button" className="file-annotation-cancel" onClick={cancelSelection}>{editingId ? '取消修改' : '取消'}</button>
-            <button type="button" disabled={current.stale || !commentLength || commentLength > COMMENT_LIMIT || capturing || (needsScreenshot && !current.capture)} onClick={addDraft}>
-              {editingDraftIDRef.current ? '保存批注' : '添加批注'}
+            <button type="button" disabled={current.stale || !commentLength || commentLength > COMMENT_LIMIT || Boolean(current.queuedAdd)
+              || (needsScreenshot && !current.capture && (!capturing || Boolean(editingId)))} onClick={() => addDraft(true)}>
+              {current.queuedAdd ? '添加中…' : editingId ? '保存批注' : '添加批注'}
             </button>
           </div>
         </div>

@@ -13391,6 +13391,53 @@ describe('MessagesView gateway annotation flow', () => {
     expect(sessionStorage.getItem('catsco_gateway_annotation_drafts:v1:1')).toBeNull();
   });
 
+  test('keeps typing through a busy second capture and sends both notes and one shared instruction once', async () => {
+    useRealScreenshotHost.current = true;
+    const frame = await openGatewayAppInSidebar();
+    const page = { path: '/board', revision: 'r1' };
+    const connect = await followupReady(frame, page);
+    const shots = [];
+    vi.spyOn(frame.contentWindow, 'postMessage').mockImplementation(data => {
+      if (data?.type === 'catsco.gateway.annotation.screenshot.request.v1') shots.push(data);
+    });
+    const reply = fields => act(async () => {
+      sdkMessage(frame, { ...shots.at(-1), type: 'catsco.gateway.annotation.screenshot.result.v1', warnings: [], ...fields });
+    });
+    await followupCapture(frame, connect, page, 'first');
+    await reply(screenshotPair());
+    await submitInline('这里是什么？');
+    expect(draftCards()).toHaveLength(1);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const input = await followupCapture(frame, connect, page, 'second');
+    await reply({ error: { code: 'capture-busy' } });
+    await act(async () => typeDraft(input, '调整这个位置'));
+    expect(document.querySelector('.gateway-annotation-popover [role="alert"]')).toBeNull();
+    const add = document.querySelector('.gateway-annotation-popover-actions button:last-child');
+    expect(add.disabled).toBe(false);
+    await act(async () => add.click());
+    expect(add.textContent).toBe('添加中…');
+    expect(add.disabled).toBe(true);
+    expect(frame.style.pointerEvents).toBe('none');
+    expect(draftCards()).toHaveLength(1);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(shots.map(item => item.selection_id)).toEqual(['first', 'second', 'second']);
+    await reply({ ...screenshotPair(), warnings: ['sensitive-content-masked'] });
+    vi.useRealTimers();
+    expect(frame.style.pointerEvents).toBe('');
+    expect(document.querySelector('.gateway-annotation-popover')).toBeNull();
+    expect(draftCards()).toHaveLength(2);
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+    await act(async () => typeDraft(composerInput(), '一起改好'));
+    await sendAnnotationDrafts(2);
+    expect(api.sendArtifactAnnotations).toHaveBeenCalledTimes(1);
+    const [sent] = api.sendArtifactAnnotations.mock.calls[0];
+    expect(sent.content).toBe('一起改好');
+    expect(sent.gateway_annotations.annotations.map(note => note.body)).toEqual(['这里是什么？', '调整这个位置']);
+    expect(sent.content_blocks.filter(block => block.type === 'image').map(block => block.payload.annotation_id))
+      .toEqual(['first', 'first', 'second', 'second']);
+  });
+
   test('stages multiple selections, removes one, then sends the remaining screenshot pairs in one message', async () => {
     const frame = await openGatewayAppInSidebar();
     const page = { path: '/board', revision: 'r1' };
@@ -14042,17 +14089,60 @@ describe('MessagesView gateway annotation flow', () => {
     expect(api.sendArtifactAnnotations.mock.calls[0][0].content_blocks).toBeUndefined();
   });
 
+  test('a failed queued add preserves the comment and requires confirmation after retry', async () => {
+    let rejectCapture;
+    screenshotRequest.mockImplementationOnce(() => new Promise((_, reject) => { rejectCapture = reject; }));
+    const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    const input = await followupCapture(frame, connect, page, 'slow', '调整间距');
+    await act(async () => { rejectCapture(new Error('截取失败')); await flushPromises(); });
+    expect(input.value).toBe('调整间距');
+    expect(draftCards()).toHaveLength(0);
+    await act(async () => document.querySelector('.gateway-annotation-popover .file-annotation-retry').click());
+    expect(draftCards()).toHaveLength(0);
+    await act(async () => document.querySelector('.gateway-annotation-popover-actions button:last-child').click());
+    expect(draftCards()).toHaveLength(1);
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+  });
+
+  test('retyping, canceling, or receiving a partial screenshot never stages an unconfirmed note', async () => {
+    const frame = await openGatewayAppInSidebar(); const page = { path: '/board' };
+    const connect = await followupReady(frame, page);
+    for (const id of ['edit', 'cancel', 'partial']) {
+      let finish;
+      screenshotRequest.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const input = await followupCapture(frame, connect, page, id);
+      await act(async () => typeDraft(input, '原内容'));
+      await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })));
+      expect(document.querySelector('.gateway-annotation-popover-actions button:last-child').textContent).toBe('添加中…');
+      const cancel = () => document.querySelector('.gateway-annotation-popover [aria-label="取消批注"]').click();
+      if (id === 'edit') await act(async () => typeDraft(input, '新内容'));
+      if (id === 'cancel') await act(async () => cancel());
+      if (id !== 'partial') expect(frame.style.pointerEvents).toBe('');
+      await act(async () => {
+        finish({ ...screenshotPair(), warnings: id === 'partial' ? ['cross-origin-image'] : [] });
+        await flushPromises();
+      });
+      expect(draftCards()).toHaveLength(0);
+      if (id === 'edit') expect(input.value).toBe('新内容');
+      if (id === 'partial') expect(document.querySelector('.gateway-annotation-screenshots').hidden).toBe(false);
+      if (id !== 'cancel') await act(async () => cancel());
+    }
+    expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+  });
+
   test('same-path scroll invalidation preserves comment, blocks stale send and recovers on reselect', async () => {
     let complete;
     screenshotRequest.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
     const frame = await openGatewayAppInSidebar(); const page = { path: '/board', revision: 'r1' };
     const connect = await followupReady(frame, page); await followupCapture(frame, connect, page);
-    await act(async () => typeDraft(document.querySelector('.gateway-annotation-popover textarea'), '不要丢失这段建议'));
+    await submitInline('不要丢失这段建议');
     await act(async () => sdkMessage(frame, { type: 'catsco.gateway.annotation.page.v1',
       contract_version: 'catsco.gateway-annotation-bridge.v1', session_id: connect.session_id, page }));
     expect(document.querySelector('.gateway-annotation-popover textarea').value).toBe('不要丢失这段建议');
     expect(document.querySelector('.gateway-annotation-popover [role="alert"]').textContent).toContain('重新选择');
     await act(async () => { complete?.(screenshotPair()); await flushPromises(); });
+    expect(draftCards()).toHaveLength(0);
     await submitInline('不要丢失这段建议');
     expect(api.uploadFile).not.toHaveBeenCalled(); expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
     await act(async () => sdkMessage(frame, { type: 'catsco.gateway.annotation.target.v1',

@@ -22,6 +22,20 @@ function fixture() {
   return { frame, post, port, send };
 }
 describe('opaque HTML preview bridge', () => {
+  it('preloads the integrity-pinned renderer only when annotating, once across mode changes', () => {
+    const f = fixture();
+    const tag = 'link[rel="preload"][href="/catsco-runtime/html2canvas-pro-1.6.7.min.js"]';
+    expect(document.head.querySelector(tag)).toBeNull();
+    for (const active of [true, false, true]) setHTMLPreviewMode(f.frame, active);
+    const links = document.head.querySelectorAll(tag);
+    expect(links).toHaveLength(1);
+    expect(links[0].as).toBe('script');
+    expect(links[0].crossOrigin).toBe('anonymous');
+    expect(links[0].integrity).toMatch(/^sha384-/);
+    expect(document.head.querySelector('script[src*="html2canvas"]')).toBeNull();
+    links[0].remove();
+    f.frame.remove();
+  });
   it('prepends the private bridge before document scripts without enabling same-origin access', () => {
     const result = htmlPreviewDocument('<!DOCTYPE html><html lang="zh"><head><script>window.report=1</script><style>p{color:red}</style></head><body><p>报告</p></body></html>', '</script><script>bad</script>');
     const doc = new DOMParser().parseFromString(result, 'text/html');

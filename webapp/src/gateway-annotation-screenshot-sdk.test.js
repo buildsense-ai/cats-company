@@ -93,6 +93,7 @@ function fixture({ selectionKind = 'click', dpr = 1, rendererBehaviour = 'ok' } 
   const sdk = w.CatsCoAnnotations.create(json({ parentOrigin: ORIGIN, revision: 'r1' }));
   if (!sdk) throw new Error('SDK create failed in fixture');
   send({ type: types.connect, contract_version: BRIDGE, session_id: 's1', request_id: 'q1' });
+  expect(w.document.querySelector('link[rel="preload"]')).toBeNull();
   send({ type: types.mode, contract_version: BRIDGE, session_id: 's1', mode: 'select' });
   const mouse = (type, x, y, target = button) => target.dispatchEvent(new w.MouseEvent(type, {
     bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y,
@@ -540,6 +541,46 @@ describe('select-mode screenshot capture', () => {
     await vi.waitFor(() => expect(f.results()).toHaveLength(1));
     expect(f.results()[0].error.code).toBe('stale-document');
     expect(f.results().filter((message) => message.screenshots)).toHaveLength(0);
+  });
+
+  it('preloads the pinned renderer once on selection mode without executing it', async () => {
+    const f = fixture();
+    const links = () => f.w.document.querySelectorAll('link[rel="preload"]');
+    expect(links()).toHaveLength(1);
+    const link = links()[0];
+    expect(link.as).toBe('script');
+    expect(link.crossOrigin).toBe('anonymous');
+    expect(f.w.document.querySelector('#catsco-annotation-renderer')).toBeNull();
+    for (const mode of ['off', 'select']) {
+      f.send({ type: f.types.mode, contract_version: BRIDGE, session_id: 's1', mode });
+    }
+    expect(links()).toHaveLength(1);
+    expect(links()[0]).toBe(link);
+    f.mouse('mousedown', 120, 70); f.mouse('mouseup', 120, 70); f.mouse('click', 120, 70);
+    f.request({ selection_id: f.posted.filter(m => m.type === f.types.target).at(-1).selection.id });
+    await vi.waitFor(() => expect(f.results()).toHaveLength(1));
+    expect(link.href).toBe(f.loader.tags[0].src);
+    expect(link.integrity).toBe(f.loader.tags[0].integrity);
+  });
+
+  it('resumes only the last live selection as soon as a canceled render exits', async () => {
+    const f = fixture();
+    let finish;
+    f.renderer.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    f.request();
+    await vi.waitFor(() => expect(f.renderer).toHaveBeenCalledTimes(1));
+    for (const request_id of ['second', 'third']) {
+      f.mouse('mousedown', 120, 70); f.mouse('mouseup', 120, 70); f.mouse('click', 120, 70);
+      const selection_id = f.posted.filter(m => m.type === f.types.target).at(-1).selection.id;
+      f.request({ request_id, selection_id });
+    }
+    expect(f.results().map(m => m.error?.code)).toEqual(['selection-changed', 'selection-changed']);
+    expect(f.renderer).toHaveBeenCalledTimes(1);
+    finish(Object.assign(f.w.document.createElement('canvas'), { width: 1000, height: 500 }));
+    await vi.waitFor(() => expect(f.results()).toHaveLength(3));
+    expect(f.renderer).toHaveBeenCalledTimes(2);
+    expect(f.results()[2].request_id).toBe('third');
+    expect(f.results()[2].screenshots).toHaveLength(2);
   });
 
   it('refuses a concurrent request while the renderer is busy', async () => {
