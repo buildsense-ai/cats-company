@@ -1803,7 +1803,10 @@ describe('ChatListView sidebar sections', () => {
       Simulate.click(container.querySelector('.tide-organize'));
       await vi.dynamicImportSettled();
     });
-    expect(window.confirm).toHaveBeenCalled();
+    const review = document.querySelector('.tide-review');
+    expect(review.querySelectorAll('select')).toHaveLength(2);
+    expect(api.assignProjectTopic).not.toHaveBeenCalled();
+    await act(async () => Simulate.click(review.querySelector('footer button:last-child')));
     expect(api.assignProjectTopic).toHaveBeenCalledTimes(1);
     expect(api.assignProjectTopic).toHaveBeenCalledWith(12, 'p2p_7_42');
   });

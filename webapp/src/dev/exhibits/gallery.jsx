@@ -1,3 +1,4 @@
+import { dismissTideDialog } from '../../utils/tide-dismiss';
 import { previewStorage } from '../tide-storage';
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Bookmark, Heart, NotebookPen, Play, Shuffle, X } from 'lucide-react';
@@ -79,6 +80,7 @@ export default function Gallery({embedded,initialCategory = "全部",hall,query,
     && (item.title+item.author+item.description).toLowerCase().includes(query.trim().toLowerCase()));
   if (sorted) filtered.sort((a,b) => count(b)-count(a));
   const visible = exhibiting ? ids.map(byIndex) : filtered;
+  const dismiss = () => dismissTideDialog(dialog.current, () => dialog.current?.close());
   function top() { area.current.closest('.tl').scrollTop = 0; }
   useEffect(() => { top(); }, [hall,query]);
   useEffect(() => { if (detail && !dialog.current.open) dialog.current.showModal(); }, [detail]);
@@ -124,7 +126,7 @@ export default function Gallery({embedded,initialCategory = "全部",hall,query,
       {!filtered.length && <button onClick={() => { if(embedded) return all(); filter('全部'); search(''); }}>这里还没有作品，查看全部造物 ↗</button>}
     </>}
     {warning && <p role="status">{warning}</p>}
-    <div className="tc-plates" data-hall={exhibiting}>{visible.map(item =>
+    <div key={exhibiting ? "hall" : category + sorted} className="tc-plates" data-hall={exhibiting}>{visible.map(item =>
       <article key={item.id}>
         <button className="tc-piece" onClick={() => select(item)}><span><img loading="lazy" src={item.cover} alt=""/></span>
           <b>{item.title}</b><small>{item.author}　 /　 {item.category}</small><p>{item.description}</p>{stats(item)}</button>
@@ -137,9 +139,9 @@ export default function Gallery({embedded,initialCategory = "全部",hall,query,
         <p>{copy}</p><ArrowUpRight size={19}/></button>)}
     </section>}
     {!embedded && <Notes data={data} update={update} onIdea={onIdea}/>}
-    {detail && <dialog ref={dialog} onClose={() => show(null)} aria-label={detail.title}>
+    {detail && <dialog ref={dialog} onCancel={event => { event.preventDefault(); dismiss(); }} onClose={() => show(null)} aria-label={detail.title}>
       <header><h2>{author ? detail.author : detail.title}</h2>
-        <button aria-label="关闭作品" onClick={() => dialog.current.close()}><X size={19}/></button></header>
+        <button aria-label="关闭作品" onClick={dismiss}><X size={19}/></button></header>
       {author ? <div className="tc-author"><img src={detail.cover} alt=""/><p>公开作品</p>
         <button onClick={() => profile(false)}>{detail.title} <ArrowUpRight size={16}/></button></div> :
         <><Demo key={detail.id} item={detail} used={() => update({[detail.id]:(latest.current[detail.id]||0)+1})}/>

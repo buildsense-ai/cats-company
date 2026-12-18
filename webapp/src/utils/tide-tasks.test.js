@@ -58,3 +58,11 @@ it('用对话正文生成标题，保留头像并尊重手动改名', async () =
   await run();
   expect(writes).toEqual([[10,'海岛旅行预算表','portrait']]);
 });
+
+it('matches text blocks and excludes tool output from project suggestions', () => {
+  const projects = [{id:1,name:'旅行'}, {id:2,name:'财务'}];
+  expect(suggestProject({name:'继续'},projects,[
+    {type:'tool_result',content:'财务'},
+    {content_blocks:[{type:'text',text:'安排行程和旅行预算'}]}
+  ],new Map())).toBe(projects[0]);
+});

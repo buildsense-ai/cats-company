@@ -1,4 +1,5 @@
 import '../css/tide.css';
+import '../css/tide-work.css';
 
 export { default as TideAccount } from './tide-account';
 export { TideGreeting } from './tide-greeting';

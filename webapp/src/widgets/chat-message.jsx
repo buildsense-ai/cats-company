@@ -1,3 +1,4 @@
+import { TideFold } from './tide-fold';
 import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { openWithoutSavedAccounts } from '../utils/account-sessions';
@@ -1009,7 +1010,7 @@ function WorkingToolStep({ item, orphan = false, showNarratives = true, current 
   );
 
   return (
-    <div className="v3-wpi-tool-step" aria-current={current ? 'step' : undefined}>
+    <div className="v3-wpi-tool-step" data-tool-state={item.isError ? 'error' : current ? 'active' : result != null ? 'returned' : undefined} aria-current={current ? 'step' : undefined}>
       {narratives.map((narrative, index) => (
         <WorkingNarrative key={`${narrative.type}-${index}`} item={narrative} />
       ))}
@@ -1172,7 +1173,7 @@ function revealActivity(node) {
   node.animate([{ opacity: .72 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
 }
 
-function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, directReply, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
+function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, directReply, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
   const liquidConversation = useLiquidConversation();
   const [revealingNarratives, setRevealingNarratives] = useState({});
   const [open, setOpen] = useState(false);
@@ -1218,12 +1219,19 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
   const sourceOnly = safeBlocks.length > 0 && !hasDetails
     && safeBlocks.every(item => item.type === 'memory_branch' || diaryItems.some(diary => diary.item === item));
   const toolCount = detailBlocks.filter(item => ['tool_pair', 'tool_result_orphan', 'subagent_group'].includes(item.type)).length;
+  const failedSteps = tide ? detailBlocks.filter(item => item.isError || item.status === 'failed').length : 0;
+  const previousComplete = useRef(complete);
+  useEffect(() => {
+    if (tide && complete && !previousComplete.current && !failedSteps &&
+        !detailsRef.current?.contains(document.activeElement)) setOpen(false);
+    previousComplete.current = complete;
+  }, [tide, complete, failedSteps]);
   const summary = toolCount ? `${toolCount} 项` : '';
   const branchActive = (memoryBranchActive ?? running) && !finished && !replyStreaming;
   const branchActiveWithSnapshot = branchActive && memoryEvents.some(event => event.status === 'running');
   const active = !finished && !streamingNarrative && (running || replyPending === 'waiting');
   const showDots = active && !branchActiveWithSnapshot;
-  const currentStep = running && !finished && open && detailBlocks.findLast(item =>
+  const currentStep = running && !finished && (open || tide) && detailBlocks.findLast(item =>
     (item.type === 'tool_pair' && item.result === null && !item.isError && !item.ecs)
     || (item.type === 'subagent_group' && item.status === 'running'));
   // Brief acknowledgements shouldn't compete with the actual answer. Show
@@ -1266,14 +1274,20 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
     }
   }, [active, detailBlocks.length, hasDetails, open, reserveStatus, running, showDots, statusLabel]);
 
+  const liveTool = tide && !open && currentStep?.type === 'tool_pair'
+    ? toolPresentation(currentStep.name, currentStep.input) : null;
   const statusContent = (
     <>
+      {tide && hasDetails && <span className="qw-signal" aria-hidden="true">
+        {failedSteps || executionState === 'failed' ? '!' : complete ? <Check size={13}/> : <CircleDot size={13}/>}
+      </span>}
       {!reserveStatus && <span className="v3-working-label" hidden={hasDetails && complete && !stopped}>{statusLabel}</span>}
-      {hasDetails && <span className="cc-working-details-label">执行详情</span>}
+      {hasDetails && <span className="cc-working-details-label">{liveTool?.label || (tide && complete ? '执行记录' : '执行详情')}</span>}
+      {failedSteps > 0 && <span className="qw-failed">{failedSteps} 项出错</span>}
       {hasDetails
         ? <span className="cc-working-dot-slot" aria-hidden="true">{showDots && <AgentReplyDots />}</span>
         : showDots && <AgentReplyDots />}
-      {hasDetails && summary && <span className="v3-working-summary">{summary}</span>}
+      {hasDetails && summary && <span className="v3-working-summary">{tide ? toolCount + ' 个步骤' : summary}</span>}
       {hasDetails && <ChevronRight size={14} className="cc-disclosure-chevron" aria-hidden="true" />}
     </>
   );
@@ -1337,7 +1351,7 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
       className="v3-working-toggle"
       aria-expanded={open}
       aria-controls={stepsID}
-      aria-label={`执行详情${summary ? ` ${summary}` : ''}，${statusLabel}，${open ? '收起任务步骤' : '展开任务步骤'}`}
+      aria-label={`执行详情${summary ? ` ${summary}` : ''}，${failedSteps ? failedSteps + ' 项出错，' : ''}${statusLabel}，${open ? '收起任务步骤' : '展开任务步骤'}`}
       onClick={handleDetailsToggle}
     >
       {statusContent}
@@ -1360,7 +1374,7 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
             {injections.length > 1 && <span className="v3-working-summary">{injections.length} 次</span>}
           </button>}
         </div>
-        {open && hasDetails && (
+        <TideFold enabled={tide} open={open && hasDetails} className="qw-fold">{() => (
           <div
             ref={detailsRef}
             id={stepsID}
@@ -1400,7 +1414,7 @@ function WorkingProcess({ blocks, agentUid, agentName, identityAvatar, complete:
               })}
             </div>
           </div>
-        )}
+        )}</TideFold>
         {(!open || hasDetails) && planContent}
       </div>
       {hasCompute && <EcsTaskCards blocks={safeBlocks} finished={finished} />}
@@ -1478,7 +1492,21 @@ export function fileAnnotationSourceForPreview(message, payload, topicId = '') {
   return index < 0 ? null : { topic_id: topic, message_id: messageId, attachment_index: index };
 }
 
-function ChatMessageComponent({ message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, artifactV2 = null, onWikiInjection, activeInjection }) {
+export function messagePreviewPayload(message, payload, annotationTopicId, attachmentType, startAnnotation = false) {
+  if (trustedArtifactPreviewPayloads.has(payload)) return payload;
+  // The kind belongs to the enclosing content block (including legacy rich
+  // content), not its payload. Preserve it without weakening source checks.
+  const opened = fileAnnotationPreviewFile(payload, attachmentType);
+  // Only the authenticated save/lookup path may attach an Office revision.
+  for (const key of ['office_revision', 'office_version_source', 'office_latest', 'office_version_unsynced']) {
+    delete opened[key];
+  }
+  return { ...opened,
+    ...(startAnnotation ? { start_annotation: true } : {}),
+    annotation_source: fileAnnotationSourceForPreview(message, payload, annotationTopicId) };
+}
+
+function ChatMessageComponent({ tide = false, message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, artifactV2 = null, onWikiInjection, activeInjection }) {
   const selectedQuote = message.metadata?.reply_excerpt;
   const { quotedText, quoteSource } = useMemo(() => {
     const validRange = Number.isSafeInteger(selectedQuote?.start) && selectedQuote.start >= 0
@@ -1515,23 +1543,11 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
   }, [replyMessage, selectedQuote, isGroup, mentionDisplayNames]);
   const liquidConversation = useLiquidConversation();
   const [replyRevealing, setReplyRevealing] = useState(false);
-  const softStream = liquidConversation && !isSelf && Boolean(message._streaming) && !message._stopped
+  const animateReply = liquidConversation || (tide && senderIsBot);
+  const softStream = animateReply && !isSelf && Boolean(message._streaming) && !message._stopped
     && !['completed', 'replied', 'cancelled', 'failed'].includes(executionState);
   const previewMessageFile = useCallback((payload, attachmentType = payload?.type, startAnnotation = false) => {
-    if (trustedArtifactPreviewPayloads.has(payload)) {
-      onPreviewFileCallback?.(payload);
-      return;
-    }
-    // The kind belongs to the enclosing content block (including legacy rich
-    // content), not its payload. Preserve it without weakening source checks.
-    const opened = fileAnnotationPreviewFile(payload, attachmentType);
-    // Only the authenticated save/lookup path may attach an Office revision.
-    for (const key of ['office_revision', 'office_version_source', 'office_latest', 'office_version_unsynced']) {
-      delete opened[key];
-    }
-    onPreviewFileCallback?.({ ...opened,
-      ...(startAnnotation ? { start_annotation: true } : {}),
-      annotation_source: fileAnnotationSourceForPreview(message, payload, annotationTopicId) });
+    onPreviewFileCallback?.(messagePreviewPayload(message, payload, annotationTopicId, attachmentType, startAnnotation));
   }, [annotationTopicId, message, onPreviewFileCallback]);
   const onPreviewFile = onPreviewFileCallback ? previewMessageFile : undefined;
   const [copyState, setCopyState] = useState('');
@@ -1737,7 +1753,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
       artifactV2={artifactV2}
       softStream={softStream}
       replyArrival={liquidConversation && !isSelf ? message._replyArrival : undefined}
-      immediateReveal={!liquidConversation || isSelf || message._stopped || ['failed', 'cancelled'].includes(executionState)}
+      immediateReveal={!animateReply || isSelf || message._stopped || ['failed', 'cancelled'].includes(executionState)}
       onRevealChange={setReplyRevealing}
     />
   ));
@@ -1944,7 +1960,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
           {!groupsExecutionIdentity && quote}
 
           {showsWorkingProcess && (
-            <WorkingProcess blocks={workingBlocks} agentUid={diaryAgentUID(message.from_uid)} agentName={senderIsBot ? displayName : undefined}
+            <WorkingProcess tide={tide} blocks={workingBlocks} agentUid={diaryAgentUID(message.from_uid)} agentName={senderIsBot ? displayName : undefined}
               identityAvatar={groupsExecutionIdentity ? senderAvatar : null}
               complete={workingProcessComplete || showsCompletedReply} stopped={message._stopped} executionState={executionState} executionNote={executionNote}
               replyPending={replyPending} reserveReplyStatus={reserveReplyStatus || (directReply && replyRevealing)}
@@ -2179,6 +2195,7 @@ function ChatMessageComponent({ message, workingMessages = null, workingOnly = f
 export function chatMessagePropsEqual(prevProps, nextProps) {
   return prevProps.message === nextProps.message &&
     prevProps.workingMessages === nextProps.workingMessages &&
+    prevProps.tide === nextProps.tide &&
     prevProps.workingOnly === nextProps.workingOnly &&
     prevProps.workingComplete === nextProps.workingComplete &&
     prevProps.artifactsFirst === nextProps.artifactsFirst &&
@@ -2492,7 +2509,7 @@ function trimURLToken(value) {
   return token;
 }
 
-function findKnownArtifactsInText(text, knownArtifacts) {
+export function findKnownArtifactsInText(text, knownArtifacts) {
   if (!Array.isArray(knownArtifacts) || !knownArtifacts.length) return [];
   const presentURLs = new Set(extractHTTPURLTokens(text).map((token) => token.normalizedURL));
   if (!presentURLs.size) return [];

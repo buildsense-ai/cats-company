@@ -1,0 +1,37 @@
+import {openBrowser} from './browser.mjs';
+import assert from 'node:assert/strict';
+const lab = await openBrowser();
+try {
+  const {page:p,errors}=await lab.prepare({theme:'tide',tasks:18});
+  const loc=s=>p.locator(s).first();
+  const click=async name=>p.getByRole('button',{name,exact:true}).first().click();
+  p.on('pageerror',e=>console.log(e.message));
+  await p.goto(lab.site);
+  await loc('.v3-profile-footer').click();
+  const snap=async n=>{await p.waitForTimeout(1250);if(process.env.TIDE_WORK_SHOTS) await p.screenshot({path:process.env.TIDE_WORK_SHOTS+'qw-'+n+'.png'});console.log(n, (await p.innerText('body')).slice(-150),errors)};
+  await loc('.tide-home-inner').waitFor();
+  await snap('cover');
+  await click('装帧');
+  await p.getByLabel('刊名').fill('小雨周刊');
+  await click('保存装帧');
+  await p.getByText('小雨周刊',{exact:true}).first().waitFor();
+  await click('访客视角');
+  assert.equal(await p.locator('.trm-pane').count(),0);
+  await click('退出预览');
+  await loc('.tj-sections button:last-child').click();
+  await snap('vault');
+  await loc('.tj-sections button:nth-child(2)').click();
+  await snap('skills');
+  await loc('.v3-profile-footer').hover();
+  await click('创作空间');
+  await snap('studio');
+  await p.setViewportSize({width:390,height:800});
+  await snap('studio-m');
+  await loc('.trm-head button').click();
+  await snap('profile-m');
+  await p.getByText('小雨周刊',{exact:true}).first().waitFor();
+  await loc('.trm-private button').click();
+  await click('开始创作');
+  await loc('.tide-greeting').waitFor();
+  assert.deepEqual(errors,[]);
+}finally{await lab.close()}

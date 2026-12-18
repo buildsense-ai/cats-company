@@ -1,3 +1,4 @@
+import { TideFold } from './tide-fold';
 import { useJournal, journalKey, pictureStyle } from './tide-journal';
 import { Download } from 'lucide-react';
 import { useDeviceAliases } from '../utils/device-aliases';
@@ -155,10 +156,10 @@ export function TideDevices({user, sample, edit, connect, upgrade}) {
             <span>{names[d.deviceId] || (cloud && names.$cloud) || d.displayName || d.deviceId}<small>{cloud ? '云端运行环境' : deviceRuntimeRole(d) === 'desktop' ? '本地电脑' : '其他设备'}</small></span>
             <small>{deviceStatusLabel(d)}</small><ChevronRight size={16}/>
           </button>
-          {expanded && <div className="tide-detail">
+          <TideFold open={expanded}><div className="tide-detail">
             <span>{d.description || d.deviceId}</span>
             {!sample && <button onClick={cloud ? upgrade : connect}>{cloud ? '管理云端实例' : '管理本机与解绑'} <ArrowUpRight size={14}/></button>}
-          </div>}
+          </div></TideFold>
         </section>;
       })}
     <AndroidPass/>

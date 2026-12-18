@@ -1,0 +1,53 @@
+html[data-theme=tide] .trm-studio {
+  flex:1; min-width:0; height:100%; overflow:auto; box-sizing:border-box; color:var(--cc-text);
+  padding:clamp(32px,6vh,74px) clamp(20px,5vw,94px);
+  background:radial-gradient(ellipse at 85% 0,color-mix(in srgb,var(--sky) 42%,transparent),transparent 68%),var(--cc-main-bg);
+}
+.trm-head,.trm-tabs,.trm-private {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.trm-head>div,.trm-private span {margin-right:auto}
+.trm-head small {font:11px system-ui;letter-spacing:.2em;color:var(--cc-accent)}
+.trm-head h1 {font:normal clamp(29px,3vw,42px)/1.4 'Songti SC',serif;margin:4px 0 0}
+html[data-theme=tide] :is(.trm-head,.trm-tabs,.trm-private) button {
+  font:inherit;font-size:14px;border:0;border-radius:30px;padding:11px 16px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:7px;background:transparent;color:inherit;
+  transition:background-color .22s,transform .22s;
+}
+html[data-theme=tide] :is(.trm-head,.trm-tabs,.trm-private) button:hover {background:var(--cc-hover)}
+html[data-theme=tide] .trm-head .trm-write {background:var(--cc-text);color:var(--cc-main-bg)}
+html[data-theme=tide] .trm-head .trm-write:hover {transform:translateY(-2px);background:var(--cc-text)}
+.trm-tabs {margin:26px 0 8px;padding-bottom:12px;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+html[data-theme=tide] .trm-tabs [aria-pressed=true] {background:var(--cc-accent-soft);color:var(--cc-accent)}
+.trm-private,.trm-hint {margin:10px 0;color:color-mix(in srgb,var(--cc-text) 74%,transparent);font-size:13px;line-height:1.6}
+.trm-pane {display:flex;min-width:0;flex:1;min-height:440px;height:65dvh;isolation:isolate}
+.trm-pane>* {width:100%;min-width:0}
+.trm-pane .cc-personal-home {background:transparent}
+.trm-pane .cc-personal-shell {padding-top:0}
+@media(prefers-reduced-motion:no-preference){
+  html[data-theme=tide] .tj .tide-home-inner {animation:trm-in .24s ease-out}
+  .trm-pane,.trm-head {animation:trm-in .24s ease-out}
+}
+@keyframes trm-in {from{opacity:.78;transform:translateY(5px)}}
+@media(max-width:680px) {
+  html[data-theme=tide] .trm-studio {padding:62px 12px 20px}
+  .trm-head>div {width:100%}
+  .trm-tabs {gap:0;justify-content:space-between;margin-top:14px}
+  html[data-theme=tide] .trm-tabs button {padding:10px 6px;font-size:13px;gap:4px}
+}
+
+html[data-theme=tide] .trm-pane :is(.cc-apps-page:not(.cc-apps-viewer-page),.cc-skillhub-page) {
+  padding:14px 0 32px;background:transparent;scrollbar-width:thin;
+}
+html[data-theme=tide] .trm-pane :is(.cc-apps-header,.cc-skillhub-header) {
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  background:transparent;border:0;padding:0;margin:0 0 14px;
+}
+html[data-theme=tide] .trm-pane :is(.cc-apps-header,.cc-skillhub-header) h1 {font-family:inherit;font-weight:500;font-size:19px;line-height:1.5;margin:0}
+html[data-theme=tide] .trm-pane :is(.cc-apps-header,.cc-skillhub-header) p {font-size:13px;color:var(--cc-text-secondary);margin:4px 0 0}
+html[data-theme=tide] .trm-pane header span {margin:0;border:0;padding:0}
+html[data-theme=tide] .trm-pane :is(.cc-apps-header,.cc-skillhub-header) button {font:inherit;font-size:14px}
+html[data-theme=tide] .trm-pane .cc-apps-toolbar {padding:8px 0;margin-bottom:12px}
+@media(max-width:680px) {
+  html[data-theme=tide] .trm-pane :is(.cc-apps-header,.cc-skillhub-header) p {display:none}
+  html[data-theme=tide] .trm-pane .cc-apps-header>div:first-child {display:none}
+  .trm-pane {height:70dvh}
+}

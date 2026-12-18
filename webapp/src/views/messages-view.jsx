@@ -1077,7 +1077,10 @@ function probeArtifactV2ForSession(uid, authRevision) {
   return promise;
 }
 
+const TideResults = React.lazy(() => import('../widgets/tide-results'));
+
 export default function MessagesView({
+  tide = false,
   topBar = null,
   renderTopBar,
   wikiMemoryEnabled = false,
@@ -8963,7 +8966,12 @@ export default function MessagesView({
             left: `${previewDockPoint.left}px`, right: 'auto', top: `${previewDockPoint.top}px`, bottom: 'auto', transform: 'none',
           }),
         } : undefined}>
-          {renderTopBar ? renderTopBar(wikiMemoryEnabled && wikiMemoryAgents.length > 0 && (
+          {renderTopBar ? renderTopBar(tide ? (
+            !conversationShareMode && !openingAtBottom && historyLoaded && <React.Suspense fallback={null}>
+              <TideResults key={topic} groups={groupedMessages} uid={user.uid} topic={topic}
+                known={knownArtifacts} onLocate={revealTimelineMessage} onPreview={openFilePreview} onApp={openArtifactApp}/>
+            </React.Suspense>
+          ) : wikiMemoryEnabled && wikiMemoryAgents.length > 0 && (
             <button type="button" className="v3-action-btn" aria-label="记忆" title="记忆" aria-expanded={wikiMemoryOpen}
               onClick={() => {
                 if (!wikiMemoryOpen && previewExpanded) restorePreviewWorkspace();
@@ -9117,7 +9125,7 @@ export default function MessagesView({
           if (openingAtBottom && i < groupedMessages.length - 12) return null;
           if (group.type === 'pending') return historyLoaded && (
             <div key={group.renderKey} className="cc-message-anchor cc-conversation-waiting">
-              <ChatMessage key="message" message={group.message} isSelf={false} senderIsBot
+              <ChatMessage tide={tide} key="message" message={group.message} isSelf={false} senderIsBot
                 senderName={group.sender.name} senderAvatarUrl={group.sender.avatarUrl}
                 isConsecutive={group.isConsecutive} replyPending={pendingReplyStatus} />
             </div>
@@ -9139,7 +9147,7 @@ export default function MessagesView({
                     aria-hidden="true"
                   />
                 ))}
-                <ChatMessage
+                <ChatMessage tide={tide}
                   key="message"
                   message={group.messages[0]}
                   workingMessages={group.messages}
@@ -9211,7 +9219,7 @@ export default function MessagesView({
                   </span>
                 </button>
               )}
-              <ChatMessage
+              <ChatMessage tide={tide}
                 key="message"
                 message={group.message}
                 isSelf={sameUID(group.message.from_uid, user.uid)}
@@ -9383,6 +9391,7 @@ export default function MessagesView({
         </div>
       )}
       <ChatComposer
+        tideContextKey={tide ? topic : undefined}
         className={isDragActive ? 'is-drag-active' : ''}
         rootProps={{
           onPointerDownCapture: startPreviewDockDrag,

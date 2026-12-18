@@ -1212,3 +1212,289 @@ html[data-theme=tide] .tl[data-gallery=true] .tc-tools input[type=search] {
   color:var(--cc-text);background-color:var(--cc-panel);border:1px solid var(--cc-border);
 }
 html[data-theme=tide] .tl[data-gallery=true] .tc-tools input[type=search]::placeholder {color:var(--cc-muted)}
+
+/* Reflected light on the desk and navigation. */
+html[data-theme=tide] { --q-ink:var(--cc-accent); }
+html[data-theme=tide][data-tide=sun] { --q-ink:#526b57; --q-wash:#d2e3d6; }
+html[data-theme=tide][data-tide=clouds] { --q-ink:#506876; }
+html[data-theme=tide][data-tide=overcast] { --q-ink:#555f70; }
+html[data-theme=tide][data-tide=fog] { --q-ink:#516a62; }
+html[data-theme=tide][data-tide=snow] { --q-ink:#516b86; }
+html[data-theme=tide][data-tide=shower] { --q-ink:#34516a; }
+html[data-theme=tide] :is(.v3-app .v3-sidebar,.v3-message-workspace,.q-calendar) {
+  --q-light:var(--q-wash,var(--sky));
+  --cc-accent:var(--q-ink);
+  --cc-accent-soft:color-mix(in srgb,var(--q-light) 45%,var(--cc-panel));
+}
+html[data-theme=tide] .v3-app .v3-sidebar {
+  --tide-paper:color-mix(in srgb,var(--q-light) 32%,var(--cc-panel));
+  --tide-spine:color-mix(in srgb,var(--q-light) 64%,var(--cc-panel));
+  border-color:color-mix(in srgb,var(--cc-text) 8%,transparent);
+}
+html[data-theme=tide] .v3-sidebar .cc-sidebar-content-shell {
+  background:linear-gradient(167deg,var(--tide-paper) 16%,color-mix(in srgb,var(--horizon) 40%,var(--tide-paper)));
+}
+html[data-theme=tide] .v3-sidebar :is(.v3-chat-list,.cc-top-level-section) { background:transparent }
+html[data-theme=tide] .v3-sidebar .cc-history-item.active {
+  background:color-mix(in srgb,var(--cc-panel) 83%,transparent);
+  box-shadow:inset 3px 0 var(--cc-accent),0 3px 12px #142a3910;
+}
+html[data-theme=tide] .v3-sidebar .tide-rail button[aria-current] {background:var(--cc-accent);color:var(--cc-panel)}
+html[data-theme=tide] .v3-message-workspace .v3-chat-column {
+  background:radial-gradient(ellipse at 90% 0%,color-mix(in srgb,var(--q-light) 24%,transparent),transparent 64%),
+    linear-gradient(155deg,var(--cc-main-bg) 48%,color-mix(in srgb,var(--horizon) 23%,var(--cc-main-bg)));
+}
+html[data-theme=tide] .v3-chat-column .v3-composer-box {
+  background:color-mix(in srgb,var(--cc-panel) 91%,var(--q-light));
+  border-color:color-mix(in srgb,var(--cc-accent) 20%,transparent);
+  box-shadow:0 8px 32px #192d4010;
+}
+html[data-theme=tide] .v3-message.is-self .v3-message-bubble {
+  background:linear-gradient(120deg,var(--cc-accent-soft),color-mix(in srgb,var(--q-light) 24%,var(--cc-panel)));
+  border:1px solid color-mix(in srgb,var(--cc-accent) 10%,transparent);
+  border-radius:18px 18px 5px 18px;
+}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text {font-size:15px;line-height:1.83}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text :is(h2,h3,h4) {letter-spacing:.025em;line-height:1.5}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text th {background:var(--cc-accent-soft)}
+html[data-theme=tide] .v3-message .v3-working-toggle {
+  color:var(--cc-accent);border-radius:10px;background:var(--cc-accent-soft);padding:4px 9px;
+}
+html[data-theme=tide] .v3-message .v3-working-steps {
+  border-inline-start:2px solid color-mix(in srgb,var(--cc-accent) 25%,transparent);
+  margin-inline-start:7px;padding-inline-start:14px;
+}
+html[data-theme=tide] .v3-message .v3-attachment-card {
+  border-radius:15px;border-color:color-mix(in srgb,var(--cc-accent) 18%,transparent);
+  background:linear-gradient(120deg,var(--cc-panel) 48%,var(--cc-accent-soft));
+  box-shadow:0 4px 15px #192d400b;
+}
+html[data-theme=tide] .v3-message .v3-attachment-icon {background:var(--cc-accent-soft);color:var(--cc-accent);border-radius:12px}
+html[data-theme=tide] .v3-message .v3-attachment-name {font-weight:600}
+html[data-theme=tide] .q-calendar {
+  --page:color-mix(in srgb,var(--cc-panel) 76%,var(--q-light));
+  margin:auto;padding:0;width:min(728px,94vw);max-height:92dvh;overflow:auto;
+  border:0;border-radius:24px;color:var(--cc-text);background:var(--cc-panel);
+  box-shadow:0 24px 84px #00112b38;line-height:1.5;font-family:inherit;font-size:14px;
+}
+html[data-theme=tide] .q-calendar::backdrop {background:#13263347;backdrop-filter:blur(6px)}
+html[data-theme=tide] .q-spread {display:grid;grid-template-columns:41% 59%}
+html[data-theme=tide] .q-page {display:flex;flex-direction:column;background:var(--page);min-width:0}
+html[data-theme=tide] .q-dateline {
+  position:relative;isolation:isolate;height:178px;padding:25px 26px;box-sizing:border-box;
+  background:linear-gradient(162deg,var(--q-light),var(--horizon));color:var(--cc-text);
+}
+html[data-theme=tide] .q-sea {position:absolute;inset:0;width:100%;height:100%;z-index:-1;color:var(--cc-accent)}
+html[data-theme=tide] .q-dateline>span {font-size:12px;letter-spacing:.2em}
+html[data-theme=tide] .q-dateline div {display:flex;align-items:center;gap:12px;margin-top:7px;font-size:12px;line-height:1.8}
+html[data-theme=tide] .q-dateline strong {font:normal 64px/1 Georgia,serif;letter-spacing:-.055em}
+html[data-theme=tide] .q-calendar button {
+  display:flex;align-items:center;justify-content:center;border:none;padding:0;
+  font:inherit;color:inherit;background:transparent;cursor:pointer;
+}
+html[data-theme=tide] .q-calendar button:disabled {opacity:.33;cursor:default}
+html[data-theme=tide] .q-calendar button:focus-visible {outline:2px solid var(--cc-accent);outline-offset:-2px}
+html[data-theme=tide] .q-records {padding:22px 24px 0;flex:1;max-height:182px;overflow:auto;scrollbar-width:thin}
+html[data-theme=tide] .q-records b {display:block;margin-bottom:10px;font-size:14px;font-weight:550}
+html[data-theme=tide] .q-records button {
+  width:100%;text-align:left;gap:10px;padding:10px 0;font-size:13px;justify-content:flex-start;
+  border-bottom:1px solid color-mix(in srgb,currentColor 10%,transparent);
+}
+html[data-theme=tide] .q-records :is(button:hover,.q-return) {color:var(--cc-accent)}
+html[data-theme=tide] .q-records span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+html[data-theme=tide] .q-records time {font-variant-numeric:tabular-nums;font-size:12px;color:var(--cc-text-secondary)}
+html[data-theme=tide] .q-records svg {margin-left:auto;flex:none}
+html[data-theme=tide] .q-dates {display:flex;flex-direction:column;padding:26px 30px 23px;gap:19px;min-width:0}
+html[data-theme=tide] .q-dates header {display:flex;align-items:center;gap:4px}
+html[data-theme=tide] .q-dates header b {margin-right:auto;font:500 21px/1.5 Georgia,"Songti SC",serif}
+html[data-theme=tide] .q-dates header button {border-radius:50%;height:32px;min-width:32px;font-size:13px}
+html[data-theme=tide] .q-dates header .q-close {margin-left:10px;background:var(--page)}
+html[data-theme=tide] .q-month {
+  display:grid;grid-template-columns:repeat(7,1fr);grid-template-rows:26px repeat(6,40px);
+  justify-items:center;align-items:center;row-gap:3px;
+}
+html[data-theme=tide] .q-month small {color:var(--cc-text-secondary);font-size:12px}
+html[data-theme=tide] .q-month button {
+  position:relative;aspect-ratio:1;width:min(38px,100%);border-radius:50%;font-variant-numeric:tabular-nums;
+}
+html[data-theme=tide] .q-month button[aria-current] {box-shadow:inset 0 0 0 1px var(--cc-accent)}
+html[data-theme=tide] .q-dates button:is([data-active],:enabled:hover) {background:var(--cc-accent-soft)}
+html[data-theme=tide] .q-calendar .q-month button[aria-pressed=true] {background:var(--cc-accent);color:var(--cc-panel)}
+html[data-theme=tide] .q-month button[data-active]::after {
+  content:'';position:absolute;bottom:4px;width:4px;height:4px;border-radius:50%;background:currentColor;
+}
+html[data-theme=tide] .q-dates footer {
+  position:relative;display:flex;justify-content:space-between;font-size:12px;
+  color:var(--cc-text-secondary);border-top:1px solid var(--cc-border);padding-top:15px;
+}
+html[data-theme=tide] .q-dates summary {cursor:pointer;list-style:none}
+html[data-theme=tide] .q-dates details p {
+  position:absolute;right:0;bottom:100%;width:230px;padding:14px;line-height:1.75;
+  background:var(--cc-panel);box-shadow:0 4px 24px #00112b24;border-radius:12px;
+}
+@media(max-width:680px) {
+  html[data-theme=tide] .q-calendar {width:min(94vw,410px)}
+  html[data-theme=tide] .q-spread {display:flex;flex-direction:column}
+  html[data-theme=tide] .q-page {display:contents}
+  html[data-theme=tide] .q-dateline {height:130px;padding:14px 20px}
+  html[data-theme=tide] .q-dateline strong {font-size:44px}
+  html[data-theme=tide] .q-dateline div {margin-top:0}
+  html[data-theme=tide] .q-dates {padding:12px 16px;gap:8px}
+  html[data-theme=tide] .q-dates header b {font-size:17px}
+  html[data-theme=tide] .q-dates header .q-close {margin-left:0}
+  html[data-theme=tide] .q-month {grid-template-rows:22px repeat(6,34px);row-gap:1px}
+  html[data-theme=tide] .q-month button {max-width:33px}
+  html[data-theme=tide] .q-records {order:1;flex:auto;padding:14px 20px 0;background:var(--page)}
+}
+html[data-theme=tide] .tide-hardware .tide-id:not([data-custom]) {
+  background:radial-gradient(ellipse at 12% 95%,#fff5df,transparent 62%),
+    repeating-radial-gradient(ellipse at 82% 175%,#435d6a29 0 .7px,transparent 1.4px 5px),
+    linear-gradient(120deg,#fcfaf6,color-mix(in srgb,var(--sky) 30%,white) 63%,#f8f6ee);
+}
+html[data-theme=tide] .tide-hardware .tide-machine-row {
+  padding:12px;border-radius:18px;gap:12px;
+  background:linear-gradient(105deg,color-mix(in srgb,var(--sky) 31%,var(--cc-panel)),var(--cc-panel) 76%);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cc-text) 8%,transparent);
+}
+html[data-theme=tide] .tide-hardware .tide-machine-row:is(:hover,[aria-expanded=true]) {
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cc-accent) 42%,transparent);
+}
+html[data-theme=tide] .tide-machine-row>small {
+  border-radius:20px;padding:4px 9px;background:var(--cc-accent-soft);color:var(--cc-accent);
+}
+@media(max-width:480px) {
+  html[data-theme=tide] .tide-hardware .tide-machine-row {gap:5px;padding:8px}
+  html[data-theme=tide] .tide-machine-row>small {padding:3px;flex-shrink:0}
+}
+
+html[data-theme=tide] .cc-empty-task .tide-greeting button {position:relative;z-index:3;pointer-events:auto}
+html[data-theme=tide] .v3-chat-column :is(.v3-timeline,.v3-composer) {background-color:transparent}
+html[data-theme=tide] .q-project-picture {width:24px;height:24px;object-fit:cover;border-radius:7px;flex:none}
+
+html[data-theme=tide] .v3-sidebar[data-carrying] * {cursor:grabbing;user-select:none}
+html[data-theme=tide] .q-task-flight {
+  position:fixed;top:0;left:0;pointer-events:none;z-index:2147483646;will-change:transform;
+  color:var(--q-ink);font-size:14px;font-weight:500;
+}
+html[data-theme=tide] .q-task-flight span {
+  display:block;max-width:205px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  background:var(--cc-panel);border:1px solid var(--cc-border);border-radius:13px;
+  padding:11px 16px;box-shadow:0 9px 25px #0e223727,0 2px 5px #0e223710;
+}
+html[data-theme=tide] .q-task-flight span::before {content:'⠿';margin-right:8px;opacity:.65}
+html[data-theme=tide] .q-task-flight[data-over=trash] span {
+  color:color-mix(in srgb,#c74838 68%,var(--cc-text));border-color:currentColor;
+}
+@media(prefers-reduced-motion:no-preference) {
+  html[data-theme=tide] .q-task-flight span {animation:q-lift .17s ease-out both}
+}
+@keyframes q-lift {from {opacity:.3;transform:scale(.88)}to {opacity:1;transform:rotate(-3deg)}}
+
+/* A narrow guide links each expanded folder to its tasks. */
+html[data-theme=tide] .cc-project-row:has(.cc-project-item[aria-expanded=true]) {
+  color:var(--cc-accent);background:color-mix(in srgb,var(--cc-panel) 55%,transparent);
+}
+html[data-theme=tide] .cc-project-item[aria-expanded=true] .prefix {
+  color:var(--cc-accent);fill:color-mix(in srgb,currentColor 14%,transparent);
+}
+html[data-theme=tide] .v3-sidebar .cc-project-task-item.cc-sidebar-item-level-2 {
+  padding-inline-start:32px;
+}
+html[data-theme=tide] .cc-project-task-item::after {
+  content:"";position:absolute;inset-inline-start:15px;top:-2px;bottom:-2px;width:1px;
+  background:color-mix(in srgb,var(--cc-accent) 24%,transparent);pointer-events:none;
+}
+html[data-theme=tide] .cc-project-task-item:not(:has(+ .cc-project-task-item))::after {
+  bottom:50%;width:7px;background:none;border:solid color-mix(in srgb,var(--cc-accent) 24%,transparent);
+  border-width:0 0 1px 1px;border-end-start-radius:5px;
+}
+html[data-theme=tide] .cc-task-row-status[data-state=running] {color:var(--cc-accent)}
+html[data-theme=tide] .cc-task-row-status[data-state=waiting] {color:var(--cc-warning-text)}
+html[data-theme=tide] .cc-task-row-status[data-state=waiting] svg {display:none}
+html[data-theme=tide] .cc-task-row-status[data-state=waiting]::before {
+  content:"";width:3px;height:11px;box-shadow:5px 0;background:currentColor;border-radius:2px;margin-right:5px;
+}
+html[data-theme=tide] .cc-task-row-status.failed .cc-task-status-dot {
+  background:none;display:grid;place-items:center;border:1.4px solid;width:14px;height:14px;
+}
+html[data-theme=tide] .cc-task-row-status.failed .cc-task-status-dot::before {content:"!";font:700 11px/1 sans-serif}
+html[data-theme=tide] .cc-task-row-status.completed .cc-task-status-dot {
+  background:none;border-radius:1px;width:6px;height:11px;box-shadow:none;border:solid currentColor;border-width:0 2px 2px 0;
+  transform:translateY(-1px) rotate(45deg);
+}
+@media(prefers-reduced-motion:no-preference) {
+  html[data-theme=tide] .cc-project-item[aria-expanded=true] :is(.prefix,.q-project-picture) {
+    transform-origin:left bottom;animation:q-folder-open .26s ease-out;
+  }
+  html[data-theme=tide] .cc-project-task-item[data-unfold],
+  html[data-theme=tide] .cc-project-task-empty {
+    animation:q-unfold .24s cubic-bezier(.2,.75,.25,1) calc(var(--q-step,0) * 32ms) backwards;
+  }
+  html[data-theme=tide] .cc-task-row-status[data-state=waiting]::before {animation:q-breathe 2.6s ease-in-out infinite}
+  html[data-theme=tide] .cc-task-row-status.failed .cc-task-status-dot {animation:q-attention .48s ease-out}
+  html[data-theme=tide] .cc-task-confirmed {animation:q-confirm .4s ease-out}
+}
+@keyframes q-folder-open {from{transform:rotate(-10deg) scale(.85)}60%{transform:rotate(4deg) scale(1.08)}}
+@keyframes q-unfold {from{opacity:0;translate:-4px -9px;clip-path:inset(0 0 80% 0)}to{opacity:1;translate:0;clip-path:inset(0)}}
+@keyframes q-breathe {50%{opacity:.52}}
+@keyframes q-attention {30%{transform:rotate(-12deg)}65%{transform:rotate(9deg)}}
+@keyframes q-confirm {from{opacity:0;scale:.6}60%{scale:1.15}}
+
+html[data-theme=tide] .q-keepsakes {
+  background:var(--page);margin-top:auto;padding:12px 24px 18px;
+}
+html[data-theme=tide] .q-keepsakes button {
+  width:100%;justify-content:space-between;padding:4px 0;font-size:12px;gap:6px;
+  color:var(--cc-text-secondary);font-variant-numeric:tabular-nums;
+}
+html[data-theme=tide] .q-keepsakes button:is(:hover,[aria-pressed=true]) {
+  color:var(--cc-accent);text-decoration:underline;text-underline-offset:4px;
+}
+html[data-theme=tide] .q-records .q-moment {display:block;color:var(--cc-accent);margin-bottom:6px;font-size:13px}
+html[data-theme=tide] .q-month button[data-moment]::before {
+  content:"✦";position:absolute;top:-2px;right:0;font-size:11px;color:var(--cc-accent);
+  line-height:1;background:var(--cc-panel);border-radius:50%;padding:1px;
+}
+@media (max-width:680px) {
+  html[data-theme=tide] .q-keepsakes {order:2;padding:12px 20px}
+}
+
+html[data-theme=tide] .q-fold {min-width:0}
+html[data-theme=tide] dialog[data-leaving] {pointer-events:none}
+html[data-theme=tide] .q-fold[inert] {pointer-events:none}
+html[data-theme=tide] .q-greeting-line {display:inline-block}
+@media (prefers-reduced-motion:no-preference) {
+  html[data-theme=tide] .q-greeting-line {animation:q-greet .46s cubic-bezier(.2,.75,.22,1) both}
+  html[data-theme=tide] .tide-greeting>p {animation:q-rise .36s .07s both}
+  html[data-theme=tide] :is(.q-calendar[open],.cc-new-task-dialog,.cc-personal-batch,.tide-folders form,
+    .cc-project-action-menu,.cc-chat-action-menu,.tide-menu-tip,.tc-author,.tc-intro,
+    .cc-personal-file-preview,.tide-folders .q-folder,.q-demo,.tide-model .v3-model-menu) {
+    animation:q-rise .22s ease-out backwards;
+  }
+  html[data-theme=tide] :is(.q-records,.q-dateline>div,.q-month,.cc-personal-library,.cc-skillhub-surface[role=tabpanel],
+    .tl[data-gallery] .tc-plates,.tide-studio .tp-page,[data-tide-pane] .oc-profile-editor-scroll) {
+    animation:q-page-turn .28s cubic-bezier(.21,.72,.29,1) backwards;
+  }
+  html[data-theme=tide] :is(.tide-pref-nav,.q-accounts,.cc-personal-categories,.tide-folders,
+    .tide-recent,.tide-rail,.q-calendar,.tide-machine-row,.tide-controls,.tide-studio) button {
+    transition:background-color .18s,color .18s,box-shadow .22s,scale .15s;
+  }
+  html[data-theme=tide] :is(.tide-pref-nav,.q-accounts,.cc-personal-categories,.tide-folders,
+    .tide-recent,.tide-rail,.q-calendar,.tide-controls,.tide-studio,.tide-greeting) button:enabled:active {
+    scale:.96;
+  }
+  html[data-theme=tide] .tc dialog footer button[aria-pressed=true] svg {animation:q-confirm .32s ease-out}
+  html[data-theme=tide] .tide-machine-row>svg {transition:transform .2s ease}
+  html[data-theme=tide] .cc-project-item[aria-expanded=false] .prefix {animation:q-folder-rest .24s ease-out}
+}
+@keyframes q-greet {
+  from {opacity:0;translate:0 10px;filter:blur(4px)}
+  to {opacity:1;translate:0;filter:blur(0)}
+}
+@keyframes q-rise {from{opacity:0;translate:0 6px;scale:.99}to{opacity:1;translate:0;scale:1}}
+@keyframes q-page-turn {from{opacity:.3;translate:5px 0}to{opacity:1;translate:0}}
+@keyframes q-folder-rest {from {transform:rotate(-8deg)}to {transform:rotate(0)}}
+
+html[data-theme=tide] .tide-model div.v3-local-assistant-status {
+  cursor:default;box-shadow:none;border-color:transparent;background:transparent;color:var(--cc-text-secondary);
+}

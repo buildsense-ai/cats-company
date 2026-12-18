@@ -27,8 +27,17 @@ function terms(text) {
     .filter(word => !/^(帮我|一个|一下|可以|需要|这个|我们|任务|项目|问题|进行|现在|如何|什么|希望|已经|使用|请你|然后|我的)$/.test(word)));
 }
 
+function conversationText(message) {
+  if (/^(tool_use|tool_result|system)$/.test(message.type) || ['system','tool'].includes(message.role)) return '';
+  const content = message.content;
+  const blocks = Array.isArray(content) ? content : message.content_blocks;
+  const text = (typeof content === 'string' ? content : content?.text) || (Array.isArray(blocks)
+    ? blocks.filter(b=>b?.type==='text').map(b=>b.text).join(' ') : '');
+  return typeof text === 'string' ? text.trim() : '';
+}
+
 export function suggestProject(chat, projects, messages, examples) {
-  const body = [chat.preview, ...messages.map(m => typeof m.content === 'string' ? m.content : m.content?.text)]
+  const body = [chat.preview, ...messages.map(conversationText)]
     .filter(Boolean).join(' ').toLowerCase().slice(0,12000);
   const title = String(chat.name || '').toLowerCase();
   const words = terms(body);
@@ -124,9 +133,9 @@ export async function modelProjects(api, agent, projects, examples, rows, curren
     if (!current()) return [];
     const batch = rows.slice(start,start+10);
     const tasks = batch.map(({chat,messages}) => {
-      const lines = messages.map(m => typeof m.content === 'string' ? m.content : m.content?.text)
-        .filter(v => typeof v === 'string').map(v => v.slice(0,100));
-      return [String(chat.name || '').slice(0,36), (lines.join(' ') || chat.preview || '').slice(0,155)];
+      const lines = [...new Set(messages.map(conversationText).filter(Boolean))];
+      const excerpts = lines.length > 4 ? [...lines.slice(0,2), ...lines.slice(-2)] : lines;
+      return [String(chat.name || '').slice(0,36), excerpts.map(v=>v.slice(0,96)).join(' ') || String(chat.preview || '').slice(0,180)];
     });
     const result = await infer(api, agent?.uid || agent?.id, prompt + ' projects=' + JSON.stringify(catalogue), {tasks}, 20000);
     if (!Array.isArray(result?.matches) || result.matches.length !== batch.length) throw new Error('分类结果格式错误');

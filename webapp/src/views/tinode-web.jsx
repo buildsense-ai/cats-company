@@ -228,6 +228,7 @@ const DEV_PREVIEW_PASSWORD = import.meta.env.VITE_DEV_PREVIEW_PASSWORD || 'demo1
 const requestedThemePreview = import.meta.env.DEV
   ? new URLSearchParams(window.location.search).get('theme_preview')
   : '';
+const TideRooms = lazy(() => import('../widgets/tide-rooms'));
 const TideExhibition = lazy(() => import('../widgets/tide-exhibition'));
 const TideLab = import.meta.env.VITE_QINGJIAN_DEMO === '1' ? lazy(() => import('../dev/tide-lab')) : null;
 const DEV_THEME_PREVIEW = ['light', 'dark', 'liquid', 'liquid-green', 'tide'].includes(requestedThemePreview)
@@ -776,9 +777,11 @@ function TinodeWebApp({ location }) {
   const [wsStatus, setWsStatus] = useState(user ? 'connecting' : 'disconnected');
   const [profileStart, startProfile] = useState('appearance');
   const [lastCount, setLastCount] = useState(null);
-  const completed = lastCount?.uid === viewerUid ? lastCount?.value : null;
-  const reportCompleted = useCallback(value => {
-    setLastCount(old => old?.uid === viewerUid && old?.value === value ? old : {uid:viewerUid,value});
+  const completedTasks = lastCount && lastCount.uid === viewerUid ? lastCount.tasks : null;
+  const reportCompleted = useCallback(tasks => {
+    setLastCount(old => old && old.uid === viewerUid && old.tasks.length === tasks.length &&
+      tasks.every(({ id, name, at }, i) => id === old.tasks[i].id && name === old.tasks[i].name &&
+        Object.is(at, old.tasks[i].at)) ? old : { uid: viewerUid, tasks });
   }, [viewerUid]);
   const [entry, setEntry] = useState(null);
   const [realSpace, setRealSpace] = useState(false);
@@ -788,9 +791,9 @@ function TinodeWebApp({ location }) {
     setActiveView(view);
   };
   useEffect(() => {
-    if ((!isTide || !TideLab) && ['tide-profile','tide-studio'].includes(activeView)) setActiveView('chats');
+    if (!isTide && ['tide-profile','tide-studio'].includes(activeView)) setActiveView('chats');
     if (activeView !== 'apps') setEntry(null);
-    setRealSpace(false);
+    if (!isTide || !['apps','skillhub'].includes(activeView)) setRealSpace(false);
   }, [activeView, isTide]);
   const [showProfileEditor, setShowProfileEditor] = useState(false);
   const [showProfilePopover, setShowProfilePopover] = useState(false);
@@ -2456,12 +2459,8 @@ function TinodeWebApp({ location }) {
           {!appSidebarCollapsed && <span>{t('referrals_entry')}</span>}
         </button>
         {isTide ? <TideAccount user={user} avatar={visuals.images?.rail} triggerRef={profileTriggerRef} active={activeView === 'tide-profile'}
-          onHome={() => TideLab ? openHome() : openPrefs('profile')} onSettings={() => openPrefs('appearance')}
-          onStudio={() => {
-            if (TideLab) return openHome('tide-studio');
-            setRealSpace(true);
-            openLibraryTab('apps');
-          }}
+          onHome={() => openHome()} onSettings={() => openPrefs('appearance')}
+          onStudio={() => openHome('tide-studio')}
           onAccount={() => setShowRelayModal(true)} onDevices={() => openPrefs('devices')} /> : <ProfileFooter
           triggerRef={profileTriggerRef}
           user={user}
@@ -2545,7 +2544,18 @@ function TinodeWebApp({ location }) {
             {isTide && realSpace && ['apps','skillhub'].includes(activeView) &&
               <div className="q-demo"><button onClick={() => { setRealSpace(false); openLibraryTab('apps'); }}>返回展厅</button></div>}
             <FeatureLoadBoundary view={activeView} onBack={() => setActiveView('chats')}>
-            {isTide && !TideLab && !realSpace && activeView === 'apps' ? (
+            {isTide && !TideLab && ['tide-profile','tide-studio'].includes(activeView) ? (
+              <Suspense fallback={<SecondaryViewLoading label="正在打开空间" />}>
+                <TideRooms key={user.uid + activeView} profile={activeView === 'tide-profile'} user={user}
+                  onEdit={() => openPrefs('profile')} onHome={openHome} onLibrary={openLibraryTab}
+                  onIdea={() => handleNewTask()}
+                  apps={<AppsView user={user} reviewDrafts={appReviewDrafts} initialManageableOnly />}
+                  skills={<SkillHubView user={user} skillHubUpdateSummary={skillHubUpdateSummary}
+                    onRefreshSkillHubUpdateSummary={refreshSkillHubUpdateSummary} onStartPublicationRepair={startPublicationRepair} />}
+                  vault={<PersonalWorkbenchApp tide embedded user={user} reviewDrafts={appReviewDrafts}
+                    onResolveAgent={resolveAgentTopic} onOpenTopic={openPersonalHomeTopic} onOpenProfile={() => openPrefs('profile')} />}/>
+              </Suspense>
+            ) : isTide && !TideLab && !realSpace && activeView === 'apps' ? (
               <Suspense fallback={<SecondaryViewLoading label="正在打开展厅" kind="apps" />}>
                 <TideExhibition key={user.uid} tide={tide} onIdea={idea => handleNewTask({idea})}
                   onApps={() => setRealSpace(true)}
@@ -2649,7 +2659,7 @@ function TinodeWebApp({ location }) {
                 </div>
               </section>
             ) : !showOnboardingPreview && activeTopic ? (
-              <MessagesView
+              <MessagesView tide={isTide}
                 key={composerDraftOwner || 'anonymous'}
                 topBar={localAssistantBar}
                 renderTopBar={renderLocalAssistantBar}
@@ -2679,7 +2689,12 @@ function TinodeWebApp({ location }) {
                 <div className="v3-chat-column">
                   {!isTide && localAssistantBar}
                   <NoActiveTask
-                    completed={completed}
+                    completedTasks={completedTasks}
+                    openTask={id => {
+                      const index = shortcutsRef.current;
+                      const task = index?.tasks.find(chat => chat.id === id);
+                      if (task && index.uid === viewerUid) index.selectConversation(task);
+                    }}
                     tide={theme === 'tide' && !showOnboardingPreview ? tide : null}
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
                     allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
@@ -2977,6 +2992,7 @@ export function LocalAssistantBar({ tide = false, summaryState, onSummarize, age
       {!tide && journey ? <div className="v3-shell-title cc-task-journey">{journey}
         <EditableConversationTitle inline title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />
       </div> : <EditableConversationTitle title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />}
+      {tide && conversationActions}
       {onSummarize && <button type="button" className="q-summarize" data-state={summaryState}
         aria-label="根据对话生成任务名" title={summaryState === 'busy' ? '正在总结…' : '根据对话生成任务名'}
         disabled={summaryState === 'busy'} onClick={onSummarize}><TitleSparkle size={15}/></button>}
@@ -3003,7 +3019,7 @@ export function LocalAssistantBar({ tide = false, summaryState, onSummarize, age
             <DeviceIcon size={16} aria-hidden="true" />
           </button>
         )}
-        {conversationActions}
+        {!tide && conversationActions}
         {onOpenServiceAgents && (
           <button type="button" className="v3-action-btn v3-shell-action-desktop" onClick={onOpenServiceAgents} aria-label="Agent 工具" title="Agent 工具（定制 Agent 工具集）">
             <Package size={17} />
@@ -3112,7 +3128,7 @@ function firstVisitGreeting(user, agent) {
 }
 
 function NoActiveTask({
-  completed,
+  completedTasks, openTask,
   tide,
   user,
   allowFirstVisitHint,
@@ -3137,7 +3153,7 @@ function NoActiveTask({
         <EmptyTaskComposer
           tide={Boolean(tide)}
           userId={user?.uid}
-          heading={tide ? <TideGreeting completed={completed} user={user} scene={tide[0]} /> : <h1>{guideProgress && initialAgent?.first_task_started === false ? firstVisitGreeting(user, initialAgent) : formatEmptyTaskGreeting(user)}</h1>}
+          heading={tide ? <TideGreeting openTask={openTask} completedTasks={completedTasks} user={user} scene={tide[0]} /> : <h1>{guideProgress && initialAgent?.first_task_started === false ? firstVisitGreeting(user, initialAgent) : formatEmptyTaskGreeting(user)}</h1>}
           placeholder={tide ? '有什么想法，和我聊聊…' : guideProgress ? '说说你想做什么' : undefined}
           initialAgent={initialAgent}
           composerDraftStore={composerDraftStore}

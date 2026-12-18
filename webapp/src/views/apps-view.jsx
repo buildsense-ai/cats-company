@@ -287,7 +287,7 @@ function AppListControls({
   );
 }
 
-function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = false, headerControlsContainer = null,
+function AppsViewSession({ user = null, initialManageableOnly = false, viewStateRef, reviewDrafts, embedded = false, headerControlsContainer = null,
   quickLaunch, onConsumeQuickLaunch }) {
   const userUID = String(user?.uid || '');
   const cachedView = useRef(viewStateRef?.current?.uid === userUID ? viewStateRef.current : null).current;
@@ -308,7 +308,7 @@ function AppsViewSession({ user = null, viewStateRef, reviewDrafts, embedded = f
   });
   const [openingID, setOpeningID] = useState('');
   const [launchFailure, setLaunchFailure] = useState(null);
-  const [manageableOnly, setManageableOnly] = useState(() => Boolean(cachedView?.manageableOnly));
+  const [manageableOnly, setManageableOnly] = useState(() => Boolean(cachedView?.manageableOnly ?? initialManageableOnly));
   const [favoritesOnly, setFavoritesOnly] = useState(() => Boolean(cachedView?.favoritesOnly));
   const [query, setQuery] = useState(() => cachedView?.query || '');
   const { favoriteKeys, toggleFavorite } = useAppFavorites(user?.uid);

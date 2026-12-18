@@ -1,3 +1,8 @@
+import './tide-review.css';
+import { TideFold } from '../widgets/tide-fold';
+import { useTaskPointer } from '../utils/tide-task-pointer';
+import { readJournal, saveJournal, useJournal } from '../utils/tide-journal';
+import { readPicture } from '../utils/tide-picture';
 import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
 import { useSessionOperations } from '../utils/session-operations';
 import { reviewAgentFriend, reviewKey } from '../utils/agent-friend-review';
@@ -19,7 +24,7 @@ import { readStorageValue, writeStorageValue } from '../utils/storage-access';
 import { isConversationProcessMessage } from '../utils/liquid-conversation';
 import { createSingleFlightRunner } from '../utils/single-flight-runner';
 import { conversationChatWindow, SIDEBAR_CHAT_RENDER_LIMIT, SIDEBAR_CHAT_RENDER_STEP } from '../utils/sidebar-chat-window';
-import { Users, UserRound, UserPlus, Zap, Trash2, Smartphone, Settings2, Check, Pencil, TextCursorInput, ChevronRight, UserX, Ban, Bell, BellOff, LoaderCircle, FolderOpen, FolderPlus, WandSparkles, ListChecks } from 'lucide-react';
+import { MessageCircle, ChevronDown, ImageOff, ImagePlus, Users, UserRound, UserPlus, Zap, Trash2, Smartphone, Settings2, Check, Pencil, TextCursorInput, ChevronRight, UserX, Ban, Bell, BellOff, LoaderCircle, FolderOpen, FolderPlus, WandSparkles, ListChecks } from 'lucide-react';
 import { AssistantBadge, Folder, History, MoreHorizontal, Pin, Plus, Search, X } from '../widgets/desktop-icons';
 
 const SIDEBAR_COLLAPSED_STORAGE_PREFIX = 'cc_sidebar_collapsed_v1';
@@ -196,9 +201,6 @@ function saveDismissedTaskStatuses(uid, next) {
   }
 }
 
-function HistoryRows({ tide, children }) {
-  return tide ? <div className="q-recent-scroll">{children}</div> : children;
-}
 
 function SidebarSectionHeader({
   dropProps,
@@ -361,6 +363,44 @@ export default function ChatListView(props) {
   return <AccountChatList key={props.user?.uid ?? 'guest'} {...props} />;
 }
 
+function ProjectPictureMenu({ storageKey, projectId, current, close }) {
+  const input = useRef(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function update(file) {
+    setBusy(true);
+    try {
+      const src = file ? await readPicture(file, true) : null;
+      const page = readJournal(storageKey);
+      const pictures = { ...page.pictures };
+      if (src) pictures[projectId] = src;
+      else delete pictures[projectId];
+      saveJournal(storageKey, { pictures });
+      close();
+    } catch (e) {
+      setError(e.name === 'QuotaExceededError' ? '本机存储空间不足' : '请选择 12 MB 以内的 JPG、PNG 或 WebP 图片');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    <input ref={input} type="file" hidden accept="image/jpeg,image/png,image/webp"
+      onChange={e => {
+        const file = e.target.files[0];
+        e.target.value = '';
+        if (file) update(file);
+      }} />
+    <button type="button" role="menuitem" title="仅保存在当前浏览器" disabled={busy}
+      onClick={() => input.current.click()}>
+      <ImagePlus size={14}/><span>{current ? '更换' : '上传'}项目封面</span>
+    </button>
+    {current && <button type="button" role="menuitem" disabled={busy} onClick={() => update(null)}>
+      <ImageOff size={14}/><span>移除项目封面</span>
+    </button>}
+    {error && <small role="alert">{error}</small>}
+  </>;
+}
+
 function AccountChatList({
   tide = false, onCompletedCount,
   activeTopic,
@@ -450,6 +490,8 @@ function AccountChatList({
   const [openFriendMenuId, setOpenFriendMenuId] = useState('');
   const [openChatMenuKey, setOpenChatMenuKey] = useState('');
   const [unreadFriendTopicIds, setUnreadFriendTopicIds] = useState(() => new Set());
+  const pictureKey = tide && user?.uid ? 'tide.projects.' + user.uid : null;
+  const pictures = useJournal(pictureKey).pictures;
   const [openProjectMenuId, setOpenProjectMenuId] = useState(null);
   const [newTaskProject, setNewTaskProject] = useState(null);
   const [taskPickerProject, setTaskPickerProject] = useState(null);
@@ -1750,7 +1792,9 @@ function AccountChatList({
   ]), [visibleRecentChats, mergedGroups, tide, removedTasks]);
   useEffect(() => {
     if (onCompletedCount && conversationsLoaded && !conversationsError) {
-      onCompletedCount?.(selectableTaskChats.filter(chat => chat.taskStatus?.state === 'completed').length);
+      const tasks = selectableTaskChats.filter(chat => chat.taskStatus?.state === 'completed')
+        .map(chat => ({ id: chat.id, name: chat.name, at: taskStatusUpdatedMs(chat.taskStatus) }));
+      onCompletedCount(tasks);
     }
   }, [selectableTaskChats, conversationsLoaded, conversationsError, onCompletedCount]);
   const compactChats = selectableTaskChats.slice(0, 12);
@@ -2281,6 +2325,13 @@ function AccountChatList({
       setProjectActionTopicId('');
     }
   };
+
+  const escapeDialog = close => tide ? event => {
+    if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+      event.stopPropagation();
+      close();
+    }
+  } : undefined;
 
   const submitProjectOnEnter = (event, submit) => {
     if (event.key !== 'Enter' || event.repeat || event.nativeEvent?.isComposing
@@ -2866,16 +2917,18 @@ function AccountChatList({
   };
 
   const [organizing, setOrganizing] = useState(false);
-  const organizeTideTasks = async () => {
+  const [review,setReview] = useState(null);
+  useEffect(() => { setReview(null); }, [user?.uid,tide]);
+  const organizeTideTasks = async (offset=0) => {
     if (organizing) return;
     setOrganizing(true);
     try {
-      await suggestMoves();
+      await suggestMoves(offset);
     } catch {
       feedback.notify({tone:'warning', message:'任务整理暂时不可用，请稍后重试。'});
     } finally { setOrganizing(false); }
   };
-  const suggestMoves = async () => {
+  const suggestMoves = async (offset) => {
     const revision = getAuthRevision();
     const { modelProjects, suggestProject } = await import('../utils/tide-tasks');
     if (revision !== getAuthRevision()) return;
@@ -2885,9 +2938,14 @@ function AccountChatList({
       if (id) examples.set(id, [...(examples.get(id) || []), task.name, task.preview]);
     }
     const rows = [];
-    const tasks = sortedConversationChats.slice(0, 30);
-    if (!tasks.length || !projects.length) {
-      feedback.notify({message:'请先创建项目，并确保有待整理的任务。'});
+    const tasks = sortedConversationChats.slice(offset, offset+30);
+    if (!projects.length) {
+      setNewProjectName('');
+      setShowCreateProject(true);
+      return;
+    }
+    if (!tasks.length) {
+      feedback.notify({message:'没有待整理的任务。'});
       return;
     }
     for (let i = 0; i < tasks.length; i += 4) {
@@ -2914,26 +2972,60 @@ function AccountChatList({
       }
     }
     if (revision !== getAuthRevision()) return;
-    const local = !matches;
-    if (local) {
-      matches = rows.map(({chat,messages}) => ({chat,project:suggestProject(chat,projects,messages,examples)})).filter(row=>row.project);
+    const source = new Map((matches || []).map(({chat,project}) => [chat.id,project]));
+    const choices = {};
+    let localCount = 0;
+    for (const {chat,messages} of rows) {
+      const suggestion = source.get(chat.id) || suggestProject(chat,projects,messages,examples);
+      if (suggestion) {
+        choices[chat.id] = String(suggestion.id);
+        if (!source.has(chat.id)) localCount++;
+      }
     }
-    if (!matches.length) {
-      feedback.notify({ message: (fallback ? '模型不可用，已改用本地匹配。' : '') + '最近的对话暂时没有明确归属，可以多选后拖入项目。' });
-      return;
-    }
-    const confirmed = await feedback.confirm({
-      title: local ? '按本地匹配结果移动？' : '按模型建议整理这些任务？',
-      message: matches.map(({ chat, project }) => chat.name + ' → ' + project.name).join('\n'),
-      confirmLabel: '确认移动',
-    });
-    if (!confirmed || revision !== getAuthRevision()) return;
-    const results = await Promise.allSettled(matches.map(({ chat, project }) => api.assignProjectTopic(project.id, chat.id)));
-    await loadAll();
-    const failed = results.filter(item => item.status === 'rejected').length;
-    feedback.notify({ message: failed ? failed + ' 项未移动，请重试' : '已整理 ' + matches.length + ' 个任务' });
+    const hint = fallback ? '模型暂不可用，已改用本地匹配' : ownerAgent ? '模型建议 ' + source.size + ' 项' :
+      taskModelEnabled(user.uid) ? '未找到可用助手，已用本地匹配' : '本地匹配';
+    setReview({revision, tasks, choices, suggestions:choices, offset, more:sortedConversationChats.length > offset+30,
+      info: hint + (hint === '本地匹配' ? ' '+localCount+' 项' : localCount ? ' · 本地匹配 '+localCount+' 项' : '') +
+        (source.size || localCount ? '，可调整目标项目' : '，请手动选择项目')});
   };
 
+  const applyMoves = async () => {
+    if (organizing || !review || review.revision !== getAuthRevision()) return;
+    const {revision,choices,tasks} = review;
+    setOrganizing(true);
+    let moved = 0;
+    const remaining = {};
+    try {
+      for (const {id} of tasks) {
+        if (revision !== getAuthRevision()) return;
+        if (!choices[id]) continue;
+        const project = projects.find(p => String(p.id) === choices[id]);
+        const current = selectableTaskById.get(String(id));
+        if (!project || !current || projectIdFor(current)) continue;
+        try {
+          await api.assignProjectTopic(project.id, id);
+          if (revision !== getAuthRevision()) return;
+          expandProject(project.id);
+          moved++;
+        } catch { remaining[id] = choices[id]; }
+      }
+      if (revision !== getAuthRevision()) return;
+      const failed = Object.keys(remaining).length;
+      setReview(failed ? {...review, failed:true, onlyMoving:false, choices:remaining, tasks:tasks.filter(t=>remaining[t.id]),
+        info:failed+' 项移动失败，请检查项目后重试。',more:false} : null);
+      if (moved) {
+        await loadAll();
+        if (revision !== getAuthRevision()) return;
+        window.dispatchEvent(new Event('cc:data-changed'));
+      }
+      if (!failed) feedback.notify({message:moved ? '已整理 '+moved+' 个任务' : '任务或项目已变化，请重新整理。'});
+    } catch {
+      feedback.notify({tone:'warning',message:'列表刷新失败，请重新加载。'});
+    } finally { setOrganizing(false); }
+  };
+  const moveCount = review ? Object.values(review.choices).filter(Boolean).length : 0;
+
+  const pointer = useTaskPointer(tide && !compact);
   const [draggedTask, setDraggedTask] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
   const trashRows = tide && showHidden ? [
@@ -2945,13 +3037,34 @@ function AccountChatList({
     setDropTarget(null);
   };
 
-  // Only accept drags started by this sidebar. File drops belong to the composer.
+  const startTaskDrag = chat => {
+    setDraggedTask(chat);
+    if (projectsCollapsed && !projectIdFor(chat)) toggleCollapsed('projects');
+  };
+  const finishTaskDrag = (chat, zone) => {
+    endTaskDrag();
+    if (zone == null || batchAction) return;
+    const tasks = historySelectionMode ? selectedHistoryTasks : [chat];
+    if (zone === 'trash') return updateTrash(tasks, true);
+    const id = Number(zone);
+    const project = projects.find(item => Number(item.id) === id);
+    if ((id && !project) || !tasks.some(task => projectIdFor(task) !== id)) return;
+    if (historySelectionMode) {
+      if (project) handleBatchAssignProject(project);
+      else handleBatchRemoveFromProject();
+    } else if (project) handleAssignProject(project, chat);
+    else handleRemoveFromProject(chat);
+  };
+
   const taskDropProps = (project = null, trash = false) => {
+    if (!tide || batchAction) return {};
     const id = trash ? 'trash' : Number(project?.id || 0);
-    if (!tide || !draggedTask || batchAction) return {};
+    const zone = { 'data-tide-zone':String(id) };
+    if (!draggedTask) return zone;
     const tasks = historySelectionMode ? selectedHistoryTasks : [draggedTask];
     if (!tasks.length || (!trash && !tasks.some(task => projectIdFor(task) !== id))) return {};
     return {
+      ...zone,
       'data-tide-drop': dropTarget === id ? 'active' : 'ready',
       onDragOver(event) {
         event.preventDefault();
@@ -2963,16 +3076,7 @@ function AccountChatList({
       },
       onDrop(event) {
         event.preventDefault();
-        endTaskDrag();
-        if (trash) {
-          updateTrash(tasks, true);
-          return;
-        }
-        if (historySelectionMode) {
-          if (project) handleBatchAssignProject(project);
-          else handleBatchRemoveFromProject();
-        } else if (project) handleAssignProject(project, draggedTask);
-        else handleRemoveFromProject(draggedTask);
+        finishTaskDrag(draggedTask, id);
       },
     };
   };
@@ -2984,11 +3088,19 @@ function AccountChatList({
     const dragProps = draggable ? {
         draggable: true,
         'data-tide-dragging': draggedTask && (historySelectionMode ? selected : draggedTask.id === chat.id) || undefined,
+        onPointerDown(event) {
+          pointer.begin(event, {
+            label: historySelectionMode ? '已选择 ' + selectedHistoryTasks.length + ' 个任务' : chat.name,
+            start: () => startTaskDrag(chat),
+            hover: zone => setDropTarget(zone == null ? null : zone === 'trash' ? zone : Number(zone)),
+            finish: zone => finishTaskDrag(chat, zone),
+          });
+        },
         onDragStart(event) {
+          if (pointer.pending.current) { event.preventDefault(); return; }
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('application/x-catsco-task', 'move');
-          setDraggedTask(chat);
-          if (projectsCollapsed && !projectIdFor(chat)) toggleCollapsed('projects');
+          startTaskDrag(chat);
         },
         onDragEnd: endTaskDrag,
       } : {};
@@ -3780,12 +3892,12 @@ function AccountChatList({
             </div>
           )}
         />
-        {(isSearching || !collapsed.conversations) && (conversationChats.length === 0 && !isSearching ? (
+        <TideFold enabled={tide} open={isSearching || !collapsed.conversations} className="q-recent-scroll">{() => (conversationChats.length === 0 && !isSearching ? (
           !conversationsLoaded ? <LoadingState kind="tasks" label="正在读取任务" className="cc-conversation-loading" compact />
             : conversationsError ? <div className="cc-sidebar-empty cc-conversation-empty cc-conversation-load-error" role="alert"><span>历史任务加载失败</span><button type="button" onClick={refreshConversations}>重试</button></div>
               : <div className="cc-sidebar-empty cc-conversation-empty">选择一个 Agent 开始新任务</div>
         ) : (
-          <HistoryRows tide={tide}>
+          <>
             {conversationChats.map(renderConversationRow)}
             {hiddenConversationCount > 0 && (
               <button
@@ -3797,8 +3909,8 @@ function AccountChatList({
                 显示更多任务（还有 {hiddenConversationCount} 个）
               </button>
             )}
-          </HistoryRows>
-        ))}
+          </>
+        ))}</TideFold>
 
         {!tide && <>
         <SidebarSectionHeader
@@ -3934,12 +4046,13 @@ function AccountChatList({
             <span>项目加载失败</span><button type="button" onClick={loadProjects}>重试</button>
           </div>
         )}
-        {(isSearching || !projectsCollapsed) && (filteredProjects.length === 0 && !isSearching ? (
+        <TideFold enabled={tide} open={isSearching || !projectsCollapsed}>{() => (filteredProjects.length === 0 && !isSearching ? (
           projectStatus === 'failed' ? null :
             <div className="cc-sidebar-empty cc-project-empty" role="status">{projectStatus === 'loading' ? '正在读取项目…' : '暂无项目'}</div>
         ) : (
           filteredProjects.map((project) => {
             const projectId = Number(project.id);
+            const projectCount = project.task_count ?? projectTasksById.get(projectId)?.length ?? 0;
             const projectRows = projectTaskRowsById.get(projectId) || { expanded: false, tasks: [], hiddenTaskCount: 0 };
             const { expanded, tasks: projectTasks, hiddenTaskCount = 0 } = projectRows;
             return (
@@ -3952,7 +4065,8 @@ function AccountChatList({
                     aria-expanded={expanded}
                     onClick={() => toggleProjectExpansion(projectId)}
                   >
-                    {expanded
+                    {pictureKey && pictures?.[projectId]?.startsWith('data:image/') ?
+                      <img className="q-project-picture" src={pictures[projectId]} alt="" draggable={false} /> : expanded
                       ? <FolderOpen size={14} className="prefix cc-chat-row-icon" />
                       : <Folder size={14} className="prefix cc-chat-row-icon" />}
                     <div className="cc-chat-row-copy">
@@ -3980,7 +4094,7 @@ function AccountChatList({
                       </button>
                     )}
                   >
-                    <span className="cc-project-count" aria-label={`${project.task_count || 0} 个任务`}>{project.task_count || 0}</span>
+                    <span className="cc-project-count" aria-label={`${projectCount} 个任务`}>{projectCount}</span>
                   </SidebarRowTrailing>
                   {openProjectMenuId === projectId && (
                     <div className="v3-friend-action-menu cc-project-action-menu" role="menu" onClick={(event) => event.stopPropagation()}>
@@ -3992,6 +4106,8 @@ function AccountChatList({
                         <FolderPlus size={14} />
                         <span>添加已有任务</span>
                       </button>
+                      {pictureKey && <ProjectPictureMenu storageKey={pictureKey} projectId={projectId}
+                        current={pictures?.[projectId]} close={() => setOpenProjectMenuId(id => id === projectId ? null : id)} />}
                       <button type="button" role="menuitem" onClick={() => openProjectRename(project)}>
                         <Pencil size={14} />
                         <span>更改项目名称</span>
@@ -4003,9 +4119,9 @@ function AccountChatList({
                     </div>
                   )}
                 </SidebarItemRow>
-                {expanded && (projectTasks.length > 0 ? (
+                <TideFold enabled={tide && !isSearching} open={expanded} className="q-folder-rows">{() => (projectTasks.length > 0 ? (
                   <>
-                    {projectTasks.map((chat) => {
+                    {projectTasks.map((chat, index) => {
                   const menuKey = `project:${chat.id}`;
                   const taskKind = conversationKind(chat);
                   const taskLabel = taskKind === 'multi_agent' ? '协作' : '';
@@ -4016,6 +4132,8 @@ function AccountChatList({
                       className={`cc-history-item cc-conversation-item cc-project-task-item${historySelectionMode ? ' is-selection-mode' : ''}${selected ? ' is-selected-for-batch' : ''}`}
                       active={activeTopic === chat.id}
                       level={2}
+                      data-unfold={tide && !isSearching || undefined}
+                      style={tide && !isSearching ? { '--q-step': Math.min(index, 5) } : undefined}
                       data-task-kind={taskKind === 'multi_agent' ? 'collaboration' : 'solo'}
                       aria-label={historySelectionMode ? undefined : `打开项目任务 ${chat.name}`}
                       data-selected={historySelectionMode ? selected : undefined}
@@ -4046,13 +4164,13 @@ function AccountChatList({
                   </>
                 ) : (
                   <div className="cc-sidebar-empty cc-project-task-empty">暂无任务</div>
-                ))}
+                ))}</TideFold>
               </React.Fragment>
             );
           })
-        ))}
+        ))}</TideFold>
 
-        {tide && !historySelectionMode && <button className="tide-organize" type="button" disabled={organizing} title="整理最近 30 项任务，确认后才移动。仅在设置中开启模型时可能消耗额度。" onClick={organizeTideTasks}>
+        {tide && !historySelectionMode && <button className="tide-organize" type="button" disabled={organizing} title="整理最近 30 项任务，确认后才移动。仅在设置中开启模型时可能消耗额度。" onClick={()=>organizeTideTasks()}>
           <WandSparkles size={16}/>{organizing ? '正在阅读近期对话…' : '自动整理对话为项目'}
         </button>}
         </div>
@@ -4063,11 +4181,11 @@ function AccountChatList({
       </div>}
 
       {tide && (!historySelectionMode || draggedTask) && <div className="tide-recent" {...taskDropProps(null, true)}>
-        {showHidden && !draggedTask && <div>
+        <TideFold open={showHidden && !draggedTask}>
           {trashRows.map(chat =>
             <button type="button" key={chat.id} onClick={() => removedTasks.has(String(chat.id)) ? updateTrash([chat], false) : restoreHistoryTask(chat.id)}>{chat.name} · 恢复</button>)}
           {!trashRows.length && <p>暂无可恢复的任务</p>}
-        </div>}
+        </TideFold>
         <button type="button" aria-expanded={showHidden} onClick={() => setShowHidden(!showHidden)}><Trash2 size={15}/>{draggedTask ? (dropTarget === 'trash' ? '松开移入最近删除' : '拖到这里移除') : '最近删除'}</button>
       </div>}
       {!compact && historySelectionMode && (
@@ -4231,8 +4349,55 @@ function AccountChatList({
         </section>
       )}
 
+      {tide && review && review.revision === getAuthRevision() && createPortal(
+        <dialog className="tide-review" aria-label="整理对话" ref={node=>{if (node && !node.open) node.showModal?.();}}
+          onCancel={e=>{e.preventDefault(); if (!organizing) setReview(null);}}>
+          <header>
+            <svg className="tr-art" viewBox="0 0 68 60" fill="none" aria-hidden="true">
+              <path d="M6 20Q6 15 11 15H25L31 21H54Q58 21 58 26V49H10Z" fill="#b58148"/>
+              <g transform="rotate(-12 31 30)"><rect x="14" y="10" width="35" height="34" rx="4" fill="#fffcf3"/>
+                <path d="M20 17H33M20 22H41" stroke="#dcc7a1" strokeWidth="2" strokeLinecap="round"/></g>
+              <path d="M5 30Q4 26 9 26H60Q64 26 63 30L59 49Q58 53 53 53H15Q10 53 9 49Z" fill="#edb964"/>
+              <path d="M5 29Q6 26 10 26H60" stroke="#ffdf9e" strokeWidth="2"/>
+              <path d="M28 35H42" stroke="#fff3d3" strokeWidth="4" strokeLinecap="round"/>
+              <path d="M54 1Q55 10 63 11Q55 12 54 21Q53 12 45 11Q53 10 54 1M39 1L40 5L44 6L40 7L39 11L38 7L34 6L38 5Z" fill="currentColor"/>
+            </svg>
+            <div><h3>整理对话</h3><p role="status">{review.info}</p></div>
+            <button type="button" aria-label="关闭整理对话" disabled={organizing} onClick={()=>setReview(null)}><X size={17}/></button>
+          </header>
+          <div className="tr-bar">
+            <button aria-pressed={!review.onlyMoving} onClick={()=>setReview({...review,onlyMoving:false})}>全部 <b>{review.tasks.length}</b></button>
+            <button aria-pressed={!!review.onlyMoving} disabled={!moveCount} onClick={()=>setReview({...review,onlyMoving:true})}>待移动 <b>{moveCount}</b></button>
+            <button disabled={organizing || review.failed} onClick={()=>setReview({...review,choices:review.suggestions,onlyMoving:false})}>恢复建议</button>
+          </div>
+          <div className="tr-list" key={String(!!review.onlyMoving)+review.offset}>
+            {review.tasks.map(chat=>{
+              const target = review.choices[chat.id];
+              if (review.onlyMoving && !target) return null;
+              return <label key={chat.id} className={target ? 'has-target' : ''}>
+                {target ? <Check size={16}/> : <MessageCircle size={16}/>}
+                <span title={chat.name}>{chat.name}</span>
+                <div className="tr-destination">
+                  {target ? <FolderOpen size={15}/> : <Plus size={14}/>}
+                  <select aria-label={chat.name+' 的目标项目'} disabled={organizing} value={target || ''}
+                    onChange={e=>setReview({...review,onlyMoving:review.onlyMoving && !!(e.target.value || moveCount>1),
+                      choices:{...review.choices,[chat.id]:e.target.value}})}>
+                    <option value="">{target ? '留在最近任务' : '选择项目'}</option>
+                    {projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                  <ChevronDown size={14}/>
+                </div>
+              </label>;
+            })}
+          </div>
+          <footer>
+            <small>未选项目的对话保留在最近任务</small>
+            {review.more && !moveCount && <button disabled={organizing} onClick={()=>organizeTideTasks(review.offset+30)}>下一批</button>}
+            <button disabled={!moveCount || organizing} onClick={applyMoves}>{organizing ? '整理中…' : moveCount ? '确认移动 '+moveCount+' 项' : '请选择项目'}</button>
+          </footer>
+        </dialog>,document.body)}
       {showNewChat && createPortal(
-        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeNewTaskDialog}>
+        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeNewTaskDialog} onKeyDown={escapeDialog(closeNewTaskDialog)}>
           <section className="name-dialog cc-new-task-dialog" role="dialog" aria-modal="true" aria-label={newTaskProject ? `在${newTaskProject.name}中新建任务` : '新建任务'} onClick={(e) => e.stopPropagation()}>
             <header className="cc-new-task-header">
               <h3>{newTaskProject ? `在“${newTaskProject.name}”中新建任务` : '选择 AI 助手开始任务'}</h3>
@@ -4263,7 +4428,7 @@ function AccountChatList({
       )}
 
       {taskPickerProject && createPortal(
-        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeProjectTaskPicker}>
+        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeProjectTaskPicker} onKeyDown={escapeDialog(closeProjectTaskPicker)}>
           <section className="name-dialog cc-new-task-dialog cc-project-picker-dialog" role="dialog" aria-modal="true" aria-label="添加已有任务" onClick={(event) => event.stopPropagation()}>
             <header className="cc-new-task-header">
               <h3>添加已有任务</h3>
@@ -4386,7 +4551,7 @@ function AccountChatList({
       )}
 
       {projectPickerTask && !showCreateProject && createPortal(
-        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeProjectDialog}>
+        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeProjectDialog} onKeyDown={escapeDialog(closeProjectDialog)}>
           <section className="name-dialog cc-new-task-dialog cc-project-picker-dialog" role="dialog" aria-modal="true" aria-label="选择项目" aria-labelledby="cc-project-picker-title" onClick={(e) => e.stopPropagation()}>
             <header className="cc-new-task-header">
               <h3 id="cc-project-picker-title">加入项目</h3>
@@ -4443,7 +4608,7 @@ function AccountChatList({
       )}
 
       {showCreateProject && createPortal(
-        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeProjectDialog}>
+        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeProjectDialog} onKeyDown={escapeDialog(closeProjectDialog)}>
           <section className="name-dialog cc-new-task-dialog" role="dialog" aria-modal="true" aria-label="新建项目" onClick={(e) => e.stopPropagation()}>
             <header className="cc-new-task-header">
               <h3>新建项目</h3>
@@ -4499,7 +4664,7 @@ function AccountChatList({
       )}
 
       {editingProject && createPortal(
-        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeProjectRename}>
+        <div className="name-dialog-overlay cc-new-task-overlay" onClick={closeProjectRename} onKeyDown={escapeDialog(closeProjectRename)}>
           <section className="name-dialog cc-new-task-dialog" role="dialog" aria-modal="true" aria-label="更改项目名称" onClick={(event) => event.stopPropagation()}>
             <header className="cc-new-task-header">
               <h3>更改项目名称</h3>
@@ -4846,7 +5011,7 @@ function TaskRowStatusIndicator({ status, time, showTime }) {
   if (normalized.state === 'running' || normalized.state === 'waiting') {
     const label = normalized.state === 'waiting' ? '任务等待中' : '任务进行中';
     return (
-      <span className="cc-task-row-status running" title={detail || label} aria-label={label} role="status">
+      <span className="cc-task-row-status running" data-state={normalized.state} title={detail || label} aria-label={label} role="status">
         <LoaderCircle size={15} strokeWidth={2.2} />
       </span>
     );

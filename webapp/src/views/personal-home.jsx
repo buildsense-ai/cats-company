@@ -1,3 +1,4 @@
+import { TideBar } from '../widgets/tide-fold';
 import { TideFolders, TideMove } from '../widgets/tide-lazy';
 import { useTideFolders } from '../utils/tide-folders';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -266,6 +267,7 @@ export default function PersonalHome({
   }, [scanFiles, files.loading, apps.loading, files.pending]);
   const incomplete = (readFiles && files.incomplete) || (readApps && apps.incomplete);
   const selecting = selected !== null;
+  const BatchBar = tide ? TideBar : React.Fragment;
   const editItems = useMemo(() => {
     const recent = items.slice(0, 50);
     const targets = new Set(annotations.map(note => note.targetId).filter(Boolean));
@@ -919,8 +921,8 @@ export default function PersonalHome({
                 if (guidedVisit) onFinishGuide?.();
               }}>知道了</button>
             </section>}
-            {visibleSections.length > 0 && <section id="cc-personal-category-items" className="cc-personal-library" aria-label={searching ? '搜索结果' : category.label}>
-              {selecting && <div className="cc-personal-batch">
+            {visibleSections.length > 0 && <section key={tide ? category.id + ":" + archive.active : undefined} id="cc-personal-category-items" className="cc-personal-library" aria-label={searching ? '搜索结果' : category.label}>
+              <BatchBar>{selecting && <div className="cc-personal-batch">
                 <span role="status">已选 {selected.length} 项</span>
                 <div className="cc-personal-controls">
                   <button ref={batchCancelRef} type="button" className="oc-btn oc-btn-default" disabled={savingFavorites} onClick={endSelection}>退出多选</button>
@@ -929,7 +931,7 @@ export default function PersonalHome({
                     {savingFavorites ? '正在更新…' : category.id === 'favorites' ? '取消收藏' : '收藏所选'}
                   </button>
                 </div>
-              </div>}
+              </div>}</BatchBar>
               {missingFavorites && <div className="cc-personal-results-note" role="status">
                 <span>暂时无法同步图片和文件收藏。</span>
                 <button type="button" className="oc-btn oc-btn-default" onClick={onRetrySettings}>重试</button>
