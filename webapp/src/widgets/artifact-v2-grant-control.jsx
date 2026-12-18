@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../api';
 import './artifact-v2-grant-control.css';
 
@@ -29,7 +30,9 @@ export default function ArtifactV2GrantControl({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [fallbackTopicId, setFallbackTopicId] = useState('');
+  const [popoverStyle, setPopoverStyle] = useState(null);
   const anchorRef = useRef(null);
+  const popoverRef = useRef(null);
   const autoReboundKeyRef = useRef('');
   const autoRebindAbortRef = useRef(null);
   const loadedAppIdRef = useRef('');
@@ -77,10 +80,37 @@ export default function ArtifactV2GrantControl({
     }
   }, [isActive]);
 
+  useLayoutEffect(() => {
+    if (!open || typeof window === 'undefined') {
+      setPopoverStyle(null);
+      return undefined;
+    }
+    const updatePosition = () => {
+      const rect = anchorRef.current?.getBoundingClientRect?.();
+      if (!rect || (rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.right === 0)) {
+        setPopoverStyle({ top: 58, right: 16 });
+        return;
+      }
+      const viewportWidth = window.innerWidth || document.documentElement?.clientWidth || 1280;
+      const right = Math.max(12, Math.round(viewportWidth - rect.right));
+      const top = Math.max(12, Math.round(rect.bottom + 6));
+      setPopoverStyle({ top, right });
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return undefined;
     const handleMouseDown = (event) => {
-      if (anchorRef.current && !anchorRef.current.contains(event.target)) {
+      const insideAnchor = anchorRef.current && anchorRef.current.contains(event.target);
+      const insidePopover = popoverRef.current && popoverRef.current.contains(event.target);
+      if (!insideAnchor && !insidePopover) {
         setOpen(false);
       }
     };
@@ -361,6 +391,164 @@ export default function ArtifactV2GrantControl({
     && grant.target_session_id !== currentTopicId;
   const isPaused = grant?.status === 'paused';
 
+  const popoverContent = open ? (
+    <div
+      ref={popoverRef}
+      className="artifact-v2-grant-popover"
+      role="dialog"
+      aria-label="会话注入授权"
+      style={popoverStyle || undefined}
+    >
+      {!grant ? (
+        <>
+          <div className="artifact-v2-grant-head">
+            <p className="artifact-v2-grant-title">对话注入</p>
+            {sessionInjection?.reason && (
+              <p className="artifact-v2-grant-reason">{sessionInjection.reason}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            className="artifact-v2-grant-primary-btn"
+            disabled={saving || !isCurrentTopicEligible}
+            onClick={() => handleGrantTopic(currentTopicId, defaultMode)}
+          >
+            允许注入当前对话
+          </button>
+          {!isCurrentTopicEligible && (
+            <>
+              <p className="artifact-v2-grant-hint">
+                {sessions.length > 0
+                  ? '当前对话不支持注入，可选择下方助手对话授权。'
+                  : '当前对话不支持注入，暂无可授权的助手对话。'}
+              </p>
+              {sessions.length > 0 && (
+                <div className="artifact-v2-grant-field">
+                  <label className="artifact-v2-grant-field-label" htmlFor={fallbackSelectId}>
+                    选择助手对话
+                  </label>
+                  <select
+                    id={fallbackSelectId}
+                    className="artifact-v2-grant-select"
+                    aria-label="选择助手对话"
+                    value={fallbackTopicId}
+                    disabled={saving}
+                    onChange={(event) => setFallbackTopicId(event.target.value)}
+                  >
+                    {sessions.map((item) => (
+                      <option key={item.topic_id} value={item.topic_id}>
+                        {item.name || item.topic_id}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="artifact-v2-grant-secondary-btn"
+                    disabled={saving || !fallbackTopicId}
+                    onClick={() => handleGrantTopic(fallbackTopicId, defaultMode)}
+                  >
+                    允许注入所选对话
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="artifact-v2-grant-head">
+            <p className="artifact-v2-grant-title">对话注入</p>
+            <p className="artifact-v2-grant-subtitle">
+              {isPaused ? `已暂停 · ${targetLabel}` : `注入目标：${targetLabel}`}
+            </p>
+          </div>
+
+          <div className="artifact-v2-grant-segments" role="group" aria-label="注入模式">
+            <button
+              type="button"
+              className="artifact-v2-grant-segment"
+              aria-pressed={grantMode === 'follow_active'}
+              disabled={saving}
+              onClick={() => handleModeChange('follow_active')}
+            >
+              跟随当前对话
+            </button>
+            <button
+              type="button"
+              className="artifact-v2-grant-segment"
+              aria-pressed={grantMode === 'pinned_session'}
+              disabled={saving}
+              onClick={() => handleModeChange('pinned_session')}
+            >
+              固定会话
+            </button>
+          </div>
+
+          {canSwitchToCurrent && (
+            <button
+              type="button"
+              className="artifact-v2-grant-secondary-btn"
+              disabled={saving}
+              onClick={() => handleGrantTopic(currentTopicId, grantMode)}
+            >
+              切换到当前对话
+            </button>
+          )}
+
+          {grantMode === 'pinned_session' && (
+            <div className="artifact-v2-grant-field">
+              <label className="artifact-v2-grant-field-label" htmlFor={sessionSelectId}>
+                绑定对话
+              </label>
+              <select
+                id={sessionSelectId}
+                className="artifact-v2-grant-select"
+                aria-label="绑定对话"
+                value={String(grant.target_session_id || '')}
+                disabled={saving || sessions.length === 0}
+                onChange={(event) => {
+                  const nextTopic = event.target.value;
+                  if (nextTopic && nextTopic !== grant.target_session_id) {
+                    void handleGrantTopic(nextTopic, 'pinned_session');
+                  }
+                }}
+              >
+                {!hasTargetInSessions && grant.target_session_id && (
+                  <option value={grant.target_session_id}>{targetLabel}</option>
+                )}
+                {sessions.map((item) => (
+                  <option key={item.topic_id} value={item.topic_id}>
+                    {item.name || item.topic_id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="artifact-v2-grant-footer">
+            <button
+              type="button"
+              className="artifact-v2-grant-link-btn"
+              disabled={saving}
+              onClick={() => handlePatchGrant({ status: isPaused ? 'active' : 'paused' })}
+            >
+              {isPaused ? '恢复注入' : '暂停注入'}
+            </button>
+            <button
+              type="button"
+              className="artifact-v2-grant-link-btn is-danger"
+              disabled={saving}
+              onClick={handleRevokeGrant}
+            >
+              撤销授权
+            </button>
+          </div>
+        </>
+      )}
+      {error && <p className="artifact-v2-grant-error" role="alert">{error}</p>}
+    </div>
+  ) : null;
+
   return (
     <div className="artifact-v2-grant-anchor" ref={anchorRef}>
       <button
@@ -376,161 +564,9 @@ export default function ArtifactV2GrantControl({
         <span className="artifact-v2-grant-trigger-label">{triggerLabel}</span>
       </button>
 
-      {open && (
-        <div
-          className="artifact-v2-grant-popover"
-          role="dialog"
-          aria-label="会话注入授权"
-        >
-          {!grant ? (
-            <>
-              <div className="artifact-v2-grant-head">
-                <p className="artifact-v2-grant-title">对话注入</p>
-                {sessionInjection?.reason && (
-                  <p className="artifact-v2-grant-reason">{sessionInjection.reason}</p>
-                )}
-              </div>
-              <button
-                type="button"
-                className="artifact-v2-grant-primary-btn"
-                disabled={saving || !isCurrentTopicEligible}
-                onClick={() => handleGrantTopic(currentTopicId, defaultMode)}
-              >
-                允许注入当前对话
-              </button>
-              {!isCurrentTopicEligible && (
-                <>
-                  <p className="artifact-v2-grant-hint">
-                    {sessions.length > 0
-                      ? '当前对话不支持注入，可选择下方助手对话授权。'
-                      : '当前对话不支持注入，暂无可授权的助手对话。'}
-                  </p>
-                  {sessions.length > 0 && (
-                    <div className="artifact-v2-grant-field">
-                      <label className="artifact-v2-grant-field-label" htmlFor={fallbackSelectId}>
-                        选择助手对话
-                      </label>
-                      <select
-                        id={fallbackSelectId}
-                        className="artifact-v2-grant-select"
-                        aria-label="选择助手对话"
-                        value={fallbackTopicId}
-                        disabled={saving}
-                        onChange={(event) => setFallbackTopicId(event.target.value)}
-                      >
-                        {sessions.map((item) => (
-                          <option key={item.topic_id} value={item.topic_id}>
-                            {item.name || item.topic_id}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        className="artifact-v2-grant-secondary-btn"
-                        disabled={saving || !fallbackTopicId}
-                        onClick={() => handleGrantTopic(fallbackTopicId, defaultMode)}
-                      >
-                        允许注入所选对话
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </>
-          ) : (
-            <>
-              <div className="artifact-v2-grant-head">
-                <p className="artifact-v2-grant-title">对话注入</p>
-                <p className="artifact-v2-grant-subtitle">
-                  {isPaused ? `已暂停 · ${targetLabel}` : `注入目标：${targetLabel}`}
-                </p>
-              </div>
-
-              <div className="artifact-v2-grant-segments" role="group" aria-label="注入模式">
-                <button
-                  type="button"
-                  className="artifact-v2-grant-segment"
-                  aria-pressed={grantMode === 'follow_active'}
-                  disabled={saving}
-                  onClick={() => handleModeChange('follow_active')}
-                >
-                  跟随当前对话
-                </button>
-                <button
-                  type="button"
-                  className="artifact-v2-grant-segment"
-                  aria-pressed={grantMode === 'pinned_session'}
-                  disabled={saving}
-                  onClick={() => handleModeChange('pinned_session')}
-                >
-                  固定会话
-                </button>
-              </div>
-
-              {canSwitchToCurrent && (
-                <button
-                  type="button"
-                  className="artifact-v2-grant-secondary-btn"
-                  disabled={saving}
-                  onClick={() => handleGrantTopic(currentTopicId, grantMode)}
-                >
-                  切换到当前对话
-                </button>
-              )}
-
-              {grantMode === 'pinned_session' && (
-                <div className="artifact-v2-grant-field">
-                  <label className="artifact-v2-grant-field-label" htmlFor={sessionSelectId}>
-                    绑定对话
-                  </label>
-                  <select
-                    id={sessionSelectId}
-                    className="artifact-v2-grant-select"
-                    aria-label="绑定对话"
-                    value={String(grant.target_session_id || '')}
-                    disabled={saving || sessions.length === 0}
-                    onChange={(event) => {
-                      const nextTopic = event.target.value;
-                      if (nextTopic && nextTopic !== grant.target_session_id) {
-                        void handleGrantTopic(nextTopic, 'pinned_session');
-                      }
-                    }}
-                  >
-                    {!hasTargetInSessions && grant.target_session_id && (
-                      <option value={grant.target_session_id}>{targetLabel}</option>
-                    )}
-                    {sessions.map((item) => (
-                      <option key={item.topic_id} value={item.topic_id}>
-                        {item.name || item.topic_id}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <div className="artifact-v2-grant-footer">
-                <button
-                  type="button"
-                  className="artifact-v2-grant-link-btn"
-                  disabled={saving}
-                  onClick={() => handlePatchGrant({ status: isPaused ? 'active' : 'paused' })}
-                >
-                  {isPaused ? '恢复注入' : '暂停注入'}
-                </button>
-                <button
-                  type="button"
-                  className="artifact-v2-grant-link-btn is-danger"
-                  disabled={saving}
-                  onClick={handleRevokeGrant}
-                >
-                  撤销授权
-                </button>
-              </div>
-            </>
-          )}
-          {error && <p className="artifact-v2-grant-error" role="alert">{error}</p>}
-        </div>
-      )}
+      {popoverContent && (typeof document !== 'undefined' && document.body
+        ? createPortal(popoverContent, document.body)
+        : popoverContent)}
     </div>
   );
 }

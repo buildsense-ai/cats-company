@@ -202,6 +202,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC"
 h1 { font-size: 17px; font-weight: 600; color: #111827; margin: 0 0 8px; line-height: 1.4; }
 p { font-size: 13.5px; color: #4b5563; line-height: 1.6; margin: 0 0 14px; }
 .section-label { font-size: 12px; font-weight: 500; color: #6b7280; margin: 16px 0 8px; }
+.topic-list { max-height: 280px; overflow-y: auto; padding-right: 4px; }
 label.opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin: 6px 0; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px; cursor: pointer; font-size: 13.5px; color: #111827; transition: border-color 0.15s ease, background 0.15s ease; }
 label.opt:hover { border-color: #9ca3af; background: #f9fafb; }
 label.opt input[type="radio"] { accent-color: #111827; margin: 0; }
@@ -238,12 +239,14 @@ var artifactV2GrantFormTmpl = template.Must(template.New("artifact_v2_grant_form
     <input type="hidden" name="return_url" value="{{.ReturnURL}}">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <div class="section-label">选择目标对话</div>
+    <div class="topic-list">
     {{range $i, $t := .Topics}}
     <label class="opt">
       <input type="radio" name="topic_id" value="{{$t.TopicID}}"{{if eq $i 0}} checked{{end}} required>
       <span>{{$t.Name}} <small>({{$t.TopicID}})</small></span>
     </label>
     {{end}}
+    </div>
     <div class="section-label">绑定模式</div>
     <div class="mode-grid">
       <label class="opt">

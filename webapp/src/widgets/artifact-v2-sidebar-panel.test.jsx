@@ -446,31 +446,39 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     await act(async () => {
       trigger.click();
     });
-    let popover = container.querySelector('[role="dialog"].artifact-v2-grant-popover');
+    let popover = document.querySelector('[role="dialog"].artifact-v2-grant-popover');
     expect(popover).toBeTruthy();
+    expect(popover.parentElement).toBe(document.body);
+    expect(container.querySelector('.cloud-artifacts-header .artifact-v2-grant-popover')).toBeNull();
     expect(popover.textContent).toContain('提交表单后将消息注入当前对话');
+
+    // Clicking inside the portaled popover does not close it
+    await act(async () => {
+      popover.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    expect(document.querySelector('[role="dialog"].artifact-v2-grant-popover')).toBeTruthy();
 
     // Escape closes popover
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
-    expect(container.querySelector('[role="dialog"].artifact-v2-grant-popover')).toBeNull();
+    expect(document.querySelector('[role="dialog"].artifact-v2-grant-popover')).toBeNull();
 
     // Reopen and outside click closes popover
     await act(async () => {
       trigger.click();
     });
-    expect(container.querySelector('[role="dialog"].artifact-v2-grant-popover')).toBeTruthy();
+    expect(document.querySelector('[role="dialog"].artifact-v2-grant-popover')).toBeTruthy();
     await act(async () => {
       document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     });
-    expect(container.querySelector('[role="dialog"].artifact-v2-grant-popover')).toBeNull();
+    expect(document.querySelector('[role="dialog"].artifact-v2-grant-popover')).toBeNull();
 
     // Reopen and click explicit primary opt-in button
     await act(async () => {
       trigger.click();
     });
-    popover = container.querySelector('[role="dialog"].artifact-v2-grant-popover');
+    popover = document.querySelector('[role="dialog"].artifact-v2-grant-popover');
     const allowBtn = [...popover.querySelectorAll('button')].find((b) => b.textContent.trim() === '允许注入当前对话');
     expect(allowBtn).toBeTruthy();
     expect(allowBtn.disabled).toBe(false);
@@ -541,7 +549,7 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
       trigger.click();
     });
 
-    const popover = container.querySelector('[role="dialog"].artifact-v2-grant-popover');
+    const popover = document.querySelector('[role="dialog"].artifact-v2-grant-popover');
     expect(popover).toBeTruthy();
     const allowBtn = [...popover.querySelectorAll('button')].find((b) => b.textContent.trim() === '允许注入当前对话');
     expect(allowBtn).toBeTruthy();
@@ -650,7 +658,7 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     await act(async () => {
       trigger.click();
     });
-    let popover = container.querySelector('[role="dialog"].artifact-v2-grant-popover');
+    let popover = document.querySelector('[role="dialog"].artifact-v2-grant-popover');
     expect(popover).toBeTruthy();
 
     // Quick "切换到当前对话" is visible because current topic (p2p_7_9) != bound topic (p2p_7_10).
@@ -886,7 +894,7 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     await act(async () => {
       trigger.click();
     });
-    const popover = container.querySelector('[role="dialog"].artifact-v2-grant-popover');
+    const popover = document.querySelector('[role="dialog"].artifact-v2-grant-popover');
     expect(popover?.textContent).toContain('XiaoBa');
   });
 
@@ -1120,7 +1128,7 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     await act(async () => {
       triggerAuto.click();
     });
-    const pauseAutoBtn = [...container.querySelectorAll('.artifact-v2-grant-popover button')]
+    const pauseAutoBtn = [...document.querySelectorAll('.artifact-v2-grant-popover button')]
       .find((b) => b.textContent.trim() === '暂停注入');
     expect(pauseAutoBtn).toBeTruthy();
     await act(async () => {
@@ -1203,7 +1211,7 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     await act(async () => {
       triggerA.click();
     });
-    const pauseABtn = [...container.querySelectorAll('.artifact-v2-grant-popover button')]
+    const pauseABtn = [...document.querySelectorAll('.artifact-v2-grant-popover button')]
       .find((b) => b.textContent.trim() === '暂停注入');
     const deferredPatchA = makeDeferred();
     api.patchArtifactV2Grant.mockReturnValueOnce(deferredPatchA.promise);
@@ -1224,15 +1232,15 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     await act(async () => {
       triggerB.click();
     });
-    const pauseBBtn = [...container.querySelectorAll('.artifact-v2-grant-popover button')]
+    const pauseBBtn = [...document.querySelectorAll('.artifact-v2-grant-popover button')]
       .find((b) => b.textContent.trim() === '暂停注入');
     expect(pauseBBtn).toBeTruthy();
     // saving must NOT be leaked from art_a!
     expect(pauseBBtn.disabled).toBe(false);
 
     // Also verify select/label DOM IDs are unique (generated via useId, not hardcoded).
-    const selectB = container.querySelector('.artifact-v2-grant-popover select');
-    const labelB = container.querySelector('.artifact-v2-grant-popover label');
+    const selectB = document.querySelector('.artifact-v2-grant-popover select');
+    const labelB = document.querySelector('.artifact-v2-grant-popover label');
     expect(selectB?.id).toBeTruthy();
     expect(selectB?.id).not.toBe('artifact-v2-grant-session-select');
     expect(labelB?.getAttribute('for')).toBe(selectB?.id);
@@ -1257,7 +1265,7 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     // 3. Switching appId while a manual DELETE rejects MUST NOT leak error or clear the new app's grant.
     const deferredDeleteB = makeDeferred();
     api.deleteArtifactV2Grant.mockReturnValueOnce(deferredDeleteB.promise);
-    const revokeBBtn = [...container.querySelectorAll('.artifact-v2-grant-popover button')]
+    const revokeBBtn = [...document.querySelectorAll('.artifact-v2-grant-popover button')]
       .find((b) => b.textContent.trim() === '撤销授权');
     await act(async () => {
       revokeBBtn.click();
@@ -1279,6 +1287,6 @@ describe('CloudArtifactsPanel Artifact V2 sidebar bypass', () => {
     await act(async () => {
       triggerC.click();
     });
-    expect(container.querySelector('.artifact-v2-grant-error')).toBeNull();
+    expect(document.querySelector('.artifact-v2-grant-error')).toBeNull();
   });
 });
