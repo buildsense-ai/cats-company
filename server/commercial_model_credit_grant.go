@@ -25,6 +25,7 @@ type commercialModelCreditGrantStore interface {
 type commercialModelCreditGrantRequest struct {
 	UID         int64  `json:"uid"`
 	Units       int64  `json:"units"`
+	Bucket      string `json:"bucket"`
 	OperationID string `json:"operation_id"`
 	Preview     bool   `json:"preview"`
 }
@@ -37,8 +38,24 @@ type commercialModelCreditBalance struct {
 
 type commercialModelCreditGrantPreview struct {
 	commercialModelCreditBalance
-	RepayUnits    int64 `json:"repay_units,string"`
-	CreditedUnits int64 `json:"credited_units,string"`
+	Bucket        string `json:"bucket"`
+	RepayUnits    int64  `json:"repay_units,string"`
+	CreditedUnits int64  `json:"credited_units,string"`
+}
+
+// commercialModelCreditGrantBucket 解析运营可选的点数类型。套餐积分（monthly）
+// 由套餐/订单发放并绑定月度额度批次，运营只能发放赠送（不抵欠费、随账户长期有效）
+// 与付费（优先抵扣欠费）两种桶；空值保持历史行为按付费桶处理。
+func commercialModelCreditGrantBucket(raw string) (string, bool) {
+	bucket := strings.ToLower(strings.TrimSpace(raw))
+	if bucket == "" {
+		return store.ModelCreditBucketPaid, true
+	}
+	normalized, ok := store.NormalizeModelCreditGrantBucket(bucket)
+	if !ok || normalized == store.ModelCreditBucketMonthly {
+		return "", false
+	}
+	return normalized, true
 }
 
 func (h *CommercialOpsHandler) HandleModelCreditGrants(w http.ResponseWriter, r *http.Request) {
@@ -63,9 +80,14 @@ func (h *AccountAdminHandler) handleCommercialModelCreditGrant(w http.ResponseWr
 		return
 	}
 	operationID := strings.TrimSpace(req.OperationID)
+	bucket, bucketOK := commercialModelCreditGrantBucket(req.Bucket)
 	in := store.ModelCreditGrantInput{
-		UID: req.UID, Bucket: store.ModelCreditBucketPaid, Units: req.Units,
+		UID: req.UID, Bucket: bucket, Units: req.Units,
 		IdempotencyKey: "operator-" + operationID,
+	}
+	if !bucketOK {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "积分类型只能选择赠送（gift）或付费（paid）"})
+		return
 	}
 	if operationID == "" || req.Units > maxCommercialModelCreditGrantUnits || in.Validate() != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请提供有效的 UID、发放点数和操作编号"})
@@ -105,7 +127,8 @@ func (h *AccountAdminHandler) handleCommercialModelCreditGrant(w http.ResponseWr
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"preview": commercialModelCreditGrantPreview{
-			commercialModelCreditBalance: modelCreditBalanceForOperator(account), RepayUnits: repay, CreditedUnits: credited,
+			commercialModelCreditBalance: modelCreditBalanceForOperator(account),
+			Bucket:                       in.Bucket, RepayUnits: repay, CreditedUnits: credited,
 		}})
 		return
 	}
@@ -114,7 +137,7 @@ func (h *AccountAdminHandler) handleCommercialModelCreditGrant(w http.ResponseWr
 		writeCommercialModelCreditGrantError(w, in.UID, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account": modelCreditBalanceForOperator(account)})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bucket": in.Bucket, "account": modelCreditBalanceForOperator(account)})
 }
 
 func modelCreditBalanceForOperator(account *store.ModelCreditAccount) commercialModelCreditBalance {
