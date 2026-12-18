@@ -2179,6 +2179,15 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
   // Only local drafts can be added early. Sending to the conversation always
   // needs an explicit action after the user has the finished drafts.
   const canQueue = Boolean(draftLabel && !savedEvidence && screenshotState === 'capturing');
+  useLayoutEffect(() => {
+    // A new pointer selection in the embedded app invalidates the previous
+    // screenshot before the host can receive it. Protect a confirmed add only.
+    const frame = capture.frame;
+    if (!frame || queuedAdd === null || capture.invalidated) return undefined;
+    const previous = frame.style.pointerEvents;
+    frame.style.pointerEvents = 'none';
+    return () => { frame.style.pointerEvents = previous; };
+  }, [capture, queuedAdd]);
   const submit = useCallback(async () => {
     const comment = body.trim();
     if (capture.invalidated || !comment || Array.from(comment).length > 2000 || sendingRef.current) return;
@@ -2218,7 +2227,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
   const commentLength = Array.from(body.trim()).length;
   const destination = review ? destinationLabel : `发送至${destinationLabel}`;
   const attachmentLabel = textOnly ? '仅文字与定位'
-    : screenshotState === 'capturing' ? '正在生成截图…'
+    : screenshotState === 'capturing' ? (queuedAdd !== null ? '截图完成后可继续框选' : '正在生成截图…')
       : screenshot?.maskedOnly ? '已遮挡输入内容 · 查看'
         : screenshot?.warnings?.length ? '截图可能不完整' : review ? (includeViewport ? '视口和选区 · 查看' : '选区截图 · 查看') : '查看截图';
   const outline = !savedEvidence && !capture?.invalidated && capture?.target?.rect && <div ref={outlineRef}
@@ -2234,7 +2243,7 @@ export function GatewayAnnotationPopover({ capture, onSubmit, onScreenshot, onCa
     || (!canQueue && !textOnly && screenshotState !== 'ready');
   const evidenceAvailable = capture && !capture.invalidated && screenshotState !== 'failed';
   const evidenceToggle = evidenceAvailable && <button type="button"
-    className="gateway-annotation-evidence-toggle" aria-expanded={showScreenshots}
+    className="gateway-annotation-evidence-toggle" aria-expanded={showScreenshots} aria-live="polite"
     onClick={() => setShowScreenshots(visible => !visible)}>{attachmentLabel}</button>;
   const evidence = capture && <>
     {screenshotState === 'stale' && <p className="file-annotation-popover-error" role="alert">{screenshotError}</p>}

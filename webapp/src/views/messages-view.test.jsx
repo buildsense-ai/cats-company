@@ -13418,11 +13418,13 @@ describe('MessagesView gateway annotation flow', () => {
     await act(async () => add.click());
     expect(add.textContent).toBe('添加中…');
     expect(add.disabled).toBe(true);
+    expect(frame.style.pointerEvents).toBe('none');
     expect(draftCards()).toHaveLength(1);
     await act(async () => vi.advanceTimersByTimeAsync(500));
     expect(shots.map(item => item.selection_id)).toEqual(['first', 'second', 'second']);
     await reply({ ...screenshotPair(), warnings: ['sensitive-content-masked'] });
     vi.useRealTimers();
+    expect(frame.style.pointerEvents).toBe('');
     expect(document.querySelector('.gateway-annotation-popover')).toBeNull();
     expect(draftCards()).toHaveLength(2);
     expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
@@ -14116,6 +14118,7 @@ describe('MessagesView gateway annotation flow', () => {
       const cancel = () => document.querySelector('.gateway-annotation-popover [aria-label="取消批注"]').click();
       if (id === 'edit') await act(async () => typeDraft(input, '新内容'));
       if (id === 'cancel') await act(async () => cancel());
+      if (id !== 'partial') expect(frame.style.pointerEvents).toBe('');
       await act(async () => {
         finish({ ...screenshotPair(), warnings: id === 'partial' ? ['cross-origin-image'] : [] });
         await flushPromises();
