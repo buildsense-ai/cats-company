@@ -117,3 +117,51 @@ func TestCommercialOpsModelCreditGrant(t *testing.T) {
 		t.Fatalf("unexpected audit event: %+v", audit)
 	}
 }
+
+func TestCommercialOpsModelCreditGrantBucketSelection(t *testing.T) {
+	ledger := &commercialModelCreditGrantTestStore{commercialOpsTestStore: newCommercialOpsTestStore(), permitted: true,
+		account: &store.ModelCreditAccount{UID: 42, MonthlyUnits: 1_000_000, DebtUnits: 250_000},
+	}
+	admin := NewAccountAdminHandler(commercialModelCreditGrantTestUsers{}, nil, nil, ledger)
+	write := NewCommercialOpsHandler(admin, commercialOpsTestVerifier{service: AccountService{Slug: "relay", Scopes: []string{commercialOpsWriteScope}}}, ledger)
+	const endpoint = "/api/account/commercial-ops/model-credit-grants"
+	post := func(body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		write.HandleModelCreditGrants(rec, commercialOpsRequest(http.MethodPost, endpoint, body))
+		if rec.Code != status {
+			t.Fatalf("HTTP %d, want %d: %s", rec.Code, status, rec.Body)
+		}
+		return rec
+	}
+
+	// 套餐积分由套餐/订单发放，运营发放不接受 monthly 或债务桶。
+	for _, body := range []string{
+		`{"uid":42,"units":1,"bucket":"monthly","operation_id":"bucket-monthly"}`,
+		`{"uid":42,"units":1,"bucket":"debt","operation_id":"bucket-debt"}`,
+	} {
+		post(body, http.StatusBadRequest)
+	}
+	if len(ledger.grants) != 0 {
+		t.Fatalf("rejected buckets must not reach the ledger: %+v", ledger.grants)
+	}
+
+	rec := post(`{"uid":42,"units":2000001,"bucket":"gift","operation_id":"bucket-gift","preview":true}`, http.StatusOK)
+	var preview struct {
+		Preview commercialModelCreditGrantPreview
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+		t.Fatalf("preview body: %s, err=%v", rec.Body, err)
+	}
+	// 赠送积分不抵扣欠费（P0-2.5），预览必须如实显示 repay=0。
+	if preview.Preview.Bucket != store.ModelCreditBucketGift || preview.Preview.RepayUnits != 0 ||
+		preview.Preview.CreditedUnits != 2_000_001 || len(ledger.grants) != 0 {
+		t.Fatalf("unexpected gift preview: %s, grants=%+v", rec.Body, ledger.grants)
+	}
+
+	rec = post(`{"uid":42,"units":2000001,"bucket":"GIFT","operation_id":"bucket-gift"}`, http.StatusOK)
+	want := store.ModelCreditGrantInput{UID: 42, Bucket: store.ModelCreditBucketGift, Units: 2_000_001, IdempotencyKey: "operator-bucket-gift"}
+	if !strings.Contains(rec.Body.String(), `"bucket":"gift"`) || len(ledger.grants) != 1 || ledger.grants[0] != want {
+		t.Fatalf("gift grant: %s, grants=%+v", rec.Body, ledger.grants)
+	}
+}
