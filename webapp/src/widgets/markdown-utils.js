@@ -3,7 +3,7 @@ import { marked } from 'marked';
 marked.setOptions({ breaks: false, gfm: true });
 
 const MARKDOWN_INLINE_OR_BLOCK_PATTERN = /(\*\*|__|`|#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|^ {0,3}>+[ \t]+\S|\[.*\]\(.*\))/m;
-const BLOCKQUOTE_PREFIX_PATTERN = /^(?:[ \t]*(?:&gt;|(?:[-*+]|\d+[.)])(?=[ \t])))+/gm;
+const BLOCKQUOTE_PREFIX_PATTERN = /^(?:[ \t]*(?:(?:&gt;)+(?=[ \t\r]|$)|(?:[-*+]|\d+[.)])(?=[ \t])))+/gm;
 const TEXT_TABLE_SEPARATOR_PATTERN = /(?:\t+| {2,}|\u3000+)/g;
 const TEXT_TABLE_ALIGNMENT_PATTERN = /(?:\t+| {2,}|\u3000+)/;
 const MARKDOWN_CACHE_MAX = 200;
@@ -107,9 +107,10 @@ export function escapeHtml(text) {
     .replace(/>/g, '&gt;');
 }
 
-// Preserve CommonMark blockquote container prefixes (`>`, nested `>>`, or list-nested `- >`)
-// while keeping every `<`, `&`, and non-prefix `>` escaped before `marked.parse`.
-function escapeMarkdownHtml(text) {
+// Preserve CommonMark blockquote container prefixes (`> `, nested `>> `, empty `>`, or
+// list-nested `- > `) while keeping `<`, `&`, non-prefix `>`, and non-quote runs like `>_<`
+// or `>100` escaped before `marked.parse`.
+export function escapeMarkdownHtml(text) {
   return escapeHtml(text).replace(BLOCKQUOTE_PREFIX_PATTERN, (prefix) => (
     prefix.includes('&gt;') ? prefix.replace(/&gt;/g, '>') : prefix
   ));

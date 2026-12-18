@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   clearMarkdownRenderCache,
+  escapeMarkdownHtml,
   hasPlainTextTableLikeBlock,
   markdownPreviewDocument,
   renderSafeMarkdown,
@@ -49,11 +50,17 @@ describe('markdown blockquotes with the real Markdown parser', () => {
       '第二段',
     ]);
 
-    const crlf = render('> 第一行\r\n> 第二行');
-    expect(crlf.querySelector('blockquote > p')?.textContent).toBe('第一行\n第二行');
+    const crlf = render('> 第一行\r\n>\r\n> 第二行');
+    expect(Array.from(crlf.querySelectorAll('blockquote > p'), p => p.textContent)).toEqual([
+      '第一行',
+      '第二行',
+    ]);
 
     const nested = render('> 外层引用\n>\n>> 内层引用');
     expect(nested.querySelector('blockquote > blockquote > p')?.textContent).toBe('内层引用');
+
+    const nestedEmptyContinuation = render('> 外层\n>>\n>> 内层');
+    expect(nestedEmptyContinuation.querySelector('blockquote > blockquote > p')?.textContent).toBe('内层');
 
     const spacedNested = render('> > 空格嵌套');
     expect(spacedNested.querySelector('blockquote > blockquote > p')?.textContent).toBe('空格嵌套');
@@ -113,6 +120,43 @@ describe('markdown blockquotes with the real Markdown parser', () => {
     const link = jsLinkQuote.querySelector('blockquote a');
     expect(link).not.toBeNull();
     expect(link?.hasAttribute('href')).toBe(false);
+  });
+
+  it.each([
+    ['**好的**\n>_<', '>_<'],
+    ['**注意**\n>100 个', '>100 个'],
+    ['**a**\n>= 5', '>= 5'],
+    ['**a**\n>>_<', '>>_<'],
+    ['**a**\n>>100', '>>100'],
+  ])('keeps emoticons and comparisons as literal text inside Markdown messages: %s', (text, literal) => {
+    const rendered = render(text);
+    expect(rendered.querySelector('blockquote')).toBeNull();
+    expect(rendered.textContent).toContain(literal);
+  });
+
+  it('keeps emoticons inside a blockquote without creating a nested blockquote', () => {
+    const rendered = render('> >_<');
+    expect(rendered.querySelectorAll('blockquote')).toHaveLength(1);
+    expect(rendered.querySelector('blockquote')?.textContent.trim()).toBe('>_<');
+  });
+
+  it('handles large repeated line-start prefixes in linear time', () => {
+    const inputs = [
+      `${' '.repeat(50_000)}a`,
+      `${'- '.repeat(25_000)}a`,
+      `${'1. '.repeat(25_000)}a`,
+      `${'> '.repeat(25_000)}a`,
+      `${'>'.repeat(50_000)}a`,
+      `> ${'>'.repeat(50_000)}a`,
+    ];
+    const start = performance.now();
+    for (const input of inputs) {
+      escapeMarkdownHtml(input);
+    }
+    // End-to-end check on non-nesting runs to ensure marked also stays fast.
+    renderSafeMarkdown(`${'>'.repeat(50_000)}a`, { cache: false });
+    renderSafeMarkdown(`> ${'>'.repeat(50_000)}a`, { cache: false });
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 
   it('does not misclassify aligned blockquote lines as plain-text tables', () => {
