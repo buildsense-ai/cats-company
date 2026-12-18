@@ -3,7 +3,7 @@ import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState }
 import { createPortal } from 'react-dom';
 import { openWithoutSavedAccounts } from '../utils/account-sessions';
 import { fullReplyExcerpt, selectedReplyExcerpt } from './reply-excerpt';
-import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight, Terminal, Brain, BookOpen, FilePen, FolderSearch, Globe, Send, Sparkles, GitFork, MessageSquareText, FileCode2, Maximize2, Minimize2, Pencil, Eye, RotateCcw, Check, CheckCircle2, CircleDot, Circle, Play, Volume2, ImageDown, Image as ImageIcon, Share2 } from 'lucide-react';
+import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight, Terminal, Brain, BookOpen, FilePen, FolderSearch, Globe, KeyRound, Send, Sparkles, GitFork, MessageSquareText, FileCode2, Maximize2, Minimize2, Pencil, Eye, RotateCcw, Check, CheckCircle2, CircleDot, Circle, Play, Volume2, ImageDown, Image as ImageIcon, Share2 } from 'lucide-react';
 import { Copy, CornerUpLeft, Download, ExternalLink, FileText, MoreHorizontal, Search, X } from './desktop-icons';
 import t from '../i18n';
 import { EXECUTION_LABELS, isConversationProcessMessage, useLiquidConversation } from '../utils/liquid-conversation';
@@ -12,7 +12,7 @@ import AgentReplyDots from './agent-reply-dots';
 import useFileThumbnail from './use-file-thumbnail';
 import Avatar from './avatar';
 import { resolveMediaURL } from '../api';
-import { findArtifactV2LinksInText } from '../utils/artifact-v2';
+import { findArtifactV2AuthLinksInText, findArtifactV2LinksInText } from '../utils/artifact-v2';
 import { responseErrorMessage } from '../auth-session';
 import { fetchWithRequestError } from '../utils/request-error';
 import { canDragChatAttachment, clearChatAttachmentDrag, writeChatAttachmentDrag } from '../chat-attachment-drag';
@@ -2346,6 +2346,10 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
       apps: artifactV2Apps,
     }).filter((link) => !legacyURLs.has(normalizeArtifactURL(link.url)));
   }, [artifactV2AppDomain, artifactV2Apps, artifactV2Enabled, matchedArtifacts, onOpenArtifactV2, receivedText]);
+  const matchedArtifactV2AuthLinks = useMemo(() => {
+    if (!artifactV2Enabled) return [];
+    return findArtifactV2AuthLinksInText(receivedText);
+  }, [artifactV2Enabled, receivedText]);
   // The link is hidden from its first character rather than once it is complete.
   // Waiting for completion made the paragraph shrink by an entire URL in a single
   // tick, which read as the message jumping between "has a link" and "has a card".
@@ -2399,6 +2403,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
           onOpenArtifactApp={onOpenArtifactApp}
         />
         <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
+        <ArtifactV2AuthLinks links={matchedArtifactV2AuthLinks} />
       </>
     );
   }
@@ -2409,6 +2414,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
         <pre className="oc-plain-text-table">{plainText}</pre>
         <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
         <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
+        <ArtifactV2AuthLinks links={matchedArtifactV2AuthLinks} />
       </>
     );
   }
@@ -2439,6 +2445,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
           </div>
           <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
           <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
+        <ArtifactV2AuthLinks links={matchedArtifactV2AuthLinks} />
         </>
       );
     }
@@ -2450,6 +2457,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
         </span>
         <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
         <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
+        <ArtifactV2AuthLinks links={matchedArtifactV2AuthLinks} />
       </>
     );
   }
@@ -2464,6 +2472,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
         </div>
         <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
         <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
+        <ArtifactV2AuthLinks links={matchedArtifactV2AuthLinks} />
       </>
     );
   }
@@ -2473,6 +2482,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
       <span className="oc-plain-text-paragraph is-first" style={{ whiteSpace: 'pre-wrap' }}><FadingText text={plainTextParagraphs[0]} enabled={false} tail={reveal.animate} /></span>
       <ArtifactMessageCards artifacts={matchedArtifacts} onPreviewFile={onPreviewFile} activePreviewFile={activePreviewFile} onOpenArtifactApp={onOpenArtifactApp} />
       <ArtifactV2MessageLinks links={matchedArtifactV2Links} onOpenArtifactV2={onOpenArtifactV2} />
+      <ArtifactV2AuthLinks links={matchedArtifactV2AuthLinks} />
     </>
   );
 }
@@ -2651,6 +2661,43 @@ function ArtifactV2MessageLinks({ links, onOpenArtifactV2 }) {
             >
               <Eye size={15} /><span>在侧栏打开</span>
             </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ArtifactV2AuthLinks({ links }) {
+  if (!Array.isArray(links) || links.length === 0) return null;
+  return (
+    <div className="v3-message-artifact-list v3-message-artifact-v2-auth-list">
+      {links.map((link) => (
+        <div className="v3-attachment-card v3-artifact-card v3-artifact-v2-card v3-artifact-v2-auth-card" key={link.url}>
+          <a
+            className="v3-artifact-main"
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`前往授权（核对码 ${link.code}）`}
+          >
+            <div className="v3-attachment-icon"><KeyRound size={18} strokeWidth={1.5} /></div>
+            <div className="v3-attachment-info">
+              <span className="v3-attachment-name">Artifact 平台设备授权</span>
+              <span className="v3-attachment-size">{`核对码 ${link.code} · ${link.hostname}`}</span>
+            </div>
+          </a>
+          <div className="v3-artifact-actions">
+            <a
+              className="v3-artifact-action"
+              href={link.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="前往授权"
+              aria-label={`前往授权 核对码 ${link.code}`}
+            >
+              <ExternalLink size={15} /><span>前往授权</span>
+            </a>
           </div>
         </div>
       ))}

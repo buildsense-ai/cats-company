@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import ChatMessage from './chat-message';
+import { findArtifactV2AuthLinksInText } from '../utils/artifact-v2';
 
 describe('ChatMessage Artifact V2 link detection', () => {
   let container;
@@ -181,5 +182,96 @@ describe('ChatMessage Artifact V2 link detection', () => {
       'https://paren-app.app.catsco.fun:18443/wiki/Item_(1)',
       'https://cn-paren.app.catsco.fun:18443/',
     ]);
+  });
+
+  it('renders a clear device authorization card for /cli-auth?code=... links only when artifactV2 is enabled', async () => {
+    const authMsg = {
+      id: 104,
+      from_uid: 9,
+      type: 'text',
+      content: [
+        '请点击链接授权设备：**https://artifacts.catsco.cc:18443/cli-auth?code=XNX2-RC8Q**',
+        '备用链接：[立即批准](https://artifacts.catsco.cc:18443/cli-auth?code=XNX2-RC8Q)',
+        '忽略恶意站点：https://evil.example.com/cli-auth?code=EVIL-9999',
+      ].join('\n'),
+      created_at: '2026-06-01T12:03:00Z',
+    };
+
+    // Disabled -> zero auth cards rendered.
+    await act(async () => {
+      root.render(
+        <ChatMessage
+          message={authMsg}
+          isSelf={false}
+          isGroup={false}
+          senderName="Saturday"
+          senderIsBot
+          artifactV2={null}
+        />,
+      );
+    });
+    expect(container.querySelector('.v3-artifact-v2-auth-card')).toBeNull();
+    expect(container.textContent).not.toContain('前往授权');
+
+    // Enabled -> single deduplicated card with code, action link, and safe new-tab target.
+    await act(async () => {
+      root.render(
+        <ChatMessage
+          message={authMsg}
+          isSelf={false}
+          isGroup={false}
+          senderName="Saturday"
+          senderIsBot
+          artifactV2={{
+            enabled: true,
+            appDomain: 'app.catsco.fun',
+            apps: [],
+            onOpen: vi.fn(),
+          }}
+        />,
+      );
+    });
+
+    const authCards = [...container.querySelectorAll('.v3-artifact-v2-auth-card')];
+    expect(authCards).toHaveLength(1);
+    expect(authCards[0].textContent).toContain('Artifact 平台设备授权');
+    expect(authCards[0].textContent).toContain('核对码 XNX2-RC8Q');
+
+    const actionLink = authCards[0].querySelector('a.v3-artifact-action');
+    expect(actionLink).toBeTruthy();
+    expect(actionLink.textContent.trim()).toBe('前往授权');
+    expect(actionLink.getAttribute('href')).toBe('https://artifacts.catsco.cc:18443/cli-auth?code=XNX2-RC8Q');
+    expect(actionLink.getAttribute('target')).toBe('_blank');
+    expect(actionLink.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('aligns artifacts.catsco.cc / .cn auth card URLs to the current browser host domain', () => {
+    const cnLinks = findArtifactV2AuthLinksInText(
+      '请批准：https://artifacts.catsco.cc:18443/cli-auth?code=7E74-LR7D',
+      { currentHostname: 'app.catsco.cn' },
+    );
+    expect(cnLinks).toEqual([
+      {
+        code: '7E74-LR7D',
+        hostname: 'artifacts.catsco.cn',
+        url: 'https://artifacts.catsco.cn:18443/cli-auth?code=7E74-LR7D',
+      },
+    ]);
+
+    const ccLinks = findArtifactV2AuthLinksInText(
+      '请批准：[确认](https://artifacts.catsco.cn:18443/cli-auth?code=ABCD-1234)',
+      { currentHostname: 'app.catsco.cc' },
+    );
+    expect(ccLinks).toEqual([
+      {
+        code: 'ABCD-1234',
+        hostname: 'artifacts.catsco.cc',
+        url: 'https://artifacts.catsco.cc:18443/cli-auth?code=ABCD-1234',
+      },
+    ]);
+
+    // Rejects untrusted host or missing code.
+    expect(findArtifactV2AuthLinksInText('https://evil.example/cli-auth?code=ABCD-1234')).toEqual([]);
+    expect(findArtifactV2AuthLinksInText('https://artifacts.catsco.cc:18443/cli-auth')).toEqual([]);
   });
 });

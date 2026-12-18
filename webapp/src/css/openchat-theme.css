@@ -9333,6 +9333,7 @@ button.catsco-download-action:disabled {
   color: inherit;
   cursor: pointer;
   text-align: left;
+  text-decoration: none;
 }
 .v3-artifact-main:hover .v3-attachment-name,
 .v3-artifact-main:focus-visible .v3-attachment-name {

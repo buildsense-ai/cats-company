@@ -137,3 +137,80 @@ export function buildArtifactV2HandoffURL(targetURL) {
   if (!trimmed) return '';
   return `/auth/artifact-handoff?redirect=${encodeURIComponent(trimmed)}`;
 }
+
+const CLI_AUTH_ALLOWED_HOSTS = new Set([
+  'artifacts.catsco.cc',
+  'artifacts.catsco.cn',
+  'localhost',
+  '127.0.0.1',
+]);
+
+const CLI_AUTH_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{2,31}$/;
+
+function alignControlPlaneHostname(hostname, currentHostname) {
+  const lower = String(hostname || '').trim().toLowerCase();
+  const current = String(currentHostname || '').trim().toLowerCase();
+  if (!current) return lower;
+  if (lower === 'artifacts.catsco.cc' && (current === 'catsco.cn' || current.endsWith('.catsco.cn'))) {
+    return 'artifacts.catsco.cn';
+  }
+  if (lower === 'artifacts.catsco.cn' && (current === 'catsco.cc' || current.endsWith('.catsco.cc'))) {
+    return 'artifacts.catsco.cc';
+  }
+  return lower;
+}
+
+export function parseArtifactV2AuthURL(rawURL, { currentHostname } = {}) {
+  const trimmed = String(rawURL ?? '').trim();
+  if (!trimmed) return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+  if (parsed.username || parsed.password) return null;
+
+  const rawHost = parsed.hostname.toLowerCase();
+  if (!CLI_AUTH_ALLOWED_HOSTS.has(rawHost)) return null;
+
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  if (pathname !== '/cli-auth') return null;
+
+  const code = String(parsed.searchParams.get('code') || '').trim();
+  if (!CLI_AUTH_CODE_PATTERN.test(code)) return null;
+
+  const resolvedHost = alignControlPlaneHostname(
+    rawHost,
+    currentHostname ?? (typeof window !== 'undefined' ? window.location?.hostname : ''),
+  );
+  parsed.hostname = resolvedHost;
+
+  return {
+    code,
+    hostname: resolvedHost,
+    url: parsed.toString(),
+  };
+}
+
+export function findArtifactV2AuthLinksInText(text, { currentHostname } = {}) {
+  const value = String(text || '');
+  if (!value) return [];
+
+  const seen = new Set();
+  const results = [];
+  for (const match of value.matchAll(/https?:\/\//gi)) {
+    const previousCharacter = match.index > 0 ? value[match.index - 1] : '';
+    if (/[A-Za-z0-9]/.test(previousCharacter)) continue;
+    if (previousCharacter === '_' && match.index > 1 && /[A-Za-z0-9]/.test(value[match.index - 2])) continue;
+    const raw = trimURLToken(scanURLToken(value, match.index));
+    const parsed = parseArtifactV2AuthURL(raw, { currentHostname });
+    if (!parsed) continue;
+    const dedupKey = `${parsed.hostname}|${parsed.code.toUpperCase()}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    results.push(parsed);
+  }
+  return results;
+}
