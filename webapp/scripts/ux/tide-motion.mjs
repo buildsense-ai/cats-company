@@ -1,12 +1,11 @@
 // Run after npm run build. Only the local fixture is used, with external requests blocked.
 import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
 import { openBrowser } from './browser.mjs';
 
-const lab = await openBrowser();
-try {
-  const { page, errors, btn } = await lab.prepare({ theme:'tide', tasks:520 });
+export async function checkTideMotion({page, errors, btn, site}) {
   page.setDefaultTimeout(4000);
-  await page.goto(lab.site);
+  await page.goto(site);
   const first = selector => page.locator(selector).first();
   const greeting = first('.tide-greeting h1 button');
   const original = await greeting.innerText();
@@ -84,6 +83,14 @@ try {
   await btn('查看全部内容').click();
   assert.deepEqual(errors, []);
   console.log('Tide motion and navigation checks passed');
-} finally {
-  await lab.close();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const lab = await openBrowser();
+  try {
+    const session = await lab.prepare({theme:'tide', tasks:520});
+    await checkTideMotion({...session, site:lab.site});
+  } finally {
+    await lab.close();
+  }
 }

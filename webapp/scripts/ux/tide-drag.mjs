@@ -1,12 +1,11 @@
 // After npm run build, run node scripts/ux/tide-drag.mjs against the local fixture.
 import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
 import { openBrowser } from './browser.mjs';
 
-const lab = await openBrowser();
-try {
-  const { page, errors } = await lab.prepare({ theme: 'tide', tasks: 520 });
+export async function checkTideDrag({page, errors, site}) {
   page.setDefaultTimeout(5000);
-  await page.goto(lab.site);
+  await page.goto(site);
   const first = page.locator('.cc-history-item').first();
   const bin = page.locator('.tide-recent > button');
   const topic = await first.getAttribute('data-history-topic');
@@ -36,6 +35,14 @@ try {
   await original.click();
   await page.locator('.v3-message').first().waitFor();
   assert.deepEqual(errors, []);
-} finally {
-  await lab.close();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const lab = await openBrowser();
+  try {
+    const session = await lab.prepare({theme:'tide', tasks:520});
+    await checkTideDrag({...session, site:lab.site});
+  } finally {
+    await lab.close();
+  }
 }
