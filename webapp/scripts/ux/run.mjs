@@ -6,6 +6,8 @@ import {openBrowser} from './browser.mjs';
 import {measureRound} from './timing.mjs';
 import {compare} from './budget.mjs';
 import {checkStability} from './stability.mjs';
+import {checkTideDrag} from './tide-drag.mjs';
+import {checkTideMotion} from './tide-motion.mjs';
 import {checkJourney} from './journey.mjs';
 
 const {values} = parseArgs({options:{
@@ -64,6 +66,14 @@ async function benchmark(key, dir) {
         try {
           report.stability[theme] = await withPage(lab, {...settings, theme, tasks:520, delay:75}, theme,
             session => checkStability({...session, outputDir:shots, theme}));
+        } catch (error) {
+          report.errors.push(error.message);
+        }
+      }
+      for (const [label, check] of [['tide-drag', checkTideDrag], ['tide-motion', checkTideMotion]]) {
+        console.log('UX', label);
+        try {
+          await withPage(lab, {theme:'tide', tasks:520}, label, check);
         } catch (error) {
           report.errors.push(error.message);
         }

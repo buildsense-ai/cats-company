@@ -1,3 +1,4 @@
+import { readPicture } from '../utils/tide-picture';
 import React, { useState } from 'react';
 import { siteURL } from '../utils/tide-journal';
 import './tide-journal.css';
@@ -20,25 +21,6 @@ const slots = [
   ['rail','侧栏头像',true], ['portrait','主页头像',true], ['assistant','助手图标',true],
   ['cover','主页封面'], ['identity','身份卡'], ['pass','会员卡'], ['invite','邀请函邮票',true],
 ];
-
-async function readPicture(file, square) {
-  if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 12*1024*1024)
-    throw new Error('请选择 12 MB 以内的 JPG、PNG 或 WebP 图片。');
-  const bitmap = await createImageBitmap(file);
-  try {
-    const canvas = document.createElement('canvas');
-    const scale = Math.min(1,(square ? 420 : 1440)/Math.max(bitmap.width,bitmap.height));
-    canvas.width = Math.max(1,Math.round(bitmap.width*scale));
-    canvas.height = Math.max(1,Math.round(bitmap.height*scale));
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
-    for (const quality of [.86,.7,.5]) {
-      const src = canvas.toDataURL('image/webp',quality);
-      if (src.length < (square ? 140000 : 440000)) return src;
-    }
-    throw new Error('图片细节过多，请选择尺寸更小的图片。');
-  } finally { bitmap.close(); }
-}
 
 export function pictureStyle(page, slot) {
   const src = page?.images?.[slot];

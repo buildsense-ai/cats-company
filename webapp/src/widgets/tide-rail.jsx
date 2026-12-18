@@ -3,8 +3,8 @@ import { Box, Cat, PanelLeft, Plus, Sparkles } from 'lucide-react';
 
 export default function TideRail({ view, create, library, vault }) {
   const actions = [
-    ['新建任务', Plus, create, 'chats'],
     ['造物库', Sparkles, () => library('apps'), 'apps'],
+    ['新建任务', Plus, create, 'chats'],
     ['个人仓库', Box, vault, 'personal-home'],
   ];
   return (

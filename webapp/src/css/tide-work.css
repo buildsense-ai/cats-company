@@ -1,0 +1,149 @@
+/* Shared paper, glass and ink for the Qingjian workspace. */
+html[data-theme=tide] {
+  --qw-ink:var(--q-ink,var(--cc-accent));
+  --qw-paper:color-mix(in srgb,var(--cc-panel) 89%,var(--q-wash,var(--sky)));
+  --qw-tint:color-mix(in srgb,var(--qw-ink) 9%,var(--cc-panel));
+  --qw-line:color-mix(in srgb,var(--cc-text) 12%,transparent);
+  --qw-glass:color-mix(in srgb,var(--cc-panel) 86%,transparent);
+  --qw-shadow:0 3px 6px #15293804,0 12px 34px #1529380a;
+  --qw-radius:16px;
+  --qw-ease:cubic-bezier(.22,.76,.32,1);
+}
+html[data-theme=tide] .v3-chat-column .v3-local-assistant-bar:has(.qw-open) {
+  padding-inline: min(24%,128px);
+  background:color-mix(in srgb,var(--qw-paper) 74%,transparent);
+  border-bottom:1px solid var(--qw-line);
+}
+html[data-theme=tide] :is(.qw-open,.qw-drawer button) {
+  border:0;background:transparent;display:inline-flex;align-items:center;justify-content:center;
+  color:var(--cc-text-secondary);cursor:pointer;font:inherit;border-radius:10px;padding:8px;
+}
+html[data-theme=tide] .v3-local-assistant-bar .qw-open {
+  position:absolute;z-index:3;right:56px;top:50%;transform:translateY(-50%);font-size:13px;
+  gap:6px;padding:7px 11px;color:var(--qw-ink);background:var(--qw-tint);border-radius:18px;
+}
+html[data-theme=tide] :is(.qw-open,.qw-drawer button):focus-visible {outline:2px solid var(--qw-ink);outline-offset:2px}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text :is(p,li) {line-height:1.84;overflow-wrap:anywhere}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text :is(h1,h2,h3,h4) {
+  line-height:1.5;letter-spacing:.012em;font-weight:600;margin:1.45em 0 .55em;
+}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text :is(h1,h2,h3,h4):first-child {margin-top:0}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text blockquote {
+  margin:1em 0;padding:10px 16px;background:var(--qw-paper);
+  border-inline-start:3px solid var(--qw-ink);border-radius:0 12px 12px 0;color:var(--cc-text-secondary);
+}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text :not(pre)>code {
+  color:var(--qw-ink);background:var(--qw-tint);border-radius:5px;padding:.14em .32em;
+}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text :is(td,th) {border-color:var(--qw-line);padding:9px 14px}
+html[data-theme=tide] .v3-message.is-agent .v3-message-text th {color:var(--qw-ink);background:var(--qw-tint)}
+html[data-theme=tide] .v3-message.is-self .v3-message-bubble {box-shadow:0 2px 8px #10223504}
+html[data-theme=tide] .v3-message-workspace .v3-chat-column .v3-composer-box {
+  background:var(--qw-glass);box-shadow:var(--qw-shadow);backdrop-filter:blur(18px);
+}
+html[data-theme=tide] .v3-message .v3-working-process .v3-working-toggle {
+  display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:7px 11px;
+  background:var(--qw-tint);color:var(--qw-ink);letter-spacing:0;font-size:13px;
+  font-weight:500;border-radius:12px;max-width:100%;line-height:1.5;
+}
+html[data-theme=tide] .v3-message .v3-working-toggle[aria-expanded=true] {box-shadow:inset 0 0 0 1px var(--qw-line)}
+html[data-theme=tide] .v3-working-toggle .v3-working-summary {font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+html[data-theme=tide] .v3-working-process:is([data-execution-state=failed],[data-execution-state=interrupted]) .v3-working-label,
+html[data-theme=tide] .qw-failed {color:var(--cc-danger)}
+html[data-theme=tide] .v3-message .qw-fold .v3-working-steps {
+  border-inline-start:1px solid var(--qw-line);margin:6px 0 8px 15px;padding:2px 6px 2px 13px;
+}
+html[data-theme=tide] .qw-fold .v3-wpi-tool-header {padding-block:6px;gap:8px;min-width:0}
+html[data-theme=tide] .qw-fold .v3-wpi-tool-header .v3-wpi-icon {
+  box-sizing:content-box;padding:5px;border-radius:8px;background:var(--qw-tint);color:var(--qw-ink);flex:none;
+}
+html[data-theme=tide] .qw-fold [data-tool-state=error] .v3-wpi-icon {color:var(--cc-danger);background:color-mix(in srgb,currentColor 10%,transparent)}
+html[data-theme=tide] .qw-fold .v3-wpi-tool-name {font-weight:500;color:var(--cc-text)}
+html[data-theme=tide] .qw-fold .v3-wpi-tool-desc {color:var(--cc-text-secondary);min-width:0}
+html[data-theme=tide] .v3-message.is-agent .v3-attachment-card {
+  background:linear-gradient(118deg,var(--cc-panel),var(--qw-paper));border:1px solid var(--qw-line);
+  border-radius:var(--qw-radius);box-shadow:var(--qw-shadow);max-width:100%;
+}
+html[data-theme=tide] .v3-message .v3-attachment-card .v3-attachment-icon {color:var(--qw-ink);background:var(--qw-tint)}
+html[data-theme=tide] .v3-message .v3-attachment-info {min-width:0}
+html[data-theme=tide] .v3-message .v3-attachment-name {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html[data-theme=tide] .qw-drawer {
+  position:fixed;inset:0 0 0 auto;margin:auto 12px auto auto;padding:0;
+  width:min(400px,calc(100vw - 24px));height:calc(100dvh - 24px);max-height:none;
+  box-sizing:border-box;border:1px solid var(--qw-line);border-radius:24px;
+  color:var(--cc-text);background:linear-gradient(155deg,var(--qw-paper),var(--cc-panel) 52%);
+  box-shadow:0 24px 72px #12233429;overflow:hidden;font-size:14px;
+}
+html[data-theme=tide] .qw-drawer::backdrop {background:#10253738;backdrop-filter:blur(3px)}
+html[data-theme=tide] .qw-drawer section {height:100%;display:flex;flex-direction:column;padding:24px;box-sizing:border-box;gap:15px}
+html[data-theme=tide] .qw-drawer :is(header,label,nav,article) {display:flex;align-items:center;gap:8px}
+html[data-theme=tide] .qw-drawer h2 {margin:0;font:500 25px/1.5 Georgia,"Songti SC",serif}
+html[data-theme=tide] .qw-drawer header span {font-size:12px;color:var(--qw-ink);padding:2px 8px;border-radius:18px;background:var(--qw-tint)}
+html[data-theme=tide] .qw-drawer header button {margin-left:auto}
+html[data-theme=tide] .qw-drawer p {margin:-8px 0 4px;color:var(--cc-text-secondary);font-size:12px;line-height:1.6}
+html[data-theme=tide] .qw-drawer label {
+  padding:0 12px;border-radius:13px;background:var(--cc-panel);color:var(--cc-text-secondary);
+  border:1px solid var(--qw-line);flex:none;
+}
+html[data-theme=tide] .qw-drawer label:focus-within {border-color:var(--qw-ink)}
+html[data-theme=tide] .qw-drawer label input[type=search] {
+  min-width:0;flex:1;color:var(--cc-text);background:transparent;padding:11px 0;
+  border:0;outline:0;box-shadow:none;font:inherit;
+}
+html[data-theme=tide] .qw-drawer nav {flex-wrap:wrap;gap:3px;font-size:13px}
+html[data-theme=tide] .qw-drawer button:is(:hover,[aria-pressed=true]) {background:var(--qw-tint);color:var(--qw-ink)}
+html[data-theme=tide] .qw-list {overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+html[data-theme=tide] .qw-list article {border-top:1px solid var(--qw-line);padding:8px 0}
+html[data-theme=tide] .qw-list article button:first-child {flex:1;min-width:0;gap:12px;justify-content:flex-start;text-align:left}
+html[data-theme=tide] .qw-list article span {min-width:0}
+html[data-theme=tide] .qw-list article b {display:block;overflow-wrap:anywhere;font-weight:500}
+html[data-theme=tide] .qw-list article small {display:block;margin-top:6px;color:var(--cc-text-secondary);font-size:12px}
+html[data-theme=tide] .qw-list i {
+  flex:none;display:grid;place-items:center;width:40px;height:46px;background:var(--qw-tint);
+  color:var(--qw-ink);border-radius:7px 13px 7px 7px;box-shadow:inset 0 0 0 1px var(--qw-line);
+}
+html[data-theme=tide] .qw-list [data-kind=媒体] {color:color-mix(in srgb,#ab7035 65%,var(--cc-text))}
+html[data-theme=tide] .qw-list [data-kind=造物] {color:color-mix(in srgb,#597eb2 65%,var(--cc-text))}
+html[data-theme=tide] .qw-empty {display:grid;justify-items:center;gap:14px;color:var(--cc-text-secondary);padding:12vh 0}
+@media(max-width:820px) {
+  html[data-theme=tide] .qw-open span {display:none}
+  html[data-theme=tide] .v3-local-assistant-bar:has(.qw-open) .q-summarize {z-index:3;right:12px}
+  html[data-theme=tide] .v3-local-assistant-bar .qw-open {right:56px;padding:8px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  html[data-theme=tide] .qw-drawer[open] {animation:qw-slide .3s var(--qw-ease)}
+  html[data-theme=tide] .qw-list {animation:q-page-turn .2s var(--qw-ease)}
+  html[data-theme=tide] .qw-fold [data-tool-state=active] .v3-wpi-icon {animation:q-breathe 2s ease-in-out infinite}
+  html[data-theme=tide] :is(.qw-drawer button,.qw-open,.v3-working-toggle,.v3-attachment-card) {
+    transition:background-color .18s,color .18s,box-shadow .2s var(--qw-ease);
+  }
+}
+@keyframes qw-slide {from{opacity:.3;translate:36px 0}to{opacity:1;translate:0}}
+
+html[data-theme=tide] .qw-list article a {display:grid;place-items:center;padding:8px;border-radius:10px;color:var(--cc-text-secondary)}
+html[data-theme=tide] .qw-list article a:hover {background:var(--qw-tint);color:var(--qw-ink)}
+html[data-theme=tide] .qw-signal {display:inline-grid;place-items:center;font-weight:700;min-width:13px}
+html[data-theme=tide] .v3-working-toggle:has(.qw-failed) .qw-signal,
+html[data-theme=tide] [data-execution-state=failed] .qw-signal {color:var(--cc-danger)}
+html[data-theme=tide] .v3-message .qw-fold .v3-working-details-inline {border-top:none}
+html[data-theme=tide] .qw-fold .v3-wpi-tool-step[data-tool-state] {position:relative}
+html[data-theme=tide] .qw-fold .v3-wpi-tool-step[data-tool-state]::before {
+  content:'';position:absolute;left:-17px;top:15px;width:7px;height:7px;border-radius:50%;
+  background:var(--qw-ink);box-shadow:0 0 0 3px var(--cc-main-bg);
+}
+html[data-theme=tide] .qw-fold .v3-wpi-tool-step[data-tool-state=error]::before {background:var(--cc-danger)}
+html[data-theme=tide] .qw-fold .v3-wpi-tool-step[data-tool-state=active]::before {box-shadow:0 0 0 4px var(--qw-tint)}
+html[data-theme=tide] .v3-message.is-agent .v3-attachment-card.v3-artifact-card {padding:9px 12px;min-height:60px}
+html[data-theme=tide] .v3-message .v3-attachment-card .v3-artifact-action:disabled {display:none}
+html[data-theme=tide] .v3-message .v3-attachment-card .v3-artifact-action {border-radius:9px;color:var(--qw-ink)}
+html[data-theme=tide] .v3-message .v3-attachment-card .v3-artifact-action:hover {background:var(--qw-tint)}
+@media (max-width:600px) {
+  html[data-theme=tide] .v3-message.is-agent .v3-attachment-card.v3-artifact-card {padding:6px}
+  html[data-theme=tide] .qw-drawer section {padding:18px}
+  html[data-theme=tide] .qw-list article {gap:2px}
+}
+
+@media(prefers-reduced-motion:no-preference) {
+  html[data-theme=tide] .v3-message.is-agent .cc-reply-new-text {animation:qw-arrive .18s ease-out backwards}
+}
+@keyframes qw-arrive {from{opacity:.15}to{opacity:1}}

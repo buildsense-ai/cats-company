@@ -31,7 +31,7 @@ function browserPath() {
   return executable;
 }
 
-async function serve(buildDir) {
+export async function serve(buildDir, demoPort = 0) {
   const root = await realpath(buildDir);
   if (!existsSync(path.join(root, 'index.html'))) throw new Error('No index.html in ' + root);
   const server = createServer(async (req, res) => {
@@ -46,14 +46,21 @@ async function serve(buildDir) {
       const relative = path.relative(root, file);
       if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return res.writeHead(403).end();
       const body = await readFile(file);
-      res.writeHead(200, {'Content-Type':types[path.extname(file).slice(1)] || 'application/octet-stream'});
+      res.setHeader('Content-Type',types[path.extname(file).slice(1)] || 'application/octet-stream');
+      if (demoPort && relative === 'index.html') {
+        const setup = 'localStorage.setItem("catsco_tide_scene","night");(' + installFixture.toString() +
+          ')({site:location.origin,theme:"tide",tasks:18,delay:40});';
+        res.setHeader('Cache-Control','no-store');
+        res.setHeader('Content-Security-Policy',"connect-src 'self' blob: data:; worker-src blob:; frame-src 'none'");
+        return res.end(body.toString().replace('<head>',()=>'<head><script>'+setup+'</script>'));
+      }
       res.end(body);
     } catch (error) {
       if (error instanceof URIError) return res.writeHead(400).end();
       res.writeHead(['ENOENT', 'EISDIR', 'ENOTDIR'].includes(error.code) ? 404 : 500).end();
     }
   });
-  server.listen(0, '127.0.0.1');
+  server.listen(demoPort, '127.0.0.1');
   await once(server, 'listening');
   return server;
 }

@@ -1,0 +1,68 @@
+html[data-theme=tide] .tide-review {
+  --paper:#fffdf8; --ink:#3b352e; --muted:#786e63; --accent:#875a29; --fill:#f8edda;
+  --wash:#fcf1d9; --primary:#75502e; --contrast:#fffaf1;
+  --rule:color-mix(in srgb,var(--ink) 10%,transparent);
+  background:radial-gradient(ellipse 78% 160px at 0 0,var(--wash),transparent),var(--paper);
+  color:var(--ink); color-scheme:light; width:min(550px,94vw);max-height:90dvh;
+  border:1px solid var(--rule); padding:0; box-sizing:border-box; border-radius:26px;
+  box-shadow:0 26px 85px #111a2730,0 3px 15px #111a2714; margin:auto; overflow:hidden;
+  font:inherit;
+}
+html[data-theme=tide][data-tide=night] .tide-review {
+  --paper:#132638; --ink:#e2eff6; --muted:#a4baca; --accent:#a5dcee; --fill:#213e52;
+  --wash:#25455f; --primary:#b0daea; --contrast:#112c40; color-scheme:dark;
+}
+.tide-review[open] {display:flex;flex-direction:column}
+.tide-review::backdrop {background:#0b17234f;backdrop-filter:blur(5px)}
+.tide-review :is(header,footer,.tr-bar,label,.tr-destination,button) {display:flex;align-items:center}
+.tide-review button,.tide-review select {
+  font:inherit;font-size:13px;color:inherit;cursor:pointer;background:transparent;border:none;
+  border-radius:12px;transition:background-color .18s,color .18s,transform .18s;
+}
+.tide-review button {justify-content:center;padding:8px 12px;gap:6px}
+.tide-review button:hover:enabled {background:var(--rule)}
+.tide-review button:active:enabled {transform:scale(.96)}
+.tide-review :is(button,select):focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.tide-review :disabled {opacity:.52;cursor:default}
+.tide-review header {padding:22px 24px 18px;gap:16px}
+.tide-review .tr-art {width:58px;flex:none;color:var(--accent);filter:drop-shadow(0 4px 5px #47331212)}
+.tide-review h3 {margin:0;font-size:21px;letter-spacing:.03em;font-weight:600}
+.tide-review p {font-size:13px;line-height:1.55;color:var(--muted);margin:5px 0 0}
+.tide-review header button {margin-left:auto;align-self:flex-start;padding:8px;color:var(--muted)}
+.tide-review .tr-bar {gap:4px;margin:0 24px;padding-bottom:12px;border-bottom:1px solid var(--rule);color:var(--muted)}
+.tide-review .tr-bar b {font-weight:500;font-size:12px;font-variant-numeric:tabular-nums}
+.tide-review .tr-bar button[aria-pressed=true] {background:var(--fill);color:var(--accent);font-weight:600}
+.tide-review .tr-bar button:last-child {margin-left:auto;font-size:12px}
+.tide-review .tr-list {min-height:0;max-height:min(48dvh,424px);overflow:auto;overscroll-behavior:contain;padding:8px 16px;scrollbar-width:thin;scrollbar-color:var(--rule) transparent}
+.tide-review label {min-height:52px;padding:0 12px;gap:12px;border-radius:14px;font-size:14px;transition:background-color .2s}
+.tide-review label:is(:hover,:focus-within) {background:color-mix(in srgb,var(--fill) 55%,transparent)}
+.tide-review label>svg {flex:none;color:var(--muted);opacity:.65}
+.tide-review label.has-target>svg {color:var(--accent);opacity:1}
+.tide-review label span {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tide-review .tr-destination {position:relative;color:var(--muted);width:35%;max-width:164px}
+.tide-review .tr-destination svg {position:absolute;pointer-events:none;left:10px}
+.tide-review .tr-destination svg:last-child {left:auto;right:10px}
+.tide-review select {appearance:none;width:100%;padding:9px 30px 9px 32px;text-overflow:ellipsis}
+.tide-review select:hover {background:var(--rule)}
+.tide-review option {background:var(--paper);color:var(--ink)}
+.tide-review .has-target .tr-destination {border-radius:12px;background:var(--fill);color:var(--accent)}
+.tide-review footer {gap:10px;padding:17px 24px;justify-content:flex-end;border-top:1px solid var(--rule)}
+.tide-review footer small {font-size:12px;color:var(--muted);margin-right:auto}
+.tide-review footer button {white-space:nowrap}
+.tide-review footer button:last-child {background:var(--primary);color:var(--contrast);padding:12px 20px;border-radius:24px;font-weight:600}
+.tide-review footer button:last-child:hover:enabled {background:color-mix(in srgb,var(--primary),var(--ink) 14%)}
+@media(max-width:520px){
+  .tide-review header,.tide-review footer {padding:16px;gap:8px}
+  .tide-review .tr-bar {margin:0 12px}
+  .tide-review .tr-list {padding:5px}
+  .tide-review label {gap:7px;padding:0 8px}
+  .tide-review .tr-destination {width:44%}
+  .tide-review .tr-art {width:44px}
+  .tide-review .tr-bar button {padding:7px}
+  .tide-review footer button:last-child {padding:11px 14px}
+}
+@media(prefers-reduced-motion:no-preference){
+  .tide-review[open] {animation:tr-arrive .24s ease-out}
+  .tide-review label.has-target>svg {animation:tr-arrive .2s ease-out}
+}
+@keyframes tr-arrive {from {opacity:0;transform:translateY(5px) scale(.98)}}

@@ -1803,9 +1803,26 @@ describe('ChatListView sidebar sections', () => {
       Simulate.click(container.querySelector('.tide-organize'));
       await vi.dynamicImportSettled();
     });
-    expect(window.confirm).toHaveBeenCalled();
+    const review = document.querySelector('.tide-review');
+    expect(review.querySelectorAll('select')).toHaveLength(2);
+    expect(api.assignProjectTopic).not.toHaveBeenCalled();
+    await act(async () => Simulate.click(review.querySelector('footer button:last-child')));
     expect(api.assignProjectTopic).toHaveBeenCalledTimes(1);
     expect(api.assignProjectTopic).toHaveBeenCalledWith(12, 'p2p_7_42');
+  });
+
+  it('removes an agent task from both history sources and restores it from the Tide bin', async () => {
+    api.getGroups.mockResolvedValue({groups:[{id:77,name:'Draft',is_agent_task:true}]});
+    api.getConversations.mockResolvedValue({conversations:[]});
+    await mount({tide:true});
+    const dataTransfer = { setData:vi.fn() };
+    const row = () => container.querySelector('[data-history-topic="grp_77"]');
+    await act(async () => Simulate.dragStart(row(), {dataTransfer}));
+    await act(async () => Simulate.drop(container.querySelector('.tide-recent'), {dataTransfer}));
+    expect(row()).toBeNull();
+    await act(async () => Simulate.click(container.querySelector('.tide-recent > button')));
+    await act(async () => Simulate.click(container.querySelector('.tide-recent div button')));
+    expect(row()).toBeTruthy();
   });
 
   it('moves a Tide task into a project and back without duplicating it', async () => {
@@ -1833,6 +1850,11 @@ describe('ChatListView sidebar sections', () => {
     await move('.cc-conversation-section');
     expect(api.removeProjectTopic).toHaveBeenCalledWith('p2p_7_42');
     expect(container.querySelector('.cc-project-task-item')).toBeNull();
+    expect(container.querySelectorAll('.cc-history-item')).toHaveLength(1);
+    await move('.tide-recent');
+    expect(container.querySelectorAll('.cc-history-item')).toHaveLength(0);
+    await act(async () => Simulate.click(container.querySelector('.tide-recent > button')));
+    await act(async () => Simulate.click(container.querySelector('.tide-recent div button')));
     expect(container.querySelectorAll('.cc-history-item')).toHaveLength(1);
   });
 

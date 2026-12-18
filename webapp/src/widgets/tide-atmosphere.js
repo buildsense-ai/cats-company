@@ -1,3 +1,5 @@
+import {deepSky} from './tide-deep-sky';
+import { skyGuide } from './tide-sky-guide';
 import './tide-atmosphere.css';
 export function mountSky(app, host, box, scene, {
   paused,
@@ -318,7 +320,8 @@ export function mountSky(app, host, box, scene, {
     return [-k * Math.sin(h), Math.sin(d) * Math.cos(l) - k * Math.cos(h) * Math.sin(l), Math.sin(d) * Math.sin(l) + k * Math.cos(h) * Math.cos(l)];
   }
   const points = catalogue.map(s => [...horizon(s), s[2], s[3]]).filter(v => v[2] > 0);
-  const figures = atlas.map(([id, n, ls]) => [id, n, ls.map(l => l.map(horizon))]);
+  const simplified = {寶:'宝',鷹:'鹰',壇:'坛',獵:'猎',馬:'马',鯨:'鲸',圓:'圆',規:'规',鴿:'鸽',髮:'发',烏:'乌',鴉:'鸦',鵝:'鹅',劍:'剑',魚:'鱼',龍:'龙',爐:'炉',雙:'双',鶴:'鹤',時:'时',鐘:'钟',長:'长',蠍:'蝎',獅:'狮',貓:'猫',顯:'显',鏡:'镜',蒼:'苍',蠅:'蝇',極:'极',戶:'户',飛:'飞',鳳:'凤',繪:'绘',羅:'罗',盤:'盘',網:'网',儀:'仪',遠:'远',鵑:'鹃',處:'处'};
+  const figures = atlas.map(([id,n,ls]) => [id, [...n].map(c=>simplified[c] || c).join(''), ls.map(l=>l.map(horizon))]);
   function starsUI() {
     return '<div class="celestial"><canvas class="sphere" tabindex="0" aria-label="星空，拖动或用方向键转向，滚轮缩放"></canvas><div class="observatory"><small>北纬 31°　·　模拟星空</small><button id="bearing" title="重置方向与仰角"></button></div><div class="skypanel"><button id="paths">星座线</button><button id="expandSky">观星</button></div><div class="skyhint">拖动转向　·　点选星座　·　滚轮或双指缩放</div></div>';
   }
@@ -382,6 +385,54 @@ export function mountSky(app, host, box, scene, {
       reset = null;
     const clamp = (v, a, b) => Math.max(a, Math.min(v, b)),
       smooth = n => n * n * (3 - 2 * n);
+    let fast = false, refine;
+    function movingView() {
+      if (!fullSky) return;
+      if (!fast) { fast = true; adjustResolution(); }
+      clearTimeout(refine);
+      refine = setTimeout(() => { fast = false; adjustResolution(); invalidate(); }, 150);
+    }
+    function choose(id) {
+      selected = id;
+      hover = '';
+      guide.show(fullSky ? id : '');
+      highlight();
+    }
+    function fly({az:to,alt:elevation}, scale=2.6) {
+      vx = vy = 0;
+      reset = {az,alt,z:zoom,dx:(to-az+540)%360-180,elevation,scale,t:performance.now()};
+      queue();
+    }
+    const deep = deepSky(horizon);
+    // Keep the focal point in the unobstructed sky above the mobile note.
+    let noteOpen = false, centerY = 0, framing = null;
+    function reframe(open) {
+      noteOpen = open;
+      const portraitNote = open && w <= 840 && (h > 540 || w < 560);
+      const to = portraitNote ? Math.max(h*.24, (h-326)/2) : h*.48;
+      if (to === framing?.to) return;
+      if (!fullSky || reduce.matches || Math.abs(centerY-to)<1) {
+        framing = null;
+        centerY = to;
+      } else framing = {from:centerY,to,t:performance.now()};
+      invalidate();
+    }
+    const guide = skyGuide(root, figures, catalogue, horizon, fly, choose, deep, reframe);
+    function scaleBy(factor, x=w*.5, y=centerY) {
+      reset = null;
+      vx = vy = 0;
+      const next = clamp(zoom*factor,.8,fullSky ? 14 : 3.8);
+      if (fullSky) {
+        const delta = a => (Math.atan(a/f)-Math.atan(a*zoom/(f*next)))/deg;
+        az += delta(x-w*.5)/Math.max(.22,Math.cos(alt*deg));
+        alt -= delta(y-centerY);
+      }
+      zoom = next;
+      movingView();
+      invalidate();
+    }
+    guide.plus.onclick = () => scaleBy(1.5);
+    guide.minus.onclick = () => scaleBy(1/1.5);
     function invalidate() {
       dirty = true;
       queue();
@@ -396,11 +447,19 @@ export function mountSky(app, host, box, scene, {
       if (!a || !b || a === w && b === h) return;
       w = a;
       h = b;
-      d = Math.min(1.6, devicePixelRatio, 2400 / Math.max(w, h));
+      centerY = h*.48;
+      framing = null;
+      reframe(noteOpen);
+      adjustResolution();
+    }
+    function adjustResolution() {
+      d = fast ? Math.min(1, 960/Math.max(w,h)) : Math.min(1.6, devicePixelRatio, 2400 / Math.max(w, h));
       for (let c of [sky, map, fx]) {
         c.canvas.width = Math.round(w * d);
         c.canvas.height = Math.round(h * d);
         c.setTransform(d, 0, 0, d, 0, 0);
+        // Resolving a canvas font can force layout. Set it once per backing-store resize.
+        c.font = '12px sans-serif';
       }
       invalidate();
     }
@@ -443,25 +502,41 @@ export function mountSky(app, host, box, scene, {
       let l = Math.hypot(...a);
       return [a.map(n => n / l), rnd() * .77 + .38, rnd() * .36 + .12];
     });
+    const grain = Array.from({length:26000},()=>[
+      horizonVector(360*rnd(),Math.asin(rnd())/deg), .5+rnd(), .1+.36*rnd()
+    ]);
     function landscape(y0) {
       let size = Math.min(4 * h, f),
         g = sky.createLinearGradient(0, y0 - size * 1.55, 0, y0);
       for (let [n, c] of [[0, '#020916'], [.45, '#051326'], [.78, '#0c2943'], [.93, '#18516a'], [.985, '#487b88'], [1, '#73959a']]) g.addColorStop(n, c);
       sky.fillStyle = g;
       sky.fillRect(0, 0, w, h);
+      // Fixed directions for decorative grain. Only resolve it when looking closely.
+      if (zoom > 2 && !fast) {
+        sky.fillStyle = '#c5dff6';
+        for (const [v,r,a] of grain) {
+          const point = project(v);
+          if (!point || point[0]<0 || point[0]>w || point[1]<0 || point[1]>h) continue;
+          sky.globalAlpha = a * clamp((zoom-2)*.2,0,1);
+          sky.fillRect(point[0],point[1],r,r);
+        }
+        sky.globalAlpha = 1;
+      }
       sky.save();
       sky.globalCompositeOperation = 'lighter';
-      for (let [v, r, k] of haze) {
+      for (let i = 0; i < haze.length; i += fast ? 5 : 1) {
+        const [v,r,k] = haze[i];
         let a = project(v);
         if (!a) continue;
-        let R = f * r;
+        let R = Math.min(f*r, .38*Math.max(w,h));
         if (a[0] < -R || a[0] > w + R || a[1] < -R || a[1] > h + R) continue;
-        sky.globalAlpha = k === 1 ? .024 : .015;
+        sky.globalAlpha = (fast ? 4 : 1) * (k === 1 ? .024 : .015);
         sky.drawImage(cloud, a[0] - R, a[1] - R, R * 2, R * 2);
       }
       sky.restore();
       sky.fillStyle = '#d9ecff';
-      for (let [v, r, k] of dust) {
+      for (let i = 0; i < dust.length; i += fast ? 6 : 1) {
+        const [v,r,k] = dust[i];
         let a = project(v);
         if (!a || a[0] < 0 || a[0] > w || a[1] < 0 || a[1] > h) continue;
         sky.globalAlpha = k * clamp(v[2] * 4, 0, 1);
@@ -477,7 +552,7 @@ export function mountSky(app, host, box, scene, {
       sky.fillRect(0, y0, w, h - y0);
       let seed = 701,
         noise = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 4294967296;
-      for (let j = 0; j < 1560; j++) {
+      for (let j = 0; j < (fast ? 320 : 1560); j++) {
         let x = noise() * w,
           z = noise() ** 2 * h * .52;
         sky.fillStyle = j % 2 ? '#9ad8f00c' : '#030e1928';
@@ -498,7 +573,6 @@ export function mountSky(app, host, box, scene, {
         }
       }
       sky.textAlign = 'center';
-      sky.font = '12px cn,sans-serif';
       sky.fillStyle = '#d7e8e9ac';
       dirs.forEach((dir, j) => {
         let a = project(horizonVector(j * 45, 0));
@@ -529,20 +603,18 @@ export function mountSky(app, host, box, scene, {
           depth = north * v + z * u;
         if (depth < (fullSky ? .09 : -.16) || z < 0) return null;
         let q = f / (fullSky ? depth : 1 + depth);
-        return [w * .5 + (x * k - y * s) * q, h * .48 - (z * v - north * u) * q];
+        return [w * .5 + (x * k - y * s) * q, centerY - (z * v - north * u) * q];
       };
-      sail.hidden = true;
+      let boat = null;
       if (fullSky) {
-        let water = h * .48 + Math.tan(E) * f;
+        let water = centerY + Math.tan(E) * f;
         landscape(water);
+        deep.paint(sky,project,w,h,f,zoom,fast);
         let p = project(horizonVector(150, 0)),
           size = clamp(f * .147, 57, 144),
           bottom = water + size * .67;
         if (p && p[0] > -size * .5 && p[0] < w + size * .5 && bottom < h + size * .72) {
-          sail.hidden = false;
-          sail.style.width = size + 'px';
-          sail.style.left = p[0] - size * .5 + 'px';
-          sail.style.top = bottom - size * .714 + 'px';
+          boat = [size,p[0]-size*.5,bottom-size*.714];
         }
       }
       for (let p of points) {
@@ -550,12 +622,12 @@ export function mountSky(app, host, box, scene, {
         if (!b || b[0] < -12 || b[0] > w + 12 || b[1] < -12 || b[1] > h + 12) continue;
         let m = p[3];
         if (!fullSky && m > 4.85) continue;
-        let r = Math.max(.43, 2.16 - m * .32) * (fullSky ? .95 : .83),
+        let r = Math.max(fullSky && zoom > 4 ? .78 : .43, 2.16 - m * .32) * (fullSky ? .95 + .22*Math.log2(Math.max(1,zoom)) : .83),
           col = p[4] > 1 ? '#ffdbad' : p[4] < .1 ? '#cae2ff' : '#fffbef';
         sky.globalAlpha = clamp(1.33 - m * .15, .3, 1) * clamp(p[2] * 6, .2, 1);
         sky.fillStyle = col;
         if (m < 3.7) stars.push([b, r, col, p[0] * 71 + p[1] * 29]);
-        if (m < 2) {
+        if (m < 2 || (fullSky && zoom > 4 && !fast)) {
           glow(sky, ...b, r * 5, col + '50');
           sky.fillStyle = col;
         }
@@ -567,7 +639,7 @@ export function mountSky(app, host, box, scene, {
       map.lineWidth = .92;
       map.lineCap = 'round';
       map.strokeStyle = '#b1d9f039';
-      let used = [];
+      const used = fullSky ? deep.reserved() : [];
       for (let [id, name, ls] of figures) {
         let seg = [],
           len = 0,
@@ -599,7 +671,7 @@ export function mountSky(app, host, box, scene, {
         if (!seg.length) continue;
         let x = n ? sumX / n : w / 2,
           y = n ? sumY / n + 18 : h / 2;
-        const label = (!fullSky || y < h * .48 + Math.tan(E) * f - 24) && n >= 4 && x > 35 && x < w - 35 && y > 86 && y < h - 90 && !used.some(p => Math.abs(x - p[0]) < 75 && Math.abs(y - p[1]) < 33);
+        const label = (!fullSky || y < centerY + Math.tan(E) * f - 24) && n >= 4 && x > 35 && x < w - 35 && y > 86 && y < h - 90 && !used.some(p => Math.abs(x - p[0]) < 75 && Math.abs(y - p[1]) < 33);
         shapes.push({
           id,
           name,
@@ -614,13 +686,34 @@ export function mountSky(app, host, box, scene, {
           if (label) {
             used.push([x, y]);
             map.textAlign = 'center';
-            map.font = '12px cn,sans-serif';
             map.fillStyle = '#d2e6f88a';
             map.fillText(name, x, y);
           }
         }
       }
-      bearing.textContent = dirs[Math.round(az / 45) % 8] + ' ' + Math.floor(az) + '° · 仰角 ' + Math.round(alt) + '°';
+      if (fullSky) {
+        guide.annotate(map, zoom, project, used, w, h);
+        if (zoom > 4 && !fast && linesOn) {
+          map.fillStyle = '#b3d4eb';
+          map.textAlign = 'left';
+          map.globalAlpha = Math.min(.85,(zoom-4)*.4);
+          for (const star of points) {
+            const b = project(star);
+            if (!b || b[0]<0 || b[0]>w-72 || b[1]<60 || b[1]>h-90) continue;
+            if (used.some(([x,y]) => Math.abs(x-b[0]-30)<64 && Math.abs(y-b[1]-17)<16)) continue;
+            used.push([b[0]+30,b[1]+17]);
+            map.fillText(star[3].toFixed(2)+' 等',b[0]+11,b[1]+17);
+          }
+          map.globalAlpha = 1;
+        }
+      }
+      if (sail.hidden !== !boat) sail.hidden = !boat;
+      if (boat) {
+        sail.style.width = boat[0]+'px';
+        sail.style.transform = 'translate3d('+boat[1]+'px,'+boat[2]+'px,0)';
+      }
+      const caption = dirs[Math.round(az / 45) % 8] + ' ' + Math.floor(az) + '° · 仰角 ' + Math.round(alt) + '°';
+      if (bearing.textContent !== caption) bearing.textContent = caption;
     }
     function draw(t) {
       anim = 0;
@@ -628,11 +721,11 @@ export function mountSky(app, host, box, scene, {
       let dt = clamp(t - prev, 0, 40);
       prev = t;
       if (reset) {
-        let k = clamp((t - reset.t) / 570, 0, 1),
+        let k = reduce.matches ? 1 : clamp((t - reset.t) / 570, 0, 1),
           m = smooth(k);
         az = reset.az + reset.dx * m;
-        alt = reset.alt + (30 - reset.alt) * m;
-        zoom = reset.z + (1 - reset.z) * m;
+        alt = reset.alt + (reset.elevation - reset.alt) * m;
+        zoom = reset.z + (reset.scale - reset.z) * m;
         dirty = true;
         if (k >= 1) reset = null;
       }
@@ -646,9 +739,16 @@ export function mountSky(app, host, box, scene, {
       }
       alt = clamp(alt, 3, 89);
       az = (az % 360 + 360) % 360;
+      if (framing) {
+        const k = clamp((t-framing.t)/330,0,1);
+        centerY = framing.from+(framing.to-framing.from)*smooth(k);
+        dirty = true;
+        if (k===1) framing = null;
+      }
+      if (moving || reset || framing) movingView();
       if (dirty) rebuild();
       fx.clearRect(0, 0, w, h);
-      if (!reduce.matches) for (let [[x, y], r, col, phase] of stars) {
+      if (!reduce.matches && !fast) for (let [[x, y], r, col, phase] of stars) {
         let q = .5 + .5 * Math.sin(t * .002 + phase);
         fx.globalAlpha = .16 + q * .56;
         if (r > 1.3) glow(fx, x, y, r * (4 + q * 2), col + '8a');
@@ -673,10 +773,10 @@ export function mountSky(app, host, box, scene, {
         fx.save();
         fx.strokeStyle = id === selected ? '#ffe0a1' : '#bdeaff';
         fx.shadowColor = fx.strokeStyle;
-        fx.shadowBlur = 6;
+        fx.shadowBlur = fast ? 0 : 6;
         fx.lineWidth = 1.45;
         fx.lineCap = 'round';
-        fx.globalAlpha = .95 * b;
+        fx.globalAlpha = (fullSky ? clamp(1.14-zoom*.095,.27,.95) : .95) * b;
         fx.beginPath();
         for (let [p, q, l] of shape.seg) {
           if (left <= 0) break;
@@ -689,8 +789,7 @@ export function mountSky(app, host, box, scene, {
         fx.shadowBlur = 0;
         fx.textAlign = 'center';
         fx.fillStyle = fx.strokeStyle;
-        fx.font = '12px cn,sans-serif';
-        fx.fillText(shape.name, clamp(shape.x, 36, w - 36), clamp(shape.y, 70, h - 85));
+        if (!fullSky || zoom < 4 && shape.label) fx.fillText(shape.name, clamp(shape.x, 36, w - 36), clamp(shape.y, 70, h - 85));
         fx.restore();
       }
       if (pulse) {
@@ -702,7 +801,7 @@ export function mountSky(app, host, box, scene, {
         playing = true;
         if (u >= 1) pulse = null;
       }
-      if (playing || moving || reset) queue();else if (!reduce.matches) sleep = setTimeout(queue, 80);
+      if (playing || moving || reset || framing) queue();else if (!reduce.matches) sleep = setTimeout(queue, 80);
     }
     function highlight() {
       let t = performance.now();
@@ -717,6 +816,8 @@ export function mountSky(app, host, box, scene, {
       queue();
     }
     function pick(x, y, best) {
+      const object = fullSky && deep.hit(x,y);
+      if (object) return object;
       let key = '';
       for (let {
         id,
@@ -755,6 +856,7 @@ export function mountSky(app, host, box, scene, {
       reset = null;
       vx = vy = 0;
       selected = hover = '';
+      guide.show('');
       tracks.clear();
       pulse = null;
       if (!fullSky) {
@@ -780,26 +882,12 @@ export function mountSky(app, host, box, scene, {
     toggle.onclick = enter;
     paths.onclick = () => {
       linesOn = !linesOn;
-      selected = hover = '';
-      highlight();
+      choose('');
       setLines();
     };
     bearing.onclick = () => {
-      vx = vy = 0;
-      selected = hover = '';
-      highlight();
-      if (reduce.matches) {
-        az = 165;
-        alt = 30;
-        zoom = 1;
-        invalidate();
-      } else reset = {
-        az,
-        alt,
-        z: zoom,
-        dx: (165 - az + 540) % 360 - 180,
-        t: performance.now()
-      };
+      choose('');
+      fly({az:165,alt:30},1);
     };
     const distance = () => {
       const [a, b] = touches.values();
@@ -834,7 +922,9 @@ export function mountSky(app, host, box, scene, {
       });
       if (touches.size >= 2) {
         let n = distance();
-        zoom = clamp(zoom * n / Math.max(1, pinch), .8, 3.8);
+        const [a,b] = touches.values();
+        const rect = el.getBoundingClientRect();
+        scaleBy(n / Math.max(1, pinch),(a.x+b.x)/2-rect.left,(a.y+b.y)/2-rect.top);
         pinch = n;
         invalidate();
         return;
@@ -858,6 +948,7 @@ export function mountSky(app, host, box, scene, {
         hover = '';
         highlight();
       }
+      movingView();
       az -= dx * speed;
       alt += dy * speed;
       vx = clamp(-dx * speed / dt, -.2, .2);
@@ -876,9 +967,7 @@ export function mountSky(app, host, box, scene, {
           x = e.clientX - r.left,
           y = e.clientY - r.top,
           key = pick(x, y, 23);
-        selected = selected === key ? '' : key;
-        hover = '';
-        highlight();
+        choose(selected === key ? '' : key);
         if (!reduce.matches) {
           pulse = {
             x,
@@ -905,16 +994,22 @@ export function mountSky(app, host, box, scene, {
     el.onwheel = e => {
       e.preventDefault();
       reset = null;
-      zoom = clamp(zoom * Math.exp(-e.deltaY * .001), .8, 3.8);
-      invalidate();
+      const rect = el.getBoundingClientRect();
+      scaleBy(Math.exp(-clamp(e.deltaY*(e.deltaMode ? 16 : 1),-400,400)*.0015),e.clientX-rect.left,e.clientY-rect.top);
     };
     function keydown(e) {
       if (document.querySelector('dialog[open]') || !fullSky && document.activeElement !== el) return;
       if (fullSky && e.key === 'Escape') {
         e.preventDefault();
+        if (selected) return choose('');
         enter();
         toggle.focus();
         return;
+      }
+      if (e.target.tagName === 'SELECT' || e.metaKey || e.ctrlKey) return;
+      if (fullSky && ['+','=','-'].includes(e.key)) {
+        e.preventDefault();
+        return scaleBy(e.key === '-' ? 1/1.5 : 1.5);
       }
       let a = {
         ArrowLeft: [-6, 0],
@@ -926,8 +1021,8 @@ export function mountSky(app, host, box, scene, {
         e.preventDefault();
         reset = null;
         vx = vy = 0;
-        az += a[0];
-        alt += a[1];
+        az += a[0]/zoom;
+        alt += a[1]/zoom;
         invalidate();
       }
     }
@@ -940,6 +1035,8 @@ export function mountSky(app, host, box, scene, {
       ro.disconnect();
       clearTimeout(sleep);
       cancelAnimationFrame(anim);
+      clearTimeout(refine);
+      guide.panel.remove();
       sky.canvas.remove();
       map.canvas.remove();
       sail.remove();
@@ -1096,6 +1193,7 @@ export function mountSky(app, host, box, scene, {
       function tick(t) {
         if (!reduce.matches && !document.hidden) raf = requestAnimationFrame(tick);
         if (scene === 8) {
+          if (fullSky) return;
           let view = [az, alt, zoom, host.clientWidth, host.clientHeight, amount].join(':');
           if (view === seen) return;
           seen = view;
@@ -1308,6 +1406,10 @@ export function mountSky(app, host, box, scene, {
       r.stroke();
     }
     function tick(now) {
+      if (fullSky && !reduce.matches) {
+        frame = requestAnimationFrame(tick);
+        return;
+      }
       if (dirty) position();
       if (!reduce.matches && !wet && now - last < 32) {
         frame = requestAnimationFrame(tick);

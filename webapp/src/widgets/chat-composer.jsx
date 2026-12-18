@@ -1,3 +1,4 @@
+import { TideBar } from './tide-fold';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Cat, Paperclip, ChevronDown, LoaderCircle, Smartphone, Upload } from 'lucide-react';
@@ -168,6 +169,7 @@ export default function ChatComposer({
   voiceSessionKey = '',
   createVoiceSession = createStreamingSTTSession,
   context,
+  tideContextKey,
   notices,
   attachments = [],
   onRemoveAttachment,
@@ -803,7 +805,9 @@ export default function ChatComposer({
             {modelInfo.quota && <span className={`v3-composer-model-quota${modelInfo.tone ? ` ${modelInfo.tone}` : ''}`}>{modelInfo.quota}</span>}
           </div>
         )}
-        {context && <div className="v3-composer-context">{context}</div>}
+        {tideContextKey ? <TideBar key={tideContextKey}>
+          {context && <div className="v3-composer-context">{context}</div>}
+        </TideBar> : context && <div className="v3-composer-context">{context}</div>}
         {notices && <div className="v3-composer-notices">{notices}</div>}
         {attachments.length > 0 && (
           <div className="v3-composer-attachment-tray" aria-label="待发送附件">

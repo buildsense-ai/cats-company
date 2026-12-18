@@ -48,6 +48,7 @@ export function installFixture({site, tasks, delay, theme}) {
     const seq = index + 1;
     const author = seq % 2 ? user : agent;
     let content = '帮我处理一下' + name + '。';
+    if (theme === 'tide' && id === 1) content += '放到内容共创的备课材料里。';
     if (author === agent) {
       content = id === 1 ? firstReply : id === 2 ? secondReply : name + '，已整理第 ' + seq / 2 + ' 条。';
       if (seq === 54) content += '\n\n' + proposal;
@@ -107,6 +108,15 @@ export function installFixture({site, tasks, delay, theme}) {
       case '/api/conversations': return Response.json({conversations});
       // The product expects a 404 for a conversation without a fork.
       case '/api/conversations/fork': return Response.json({error:'session_fork_not_found'}, {status:404});
+      case '/api/projects/topic': {
+        if (theme !== 'tide') return nativeFetch(input, options);
+        const data = JSON.parse(options.body);
+        const task = conversations.find(c=>c.topic_id === data.topic_id);
+        if (!task || !projects.some(p=>p.id === data.project_id)) return Response.json({}, {status:400});
+        task.project_id = data.project_id;
+        groups.find(g=>g.id === task.group_id).project_id = data.project_id;
+        return Response.json({ok:true});
+      }
       case '/api/projects': return Response.json({projects});
       case '/api/messages': {
         const limit = Number(q.get('limit')) || 50;

@@ -1,0 +1,96 @@
+// Run after npm run build. Only the local fixture is used, with external requests blocked.
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { openBrowser } from './browser.mjs';
+
+export async function checkTideMotion({page, errors, btn, site}) {
+  page.setDefaultTimeout(4000);
+  await page.goto(site);
+  const first = selector => page.locator(selector).first();
+  const greeting = first('.tide-greeting h1 button');
+  const original = await greeting.innerText();
+  await page.evaluate(() => {
+    window.started = [];
+    document.addEventListener('animationstart', event => window.started.push(event.animationName));
+  });
+  const checkAnimation = async (trigger, name) => {
+    await page.evaluate(() => { window.started = []; });
+    await trigger.click();
+    await page.waitForFunction(key => window.started.includes(key), name);
+  };
+  await checkAnimation(greeting, 'q-greet');
+  assert.notEqual(await greeting.innerText(), original);
+  await checkAnimation(greeting, 'q-greet');
+  assert.equal(await greeting.innerText(), original);
+  const toggle = first('.cc-project-item');
+  const rows = first('.q-folder-rows');
+  const folding = async (button, panel) => {
+    await button.click();
+    await panel.waitFor();
+    await panel.evaluate(el => Promise.allSettled(el.getAnimations().map(a => a.finished)));
+    const height = await panel.evaluate(el => el.offsetHeight);
+    assert.ok(height > 0);
+    await button.click();
+    await panel.evaluate((el, full) => {
+      const animation = el.getAnimations()[0];
+      if (!animation) throw Error('No exit animation');
+      animation.pause();
+      animation.currentTime = animation.effect.getTiming().duration / 2;
+      if (el.offsetHeight <= 0 || el.offsetHeight >= full) throw Error('Expected partial height during exit');
+      animation.play();
+    }, height);
+    await panel.waitFor({ state:'detached' });
+  };
+  await folding(toggle, rows);
+  await folding(page.locator('.cc-project-item').nth(1), rows);
+  await folding(first('.tide-recent > button'), first('.tide-recent .q-fold'));
+  await toggle.click();
+  await toggle.click();
+  await toggle.click();
+  await rows.waitFor();
+  await rows.evaluate(el => Promise.allSettled(el.getAnimations().map(a => a.finished)));
+  assert.equal(await rows.locator('.cc-project-task-item').count(), 3);
+  await page.emulateMedia({ reducedMotion:'reduce' });
+  await toggle.click();
+  assert.equal(await rows.count(), 0);
+  await greeting.click();
+  assert.equal(await first('.q-greeting-line').evaluate(el => el.getAnimations().length), 0);
+  await page.emulateMedia({ reducedMotion:'no-preference' });
+  await first('.q-days').click();
+  await checkAnimation(btn('上个月'), 'q-page-turn');
+  await page.keyboard.press('Escape');
+  await first('.q-calendar').waitFor({ state:'detached' });
+  await btn('新建项目').click();
+  await page.keyboard.press('Escape');
+  await first('[role=dialog][aria-label="新建项目"]').waitFor({ state:'detached' });
+  await btn('造物库').click();
+  await checkAnimation(btn('全部造物'), 'q-page-turn');
+  await checkAnimation(btn('工具'), 'q-page-turn');
+  await first('.tc-piece').click();
+  await btn('喜欢').click();
+  await btn('关闭作品').click();
+  await first('.tc dialog').waitFor({state:'detached'});
+  await btn('个人仓库').click();
+  await checkAnimation(btn('图片'), 'q-page-turn');
+  await checkAnimation(btn('文件'), 'q-page-turn');
+  await btn('新建文件夹').click();
+  await page.getByLabel('文件夹名称').fill('笔记');
+  await btn('创建').click();
+  await first('.q-rename').click();
+  await page.getByLabel('文件夹名称').fill('旅行笔记');
+  await btn('保存').click();
+  await first('.q-folder button').click();
+  await btn('查看全部内容').click();
+  assert.deepEqual(errors, []);
+  console.log('Tide motion and navigation checks passed');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const lab = await openBrowser();
+  try {
+    const session = await lab.prepare({theme:'tide', tasks:520});
+    await checkTideMotion({...session, site:lab.site});
+  } finally {
+    await lab.close();
+  }
+}

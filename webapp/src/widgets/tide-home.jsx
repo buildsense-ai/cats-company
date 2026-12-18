@@ -4,7 +4,7 @@ import Avatar from './avatar';
 import './tide-journal.css';
 
 import { pictureStyle, covers, journalKey, useJournal, Signature, saveJournal } from './tide-journal';
-export default function TideHome({user,onEdit,onLibrary,record,onOpen,onSubmit,section,choose,children,visitorView,onPreview}) {
+export default function TideHome({privateWorks,user,onEdit,onLibrary,record,onOpen,onSubmit,section,choose,children,visitorView,onPreview}) {
   const name = user.display_name || user.username;
   const key = journalKey(user);
   const page = useJournal(key);
@@ -50,7 +50,7 @@ export default function TideHome({user,onEdit,onLibrary,record,onOpen,onSubmit,s
             {label==='作品' && <BookOpen size={16}/>}{label==='个人仓库' && <Box size={16}/>}{label}</button>) :
           <strong><BookOpen size={16}/> 作品</strong>}
       </nav>
-      {current!=='作品' ? (typeof children === 'function' ? children(current) : children) : shown ? <article className="tj-feature">
+      {current!=='作品' ? (typeof children === 'function' ? children(current) : children) : privateWorks && !visitor ? privateWorks : shown ? <article className="tj-feature">
         <button className="tj-print" onClick={()=>onOpen(work)} aria-label="打开作品">
           {work.cover ? <img src={work.cover} alt=""/> : <span>{work.title || '未命名作品'}</span>}</button>
         <div><small>01　 /　 {live?'公开作品':'仅自己可见'}　 ·　 {work.category}</small>
