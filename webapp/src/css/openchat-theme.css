@@ -8749,10 +8749,18 @@ button.catsco-download-action:disabled {
   margin: 8px 0 4px;
 }
 .oc-markdown blockquote {
-  border-left: 3px solid #ddd;
+  border-left: 3px solid color-mix(in srgb, currentColor 34%, transparent);
   padding-left: 12px;
   margin: 8px 0;
-  color: #666;
+  color: var(--cc-text-secondary, #666);
+}
+.oc-markdown > blockquote:first-child,
+.oc-markdown blockquote > :first-child {
+  margin-top: 0;
+}
+.oc-markdown > blockquote:last-child,
+.oc-markdown blockquote > :last-child {
+  margin-bottom: 0;
 }
 
 .oc-streaming-cursor {

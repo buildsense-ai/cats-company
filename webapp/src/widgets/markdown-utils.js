@@ -2,7 +2,8 @@ import { marked } from 'marked';
 
 marked.setOptions({ breaks: false, gfm: true });
 
-const MARKDOWN_INLINE_OR_BLOCK_PATTERN = /(\*\*|__|`|#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|\[.*\]\(.*\))/m;
+const MARKDOWN_INLINE_OR_BLOCK_PATTERN = /(\*\*|__|`|#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|^ {0,3}>+[ \t]+\S|\[.*\]\(.*\))/m;
+const BLOCKQUOTE_PREFIX_PATTERN = /^(?:[ \t]*(?:&gt;|(?:[-*+]|\d+[.)])(?=[ \t])))+/gm;
 const TEXT_TABLE_SEPARATOR_PATTERN = /(?:\t+| {2,}|\u3000+)/g;
 const TEXT_TABLE_ALIGNMENT_PATTERN = /(?:\t+| {2,}|\u3000+)/;
 const MARKDOWN_CACHE_MAX = 200;
@@ -106,6 +107,14 @@ export function escapeHtml(text) {
     .replace(/>/g, '&gt;');
 }
 
+// Preserve CommonMark blockquote container prefixes (`>`, nested `>>`, or list-nested `- >`)
+// while keeping every `<`, `&`, and non-prefix `>` escaped before `marked.parse`.
+function escapeMarkdownHtml(text) {
+  return escapeHtml(text).replace(BLOCKQUOTE_PREFIX_PATTERN, (prefix) => (
+    prefix.includes('&gt;') ? prefix.replace(/&gt;/g, '>') : prefix
+  ));
+}
+
 export function renderSafeMarkdown(text, options = {}) {
   const source = String(text ?? '');
   const chatTables = options?.plainTextTables === true && source.includes('|');
@@ -121,7 +130,7 @@ export function renderSafeMarkdown(text, options = {}) {
       return cached;
     }
   }
-  const rendered = sanitizeHtml(marked.parse(escapeHtml(source)), chatTables);
+  const rendered = sanitizeHtml(marked.parse(escapeMarkdownHtml(source)), chatTables);
   if (canCache) {
     const entryChars = markdownCacheEntryChars(cacheKey, rendered);
     if (entryChars <= MARKDOWN_CACHE_MAX_TOTAL_CHARS) {
@@ -175,6 +184,14 @@ export function markdownPreviewDocument(text) {
     code { padding: 2px 5px; }
     table { border-collapse: collapse; width: 100%; }
     th, td { border: 1px solid rgba(255,255,255,0.14); padding: 8px; }
+    blockquote {
+      margin: 12px 0;
+      padding-left: 14px;
+      border-left: 3px solid rgba(255,255,255,0.24);
+      color: #cbd5e1;
+    }
+    blockquote > :first-child { margin-top: 0; }
+    blockquote > :last-child { margin-bottom: 0; }
   </style>
 </head>
 <body>${renderSafeMarkdown(text)}</body>
@@ -183,13 +200,13 @@ export function markdownPreviewDocument(text) {
 
 const NEEDS_DOM_SANITIZE_PATTERN = /<(?:a|h[1-6]|img|iframe|svg|math|script|style|object|embed|form|input|button|textarea|select|details|summary)\b|\s(?:on[a-z]+|style|href|src|xlink:href)\s*=/i;
 
-// Internal helper — callers MUST pass HTML produced by marked.parse(escapeHtml(text)),
-// never raw untrusted HTML. The fast-path pattern relies on user HTML having already
+// Internal helper — callers MUST pass HTML produced by marked.parse(escapeMarkdownHtml(text)),
+// never raw untrusted HTML. The fast-path pattern relies on user HTML tags having already
 // been escaped before markdown rendering.
 function sanitizeHtml(html, chatTables) {
   const raw = String(html || '');
   const wrapTables = chatTables && raw.includes('<table>');
-  // Fast path: marked.parse(escapeHtml(text)) output that contains no links,
+  // Fast path: marked.parse(escapeMarkdownHtml(text)) output that contains no links,
   // headings, media/interactive tags, or dangerous attributes needs no DOM round-trip.
   if (!wrapTables && !NEEDS_DOM_SANITIZE_PATTERN.test(raw)) {
     return raw;
@@ -372,6 +389,7 @@ function isLikelyNonTableLine(line) {
   const value = String(line || '').trim();
   return /^[-*+]\s{2,}/.test(value) ||
     /^\d+[.)]\s{2,}/.test(value) ||
+    /^>+[ \t]/.test(value) ||
     /^[^:\s]{1,32}:\s{2,}/.test(value);
 }
 
