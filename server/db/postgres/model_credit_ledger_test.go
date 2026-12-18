@@ -220,6 +220,13 @@ func TestPostgresModelCreditReserveSettleIsIdempotent(t *testing.T) {
 	}); !errors.Is(err, store.ErrModelCreditConflict) {
 		t.Fatalf("conflicting grant key accepted: %v", err)
 	}
+	// 运营发放点数支持选桶后，同一个操作编号换桶也必须冲突：否则一次误点会用
+	// 另一个幂等键悄悄再发一笔（付费/赠送的抵债行为还不一样）。
+	if _, err := db.GrantModelCredits(ctx, store.ModelCreditGrantInput{
+		UID: uid, Bucket: store.ModelCreditBucketGift, Units: 2, IdempotencyKey: "seed-paid",
+	}); !errors.Is(err, store.ErrModelCreditConflict) {
+		t.Fatalf("grant key reused for another bucket: %v", err)
+	}
 	modelCreditTestPermission(t, db, uid)
 	modelCreditTestTask(t, db, uid, "root-idempotent")
 	hold, held, err := db.ReserveModelCredits(ctx, store.ModelCreditReserveInput{UID: uid, RequestID: "req-1", RootTaskID: "root-idempotent", Units: 7})
