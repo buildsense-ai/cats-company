@@ -1,5 +1,24 @@
 import { describe, expect, test } from 'vitest';
-import { formatUploadErrorMessage } from './upload-rules';
+import { formatUploadErrorMessage, inferAttachmentType, validateImageUpload } from './upload-rules';
+
+describe('original rendering attachments', () => {
+  test.each([
+    ['Courtyard.GLB', 'model/gltf-binary'], ['别墅.blend', ''], ['wall.1001.TIFF', 'image/tiff'],
+    ['sky.exr', 'image/x-exr'], ['glass.psd', 'image/vnd.adobe.photoshop'], ['floor.dwg', 'image/vnd.dwg'],
+  ])('keeps %s on the file path', (name, type) => {
+    const file = { name, type, size: 256 };
+    expect(inferAttachmentType(file)).toBe('file');
+    expect(validateImageUpload(file)).not.toBe('');
+  });
+
+  test('retains the normal image path and rejects unsupported image previews', () => {
+    expect(inferAttachmentType({ name: 'render.png' })).toBe('image');
+    expect(inferAttachmentType({ name: 'photo', type: 'image/jpeg' })).toBe('image');
+    const svg = { name: 'test.svg', type: 'image/svg+xml', size: 18 };
+    expect(inferAttachmentType(svg)).toBe('image');
+    expect(validateImageUpload(svg)).not.toBe('');
+  });
+});
 
 describe('formatUploadErrorMessage', () => {
   test('uses the server-reported limit for oversized uploads', () => {
