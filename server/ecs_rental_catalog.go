@@ -170,7 +170,7 @@ func (h *ECSRentalHandler) publicECSCatalog(ctx context.Context, args ecsRentalA
 	if len(c.DataDisks) != 0 {
 		options["data_disks"] = c.DataDisks
 	}
-	return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "min_duration_seconds": 60, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds, "startup": ecsRentalStartupWindow(time.Time{}, now)}, "总量看 flavor_counts，筛选结果看 matched_flavors，按 next_offset 翻页。region_ids 只表示发现来源，不代表有货、已验证或能成交；discovery_partial=true 表示扫描不完整。仅对 rental_enabled=true 且镜像匹配的规格用 stock 查库存提示、preview 试算。")
+	return computeTaskResult(map[string]any{"mode": "ecs", "catalog": options, "max_machines": h.cfg.MaxMachines, "min_duration_seconds": 60, "max_duration_seconds": h.cfg.MaxDurationSeconds, "grace_seconds": h.cfg.GraceSeconds, "startup": ecsRentalStartupWindow(time.Time{}, now)}, "总量看 flavor_counts，筛选结果看 matched_flavors，按 next_offset 翻页。region_ids 只表示发现来源，不代表有货、已验证或能成交；discovery_partial=true 表示扫描不完整。仅对 rental_enabled=true 且镜像匹配的规格用 stock 查库存提示、preview 试算。"+h.softwarePrepHint())
 }
 
 func (h *ECSRentalHandler) publicECSStock(ctx context.Context, args ecsRentalArgs) (*mcp.CallToolResult, any, error) {

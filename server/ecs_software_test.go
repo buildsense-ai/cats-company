@@ -43,6 +43,11 @@ func TestECSSoftwareCatalog(t *testing.T) {
 		if !enabled {
 			cfg.SoftwareManifest = ""
 		}
+		handler := &ECSRentalHandler{cfg: cfg}
+		hint := handler.softwarePrepHint()
+		if strings.Contains(hint, "software_catalog") != enabled || !strings.Contains(hint, "国内镜像") || !strings.Contains(hint, "提前上传") {
+			t.Fatalf("unexpected pre-rental guidance: %s", hint)
+		}
 		schema := computeTaskInputSchema(3600)
 		addECSRentalInputSchema(schema, cfg)
 		props := schema["properties"].(map[string]any)
@@ -55,6 +60,11 @@ func TestECSSoftwareCatalog(t *testing.T) {
 		t.Helper()
 		res, view, err := h.call(t.Context(), 38, 0, ecsRentalArgs{Action: "software_catalog"})
 		raw, _ := json.Marshal([]any{res, view})
+		for _, text := range []string{"国内镜像", "用户本地", "任务输入", "官方 SHA-256", "断点续传"} {
+			if !strings.Contains(string(raw), text) {
+				t.Fatalf("missing software source guidance: %s", text)
+			}
+		}
 		if err != nil || res.IsError != (want == "") || !strings.Contains(string(raw), want) || strings.Contains(string(raw), "test-private") || strings.Contains(string(raw), p.Key) {
 			t.Fatal("unexpected public catalog")
 		}
@@ -127,6 +137,9 @@ func TestECSSoftwareFetch(t *testing.T) {
 		raw, _ := json.Marshal([]any{res, view})
 		if err != nil || res.IsError != (want != "") || !strings.Contains(string(raw), want) || strings.Contains(string(raw), "test-private") || strings.Contains(string(raw), "test-id") {
 			t.Fatalf("unexpected response (expected %q)", want)
+		}
+		if strings.Contains(string(raw), "国内镜像") != strings.HasPrefix(want, "compute_software_") {
+			t.Fatalf("unexpected download guidance for %q", want)
 		}
 		if want == "" && !strings.Contains(string(raw), "/root/.cats-software/"+p.SHA256+"/") {
 			t.Fatal("missing verified path")

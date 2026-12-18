@@ -334,7 +334,7 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 		}
 		if args.Action == "preview" {
 			rental.ID = ""
-			return computeTaskResult(rentalView(rental, doc, now), "云主机预占试算，不扣费、不锁库存。核实输入和依赖可用性，按工作量估算峰值内存、磁盘和安装、计算、回传所需时间，留出余量；缺依据先做小规模验证。准备好交给用户确认时再 quote。"+trafficNotice(doc, now))
+			return computeTaskResult(rentalView(rental, doc, now), "云主机预占试算，不扣费、不锁库存。"+h.softwarePrepHint()+"核实输入和依赖可用性，按工作量估算峰值内存、磁盘和传输、安装、计算、回传所需时间，留出余量。缺依据先做小规模验证。准备好交给用户确认时再 quote。"+trafficNotice(doc, now))
 		}
 		if err := h.store.CreateECSRentalQuote(ctx, rental); err != nil {
 			return serviceToolError("compute_rental_unavailable"), nil, nil

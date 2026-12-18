@@ -84,16 +84,29 @@ func (h *ECSRentalHandler) softwareManifest() (*softwareManifest, error) {
 	return &m, nil
 }
 
+const softwareSourceHint = "缺包时，能联网就优先试可信国内镜像（如 Blender 可试南京大学镜像），先小段测速，403 换源，超时优先断点续传。用户本地已有匹配的安装包时，比较上传和拉取总耗时，经同意可用任务输入提前上传（如已启用）。使用前核对版本、架构和官方 SHA-256。"
+
+func (h *ECSRentalHandler) softwarePrepHint() string {
+	if h.cfg.SoftwareManifest != "" {
+		return "租前先查 software_catalog，优先用同地域内网软件库。" + softwareSourceHint
+	}
+	return "租前先确认软件来源。" + softwareSourceHint
+}
+
+func softwareSourceError(code string) *mcp.CallToolResult {
+	return serviceToolError(code + ": " + softwareSourceHint)
+}
+
 func (h *ECSRentalHandler) softwareCatalog() (*mcp.CallToolResult, any, error) {
 	m, err := h.softwareManifest()
 	if err != nil {
-		return serviceToolError(errSoftware.Error()), nil, nil
+		return softwareSourceError(errSoftware.Error()), nil, nil
 	}
 	var packages []map[string]any
 	for _, p := range m.Packages {
 		packages = append(packages, map[string]any{"software_id": p.id(), "name": p.Name, "version": p.Version, "platform": p.Platform, "filename": path.Base(p.Key), "bytes": p.Bytes, "sha256": p.SHA256})
 	}
-	return computeTaskResult(map[string]any{"mode": "ecs", "regions": slices.Sorted(maps.Keys(m.Buckets)), "packages": packages}, "按地域和平台选包，机器 ready 后用 software_fetch 拉取，再用 exec 解包。")
+	return computeTaskResult(map[string]any{"mode": "ecs", "regions": slices.Sorted(maps.Keys(m.Buckets)), "packages": packages}, "按地域和平台选包，机器 ready 后用 software_fetch 从内网拉取，再用 exec 解包。"+softwareSourceHint)
 }
 
 func (h *ECSRentalHandler) softwareRegion(m ecsRentalMachine) string {
@@ -161,17 +174,17 @@ func (h *ECSRentalHandler) fetchSoftware(ctx context.Context, uid int64, r store
 	}
 	manifest, err := h.softwareManifest()
 	if err != nil {
-		return serviceToolError(errSoftware.Error()), nil, nil
+		return softwareSourceError(errSoftware.Error()), nil, nil
 	}
 	n := slices.IndexFunc(manifest.Packages, func(p softwarePackage) bool { return p.id() == a.SoftwareID })
 	if n < 0 {
-		return serviceToolError("compute_software_not_found"), nil, nil
+		return softwareSourceError("compute_software_not_found"), nil, nil
 	}
 	p := manifest.Packages[n]
 	region := h.softwareRegion(m)
 	bucket := manifest.Buckets[region]
 	if bucket == "" {
-		return serviceToolError("compute_software_region_unavailable"), nil, nil
+		return softwareSourceError("compute_software_region_unavailable"), nil, nil
 	}
 	deadline := m.HardDeadline
 	if !m.DueAt.IsZero() && m.DueAt.Before(deadline) {
@@ -185,7 +198,7 @@ func (h *ECSRentalHandler) fetchSoftware(ctx context.Context, uid int64, r store
 	defer cancel()
 	grant, err := softwareGrant(ctx, region, bucket, p.Key, budget-time.Second)
 	if err != nil {
-		return serviceToolError(errSoftware.Error()), nil, nil
+		return softwareSourceError(errSoftware.Error()), nil, nil
 	}
 	// Nothing from the remote process, including diagnostics, is copied back.
 	file := "/root/.cats-software/" + p.SHA256 + "/" + path.Base(p.Key)
@@ -196,7 +209,7 @@ func (h *ECSRentalHandler) fetchSoftware(ctx context.Context, uid int64, r store
 	}
 	res, err := runner(ctx, host, secret.Password, m.HostKey, command, rentalCommandOptions{Stdin: []byte(grant), Timeout: budget, MaxStdout: 32, MaxStderr: 0})
 	if err != nil || res.Truncated || res.ExitCode != 0 || (res.Stdout != "downloaded\n" && res.Stdout != "reused\n") {
-		return serviceToolError("compute_software_fetch_failed: 检查平台、磁盘及租期；中断可用原参数续传。"), nil, nil
+		return serviceToolError("compute_software_fetch_failed: 检查平台、磁盘及剩余租期，中断可用原参数续传。" + softwareSourceHint), nil, nil
 	}
 	return computeTaskResult(map[string]any{"mode": "ecs", "machine_index": i, "software_id": p.id(), "path": file, "sha256": p.SHA256, "bytes": p.Bytes, "reused": res.Stdout == "reused\n"}, "软件包已校验，使用 exec 解包："+file)
 }
