@@ -116,6 +116,9 @@ func TestRelayAdminPathWhitelist(t *testing.T) {
 		"/local/users/38/key/state",
 		"/local/users/38/key/limits",
 		"/local/users/38/key/usage-reset",
+		"/local/users/38/credits",
+		"/local/commercial-ops/api/model-credit-balance",
+		"/local/commercial-ops/api/model-credit-grants",
 	}
 	for _, p := range ok {
 		if !relayAdminPathAllowed(p) {

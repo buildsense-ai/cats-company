@@ -397,9 +397,10 @@ var relayAdminAllowedPrefixes = []string{
 }
 
 var relayAdminUserKeyPath = regexp.MustCompile(`^/local/users/[0-9]+/key/(state|limits|usage-reset)/?$`)
+var relayAdminUserCreditsPath = regexp.MustCompile(`^/local/users/[0-9]+/credits/?$`)
 var relayAdminUserKeyLimitsPath = regexp.MustCompile(`^/local/users/([0-9]+)/key/limits/?$`)
-var relayAdminCommercialOpsPath = regexp.MustCompile(`^/local/commercial-ops(?:/api/(?:overview|beta-ops|records|plans|invites|grants|actions|adjustments|baseline-repair|cloud-worker-credits|cloud-worker-provision|cloud-workers(?:/(?:import|billing))?|users|orders|order-refunds|relay-dry-run|relay-sync|auto-renew))?/?$`)
-var relayAdminCommercialOpsWritePath = regexp.MustCompile(`^/local/commercial-ops/api/(?:plans|invites|grants|actions|adjustments|baseline-repair|cloud-worker-credits|cloud-worker-provision|cloud-workers/(?:import|billing)|order-refunds|relay-sync|auto-renew)/?$`)
+var relayAdminCommercialOpsPath = regexp.MustCompile(`^/local/commercial-ops(?:/api/(?:overview|beta-ops|records|plans|invites|grants|model-credit-grants|model-credit-balance|actions|adjustments|baseline-repair|cloud-worker-credits|cloud-worker-provision|cloud-workers(?:/(?:import|billing))?|users|orders|order-refunds|relay-dry-run|relay-sync|auto-renew))?/?$`)
+var relayAdminCommercialOpsWritePath = regexp.MustCompile(`^/local/commercial-ops/api/(?:plans|invites|grants|model-credit-grants|actions|adjustments|baseline-repair|cloud-worker-credits|cloud-worker-provision|cloud-workers/(?:import|billing)|order-refunds|relay-sync|auto-renew)/?$`)
 
 // Keep this aligned with Relay's explicit capacity endpoints, not its entire
 // /local namespace. Both account registration and state changes require a marker.
@@ -437,6 +438,9 @@ func relayAdminPathAllowed(rawPath string) bool {
 	lower := strings.ToLower(path)
 	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%00") {
 		return false
+	}
+	if relayAdminUserCreditsPath.MatchString(path) {
+		return true
 	}
 	if relayAdminUserKeyPath.MatchString(path) {
 		return true
