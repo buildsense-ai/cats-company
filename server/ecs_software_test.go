@@ -83,6 +83,33 @@ func TestECSSoftwareCatalog(t *testing.T) {
 	query("blender@4.6.0/linux-x64")
 }
 
+func TestECSSoftwareDeviceChoice(t *testing.T) {
+	h, p := softwareTestHandler(t)
+	// Only the CTyun region has Blender. That must not rule out an Aliyun GPU.
+	data, err := json.Marshal(softwareManifest{Buckets: map[string]string{softwareZOSRegion: "test-private"}, Packages: []softwarePackage{p}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.cfg.SoftwareManifest, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, _, err := h.call(t.Context(), 38, 0, ecsRentalArgs{Action: "software_catalog"})
+	if err != nil || res.IsError {
+		t.Fatalf("single-region catalog failed: %v", err)
+	}
+	raw, err := json.Marshal(res.Content)
+	if err != nil || !strings.Contains(string(raw), softwareZOSRegion) || !strings.Contains(string(raw), p.id()) {
+		t.Fatal("missing single-region Blender catalog")
+	}
+	for source, hint := range map[string]string{"preview": h.softwarePrepHint(), "catalog": string(raw)} {
+		for _, required := range []string{"不限制算力", "工作负载", "Cycles", "报价前比较", "单卡 GPU", "CPU", "总耗时", "准备、计算、回传", "积分", "选择依据", "实际限制", "可信国内镜像", "经同意", "提前上传", "官方 SHA-256"} {
+			if !strings.Contains(hint, required) {
+				t.Errorf("%s missing %q: %s", source, required, hint)
+			}
+		}
+	}
+}
+
 func TestECSSoftwareGrant(t *testing.T) {
 	h, p := softwareTestHandler(t)
 	for _, tc := range []struct{ provider, region, host string }{

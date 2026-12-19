@@ -35,6 +35,25 @@ function expandTools() {
   act(() => el.querySelectorAll('.v3-wpi-tool-header').forEach(button => button.click()));
 }
 
+it.each(['software_catalog', 'software_fetch'])('shows only the safe %s action even for a rental-shaped result', action => {
+  const call = use('s', action, { quote_id: order, software_id: 'private-package', token: 'secret' });
+  const reply = result('s', { ...preview, quote_id: order, path: '/tmp/private', url: 'https://private', packages: ['hidden-package'] });
+  expect(render([{ ...call, input: JSON.stringify(call.input) }, reply])).toBeNull();
+  expandTools();
+  expect(el.querySelector('.v3-wpi-tool-details').textContent).toContain(action);
+  expect(el.textContent).toContain('返回内容已隐藏');
+  expect(el.innerHTML).not.toMatch(/unknown|工具引导|quote_id|software_id|private|secret|hidden-package|https:\/\/private/);
+});
+
+it('redacts unknown software actions and unfiltered errors', () => {
+  expect(render([use('s', 'software_secret'), { type: 'tool_result', tool_use_id: 's', is_error: true,
+    content: 'private_failure: /tmp/secret https://private' }])).toBeNull();
+  expandTools();
+  expect(el.querySelector('.v3-wpi-tool-details').textContent).toContain('unknown');
+  expect(el.textContent).toContain('调用失败');
+  expect(el.innerHTML).not.toMatch(/secret|private/);
+});
+
 it('pairs out-of-order, repeated preview results into one batch comparison outside process details', () => {
   const first = use('a', 'preview');
   const card = render([{ type: 'assistant_text', text: '冗长的过程说明' }, { ...first, input: JSON.stringify(first.input) },
