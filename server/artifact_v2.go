@@ -143,6 +143,7 @@ func (h *ArtifactV2Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/external/sessions/{topic}/messages", h.HandleExternalSessionMessage)
 	mux.HandleFunc("POST /v1/external/sessions/inject", h.HandleExternalSessionMessage)
 	mux.HandleFunc("GET /api/v1/artifact-v2/apps", h.HandleListApps)
+	mux.HandleFunc("POST /api/v1/artifact-v2/apps/{id}/open-binding", h.HandleCreateOpenBinding)
 	mux.HandleFunc("GET /api/v1/artifact-v2/apps/{id}/grant-context", h.HandleGetGrantContext)
 	mux.HandleFunc("PUT /api/v1/artifact-v2/apps/{id}/grant", h.HandlePutGrant)
 	mux.HandleFunc("PATCH /api/v1/artifact-v2/apps/{id}/grant/{grantID}", h.HandlePatchGrant)
