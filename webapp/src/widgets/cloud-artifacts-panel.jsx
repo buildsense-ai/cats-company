@@ -27,6 +27,7 @@ import { gatewayAppAllowsBindingOrigin } from '../utils/gateway-app-origin';
 import { isBlankEmbeddedCrop, screenshotWarnings } from '../utils/gateway-annotation-screenshots';
 import { gatewayApplicationShareURL } from '../artifact-preview-coordinator';
 import { buildArtifactV2HandoffURL, normalizeArtifactV2Domain } from '../utils/artifact-v2';
+import { readUiBridgeMotionMode, writeUiBridgeMotionMode } from '../utils/artifact-v2-ui-bridge';
 import { useFeedback } from '../components/feedback-system';
 import { useDetachSessionConfirm } from './detach-session-confirm';
 import useDialogBehavior from '../utils/use-dialog-behavior';
@@ -37,6 +38,9 @@ import LoadingState from './loading-state';
 import SlidingSegments from './sliding-segments';
 import { artifactReviewURL } from './artifact-annotation-permissions';
 import ArtifactV2GrantControl from './artifact-v2-grant-control';
+import ArtifactV2UiBridgeCapsule from './artifact-v2-ui-bridge-capsule';
+
+const V2_UI_BRIDGE_CAPSULE_GRACE_MS = 1500;
 
 const CLOUD_ARTIFACTS_CHANGED_EVENT = 'cc:cloud-artifacts-changed';
 const FILTER_POPOVER_GAP = 8;
@@ -198,14 +202,16 @@ function ArtifactV2PreviewActions({ preview, title, topicId, isActive, onRefresh
   );
 }
 
-function ArtifactV2TabBody({ preview, title, apps, onOpenApp }) {
+function ArtifactV2TabBody({ preview, title, apps, onOpenApp, frameRef, capsule }) {
   if (preview) {
     return (
       <div
         className="cloud-artifacts-v2-viewer"
-        style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+        style={{ position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
       >
+        {capsule}
         <iframe
+          ref={frameRef}
           className="cloud-artifacts-v2-frame"
           key={preview.reloadKey}
           src={preview.handoffURL}
@@ -264,6 +270,9 @@ export default function CloudArtifactsPanel({
   artifactV2Enabled = false,
   artifactV2AppDomain = '',
   artifactV2SidebarSampler,
+  artifactV2UiBridgeHostRef,
+  artifactV2UiBridgeHost = null,
+  botDisplayName = '',
   initialArtifactV2 = null,
   onArtifactV2Closed,
   workspaceFullscreen = false,
@@ -306,6 +315,15 @@ export default function CloudArtifactsPanel({
   const v2PreviewRef = useRef(null);
   const v2ReloadKeyRef = useRef(0);
   const consumedInitialV2Ref = useRef(null);
+  const [v2FrameEl, setV2FrameEl] = useState(null);
+  const resolvedV2BridgeHost = artifactV2UiBridgeHost || artifactV2UiBridgeHostRef?.current || null;
+  const [v2BridgeMotionMode, setV2BridgeMotionMode] = useState(() => (
+    resolvedV2BridgeHost?.motionMode || readUiBridgeMotionMode()
+  ));
+  const [v2CapsuleVisible, setV2CapsuleVisible] = useState(false);
+  const v2CapsuleGraceTimerRef = useRef(null);
+  const botDisplayNameRef = useRef(botDisplayName);
+  botDisplayNameRef.current = botDisplayName;
   const isGatewayPreviewOpen = tab === 'gateway' && Boolean(gatewayPreview);
   const isArtifactV2PreviewOpen = artifactV2Enabled && tab === 'artifact_v2' && Boolean(v2Preview);
   const isAppPreviewOpen = isGatewayPreviewOpen || isArtifactV2PreviewOpen;
@@ -431,6 +449,137 @@ export default function CloudArtifactsPanel({
       if (artifactV2SidebarSampler.current === sample) artifactV2SidebarSampler.current = null;
     };
   }, [artifactV2SidebarSampler, artifactV2Enabled, isActive, tab, topicId]);
+
+  const clearV2CapsuleGraceTimer = useCallback(() => {
+    if (v2CapsuleGraceTimerRef.current) {
+      window.clearTimeout(v2CapsuleGraceTimerRef.current);
+      v2CapsuleGraceTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const host = artifactV2UiBridgeHost || artifactV2UiBridgeHostRef?.current || null;
+    if (!host || !isActive || !isArtifactV2PreviewOpen) {
+      clearV2CapsuleGraceTimer();
+      setV2CapsuleVisible(false);
+      return undefined;
+    }
+    const applySnapshot = (snapshot) => {
+      if (!snapshot) return;
+      if (snapshot.motionMode) setV2BridgeMotionMode(snapshot.motionMode);
+      if (snapshot.activeOpCount > 0) {
+        clearV2CapsuleGraceTimer();
+        setV2CapsuleVisible(true);
+        return;
+      }
+      if (
+        snapshot.lastEvent === 'takeover'
+        || snapshot.lastEvent === 'user_takeover'
+        || snapshot.lastEvent === 'deactivated'
+      ) {
+        clearV2CapsuleGraceTimer();
+        setV2CapsuleVisible(false);
+        return;
+      }
+      if (snapshot.lastEvent === 'call_finished') {
+        clearV2CapsuleGraceTimer();
+        v2CapsuleGraceTimerRef.current = window.setTimeout(() => {
+          v2CapsuleGraceTimerRef.current = null;
+          setV2CapsuleVisible(false);
+        }, V2_UI_BRIDGE_CAPSULE_GRACE_MS);
+      }
+    };
+    if (typeof host.getState === 'function') {
+      const initial = host.getState();
+      if (initial?.motionMode) setV2BridgeMotionMode(initial.motionMode);
+      setV2CapsuleVisible(Boolean(initial?.activeOpCount > 0));
+    }
+    const unsubscribe = typeof host.subscribe === 'function' ? host.subscribe(applySnapshot) : () => {};
+    return () => {
+      unsubscribe();
+      clearV2CapsuleGraceTimer();
+      setV2CapsuleVisible(false);
+    };
+  }, [artifactV2UiBridgeHost, artifactV2UiBridgeHostRef, clearV2CapsuleGraceTimer, isActive, isArtifactV2PreviewOpen]);
+
+  useEffect(() => {
+    const host = artifactV2UiBridgeHost || artifactV2UiBridgeHostRef?.current || null;
+    if (
+      !artifactV2Enabled
+      || !isActive
+      || tab !== 'artifact_v2'
+      || !v2Preview?.id
+      || !topicId
+      || !v2FrameEl
+      || !host
+      || typeof api.requestArtifactV2OpenBinding !== 'function'
+    ) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    let issuedOpenRef = '';
+
+    (async () => {
+      try {
+        const binding = await api.requestArtifactV2OpenBinding(v2Preview.id, topicId, {
+          signal: controller.signal,
+        });
+        const openRef = typeof binding?.open_ref === 'string' ? binding.open_ref.trim() : '';
+        if (cancelled || controller.signal.aborted) {
+          if (openRef && typeof api.revokeArtifactOpenBinding === 'function') {
+            void api.revokeArtifactOpenBinding(openRef).catch(() => {});
+          }
+          return;
+        }
+        issuedOpenRef = openRef;
+        host.activate({
+          frame: v2FrameEl,
+          openBinding: binding,
+          signal: controller.signal,
+          actorLabel: botDisplayNameRef.current,
+        });
+      } catch {
+        // Best-effort binding: V2 iframe stays usable even if topic has no active Bot.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      host.deactivate('v2_sidebar_detached');
+      if (issuedOpenRef && typeof api.revokeArtifactOpenBinding === 'function') {
+        void api.revokeArtifactOpenBinding(issuedOpenRef).catch(() => {});
+      }
+    };
+  }, [
+    artifactV2Enabled,
+    artifactV2UiBridgeHost,
+    artifactV2UiBridgeHostRef,
+    isActive,
+    tab,
+    topicId,
+    v2FrameEl,
+    v2Preview?.id,
+    v2Preview?.reloadKey,
+  ]);
+
+  const handleToggleV2MotionMode = useCallback(() => {
+    const host = artifactV2UiBridgeHost || artifactV2UiBridgeHostRef?.current || null;
+    const nextMode = v2BridgeMotionMode === 'fast' ? 'smooth' : 'fast';
+    const applied = host && typeof host.setMotionMode === 'function'
+      ? host.setMotionMode(nextMode)
+      : writeUiBridgeMotionMode(nextMode);
+    setV2BridgeMotionMode(applied);
+  }, [artifactV2UiBridgeHost, artifactV2UiBridgeHostRef, v2BridgeMotionMode]);
+
+  const handleTakeoverV2UiBridge = useCallback(() => {
+    const host = artifactV2UiBridgeHost || artifactV2UiBridgeHostRef?.current || null;
+    clearV2CapsuleGraceTimer();
+    setV2CapsuleVisible(false);
+    host?.takeover?.('user_takeover');
+    feedback.notify('已接管页面控制权');
+  }, [artifactV2UiBridgeHost, artifactV2UiBridgeHostRef, clearV2CapsuleGraceTimer, feedback]);
   const [gatewayRefreshing, setGatewayRefreshing] = useState(false);
   const [handoffState, setHandoffState] = useState('');
   const handoffStopRef = useRef(null);
@@ -1890,6 +2039,16 @@ export default function CloudArtifactsPanel({
               title={v2Title}
               apps={v2Apps}
               onOpenApp={openArtifactV2}
+              frameRef={setV2FrameEl}
+              capsule={(
+                <ArtifactV2UiBridgeCapsule
+                  visible={v2CapsuleVisible && isActive}
+                  botDisplayName={botDisplayName}
+                  motionMode={v2BridgeMotionMode}
+                  onToggleMotionMode={handleToggleV2MotionMode}
+                  onTakeover={handleTakeoverV2UiBridge}
+                />
+              )}
             />
           )}
           {tab === 'gateway' && gatewayPreview && (

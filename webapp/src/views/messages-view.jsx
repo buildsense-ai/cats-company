@@ -104,6 +104,7 @@ import {
   artifactOpenBindingUsable,
 } from '../gateway-annotations';
 import { createGatewayWebMcpHost } from '../gateway-webmcp';
+import { createArtifactV2UiBridgeHost } from '../utils/artifact-v2-ui-bridge';
 import { useSidebarAnnotationDrafts } from './use-sidebar-annotation-drafts';
 import { useShowThinkingPreference } from '../utils/show-thinking-preference';
 import { CONVERSATION_ACTIVITY_TIMEOUT, EXECUTION_LABELS, isConversationProcessMessage, isLiquidLight, mergeConversationTaskStatus, useLiquidConversation } from '../utils/liquid-conversation';
@@ -1430,6 +1431,8 @@ export default function MessagesView({
   };
   const gatewayAnnotationHostRef = useRef(null);
   const gatewayWebMcpHostRef = useRef(null);
+  const artifactV2UiBridgeHostRef = useRef(null);
+  const [artifactV2UiBridgeHost, setArtifactV2UiBridgeHost] = useState(null);
   const gatewayAnnotationPanelStateRef = useRef(null);
   const gatewayAnnotationReadyTimerRef = useRef(0);
   const [cloudArtifactsListOpen, setCloudArtifactsListOpen] = useState(() => initialArtifactPanelRef.current.open);
@@ -3111,6 +3114,11 @@ export default function MessagesView({
       sendWS: api.wsSendArtifactWebMcp,
     });
     gatewayWebMcpHostRef.current = webmcpHost;
+    const v2UiBridgeHost = createArtifactV2UiBridgeHost({
+      sendWS: api.wsSendArtifactWebMcp,
+    });
+    artifactV2UiBridgeHostRef.current = v2UiBridgeHost;
+    setArtifactV2UiBridgeHost(v2UiBridgeHost);
     window.addEventListener('message', host.handleWindowMessage);
     return () => {
       clearReadyTimer();
@@ -3119,6 +3127,9 @@ export default function MessagesView({
       if (gatewayAnnotationHostRef.current === host) gatewayAnnotationHostRef.current = null;
       webmcpHost.dispose();
       if (gatewayWebMcpHostRef.current === webmcpHost) gatewayWebMcpHostRef.current = null;
+      v2UiBridgeHost.dispose();
+      if (artifactV2UiBridgeHostRef.current === v2UiBridgeHost) artifactV2UiBridgeHostRef.current = null;
+      setArtifactV2UiBridgeHost((current) => (current === v2UiBridgeHost ? null : current));
     };
   }, []);
 
@@ -4248,13 +4259,24 @@ export default function MessagesView({
           setConversationConnection('connected');
         }
         gatewayWebMcpHostRef.current?.handleWSOpen();
+        artifactV2UiBridgeHostRef.current?.handleWSOpen();
       }
       if (msg.data?.metadata?.stream_event === 'task_control') return;
       if (msg.artifact_result) {
         void handleArtifactResultRequest(msg.artifact_result);
       }
       if (msg.artifact_webmcp) {
-        gatewayWebMcpHostRef.current?.handleServerMessage(msg.artifact_webmcp);
+        const v2Bridge = artifactV2UiBridgeHostRef.current;
+        const legacyBridge = gatewayWebMcpHostRef.current;
+        if (v2Bridge?.matchesServerMessage(msg.artifact_webmcp)) {
+          v2Bridge.handleServerMessage(msg.artifact_webmcp);
+        } else if (legacyBridge?.active) {
+          legacyBridge.handleServerMessage(msg.artifact_webmcp);
+        } else if (v2Bridge?.active) {
+          v2Bridge.handleServerMessage(msg.artifact_webmcp);
+        } else {
+          legacyBridge?.handleServerMessage(msg.artifact_webmcp);
+        }
       }
       if (
         isGroup
@@ -6971,6 +6993,37 @@ export default function MessagesView({
   }, [availableAgentUIDs, isAgentTask, members]);
   const taskBotUID = taskBotUIDs.length === 1 ? taskBotUIDs[0] : 0;
   const conversationBotUID = isGroup ? taskBotUID : peerUID;
+  const artifactV2BotDisplayName = useMemo(() => {
+    if (!isGroup) {
+      if (!peerIsBot && !topicAgent) return '';
+      return String(
+        resolvedPeerProfile?.display_name
+        || resolvedPeerProfile?.username
+        || topicAgent?.display_name
+        || topicAgent?.name
+        || '',
+      ).trim();
+    }
+    const groupBotMembers = members.filter((member) => {
+      const uid = parseUid(member?.user_id);
+      return uid > 0 && (member?.is_bot || member?.account_type === 'bot' || availableAgentUIDs.has(uid));
+    });
+    if (groupBotMembers.length === 1) {
+      const member = groupBotMembers[0];
+      const agent = availableAgentByUID.get(parseUid(member?.user_id));
+      return String(
+        agent?.display_name
+        || agent?.name
+        || member?.display_name
+        || member?.username
+        || '',
+      ).trim();
+    }
+    if (groupBotMembers.length === 0 && groupAgent) {
+      return String(groupAgent?.display_name || groupAgent?.name || '').trim();
+    }
+    return '';
+  }, [availableAgentByUID, availableAgentUIDs, groupAgent, isGroup, members, peerIsBot, resolvedPeerProfile, topicAgent]);
   const cloudWorkerUpdate = useMemo(() => {
     if (!conversationBotUID) return null;
     const worker = cloudWorkers.find((candidate) => sameUID(candidate?.uid, conversationBotUID));
@@ -9816,6 +9869,8 @@ export default function MessagesView({
                 artifactV2Enabled={artifactV2State.enabled}
                 artifactV2AppDomain={artifactV2State.appDomain}
                 artifactV2SidebarSampler={isVisible ? artifactV2SidebarSampler : undefined}
+                artifactV2UiBridgeHost={isVisible ? artifactV2UiBridgeHost : null}
+                botDisplayName={isVisible ? artifactV2BotDisplayName : ''}
                 initialArtifactV2={isActive && activeArtifactV2App?.topicId === panelTopic ? activeArtifactV2App : null}
                 onArtifactV2Closed={isActive ? () => setActiveArtifactV2App((current) => (current?.topicId === panelTopic ? null : current)) : undefined}
                 onGatewayFrameChange={isActive ? handleGatewayArtifactFrameChange : undefined}
