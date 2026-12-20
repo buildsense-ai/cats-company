@@ -1310,6 +1310,34 @@ export const api = {
       timeoutMs: 8000,
     })
   ),
+  requestArtifactV2OpenBinding: async (appId, topicId, options = {}) => {
+    const token = getToken();
+    const revision = getAuthRevision();
+    const issued = await request(
+      'POST',
+      `/api/v1/artifact-v2/apps/${encodeURIComponent(appId)}/open-binding`,
+      { topic_id: topicId },
+      {
+        signal: options.signal,
+        timeoutMs: 8000,
+      },
+    );
+    const openRef = typeof issued?.open_ref === 'string' ? issued.open_ref.trim() : '';
+    if (openRef) {
+      const parsedExpiresAt = Date.parse(issued?.expires_at);
+      artifactOpenBindings.set(openRef, {
+        token,
+        revision,
+        ...(Number.isFinite(parsedExpiresAt) ? { expiresAt: parsedExpiresAt } : {}),
+      });
+      pruneOpenBindings(artifactOpenBindings, revokeArtifactOpenBinding);
+      if (!isCurrentAuthSession(token, revision)) {
+        void revokeArtifactOpenBinding(openRef).catch(() => {});
+        throw new Error('登录状态已变化，请重新打开应用');
+      }
+    }
+    return issued;
+  },
   updateArtifactApp: (id, metadata) =>
     request('PATCH', `/api/artifacts/apps/${encodeURIComponent(id)}`, metadata),
   getArtifactAnnotationAccess: (id) =>
@@ -1443,6 +1471,7 @@ export const api = {
     request('DELETE', `/api/agents/${encodeURIComponent(agentUid)}/artifacts/tags/${encodeURIComponent(tag)}`),
   renameCloudArtifactTag: (agentUid, tag, nextTag) =>
     request('PUT', `/api/agents/${encodeURIComponent(agentUid)}/artifacts/tags/${encodeURIComponent(tag)}`, { tag: nextTag }),
+  wsSendArtifactWebMcp,
 };
 
 function encodeSkillHubID(skillId) {
