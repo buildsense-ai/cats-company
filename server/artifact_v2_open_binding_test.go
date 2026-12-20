@@ -651,3 +651,59 @@ func TestArtifactV2OpenBindingWebMcpEndToEndAndSecurity(t *testing.T) {
 	}
 }
 
+func TestArtifactV2OpenBindingUsesConsistentClock(t *testing.T) {
+	oldSecret := append([]byte(nil), jwtSecret...)
+	defer func() { jwtSecret = oldSecret }()
+	SetJWTSecret("artifact-v2-open-binding-clock-secret")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"allowed":    true,
+			"app_id":     "art_clock",
+			"slug":       "clock-app",
+			"title":      "Clock App",
+			"visibility": "public",
+		})
+	}))
+	defer upstream.Close()
+
+	db := newArtifactV2TestStore()
+	hub := NewHub(db, nil)
+	bindings := NewArtifactOpenBindingHandler(hub, nil, nil)
+	fixedNow := time.Now().UTC().Truncate(time.Second)
+	// Deliberately skew bindings.now into the past so mixing h.now and bindings.now fails.
+	bindings.now = func() time.Time { return fixedNow.Add(-2 * time.Hour) }
+
+	h := NewArtifactV2Handler(ArtifactV2Config{
+		BaseURL:   upstream.URL,
+		AppDomain: "app.catsco.fun",
+	}, db, hub, NewConversationHandler(db, hub))
+	h.httpClient = upstream.Client()
+	h.now = func() time.Time { return fixedNow }
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	aliceJWT, err := GenerateToken(7, "alice", "alice@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken alice: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/artifact-v2/apps/art_clock/open-binding", strings.NewReader(`{"topic_id":"p2p_7_9"}`))
+	req.Header.Set("Authorization", "Bearer "+aliceJWT)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var issued ArtifactOpenBinding
+	if err := json.Unmarshal(rec.Body.Bytes(), &issued); err != nil {
+		t.Fatalf("unmarshal binding: %v", err)
+	}
+	wantExpires := fixedNow.Add(artifactOpenBindingTTL)
+	if !issued.ExpiresAt.Equal(wantExpires) {
+		t.Fatalf("expires_at = %v, want %v", issued.ExpiresAt, wantExpires)
+	}
+}
+

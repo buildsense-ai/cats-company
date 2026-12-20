@@ -46,6 +46,20 @@ function revokeArtifactOpenBinding(openRef) {
   return request('DELETE', `/api/artifacts/open-bindings/${encodeURIComponent(openRef)}`,
     undefined, { timeoutMs: 3000, ...(owned ? { authToken: owned.token } : {}) });
 }
+function trackArtifactOpenBinding(openRef, expiresAt, token, revision) {
+  if (!openRef) return;
+  const parsedExpiresAt = Date.parse(expiresAt);
+  artifactOpenBindings.set(openRef, {
+    token,
+    revision,
+    ...(Number.isFinite(parsedExpiresAt) ? { expiresAt: parsedExpiresAt } : {}),
+  });
+  pruneOpenBindings(artifactOpenBindings, revokeArtifactOpenBinding);
+  if (!isCurrentAuthSession(token, revision)) {
+    void revokeArtifactOpenBinding(openRef).catch(() => {});
+    throw new Error('登录状态已变化，请重新打开应用');
+  }
+}
 const fileOpenBindings = new Map();
 function revokeFileAnnotationBinding(openRef) {
   const owned = fileOpenBindings.get(openRef);
@@ -1323,19 +1337,7 @@ export const api = {
       },
     );
     const openRef = typeof issued?.open_ref === 'string' ? issued.open_ref.trim() : '';
-    if (openRef) {
-      const parsedExpiresAt = Date.parse(issued?.expires_at);
-      artifactOpenBindings.set(openRef, {
-        token,
-        revision,
-        ...(Number.isFinite(parsedExpiresAt) ? { expiresAt: parsedExpiresAt } : {}),
-      });
-      pruneOpenBindings(artifactOpenBindings, revokeArtifactOpenBinding);
-      if (!isCurrentAuthSession(token, revision)) {
-        void revokeArtifactOpenBinding(openRef).catch(() => {});
-        throw new Error('登录状态已变化，请重新打开应用');
-      }
-    }
+    trackArtifactOpenBinding(openRef, issued?.expires_at, token, revision);
     return issued;
   },
   updateArtifactApp: (id, metadata) =>
@@ -1363,17 +1365,7 @@ export const api = {
     const launch = await request('POST', '/api/artifacts/launch', payload, { timeoutMs: ARTIFACT_LAUNCH_TIMEOUT_MS });
     const binding = normalizeArtifactOpenBinding(launch?.open_binding);
     if (binding) {
-      const parsedExpiresAt = Date.parse(binding.expires_at);
-      artifactOpenBindings.set(binding.open_ref, {
-        token,
-        revision,
-        ...(Number.isFinite(parsedExpiresAt) ? { expiresAt: parsedExpiresAt } : {}),
-      });
-      pruneOpenBindings(artifactOpenBindings, revokeArtifactOpenBinding);
-      if (!isCurrentAuthSession(token, revision)) {
-        void revokeArtifactOpenBinding(binding.open_ref).catch(() => {});
-        throw new Error('登录状态已变化，请重新打开应用');
-      }
+      trackArtifactOpenBinding(binding.open_ref, binding.expires_at, token, revision);
     }
     return launch;
   },
