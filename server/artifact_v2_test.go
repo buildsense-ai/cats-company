@@ -305,6 +305,7 @@ func TestArtifactV2DisabledWhenURLUnset(t *testing.T) {
 		{http.MethodPost, "/v1/external/sessions/p2p_7_9/messages"},
 		{http.MethodPost, "/v1/external/sessions/inject"},
 		{http.MethodGet, "/api/v1/artifact-v2/apps"},
+		{http.MethodPost, "/api/v1/artifact-v2/apps/art_1/open-binding"},
 		{http.MethodGet, "/api/v1/artifact-v2/apps/art_1/grant-context"},
 		{http.MethodPut, "/api/v1/artifact-v2/apps/art_1/grant"},
 		{http.MethodPatch, "/api/v1/artifact-v2/apps/art_1/grant/grt_1"},
