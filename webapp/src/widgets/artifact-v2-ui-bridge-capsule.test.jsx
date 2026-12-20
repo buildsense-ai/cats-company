@@ -364,4 +364,111 @@ describe('Artifact V2 UI Bridge floating operation capsule & sidebar lifecycle',
       h.host.dispose();
     });
   });
+
+  it('hides floating capsule immediately after mid-action bridge.announce navigation and after call_failed', async () => {
+    const h = createBridgeHarness();
+    const hostRef = { current: h.host };
+
+    let resolveBinding;
+    api.requestArtifactV2OpenBinding.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveBinding = resolve; }),
+    );
+
+    await act(async () => {
+      root.render(
+        <FeedbackProvider>
+          <CloudArtifactsPanel
+            agentUid={9}
+            topicId="p2p_7_9"
+            tab="artifact_v2"
+            isActive
+            onClose={vi.fn()}
+            artifactV2Enabled
+            artifactV2AppDomain="app.catsco.fun"
+            artifactV2UiBridgeHostRef={hostRef}
+            botDisplayName="Saturday"
+            initialArtifactV2={sampleApp}
+          />
+        </FeedbackProvider>,
+      );
+    });
+    await flush();
+
+    const { contentWindow, postMessage } = h.attachIframeSpy();
+    await act(async () => {
+      resolveBinding(sampleBinding);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const { nonce } = h.iframePosted[0].msg;
+    await act(async () => {
+      h.emitFromIframe({
+        protocol: ARTIFACT_UI_BRIDGE_PROTOCOL,
+        type: 'bridge.ready',
+        nonce,
+        title: 'OA Leave Approval',
+        url: 'https://oa-leave.app.catsco.fun/',
+        capabilities: ['ui.snapshot', 'ui.act', 'ui.diagnostics'],
+      }, contentWindow);
+    });
+
+    // 1. Mid-action full-page navigation (bridge.announce) must hide capsule immediately
+    await act(async () => {
+      h.host.handleServerMessage({
+        type: 'tool_call',
+        bridge_id: 'awm_oa_nav',
+        app_id: 'art_oa',
+        topic_id: 'p2p_7_9',
+        call_id: 'call-nav',
+        name: 'ui.act',
+        arguments: { action: 'click', ref: 'e2' },
+      });
+    });
+    expect(container.querySelector('.artifact-v2-ui-bridge-capsule')).toBeTruthy();
+
+    await act(async () => {
+      h.emitFromIframe({
+        protocol: ARTIFACT_UI_BRIDGE_PROTOCOL,
+        type: 'bridge.announce',
+        title: 'OA Leave Detail',
+        url: 'https://oa-leave.app.catsco.fun/detail',
+      }, contentWindow);
+    });
+    expect(container.querySelector('.artifact-v2-ui-bridge-capsule')).toBeNull();
+
+    // Complete handshake after navigation
+    const nextNonce = h.iframePosted.at(-1).msg.nonce;
+    await act(async () => {
+      h.emitFromIframe({
+        protocol: ARTIFACT_UI_BRIDGE_PROTOCOL,
+        type: 'bridge.ready',
+        nonce: nextNonce,
+        title: 'OA Leave Detail',
+        url: 'https://oa-leave.app.catsco.fun/detail',
+        capabilities: ['ui.snapshot', 'ui.act', 'ui.diagnostics'],
+      }, contentWindow);
+    });
+    expect(container.querySelector('.artifact-v2-ui-bridge-capsule')).toBeNull();
+
+    // 2. call_failed when iframe postMessage throws must NOT leave capsule stuck visible
+    postMessage.mockImplementationOnce(() => {
+      throw new Error('detached frame');
+    });
+    await act(async () => {
+      h.host.handleServerMessage({
+        type: 'tool_call',
+        bridge_id: 'awm_oa_fail',
+        app_id: 'art_oa',
+        topic_id: 'p2p_7_9',
+        call_id: 'call-fail',
+        name: 'ui.snapshot',
+        arguments: {},
+      });
+    });
+    expect(container.querySelector('.artifact-v2-ui-bridge-capsule')).toBeNull();
+
+    await act(async () => {
+      h.host.dispose();
+    });
+  });
 });

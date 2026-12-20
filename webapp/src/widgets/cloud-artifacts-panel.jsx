@@ -458,7 +458,7 @@ export default function CloudArtifactsPanel({
   }, []);
 
   useEffect(() => {
-    const host = artifactV2UiBridgeHost || artifactV2UiBridgeHostRef?.current || null;
+    const host = resolvedV2BridgeHost;
     if (!host || !isActive || !isArtifactV2PreviewOpen) {
       clearV2CapsuleGraceTimer();
       setV2CapsuleVisible(false);
@@ -472,22 +472,16 @@ export default function CloudArtifactsPanel({
         setV2CapsuleVisible(true);
         return;
       }
-      if (
-        snapshot.lastEvent === 'takeover'
-        || snapshot.lastEvent === 'user_takeover'
-        || snapshot.lastEvent === 'deactivated'
-      ) {
-        clearV2CapsuleGraceTimer();
-        setV2CapsuleVisible(false);
-        return;
-      }
       if (snapshot.lastEvent === 'call_finished') {
         clearV2CapsuleGraceTimer();
         v2CapsuleGraceTimerRef.current = window.setTimeout(() => {
           v2CapsuleGraceTimerRef.current = null;
           setV2CapsuleVisible(false);
         }, V2_UI_BRIDGE_CAPSULE_GRACE_MS);
+        return;
       }
+      clearV2CapsuleGraceTimer();
+      setV2CapsuleVisible(false);
     };
     if (typeof host.getState === 'function') {
       const initial = host.getState();
@@ -500,10 +494,10 @@ export default function CloudArtifactsPanel({
       clearV2CapsuleGraceTimer();
       setV2CapsuleVisible(false);
     };
-  }, [artifactV2UiBridgeHost, artifactV2UiBridgeHostRef, clearV2CapsuleGraceTimer, isActive, isArtifactV2PreviewOpen]);
+  }, [resolvedV2BridgeHost, clearV2CapsuleGraceTimer, isActive, isArtifactV2PreviewOpen]);
 
   useEffect(() => {
-    const host = artifactV2UiBridgeHost || artifactV2UiBridgeHostRef?.current || null;
+    const host = resolvedV2BridgeHost;
     if (
       !artifactV2Enabled
       || !isActive
@@ -554,8 +548,7 @@ export default function CloudArtifactsPanel({
     };
   }, [
     artifactV2Enabled,
-    artifactV2UiBridgeHost,
-    artifactV2UiBridgeHostRef,
+    resolvedV2BridgeHost,
     isActive,
     tab,
     topicId,
@@ -565,21 +558,21 @@ export default function CloudArtifactsPanel({
   ]);
 
   const handleToggleV2MotionMode = useCallback(() => {
-    const host = artifactV2UiBridgeHost || artifactV2UiBridgeHostRef?.current || null;
+    const host = resolvedV2BridgeHost;
     const nextMode = v2BridgeMotionMode === 'fast' ? 'smooth' : 'fast';
     const applied = host && typeof host.setMotionMode === 'function'
       ? host.setMotionMode(nextMode)
       : writeUiBridgeMotionMode(nextMode);
     setV2BridgeMotionMode(applied);
-  }, [artifactV2UiBridgeHost, artifactV2UiBridgeHostRef, v2BridgeMotionMode]);
+  }, [resolvedV2BridgeHost, v2BridgeMotionMode]);
 
   const handleTakeoverV2UiBridge = useCallback(() => {
-    const host = artifactV2UiBridgeHost || artifactV2UiBridgeHostRef?.current || null;
+    const host = resolvedV2BridgeHost;
     clearV2CapsuleGraceTimer();
     setV2CapsuleVisible(false);
     host?.takeover?.('user_takeover');
     feedback.notify('已接管页面控制权');
-  }, [artifactV2UiBridgeHost, artifactV2UiBridgeHostRef, clearV2CapsuleGraceTimer, feedback]);
+  }, [resolvedV2BridgeHost, clearV2CapsuleGraceTimer, feedback]);
   const [gatewayRefreshing, setGatewayRefreshing] = useState(false);
   const [handoffState, setHandoffState] = useState('');
   const handoffStopRef = useRef(null);

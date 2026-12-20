@@ -331,14 +331,50 @@ func (h *ArtifactOpenBindingHandler) prepareLaunch(r *http.Request, appID, topic
 	return h.newBindingRecord(claims, fingerprint, appID, topic, agentUID), app, 0, ""
 }
 
-func (h *ArtifactOpenBindingHandler) newBindingRecord(claims *JWTClaims, fingerprint [32]byte, appID, topic string, agentUID int64) artifactOpenBindingRecord {
-	expires := h.now().UTC().Add(artifactOpenBindingTTL)
+var errArtifactOpenBindingAuthExpired = errors.New("expired auth session")
+
+func (h *ArtifactOpenBindingHandler) isReady() bool {
+	return h != nil && h.store != nil && h.hub != nil && h.hub.db != nil
+}
+
+func (h *ArtifactOpenBindingHandler) newBindingRecordAt(claims *JWTClaims, fingerprint [32]byte, appID, topic string, agentUID int64, now time.Time) artifactOpenBindingRecord {
+	expires := now.UTC().Add(artifactOpenBindingTTL)
 	if claims.ExpiresAt != nil && claims.ExpiresAt.Time.Before(expires) {
 		expires = claims.ExpiresAt.Time.UTC()
 	}
 	return artifactOpenBindingRecord{ArtifactOpenBinding: ArtifactOpenBinding{
 		ContractVersion: ArtifactOpenBindingContractV1, TopicID: topic, AgentUID: agentUID, AppID: appID, ExpiresAt: expires,
 	}, actorUID: claims.UID, authSessionFingerprint: fingerprint}
+}
+
+func (h *ArtifactOpenBindingHandler) newBindingRecord(claims *JWTClaims, fingerprint [32]byte, appID, topic string, agentUID int64) artifactOpenBindingRecord {
+	return h.newBindingRecordAt(claims, fingerprint, appID, topic, agentUID, h.now())
+}
+
+func (h *ArtifactOpenBindingHandler) issueScopedBinding(
+	claims *JWTClaims,
+	fingerprint [32]byte,
+	appID, appOrigin, topic string,
+	agentUID int64,
+	now time.Time,
+) (ArtifactOpenBinding, error) {
+	if !h.isReady() {
+		return ArtifactOpenBinding{}, errors.New("artifact open binding unavailable")
+	}
+	if now.IsZero() {
+		if h.now != nil {
+			now = h.now()
+		} else {
+			now = time.Now()
+		}
+	}
+	now = now.UTC()
+	record := h.newBindingRecordAt(claims, fingerprint, appID, topic, agentUID, now)
+	record.AppOrigin = appOrigin
+	if !now.Before(record.ExpiresAt) {
+		return ArtifactOpenBinding{}, errArtifactOpenBindingAuthExpired
+	}
+	return h.store.issue(record, now)
 }
 
 func (h *ArtifactOpenBindingHandler) finishLaunch(record artifactOpenBindingRecord, app artifactApp, result ArtifactLaunchResult) (ArtifactOpenBinding, error) {

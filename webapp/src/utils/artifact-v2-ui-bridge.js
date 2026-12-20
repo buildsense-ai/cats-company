@@ -119,6 +119,21 @@ function resolveToolsForCapabilities(capabilities) {
   return source.map((tool) => ({ ...tool }));
 }
 
+function buildErrorToolResult({ openRef, bridgeId, callId, code, message }) {
+  const payload = {
+    type: 'tool_result',
+    bridge_id: bridgeId,
+    call_id: callId,
+    is_error: true,
+    content: [{ type: 'text', text: message }],
+    error: { code, message },
+  };
+  if (openRef) {
+    payload.open_ref = openRef;
+  }
+  return payload;
+}
+
 function buildToolResultPayload({ openRef, bridgeId, callId, data }) {
   const ok = data.ok === true;
   const reply = {
@@ -184,18 +199,13 @@ function buildToolResultPayload({ openRef, bridgeId, callId, data }) {
   }
 
   if (serializedBytes > MAX_WEBMCP_PAYLOAD_BYTES || contentStructuredBytes > MAX_WEBMCP_PAYLOAD_BYTES) {
-    return {
-      type: 'tool_result',
-      open_ref: openRef,
-      bridge_id: bridgeId,
-      call_id: callId,
-      is_error: true,
-      content: [{ type: 'text', text: `Tool result exceeds maximum payload size (${MAX_WEBMCP_PAYLOAD_BYTES} bytes)` }],
-      error: {
-        code: 'result_too_large',
-        message: `Tool result exceeds maximum payload size (${MAX_WEBMCP_PAYLOAD_BYTES} bytes)`,
-      },
-    };
+    return buildErrorToolResult({
+      openRef,
+      bridgeId,
+      callId,
+      code: 'result_too_large',
+      message: `Tool result exceeds maximum payload size (${MAX_WEBMCP_PAYLOAD_BYTES} bytes)`,
+    });
   }
   return reply;
 }
@@ -290,15 +300,13 @@ export function createArtifactV2UiBridgeHost({
     state.visualActiveCallIds.clear();
     const openRef = state.session?.openRef || '';
     for (const [callId, pending] of entries) {
-      safeSendWS({
-        type: 'tool_result',
-        open_ref: openRef || undefined,
-        bridge_id: pending.bridgeId,
-        call_id: callId,
-        is_error: true,
-        content: [{ type: 'text', text: reasonMessage }],
-        error: { code: 'page_not_open', message: reasonMessage },
-      });
+      safeSendWS(buildErrorToolResult({
+        openRef,
+        bridgeId: pending.bridgeId,
+        callId,
+        code: 'page_not_open',
+        message: reasonMessage,
+      }));
     }
   }
 
@@ -329,6 +337,20 @@ export function createArtifactV2UiBridgeHost({
     clearRetry();
     clearSignal();
     const prev = state.session;
+    if (
+      prev
+      && prev.frame
+      && prev.nonce
+      && prev.appOrigin
+      && (state.visualActiveCallIds.size > 0 || state.pendingCalls.size > 0)
+    ) {
+      postToFrame(prev.frame, prev.appOrigin, {
+        protocol: ARTIFACT_UI_BRIDGE_PROTOCOL,
+        type: 'bridge.abort',
+        nonce: prev.nonce,
+        reason: 'host_cancel',
+      });
+    }
     failPendingCalls('Artifact page closed');
     state.session = null;
     if (prev && prev.synced) {
@@ -445,6 +467,7 @@ export function createArtifactV2UiBridgeHost({
       if (typeof data.title === 'string') current.pageTitle = data.title;
       if (typeof data.url === 'string') current.pageUrl = data.url;
       state.motionMode = readUiBridgeMotionMode(storageRef);
+      emitState('announce');
       sendConnectAttempt();
       return;
     }
@@ -529,14 +552,12 @@ export function createArtifactV2UiBridgeHost({
     if (!current || !current.ready
       || (msg.app_id && msg.app_id !== current.appId)
       || (msg.topic_id && msg.topic_id !== current.topicId)) {
-      safeSendWS({
-        type: 'tool_result',
-        bridge_id: bridgeId,
-        call_id: callId,
-        is_error: true,
-        content: [{ type: 'text', text: 'Artifact page is not ready or no longer open' }],
-        error: { code: 'page_not_open', message: 'Artifact page is not ready or no longer open' },
-      });
+      safeSendWS(buildErrorToolResult({
+        bridgeId,
+        callId,
+        code: 'page_not_open',
+        message: 'Artifact page is not ready or no longer open',
+      }));
       return;
     }
 
@@ -556,15 +577,13 @@ export function createArtifactV2UiBridgeHost({
       state.pendingCalls.delete(callId);
       state.visualActiveCallIds.delete(callId);
       emitState('call_failed');
-      safeSendWS({
-        type: 'tool_result',
-        open_ref: current.openRef,
-        bridge_id: bridgeId,
-        call_id: callId,
-        is_error: true,
-        content: [{ type: 'text', text: 'Failed to reach Artifact iframe' }],
-        error: { code: 'page_not_open', message: 'Failed to reach Artifact iframe' },
-      });
+      safeSendWS(buildErrorToolResult({
+        openRef: current.openRef,
+        bridgeId,
+        callId,
+        code: 'page_not_open',
+        message: 'Failed to reach Artifact iframe',
+      }));
     }
   }
 

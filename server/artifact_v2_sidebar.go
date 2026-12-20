@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -247,8 +248,7 @@ func (h *ArtifactV2Handler) HandleCreateOpenBinding(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_v2_unavailable"})
 		return
 	}
-	if h.hub == nil || h.hub.artifactOpenBindings == nil || h.hub.artifactOpenBindings.store == nil ||
-		h.hub.artifactOpenBindings.hub == nil || h.hub.artifactOpenBindings.hub.db == nil {
+	if h.hub == nil || !h.hub.artifactOpenBindings.isReady() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_open_binding_unavailable"})
 		return
 	}
@@ -307,20 +307,17 @@ func (h *ArtifactV2Handler) HandleCreateOpenBinding(w http.ResponseWriter, r *ht
 		return
 	}
 
-	now := time.Now().UTC()
+	var now time.Time
 	if h.now != nil {
 		now = h.now().UTC()
 	}
-
-	record := bindings.newBindingRecord(claims, fingerprint, resolved.ID, topicID, agentUID)
-	record.AppOrigin = h.buildArtifactV2AppOrigin(resolved.Slug, resolved.URL)
-	if !now.Before(record.ExpiresAt) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-		return
-	}
-
-	issued, err := bindings.store.issue(record, now)
+	appOrigin := h.buildArtifactV2AppOrigin(resolved.Slug, resolved.URL)
+	issued, err := bindings.issueScopedBinding(claims, fingerprint, resolved.ID, appOrigin, topicID, agentUID, now)
 	if err != nil {
+		if errors.Is(err, errArtifactOpenBindingAuthExpired) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact_open_binding_unavailable"})
 		return
 	}

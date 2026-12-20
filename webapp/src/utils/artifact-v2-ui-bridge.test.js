@@ -446,4 +446,164 @@ describe('createArtifactV2UiBridgeHost', () => {
     });
     f.host.dispose();
   });
+
+  it('emits state change with activeOpCount=0 when bridge.announce interrupts an in-flight call on full-page navigation', () => {
+    const stateEvents = [];
+    const f = createFixture({ onStateChange: (snap) => stateEvents.push(snap) });
+    f.host.activate({ frame: { contentWindow: f.contentWindow }, openBinding: f.openBinding });
+    const { nonce } = f.iframePosted[0].msg;
+    f.emitFromIframe({
+      protocol: ARTIFACT_UI_BRIDGE_PROTOCOL,
+      type: 'bridge.ready',
+      nonce,
+      title: 'Sprint Board',
+      url: 'https://sprint-board.app.catsco.fun/',
+      capabilities: ['ui.snapshot', 'ui.act', 'ui.diagnostics'],
+    });
+
+    f.host.handleServerMessage({
+      type: 'tool_call',
+      bridge_id: 'awm_nav_1',
+      app_id: f.openBinding.app_id,
+      topic_id: f.openBinding.topic_id,
+      call_id: 'call-nav-1',
+      name: 'ui.act',
+      arguments: { action: 'click', ref: 'e3' },
+    });
+    expect(f.host.activeOpCount).toBe(1);
+    const eventsBeforeAnnounce = stateEvents.length;
+
+    // Iframe performs full-page reload / navigation mid-action and sends bridge.announce
+    f.emitFromIframe({
+      protocol: ARTIFACT_UI_BRIDGE_PROTOCOL,
+      type: 'bridge.announce',
+      title: 'Sprint Board - Detail',
+      url: 'https://sprint-board.app.catsco.fun/detail',
+    });
+
+    expect(f.host.activeOpCount).toBe(0);
+    expect(f.host.ready).toBe(false);
+    expect(f.wsSent.at(-1)).toMatchObject({
+      type: 'tool_result',
+      call_id: 'call-nav-1',
+      is_error: true,
+      error: { code: 'page_not_open' },
+    });
+    expect(stateEvents.length).toBeGreaterThan(eventsBeforeAnnounce);
+    expect(stateEvents.at(-1)).toMatchObject({
+      active: true,
+      ready: false,
+      activeOpCount: 0,
+      lastEvent: 'announce',
+      pageTitle: 'Sprint Board - Detail',
+      pageUrl: 'https://sprint-board.app.catsco.fun/detail',
+    });
+
+    f.host.dispose();
+  });
+
+  it('posts bridge.abort { reason: "host_cancel" } to live iframe BEFORE clearing state and sending WS detach when an op is in-flight', () => {
+    const timeline = [];
+    const listeners = new Set();
+    const contentWindow = {
+      postMessage(msg, targetOrigin) {
+        timeline.push({ channel: 'iframe', msg, targetOrigin });
+      },
+    };
+    const windowRef = {
+      addEventListener(type, fn) {
+        if (type === 'message') listeners.add(fn);
+      },
+      removeEventListener(type, fn) {
+        if (type === 'message') listeners.delete(fn);
+      },
+    };
+    const host = createArtifactV2UiBridgeHost({
+      sendWS: (payload) => timeline.push({ channel: 'ws', payload }),
+      windowRef,
+      storageRef: createStorage(),
+      connectRetryMs: 10_000,
+      maxConnectAttempts: 1,
+    });
+    const openBinding = {
+      contract_version: 'catsco.artifact-open-binding.v1',
+      open_ref: 'aob_v2_abort_on_deactivate_ref_1234',
+      app_id: 'art_01JXYZ1234567890',
+      topic_id: 'p2p_101_365',
+      agent_uid: 365,
+      app_origin: 'https://sprint-board.app.catsco.fun',
+      expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+    };
+    const emitFromIframe = (data) => {
+      for (const fn of [...listeners]) {
+        fn({ origin: openBinding.app_origin, source: contentWindow, data });
+      }
+    };
+
+    host.activate({ frame: { contentWindow }, openBinding });
+    const connectEvent = timeline.find((e) => e.channel === 'iframe' && e.msg.type === 'bridge.connect');
+    const { nonce } = connectEvent.msg;
+    emitFromIframe({
+      protocol: ARTIFACT_UI_BRIDGE_PROTOCOL,
+      type: 'bridge.ready',
+      nonce,
+      title: 'Sprint Board',
+      url: 'https://sprint-board.app.catsco.fun/',
+      capabilities: ['ui.snapshot', 'ui.act', 'ui.diagnostics'],
+    });
+
+    // Start an in-flight ui.act call
+    host.handleServerMessage({
+      type: 'tool_call',
+      bridge_id: 'awm_park_1',
+      app_id: openBinding.app_id,
+      topic_id: openBinding.topic_id,
+      call_id: 'call-park-1',
+      name: 'ui.act',
+      arguments: { action: 'click', ref: 'e5' },
+    });
+    expect(host.activeOpCount).toBe(1);
+
+    const startIdx = timeline.length;
+    host.deactivate('v2_sidebar_detached');
+
+    const deactivateEvents = timeline.slice(startIdx);
+    const abortIdx = deactivateEvents.findIndex(
+      (e) => e.channel === 'iframe' && e.msg.type === 'bridge.abort',
+    );
+    const detachIdx = deactivateEvents.findIndex(
+      (e) => e.channel === 'ws' && e.payload.type === 'detach',
+    );
+    expect(abortIdx).toBeGreaterThanOrEqual(0);
+    expect(detachIdx).toBeGreaterThan(abortIdx);
+    expect(deactivateEvents[abortIdx]).toEqual({
+      channel: 'iframe',
+      targetOrigin: openBinding.app_origin,
+      msg: {
+        protocol: ARTIFACT_UI_BRIDGE_PROTOCOL,
+        type: 'bridge.abort',
+        nonce,
+        reason: 'host_cancel',
+      },
+    });
+
+    // When idle (no active or pending calls), deactivate should NOT post bridge.abort
+    host.activate({ frame: { contentWindow }, openBinding });
+    const secondNonce = timeline.filter((e) => e.channel === 'iframe' && e.msg.type === 'bridge.connect').at(-1).msg.nonce;
+    emitFromIframe({
+      protocol: ARTIFACT_UI_BRIDGE_PROTOCOL,
+      type: 'bridge.ready',
+      nonce: secondNonce,
+      title: 'Sprint Board',
+      url: 'https://sprint-board.app.catsco.fun/',
+      capabilities: ['ui.snapshot', 'ui.act', 'ui.diagnostics'],
+    });
+    const idleIdx = timeline.length;
+    host.deactivate('sidebar_closed');
+    expect(
+      timeline.slice(idleIdx).some((e) => e.channel === 'iframe' && e.msg.type === 'bridge.abort'),
+    ).toBe(false);
+
+    host.dispose();
+  });
 });
