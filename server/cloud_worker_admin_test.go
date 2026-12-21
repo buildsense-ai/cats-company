@@ -14,17 +14,18 @@ import (
 func TestCloudWorkerAdminOverviewUsesSafeProjectionAndProviderSnapshot(t *testing.T) {
 	h, store := newCloudWorkerTestHandler("")
 	store.adminRecords = []types.CloudWorkerAdminRecord{{
-		WorkerUID:        42,
-		OwnerUID:         7,
-		OwnerUsername:    "owner",
-		Username:         "bot-tenant-a",
-		DisplayName:      "云员工",
-		TenantName:       "bot-tenant-a",
-		BotEnabled:       true,
-		LifecycleState:   "active",
-		CreditState:      "consumed",
-		CreditSourceRef:  "order:CC-TEST",
-		PackageExpiresAt: ptrTime(time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)),
+		WorkerUID:          42,
+		OwnerUID:           7,
+		OwnerUsername:      "owner",
+		Username:           "bot-tenant-a",
+		DisplayName:        "云员工",
+		TenantName:         "bot-tenant-a",
+		BotEnabled:         true,
+		LifecycleState:     "active",
+		CreditState:        "consumed",
+		CreditSourceRef:    "order:CC-TEST",
+		ECSCoverageWarning: "coverage gap",
+		PackageExpiresAt:   ptrTime(time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)),
 	}}
 	h.statusSnapshot = map[string]cloudInstanceInfo{
 		"bot-tenant-a": {Status: "running", ImageID: "img-1", Version: "v1.5.0", AppVersion: "1.5.0"},
@@ -38,6 +39,10 @@ func TestCloudWorkerAdminOverviewUsesSafeProjectionAndProviderSnapshot(t *testin
 	}
 	if overview.WorkerCount != 1 || overview.StatusCounts["running"] != 1 || overview.CreditCounts["consumed"] != 1 {
 		t.Fatalf("unexpected overview: %+v", overview)
+	}
+	data, err := json.Marshal(overview.Workers[0])
+	if err != nil || !strings.Contains(string(data), `"ecs_coverage_warning":"coverage gap"`) {
+		t.Fatalf("missing ECS coverage warning: %s (%v)", data, err)
 	}
 	if overview.Workers[0].AppVersion != "1.5.0" || overview.Workers[0].ImageID != "img-1" {
 		t.Fatalf("provider facts missing: %+v", overview.Workers[0])

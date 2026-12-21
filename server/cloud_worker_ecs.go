@@ -14,6 +14,7 @@ import (
 
 type ecsStore interface {
 	ECSState(int64) (types.ECSRenewal, error)
+	CheckOpenECS(CloudWorkerLifecycle) error
 	RecordECSProbeFailure(CloudWorkerLifecycle) error
 	SetECSPolicy(CloudWorkerLifecycle, string) error
 	ClaimECS(CloudWorkerLifecycle, string, types.ECSProbe) error
@@ -23,6 +24,9 @@ type ecsStore interface {
 }
 
 func (h *CloudWorkerHandler) probeECS(db ecsStore, l CloudWorkerLifecycle) (types.ECSProbe, error) {
+	if l.PackageExpiresAt.IsZero() && db.CheckOpenECS(l) != nil {
+		return types.ECSProbe{}, fmt.Errorf("无法确认无期限机器的身份或管理状态，请刷新")
+	}
 	p, err := h.readECS(l)
 	if err != nil {
 		if recordErr := db.RecordECSProbeFailure(l); recordErr != nil {
@@ -43,7 +47,7 @@ func (h *CloudWorkerHandler) probeECS(db ecsStore, l CloudWorkerLifecycle) (type
 func (h *CloudWorkerHandler) readECS(l CloudWorkerLifecycle) (types.ECSProbe, error) {
 	var p types.ECSProbe
 	profile, err := h.cloudWorkerProfileForTenant(l.TenantName)
-	if err != nil || (profile != types.CloudWorkerPrivateNAT && profile != types.CloudWorkerPublicIP) || l.BillingMode != types.CloudWorkerMonthly || l.PackageExpiresAt.IsZero() || h.renewScript == "" {
+	if err != nil || (profile != types.CloudWorkerPrivateNAT && profile != types.CloudWorkerPublicIP) || l.BillingMode != types.CloudWorkerMonthly || h.renewScript == "" {
 		return p, fmt.Errorf("无法确认独享月付机器")
 	}
 	raw, err := h.runScriptTimeout(time.Minute, h.renewScript, "--name", l.TenantName, "--probe-only")
@@ -63,6 +67,11 @@ func (h *CloudWorkerHandler) processECS(db ecsStore, l CloudWorkerLifecycle, sou
 		out.Message = "无法确认机器状态"
 		return out
 	}
+	if l.PackageExpiresAt.IsZero() && source != "monthly" {
+		out.Status = types.CloudWorkerRenewNotCovered
+		out.Message = "平台无到期日，仅支持云端核验，禁止续费"
+		return out
+	}
 	if source == "package" && (s.Policy != "package" || s.Target == nil) {
 		out.Status = types.CloudWorkerRenewNotCovered
 		out.Message = "无该机器的套餐续期目标"
@@ -79,6 +88,18 @@ func (h *CloudWorkerHandler) processECS(db ecsStore, l CloudWorkerLifecycle, sou
 		return out
 	}
 	out.ExpiresAt = &p.Expires
+	if l.PackageExpiresAt.IsZero() {
+		switch {
+		case s.Pending != nil || s.Target != nil:
+			out.Message = "平台无到期日，存在未决订单或套餐目标，请复核"
+		case *p.Auto || !p.Expires.After(now.Add(7*24*time.Hour)):
+			out.Message = "厂商自动续费已开启或云端期限不足，请人工复核"
+		default:
+			out.Status = types.CloudWorkerRenewUnchanged
+			out.Message = "仅核验云端，平台仍无到期日"
+		}
+		return out
+	}
 	if *p.Auto || p.Expires.Before(l.PackageExpiresAt) {
 		out.Message = "厂商自动续费已开启或期限短于平台，暂停下单"
 		return out
@@ -161,6 +182,10 @@ func (h *CloudWorkerHandler) handleECSControl(w http.ResponseWriter, l CloudWork
 		fail("机器身份或计费模式不匹配")
 		return
 	}
+	if l.PackageExpiresAt.IsZero() && in.Action != "sync_provider_term" {
+		fail("平台无到期日，仅支持云端核验")
+		return
+	}
 	policy := in.RenewalPolicy
 	if in.Action == "set_renewal_policy" && policy != "package" && policy != "off" && !(policy == "monthly" && in.ConfirmCharge) {
 		fail("策略无效或未确认单机扣费")
@@ -170,6 +195,15 @@ func (h *CloudWorkerHandler) handleECSControl(w http.ResponseWriter, l CloudWork
 		p, err := h.probeECS(db, l)
 		if err != nil {
 			fail(err.Error())
+			return
+		}
+		if l.PackageExpiresAt.IsZero() {
+			s, err := db.ECSState(l.ID)
+			if err != nil {
+				fail("无法读取核验结果，请刷新")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"status": "completed", "tenant_name": l.TenantName, "provider_expires_at": p.Expires, "provider_auto_renew": *p.Auto, "provider_checked_at": s.Checked, "renewal_warning": s.Warning})
 			return
 		}
 		if policy == "monthly" && (*p.Auto || !p.Expires.Equal(l.PackageExpiresAt)) {
@@ -187,6 +221,9 @@ func (h *CloudWorkerHandler) handleECSControl(w http.ResponseWriter, l CloudWork
 }
 
 func (h *CloudWorkerHandler) allowECSExpiry(db ecsStore, l CloudWorkerLifecycle, now time.Time) bool {
+	if l.PackageExpiresAt.IsZero() {
+		return false
+	}
 	p, err := h.probeECS(db, l)
 	if err != nil || *p.Auto || !p.Expires.Equal(l.PackageExpiresAt) || p.Expires.After(now) {
 		return false

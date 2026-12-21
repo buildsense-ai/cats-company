@@ -95,11 +95,14 @@ func (a *Adapter) ListCloudWorkerAdminRecords() ([]types.CloudWorkerAdminRecord,
 		       -- otherwise, and the term is what explains its dates (or their
 		       -- absence).
 		       COALESCE(l.expiry_mode, 'legacy'),
-		       COALESCE(l.sync_pending, FALSE)
+		       COALESCE(l.sync_pending, FALSE),
+		       ` + ecsCoverageWarningSQL + `
 		FROM users u
 		JOIN bot_config b ON b.user_id = u.id
 		LEFT JOIN users owner ON owner.id = b.owner_id
 		LEFT JOIN cloud_worker_lifecycles l ON l.worker_uid = u.id
+		LEFT JOIN commercial_auto_renew_configs ar ON ar.uid = l.owner_uid
+		LEFT JOIN LATERAL (` + ecsRenewalPlanSQL + `) rp ON TRUE
 		LEFT JOIN LATERAL (
 			SELECT c.state, c.source_ref, c.expires_at, c.runtime_plan
 			FROM cloud_worker_credits c
@@ -141,6 +144,7 @@ func (a *Adapter) ListCloudWorkerAdminRecords() ([]types.CloudWorkerAdminRecord,
 			&creditRuntimePlan,
 			&record.ExpiryMode,
 			&record.SyncPending,
+			&record.ECSCoverageWarning,
 		); err != nil {
 			return nil, fmt.Errorf("scan cloud worker admin record: %w", err)
 		}

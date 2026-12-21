@@ -44,10 +44,11 @@ type CloudWorkerAdminImporter interface {
 
 type cloudWorkerAdminItem struct {
 	types.ECSRenewal
-	BillingMode       string `json:"billing_mode,omitempty"`
-	ConversionPending bool   `json:"conversion_pending"`
-	BillingAction     string `json:"billing_action,omitempty"`
-	DeploymentProfile string `json:"deployment_profile,omitempty"`
+	ECSCoverageWarning string `json:"ecs_coverage_warning,omitempty"`
+	BillingMode        string `json:"billing_mode,omitempty"`
+	ConversionPending  bool   `json:"conversion_pending"`
+	BillingAction      string `json:"billing_action,omitempty"`
+	DeploymentProfile  string `json:"deployment_profile,omitempty"`
 	// DeploymentDrift is advisory: the platform record says packed_shared but
 	// the cluster keeps reporting the container as absent. It is never used to
 	// rewrite the record — a container being recreated looks identical, and a
@@ -286,6 +287,7 @@ func (h *CloudWorkerHandler) CloudWorkerAdminOverview(now time.Time) (*cloudWork
 			item.LifecycleState = "provisioning"
 		}
 		if record.ManagementMode != "manual_import" && record.LifecycleMode != "external" {
+			item.ECSCoverageWarning = record.ECSCoverageWarning
 			if billing, ok := h.credits.(cloudWorkerBillingStore); ok {
 				if lifecycle, err := billing.GetCloudWorkerBillingLifecycle(record.TenantName); err == nil {
 					item.BillingMode = lifecycle.BillingMode
@@ -369,6 +371,8 @@ func (h *CloudWorkerHandler) CloudWorkerAdminOverview(now time.Time) (*cloudWork
 				// package, so surfacing these would look like a pending task
 				// that can never be completed.
 				item.BillingMode, item.ConversionPending, item.BillingAction = "", false, ""
+				item.ECSCoverageWarning = ""
+				item.ECSRenewal = types.ECSRenewal{}
 			}
 		}
 		overview.StatusCounts[providerStatus]++

@@ -601,6 +601,7 @@ type CloudWorkerRenewReport struct {
 // adapters expose this narrow projection to the internal commercial-ops
 // dashboard so the public user control plane does not need an admin query.
 type CloudWorkerAdminRecord struct {
+	ECSCoverageWarning string
 	WorkerUID          int64
 	OwnerUID           int64
 	OwnerUsername      string

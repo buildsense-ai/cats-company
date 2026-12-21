@@ -803,7 +803,17 @@ func (a *Adapter) redeemCommercialInvite(uid int64, code string, clock func() ti
 	// against the replaced package. GREATEST keeps a longer paid window, and a
 	// perpetual invite opens the workers that follow the package instead of
 	// leaving them on the previous package's date.
-	if cloudWorkerCredits > 0 {
+	// Keep the issued credit, but an old invite's dedicated profile must
+	// not turn a shared package into an order for an existing ECS.
+	extendWorkers := cloudWorkerCredits > 0
+	if extendWorkers && cloudWorkerProfile != types.CloudWorkerPackedShared {
+		planProfile, err := planCloudWorkerDeploymentProfile(tx, planID)
+		if err != nil {
+			return nil, err
+		}
+		extendWorkers = planProfile != types.CloudWorkerPackedShared
+	}
+	if extendWorkers {
 		if err := extendCloudWorkerLifecyclesWithPaidPeriod(tx, uid, workerExpires, retentionDays, cloudWorkerProfile); err != nil {
 			return nil, err
 		}
