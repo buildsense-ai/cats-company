@@ -86,6 +86,13 @@ it('keeps the timeline visible with hidden thinking and live metadata, without e
   expect(el.querySelector('.v3-working-toggle')).toBeNull();
 });
 
+it('explains how to replace only expired, unconfirmed quotes', () => {
+  const expired = render(status('e', 'quoted', order, { quote_expired: true }));
+  expect(expired.textContent).toMatch(/报价过期不代表云机不可用.*重新报价.*再确认/);
+  const active = render(status('a', 'active', order, { quote_expires_at: '2020-01-01T00:00:00Z' }));
+  expect(active.textContent).not.toMatch(/报价过期|重新报价/);
+});
+
 it('updates the same rental and separates job IDs, without claiming success or delivery', () => {
   const card = render([...status('1', 'quoted'), ...status('2', 'provisioning'), ...status('3', 'active'),
     ...job('4', 'running', 'one'), ...job('5', 'failed', 'two'),

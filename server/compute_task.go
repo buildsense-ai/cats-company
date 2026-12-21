@@ -819,7 +819,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 	}
 	if rentals.allowed(uid) {
 		tool.Description = "mode=ecs 租用按量云主机，支持公网 SSH 和提前退订。先用 action=catalog 查看选项，再根据用户的用途、预算和预计使用时间，为每台机器选择合适的规格、镜像、磁盘和公网配置。" +
-			"先核实输入可用性和依赖来源，按工作量估算峰值内存、磁盘及安装、计算、回传用时，注明依据和余量；不确定时先提小规模验证。调研期间用 preview 试算，准备好立即交给用户确认时才用 quote 获取正式报价。报价有延迟先用 status 查 quote_expired 和 quote_remaining_seconds，别用本地时钟猜测。过期重报须重新获批。只在用户明确同意正式报价后，才用原 quote_id 和 max_units 调用一次 confirm 预占积分并开始开通；受理不明只查原单。交付后可用 credentials 读取 SSH 凭证。" +
+			"先核实输入可用性和依赖来源，按工作量估算峰值内存、磁盘及安装、计算、回传用时，注明依据和余量；不确定时先提小规模验证。调研期间用 preview 试算，准备好立即交给用户确认时才用 quote 获取正式报价。报价有延迟先用 status 查 quote_expired 和 quote_remaining_seconds，别用本地时钟猜测。仅未确认报价有确认期限（新报价 30 分钟），过期不代表云机不可用。仍需租用则按原配置重新 quote 并请用户重新确认；已确认租单按状态和各机 due_at 判断，不要按报价到期时间重开。只在用户明确同意正式报价后，才用原 quote_id 和 max_units 调用一次 confirm 预占积分并开始开通；受理不明只查原单。交付后可用 credentials 读取 SSH 凭证。" +
 			"内网机器没有公网地址，用 action=exec 直接在机器上跑命令（非交互、无 TTY，输出截断），用 put_file / get_file 收发文件：单次上传最多 4MB、读回最多 1MB。不需要也拿不到可直连的 SSH 凭证；本机不足时主动评估，CPU 优先天翼云，GPU 先用 provider=aliyun 的 catalog 按 kind=gpu 或 gpu_model 查询。目录含仅发现的 GPU，不代表已验证、有价或有货；仅对 rental_enabled=true 且镜像匹配的规格查 stock、试算或报价。就绪后自行检查并安装依赖。" +
 			"同步 exec 不自动归档。长命令或任何生成文件、分析报告的命令（即使很短）优先用 exec background=true 和唯一 job_id，命令本身在前台运行，输出写入 $CATS_OUTPUT_DIR 或指定 result_files / result_dirs，结束默认回执唤醒。" +
 			"queued/starting/running/collecting 已托管，不要 sleep、循环查 exec_status/exec_logs、重复执行或 release。无其他工作时简短告知用户并结束当前回合，等对应 quote_id 和 job_id 的自动回执；wake_on_finish=false 时成功不唤醒，按需查状态。" +

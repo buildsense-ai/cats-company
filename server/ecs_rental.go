@@ -31,7 +31,10 @@ import (
 var ecsRentalID = regexp.MustCompile(`^ecs_[a-f0-9]{32}$`)
 
 const (
-	ecsQuoteTTL = 5 * time.Minute
+	// The confirmation window does not reserve inventory or extend a lease.
+	ecsQuoteTTL         = 30 * time.Minute
+	ecsQuoteExpiredHint = "报价已过期，未下单、未预占积分，不代表云机不可用。若仍需租用，按原配置重新核对可用性并用 action=quote 生成新报价，展示新上限和到期时间，须由用户重新确认。不要用旧 quote_id 重试 confirm。"
+	ecsQuoteMissingHint = "未找到该报价或租单，请核对账号和编号。未确认的过期报价可能已清理，不代表云机不可用。仅在确定未下单且仍需租用时重新报价并请用户确认；受理不明时只核对原单，勿重复下单。"
 	// Slow first boots (image pull, cloud-init) need more than four minutes, and
 	// a delivery that succeeds late still starts the paid window on delivery.
 	ecsProvisionTTL = 10 * time.Minute
@@ -368,9 +371,12 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	}
 	switch {
 	case errors.Is(err, store.ErrComputeTaskNotFound), err == nil && rental == nil:
+		if args.Action == "status" || args.Action == "confirm" {
+			return serviceToolError("compute_task_not_found: " + ecsQuoteMissingHint), nil, nil
+		}
 		return serviceToolError("compute_task_not_found"), nil, nil
 	case errors.Is(err, store.ErrComputeQuoteExpired):
-		return serviceToolError("compute_quote_expired"), nil, nil
+		return serviceToolError("compute_quote_expired: " + ecsQuoteExpiredHint), nil, nil
 	case errors.Is(err, store.ErrModelCreditInsufficient):
 		return serviceToolError("compute_credit_insufficient"), nil, nil
 	case errors.Is(err, store.ErrECSJobReleaseBlocked):
@@ -432,9 +438,10 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 func ecsQuoteResult(r store.ECSRental, doc ecsRentalDocument, now time.Time) (*mcp.CallToolResult, any, error) {
 	view := rentalView(r, doc, now)
 	if view["quote_expired"] == true {
-		return computeTaskResult(view, "报价已过期，未预占积分。重新报价后须由用户重新确认。")
+		view["next_action"] = "quote"
+		return computeTaskResult(view, ecsQuoteExpiredHint)
 	}
-	return computeTaskResult(view, fmt.Sprintf("云主机 %d 台，最高预占 %s 积分（含开通窗口、租期、宽限和流量预算，不等于实扣）。按服务器时间报价尚有效，剩余约 %d 秒。立即展示配置、购买模式、估算依据和到期时间；有延迟先查 status，以 quote_expired 为准。只在用户明确同意该报价后确认一次，资源回收后结算。", len(doc.Machines), computeCreditText(r.MaxUnits), view["quote_remaining_seconds"])+trafficNotice(doc, now))
+	return computeTaskResult(view, fmt.Sprintf("云主机 %d 台，最高预占 %s 积分（含开通窗口、租期、宽限和流量预算，不等于实扣）。按服务器时间报价尚有效，剩余约 %d 秒。报价不锁库存，到期时间仅限确认报价，不是机器租期。立即展示配置、购买模式、估算依据和到期时间；有延迟先查 status，以 quote_expired 为准。只在用户明确同意该报价后确认一次，资源回收后结算。", len(doc.Machines), computeCreditText(r.MaxUnits), view["quote_remaining_seconds"])+trafficNotice(doc, now))
 }
 
 func ecsRandomHex(size int) (string, error) {

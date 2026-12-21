@@ -40,7 +40,7 @@ const errors = {
   compute_credit_insufficient: '可用积分不足。请补充积分，或缩短租期、降低配置后重新报价。',
   compute_release_blocked: '上次退机被拦截，仍有未归档结果。当时主机仍在计费，请及时核对租约并补收结果。',
   compute_release_active: '退机被拦截，作业仍在运行或收集结果，主机仍在计费。请等待作业结束并核对结果。',
-  compute_quote_expired: '报价已过期，请重新报价并核对费用。',
+  compute_quote_expired: '报价已过期，未下单。不代表云机不可用，请重新报价并确认费用。',
   compute_quote_mismatch: '报价与当前请求不符，请核对订单和配置后重新报价。',
   compute_task_not_found: '找不到任务或无权访问，请核对账号、订单和作业编号。',
   compute_action_required: '缺少操作类型，请明确要执行的操作。',

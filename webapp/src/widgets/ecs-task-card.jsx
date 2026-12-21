@@ -175,6 +175,8 @@ function Comparison({ estimates }) {
     </table>}
     {estimates.length > 1 && estimates.filter(row => !row.data).map((row, i) => <div className="cc-ecs-note" key={i}>其他方案 · {row.label}</div>)}
     {validRows.length > 0 && <div className="cc-ecs-note">{hasQuote ? '报价未下单' : '仅试算，未下单'} · 最高预占不等于实扣</div>}
+    {validRows.some(row => row.data.quote_id && row.data.quote_expired === true) &&
+      <div className="cc-ecs-note">报价过期不代表云机不可用。仍需租用时，请让助手重新报价，核对新费用后再确认。</div>}
     {validRows.length > 0 && <Details title="配置与预占明细">
       {validRows.map(({ data, label }, i) => <section key={i}><strong>方案 {i + 1} · {label}</strong><Configuration data={data} /></section>)}
     </Details>}
