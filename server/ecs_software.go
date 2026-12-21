@@ -45,6 +45,7 @@ type softwarePackage struct {
 	SHA256   string           `json:"sha256"`
 	Bytes    int64            `json:"bytes"`
 	Mirrors  []softwareMirror `json:"mirrors,omitempty"`
+	Runtime  *softwareRuntime `json:"runtime,omitempty"`
 }
 
 func (p softwarePackage) id() string { return p.Name + "@" + p.Version + "/" + p.Platform }
@@ -80,7 +81,7 @@ func (h *ECSRentalHandler) softwareManifest() (*softwareManifest, error) {
 		file := path.Base(p.Key)
 		if !softwareLabel.MatchString(p.Name) || !softwareLabel.MatchString(p.Version) || (p.Platform != "linux-x64" && p.Platform != "linux-arm64") ||
 			!softwareFilename.MatchString(file) || p.Key != path.Join("software", p.Name, p.Version, p.Platform, file) ||
-			!jobRemoteDigest.MatchString(p.SHA256) || p.Bytes <= 0 || p.Bytes > 8<<30 || seen[p.id()] || !p.validMirrors() {
+			!jobRemoteDigest.MatchString(p.SHA256) || p.Bytes <= 0 || p.Bytes > 8<<30 || seen[p.id()] || !p.validMirrors() || !p.validRuntime() {
 			return nil, errSoftware
 		}
 		seen[p.id()] = true
@@ -92,10 +93,11 @@ const deviceChoiceHint = "先按工作负载选设备。对 Blender Cycles 光�
 const softwareRegionHint = "软件库地域仅表示内网软件源覆盖，不限制算力选择，不能仅因有内网包就选 CPU。"
 const softwareSourceHint = "先清点可复用的环境和授权可迁移包，核对架构、依赖、兼容版本和官方 SHA-256。用户本地有包时比较传输时间，经同意可用任务输入提前上传。未收录软件仅在允许联网时从多个可信国内镜像和官方源实机小段测速，403 或 5–10 秒无有效进展就换源、降并发、按 Range 断点续传。预留计算、回传和退机时间，不能完成就止损，勿自行续租或重开。"
 const softwareFetchHint = "software_fetch 默认只用同地域内网。缺包或失败且允许出网、mirror_count>0 时可显式传 software_source=mirrors，由云机测速、换源、续传并校验；timeout_seconds 10–120，不能超过准备预算。"
+const softwareRuntimeHint = "内网包有 runtime 时，software_fetch 自动校验依赖、解包并启动自检，共用一次超时。成功后直接用返回的 executable，不要重新解包；其他包仍需自行核验。"
 
 func (h *ECSRentalHandler) softwarePrepHint() string {
 	if h.cfg.SoftwareManifest != "" || h.cfg.SoftwareHub.enabled() {
-		return deviceChoiceHint + "租前用 action=software_catalog 查可兼容版本和地域。" + h.cfg.SoftwareHub.hint() + softwareRegionHint + softwareFetchHint + softwareSourceHint
+		return deviceChoiceHint + "租前用 action=software_catalog 查可兼容版本和地域。" + h.cfg.SoftwareHub.hint() + softwareRegionHint + softwareFetchHint + softwareRuntimeHint + softwareSourceHint
 	}
 	return deviceChoiceHint + "租前先确认软件来源。" + softwareSourceHint
 }
@@ -111,9 +113,13 @@ func (h *ECSRentalHandler) softwareCatalog() (*mcp.CallToolResult, any, error) {
 	}
 	var packages []map[string]any
 	for _, p := range m.Packages {
-		packages = append(packages, map[string]any{"software_id": p.id(), "name": p.Name, "version": p.Version, "platform": p.Platform, "filename": path.Base(p.Key), "bytes": p.Bytes, "sha256": p.SHA256, "mirror_count": len(p.Mirrors)})
+		item := map[string]any{"software_id": p.id(), "name": p.Name, "version": p.Version, "platform": p.Platform, "filename": path.Base(p.Key), "bytes": p.Bytes, "sha256": p.SHA256, "mirror_count": len(p.Mirrors)}
+		if p.Runtime != nil {
+			item["runtime"] = p.Runtime
+		}
+		packages = append(packages, item)
 	}
-	hint := softwareRegionHint + h.cfg.SoftwareHub.hint() + deviceChoiceHint + softwareFetchHint + softwareSourceHint
+	hint := softwareRegionHint + h.cfg.SoftwareHub.hint() + deviceChoiceHint + softwareFetchHint + softwareRuntimeHint + softwareSourceHint
 	result := map[string]any{"mode": "ecs", "regions": slices.Sorted(maps.Keys(m.Buckets)), "packages": packages}
 	if hub := h.cfg.SoftwareHub; hub.enabled() {
 		result["repositories"] = hub.Repositories
@@ -205,7 +211,8 @@ func (h *ECSRentalHandler) fetchSoftware(ctx context.Context, uid int64, r store
 	if !m.DueAt.IsZero() && m.DueAt.Before(deadline) {
 		deadline = m.DueAt
 	}
-	if public {
+	prepare := !public && p.Runtime != nil
+	if public || prepare {
 		deadline = deadline.Add(-30 * time.Second)
 	}
 	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
@@ -215,7 +222,7 @@ func (h *ECSRentalHandler) fetchSoftware(ctx context.Context, uid int64, r store
 	if a.TimeoutSeconds > 0 {
 		budget = min(budget, time.Duration(a.TimeoutSeconds)*time.Second)
 	}
-	if public && budget < 10*time.Second {
+	if (public || prepare) && budget < 10*time.Second {
 		return serviceToolError("compute_software_budget_exhausted"), nil, nil
 	}
 	if budget < 5*time.Second {
@@ -223,6 +230,9 @@ func (h *ECSRentalHandler) fetchSoftware(ctx context.Context, uid int64, r store
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	if prepare {
+		return h.prepareRuntime(ctx, p, region, bucket, i, host, secret.Password, m.HostKey, budget)
+	}
 	var err error
 	var input []byte
 	script, source := softwareScript, "internal"

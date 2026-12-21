@@ -830,7 +830,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 		addECSRentalInputSchema(tool.InputSchema.(map[string]any), rentals.cfg)
 		prep := "mode=ecs：" + rentals.softwarePrepHint()
 		if rentals.cfg.SoftwareManifest != "" || rentals.cfg.SoftwareHub.enabled() {
-			prep += "机器 ready 后用 software_fetch 传 quote_id、machine_index、software_id，成功后用 exec 从返回的 path 解包并核验运行环境。"
+			prep += "机器 ready 后用 software_fetch 传 quote_id、machine_index、software_id；有 executable 时用 exec 直接调用此已自检入口，无此字段才从 path 解包并核验运行环境。"
 		}
 		tool.Description = prep + tool.Description
 	}

@@ -62,8 +62,12 @@ def fetch():
         signal.signal(signal.SIGALRM, lambda *_: os._exit(timeout_status()))
     signal.alarm(int(seconds))
     require({"x86_64": "linux-x64", "aarch64": "linux-arm64"}.get(os.uname().machine) == platform)
-    size = int(length)
-    source = sys.stdin.read(8193)
+    if sys.argv[6:] == ["runtime"]:
+        return prepare_runtime(target, int(length), expected, platform, int(seconds))
+    return fetch_object(target, int(length), expected, sys.stdin.read(8193), mirrors, int(seconds))
+
+
+def fetch_object(target, size, expected, source, mirrors=False, seconds=0):
     require(0 < len(source) <= 8192)
     os.umask(0o077)
     directory = os.path.dirname(target)

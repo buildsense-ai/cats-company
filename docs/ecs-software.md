@@ -49,11 +49,19 @@
 
 1. 租前先调用 `{"mode":"ecs","action":"software_catalog"}`，查看 `regions` 和 `packages`。这是配置目录，不是云上健康检查。预算要计入下载、解压、运行和回传时间，预留磁盘。镜像需有 Python 3、CA 证书及相应解包工具。
 2. 按原流程报价、确认，待本人的机器 ready 后调用 `{"mode":"ecs","action":"software_fetch","quote_id":"ecs_…","machine_index":0,"software_id":"blender@4.5.18/linux-x64"}`。多机必传从 0 起的 `machine_index`。只允许未申请释放、未到期的已交付机器。地域未知或未配置返回 `compute_software_region_unavailable`，不跨地域、跨云或回退公网。不存在的版本返回 `compute_software_not_found`。
-3. 成功返回 `path`、`bytes`、`sha256`、`reused` 等。只保存校验过的包，不自动执行。用 `exec` 在独立目录执行 `tar -xJf '<返回的 path>'`，再运行 `./blender-4.5.18-linux-x64/blender --version` 核实运行依赖。机器释放后缓存随之销毁。
+3. 成功返回 `path`、`bytes`、`sha256`、`reused` 等。有 `runtime_ready: true` 时直接调用 `executable`，不要另解主包。其余情况只保存校验过的包，不自动执行；用 `exec` 独立解包并先做依赖和启动检查。机器释放后缓存随之销毁。
+
+### 受控运行环境（仅静态清单、同地域内网）
+
+按 [构建与验证](ecs-runtime-build.md) 生成补充包。先部署支持本字段的服务，再将已验真、已获再分发许可的补充包私有上传到所有清单桶中主包所在目录的 `runtime-<补充包 SHA-256>.tar.gz`，逐桶完整回读、复核长度和摘要后，才可原子地在对应的 `packages[]` 项内增加 `"runtime":{"profile":"blender-cycles-v1","bytes":实际字节数,"sha256":"补充包的64位小写摘要"}`。回滚先撤销 `runtime` 字段，再回滚代码。原软件 ID、主包和取包参数不变。不要把未验证的动态包、租户目录或自定义命令纳入自动启动。
+
+- 首个固定配置支持官方 Blender `x.y.z` 的 `blender-x.y.z-linux-x64.tar.xz`，仅验证 CPU 后台渲染。需要 Linux x86_64、glibc、Python 3 及 lzma、系统 `/bin/sh`，预留至少 4 GiB 可用空间。公网镜像和动态 ID 不接收依赖包授权，也不声明 `runtime_ready`。
+- `software_catalog` 可见 `runtime` 的类型、大小和摘要。`software_fetch` 同时获取主包和补充包，两者分别加锁、复核 SHA-256。核对补充包与主包的版本、架构和摘要绑定，逐库验真，受限解压到租机私有目录。仅对启动进程设置 `LD_LIBRARY_PATH`，不安装系统包，不修改系统库。每次从校验过的包重新构建，运行加载器检查和出厂场景 16×16 Cycles CPU 测试；成功后才返回 `executable`。它不证明目标场景、分辨率、插件或 GPU 已验证。
+- `reused`、`runtime_reused` 分别反映主包、补充包的缓存，`transfer_ms` 含两包下载与复核，`elapsed_ms` 为总准备时间。使用同一 10–120 秒调用预算并额外保留 30 秒退机窗口。错误码 `compute_software_runtime_{bundle,unpack,dependencies,probe}_failed` 分别表示补充包验证、解包、缺库/ABI、启动/渲染失败；超时返回 `compute_software_budget_exhausted`。不要提交正式作业或自动改走公网，按原授权止损。
 
 ### 默认内网模式（`software_source` 缺省或 `internal`）
 
-服务端仅对清单中的单个对象签发短时 GET，签名有效期最多 119 秒，受租期限制。签名只经固定主机密钥校验的 SSH 标准输入传递，不进入命令、托管作业、回执或 MCP 结果。具备机器 root 权限的一方仍可观察本机进程内存，故该授权不包含长期密钥或其他对象权限。
+服务端仅对清单中的主包和可选补充包分别签发单对象短时 GET，签名有效期最多 119 秒，受租期限制。签名只经固定主机密钥校验的 SSH 标准输入传递，不进入命令、托管作业、回执或 MCP 结果。具备机器 root 权限的一方仍可观察本机进程内存，故该授权不包含长期密钥或其他对象权限。
 
 每次同步调用最多 120 秒，租期剩余不足 5 秒拒绝启动。下载器直连 HTTPS，不跟随重定向，单次网络阻塞超时 15 秒，按 1 MiB 块流式校验。相同摘要并发下载互斥。断流后以原参数重新调用，校验已有前缀并通过 Range 续传；完整摘要不符删除临时包，校验通过才原子发布。复用时重新校验本地文件。`compute_software_fetch_failed` 时核实架构、磁盘、租期、内网可达性和对象权限，勿盲目重试。
 
