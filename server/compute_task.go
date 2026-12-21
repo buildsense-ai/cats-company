@@ -830,7 +830,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 		addECSRentalInputSchema(tool.InputSchema.(map[string]any), rentals.cfg)
 		prep := "mode=ecs：" + rentals.softwarePrepHint()
 		if rentals.cfg.SoftwareManifest != "" {
-			prep += "有匹配的同地域包时，机器 ready 后用 software_fetch 传 quote_id、machine_index、software_id 拉取校验包，再用 exec 从返回的 path 解包使用。"
+			prep += "机器 ready 后用 software_fetch 传 quote_id、machine_index、software_id，成功后用 exec 从返回的 path 解包并核验运行环境。"
 		}
 		tool.Description = prep + tool.Description
 	}
@@ -851,6 +851,9 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 				return serviceToolError("compute_rental_unavailable"), nil
 			}
 			var ecsArgs ecsRentalArgs
+			if args.Action == "software_fetch" && !validSoftwareFetchArgs(req.Params.Arguments) {
+				return serviceToolError("compute_software_invalid_request"), nil
+			}
 			if json.Unmarshal(req.Params.Arguments, &ecsArgs) != nil {
 				return serviceToolError("invalid_compute_arguments"), nil
 			}

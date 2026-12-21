@@ -1,4 +1,4 @@
-# Embedded in the ECS SSH command. Only stdin contains the short-lived grant.
+# SSH stdin is either one private grant OR public mirror locations, never both.
 import fcntl
 import hashlib
 import http.client
@@ -51,11 +51,15 @@ def download(url, f, offset, size, digest):
 
 
 def fetch():
-    target, length, expected, platform, seconds = sys.argv[1:]
+    target, length, expected, platform, seconds = sys.argv[1:6]
+    mirrors = sys.argv[6:] == ["mirrors"]
+    if mirrors:
+        signal.signal(signal.SIGALRM, lambda *_: os._exit(timeout_status()))
     signal.alarm(int(seconds))
     require({"x86_64": "linux-x64", "aarch64": "linux-arm64"}.get(os.uname().machine) == platform)
     size = int(length)
-    url = urlsplit(sys.stdin.read(8193))
+    source = sys.stdin.read(8193)
+    require(0 < len(source) <= 8192)
     os.umask(0o077)
     directory = os.path.dirname(target)
     os.makedirs(directory, exist_ok=True)
@@ -70,6 +74,8 @@ def fetch():
                 if hash_prefix(cached, size).hexdigest() == expected:
                     return "reused"
         os.unlink(target)
+    if mirrors:
+        return fetch_mirrors(target, size, expected, source, int(seconds))
     partial = target + ".part"
     fd = os.open(partial, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, "r+b") as f:
@@ -80,7 +86,7 @@ def fetch():
         offset = info.st_size if info.st_size <= size else 0
         digest = hash_prefix(f, offset)
         if offset < size:
-            download(url, f, offset, size, digest)
+            download(urlsplit(source), f, offset, size, digest)
         f.flush()
         valid = os.fstat(fd).st_size == size and digest.hexdigest() == expected
     if not valid:
