@@ -16,8 +16,13 @@ def require(condition):
         raise ValueError()
 
 
-def hash_prefix(f, size):
-    digest = hashlib.sha256()
+def new_digest(expected):
+    require(len(expected) in (64, 128))
+    return hashlib.sha512() if len(expected) == 128 else hashlib.sha256()
+
+
+def hash_prefix(f, size, expected):
+    digest = new_digest(expected)
     while size:
         block = f.read(min(size, CHUNK))
         require(block)
@@ -71,7 +76,7 @@ def fetch():
         require(stat.S_ISREG(info.st_mode))
         if info.st_size == size:
             with open(target, "rb") as cached:
-                if hash_prefix(cached, size).hexdigest() == expected:
+                if hash_prefix(cached, size, expected).hexdigest() == expected:
                     return "reused"
         os.unlink(target)
     if mirrors:
@@ -84,7 +89,7 @@ def fetch():
         if info.st_size > size:
             f.truncate(0)
         offset = info.st_size if info.st_size <= size else 0
-        digest = hash_prefix(f, offset)
+        digest = hash_prefix(f, offset, expected)
         if offset < size:
             download(urlsplit(source), f, offset, size, digest)
         f.flush()

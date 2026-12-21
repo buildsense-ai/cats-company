@@ -829,7 +829,7 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 			"到时未完成的任务会被回收。extend 延长会按同一费率追加预占，shorten 缩短租期。两者须带本次授权依据的 status 中对应机器的 term_revision，响应不明先查原单，不得自动换版本重试。不再使用时确认结果已保存后 release。\n" + tool.Description
 		addECSRentalInputSchema(tool.InputSchema.(map[string]any), rentals.cfg)
 		prep := "mode=ecs：" + rentals.softwarePrepHint()
-		if rentals.cfg.SoftwareManifest != "" {
+		if rentals.cfg.SoftwareManifest != "" || rentals.cfg.SoftwareHub.enabled() {
 			prep += "机器 ready 后用 software_fetch 传 quote_id、machine_index、software_id，成功后用 exec 从返回的 path 解包并核验运行环境。"
 		}
 		tool.Description = prep + tool.Description
@@ -851,6 +851,9 @@ func (h *ComputeTaskHandler) addUnifiedTool(srv *mcp.Server, uid int64, snapshot
 				return serviceToolError("compute_rental_unavailable"), nil
 			}
 			var ecsArgs ecsRentalArgs
+			if args.Action == "software_resolve" && !validResolveFields(req.Params.Arguments) {
+				return serviceToolError("compute_software_resolve_invalid"), nil
+			}
 			if args.Action == "software_fetch" && !validSoftwareFetchArgs(req.Params.Arguments) {
 				return serviceToolError("compute_software_invalid_request"), nil
 			}

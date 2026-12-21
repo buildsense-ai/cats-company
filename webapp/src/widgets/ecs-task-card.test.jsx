@@ -35,7 +35,7 @@ function expandTools() {
   act(() => el.querySelectorAll('.v3-wpi-tool-header').forEach(button => button.click()));
 }
 
-it.each(['software_catalog', 'software_fetch'])('shows only the safe %s action even for a rental-shaped result', action => {
+it.each(['software_catalog', 'software_resolve', 'software_fetch'])('shows only the safe %s action even for a rental-shaped result', action => {
   const call = use('s', action, { quote_id: order, software_id: 'private-package', token: 'secret' });
   const reply = result('s', { ...preview, quote_id: order, path: '/tmp/private', url: 'https://private', packages: ['hidden-package'] });
   expect(render([{ ...call, input: JSON.stringify(call.input) }, reply])).toBeNull();

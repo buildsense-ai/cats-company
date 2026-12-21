@@ -165,7 +165,7 @@ def fetch_mirrors(target, size, expected, source, seconds):
     # Range boundaries alone never prove identity. Re-read even previously
     # completed segments and publish only the pinned, verified whole object.
     staging = target + ".assembling"
-    digest = hashlib.sha256()
+    digest = new_digest(expected)
     with part_file(staging) as out:
         out.truncate(0)
         for name, start, stop in pieces:

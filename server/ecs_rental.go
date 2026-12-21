@@ -57,6 +57,7 @@ type ecsAttachmentRecovery interface {
 type ecsRentalConfig struct {
 	Cloud            ctyunrental.Config `json:"cloud"`
 	SoftwareManifest string             `json:"software_manifest,omitempty"`
+	SoftwareHub      *softwareHubConfig `json:"software_hub,omitempty"`
 	// Providers registers additional compute backends by name. "ctyun" always
 	// resolves to Cloud, so an existing single-provider file keeps working and
 	// every rental written before the provider field stays on ctyun.
@@ -135,6 +136,9 @@ func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, err
 	}
 	if err := d.Decode(new(any)); err != io.EOF {
 		return nil, errors.New("trailing ECS rental configuration data")
+	}
+	if cfg.SoftwareHub != nil && !cfg.SoftwareHub.enabled() {
+		return nil, errors.New("invalid ECS software hub configuration")
 	}
 	if cfg.MaxMachines < 1 || cfg.MaxMachines > 32 || cfg.MaxDurationSeconds < 60 || cfg.MaxDurationSeconds > 86400 || cfg.GraceSeconds < 0 || cfg.GraceSeconds > 1800 {
 		return nil, errors.New("invalid ECS rental machine, duration or grace limit")
@@ -271,8 +275,9 @@ type ecsRentalDocument struct {
 
 type ecsRentalArgs struct {
 	ecsJobArgs
-	SoftwareID        string          `json:"software_id,omitempty"`
-	SoftwareSource    string          `json:"software_source,omitempty"`
+	SoftwareID     string `json:"software_id,omitempty"`
+	SoftwareSource string `json:"software_source,omitempty"`
+	softwareResolveArgs
 	Provider          string          `json:"provider,omitempty"`
 	Action            string          `json:"action"`
 	Rental            json.RawMessage `json:"rental"`
@@ -311,6 +316,8 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	args.QuoteID = strings.TrimSpace(args.QuoteID)
 	now := time.Now().UTC()
 	switch args.Action {
+	case "software_resolve":
+		return h.resolveSoftware(ctx, uid, args.softwareResolveArgs)
 	case "software_catalog":
 		return h.softwareCatalog()
 	case "catalog":
@@ -792,11 +799,14 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties["additional_seconds"] = map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "extend 使用。往后延长多少秒，按同一小时费率追加预占。"}
 	properties["remaining_seconds"] = map[string]any{"type": "integer", "minimum": 60, "description": "shorten 使用。缩短后还剩多少秒；必须小于当前剩余时间，未用的预占结算时退回。要直接结束用 release。"}
 	addJobSchema(properties)
-	if cfg.SoftwareManifest != "" {
+	if cfg.SoftwareManifest != "" || cfg.SoftwareHub.enabled() {
 		action := properties["action"].(map[string]any)
 		action["enum"] = append(action["enum"].([]string), "software_catalog", "software_fetch")
 		properties["software_id"] = map[string]any{"type": "string", "maxLength": 160, "description": "software_fetch 必填，复制 software_catalog 的完整 software_id；同时传 quote_id，多台须指定 machine_index。"}
 		properties["software_source"] = map[string]any{"type": "string", "enum": []string{"internal", "mirrors"}, "description": "仅 software_fetch：默认 internal 限同地域内网；仅在允许联网且该包 mirror_count>0 时显式传 mirrors 使用受信公网镜像，须传 machine_index。不接受 URL。可选 timeout_seconds 10–120，缺省 120。"}
+		if cfg.SoftwareHub.enabled() {
+			cfg.SoftwareHub.addSchema(properties)
+		}
 	}
 	diskProperties := map[string]any{
 		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
@@ -841,6 +851,8 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 			required = append(required, "quote_id", "max_units")
 		case "status", "release", "credentials", "bill_evidence":
 			required = append(required, "quote_id")
+		case "software_resolve":
+			required = append(required, "software_repo", "software_name", "software_version", "software_platform")
 		case "software_fetch":
 			required = append(required, "quote_id", "software_id")
 		case "exec":

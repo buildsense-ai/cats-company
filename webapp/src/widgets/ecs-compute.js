@@ -3,7 +3,7 @@
 const rentalActions = new Set(['preview', 'quote', 'confirm', 'status', 'release', 'extend', 'shorten']);
 const jobActions = new Set(['exec', 'exec_status', 'exec_logs', 'collect', 'list_artifacts']);
 const otherActions = new Set(['catalog', 'stock', 'credentials', 'bill_evidence', 'put_file', 'get_file', 'get_artifact',
-  'software_catalog', 'software_fetch']);
+  'software_catalog', 'software_resolve', 'software_fetch']);
 const rentalStates = {
   quoted: [1, '待确认'], provisioning: [2, '开通中'], active: [3, '租用中'],
   releasing: [4, '回收中'], awaiting_bill: [4, '待结算'], settled: [4, '已结算'], failed: [null, '租用失败'],
