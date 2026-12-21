@@ -154,6 +154,16 @@ func TestECSGuard(t *testing.T) {
 		if err = db.SaveECS(l, p); err != nil {
 			t.Fatal(err)
 		}
+		plan := seedECSPlan(t, db, owner, target)
+		if _, err = db.db.Exec(`UPDATE commercial_plans SET cloud_worker_deployment_profile='packed_shared' WHERE id=$1`, plan); err != nil {
+			t.Fatal(err)
+		}
+		if db.ClaimECS(l, "package", p) == nil {
+			t.Fatal("shared package claimed an old ECS target")
+		}
+		if _, err = db.db.Exec(`UPDATE commercial_plans SET cloud_worker_deployment_profile='private_nat' WHERE id=$1`, plan); err != nil {
+			t.Fatal(err)
+		}
 		if err = db.ClaimECS(l, "package", p); err != nil {
 			t.Fatal(err)
 		}
