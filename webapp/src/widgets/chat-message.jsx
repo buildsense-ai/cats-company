@@ -104,7 +104,16 @@ function appAnnotationSupplement(text, body) {
   if (!body || typeof text !== 'string') return null;
   const comment = text.replace(/^批注 \d+（本批共 \d+ 条）\n/, '');
   if (comment === body) return '';
-  return comment.startsWith(body + '\n\n共同要求：') ? comment.slice(body.length).trimStart() : null;
+  const prefix = body + '\n\n共同要求：';
+  return comment.startsWith(prefix) ? comment.slice(prefix.length) : null;
+}
+
+function appAnnotationDisplayText(text, body, selections) {
+  const supplement = appAnnotationSupplement(text, body);
+  if (supplement === null) return text;
+  // A linked screenshot already shows the comment next to its thumbnail.
+  if (selections) return supplement;
+  return supplement ? body + '\n\n' + supplement : text;
 }
 
 function gatewayAnnotationTargetSummary(kind, target) {
@@ -1640,22 +1649,23 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
         && block.presentation_role !== 'process',
     )
   ), [storedBlocks]);
-  const singleAppBody = appSelections?.rows.length === 1 ? appSelections.rows[0].note.body : '';
+  const singleAppBody = !fileAnnotationDoc && workingAnnotationDoc?.annotations.length === 1
+    ? workingAnnotationDoc.annotations[0].body : '';
   const displayTextBlocks = useMemo(() => (
     storedTextBlocks
       .map((block) => {
-        const text = appAnnotationSupplement(block.text, singleAppBody) ?? block.text;
+        const text = appAnnotationDisplayText(block.text, singleAppBody, appSelections);
         return { ...block, text: artifactsFirst ? removeRedundantArtifactAnnouncement(text, richBlocks) : text };
       })
       .filter((block) => block.text?.trim() && block.text !== appSelections?.summary
         && (!annotationSummaryPrefix || !block.text.startsWith(annotationSummaryPrefix)))
   ), [annotationSummaryPrefix, appSelections, artifactsFirst, richBlocks, storedTextBlocks, singleAppBody]);
   const renderedTextContent = useMemo(() => {
+    if (singleAppBody && !storedTextBlocks.length) return appAnnotationDisplayText(content, singleAppBody, appSelections);
     if (storedBlocks.length === 0) {
       if (appSelections && content === appSelections.summary) return '';
       return annotationSummaryPrefix && typeof content === 'string' && content.startsWith(annotationSummaryPrefix) ? '' : content;
     }
-    if (singleAppBody && !storedTextBlocks.length) return appAnnotationSupplement(content, singleAppBody) ?? content;
     return displayTextBlocks
       .map((block) => block.text)
       .join('\n\n');
@@ -1698,9 +1708,12 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
     return Number.isNaN(date.getTime()) ? date.toString() : messageTimeFormat.format(date);
   }, [message.created_at]);
   const displayName = senderName || message.from_name || `User ${message.from_uid || ''}`;
+  const originalText = useMemo(() => (
+    annotationSummaryPrefix || singleAppBody ? storedTextBlocks.map(block => block.text).join('\n\n') || content : renderedTextContent
+  ), [annotationSummaryPrefix, content, renderedTextContent, storedTextBlocks, singleAppBody]);
   const copyText = useMemo(() => (
-    buildMessageCopyText(content, annotationSummaryPrefix || singleAppBody ? storedTextBlocks.map(block => block.text).join('\n\n') || content : renderedTextContent, richBlocks, parsed)
-  ), [annotationSummaryPrefix, content, renderedTextContent, richBlocks, parsed, storedTextBlocks, singleAppBody]);
+    buildMessageCopyText(content, originalText, richBlocks, parsed)
+  ), [content, originalText, richBlocks, parsed]);
   const singleAttachment = parsed || (richBlocks.length === 1 ? richBlocks[0] : null);
   const imagePayload = singleAttachment?.payload || singleAttachment;
   const copyImage = singleAttachment?.type === 'image'
@@ -1991,7 +2004,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
             </div>
           )}
           {workingAnnotationDoc && <GatewayAnnotationCard key={message.id || message.seq_id}
-            doc={workingAnnotationDoc} messageText={renderedTextContent}
+            doc={workingAnnotationDoc} messageText={originalText}
             selections={appSelections}
             renderEvidence={(block, prefix, textOnly) => <ImageContent key={block.__imageBlockIndex}
               payload={block.payload} evidencePrefix={prefix} textOnly={textOnly}

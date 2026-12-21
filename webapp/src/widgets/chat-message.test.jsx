@@ -4799,7 +4799,8 @@ describe('ChatMessage gateway annotation card', () => {
       expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
       expect(container.textContent.includes('选区 25%,26%')).toBe(expanded);
       expect(container.textContent.split(body)).toHaveLength(2);
-      if (extra) expect(container.textContent).toContain('请一起修改');
+      expect(container.textContent).not.toContain('共同要求：');
+      if (extra) expect(container.textContent.split('请一起修改')).toHaveLength(2);
       expect(container.querySelector('.oc-rich-image-thumb')).toBe(image);
       await act(async () => toggle.click());
     }
@@ -4828,6 +4829,7 @@ describe('ChatMessage gateway annotation card', () => {
       expect(container.querySelectorAll('.oc-rich-image-thumb')).toHaveLength(2);
       expect(container.querySelector('.oc-rich-image img')?.getAttribute('src')).toBe('/uploads/images/other.jpg');
       expect(container.textContent.split(body)).toHaveLength(2);
+      expect(container.textContent).not.toContain('共同要求：');
       if (extra) expect(container.textContent.split('一起调整')).toHaveLength(2);
       expect(card.textContent.includes('#submit')).toBe(expanded);
       expect(Boolean(card.querySelector('[aria-label="预览完整截图"]'))).toBe(expanded);
@@ -4835,6 +4837,30 @@ describe('ChatMessage gateway annotation card', () => {
     }
     await act(async () => card.querySelector('[aria-label="预览完整截图"]').click());
     expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/full.jpg');
+  });
+
+  it.each([false, true])('hides only the generated label in a saved app comment (with screenshot: %s)', async withImage => {
+    const body = '检查这个字段';
+    const content = body + '\n\n共同要求：其他页面也检查一遍。\n\n共同要求：这句话是我写的。';
+    await act(async () => root.render(<PreviewHarness isSelf message={{
+      id: 23, type: 'text', content,
+      content_blocks: withImage ? [{ type: 'image', payload: {
+        annotation_id: 'a1', screenshot_role: 'crop', url: '/uploads/images/crop.jpg',
+      } }] : [],
+      metadata: { gateway_annotations: {
+        contract_version: 'catsco.gateway-annotations.v1', agent_uid: 7, app_id: 'demo', page: { path: '/board' },
+        annotations: [{ id: 'a1', kind: 'element', body, target: { element_id: 'submit' } }],
+      } },
+    }} />));
+    const toggle = container.querySelector('.v3-app-annotation-toggle');
+    for (const expanded of [false, true, false]) {
+      expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
+      expect(container.textContent.split(body)).toHaveLength(2);
+      expect(container.textContent.split('其他页面也检查一遍。')).toHaveLength(2);
+      expect(container.textContent.match(/共同要求：/g)).toHaveLength(1);
+      expect(container.textContent).toContain('共同要求：这句话是我写的。');
+      await act(async () => toggle.click());
+    }
   });
 
   it('renders one file comment with compact evidence that opens the original screenshot', async () => {
