@@ -458,8 +458,8 @@ func (r *cloudWorkerMachineTermRow) packageTerm() *types.CloudWorkerPackageTerm 
 //     (wrongly) flagged cloud_worker_included: it is a quota backfill written
 //     with no expiry, so honouring it would hand out a container that nothing
 //     ever collects;
-//   - a package grants a machine when the plan says so, or when an invite handed
-//     out machine credits against a token-only plan;
+//   - non-invites use the plan flag. Invites must grant machine credits,
+//     independently of whether the underlying plan includes a machine;
 //   - only an active entitlement counts; a revoked or expired one is not a grant.
 //
 // The window column is not simply e.expires_at. A credit invite is a lasting
@@ -468,10 +468,9 @@ func (r *cloudWorkerMachineTermRow) packageTerm() *types.CloudWorkerPackageTerm 
 // out still ends with the invite's package window. Read alone, that NULL answered
 // "no deadline at all": the summary reported a machine that never expires and the
 // redemption's settlement wrote package_expires_at = NULL, a worker no sweeper
-// would ever collect. The machine window is therefore derived from the invite's
-// own duration (the same instant the redemption wrote into the credit) rather
-// than from the credit row, which is marked consumed by provisioning while the
-// time it bought does not change. A perpetual package (duration -1) keeps
+// would ever collect. Use the issued machine window even for consumed credits;
+// if the row was removed, reconstruct it from the invite's duration.
+// A perpetual package (duration -1) keeps
 // granting a machine with no deadline, and a non-invite source keeps whatever
 // expiry it was sold with, including none at all.
 //
@@ -493,16 +492,25 @@ const cloudWorkerMachineTermQuery = `
 	-- One read of the invite row decides both whether an invite grants a machine
 	-- and how long that machine lasts, so the two cannot disagree.
 	LEFT JOIN LATERAL (
-		SELECT TRUE AS grants_machine,
-		       CASE WHEN p.duration_days <> -1
-		            THEN e.starts_at + (p.duration_days * INTERVAL '1 day') END AS window_end
+		-- Prefer the issued credit even after consumption: editing a code or
+		-- its plan must not revoke an existing grant or change its duration.
+		SELECT TRUE AS grants_machine, c.expires_at AS window_end, 1 AS priority
+		FROM cloud_worker_credits c
+		WHERE e.source = 'invite' AND c.entitlement_id = e.id AND c.uid = e.uid
+		UNION ALL
+		SELECT TRUE, CASE WHEN p.duration_days <> -1
+		            THEN e.starts_at + (p.duration_days * INTERVAL '1 day') END, 2
 		FROM commercial_invite_codes ic
-		WHERE e.source = 'invite' AND ic.code = e.source_ref AND ic.cloud_worker_credits > 0
-		LIMIT 1
+		WHERE e.source = 'invite' AND ic.code = e.source_ref AND ic.plan_id = e.plan_id
+		  AND ic.cloud_worker_credits > 0
+		ORDER BY priority, window_end DESC NULLS LAST LIMIT 1
 	) machine_invite ON TRUE
 	WHERE e.uid = $1 AND e.state = 'active'
 	  AND e.source NOT IN ('free', 'legacy')
-	  AND (p.cloud_worker_included OR machine_invite.grants_machine)
+	  -- Redeeming a code issues exactly its configured machine credits. A
+	  -- model-only gift on a machine plan must not inherit the plan flag:
+	  -- its NULL model expiry would turn into a perpetual machine.
+	  AND ((e.source <> 'invite' AND p.cloud_worker_included) OR machine_invite.grants_machine)
 	ORDER BY e.starts_at, expires_at DESC NULLS LAST, e.id`
 
 // rowQuerier is the slice of *sql.DB / *sql.Tx this query needs, so the read

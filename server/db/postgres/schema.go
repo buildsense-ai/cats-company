@@ -128,6 +128,8 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createCloudWorkerCreditsTable,
 		migrateCloudWorkerCreditsEntitlement,
 		createCloudWorkerLifecyclesTable,
+		migrateCloudWorkerECS,
+		migrateCloudWorkerReminders,
 		createCloudWorkerBindingsTable,
 		migrateCloudWorkerDeploymentProfiles,
 		// Shared-container workers are issued from the same invite/credit
@@ -192,6 +194,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		migrateBotConfigAddVisibility,
 		migrateBotConfigAddSkillsVisibility,
 		migrateBotConfigAddTenantName,
+		migratePackedKeep,
 		migrateBotConfigAddBodyID,
 		migrateBotConfigAddCloudOfficialBodyID,
 		migrateBotConfigAddRole,

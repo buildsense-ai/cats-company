@@ -2,6 +2,8 @@
 # renew-worker.sh — extend or resume one monthly cloud worker after a paid
 # CatsCo plan renewal.
 #
+# --name TENANT --probe-only: read provider expiry, auto-renew and ID.
+# --name TENANT [--expected-provider-expiry RFC3339 --expected-instance-id ID]
 # Active and provider-expired/freezing instances use ResubscribeEcsInstance.
 # An unsubscribed instance has already left the renewable lifecycle in the
 # current worker region and is rejected explicitly. This script never creates
@@ -11,6 +13,10 @@ set -Eeuo pipefail
 NAME=""
 CYCLE_COUNT="${CTYUN_WORKER_CYCLE_COUNT:-1}"
 DRY_RUN=0
+PROBE=0
+GUARD=0
+EXPECTED_EXPIRY=''
+EXPECTED_ID=''
 # Accepted but unused. The packed router forwards the platform's flags verbatim
 # when it hands a non-container tenant to this adapter, and the platform always
 # sends --expires-at when the paid package window is longer than the lifecycle
@@ -29,6 +35,9 @@ while (($#)); do
     --cycle-count) CYCLE_COUNT="${2:-}"; shift 2 ;;
     --expires-at) EXPIRES_AT_IGNORED="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --probe-only) PROBE=1; shift ;;
+    --expected-provider-expiry) GUARD=1; EXPECTED_EXPIRY="${2:-}"; shift 2 ;;
+    --expected-instance-id) GUARD=1; EXPECTED_ID="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -79,19 +88,28 @@ ctyun() {
 }
 
 INSTANCE_NAME="worker-${NAME}"
-find_instance() {
-  local resp
-  resp="$(ctyun ecs ListEcsInstances --regionID "$REGION_ID" --projectID "$PROJECT_ID" \
-    --instanceName "$INSTANCE_NAME" --pageNo 1 --pageSize 10)"
-  jq -r --arg n "$INSTANCE_NAME" '.returnObj.results[]? | select(.instanceName == $n)' <<<"$resp" || true
-}
+source "$(dirname "${BASH_SOURCE[0]}")/worker-provider-guard.sh"
+if (( GUARD )); then
+  [[ -n "$EXPECTED_ID" && $PROBE == 0 ]] || exit 2
+  EXPECTED_EXPIRY="$(worker_timestamp "$EXPECTED_EXPIRY")" || exit 2
+fi
 
-instance="$(find_instance)"
+instance="$(worker_lookup "$EXPECTED_ID")"
 [[ -n "$instance" ]] || { echo "error: instance $INSTANCE_NAME not found; renewal never creates a replacement" >&2; exit 1; }
 instance_id="$(jq -r '.instanceID // ""' <<<"$instance")"
 state="$(jq -r '.instanceStatus // .state // .status // ""' <<<"$instance" | tr '[:upper:]' '[:lower:]')"
 pre_expires="$(jq -r '.expiredTime // ""' <<<"$instance")"
 [[ -n "$instance_id" ]] || { echo "error: instance $INSTANCE_NAME has no instanceID" >&2; exit 1; }
+if (( PROBE )); then
+  worker_timestamp "$pre_expires" >/dev/null
+  auto="$(worker_auto_renew "$instance_id")"
+  jq -cn --arg expiry "$pre_expires" --argjson auto "$auto" --arg id "$instance_id" \
+    '{expires_at:$expiry,auto_renew:$auto,instance_id:$id}'
+  exit 0
+fi
+if (( GUARD )); then
+  [[ "$(worker_timestamp "$pre_expires")" == "$EXPECTED_EXPIRY" ]] || { echo 'error: provider expiry changed' >&2; exit 1; }
+fi
 
 case "$state" in
   running|active|stopped|shutoff|error|expired|freezing|frozen)
@@ -117,14 +135,23 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-client_token="catsco-renew-${instance_id}-$(date +%s%N)"
+client_token="$(printf '%s\n' catsco-renew "$REGION_ID" "$instance_id" "${EXPECTED_EXPIRY:-$pre_expires}" "$CYCLE_COUNT" | sha256sum | cut -c1-64)"
 resubscribed=0
 for attempt in 1 2 3; do
+  if (( GUARD )); then
+    fresh="$(worker_lookup "$EXPECTED_ID")"
+    expiry="$(worker_checked_expiry "$fresh")"
+    [[ "$expiry" == "$EXPECTED_EXPIRY" ]] || { echo 'error: provider expiry changed' >&2; exit 1; }
+    jq -e --arg state "$state" '(.instanceStatus // .state // .status | ascii_downcase) == $state' <<<"$fresh" >/dev/null
+  fi
   if ctyun ecs ResubscribeEcsInstance --regionID "$REGION_ID" --instanceID "$instance_id" \
     --clientToken "$client_token" --cycleType MONTH --cycleCount "$CYCLE_COUNT" >/dev/null; then
     resubscribed=1
     break
   fi
+  # A failed response is not evidence the order was rejected. The platform
+  # will probe and reconcile the existing claim instead of submitting again.
+  if (( GUARD )); then break; fi
   [[ "$attempt" == "3" ]] || sleep 5
 done
 [[ "$resubscribed" -eq 1 ]] || { echo "error: failed to resubscribe instance_id=$instance_id" >&2; exit 1; }
@@ -136,7 +163,7 @@ confirmed=0
 # the unconfirmed-expiry fallback below is actually reachable before the
 # caller kills the process.
 for _ in $(seq 1 45); do
-  instance="$(find_instance)"
+  instance="$(worker_lookup "$instance_id")"
   if [[ -n "$instance" ]]; then
     state="$(jq -r '.instanceStatus // .state // .status // ""' <<<"$instance" | tr '[:upper:]' '[:lower:]')"
     expires_at="$(jq -r '.expiredTime // ""' <<<"$instance")"

@@ -43,6 +43,7 @@ type CloudWorkerAdminImporter interface {
 }
 
 type cloudWorkerAdminItem struct {
+	types.ECSRenewal
 	BillingMode       string `json:"billing_mode,omitempty"`
 	ConversionPending bool   `json:"conversion_pending"`
 	BillingAction     string `json:"billing_action,omitempty"`
@@ -290,6 +291,9 @@ func (h *CloudWorkerHandler) CloudWorkerAdminOverview(now time.Time) (*cloudWork
 					item.BillingMode = lifecycle.BillingMode
 					item.ConversionPending = lifecycle.ConversionPending
 					item.BillingAction = lifecycle.BillingAction
+					if db, ok := h.credits.(ecsStore); ok && lifecycle.BillingMode == types.CloudWorkerMonthly && !h.tenantRunsOnPackedShared(record.TenantName) {
+						item.ECSRenewal, _ = db.ECSState(lifecycle.ID)
+					}
 				}
 			}
 			deployment, err := h.deploymentForTenant(record.TenantName)

@@ -573,8 +573,10 @@ type CloudWorkerQueuedCredit struct {
 
 // Cloud worker renewal outcome statuses reported by RenewForOwner.
 const (
-	CloudWorkerRenewApplied = "applied"
-	CloudWorkerRenewFailed  = "failed"
+	CloudWorkerRenewApplied    = "applied"
+	CloudWorkerRenewFailed     = "failed"
+	CloudWorkerRenewUnchanged  = "unchanged"
+	CloudWorkerRenewNotCovered = "not_covered"
 )
 
 // CloudWorkerRenewOutcome is the result of one cloud worker instance during
@@ -583,7 +585,7 @@ const (
 // package extension that paid for them.
 type CloudWorkerRenewOutcome struct {
 	TenantName string
-	Status     string // CloudWorkerRenewApplied or CloudWorkerRenewFailed
+	Status     string // One of the CloudWorkerRenew statuses above.
 	Message    string
 	ExpiresAt  *time.Time
 }

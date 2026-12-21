@@ -167,11 +167,8 @@ func TestSweepStillDestroysRowsThatCarryADeadline(t *testing.T) {
 	}
 }
 
-// The other half of the rule: a legacy shared worker that follows its plan is
-// not a credit environment. Its expiry must still hand the cluster the plan's
-// grace window and keep the deadline the database already scheduled, otherwise
-// P1-2 would silently turn every old shared package into a permanent machine.
-func TestSweepLegacyFollowPlanRowKeepsItsGraceWindow(t *testing.T) {
+// The dedicated fallback (no packed deployment) still uses its grace window.
+func TestSweepDedicatedRowKeepsItsGraceWindow(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fixture: covered on unix runners")
 	}
@@ -251,18 +248,18 @@ func TestSharedCloudWorkerSyncArgsCarryRetention(t *testing.T) {
 			comment:  "a perpetual term is still retained",
 		},
 		{
-			name:     "legacy row keeps its exact invocation",
+			name:     "legacy row retains data",
 			item:     CloudWorkerLifecycle{TenantName: "bot-legacy", RetentionDays: 7},
 			expected: &future,
-			want:     "--name bot-legacy --expires-at " + futureArg + " --grace-days 7",
-			comment:  "legacy renewals must not change shape",
+			want:     "--name bot-legacy --expires-at " + futureArg + " --retain",
+			comment:  "ignore the obsolete cleanup deadline",
 		},
 		{
 			name:     "legacy row without a recorded window",
 			item:     CloudWorkerLifecycle{TenantName: "bot-legacy"},
 			expected: &future,
-			want:     "--name bot-legacy --expires-at " + futureArg + " --grace-days 7",
-			comment:  "the fleet default stays 7 days",
+			want:     "--name bot-legacy --expires-at " + futureArg + " --retain",
+			comment:  "no default purge date",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

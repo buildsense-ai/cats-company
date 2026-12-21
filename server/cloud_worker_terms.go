@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,11 +23,14 @@ type sharedCloudWorkerTermStore interface {
 }
 
 type sharedCloudWorkerTermInput struct {
-	Tenant    string     `json:"tenant_name"`
-	Action    string     `json:"action"`
-	Mode      string     `json:"expiry_mode"`
-	ExpiresAt *time.Time `json:"expires_at"`
-	Note      string     `json:"note"`
+	WorkerUID     int64      `json:"worker_uid"`
+	RenewalPolicy string     `json:"renewal_policy"`
+	ConfirmCharge bool       `json:"confirm_charge"`
+	Tenant        string     `json:"tenant_name"`
+	Action        string     `json:"action"`
+	Mode          string     `json:"expiry_mode"`
+	ExpiresAt     *time.Time `json:"expires_at"`
+	Note          string     `json:"note"`
 }
 
 func (h *CloudWorkerHandler) sharedCloudWorkerPackageTerm(ownerUID int64) (*time.Time, int, error) {
@@ -150,29 +152,14 @@ func sharedCloudWorkerDeadline(item types.CloudWorkerLifecycle) *time.Time {
 // sharedCloudWorkerSyncArgs is the platform -> cluster renew invocation for one
 // synced term.
 //
-// A retained credit environment (RetainData, approved credit rules 2026-11-09
-// P1-2) is handed the marker instead of a grace window: a grace window is exactly
-// the deletion deadline the rule forbids, and the cluster's own renew/retention
-// path turns it into a purge date. The marker comes from the durable row, so a
-// retry or a later renewal re-applies it rather than dropping it. A legacy row
-// keeps the exact invocation it always had.
+// Old credits can lack the retention flag. Never send a purge deadline for shared compute.
 func sharedCloudWorkerSyncArgs(item types.CloudWorkerLifecycle, expected *time.Time) []string {
 	window := "none"
 	if expected != nil {
 		window = expected.Format(time.RFC3339)
 	}
 	args := []string{"--name", item.TenantName, "--expires-at", window}
-	if item.RetainData {
-		// A retained credit environment is handed the marker instead of a grace
-		// window: the window is exactly the deletion deadline the rule forbids.
-		args = append(args, "--retain")
-	} else {
-		graceDays := item.RetentionDays
-		if graceDays <= 0 {
-			graceDays = 7
-		}
-		args = append(args, "--grace-days", strconv.Itoa(graceDays))
-	}
+	args = append(args, "--retain")
 	if expected != nil && !expected.After(time.Now().UTC()) {
 		// Revoked or naturally expired package targets must be persisted and
 		// suspended in the same tenant lock, never renewed for a fallback cycle.

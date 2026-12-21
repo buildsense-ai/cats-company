@@ -223,14 +223,15 @@ func (h *AccountAdminHandler) recordCloudWorkerRenewRuns(uid int64, operationID 
 			continue
 		}
 		status := commercialAutoRenewRunFailed
-		if outcome.Status == types.CloudWorkerRenewApplied {
-			status = commercialAutoRenewRunApplied
+		switch outcome.Status {
+		case types.CloudWorkerRenewApplied, types.CloudWorkerRenewUnchanged, types.CloudWorkerRenewNotCovered, "review":
+			status = outcome.Status
 		}
+		// The expiry guard identifies a tenant by the complete -worker- suffix.
+		// Keep that suffix when shortening a long operation ID for VARCHAR(128).
 		opID := operationID + "-worker-" + outcome.TenantName
-		if len(opID) > 120 {
-			// operation_id is VARCHAR(128); keep the row insertable for any
-			// tenant name instead of dropping the audit entry on a length error.
-			opID = opID[:120]
+		if chars := []rune(opID); len(chars) > 128 {
+			opID = string(chars[len(chars)-128:])
 		}
 		run := &types.CommercialAutoRenewRun{
 			UID:         uid,

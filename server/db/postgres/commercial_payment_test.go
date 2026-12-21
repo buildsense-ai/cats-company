@@ -208,18 +208,18 @@ func testCommercialAdjustmentContract(t *testing.T, db *Adapter) {
 		t.Fatalf("reopen plan change failed: result=%#v err=%v", reopened, err)
 	}
 	var shortState, longState string
-	var shortExpiry, longExpiry time.Time
-	if err := db.db.QueryRow(`SELECT state, package_expires_at FROM cloud_worker_lifecycles WHERE worker_uid = $1`, reopenBot).Scan(&shortState, &shortExpiry); err != nil {
+	var shortExpiry, longExpiry, target time.Time
+	if err := db.db.QueryRow(`SELECT state, package_expires_at,ecs_target FROM cloud_worker_lifecycles WHERE worker_uid = $1`, reopenBot).Scan(&shortState, &shortExpiry, &target); err != nil {
 		t.Fatalf("read short reopen lifecycle: %v", err)
 	}
 	if err := db.db.QueryRow(`SELECT state, package_expires_at FROM cloud_worker_lifecycles WHERE worker_uid = $1`, reopenBotLong).Scan(&longState, &longExpiry); err != nil {
 		t.Fatalf("read long reopen lifecycle: %v", err)
 	}
 	nowCheck := time.Now().UTC()
-	if shortState != "active" || !shortExpiry.After(nowCheck.Add(28*24*time.Hour)) || !shortExpiry.Before(nowCheck.Add(31*24*time.Hour)) {
-		t.Fatalf("archived worker did not revive onto the replacement window: state=%s expiry=%v", shortState, shortExpiry)
+	if shortState != "delete_pending" || !target.Equal(reopened.ExpiresAt.Truncate(time.Microsecond)) || !shortExpiry.After(nowCheck.Add(4*24*time.Hour)) || !shortExpiry.Before(nowCheck.Add(6*24*time.Hour)) {
+		t.Fatalf("expected a package target, not an unconfirmed ECS extension: state=%s expiry=%v target=%v", shortState, shortExpiry, target)
 	}
-	if longState != "active" || !longExpiry.After(nowCheck.Add(85*24*time.Hour)) {
+	if longState != "delete_pending" || !longExpiry.After(nowCheck.Add(85*24*time.Hour)) {
 		t.Fatalf("longer paid window was shortened by the plan change: state=%s expiry=%v", longState, longExpiry)
 	}
 
@@ -305,12 +305,12 @@ func testCommercialAdjustmentContract(t *testing.T, db *Adapter) {
 	var lifecycleExpiry, lifecycleDelete time.Time
 	var lifecycleState string
 	if err := db.db.QueryRow(`
-		SELECT package_expires_at, delete_after, state FROM cloud_worker_lifecycles WHERE worker_uid = $1`, extendWorker).
-		Scan(&lifecycleExpiry, &lifecycleDelete, &lifecycleState); err != nil {
+		SELECT package_expires_at, delete_after, state, ecs_target FROM cloud_worker_lifecycles WHERE worker_uid = $1`, extendWorker).
+		Scan(&lifecycleExpiry, &lifecycleDelete, &lifecycleState, &target); err != nil {
 		t.Fatalf("load extension lifecycle: %v", err)
 	}
-	if lifecycleState != "active" || !lifecycleExpiry.Equal(wantExpiry) || !lifecycleDelete.Equal(wantExpiry.Add(15*24*time.Hour)) {
-		t.Fatalf("lifecycle did not follow the extension: state=%s expiry=%v delete=%v", lifecycleState, lifecycleExpiry, lifecycleDelete)
+	if lifecycleState != "active" || !target.Equal(wantExpiry) || !lifecycleExpiry.Equal(seedExpiry) || !lifecycleDelete.Equal(seedExpiry.Add(15*24*time.Hour)) {
+		t.Fatalf("ECS dates changed before provider confirmation: state=%s expiry=%v delete=%v target=%v", lifecycleState, lifecycleExpiry, lifecycleDelete, target)
 	}
 	repeatedExtension, err := db.ApplyCommercialAccountAdjustment(&types.CommercialAccountAdjustment{
 		UID: extendOwner, Action: "extend", OperationID: "extend-op-1", Note: "offline payment renewal",
@@ -1013,12 +1013,12 @@ func testCommercialOfficialPlanUpgrade(t *testing.T, db *Adapter, paidUID, invit
 	if err := db.db.QueryRow(`SELECT expires_at FROM commercial_entitlements WHERE uid = $1 AND source_ref = $2`, paidUID, "CCTIERWORKERDUP").Scan(&dupExpiresAt); err != nil {
 		t.Fatalf("read duplicate renewal entitlement: %v", err)
 	}
-	var tierLifecycleExpiry time.Time
-	if err := db.db.QueryRow(`SELECT package_expires_at FROM cloud_worker_lifecycles WHERE worker_uid = $1`, tierWorker).Scan(&tierLifecycleExpiry); err != nil {
+	var tierLifecycleExpiry, tierTarget time.Time
+	if err := db.db.QueryRow(`SELECT package_expires_at,ecs_target FROM cloud_worker_lifecycles WHERE worker_uid = $1`, tierWorker).Scan(&tierLifecycleExpiry, &tierTarget); err != nil {
 		t.Fatalf("read tier lifecycle: %v", err)
 	}
-	if !tierLifecycleExpiry.Equal(dupExpiresAt) {
-		t.Fatalf("renewal did not extend the existing worker: lifecycle=%s entitlement=%s", tierLifecycleExpiry.UTC().Format(time.RFC3339Nano), dupExpiresAt.UTC().Format(time.RFC3339Nano))
+	if !tierTarget.Equal(dupExpiresAt) || !tierLifecycleExpiry.Equal(renewalExpiresAt) {
+		t.Fatalf("renewal must record one ECS target without assuming payment: lifecycle=%s target=%s entitlement=%s", tierLifecycleExpiry, tierTarget, dupExpiresAt)
 	}
 	if err := db.db.QueryRow(`SELECT COUNT(*) FROM cloud_worker_credits WHERE uid = $1 AND state = 'available' AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)`, paidUID).Scan(&availableCredits); err != nil || availableCredits != 0 {
 		t.Fatalf("renewal of an existing worker granted a duplicate credit: count=%d err=%v", availableCredits, err)

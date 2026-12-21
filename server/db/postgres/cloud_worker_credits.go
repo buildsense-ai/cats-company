@@ -369,14 +369,8 @@ func (a *Adapter) CommitCloudWorkerCredit(uid int64, reservation string, workerU
 	// notional immediately-due lifecycle row; package-backed credits always
 	// carry an expiry.
 	//
-	// retain_data is the durable credit-environment fact (approved credit rules
-	// 2026-11-09, P1-2) and it is snapshotted here, never re-derived later: a
-	// package lapse, a revocation or a plan change must not be able to drop it.
-	// For such a row the paid expiry is recorded and delete_after stays NULL —
-	// expiry may pause the machine, but delete_after is what the sweeper and the
-	// cluster fallback reaper read as permission to purge the volume, the state
-	// directory and the backups, and the product never promised that. A legacy
-	// (or operator-issued) credit keeps the schedule it always had.
+	// A shared credit buys compute time, not a deletion deadline.
+	retainData = retainData || profile == types.CloudWorkerPackedShared
 	if expiresAt.Valid {
 		if billing == types.CloudWorkerOnDemand {
 			graceDays = 3
@@ -451,8 +445,9 @@ func (a *Adapter) RegisterCloudWorkerLifecycle(workerUID, ownerUID int64, tenant
 	}
 	deleteAfter := packageExpiresAt.AddDate(0, 0, graceDays)
 	_, err := a.db.Exec(`
-		INSERT INTO cloud_worker_lifecycles(worker_uid, owner_uid, tenant_name, package_expires_at, delete_after, state, billing_mode, retention_days)
-		VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
+		INSERT INTO cloud_worker_lifecycles(worker_uid, owner_uid, tenant_name, package_expires_at, delete_after, state, billing_mode, retention_days,retain_data)
+        SELECT $1,$2,$3,$4,CASE WHEN packed THEN NULL ELSE $5::timestamptz END,'active',$6,$7,packed
+        FROM (SELECT EXISTS(SELECT FROM bot_config WHERE user_id=$1 AND cloud_deployment->>'profile'='packed_shared') AS packed) deployment
 		ON CONFLICT (worker_uid) DO NOTHING`,
 		workerUID, ownerUID, strings.TrimSpace(tenantName), packageExpiresAt, deleteAfter, normalizedBilling, graceDays)
 	if err != nil {
@@ -542,12 +537,21 @@ func extendCloudWorkerLifecyclesWithPaidPeriod(tx *sql.Tx, ownerUID int64, expir
 			    state = 'active', archived_at = NULL, delete_started_at = NULL,
 			    conversion_pending = FALSE,
 			    updated_at = CURRENT_TIMESTAMP
-			WHERE l.owner_uid = $1 AND l.expiry_mode = 'follow_plan'
+			WHERE l.owner_uid = $1 AND l.expiry_mode = 'follow_plan' AND `+cloudWorkerSharedProfileFilter+` AND NOT l.forced_cleanup
 			  AND l.state IN ('active','delete_pending','delete_failed')
 			  AND ($3 = '' OR (($3 = 'packed_shared' AND `+cloudWorkerSharedProfileFilter+`) OR ($3 <> 'packed_shared' AND NOT (`+cloudWorkerSharedProfileFilter+`))) )`, ownerUID, retentionDays, profile); err != nil {
 			return fmt.Errorf("open cloud worker lifecycles for a perpetual package: %w", err)
 		}
 		return nil
+	}
+	// Store a demand, not a fictitious provider expiry. A dedicated worker
+	// is extended only after the provider confirms the new paid window.
+	if profile != types.CloudWorkerPackedShared {
+		if _, err := tx.Exec(`UPDATE cloud_worker_lifecycles l SET ecs_target=GREATEST(ecs_target,$2::timestamptz),updated_at=now()
+        WHERE l.owner_uid=$1 AND l.billing_mode='month' AND l.ecs_policy='package' AND NOT l.forced_cleanup
+        AND l.state IN ('active','delete_pending','delete_failed') AND l.package_expires_at<$2 AND NOT (`+cloudWorkerSharedProfileFilter+`)`, ownerUID, expiresAt.UTC()); err != nil {
+			return fmt.Errorf("record ECS renewal target: %w", err)
+		}
 	}
 	if _, err := tx.Exec(`
 		UPDATE cloud_worker_lifecycles l
@@ -571,7 +575,8 @@ func extendCloudWorkerLifecyclesWithPaidPeriod(tx *sql.Tx, ownerUID int64, expir
 		-- swap must not shorten time that is still paid for. A shared worker on
 		-- its own fixed term, or a permanent grant, is not extended at all.
 		WHERE l.owner_uid = $1 AND l.state IN ('active','delete_pending','delete_failed')
-		  AND ($4 = '' OR (($4 = 'packed_shared' AND `+cloudWorkerSharedProfileFilter+`) OR ($4 <> 'packed_shared' AND NOT (`+cloudWorkerSharedProfileFilter+`))) )
+		  AND NOT l.forced_cleanup AND (l.billing_mode='ondemand' OR `+cloudWorkerSharedProfileFilter+`)
+          AND ($4 = '' OR (($4 = 'packed_shared' AND `+cloudWorkerSharedProfileFilter+`) OR ($4 <> 'packed_shared' AND NOT (`+cloudWorkerSharedProfileFilter+`))) )
 		  AND NOT (`+cloudWorkerSharedProfileFilter+` AND l.expiry_mode IN ('fixed','permanent'))`, ownerUID, expiresAt.UTC(), retentionDays, profile); err != nil {
 		return fmt.Errorf("extend cloud worker lifecycles: %w", err)
 	}
@@ -643,7 +648,7 @@ func (a *Adapter) ForceCloudWorkerLifecyclePending(id int64, deleteAfter time.Ti
 	_, err := a.db.Exec(`
 		UPDATE cloud_worker_lifecycles
 		SET state = 'delete_pending', archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
-		    delete_after = $2, updated_at = CURRENT_TIMESTAMP
+		    forced_cleanup=true, delete_after = $2, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1 AND state IN ('active','delete_pending')`, id, deleteAfter)
 	if err != nil {
 		return fmt.Errorf("force cloud worker lifecycle pending: %w", err)
@@ -724,7 +729,7 @@ func (a *Adapter) MarkCloudWorkerLifecyclePending(id int64, deleteAfter time.Tim
 		-- ListCloudWorkerLifecycleDue and this update. Re-check the expiry under
 		-- the same row update so that stale sweeper work cannot overwrite the
 		-- renewed active state and schedule an already-paid worker for deletion.
-		WHERE id = $1 AND state = 'active' AND package_expires_at <= CURRENT_TIMESTAMP`, id, deadline)
+		WHERE id = $1 AND state = 'active' AND package_expires_at <= CURRENT_TIMESTAMP AND ecs_policy<>'monthly' AND ecs_pending IS NULL AND ecs_target IS NULL AND delete_after IS NOT DISTINCT FROM $2::timestamptz`, id, deadline)
 	return err
 }
 

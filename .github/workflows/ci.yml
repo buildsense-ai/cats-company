@@ -854,6 +854,9 @@ jobs:
           deploy/prod/ops/ecs-bill-reconcile.test.mjs
           deploy/prod/ops/artifact-gateway-route.test.mjs
 
+      - name: Exercise ECS paid-through guards with a fake provider
+        run: bash deploy/prod/ops/worker-provider-guard.test.sh
+
       - name: Test worker artifact cache with Alpine BusyBox
         run: |
           bash -n deploy/prod/ops/bootstrap-worker-artifact-cache.sh

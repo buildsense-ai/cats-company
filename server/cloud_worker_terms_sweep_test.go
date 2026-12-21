@@ -137,9 +137,6 @@ func (s *sharedTermSweepStub) MarkCloudWorkerLifecycleDeleted(_ int64, note stri
 }
 
 func TestSharedTermSweepKeepsWorkerWhenClusterSkipsOldOperation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX script contract")
-	}
 	for _, state := range []string{"active", "delete_pending"} {
 		t.Run(state, func(t *testing.T) {
 			h, base := newSharedTermHandler(t)
@@ -147,6 +144,10 @@ func TestSharedTermSweepKeepsWorkerWhenClusterSkipsOldOperation(t *testing.T) {
 			script := filepath.Join(t.TempDir(), "skip.sh")
 			// Verify guarded actions carry the expected old deadline.
 			body := "#!/bin/sh\ncase \"$*\" in *--expected-expires-at*) ;; *) exit 19;; esac\nprintf '%s\\n' '{\"status\":\"skipped\"}'\n"
+			if runtime.GOOS == "windows" {
+				script += ".cmd"
+				body = "@echo off\r\necho %* | findstr /c:\"--expected-expires-at\" >nul || exit /b 19\r\necho {\"status\":\"skipped\"}\r\n"
+			}
 			if err := os.WriteFile(script, []byte(body), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -162,8 +163,8 @@ func TestSharedTermSweepKeepsWorkerWhenClusterSkipsOldOperation(t *testing.T) {
 				if s.row.State != "active" || !strings.Contains(s.expiryNote, "跳过") {
 					t.Fatalf("old expiry archived worker: %+v note=%q", s.row, s.expiryNote)
 				}
-			} else if s.row.State != "delete_failed" || s.errorText == "" {
-				t.Fatalf("skipped deletion marked deleted: %+v note=%q", s.row, s.errorText)
+			} else if s.row.State != "delete_pending" || s.errorText != "" {
+				t.Fatalf("automatic deletion attempted on shared worker: %+v note=%q", s.row, s.errorText)
 			}
 			db := h.db.(*deploymentTestStore).cloudWorkerTestStore
 			if len(db.deletedBots) != 0 {

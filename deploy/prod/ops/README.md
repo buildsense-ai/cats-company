@@ -19,7 +19,8 @@
 `3`=awaiting-provider-recycle——实例已过期、超出自助退订窗口，天翼云将在保留期后
 自动删除回收；平台把该行保持为可按小时重试的待删除态（`delete_pending`），
 实例消失后重试即自然完成，不进入 `delete_failed`（无需人工重试）。
-| `renew-worker.sh` | 延长包月或恢复 `expired/freezing` 实例，并关闭自动续费 | 套餐续费后的云员工续订/恢复 |
+| `renew-worker.sh` | `--probe-only` 只读查询；指定预期实例和原付费期限后续一个月 | 存量 ECS 对账、套餐联动及明确授权的单机续期 |
+| `worker-provider-guard.sh` | 严格核实名称、实例 ID、期限和原生续费开关 | 续费及自动回收共用，不单独执行 |
 | `deploy-worker-version.sh` | 安装指定应用版本（保数据） | 更新 / 本地版本缺失时回滚 |
 | `rollback-worker.sh` | 切换 `/opt/catsco/current`（保数据） | 版本回滚 |
 | `status-worker.sh` | 批量读取实例、镜像与版本状态 | 云员工管理页状态 |
@@ -245,3 +246,13 @@ cd deploy/prod/ops && node --test *.test.mjs
 网关路由、DNS、静态服务和 lifecycle 的非阻塞接入
 （fake ctyun-cli + fake ssh + fake timeout），包含包月、按量、到期退订、
 失败回收、版本安装与状态同步路径。
+
+## 存量 ECS 和共享容器的续期保护
+
+上线顺序：先升级 packing-cluster 的 manager 和 platform（包括 renew、expire、destroy 路由及 retention/reap），再更新 Cats 服务与同镜像的 ops 脚本、迁移 106/107/108，最后更新运营后台。切换时停旧版本扫描与续费进程，不要新旧版本同时消费。回滚前先核对未决订单和独立策略，不能让旧 runner 接管独立续费机器。
+
+- 旧独享月付：每小时按租户部署快照只读对账。后台“同步期限”不扣费，云端时间更长才延长该台，未来有效期解除错误归档。云端更短、查不到唯一实例或状态未知时，人工核对所在区域、项目和订单；**不要以空结果确认销毁**。此前等待厂商回收的机器消失后也需人工核实。
+- `package` 默认只响应匹配的付费套餐目标；`off` 禁止平台自动购买；`monthly` 需明确同意，距离云端到期不超过 7 天且尚未到期时续一个月。以上都不会修改厂商原生开关来取得下单资格。单机月续不等于模型套餐自动续费。
+- 查 `cloud_worker_ecs_events` 的 `policy:*`、`charge:*`（仅表示领取，不代表扣费完成）、`checked`、`reconciled`。`ecs_pending` 非空先查厂商订单，禁止手工补单或删去重记录；云端延长后再次同步。确证未受理但仍挂起时需人工对账处理，脚本不盲重试。普通到期销毁必须带 `--guard-paid-through` 和两个预期时间，不能用无参数的人工销毁代替。
+- 共享容器：迁移 108 仅给已确认的共享容器设置保留并撤销普通删除日期，不恢复已删除实例，不重启暂停实例。新开、续期、退款后到期均只停算力；平台和集群都拒绝到期自动销毁。明确人工清理和开机失败清理另行处理。保留不等于独立备份。
+- ECS 套餐回调在领取前可重查一次，启动脚本时仅对确认未启动的 `fork/exec EAGAIN` 重试一次。受保护订单发送后不再由 shell 重发。月续异常过期阻止平台自动回收，厂商自身的到期处理仍需及时核对。运营后台使用“运维待处理”筛选。排查 `shared expiry held`、`held ECS expiry`、`ECS review` 和后台警告。提醒记录见 `cloud_worker_reminders`，Web Push 的 `accepted` 仅表示推送服务受理，不是用户已读。

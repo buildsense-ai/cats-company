@@ -108,7 +108,8 @@ func TestPostgresUserReferralWorkerPaidTransition(t *testing.T) {
 					t.Fatal(err)
 				}
 				before, err := db.GetCloudWorkerBillingLifecycle(tenant)
-				if err != nil || before.RetainData || before.DeleteAfter.IsZero() || before.SyncPending {
+				if err != nil || before == nil || !before.PackageExpiresAt.Equal(trialEnd) ||
+					!before.RetainData || !before.DeleteAfter.IsZero() || before.SyncPending {
 					t.Fatalf("V0 lifecycle before upgrade: %+v err=%v", before, err)
 				}
 			}
@@ -228,11 +229,15 @@ func TestPostgresUserReferralWorkerSyncRetriesRetentionChange(t *testing.T) {
 	if err != nil || item == nil {
 		t.Fatalf("load V0 worker lifecycle: %+v err=%v", item, err)
 	}
-	if err := db.setSyncPendingForTest(item.ID); err != nil {
+	// Recreate a pre-backfill packed lifecycle so the in-flight snapshot
+	// still carries the old deletion policy when the paid upgrade arrives.
+	if _, err := db.db.Exec(`UPDATE cloud_worker_lifecycles
+		SET retain_data = FALSE, delete_after = package_expires_at + INTERVAL '3 days', sync_pending = TRUE
+		WHERE id = $1`, item.ID); err != nil {
 		t.Fatal(err)
 	}
 	old, ok, err := db.ClaimSharedCloudWorkerSync(item.ID)
-	if err != nil || !ok || old.RetainData {
+	if err != nil || !ok || old.RetainData || old.DeleteAfter.IsZero() {
 		t.Fatalf("claim unretained worker: %+v ok=%v err=%v", old, ok, err)
 	}
 

@@ -64,7 +64,7 @@ func TestCloudWorkerProvisionUsesExplicitSharedTerm(t *testing.T) {
 			}
 			args, err := os.ReadFile(argsPath)
 			if err != nil || !strings.Contains(string(args), "--expires-at "+tc.want) ||
-				!strings.Contains(string(args), "--grace-days 9") || strings.Contains(string(args), "2099-01-01") ||
+				!strings.Contains(string(args), "--retain") || strings.Contains(string(args), "--grace-days") || strings.Contains(string(args), "2099-01-01") ||
 				strings.Contains(string(args), "--duration") || credits.commits != 1 || credits.grace != 9 {
 				t.Fatalf("term lost: args=%s commits=%d grace=%d err=%v", args, credits.commits, credits.grace, err)
 			}
