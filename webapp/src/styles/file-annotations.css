@@ -6,12 +6,12 @@
   margin-top: 8px;
 }
 .v3-file-annotation { max-width: 100%; margin-bottom: 0; }
-.v3-file-annotation .v3-app-annotation-toggle {
+.v3-file-annotation .v3-app-annotation-heading {
   max-width: 100%;
   white-space: nowrap;
 }
-.v3-file-annotation .v3-app-annotation-toggle svg { flex: none; }
-.v3-file-annotation .v3-app-annotation-toggle span {
+.v3-file-annotation .v3-app-annotation-heading svg { flex: none; }
+.v3-file-annotation .v3-app-annotation-heading span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -32,33 +32,23 @@
 .v3-file-annotation-text { min-width: 0; }
 .v3-file-annotation-text:only-child { grid-column: 1 / -1; }
 .v3-file-annotation-position {
-  display: flex;
-  align-items: center;
-  gap: 10px;
   margin-top: 2px;
   color: var(--v3-text-muted);
   font-size: 12px;
-}
-.v3-file-annotation-position > span {
-  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.v3-file-annotation-position .v3-file-annotation-evidence-button {
-  min-height: 24px;
-  padding: 0;
-  background: none;
+.v3-annotation-preview-switch {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  padding: 7px 12px;
   border: 0;
-  color: inherit;
-  white-space: nowrap;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  text-decoration-color: var(--v3-border);
-}
-.v3-file-annotation-position .v3-file-annotation-evidence-button:is(:hover, :focus-visible) {
-  color: var(--v3-text-main);
-  text-decoration-color: currentColor;
+  border-radius: 8px;
+  background: rgb(20 20 20 / 80%);
+  color: #fff;
+  cursor: pointer;
 }
 .v3-file-annotation-supplement {
   margin-top: 8px;
