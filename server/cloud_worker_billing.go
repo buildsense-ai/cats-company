@@ -145,7 +145,7 @@ func (h *CloudWorkerHandler) HandleAdminBilling(w http.ResponseWriter, r *http.R
 	// writes the provider's own expiry back. It deliberately reuses
 	// renewOneCloudWorker so a manual renewal can never drift from what a paid
 	// package renewal does, including the expiry/retention reconciliation.
-	if input.Action != "convert" && input.Action != "suspend" && input.Action != "start" && input.Action != "release" && input.Action != "cancel" && input.Action != "renew" && input.Action != "set_term" && input.Action != "sync_term" {
+	if input.Action != "convert" && input.Action != "suspend" && input.Action != "start" && input.Action != "release" && input.Action != "cancel" && input.Action != "renew" && input.Action != "set_term" && input.Action != "sync_term" && input.Action != "set_renewal_policy" && input.Action != "sync_provider_term" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid billing action"})
 		return
 	}
@@ -164,6 +164,10 @@ func (h *CloudWorkerHandler) HandleAdminBilling(w http.ResponseWriter, r *http.R
 	item, err = store.GetCloudWorkerBillingLifecycle(input.Tenant)
 	if err != nil || item == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "managed lifecycle not found"})
+		return
+	}
+	if input.Action == "set_renewal_policy" || input.Action == "sync_provider_term" {
+		h.handleECSControl(w, *item, input)
 		return
 	}
 	if input.Action == "set_term" || input.Action == "sync_term" {
@@ -260,8 +264,13 @@ func (h *CloudWorkerHandler) handleAdminRenew(w http.ResponseWriter, item *types
 		})
 		return
 	}
-	outcome := h.renewOneCloudWorker(item.OwnerUID, *item)
-	if outcome.Status != types.CloudWorkerRenewApplied {
+	var outcome types.CloudWorkerRenewOutcome
+	if db, ok := h.credits.(ecsStore); ok {
+		outcome = h.processECS(db, *item, "manual", time.Now())
+	} else {
+		outcome = h.renewOneCloudWorker(item.OwnerUID, *item)
+	}
+	if outcome.Status != types.CloudWorkerRenewApplied && outcome.Status != types.CloudWorkerRenewUnchanged {
 		log.Printf("[cloud-worker] admin renew tenant=%s uid=%d failed: %s", item.TenantName, item.OwnerUID, outcome.Message)
 		writeJSON(w, http.StatusBadGateway, map[string]interface{}{
 			"error":  "provider renewal failed; inspect the lifecycle error before retrying",

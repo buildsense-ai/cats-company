@@ -135,7 +135,7 @@ func TestSweepTreatsSharedWorkerAsPackageLifecycle(t *testing.T) {
 			"bot-bot-a": {Profile: types.CloudWorkerPackedShared, Env: map[string]string{}},
 		},
 	}
-	h := NewCloudWorkerHandler(store, NewBotHandler(store), CloudWorkerConfig{
+	h := NewCloudWorkerHandler(&sharedGuardDB{deploymentTestStore: store}, NewBotHandler(store), CloudWorkerConfig{
 		DestroyScript:   "/nonexistent/destroy.sh",
 		ProvisionScript: "/nonexistent/provision.sh",
 		CreateQuota:     "7=0",

@@ -1557,12 +1557,12 @@ func (h *CloudWorkerHandler) renewOneCloudWorker(uid int64, lifecycle CloudWorke
 	item := types.CloudWorkerRenewOutcome{TenantName: lifecycle.TenantName}
 	if _, ok := h.credits.(sharedCloudWorkerTermStore); ok && h.tenantRunsOnPackedShared(lifecycle.TenantName) {
 		if !lifecycle.SyncPending {
-			item.Status = types.CloudWorkerRenewApplied
-			item.ExpiresAt = sharedCloudWorkerDeadline(lifecycle)
-			item.Message = "原机器期限无需重复同步"
-			return item
+			return h.unchangedSharedRenewal(uid, lifecycle)
 		}
 		return h.syncSharedCloudWorkerTerm(lifecycle.ID)
+	}
+	if db, ok := h.credits.(ecsStore); ok && lifecycle.BillingMode == types.CloudWorkerMonthly {
+		return h.processECS(db, lifecycle, "package", time.Now())
 	}
 	if handled, trialErr := h.renewTrial(lifecycle); handled {
 		item.Status = types.CloudWorkerRenewApplied
@@ -2647,6 +2647,30 @@ func (h *CloudWorkerHandler) sweepExpiredWorkersLocked(now time.Time) []int64 {
 	var rebuildOwners []int64
 	queuedRebuild := map[int64]bool{}
 	for _, item := range items {
+		db, guarded := h.credits.(ecsStore)
+		profile, profileErr := h.cloudWorkerProfileForTenant(item.TenantName)
+		if profileErr != nil {
+			failed++
+			continue
+		}
+		packed := profile == types.CloudWorkerPackedShared
+		forced, ecs := false, false
+		if guarded {
+			snapshot, readErr := db.ECSState(item.ID)
+			if readErr != nil {
+				failed++
+				continue
+			}
+			forced = snapshot.Forced
+			ecs = !forced && item.BillingMode == types.CloudWorkerMonthly && !packed
+			if ecs && !h.allowECSExpiry(db, item, now) {
+				log.Printf("[cloud-worker] held ECS expiry id=%d pending provider verification", item.ID)
+				continue
+			}
+		}
+		if !forced && h.holdSharedWorkerExpiry(item, now) {
+			continue
+		}
 		// The on-demand branch exists to drive ECS subscription billing:
 		// convert a trial into a paid month, or suspend it at trial expiry.
 		// A packed worker has no subscription, and billing-worker.sh lives only
@@ -2655,7 +2679,7 @@ func (h *CloudWorkerHandler) sweepExpiredWorkersLocked(now time.Time) []int64 {
 		// never expire at all. Treat shared containers as plain package
 		// lifecycles and keep billing_mode collapsed to month at the boundaries.
 		if item.BillingMode == types.CloudWorkerOnDemand && (item.ConversionPending || item.State == "active") &&
-			!h.tenantRunsOnPackedShared(item.TenantName) {
+			!packed {
 			action := "suspend"
 			if item.ConversionPending {
 				action = "convert"
@@ -2686,7 +2710,7 @@ func (h *CloudWorkerHandler) sweepExpiredWorkersLocked(now time.Time) []int64 {
 				// promised to keep. The flag comes from the row's stored
 				// retain_data, not from its term mode.
 				expireArgs := cloudWorkerExpireArgs(item)
-				if h.tenantRunsOnPackedShared(item.TenantName) {
+				if packed {
 					termStore, ok := h.credits.(sharedCloudWorkerTermStore)
 					if !ok {
 						failed++
@@ -2735,7 +2759,12 @@ func (h *CloudWorkerHandler) sweepExpiredWorkersLocked(now time.Time) []int64 {
 		if item.DeleteAfter.IsZero() {
 			continue
 		}
-		claimOK, err := store.ClaimCloudWorkerLifecycleDeletion(item.ID)
+		var claimOK bool
+		if guarded {
+			claimOK, err = db.ClaimExpirySnapshot(item, forced)
+		} else {
+			claimOK, err = store.ClaimCloudWorkerLifecycleDeletion(item.ID)
+		}
 		if err != nil || !claimOK {
 			if err != nil {
 				failed++
@@ -2744,7 +2773,10 @@ func (h *CloudWorkerHandler) sweepExpiredWorkersLocked(now time.Time) []int64 {
 		}
 		claimedCount++
 		destroyArgs := []string{"--name", item.TenantName}
-		if h.tenantRunsOnPackedShared(item.TenantName) {
+		if ecs {
+			destroyArgs = append(destroyArgs, "--guard-paid-through")
+		}
+		if !forced && (ecs || packed) {
 			destroyArgs = append(destroyArgs, "--expected-expires-at", item.PackageExpiresAt.UTC().Format(time.RFC3339Nano), "--expected-delete-after", item.DeleteAfter.UTC().Format(time.RFC3339Nano))
 		}
 		out, err := h.runScript(h.destroyScript, destroyArgs...)

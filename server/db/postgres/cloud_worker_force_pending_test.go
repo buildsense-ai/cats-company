@@ -23,7 +23,7 @@ func TestForceCloudWorkerLifecyclePendingOverridesFutureExpiry(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`
 		UPDATE cloud_worker_lifecycles
 		SET state = 'delete_pending', archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
-		    delete_after = $2, updated_at = CURRENT_TIMESTAMP
+		    forced_cleanup=true, delete_after = $2, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1 AND state IN ('active','delete_pending')`)).
 		WithArgs(int64(19), due).
 		WillReturnResult(sqlmock.NewResult(0, 1))

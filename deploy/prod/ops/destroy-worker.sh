@@ -12,9 +12,8 @@
 #
 # --expected-expires-at / --expected-delete-after：platform/destroy.sh 把 sweeper
 # 当时读到的 DB 快照透传给后端（packed 路径在租户锁内复核，对不上返回 skipped）。
-# ECS 路径没有租户锁也没有 DB 可查，这里只校验格式后照常删除——但参数必须接受，
-# 否则平台每一次销毁都在参数解析阶段 exit 2（2026-11-13：bot-ops-* 两条记录因此
-# 卡在 delete_failed，实例一直回收不掉）。
+# --guard-paid-through requires both deadlines and rechecks ECS before writes.
+# Without this flag manual cleanup keeps its original behavior.
 #
 # 幂等：实例/key pair 不存在按"已清理"处理（exit 0）。
 # 退出码：0=已清理 / 1=失败（fail-closed，聚合报告）/ 2=用法错误 /
@@ -31,6 +30,7 @@ NAME=""
 DRY_RUN=0
 EXPECTED_AT=""
 EXPECTED_DUE=""
+GUARD=0
 
 usage() {
   sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
@@ -55,6 +55,7 @@ while (($#)); do
   case "$1" in
     --name) NAME="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --guard-paid-through) GUARD=1; shift ;;
     --expected-expires-at) EXPECTED_AT="${2:-}"; shift 2 ;;
     --expected-delete-after) EXPECTED_DUE="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -64,6 +65,15 @@ done
 
 EXPECTED_AT="$(normalize_expected_deadline "$EXPECTED_AT" "--expected-expires-at")" || exit 2
 EXPECTED_DUE="$(normalize_expected_deadline "$EXPECTED_DUE" "--expected-delete-after")" || exit 2
+if (( GUARD )); then
+  source "$(dirname "${BASH_SOURCE[0]}")/worker-provider-guard.sh"
+  EXPECTED_AT="$(worker_timestamp "$EXPECTED_AT")" || exit 2
+  EXPECTED_DUE="$(worker_timestamp "$EXPECTED_DUE")" || exit 2
+  now="$(date -u '+%FT%T.%NZ')"
+  if [[ "$EXPECTED_AT" > "$EXPECTED_DUE" || "$EXPECTED_DUE" > "$now" ]]; then
+    echo 'error: inconsistent or not yet due deletion deadlines' >&2; exit 1
+  fi
+fi
 
 # 共享集群租户（packed_shared）不属于 ECS 路径。平台按集群登记表
 # （packed/packed-tenants.txt）决定走 packed 还是回退到这里；登记表漂移时共享租户就
@@ -81,6 +91,7 @@ _snapshot_profile_precheck() {
   fi
   [[ -n "$raw" ]] || return 0
   [[ "$(jq -r '.profile // empty' <<<"$raw" 2>/dev/null || true)" == packed_shared ]] || return 0
+  (( GUARD == 0 )) || exit 1
   echo "warning: ${NAME} is packed_shared; the ECS destroy path owns no such instance — reporting not-found (platform routing by packed-tenants.txt drifted)" >&2
   echo "{\"status\":\"not-found\",\"instance_name\":\"worker-${NAME}\"}"
   exit 0
@@ -144,6 +155,7 @@ ctyun_retry() {
   local attempts="$1" delay_seconds="$2" attempt
   shift 2
   for ((attempt = 1; attempt <= attempts; attempt++)); do
+    guard_paid_through unsubscribed || return 1
     if ctyun "$@"; then
       return 0
     fi
@@ -154,7 +166,22 @@ ctyun_retry() {
   return 1
 }
 
+guard_paid_through() {
+  (( GUARD )) || return 0
+  local row expiry
+  row="$(worker_lookup "$instance_id")" || return 1
+  expiry="$(worker_checked_expiry "$row")" || return 1
+  [[ ! "$expiry" > "$EXPECTED_AT" ]] || { echo 'error: provider expiry exceeds snapshot' >&2; return 1; }
+  if [[ -n "${1:-}" ]]; then
+    jq -e --arg status "$1" '(.instanceStatus // .state | ascii_downcase) == $status' <<<"$row" >/dev/null || return 1
+  fi
+}
+
 find_instance() {
+  if (( GUARD )); then
+    worker_lookup "$instance_id" "${2:-}"
+    return $?
+  fi
   local resp name
   name="$1"
   resp="$(ctyun ecs ListEcsInstances --regionID "$REGION_ID" --projectID "$PROJECT_ID" \
@@ -174,7 +201,7 @@ stop_instance() {
     || { echo "error: instance stop failed (instance_id=$instance_id)" >&2; return 1; }
   for attempt in $(seq 1 30); do
     sleep 2
-    current="$(find_instance "$INSTANCE_NAME")"
+    current="$(find_instance "$INSTANCE_NAME")" || return 1
     [[ -n "$current" ]] || return 0
     status="$(jq -r '.instanceStatus // .state // ""' <<<"$current" | tr '[:upper:]' '[:lower:]')"
     case "$status" in
@@ -202,7 +229,13 @@ instance_status=""
 inst="$(find_instance "$INSTANCE_NAME")"
 if [[ -n "$inst" ]]; then
   instance_id="$(jq -r '.instanceID // ""' <<<"$inst")"
+  if (( GUARD )); then
+    initial_expiry="$(worker_timestamp "$(jq -r '.expiredTime // empty' <<<"$inst")")"
+    [[ ! "$initial_expiry" > "$EXPECTED_AT" ]] || exit 1
+    jq -e '(.instanceStatus // .state | ascii_downcase) | test("^(running|active|stopped|shutoff|expired|freezing|frozen|unsubscribed|error|bootdiskexpired|nobootdisk)$")' <<<"$inst" >/dev/null
+  fi
   if [[ $DRY_RUN -eq 1 ]]; then
+    guard_paid_through || exit 1
     echo "{\"status\":\"dry-run\",\"instance_name\":\"$INSTANCE_NAME\",\"instance_id\":\"$instance_id\"}"
     exit 0
   fi
@@ -212,8 +245,10 @@ if [[ -n "$inst" ]]; then
     instance_status="$(jq -r '.instanceStatus // .state // ""' <<<"$inst" | tr '[:upper:]' '[:lower:]')"
     if [[ -n "$(jq -r '.expiredTime // ""' <<<"$inst")" \
       || "$instance_status" =~ ^(expired|freezing|frozen|unsubscribed|bootdiskexpired)$ ]]; then
+      guard_paid_through "$instance_status" || exit 1
       stop_instance "$inst" || exit 1
       if [[ "$instance_status" != "unsubscribed" ]]; then
+        guard_paid_through || exit 1
         unsubscribe_error=""
         unsubscribe_error="$(ctyun ecs UnsubscribeEcsInstance \
           --regionID "$REGION_ID" --clientToken "$(gen_uuid)" --instanceID "$instance_id" 2>&1 >/dev/null || true)"
@@ -259,7 +294,7 @@ if [[ -n "$inst" ]]; then
           || { echo "error: instance permanent destroy failed (instance_id=$instance_id)" >&2; exit 1; }
         removed=0
         for _ in $(seq 1 60); do
-          current="$(find_instance "$INSTANCE_NAME")"
+          current="$(find_instance "$INSTANCE_NAME" allow-removed)"
           if [[ -z "$current" ]]; then
             removed=1
             break

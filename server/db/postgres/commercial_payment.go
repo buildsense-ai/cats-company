@@ -1214,7 +1214,7 @@ func (a *Adapter) CompleteCommercialOrderRefund(orderNo string, confirmation *ty
 		// window instead of zero.
 		if _, err := tx.Exec(`
 		UPDATE cloud_worker_lifecycles l
-		SET package_expires_at = $2::timestamptz,
+		SET ecs_target=NULL, package_expires_at = $2::timestamptz,
 		    delete_after = CASE WHEN l.retain_data THEN NULL
 		      ELSE $2::timestamptz + (GREATEST(NULLIF(l.retention_days, 0), $3::int) * INTERVAL '1 day') END,
 		    conversion_pending = false,
@@ -1230,7 +1230,7 @@ func (a *Adapter) CompleteCommercialOrderRefund(orderNo string, confirmation *ty
 		-- the surviving package below instead of from this blanket rollback: it may
 		-- still be following a perpetual package, which this one update cannot
 		-- express without inventing a date.
-		WHERE l.owner_uid = $1 AND l.state IN ('active','delete_pending','delete_failed')
+		WHERE l.owner_uid = $1 AND l.state IN ('active','delete_pending','delete_failed') AND NOT l.forced_cleanup AND l.ecs_policy='package'
 		  AND NOT (`+cloudWorkerSharedProfileFilter+` AND l.expiry_mode IN ('fixed','permanent','follow_plan'))`,
 			order.UID, rollbackUntil, commercialRefundMinRetentionDays); err != nil {
 			return nil, false, fmt.Errorf("roll back cloud worker lifecycles after refund: %w", err)

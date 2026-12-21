@@ -24,11 +24,14 @@ type sharedCloudWorkerTermStore interface {
 }
 
 type sharedCloudWorkerTermInput struct {
-	Tenant    string     `json:"tenant_name"`
-	Action    string     `json:"action"`
-	Mode      string     `json:"expiry_mode"`
-	ExpiresAt *time.Time `json:"expires_at"`
-	Note      string     `json:"note"`
+	WorkerUID     int64      `json:"worker_uid"`
+	RenewalPolicy string     `json:"renewal_policy"`
+	ConfirmCharge bool       `json:"confirm_charge"`
+	Tenant        string     `json:"tenant_name"`
+	Action        string     `json:"action"`
+	Mode          string     `json:"expiry_mode"`
+	ExpiresAt     *time.Time `json:"expires_at"`
+	Note          string     `json:"note"`
 }
 
 func (h *CloudWorkerHandler) sharedCloudWorkerPackageTerm(ownerUID int64) (*time.Time, int, error) {

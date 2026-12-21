@@ -743,6 +743,8 @@ func main() {
 	accountAdminHandler.SetCommercialRelayAdmin(relayAdminClient, relayCommercialEnforceEnabled, relayCommercialEnforceUIDs)
 	commercialServiceCtx, commercialServiceCancel := context.WithCancel(context.Background())
 	defer commercialServiceCancel()
+	cloudWorkerHandler.StartECSChecks(commercialServiceCtx)
+	server.StartCloudWorkerReminders(commercialServiceCtx, db, pushNotificationService)
 	modelCatalog := server.NewCommercialModelCatalogFromEnv()
 	botModelConfigHandler.SetCommercialModelCatalog(modelCatalog)
 	relayConfigHandler.SetBotModelConfig(botModelConfigHandler)
