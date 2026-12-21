@@ -44,18 +44,18 @@ func TestCloudWorkerAdminRecordsAttachOnlyExactActiveAction(t *testing.T) {
 			"id", "owner_id", "owner_username", "owner_display_name", "username", "display_name",
 			"tenant_name", "state", "enabled", "visibility", "lifecycle_state", "package_expires_at",
 			"delete_after", "last_error", "credit_state", "credit_source_ref", "credit_expires_at",
-			"credit_runtime_plan", "expiry_mode", "sync_pending",
+			"credit_runtime_plan", "expiry_mode", "sync_pending", "ecs_coverage_warning",
 		}).
 			// The worker the durable action is creating right now: no lifecycle row.
 			AddRow(int64(1671), int64(116), "owner116", "Owner", provisioningName, "", provisioningName,
-				0, true, "public", nil, nil, nil, "", nil, "", nil, "", "legacy", false).
+				0, true, "public", nil, nil, nil, "", nil, "", nil, "", "legacy", false, "").
 			// Another worker of the same owner with no action of its own, but with
 			// its own fixed term that still has to reach the provider.
 			AddRow(int64(1600), int64(116), "owner116", "Owner", "bot-ops-other", "", "bot-ops-other",
-				0, true, "public", nil, nil, nil, "", nil, "", nil, "", "fixed", true).
+				0, true, "public", nil, nil, nil, "", nil, "", nil, "", "fixed", true, "").
 			// A second, pending action still uses its own identity.
 			AddRow(int64(1700), int64(116), "owner116", "Owner", pendingName, "", pendingName,
-				0, true, "public", nil, nil, nil, "", nil, "", nil, "", "legacy", false))
+				0, true, "public", nil, nil, nil, "", nil, "", nil, "", "legacy", false, ""))
 
 	mock.ExpectQuery(`FROM cloud_worker_bindings b`).
 		WillReturnRows(sqlmock.NewRows([]string{
