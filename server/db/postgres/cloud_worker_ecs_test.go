@@ -90,6 +90,9 @@ func TestECSGuard(t *testing.T) {
 	})
 	t.Run("monthly policy and duplicate charge", func(t *testing.T) {
 		l, p := seed(t, "ecs-policy", false)
+		if err := db.RecordECSProbeFailure(l); err != nil || state(t, l.ID).Warning == "" || state(t, l.ID).Checked != nil {
+			t.Fatal("missing probe failure warning", err)
+		}
 		if state(t, l.ID).Policy != "package" || db.SetECSPolicy(l, "monthly") == nil {
 			t.Fatal("monthly enabled without probe")
 		}
@@ -103,6 +106,9 @@ func TestECSGuard(t *testing.T) {
 		*p.Auto = false
 		if err := db.SaveECS(l, p); err != nil {
 			t.Fatal(err)
+		}
+		if state(t, l.ID).Warning != "" {
+			t.Fatal("successful check left stale warning")
 		}
 		if err := db.SetECSPolicy(l, "off"); err != nil {
 			t.Fatal(err)

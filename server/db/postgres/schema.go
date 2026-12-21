@@ -194,6 +194,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		migrateBotConfigAddVisibility,
 		migrateBotConfigAddSkillsVisibility,
 		migrateBotConfigAddTenantName,
+		migratePackedKeep,
 		migrateBotConfigAddBodyID,
 		migrateBotConfigAddCloudOfficialBodyID,
 		migrateBotConfigAddRole,

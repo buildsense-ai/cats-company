@@ -369,14 +369,8 @@ func (a *Adapter) CommitCloudWorkerCredit(uid int64, reservation string, workerU
 	// notional immediately-due lifecycle row; package-backed credits always
 	// carry an expiry.
 	//
-	// retain_data is the durable credit-environment fact (approved credit rules
-	// 2026-11-09, P1-2) and it is snapshotted here, never re-derived later: a
-	// package lapse, a revocation or a plan change must not be able to drop it.
-	// For such a row the paid expiry is recorded and delete_after stays NULL —
-	// expiry may pause the machine, but delete_after is what the sweeper and the
-	// cluster fallback reaper read as permission to purge the volume, the state
-	// directory and the backups, and the product never promised that. A legacy
-	// (or operator-issued) credit keeps the schedule it always had.
+	// A shared credit buys compute time, not a deletion deadline.
+	retainData = retainData || profile == types.CloudWorkerPackedShared
 	if expiresAt.Valid {
 		if billing == types.CloudWorkerOnDemand {
 			graceDays = 3
@@ -451,8 +445,9 @@ func (a *Adapter) RegisterCloudWorkerLifecycle(workerUID, ownerUID int64, tenant
 	}
 	deleteAfter := packageExpiresAt.AddDate(0, 0, graceDays)
 	_, err := a.db.Exec(`
-		INSERT INTO cloud_worker_lifecycles(worker_uid, owner_uid, tenant_name, package_expires_at, delete_after, state, billing_mode, retention_days)
-		VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
+		INSERT INTO cloud_worker_lifecycles(worker_uid, owner_uid, tenant_name, package_expires_at, delete_after, state, billing_mode, retention_days,retain_data)
+        SELECT $1,$2,$3,$4,CASE WHEN packed THEN NULL ELSE $5::timestamptz END,'active',$6,$7,packed
+        FROM (SELECT EXISTS(SELECT FROM bot_config WHERE user_id=$1 AND cloud_deployment->>'profile'='packed_shared') AS packed) deployment
 		ON CONFLICT (worker_uid) DO NOTHING`,
 		workerUID, ownerUID, strings.TrimSpace(tenantName), packageExpiresAt, deleteAfter, normalizedBilling, graceDays)
 	if err != nil {
@@ -734,7 +729,7 @@ func (a *Adapter) MarkCloudWorkerLifecyclePending(id int64, deleteAfter time.Tim
 		-- ListCloudWorkerLifecycleDue and this update. Re-check the expiry under
 		-- the same row update so that stale sweeper work cannot overwrite the
 		-- renewed active state and schedule an already-paid worker for deletion.
-		WHERE id = $1 AND state = 'active' AND package_expires_at <= CURRENT_TIMESTAMP AND ecs_pending IS NULL AND ecs_target IS NULL AND delete_after IS NOT DISTINCT FROM $2::timestamptz`, id, deadline)
+		WHERE id = $1 AND state = 'active' AND package_expires_at <= CURRENT_TIMESTAMP AND ecs_policy<>'monthly' AND ecs_pending IS NULL AND ecs_target IS NULL AND delete_after IS NOT DISTINCT FROM $2::timestamptz`, id, deadline)
 	return err
 }
 

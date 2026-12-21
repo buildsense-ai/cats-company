@@ -149,6 +149,9 @@ for attempt in 1 2 3; do
     resubscribed=1
     break
   fi
+  # A failed response is not evidence the order was rejected. The platform
+  # will probe and reconcile the existing claim instead of submitting again.
+  if (( GUARD )); then break; fi
   [[ "$attempt" == "3" ]] || sleep 5
 done
 [[ "$resubscribed" -eq 1 ]] || { echo "error: failed to resubscribe instance_id=$instance_id" >&2; exit 1; }

@@ -100,6 +100,9 @@ func TestCloudWorkerReminderClaims(t *testing.T) {
 	exec(`UPDATE cloud_worker_lifecycles SET delete_after=now()+interval '24 hours', retain_data=true`)
 	claim("")
 	exec(`UPDATE cloud_worker_lifecycles SET retain_data=false`)
+	claim("") // even a stale non-retained shared row has no automatic purge
+	exec(`UPDATE bot_config SET cloud_deployment='{"profile":"public_ip"}' WHERE user_id IN (SELECT worker_uid FROM cloud_worker_lifecycles)`)
+	exec(`UPDATE cloud_worker_lifecycles SET provider_checked_at=now(),provider_expires_at=package_expires_at`)
 	deletion := claim("delete_24h")
 	exec(`UPDATE cloud_worker_lifecycles SET retain_data=true`)
 	if current, err := db.CloudWorkerReminderCurrent(ctx, *deletion); err != nil || current {

@@ -32,6 +32,12 @@ func (a *Adapter) ecsChange(l types.CloudWorkerLifecycle, q string, extra ...any
 	}
 	return nil
 }
+
+// Keep the last confirmed timestamp and outstanding order warning intact.
+func (a *Adapter) RecordECSProbeFailure(l types.CloudWorkerLifecycle) error {
+	return a.ecsChange(l, `UPDATE cloud_worker_lifecycles l SET renewal_warning=CASE WHEN ecs_pending IS NOT NULL THEN '续费结果待核验，禁止重复下单' ELSE '云端核验失败，暂停自动回收，请核对实例及期限' END WHERE `+ecsEligible)
+}
+
 func (a *Adapter) SetECSPolicy(l types.CloudWorkerLifecycle, policy string) error {
 	return a.ecsChange(l, `WITH changed AS (UPDATE cloud_worker_lifecycles l SET ecs_policy=$6,ecs_target=CASE WHEN ecs_policy=$6 THEN ecs_target END,updated_at=now() WHERE `+ecsEligible+` AND ($6<>'monthly' OR (ecs_pending IS NULL AND provider_auto_renew=false AND provider_checked_at>now()-interval '2 minutes' AND provider_expires_at=$5 AND $5>now())) RETURNING id)
  INSERT INTO cloud_worker_ecs_events(lifecycle_id,owner_uid,action,previous_expiry) SELECT id,$3,'policy:'||$6,$5 FROM changed`, policy)
@@ -46,7 +52,7 @@ func (a *Adapter) ClaimECS(l types.CloudWorkerLifecycle, source string, p types.
 func (a *Adapter) SaveECS(l types.CloudWorkerLifecycle, p types.ECSProbe) error {
 	// Never release the charge fence on a timeout or an unchanged provider clock.
 	return a.ecsChange(l, `WITH saved AS (UPDATE cloud_worker_lifecycles l SET provider_expires_at=$6,provider_checked_at=now(),provider_auto_renew=$7,ecs_instance=$8,
- renewal_warning=CASE WHEN ecs_pending>=$6 THEN '续费结果待核验，禁止重复下单' WHEN $7 THEN '厂商已开启自动续费，平台暂停下单' WHEN $6<$5 THEN '云端期限短于平台，请复核' WHEN ecs_target>$6 THEN '套餐目标尚未覆盖，请复核' ELSE '' END,
+ renewal_warning=CASE WHEN ecs_pending>=$6 THEN '续费结果待核验，禁止重复下单' WHEN $7 THEN '厂商已开启自动续费，平台暂停下单' WHEN $6<$5 THEN '云端期限短于平台，请复核' WHEN ecs_policy='monthly' AND $6<=now() THEN '单机月续已到期，暂停回收，请核对订单' WHEN ecs_target>$6 THEN '套餐目标尚未覆盖，请复核' ELSE '' END,
  ecs_pending=CASE WHEN ecs_pending>=$6 THEN ecs_pending END,
  ecs_target=CASE WHEN ecs_target>$6 THEN ecs_target END,
  package_expires_at=GREATEST($5,$6::timestamptz),
@@ -77,7 +83,7 @@ func (a *Adapter) ListECSChecks() ([]types.CloudWorkerLifecycle, error) {
 
 func (a *Adapter) ClaimExpirySnapshot(l types.CloudWorkerLifecycle, forced bool) (bool, error) {
 	r, err := a.db.Exec(`UPDATE cloud_worker_lifecycles SET state='delete_running',delete_started_at=now(),updated_at=now() WHERE id=$1 AND worker_uid=$2 AND owner_uid=$3 AND tenant_name=$4 AND state=$5 AND delete_after=$6 AND delete_after<=now() AND forced_cleanup=$7 AND NOT conversion_pending AND NOT sync_pending AND billing_action='' AND ecs_pending IS NULL
- AND (forced_cleanup OR (NOT retain_data AND package_expires_at=$8 AND package_expires_at<=now() AND ecs_target IS NULL)) AND (state IN ('delete_pending','delete_failed') OR (state='delete_running' AND delete_started_at<=now()-interval '30 minutes'))`, l.ID, l.WorkerUID, l.OwnerUID, l.TenantName, l.State, l.DeleteAfter, forced, l.PackageExpiresAt)
+ AND (forced_cleanup OR (ecs_policy<>'monthly' AND NOT EXISTS (SELECT FROM bot_config b WHERE b.user_id=cloud_worker_lifecycles.worker_uid AND b.cloud_deployment->>'profile'='packed_shared') AND NOT retain_data AND package_expires_at=$8 AND package_expires_at<=now() AND ecs_target IS NULL)) AND (state IN ('delete_pending','delete_failed') OR (state='delete_running' AND delete_started_at<=now()-interval '30 minutes'))`, l.ID, l.WorkerUID, l.OwnerUID, l.TenantName, l.State, l.DeleteAfter, forced, l.PackageExpiresAt)
 	if err != nil {
 		return false, err
 	}

@@ -14,6 +14,7 @@ import (
 
 type ecsStore interface {
 	ECSState(int64) (types.ECSRenewal, error)
+	RecordECSProbeFailure(CloudWorkerLifecycle) error
 	SetECSPolicy(CloudWorkerLifecycle, string) error
 	ClaimECS(CloudWorkerLifecycle, string, types.ECSProbe) error
 	SaveECS(CloudWorkerLifecycle, types.ECSProbe) error
@@ -22,6 +23,24 @@ type ecsStore interface {
 }
 
 func (h *CloudWorkerHandler) probeECS(db ecsStore, l CloudWorkerLifecycle) (types.ECSProbe, error) {
+	p, err := h.readECS(l)
+	if err != nil {
+		if recordErr := db.RecordECSProbeFailure(l); recordErr != nil {
+			log.Printf("[cloud-worker] ECS probe warning id=%d: %v", l.ID, recordErr)
+		}
+		return p, err
+	}
+	if err = db.SaveECS(l, p); err != nil {
+		log.Printf("[cloud-worker] ECS save id=%d: %v", l.ID, err)
+		if recordErr := db.RecordECSProbeFailure(l); recordErr != nil {
+			log.Printf("[cloud-worker] ECS reconcile warning id=%d: %v", l.ID, recordErr)
+		}
+		return p, fmt.Errorf("机器身份、期限或状态变化，请刷新")
+	}
+	return p, nil
+}
+
+func (h *CloudWorkerHandler) readECS(l CloudWorkerLifecycle) (types.ECSProbe, error) {
 	var p types.ECSProbe
 	profile, err := h.cloudWorkerProfileForTenant(l.TenantName)
 	if err != nil || (profile != types.CloudWorkerPrivateNAT && profile != types.CloudWorkerPublicIP) || l.BillingMode != types.CloudWorkerMonthly || l.PackageExpiresAt.IsZero() || h.renewScript == "" {
@@ -31,10 +50,6 @@ func (h *CloudWorkerHandler) probeECS(db ecsStore, l CloudWorkerLifecycle) (type
 	lines := strings.Split(strings.TrimSpace(raw), "\n")
 	if err != nil || json.Unmarshal([]byte(lines[len(lines)-1]), &p) != nil || p.Auto == nil || p.Expires.IsZero() || strings.TrimSpace(p.Instance) == "" {
 		return p, fmt.Errorf("云端期限或自动续费状态未知")
-	}
-	if err = db.SaveECS(l, p); err != nil {
-		log.Printf("[cloud-worker] ECS save id=%d: %v", l.ID, err)
-		return p, fmt.Errorf("机器身份、期限或状态变化，请刷新")
 	}
 	return p, nil
 }
@@ -54,6 +69,11 @@ func (h *CloudWorkerHandler) processECS(db ecsStore, l CloudWorkerLifecycle, sou
 		return out
 	}
 	p, err := h.probeECS(db, l)
+	// A package callback is one-shot. Only repeat the read, before claiming.
+	if err != nil && source == "package" {
+		time.Sleep(250 * time.Millisecond)
+		p, err = h.probeECS(db, l)
+	}
 	if err != nil {
 		out.Message = err.Error()
 		return out
@@ -81,7 +101,10 @@ func (h *CloudWorkerHandler) processECS(db ecsStore, l CloudWorkerLifecycle, sou
 		out.Message = "续费已占用或状态变化，请核验"
 		return out
 	}
-	_, runErr := h.runScript(h.renewScript, "--name", l.TenantName, "--cycle-count", "1", "--expected-provider-expiry", p.Expires.UTC().Format(time.RFC3339Nano), "--expected-instance-id", p.Instance)
+	runErr := runGuardedECSOrder(func() error {
+		_, err := h.runScript(h.renewScript, "--name", l.TenantName, "--cycle-count", "1", "--expected-provider-expiry", p.Expires.UTC().Format(time.RFC3339Nano), "--expected-instance-id", p.Instance)
+		return err
+	})
 	next, err := h.probeECS(db, l)
 	if err != nil || next.Instance != p.Instance || !next.Expires.After(p.Expires) || *next.Auto {
 		out.Message = "续费结果待核验，禁止重复下单"
@@ -169,5 +192,5 @@ func (h *CloudWorkerHandler) allowECSExpiry(db ecsStore, l CloudWorkerLifecycle,
 		return false
 	}
 	s, err := db.ECSState(l.ID)
-	return err == nil && s.Pending == nil && s.Target == nil && !s.Forced
+	return err == nil && s.Policy != "monthly" && s.Pending == nil && s.Target == nil && !s.Forced
 }

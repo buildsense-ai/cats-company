@@ -35,7 +35,8 @@ case "$2" in
     [[ $scenario != enabled ]] || value=1
     if [[ $scenario == late ]] && grep -q UnsubscribeEcsInstance calls; then value=1; fi
     result="{\"autoRenewStatus\":$value}" ;;
-  UnsubscribeEcsInstance|DestroyEcsInstance|GetEcsKeypairDetails|ResubscribeEcsInstance|UpdateEcsAutoRenewConfig) ;;
+  ResubscribeEcsInstance) [[ $scenario != lost-receipt ]] || exit 1 ;;
+  UnsubscribeEcsInstance|DestroyEcsInstance|GetEcsKeypairDetails|UpdateEcsAutoRenewConfig) ;;
   *) exit 1 ;;
 esac
 printf '{"statusCode":800,"returnObj":%s}\n' "$result"
@@ -72,6 +73,8 @@ run ok "${renew[@]}"
 order=$(grep ResubscribeEcsInstance calls)
 run ok "${renew[@]}"
 [[ $(grep ResubscribeEcsInstance calls) == "$order" ]]
+if run lost-receipt "${renew[@]}"; then exit 1; fi
+[[ $(grep -c ResubscribeEcsInstance calls) == 1 ]]
 if run late "${destroy[@]}"; then exit 1; fi
 grep -q UnsubscribeEcsInstance calls
 if grep -q DestroyEcsInstance calls; then exit 1; fi

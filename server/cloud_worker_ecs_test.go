@@ -18,7 +18,8 @@ type ecsFake struct {
 	claims int
 }
 
-func (f *ecsFake) ECSState(int64) (types.ECSRenewal, error) { return f.state, nil }
+func (f *ecsFake) RecordECSProbeFailure(CloudWorkerLifecycle) error { return nil }
+func (f *ecsFake) ECSState(int64) (types.ECSRenewal, error)         { return f.state, nil }
 func (f *ecsFake) SaveECS(_ CloudWorkerLifecycle, p types.ECSProbe) error {
 	f.state.Expires = &p.Expires
 	return nil

@@ -1697,8 +1697,8 @@ func cloudWorkerProvisionExpiryArgs(profile string, paidUntil time.Time) []strin
 // reaper (packed-retention.sh / packed-reap.sh) purges a volume, a state
 // directory and backups the product promised to keep.
 //
-// The flag is the stored purchase fact, not the term mode: a legacy shared plan
-// also follows its package and must keep the retention window it was sold with.
+// The sweep also sets RetainData for all shared workers before building
+// the hook arguments, even if an old lifecycle snapshot lacks the marker.
 // A row with no delete_after at all is treated as retained too — it has no due
 // date to hand over, and inventing one here is exactly what would delete the
 // data.
@@ -1906,12 +1906,6 @@ func (h *CloudWorkerHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 	reservedCredit := false
 	var creditExpiresAt *time.Time
 	expiryMode := ""
-	// retainData is the credit environment fact (approved credit rules
-	// 2026-11-09, P1-2), snapshotted on the credit that funds this creation. It
-	// travels to the cluster so its own fallback reaper never invents a deletion
-	// deadline for an environment the product promised to keep. A legacy plan
-	// also uses follow_plan, so the term mode cannot stand in for it.
-	retainData := false
 	// retentionDays comes from the purchased plan's credit (7-day package → 3
 	// days, longer → 7 days); 0 keeps the fleet-wide default.
 	retentionDays := 0
@@ -1938,7 +1932,6 @@ func (h *CloudWorkerHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 		profile, billing, runtimePlan = selected.Profile, selected.BillingMode, selected.RuntimePlan
 		creditExpiresAt, retentionDays = selected.ExpiresAt, selected.RetentionDays
 		expiryMode = selected.ExpiryMode
-		retainData = selected.RetainData
 	} else if configured, ok := h.credits.(cloudWorkerBillingCredits); ok || requestedRuntime != "" {
 		var selected types.CloudWorkerCreditSelection
 		var reserved bool
@@ -1965,7 +1958,6 @@ func (h *CloudWorkerHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 			retentionDays = selected.RetentionDays
 			runtimePlan = selected.RuntimePlan
 			expiryMode = selected.ExpiryMode
-			retainData = selected.RetainData
 		}
 	} else if profiled, ok := h.credits.(cloudWorkerProfileCredits); ok {
 		selected, reserved, reserveErr := profiled.ReserveCloudWorkerProfileCredit(uid, reservation, requestedProfile)
@@ -2170,23 +2162,7 @@ func (h *CloudWorkerHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 		} else {
 			provisionArgs = append(provisionArgs, cloudWorkerProvisionExpiryArgs(deployment.Profile, paidUntil)...)
 		}
-		if retainData {
-			// A credit environment keeps its environment, files and history
-			// after the paid window ends: it is paused, never purged. The
-			// cluster needs to know that at provision time, not only when the
-			// sweeper pauses it — its own fallback reaper reads the tenant's
-			// retain marker and would otherwise invent a deletion deadline the
-			// product never promised. A legacy shared plan also follows its
-			// package, which is why this hangs off the credit's own flag and
-			// not off the term mode.
-			provisionArgs = append(provisionArgs, "--retain")
-		} else {
-			graceDays := retentionDays
-			if graceDays <= 0 {
-				graceDays = 7
-			}
-			provisionArgs = append(provisionArgs, "--grace-days", strconv.Itoa(graceDays))
-		}
+		provisionArgs = append(provisionArgs, "--retain")
 	}
 	provOut, err := h.runScript(h.provisionScript, provisionArgs...)
 	if err != nil {
@@ -2668,6 +2644,15 @@ func (h *CloudWorkerHandler) sweepExpiredWorkersLocked(now time.Time) []int64 {
 				continue
 			}
 		}
+		// An expired shared worker may stop, never purge. This also protects
+		// snapshots queued before the retention backfill.
+		if packed && !forced {
+			if item.State != "active" {
+				continue
+			}
+			item.RetainData = true
+			item.DeleteAfter = time.Time{}
+		}
 		if !forced && h.holdSharedWorkerExpiry(item, now) {
 			continue
 		}
@@ -2775,8 +2760,6 @@ func (h *CloudWorkerHandler) sweepExpiredWorkersLocked(now time.Time) []int64 {
 		destroyArgs := []string{"--name", item.TenantName}
 		if ecs {
 			destroyArgs = append(destroyArgs, "--guard-paid-through")
-		}
-		if !forced && (ecs || packed) {
 			destroyArgs = append(destroyArgs, "--expected-expires-at", item.PackageExpiresAt.UTC().Format(time.RFC3339Nano), "--expected-delete-after", item.DeleteAfter.UTC().Format(time.RFC3339Nano))
 		}
 		out, err := h.runScript(h.destroyScript, destroyArgs...)

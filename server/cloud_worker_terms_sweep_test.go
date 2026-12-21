@@ -163,8 +163,8 @@ func TestSharedTermSweepKeepsWorkerWhenClusterSkipsOldOperation(t *testing.T) {
 				if s.row.State != "active" || !strings.Contains(s.expiryNote, "跳过") {
 					t.Fatalf("old expiry archived worker: %+v note=%q", s.row, s.expiryNote)
 				}
-			} else if s.row.State != "delete_failed" || s.errorText == "" {
-				t.Fatalf("skipped deletion marked deleted: %+v note=%q", s.row, s.errorText)
+			} else if s.row.State != "delete_pending" || s.errorText != "" {
+				t.Fatalf("automatic deletion attempted on shared worker: %+v note=%q", s.row, s.errorText)
 			}
 			db := h.db.(*deploymentTestStore).cloudWorkerTestStore
 			if len(db.deletedBots) != 0 {

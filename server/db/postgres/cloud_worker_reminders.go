@@ -31,7 +31,7 @@ const dueCloudWorkerReminders = `
    CASE WHEN package_expires_at <= now()+interval '24 hours' THEN 'expires_1d'
         WHEN package_expires_at <= now()+interval '72 hours' THEN 'expires_3d'
         ELSE 'expires_7d' END
- WHEN NOT retain_data AND delete_after IS NOT NULL AND delete_after <= now()+interval '24 hours' THEN 'delete_24h'
+ WHEN l.ecs_policy<>'monthly' AND l.renewal_warning='' AND b.cloud_deployment->>'profile' IS DISTINCT FROM 'packed_shared' AND NOT retain_data AND delete_after IS NOT NULL AND delete_after <= now()+interval '24 hours' THEN 'delete_24h'
  ELSE 'paused' END AS stage,
  package_expires_at,delete_after
  FROM cloud_worker_lifecycles l

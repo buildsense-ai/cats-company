@@ -142,7 +142,7 @@ func TestSharedTermFailureRetriesSameAbsoluteDeadline(t *testing.T) {
 	result, _ := json.Marshal(map[string]interface{}{"status": "renewed", "expires_at": deadline.Truncate(time.Second), "resumed": true})
 	// Validate the invocation as well as its parsed response: same container,
 	// same absolute target and retention, with no subscription-cycle purchase.
-	body := "#!/bin/sh\n[ \"$1\" = --name ] && [ \"$2\" = bot-shared ] && [ \"$3\" = --expires-at ] && [ \"$4\" = '" + deadline.Format(time.RFC3339) + "' ] && [ \"$5\" = --grace-days ] && [ \"$6\" = 7 ] && [ \"$#\" = 6 ] || exit 17\nprintf '%s\\n' '" + string(result) + "'\n"
+	body := "#!/bin/sh\n[ \"$1\" = --name ] && [ \"$2\" = bot-shared ] && [ \"$3\" = --expires-at ] && [ \"$4\" = '" + deadline.Format(time.RFC3339) + "' ] && [ \"$5\" = --retain ] && [ \"$#\" = 5 ] || exit 17\nprintf '%s\\n' '" + string(result) + "'\n"
 	if err := os.WriteFile(h.renewScript, []byte(body), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestSharedTermExpiredGoalPausesWithoutRenewal(t *testing.T) {
 			s.row.ExpiryMode = "follow_plan"
 			s.row.SyncPending = true
 			result, _ := json.Marshal(map[string]interface{}{"status": status, "expires_at": deadline.Truncate(time.Second)})
-			body := "#!/bin/sh\n[ \"$4\" = '" + deadline.Format(time.RFC3339) + "' ] && [ \"$7\" = --expire-if-due ] && [ \"$#\" = 7 ] || exit 17\nprintf '%s\\n' '" + string(result) + "'\n"
+			body := "#!/bin/sh\n[ \"$4\" = '" + deadline.Format(time.RFC3339) + "' ] && [ \"$5\" = --retain ] && [ \"$6\" = --expire-if-due ] && [ \"$#\" = 6 ] || exit 17\nprintf '%s\\n' '" + string(result) + "'\n"
 			if err := os.WriteFile(h.renewScript, []byte(body), 0755); err != nil {
 				t.Fatal(err)
 			}
