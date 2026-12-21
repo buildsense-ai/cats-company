@@ -16,8 +16,13 @@ def require(condition):
         raise ValueError()
 
 
-def hash_prefix(f, size):
-    digest = hashlib.sha256()
+def new_digest(expected):
+    require(len(expected) in (64, 128))
+    return hashlib.sha512() if len(expected) == 128 else hashlib.sha256()
+
+
+def hash_prefix(f, size, expected):
+    digest = new_digest(expected)
     while size:
         block = f.read(min(size, CHUNK))
         require(block)
@@ -57,8 +62,12 @@ def fetch():
         signal.signal(signal.SIGALRM, lambda *_: os._exit(timeout_status()))
     signal.alarm(int(seconds))
     require({"x86_64": "linux-x64", "aarch64": "linux-arm64"}.get(os.uname().machine) == platform)
-    size = int(length)
-    source = sys.stdin.read(8193)
+    if sys.argv[6:] == ["runtime"]:
+        return prepare_runtime(target, int(length), expected, platform, int(seconds))
+    return fetch_object(target, int(length), expected, sys.stdin.read(8193), mirrors, int(seconds))
+
+
+def fetch_object(target, size, expected, source, mirrors=False, seconds=0):
     require(0 < len(source) <= 8192)
     os.umask(0o077)
     directory = os.path.dirname(target)
@@ -71,7 +80,7 @@ def fetch():
         require(stat.S_ISREG(info.st_mode))
         if info.st_size == size:
             with open(target, "rb") as cached:
-                if hash_prefix(cached, size).hexdigest() == expected:
+                if hash_prefix(cached, size, expected).hexdigest() == expected:
                     return "reused"
         os.unlink(target)
     if mirrors:
@@ -84,7 +93,7 @@ def fetch():
         if info.st_size > size:
             f.truncate(0)
         offset = info.st_size if info.st_size <= size else 0
-        digest = hash_prefix(f, offset)
+        digest = hash_prefix(f, offset, expected)
         if offset < size:
             download(urlsplit(source), f, offset, size, digest)
         f.flush()

@@ -31,7 +31,10 @@ import (
 var ecsRentalID = regexp.MustCompile(`^ecs_[a-f0-9]{32}$`)
 
 const (
-	ecsQuoteTTL = 5 * time.Minute
+	// The confirmation window does not reserve inventory or extend a lease.
+	ecsQuoteTTL         = 30 * time.Minute
+	ecsQuoteExpiredHint = "报价已过期，未下单、未预占积分，不代表云机不可用。若仍需租用，按原配置重新核对可用性并用 action=quote 生成新报价，展示新上限和到期时间，须由用户重新确认。不要用旧 quote_id 重试 confirm。"
+	ecsQuoteMissingHint = "未找到该报价或租单，请核对账号和编号。未确认的过期报价可能已清理，不代表云机不可用。仅在确定未下单且仍需租用时重新报价并请用户确认；受理不明时只核对原单，勿重复下单。"
 	// Slow first boots (image pull, cloud-init) need more than four minutes, and
 	// a delivery that succeeds late still starts the paid window on delivery.
 	ecsProvisionTTL = 10 * time.Minute
@@ -57,6 +60,7 @@ type ecsAttachmentRecovery interface {
 type ecsRentalConfig struct {
 	Cloud            ctyunrental.Config `json:"cloud"`
 	SoftwareManifest string             `json:"software_manifest,omitempty"`
+	SoftwareHub      *softwareHubConfig `json:"software_hub,omitempty"`
 	// Providers registers additional compute backends by name. "ctyun" always
 	// resolves to Cloud, so an existing single-provider file keeps working and
 	// every rental written before the provider field stays on ctyun.
@@ -135,6 +139,9 @@ func NewECSRentalHandlerFromEnv(st store.ECSRentalStore) (*ECSRentalHandler, err
 	}
 	if err := d.Decode(new(any)); err != io.EOF {
 		return nil, errors.New("trailing ECS rental configuration data")
+	}
+	if cfg.SoftwareHub != nil && !cfg.SoftwareHub.enabled() {
+		return nil, errors.New("invalid ECS software hub configuration")
 	}
 	if cfg.MaxMachines < 1 || cfg.MaxMachines > 32 || cfg.MaxDurationSeconds < 60 || cfg.MaxDurationSeconds > 86400 || cfg.GraceSeconds < 0 || cfg.GraceSeconds > 1800 {
 		return nil, errors.New("invalid ECS rental machine, duration or grace limit")
@@ -271,8 +278,9 @@ type ecsRentalDocument struct {
 
 type ecsRentalArgs struct {
 	ecsJobArgs
-	SoftwareID        string          `json:"software_id,omitempty"`
-	SoftwareSource    string          `json:"software_source,omitempty"`
+	SoftwareID     string `json:"software_id,omitempty"`
+	SoftwareSource string `json:"software_source,omitempty"`
+	softwareResolveArgs
 	Provider          string          `json:"provider,omitempty"`
 	Action            string          `json:"action"`
 	Rental            json.RawMessage `json:"rental"`
@@ -311,6 +319,8 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	args.QuoteID = strings.TrimSpace(args.QuoteID)
 	now := time.Now().UTC()
 	switch args.Action {
+	case "software_resolve":
+		return h.resolveSoftware(ctx, uid, args.softwareResolveArgs)
 	case "software_catalog":
 		return h.softwareCatalog()
 	case "catalog":
@@ -361,9 +371,12 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 	}
 	switch {
 	case errors.Is(err, store.ErrComputeTaskNotFound), err == nil && rental == nil:
+		if args.Action == "status" || args.Action == "confirm" {
+			return serviceToolError("compute_task_not_found: " + ecsQuoteMissingHint), nil, nil
+		}
 		return serviceToolError("compute_task_not_found"), nil, nil
 	case errors.Is(err, store.ErrComputeQuoteExpired):
-		return serviceToolError("compute_quote_expired"), nil, nil
+		return serviceToolError("compute_quote_expired: " + ecsQuoteExpiredHint), nil, nil
 	case errors.Is(err, store.ErrModelCreditInsufficient):
 		return serviceToolError("compute_credit_insufficient"), nil, nil
 	case errors.Is(err, store.ErrECSJobReleaseBlocked):
@@ -425,9 +438,10 @@ func (h *ECSRentalHandler) call(ctx context.Context, uid, botUID int64, args ecs
 func ecsQuoteResult(r store.ECSRental, doc ecsRentalDocument, now time.Time) (*mcp.CallToolResult, any, error) {
 	view := rentalView(r, doc, now)
 	if view["quote_expired"] == true {
-		return computeTaskResult(view, "报价已过期，未预占积分。重新报价后须由用户重新确认。")
+		view["next_action"] = "quote"
+		return computeTaskResult(view, ecsQuoteExpiredHint)
 	}
-	return computeTaskResult(view, fmt.Sprintf("云主机 %d 台，最高预占 %s 积分（含开通窗口、租期、宽限和流量预算，不等于实扣）。按服务器时间报价尚有效，剩余约 %d 秒。立即展示配置、购买模式、估算依据和到期时间；有延迟先查 status，以 quote_expired 为准。只在用户明确同意该报价后确认一次，资源回收后结算。", len(doc.Machines), computeCreditText(r.MaxUnits), view["quote_remaining_seconds"])+trafficNotice(doc, now))
+	return computeTaskResult(view, fmt.Sprintf("云主机 %d 台，最高预占 %s 积分（含开通窗口、租期、宽限和流量预算，不等于实扣）。按服务器时间报价尚有效，剩余约 %d 秒。报价不锁库存，到期时间仅限确认报价，不是机器租期。立即展示配置、购买模式、估算依据和到期时间；有延迟先查 status，以 quote_expired 为准。只在用户明确同意该报价后确认一次，资源回收后结算。", len(doc.Machines), computeCreditText(r.MaxUnits), view["quote_remaining_seconds"])+trafficNotice(doc, now))
 }
 
 func ecsRandomHex(size int) (string, error) {
@@ -792,11 +806,14 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 	properties["additional_seconds"] = map[string]any{"type": "integer", "minimum": 60, "maximum": cfg.MaxDurationSeconds, "description": "extend 使用。往后延长多少秒，按同一小时费率追加预占。"}
 	properties["remaining_seconds"] = map[string]any{"type": "integer", "minimum": 60, "description": "shorten 使用。缩短后还剩多少秒；必须小于当前剩余时间，未用的预占结算时退回。要直接结束用 release。"}
 	addJobSchema(properties)
-	if cfg.SoftwareManifest != "" {
+	if cfg.SoftwareManifest != "" || cfg.SoftwareHub.enabled() {
 		action := properties["action"].(map[string]any)
 		action["enum"] = append(action["enum"].([]string), "software_catalog", "software_fetch")
 		properties["software_id"] = map[string]any{"type": "string", "maxLength": 160, "description": "software_fetch 必填，复制 software_catalog 的完整 software_id；同时传 quote_id，多台须指定 machine_index。"}
 		properties["software_source"] = map[string]any{"type": "string", "enum": []string{"internal", "mirrors"}, "description": "仅 software_fetch：默认 internal 限同地域内网；仅在允许联网且该包 mirror_count>0 时显式传 mirrors 使用受信公网镜像，须传 machine_index。不接受 URL。可选 timeout_seconds 10–120，缺省 120。"}
+		if cfg.SoftwareHub.enabled() {
+			cfg.SoftwareHub.addSchema(properties)
+		}
 	}
 	diskProperties := map[string]any{
 		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
@@ -841,6 +858,8 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 			required = append(required, "quote_id", "max_units")
 		case "status", "release", "credentials", "bill_evidence":
 			required = append(required, "quote_id")
+		case "software_resolve":
+			required = append(required, "software_repo", "software_name", "software_version", "software_platform")
 		case "software_fetch":
 			required = append(required, "quote_id", "software_id")
 		case "exec":

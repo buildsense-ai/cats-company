@@ -35,7 +35,7 @@ function expandTools() {
   act(() => el.querySelectorAll('.v3-wpi-tool-header').forEach(button => button.click()));
 }
 
-it.each(['software_catalog', 'software_fetch'])('shows only the safe %s action even for a rental-shaped result', action => {
+it.each(['software_catalog', 'software_resolve', 'software_fetch'])('shows only the safe %s action even for a rental-shaped result', action => {
   const call = use('s', action, { quote_id: order, software_id: 'private-package', token: 'secret' });
   const reply = result('s', { ...preview, quote_id: order, path: '/tmp/private', url: 'https://private', packages: ['hidden-package'] });
   expect(render([{ ...call, input: JSON.stringify(call.input) }, reply])).toBeNull();
@@ -84,6 +84,13 @@ it('keeps the timeline visible with hidden thinking and live metadata, without e
   expect(card.querySelector('[role=status]').textContent).toBe('待确认');
   expect(el.textContent).not.toContain('catsco_compute');
   expect(el.querySelector('.v3-working-toggle')).toBeNull();
+});
+
+it('explains how to replace only expired, unconfirmed quotes', () => {
+  const expired = render(status('e', 'quoted', order, { quote_expired: true }));
+  expect(expired.textContent).toMatch(/报价过期不代表云机不可用.*重新报价.*再确认/);
+  const active = render(status('a', 'active', order, { quote_expires_at: '2020-01-01T00:00:00Z' }));
+  expect(active.textContent).not.toMatch(/报价过期|重新报价/);
 });
 
 it('updates the same rental and separates job IDs, without claiming success or delivery', () => {

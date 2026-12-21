@@ -104,9 +104,9 @@ def test(directory):
     script = sys.stdin.read()
     target = Path(directory) / "pkg"
 
-    def run(case, exit_code, output=""):
+    def run(case, exit_code, output="", algorithm=hashlib.sha256):
         data = DATA * 32 if case == "parallel" else DATA
-        digest = hashlib.sha256(data).hexdigest()
+        digest = algorithm(data).hexdigest()
         proc = subprocess.run([sys.executable, "-ISB", __file__, case, str(target), str(len(data)),
                                digest, "linux-x64", "15", "mirrors"], input=script, text=True,
                               capture_output=True, timeout=20)
@@ -124,6 +124,10 @@ def test(directory):
     run("cached", 0, "reused")
     target.write_bytes(b"!" * len(DATA))
     run("bad", 21)
+    run("switch", 0, "downloaded 3 1 0", hashlib.sha512)
+    run("cached", 0, "reused", hashlib.sha512)
+    target.write_bytes(b"!" * len(DATA))
+    run("bad", 21, algorithm=hashlib.sha512)
     assert not list(target.parent.glob("pkg*"))
     run("switch", 0, "downloaded 3 1 0")
     for case in ("slow", "stall"):

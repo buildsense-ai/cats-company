@@ -99,7 +99,7 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `preview` | 用 `rental` 试算最高预占积分 |
 | `stock` | 仅阿里云：按精确规格、购买模式和系统盘查候选网络下的库存提示；需要 `provider=aliyun` 和 `stock_query.flavor` |
 | `bill_evidence` | 只读查看本人已结算的阿里云租机账单证据；需要 `quote_id`，多台时指定 `machine_index` |
-| `quote` | 用 `rental` 创建有效期 5 分钟的 `ecs_…` 报价，返回 `max_units` |
+| `quote` | 用 `rental` 创建有效期 30 分钟的 `ecs_…` 报价（不锁库存，不计入租期），返回 `max_units` |
 | `confirm` | 用户明确同意后提交原 `quote_id` 和 `max_units`，预占积分并开始开通 |
 | `status` | 用 `quote_id` 查询逐台开通、交付、回收和结算状态 |
 | `credentials` | 用 `quote_id` 读取交付中的公网 IPv4、SSH 主机指纹、`root` 和逐台随机密码，可指定零基 `machine_index`。只有内网 IP 的机器返回 `internal: true` 和 `access: "exec"`，不返回密码 |
@@ -109,6 +109,8 @@ python3 deploy/collect-slurm-snapshot.py --config /etc/catsco/slurm-preview.json
 | `extend` | 延长已交付机器的租期：`quote_id` + `machine_index` + `term_revision` + `additional_seconds`（≥60）。按同一小时费率追加预占，返回新的 `due_at` |
 | `shorten` | 缩短已交付机器的租期：`quote_id` + `machine_index` + `term_revision` + `remaining_seconds`（必须小于当前剩余）。只提前到期时间，未用的预占在结算时退回；要立刻结束用 `release` |
 | `release` | 用 `quote_id` 提前退订，可指定零基 `machine_index`，省略时退订整单 |
+
+报价期限仅适用于未确认的 `state=quoted`，以服务端 `status` 返回的 `quote_expired`、`quote_remaining_seconds` 和 `quote_expires_at` 为准。已发出的报价不追溯延期。若 `quote_expired=true`（`next_action=quote`）或 `confirm` 返回 `compute_quote_expired`，仅表示该报价未下单、已失效，不代表云机不可用。仍需租用时，按原需求重新核实配置、可用性和价格，发起 `quote`，向用户展示新上限及到期时间，重新获批后才用新编号和金额确认。旧报价可能被清理；`compute_task_not_found` 本身不能证明过期或未下单。确认是否受理不明时只核对原单，不重复下单。已确认机器的租期看 `due_at`，不看 `quote_expires_at`。
 
 先调用 `catalog` 获取当前选项，再根据用途、预算和预计使用时间，自行填写 `rental.machines[]` 的逐台配置。同一订单可混选规格、镜像、磁盘、带宽和租期。`catalog.refreshed_at` 为最近刷新时间。磁盘范围由平台配置，价格以 `preview` 或 `quote` 为准。天翼云目录缓存约 15 分钟，询价缓存约 5 分钟。
 
