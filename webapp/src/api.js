@@ -1434,6 +1434,14 @@ export const api = {
   uploadImage: (file) => api.uploadFile(file, 'image'),
   publishCloudArtifact: (agentUid, artifact) =>
     request('POST', `/api/agents/${encodeURIComponent(agentUid)}/artifacts`, artifact),
+  getWorkbenchFiles: ({ beforeId, beforeCreatedAt, signal, timeoutMs }) => {
+    const params = new URLSearchParams({ limit: '100' });
+    if (beforeId && beforeCreatedAt) {
+      params.set('before_id', String(beforeId));
+      params.set('before_created_at', beforeCreatedAt);
+    }
+    return request('GET', '/api/workbench/files?' + params, undefined, { signal, timeoutMs });
+  },
   getTopicFiles: (topicId, { beforeId = 0, beforeCreatedAt = '', limit = 40, signal, timeoutMs } = {}) => {
     const params = new URLSearchParams();
     params.set('limit', String(limit));

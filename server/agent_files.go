@@ -331,6 +331,7 @@ func agentFilesFromMessages(messages []*types.Message, topicNames map[string]str
 			if key == "" {
 				continue
 			}
+			key = message.TopicID + "\x00" + key
 			if _, exists := seen[key]; exists {
 				continue
 			}

@@ -74,7 +74,7 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
       if (!controller.signal.aborted) setChecking(false);
     });
     return () => controller.abort();
-  }, [loadAttempt, creating]);
+  }, [loadAttempt, creation]);
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
 
@@ -82,8 +82,8 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
     if (shareFirst && manualLinkCode) manualLinkRef.current?.focus();
   }, [manualLinkCode, shareFirst]);
 
-  const reload = (preservePrevious = false) => {
-    if (!preservePrevious) setReferrals(null);
+  const reload = () => {
+    setReferrals(null);
     setLoadError('');
     setLoadAttempt((attempt) => attempt + 1);
   };
@@ -97,21 +97,27 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
     try {
       const updated = await api.createUserReferralCode();
       if (!Array.isArray(updated?.codes)) throw new Error('Invalid invitation list');
-      if (!finish()) return;
       createdHere.current = true;
+      if (!finish()) {
+        createdHere.current = false;
+        return;
+      }
       setReferrals(updated);
       setManualLinkCode('');
       const linkCreatedMessage = updated.codes?.length >= updated.limit
         ? 'referrals_created_at_limit' : 'referrals_link_created';
       setFeedback({ tone: 'success', message: t(shareFirst ? linkCreatedMessage : 'referrals_created') });
     } catch (error) {
-      if (!finish()) return;
+      // The operation change triggers exactly one recheck in each mounted
+      // panel, including when a failure settles before the pending render.
+      if (!finish({ pending: false })) return;
+      setLoadError('');
       if (error.status === 409 || error.status === 403) {
         setFeedback({ tone: 'error', message: t(error.status === 409 ? 'referrals_limit' : 'referrals_unavailable') });
-        reload(shareFirst);
+        if (!shareFirst) setReferrals(null);
       } else {
         setFeedback({ tone: 'error', message: '生成结果暂未确认，请先核对最新邀请记录。' });
-        reload(false);
+        setReferrals(null);
       }
     }
   };
@@ -266,26 +272,26 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
         {canInvite && (
           <div className="oc-referrals-details">
             {referralSections.map((section) => (
-              <button type="button" key={section} className="oc-referrals-section-trigger"
-                id={`referrals-section-${section}`} aria-controls={`referrals-content-${section}`}
-                aria-expanded={openSection === section} onClick={() => toggleSection(section)}>
-                <span>{t(`referrals_${section}`)}</span>
-                <span className="oc-referrals-section-meta">
-                  {section === 'history' && <span>{t('referrals_history_total', { count: codes.length })}</span>}
-                  <ChevronDown size={16} aria-hidden="true" />
-                </span>
-              </button>
-            ))}
-            <div key={openSection} className="oc-referrals-details-content">
-              {referralSections.map((section) => (
-                <div key={section} id={`referrals-content-${section}`} role="region"
-                  aria-labelledby={`referrals-section-${section}`} hidden={openSection !== section}>
-                  {section === 'history' ? (codes.length ? codeList
-                    : <p className="oc-settings-secondary">{t('referrals_no_history')}</p>)
-                    : <p className="oc-settings-secondary">{t('referrals_rewards')}</p>}
+              <React.Fragment key={section}>
+                <button type="button" className="oc-referrals-section-trigger"
+                  id={`referrals-section-${section}`} aria-controls={`referrals-content-${section}`}
+                  aria-expanded={openSection === section} onClick={() => toggleSection(section)}>
+                  <span>{t(`referrals_${section}`)}</span>
+                  <span className="oc-referrals-section-meta">
+                    {section === 'history' && <span>{t('referrals_history_total', { count: codes.length })}</span>}
+                    <ChevronDown size={16} aria-hidden="true" />
+                  </span>
+                </button>
+                <div className="oc-referrals-details-content" hidden={openSection !== section}>
+                  <div id={`referrals-content-${section}`} role="region"
+                    aria-labelledby={`referrals-section-${section}`} hidden={openSection !== section}>
+                    {section === 'history' ? (codes.length ? codeList
+                      : <p className="oc-settings-secondary">{t('referrals_no_history')}</p>)
+                      : <p className="oc-settings-secondary">{t('referrals_rewards')}</p>}
+                  </div>
                 </div>
-              ))}
-            </div>
+              </React.Fragment>
+            ))}
           </div>
         )}
       </div>

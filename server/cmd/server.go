@@ -1386,6 +1386,7 @@ func main() {
 	mux.HandleFunc("PUT /api/agents/{uid}/wiki-injections/{event}", jwtAuthWithDB(wikiMemoryHandler.HandleInjection))
 	mux.HandleFunc("POST /internal/memory/wiki-injection-feedback", wikiMemoryHandler.HandleInjectionFeedback)
 	mux.HandleFunc("/api/agents/", jwtAuthWithDB(cloudArtifactHandler.HandleAgentArtifacts))
+	mux.HandleFunc("GET /api/workbench/files", jwtAuthWithDB(cloudArtifactHandler.HandleWorkbenchFiles))
 	mux.HandleFunc("/api/topics/", jwtAuthWithDB(cloudArtifactHandler.HandleTopicFiles))
 	mux.HandleFunc("/api/agents/quota", jwtAuthWithDB(agentHandler.HandleAgentQuota))
 	mux.HandleFunc("/api/agents/open", jwtAuthWithDB(agentHandler.HandleOpenAgent))

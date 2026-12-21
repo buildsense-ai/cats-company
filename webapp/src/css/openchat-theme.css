@@ -8586,8 +8586,13 @@ button.catsco-download-action:disabled {
 .oc-table-frame:has(> .oc-table-rail:not([hidden])) {
   padding-top: 16px;
 }
-.oc-table-frame:has(> .oc-table-rail:not([hidden])) > .oc-table-expand {
-  inset-block-start: 21px;
+.oc-table-frame:has(> .oc-table-scroll.is-wide) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.oc-table-frame > .oc-table-scroll.is-wide,
+.oc-table-frame > .oc-table-expand {
+  grid-area: 1 / 1;
 }
 .oc-table-frame > input.oc-table-rail:not([hidden]) {
   --oc-rail-thumb: color-mix(in srgb, var(--cc-text) 29%, transparent);
@@ -8623,9 +8628,11 @@ button.catsco-download-action:disabled {
 }
 .oc-table-frame > .oc-table-expand {
   display: none;
-  position: absolute;
+  position: sticky;
+  align-self: start;
+  justify-self: end;
+  margin-block-start: 5px;
   inset-block-start: 5px;
-  inset-inline-end: 0;
   width: 30px;
   height: 30px;
   padding: 0;
@@ -8647,8 +8654,8 @@ button.catsco-download-action:disabled {
 .oc-table-frame > .oc-table-expand:is(:hover, :focus-visible) {
   color: var(--cc-text);
 }
-@media (hover: none) {
-  .oc-table-frame > .oc-table-expand { opacity: 1; }
+@media (hover: none), (max-width: 500px) {
+  .oc-table-frame > .oc-table-expand { opacity: 1; width: 36px; height: 36px; }
 }
 .oc-table-dialog {
   display: flex;
@@ -8668,6 +8675,17 @@ button.catsco-download-action:disabled {
   gap: 12px;
   padding: 12px 16px 12px 20px;
   border: 0;
+}
+.oc-table-dialog .oc-modal-header h3,
+.oc-table-dialog .oc-modal-close {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.oc-table-dialog .oc-table-row-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .oc-table-dialog .oc-modal-header span {
   font-size: 13px;
@@ -10100,9 +10118,9 @@ button.catsco-download-action:disabled {
   max-width: 180px;
   height: 30px;
   padding: 0 12px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
+  border: 1px solid var(--cc-border);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--cc-panel-raised);
   color: var(--v3-text-muted);
   font-size: 12px;
   font-weight: 700;
@@ -10112,9 +10130,9 @@ button.catsco-download-action:disabled {
   cursor: pointer;
 }
 .v3-spreadsheet-tabs button.active {
-  color: #dbeafe;
-  border-color: rgba(59, 130, 246, 0.54);
-  background: rgba(59, 130, 246, 0.16);
+  color: var(--cc-text);
+  border-color: var(--cc-border);
+  background: var(--cc-selected);
 }
 .v3-spreadsheet-summary {
   flex: 0 0 auto;
@@ -10155,8 +10173,10 @@ button.catsco-download-action:disabled {
   border-collapse: separate;
   border-spacing: 0;
   table-layout: auto;
-  background: rgba(15, 23, 42, 0.22);
-  border: 1px solid rgba(148, 163, 184, 0.28);
+  --sheet-label-bg: color-mix(in srgb, var(--cc-text) 5%, var(--cc-bg));
+  background: var(--cc-bg);
+  border-top: 1px solid var(--cc-border);
+  border-left: 1px solid var(--cc-border);
   color: var(--v3-text-main);
   font-size: 13px;
 }
@@ -10166,8 +10186,8 @@ button.catsco-download-action:disabled {
   max-width: 260px;
   height: 34px;
   padding: 7px 10px;
-  border-right: 1px solid rgba(148, 163, 184, 0.24);
-  border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+  border-right: 1px solid var(--cc-border);
+  border-bottom: 1px solid var(--cc-border);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -10177,8 +10197,8 @@ button.catsco-download-action:disabled {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: #20262f;
-  color: #cbd5e1;
+  background: var(--sheet-label-bg);
+  color: var(--cc-text-secondary);
   font-size: 12px;
   font-weight: 700;
   text-align: center;
@@ -10192,17 +10212,17 @@ button.catsco-download-action:disabled {
   width: 52px;
   max-width: 52px !important;
   text-align: right;
-  background: #20262f;
-  color: #94a3b8;
+  background: var(--sheet-label-bg);
+  color: var(--cc-text-secondary);
   font-size: 12px;
   font-weight: 700;
 }
-.v3-spreadsheet-corner {
+.v3-spreadsheet-grid thead .v3-spreadsheet-corner {
   z-index: 3;
 }
 .v3-spreadsheet-grid tbody tr:hover td,
 .v3-spreadsheet-grid tbody tr:hover .v3-spreadsheet-row-number {
-  background: rgba(59, 130, 246, 0.1);
+  background: color-mix(in srgb, var(--cc-text) 4%, var(--cc-bg));
 }
 .v3-workflow-demo .v3-main {
   background: var(--v3-bg-app);

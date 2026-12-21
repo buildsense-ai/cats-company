@@ -10,15 +10,8 @@ import (
 	"github.com/openchat/openchat/server/store/types"
 )
 
-// Compute permissions once, then use ordered, bounded history lookups per topic.
-// The newest K global hits can only contain a topic's newest K hits; bounding each
-// topic before the final merge preserves ordering and avoids scanning every match.
-// Keep sender and content filters inside the lateral lookup, before its limit.
-// CASE defers full block-schema validation until the visible fields match.
-// The immutable document and trigram index prefilter rare/absent substrings;
-// the predicates below remain authoritative for visibility and exact matching.
-const postgresMessageSearchQueryPrefix = `
-WITH readable_topics AS MATERIALIZED (
+// Keep workbench listings and global search on the same visibility rules.
+const readableTopicsCTE = `readable_topics AS MATERIALIZED (
   SELECT t.id, COALESCE(g.name, t.name, '') AS topic_name
   FROM users viewer
   JOIN group_members gm ON gm.user_id = viewer.id
@@ -40,7 +33,17 @@ WITH readable_topics AS MATERIALIZED (
       WHERE f.from_user_id = viewer.id AND f.to_user_id = peer.id AND f.status = 'accepted'
     )
   )
-), normalized_messages AS (
+)`
+
+// Compute permissions once, then use ordered, bounded history lookups per topic.
+// The newest K global hits can only contain a topic's newest K hits; bounding each
+// topic before the final merge preserves ordering and avoids scanning every match.
+// Keep sender and content filters inside the lateral lookup, before its limit.
+// CASE defers full block-schema validation until the visible fields match.
+// The immutable document and trigram index prefilter rare/absent substrings;
+// the predicates below remain authoritative for visibility and exact matching.
+const postgresMessageSearchQueryPrefix = `
+WITH ` + readableTopicsCTE + `, normalized_messages AS (
   SELECT messages.*,
          CASE
            WHEN msg_type <> 'file' OR NOT pg_input_is_valid(content, 'jsonb') THEN '{}'::jsonb

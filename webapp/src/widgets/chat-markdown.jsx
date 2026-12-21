@@ -49,7 +49,9 @@ function observeTable(scroller, expanded = false, rail = null) {
     const max = fullWidth - width;
     const left = scroller.scrollLeft;
     const firstWidth = first.offsetWidth;
-    const pinned = wide && firstWidth <= width / 3;
+    // A short identifier can occupy a little more than a third on phones.
+    const pinned = wide && (firstWidth <= width / 3 ||
+      (width < 420 && firstWidth <= width * 0.42 && width - firstWidth >= 148));
     const showRail = rail && wide && max > 1 &&
       table.offsetHeight > Math.min(window.innerHeight, viewport?.clientHeight || Infinity);
     const followBottom = showRail && rail.hidden && viewport && viewport.scrollTop > 0 &&
@@ -84,6 +86,14 @@ function observeTable(scroller, expanded = false, rail = null) {
 function TableDialog({ source, onClose, returnFocusRef }) {
   const dialog = useRef(null);
   const viewport = useRef(null);
+  const [rowName, setRowName] = useState('');
+  const identifyRow = event => {
+    const box = viewport.current;
+    const cell = event.target.closest('tbody tr')?.cells[0];
+    const name = cell && box.scrollLeft > 0 && !box.classList.contains('is-pinned')
+      ? cell.textContent.trim() : '';
+    setRowName(previous => previous === name ? '' : name);
+  };
   const table = source.querySelector('table');
   useLayoutEffect(() => {
     // Keep the original selection, quote offsets and scroll position intact.
@@ -103,13 +113,15 @@ function TableDialog({ source, onClose, returnFocusRef }) {
       <section className="oc-table-dialog" role="dialog" aria-modal="true" aria-label="表格预览" ref={dialog}>
         <header className="oc-modal-header">
           <h3>表格</h3>
-          <span>{table.tBodies[0]?.rows.length ?? 0} 行 · {table.rows[0].cells.length} 列</span>
+          {rowName ? <span className="oc-table-row-name" title={rowName}>{rowName}</span> :
+          <span>{table.tBodies[0]?.rows.length ?? 0} 行 · {table.rows[0].cells.length} 列</span>}
           <button type="button" className="oc-modal-close" aria-label="关闭表格预览" onClick={onClose}>
             <X size={18} aria-hidden="true" />
           </button>
         </header>
         <div className="oc-markdown">
-          <div className="oc-table-scroll" ref={viewport} tabIndex={0} role="group" aria-label="表格内容" />
+          <div className="oc-table-scroll" ref={viewport} tabIndex={0} role="group" aria-label="表格内容"
+            onClick={identifyRow} onScroll={() => { if (rowName) setRowName(''); }} />
         </div>
       </section>
     </div>,

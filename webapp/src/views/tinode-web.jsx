@@ -798,7 +798,7 @@ function TinodeWebApp({ location }) {
   const [showProfileEditor, setShowProfileEditor] = useState(false);
   const [showProfilePopover, setShowProfilePopover] = useState(false);
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
-  const [showReferralsDialog, setShowReferralsDialog] = useState(false);
+  const referrals = useMemo(() => createReferralDialogState(), [user?.uid]);
   const profilePopoverRef = useRef(null);
   const profileTriggerRef = useRef(null);
   const referralsTriggerRef = useRef(null);
@@ -2453,7 +2453,7 @@ function TinodeWebApp({ location }) {
           aria-haspopup="dialog"
           onClick={() => {
             setShowProfilePopover(false);
-            setShowReferralsDialog(true);
+            referrals.open();
           }}>
           <UserRoundPlus size={17} aria-hidden="true" />
           {!appSidebarCollapsed && <span>{t('referrals_entry')}</span>}
@@ -2697,8 +2697,9 @@ function TinodeWebApp({ location }) {
                     }}
                     tide={theme === 'tide' && !showOnboardingPreview ? tide : null}
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
+                    referrals={referrals}
                     allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
-                      && !showDesktopConnectModal && !showRelayModal && !showProfileEditor && !showReferralsDialog && !showAccountSwitcher}
+                      && !showDesktopConnectModal && !showRelayModal && !showProfileEditor && !showAccountSwitcher}
                     libraryGuideTarget={libraryGuideTarget}
                     personalHomeGuideTarget={personalHomeGuideTarget}
                     deviceGuideTarget={deviceGuideTarget}
@@ -2801,9 +2802,7 @@ function TinodeWebApp({ location }) {
         </LazyPanel>
       )}
 
-      {showReferralsDialog && (
-        <UserReferralsDialog returnFocusRef={referralsTriggerRef} onClose={() => setShowReferralsDialog(false)} />
-      )}
+      <ReferralDialogHost state={referrals} returnFocusRef={referralsTriggerRef} />
 
       {showFeedbackModal && (
         <FeedbackModal user={user} returnFocusRef={profileTriggerRef} onClose={() => setShowFeedbackModal(false)} />
@@ -3127,11 +3126,38 @@ function firstVisitGreeting(user, agent) {
   return `${user.display_name ? user.display_name + '，' : ''}${hello}！我是${taskAgentName(agent)}。`;
 }
 
+// Only the dialog and the first-visit hint depend on this flag. Toggling
+// it should not render the whole history list and the active conversation.
+function createReferralDialogState() {
+  let visible = false;
+  const listeners = new Set();
+  const set = value => {
+    if (value === visible) return;
+    visible = value;
+    listeners.forEach(notify => notify());
+  };
+  return {
+    subscribe(notify) {
+      listeners.add(notify);
+      return () => listeners.delete(notify);
+    },
+    snapshot: () => visible,
+    open: () => set(true),
+    close: () => set(false),
+  };
+}
+
+function ReferralDialogHost({ state, returnFocusRef }) {
+  const open = useSyncExternalStore(state.subscribe, state.snapshot);
+  return open ? <UserReferralsDialog returnFocusRef={returnFocusRef} onClose={state.close} /> : null;
+}
+
 function NoActiveTask({
   completedTasks, openTask,
   tide,
   user,
   allowFirstVisitHint,
+  referrals,
   libraryGuideTarget,
   personalHomeGuideTarget,
   deviceGuideTarget,
@@ -3145,6 +3171,7 @@ function NoActiveTask({
   onActivateTopic,
   modelInfo = null,
 }) {
+  const referralOpen = useSyncExternalStore(referrals.subscribe, referrals.snapshot);
   const guideProgress = !tide && readStorageValue(firstVisitTourStorageKey(user.uid));
   return (
     <main className="cc-empty-task">
@@ -3166,7 +3193,7 @@ function NoActiveTask({
         />
         {guideProgress &&
           <LazyPanel><FirstVisitSettings key={user.uid} agent={initialAgent} userId={user.uid}
-            allowHint={allowFirstVisitHint} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry}
+            allowHint={allowFirstVisitHint && !referralOpen} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry}
             personalHomeGuideTarget={personalHomeGuideTarget}
             onUseExample={prompt => {
               if (readComposerInputDraft(composerDraftStore, draftKey)) return;

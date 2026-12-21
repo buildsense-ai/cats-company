@@ -105,6 +105,31 @@ describe('SearchOverlay', () => {
     expect(api.getMessageSearch).toHaveBeenCalledWith('ab', 'all', expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
+  it.each(['button', 'enter', 'reopen'])('retries a failed search via %s without changing the query', async via => {
+    api.getMessageSearch.mockRejectedValueOnce(Error('服务暂时不可用')).mockResolvedValueOnce({
+      results: [{ message_id: 8, topic_id: 'grp_8', content: '月度复盘' }],
+    });
+    await render();
+    const input = container.querySelector('input');
+    await act(async () => Simulate.change(input, { target: { value: '复盘' } }));
+    await act(async () => vi.advanceTimersByTime(300));
+    expect(container.textContent).toContain('重试');
+    if (via === 'button') await act(async () => container.querySelector('.cc-global-search-state.error button').click());
+    if (via === 'enter') {
+      await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+      await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    }
+    if (via === 'reopen') {
+      await render({ open: false });
+      await render();
+    }
+    await act(async () => vi.advanceTimersByTime(300));
+    expect(api.getMessageSearch).toHaveBeenCalledTimes(2);
+    expect(api.getMessageSearch.mock.calls[1].slice(0, 2)).toEqual(api.getMessageSearch.mock.calls[0].slice(0, 2));
+    expect(container.querySelector('input').value).toBe('复盘');
+    expect(container.querySelector('.cc-global-search-result')).toBeTruthy();
+  });
+
   it('passes the selected category and selects a normalized result', async () => {
     api.getMessageSearch.mockResolvedValue({ results: [{ message_id: 7, topic_id: 'p2p_1_2', topic_name: '小明', content: 'hello' }] });
     await render();

@@ -13,23 +13,8 @@ import (
 	"github.com/openchat/openchat/server/store/types"
 )
 
-// Leave time for MySQL's timeout error to reach the handler's eight-second budget.
-const mysqlMessageSearchMaxExecutionTime = 7500 * time.Millisecond
-const mysqlMessageSearchExecutionHint = "MAX_EXECUTION_TIME(7500)"
-
-// UNION ALL computes permissions once. The lateral lookup keeps only each
-// topic's newest pageSize+offset hits before globally merging the same window.
-// Sender and content filters must run before the per-topic limit. CASE keeps
-// full block-schema validation off the path for messages with no visible match.
-// Keep validation in WHERE and use indexed sender lookups: a projected subquery
-// or hash join would materialize full histories before the ordered limit. The
-// constant topic_id also appears in the inner ORDER BY so MySQL can reverse-scan
-// the existing (topic_id, created_at) index with its implicit primary-key suffix.
-const mysqlMessageSearchQuery = `
-WITH search_params AS (
-  SELECT ? AS search_type, LOWER(?) AS needle, ? AS viewer_uid
-),
-readable_topics AS (
+// Keep workbench listings and global search on the same visibility rules.
+const readableTopicsCTE = `readable_topics AS (
   SELECT t.id, COALESCE(g.name, t.name, '') AS topic_name
   FROM search_params search
   JOIN users viewer ON viewer.id = search.viewer_uid
@@ -53,7 +38,25 @@ readable_topics AS (
       WHERE f.from_user_id = viewer.id AND f.to_user_id = peer.id AND f.status = 'accepted'
     )
   )
-)
+)`
+
+// Leave time for MySQL's timeout error to reach the handler's eight-second budget.
+const mysqlMessageSearchMaxExecutionTime = 7500 * time.Millisecond
+const mysqlMessageSearchExecutionHint = "MAX_EXECUTION_TIME(7500)"
+
+// UNION ALL computes permissions once. The lateral lookup keeps only each
+// topic's newest pageSize+offset hits before globally merging the same window.
+// Sender and content filters must run before the per-topic limit. CASE keeps
+// full block-schema validation off the path for messages with no visible match.
+// Keep validation in WHERE and use indexed sender lookups: a projected subquery
+// or hash join would materialize full histories before the ordered limit. The
+// constant topic_id also appears in the inner ORDER BY so MySQL can reverse-scan
+// the existing (topic_id, created_at) index with its implicit primary-key suffix.
+const mysqlMessageSearchQuery = `
+WITH search_params AS (
+  SELECT ? AS search_type, LOWER(?) AS needle, ? AS viewer_uid
+),
+` + readableTopicsCTE + `
 SELECT /*+ ` + mysqlMessageSearchExecutionHint + ` */ m.id, m.topic_id, readable.topic_name,
        m.from_uid, m.sender_name, m.content, m.msg_type, m.created_at, m.content_blocks
 FROM readable_topics readable

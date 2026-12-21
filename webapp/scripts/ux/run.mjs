@@ -9,6 +9,7 @@ import {checkStability} from './stability.mjs';
 import {checkTideDrag} from './tide-drag.mjs';
 import {checkTideMotion} from './tide-motion.mjs';
 import {checkJourney} from './journey.mjs';
+import {checkPhoneTable, checkWorkbench} from './workbench.mjs';
 
 const {values} = parseArgs({options:{
   build:{type:'string', default:'build'}, baseline:{type:'string'},
@@ -81,6 +82,10 @@ async function benchmark(key, dir) {
       console.log('UX journey');
       report.journey = await withPage(lab, {tasks:520, delay:75, theme:'light'}, 'journey',
         session => checkJourney({...session, outputDir:shots}));
+      report.workbench = await withPage(lab, {tasks:520}, 'workbench',
+        session => checkWorkbench({...session, outputDir:shots}));
+      report.phoneTable = await withPage(lab, {tasks:28, width:375, height:812}, 'phone-table',
+        session => checkPhoneTable({...session, outputDir:shots}));
     }
   } finally {
     await lab.close();
@@ -115,6 +120,11 @@ function render() {
       ' px。连续切换后仍在第 ' + result.table.offset + ' px 的横向位置。草稿、阅读位置、菜单与列表展开均通过。');
   }
   if (report.journey) lines.push('- 同一会话内通过了[搜索跳转](screenshots/journey-1-search.png)、[展开邀请记录](screenshots/journey-3-history.png)、[查看规则](screenshots/journey-3-rules.png)、[工作台分类](screenshots/journey-4-files.png)、[文件正文预览](screenshots/journey-5-preview.png)和返回检查。');
+  if (report.workbench) {
+    const {idle, emptyMs, hitMs} = report.workbench;
+    lines.push(`- 520 条任务，工作台闲置期间共发出 ${idle} 次文件列表请求。列表加载后，搜索无结果耗时 ${emptyMs} ms，附件选择器找到[旧文件](screenshots/picker-hit.png)耗时 ${hitMs} ms。添加前已核对来源。`);
+  }
+  if (report.phoneTable) lines.push('- 375 px 宽度下可在表尾放大，滑到右下角仍可对照[行名和表头](screenshots/phone-table.png)。');
   if (report.errors.length) lines.push('', '## 检查中断或失败', '', ...report.errors.map(error => '- ' + error));
   lines.push('', '原始样本见 [report.json](report.json)。人工体验须单独记录，自动测试不代替人工判断。', '');
   return lines.join('\n');

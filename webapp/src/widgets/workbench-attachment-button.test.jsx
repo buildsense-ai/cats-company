@@ -25,7 +25,7 @@ vi.mock('../api', async importOriginal => {
       listArtifactApps: async () => ({ apps: [] }),
       getCloudArtifacts: async () => ({ artifacts: [] }),
       getAgentFiles: async () => ({ files: [] }),
-      getConversations: vi.fn(), getTopicFiles: vi.fn(), sendMessage: vi.fn(), uploadFile: vi.fn(),
+      getConversations: vi.fn(), getWorkbenchFiles: vi.fn(), getTopicFiles: vi.fn(), sendMessage: vi.fn(), uploadFile: vi.fn(),
     },
     resolveMediaURL: url => url?.startsWith('/uploads/') ? 'https://cdn.example' + url : url,
     onWSMessage: () => () => {},
@@ -63,6 +63,8 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   api.getConversations.mockReset().mockResolvedValue({ conversations: [{ topic_id: 'grp_11', name: '资料整理' }] });
+  // Existing cases also exercise servers without the aggregated route.
+  api.getWorkbenchFiles.mockReset().mockRejectedValue(Object.assign(Error(), { status: 404 }));
   api.getTopicFiles.mockReset().mockResolvedValue({ files });
   api.sendMessage.mockReset().mockResolvedValue({ seq_id: 12 });
 });
@@ -190,4 +192,62 @@ it.each(['account', 'topic', 'cancel'])('discards late results after changing %s
   expect(dialog()).toBeNull();
   expect(store.getAttachmentDraft('p2p_1_2')).toEqual([]);
   expect(store.getAttachmentDraft('p2p_1_3')).toEqual([]);
+});
+
+it('finds an old upload by cursor, ignores unrelated topics and verifies the source when adding', async () => {
+  const beforeCreatedAt = '2026-01-01T00:00:00Z';
+  api.getWorkbenchFiles.mockResolvedValueOnce({
+    files: [{ ...files[1], topic_id: 'grp_hidden' }], has_more: true,
+    next_before_id: 88, next_before_created_at: beforeCreatedAt,
+  }).mockResolvedValueOnce({ files: [{ ...files[0], topic_id: 'grp_11' }] });
+  await mount();
+  await open();
+  expect(checkbox('封面.png')).toBeUndefined();
+  expect(api.getTopicFiles).not.toHaveBeenCalled();
+  await click(dialog().querySelector('.cc-workbench-options > button'));
+  expect(api.getWorkbenchFiles).toHaveBeenLastCalledWith(expect.objectContaining({ beforeId: 88, beforeCreatedAt }));
+  await click(checkbox('周报.pdf'));
+  await add();
+  expect(api.getTopicFiles).toHaveBeenCalledExactlyOnceWith('grp_11', expect.objectContaining({ beforeId: 88, beforeCreatedAt }));
+  expect(store.getAttachmentDraft('new-task')[0].name).toBe('周报.pdf');
+});
+
+it.each([403, 503])('does not fan out or report a false empty result after HTTP %i', async status => {
+  api.getWorkbenchFiles.mockRejectedValueOnce(Object.assign(Error(), { status }))
+    .mockResolvedValueOnce({ files: [{ ...files[0], topic_id: 'grp_11' }] });
+  await mount();
+  await open();
+  expect(dialog().textContent).not.toContain('还没有文件');
+  expect(api.getTopicFiles).not.toHaveBeenCalled();
+  await click(dialog().querySelector('[role="alert"] button'));
+  await click(checkbox('周报.pdf'));
+  api.getTopicFiles.mockRejectedValueOnce(Object.assign(Error(), { status: 403 }));
+  await add();
+  expect(dialog().textContent).toContain('无法确认');
+  expect(store.getAttachmentDraft('new-task')).toEqual([]);
+  await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await open();
+  expect(api.getWorkbenchFiles).toHaveBeenCalledTimes(3);
+});
+
+it('retries the interrupted page without losing the query and stops on a repeated cursor', async () => {
+  const page = { has_more: true, next_before_id: 88, next_before_created_at: '2026-01-01T00:00:00Z' };
+  api.getWorkbenchFiles.mockResolvedValueOnce({ ...page, files: [{ ...files[0], topic_id: 'grp_11' }] })
+    .mockRejectedValueOnce(Object.assign(Error(), { status: 503 }))
+    .mockResolvedValueOnce({ ...page, files: [] })
+    .mockResolvedValueOnce({ files: [{ ...files[1], topic_id: 'grp_11' }] });
+  await mount();
+  await open();
+  await click(dialog().querySelector('.cc-workbench-options > button'));
+  const query = dialog().querySelector('input[type="search"]');
+  await act(async () => Simulate.change(query, { target: { value: '封面' } }));
+  expect(dialog().textContent).not.toContain('没有匹配');
+  await click(dialog().querySelector('[role="alert"] button'));
+  expect(dialog().textContent).toContain('重试');
+  await click(dialog().querySelector('[role="alert"] button'));
+  expect(checkbox('封面.png')).toBeTruthy();
+  expect(query.value).toBe('封面');
+  expect(checkbox('周报.pdf')).toBeUndefined();
+  expect(api.getWorkbenchFiles.mock.calls.slice(1).map(([params]) => params.beforeId)).toEqual([88, 88, 88]);
+  expect(api.getTopicFiles).not.toHaveBeenCalled();
 });

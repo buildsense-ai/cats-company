@@ -981,7 +981,9 @@ function Catalogue(props) {
   const tipSkill = guideAddAction && targetAgent && !props.isReadOnly && props.definitionReady && !market.cached
     && librarySkills.find(skill => !props.installedByID.has(skill.skillId) && (!skill.isLocalSkill || skill.canBind));
   const empty = recommended && !search ? <EmptyState icon={<Sparkles size={21} />} title={props.selectedCategory ? '当前分类暂无推荐能力' : '暂无推荐能力'} copy={props.embedded ? '关闭推荐即可查看此范围内的全部能力。' : '可切换到「全部」浏览能力。'} />
-      : <EmptyState icon={<Search size={21} />} title='没有找到匹配的能力' copy='换一个更宽泛的关键词再试试。' />;
+    : !search ? <EmptyState icon={<Search size={21} />} title={props.selectedCategory ? '当前分类暂无能力' : '暂无可用能力'}
+      copy={props.selectedCategory ? '切换到「全部分类」查看更多能力。' : ''} />
+    : <EmptyState icon={<Search size={21} />} title='没有找到匹配的能力' copy='换一个更宽泛的关键词再试试。' />;
   return (
     <section id='skillhub-catalogue-panel' data-loading-region='' className='cc-skillhub-surface cc-skillhub-catalogue' role='tabpanel' aria-labelledby='skillhub-catalogue-tab'>
       {props.recommendationsUnavailable && <div className='cc-skillhub-alert' role='status'>{props.embedded ? '推荐暂不可用，已关闭推荐筛选。' : '推荐暂不可用，已切换到「全部」。'}</div>}
