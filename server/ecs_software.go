@@ -38,12 +38,13 @@ type softwareManifest struct {
 }
 
 type softwarePackage struct {
-	Name     string `json:"name"`
-	Version  string `json:"version"`
-	Platform string `json:"platform"`
-	Key      string `json:"key"`
-	SHA256   string `json:"sha256"`
-	Bytes    int64  `json:"bytes"`
+	Name     string           `json:"name"`
+	Version  string           `json:"version"`
+	Platform string           `json:"platform"`
+	Key      string           `json:"key"`
+	SHA256   string           `json:"sha256"`
+	Bytes    int64            `json:"bytes"`
+	Mirrors  []softwareMirror `json:"mirrors,omitempty"`
 }
 
 func (p softwarePackage) id() string { return p.Name + "@" + p.Version + "/" + p.Platform }
@@ -76,7 +77,7 @@ func (h *ECSRentalHandler) softwareManifest() (*softwareManifest, error) {
 		file := path.Base(p.Key)
 		if !softwareLabel.MatchString(p.Name) || !softwareLabel.MatchString(p.Version) || (p.Platform != "linux-x64" && p.Platform != "linux-arm64") ||
 			!softwareFilename.MatchString(file) || p.Key != path.Join("software", p.Name, p.Version, p.Platform, file) ||
-			!jobRemoteDigest.MatchString(p.SHA256) || p.Bytes <= 0 || p.Bytes > 8<<30 || seen[p.id()] {
+			!jobRemoteDigest.MatchString(p.SHA256) || p.Bytes <= 0 || p.Bytes > 8<<30 || seen[p.id()] || !p.validMirrors() {
 			return nil, errSoftware
 		}
 		seen[p.id()] = true
@@ -86,11 +87,12 @@ func (h *ECSRentalHandler) softwareManifest() (*softwareManifest, error) {
 
 const deviceChoiceHint = "先按工作负载选设备。对 Blender Cycles 光追等支持 GPU 加速的任务，报价前比较可用的单卡 GPU 与 CPU 方案的预计总耗时（准备、计算、回传）和积分，说明选择依据；无法比较时说明实际限制。"
 const softwareRegionHint = "软件库地域仅表示内网软件源覆盖，不限制算力选择，不能仅因有内网包就选 CPU。"
-const softwareSourceHint = "缺包时（包括 GPU 所在地域无包），能联网就优先试可信国内镜像（如 Blender 可试南京大学镜像），先小段测速，403 换源，超时优先断点续传。用户本地已有匹配的安装包时，比较上传和拉取总耗时，经同意可用任务输入提前上传（如已启用）。使用前核对版本、架构和官方 SHA-256。"
+const softwareSourceHint = "先清点可复用的环境和授权可迁移包，核对架构、依赖、兼容版本和官方 SHA-256。用户本地有包时比较传输时间，经同意可用任务输入提前上传。未收录软件仅在允许联网时从多个可信国内镜像和官方源实机小段测速，403 或 5–10 秒无有效进展就换源、降并发、按 Range 断点续传。预留计算、回传和退机时间，不能完成就止损，勿自行续租或重开。"
+const softwareFetchHint = "software_fetch 默认只用同地域内网。缺包或失败且允许出网、mirror_count>0 时可显式传 software_source=mirrors，由云机测速、换源、续传并校验；timeout_seconds 10–120，不能超过准备预算。"
 
 func (h *ECSRentalHandler) softwarePrepHint() string {
 	if h.cfg.SoftwareManifest != "" {
-		return deviceChoiceHint + "租前用 action=software_catalog 查版本和地域。" + softwareRegionHint + softwareSourceHint
+		return deviceChoiceHint + "租前用 action=software_catalog 查可兼容版本和地域。" + softwareRegionHint + softwareFetchHint + softwareSourceHint
 	}
 	return deviceChoiceHint + "租前先确认软件来源。" + softwareSourceHint
 }
@@ -106,9 +108,9 @@ func (h *ECSRentalHandler) softwareCatalog() (*mcp.CallToolResult, any, error) {
 	}
 	var packages []map[string]any
 	for _, p := range m.Packages {
-		packages = append(packages, map[string]any{"software_id": p.id(), "name": p.Name, "version": p.Version, "platform": p.Platform, "filename": path.Base(p.Key), "bytes": p.Bytes, "sha256": p.SHA256})
+		packages = append(packages, map[string]any{"software_id": p.id(), "name": p.Name, "version": p.Version, "platform": p.Platform, "filename": path.Base(p.Key), "bytes": p.Bytes, "sha256": p.SHA256, "mirror_count": len(p.Mirrors)})
 	}
-	hint := softwareRegionHint + deviceChoiceHint + "有匹配的同地域包时，机器 ready 后用 software_fetch 从内网拉取校验，再用 exec 解包。" + softwareSourceHint
+	hint := softwareRegionHint + deviceChoiceHint + softwareFetchHint + softwareSourceHint
 	return computeTaskResult(map[string]any{"mode": "ecs", "regions": slices.Sorted(maps.Keys(m.Buckets)), "packages": packages}, hint)
 }
 
@@ -186,33 +188,80 @@ func (h *ECSRentalHandler) fetchSoftware(ctx context.Context, uid int64, r store
 	p := manifest.Packages[n]
 	region := h.softwareRegion(m)
 	bucket := manifest.Buckets[region]
-	if bucket == "" {
+	public := a.SoftwareSource == "mirrors"
+	if (!public && a.SoftwareSource != "" && a.SoftwareSource != "internal") || (public && a.MachineIndex == nil) ||
+		(a.TimeoutSeconds != 0 && (a.TimeoutSeconds < 10 || a.TimeoutSeconds > 120)) {
+		return serviceToolError("compute_software_invalid_request"), nil, nil
+	}
+	if public && (len(p.Mirrors) == 0 || region == "" || !mirrorNetworkAvailable(m)) {
+		return serviceToolError("compute_software_mirrors_unavailable: 此包或机器未启用公网镜像，不会自动跨地域拉取。"), nil, nil
+	}
+	if !public && bucket == "" {
 		return softwareSourceError("compute_software_region_unavailable"), nil, nil
 	}
 	deadline := m.HardDeadline
 	if !m.DueAt.IsZero() && m.DueAt.Before(deadline) {
 		deadline = m.DueAt
 	}
+	if public {
+		deadline = deadline.Add(-30 * time.Second)
+	}
+	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
+		deadline = until
+	}
 	budget := min(rentalExecMaxTimeout, time.Until(deadline).Truncate(time.Second))
+	if a.TimeoutSeconds > 0 {
+		budget = min(budget, time.Duration(a.TimeoutSeconds)*time.Second)
+	}
+	if public && budget < 10*time.Second {
+		return serviceToolError("compute_software_budget_exhausted"), nil, nil
+	}
 	if budget < 5*time.Second {
 		return serviceToolError("compute_rental_not_ready"), nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	grant, err := softwareGrant(ctx, region, bucket, p.Key, budget-time.Second)
+	var input []byte
+	script, source := softwareScript, "internal"
+	if public {
+		// Mutually exclusive inputs: public mirrors never receive a signed grant.
+		script, source = mirrorScript+"\n"+softwareScript, "mirrors"
+		input, err = json.Marshal(p.mirrorURLs())
+	} else {
+		var grant string
+		grant, err = softwareGrant(ctx, region, bucket, p.Key, budget-time.Second)
+		input = []byte(grant)
+	}
 	if err != nil {
 		return softwareSourceError(errSoftware.Error()), nil, nil
 	}
-	// Nothing from the remote process, including diagnostics, is copied back.
 	file := "/root/.cats-software/" + p.SHA256 + "/" + path.Base(p.Key)
-	command := fmt.Sprintf("python3 -ISB -c '%s' %s %d %s %s %d", strings.ReplaceAll(softwareScript, "'", `'\''`), file, p.Bytes, p.SHA256, p.Platform, int(budget.Seconds())-1)
+	command := fmt.Sprintf("python3 -ISB -c '%s' %s %d %s %s %d %s", strings.ReplaceAll(script, "'", `'\''`), file, p.Bytes, p.SHA256, p.Platform, int(budget.Seconds())-1, source)
 	runner := h.commandRunner
 	if runner == nil {
 		runner = runRentalSSHCommand
 	}
-	res, err := runner(ctx, host, secret.Password, m.HostKey, command, rentalCommandOptions{Stdin: []byte(grant), Timeout: budget, MaxStdout: 32, MaxStderr: 0})
-	if err != nil || res.Truncated || res.ExitCode != 0 || (res.Stdout != "downloaded\n" && res.Stdout != "reused\n") {
+	start := time.Now()
+	res, err := runner(ctx, host, secret.Password, m.HostKey, command, rentalCommandOptions{Stdin: input, Timeout: budget, MaxStdout: 64, MaxStderr: 0})
+	// No remote diagnostics, signed URLs or arbitrary stdout cross the SSH boundary.
+	if err == nil && !res.Truncated && public {
+		switch res.ExitCode {
+		case 20:
+			return serviceToolError("compute_software_mirrors_exhausted: 镜像不可用或过慢。先评估替代方案和时间，不盲目重试。"), nil, nil
+		case 21:
+			return serviceToolError("compute_software_integrity_failed: 整包校验失败，禁止执行。"), nil, nil
+		case 22:
+			return serviceToolError("compute_software_budget_exhausted: 未确认新增进展，核对剩余租期和准备预算，勿盲目重试。"), nil, nil
+		case 23:
+			return serviceToolError("compute_software_partial_progress: 本次到时，有新增分段但尚未校验。仅总准备预算允许且预计能完成时在原机续传。"), nil, nil
+		}
+	}
+	if public && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return serviceToolError("compute_software_budget_exhausted"), nil, nil
+	}
+	result := map[string]any{"mode": "ecs", "machine_index": i, "software_id": p.id(), "path": file, "sha256": p.SHA256, "bytes": p.Bytes, "reused": res.Stdout == "reused\n", "software_source": source, "elapsed_ms": time.Since(start).Milliseconds()}
+	if err != nil || res.Truncated || res.ExitCode != 0 || !p.acceptDownloadResult(res.Stdout, public, result) {
 		return serviceToolError("compute_software_fetch_failed: 检查平台、磁盘及剩余租期，中断可用原参数续传。" + softwareSourceHint), nil, nil
 	}
-	return computeTaskResult(map[string]any{"mode": "ecs", "machine_index": i, "software_id": p.id(), "path": file, "sha256": p.SHA256, "bytes": p.Bytes, "reused": res.Stdout == "reused\n"}, "软件包已校验，使用 exec 解包："+file)
+	return computeTaskResult(result, "软件包已校验，使用 exec 解包："+file)
 }

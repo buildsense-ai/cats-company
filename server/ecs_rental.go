@@ -272,6 +272,7 @@ type ecsRentalDocument struct {
 type ecsRentalArgs struct {
 	ecsJobArgs
 	SoftwareID        string          `json:"software_id,omitempty"`
+	SoftwareSource    string          `json:"software_source,omitempty"`
 	Provider          string          `json:"provider,omitempty"`
 	Action            string          `json:"action"`
 	Rental            json.RawMessage `json:"rental"`
@@ -795,6 +796,7 @@ func addECSRentalInputSchema(schema map[string]any, cfg ecsRentalConfig) {
 		action := properties["action"].(map[string]any)
 		action["enum"] = append(action["enum"].([]string), "software_catalog", "software_fetch")
 		properties["software_id"] = map[string]any{"type": "string", "maxLength": 160, "description": "software_fetch 必填，复制 software_catalog 的完整 software_id；同时传 quote_id，多台须指定 machine_index。"}
+		properties["software_source"] = map[string]any{"type": "string", "enum": []string{"internal", "mirrors"}, "description": "仅 software_fetch：默认 internal 限同地域内网；仅在允许联网且该包 mirror_count>0 时显式传 mirrors 使用受信公网镜像，须传 machine_index。不接受 URL。可选 timeout_seconds 10–120，缺省 120。"}
 	}
 	diskProperties := map[string]any{
 		"type": map[string]any{"type": "string", "description": "目录中的盘型"},
