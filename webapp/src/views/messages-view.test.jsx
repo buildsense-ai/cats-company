@@ -6504,6 +6504,8 @@ describe('MessagesView composer draft isolation', () => {
     expect(cards).toHaveLength(2);
     expect(cards[0].textContent).toContain('把这里的蓝色换浅一点');
     expect(cards[1].textContent).toContain('把标题往上移');
+    expect(container.querySelector('.v3-gateway-annotation-notice').textContent).toContain('2 条批注将合并为一条消息发送。');
+    expect(container.querySelector('.v3-gateway-annotation-notice').textContent).not.toContain('共同要求');
     expect(tray.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await act(async () => {
       cards[0].querySelector('[aria-label="编辑批注 1"]').click();

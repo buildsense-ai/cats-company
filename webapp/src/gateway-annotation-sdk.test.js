@@ -206,6 +206,74 @@ describe('single select mode gesture capture', () => {
     button.remove();
   });
 
+  it('scrolls a shielded list between selections without forwarding input or stealing normal wheel events', () => {
+    const { sdk, posted, mouse, button } = fixture();
+    const frame = document.createElement('iframe');
+    const original = document.elementFromPoint;
+    document.body.appendChild(frame);
+    try {
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 });
+      for (const [name, value] of Object.entries({ offsetWidth: 800, offsetHeight: 600, clientWidth: 800, clientHeight: 600 })) {
+        Object.defineProperty(frame, name, { value });
+      }
+      const doc = frame.contentDocument;
+      const list = doc.createElement('div');
+      list.style.cssText = 'overflow-y:auto;overflow-x:auto;line-height:20px';
+      doc.body.appendChild(list);
+      for (const [name, value] of Object.entries({ clientHeight: 200, scrollHeight: 600, clientWidth: 200, scrollWidth: 400 })) {
+        Object.defineProperty(list, name, { value });
+      }
+      list.scrollBy = vi.fn(({ top = 0, left = 0 }) => {
+        list.scrollTop = Math.max(0, Math.min(400, list.scrollTop + top));
+        list.scrollLeft += left;
+      });
+      const row = doc.createElement('button');
+      list.appendChild(row);
+      row.onclick = vi.fn();
+      row.onwheel = vi.fn();
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 150 });
+      doc.elementFromPoint = vi.fn(() => row);
+      document.elementFromPoint = () => frame;
+      const wheel = (options = {}) => document.body.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true, cancelable: true, clientX: 40, clientY: 30, deltaY: 100, ...options,
+      }));
+      const select = () => {
+        mouse('mousedown', 40, 30, document.body);
+        mouse('mouseup', 40, 30, document.body);
+        mouse('click', 40, 30, document.body);
+      };
+      select();
+      sendMode('select');
+      expect(wheel({ ctrlKey: true })).toBe(true);
+      expect(wheel({ metaKey: true })).toBe(true);
+      expect(list.scrollBy).not.toHaveBeenCalled();
+      expect(wheel({ deltaY: 5, deltaMode: 1 })).toBe(false);
+      expect(list.scrollTop).toBe(100);
+      expect(wheel({ deltaY: 1, deltaMode: 2 })).toBe(false);
+      expect(list.scrollTop).toBe(300);
+      expect(wheel({ shiftKey: true })).toBe(false);
+      expect(list.scrollLeft).toBe(100);
+      expect(wheel()).toBe(false);
+      expect(wheel()).toBe(true); // At the boundary, the parent can scroll.
+      select();
+      expect(sdk.mode()).toBe('select');
+      expect(targetMessages(posted)).toHaveLength(2);
+      expect(row.onclick).not.toHaveBeenCalled();
+      expect(row.onwheel).not.toHaveBeenCalled();
+      document.elementFromPoint = () => button; // Dialog above the iframe.
+      expect(wheel({ deltaY: -100 })).toBe(true);
+      document.elementFromPoint = () => frame;
+      sendMode('off');
+      expect(wheel({ deltaY: -100 })).toBe(true);
+      expect(list.scrollTop).toBe(400);
+    } finally {
+      if (original) document.elementFromPoint = original;
+      else delete document.elementFromPoint;
+      frame.remove();
+      button.remove();
+    }
+  });
+
   it.each(['button', 'div'])('selects a whole framed date control (%s) without clicking through or leaking the child DOM', tag => {
     const { posted, mouse } = fixture();
     const frame = document.createElement('iframe');
