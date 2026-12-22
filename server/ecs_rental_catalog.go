@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -195,10 +196,13 @@ func (h *ECSRentalHandler) publicECSStock(ctx context.Context, args ecsRentalArg
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	result, err := stock.Stock(ctx, rental.Spec{FlavorName: q.Flavor, PurchaseMode: mode, SystemDiskType: q.DiskType})
+	if errors.Is(err, aliyunrental.ErrStockQueryLimited) {
+		return computeTaskResult(map[string]any{"mode": "ecs", "provider": provider, "flavor": q.Flavor, "purchase_mode": mode, "stock": rental.Stock{Status: "unknown", CheckedAt: time.Now().UTC()}, "guaranteed": false, "rate_limited": true}, "库存刷新较频繁，本次暂未刷新；请稍后重试，不代表缺货。")
+	}
 	if err != nil {
 		return serviceToolError("invalid_compute_rental: 该规格或系统盘暂不支持租用，请更换配置"), nil, nil
 	}
-	return computeTaskResult(map[string]any{"mode": "ecs", "provider": provider, "flavor": q.Flavor, "purchase_mode": mode, "stock": result, "guaranteed": false}, "库存是配置网络下的只读提示，不锁库存，也不保证成交。抢占缺货不会切换到按量。")
+	return computeTaskResult(map[string]any{"mode": "ecs", "provider": provider, "flavor": q.Flavor, "purchase_mode": mode, "stock": result, "guaranteed": false}, "库存是配置网络下的只读提示，同一规格最多约 20 秒缓存，不锁库存，也不保证成交。抢占缺货不会切换到按量。")
 }
 
 func validECSEgressPrice(p rental.Price) bool {

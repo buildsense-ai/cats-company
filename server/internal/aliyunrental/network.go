@@ -390,9 +390,9 @@ func (c *Client) skuRanks(ctx context.Context, region, instanceType, diskType, s
 	return ranks
 }
 
-// Stock reads SKU availability for the switches that creation may consider.
+// stockLive reads SKU availability for the switches that creation may consider.
 // It must never call network(), which can create security groups.
-func (c *Client) Stock(ctx context.Context, spec rental.Spec) (rental.Stock, error) {
+func (c *Client) stockLive(ctx context.Context, spec rental.Spec) (rental.Stock, error) {
 	out := rental.Stock{Status: "unknown"}
 	if err := c.validateRentalSpec(spec); err != nil {
 		return out, err

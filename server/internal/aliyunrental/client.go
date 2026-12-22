@@ -93,6 +93,8 @@ type Client struct {
 	// mu guards networks, the per-region switch and security-group cache.
 	mu       sync.Mutex
 	networks map[string]*regionNetwork
+	// stockHints coalesces and briefly caches read-only stock hints.
+	stockHints stockHintCache
 }
 
 // hostFor returns the ECS endpoint host for region. The configured host is kept
