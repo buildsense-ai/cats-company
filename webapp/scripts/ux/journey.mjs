@@ -71,5 +71,28 @@ export async function checkJourney({page, site, btn, txt, outputDir}) {
   await preview.waitFor({state:'hidden'});
   await btn('打开 上课总结.md').waitFor();
   assert.equal(await tabs.getByRole('button', {name:'文件'}).getAttribute('aria-pressed'), 'true');
-  return {search:true, referrals:true, workbench:true, preview:true};
+
+  // Exercise real pointer hits where the filter overlaps the last card in the first row.
+  await btn('打开应用与能力').click();
+  const cards = page.locator('.cc-app-card');
+  await cards.nth(2).waitFor();
+  await btn('筛选').click();
+  const panel = page.getByRole('group', {name:'应用筛选'});
+  await panel.waitFor();
+  await capture('6-app-filter');
+  await panel.getByRole('button', {name:'来源 Agent'}).click();
+  await page.getByRole('option', {name:'小巴'}).click();
+  await btn('清除来源 Agent 筛选 小巴').waitFor();
+  const manageable = panel.getByRole('switch', {name:'我可管理'});
+  await manageable.getByText('我可管理').click();
+  assert.equal(await manageable.getAttribute('aria-checked'), 'true');
+  await manageable.locator('.oc-settings-switch').click();
+  assert.equal(await manageable.getAttribute('aria-checked'), 'false');
+  await manageable.press('Space');
+  await btn('清除我可管理筛选').waitFor();
+  await page.keyboard.press('Escape');
+  await panel.waitFor({state:'hidden'});
+  assert.equal(await cards.count(), 1);
+  assert.match(await cards.first().innerText(), /教学成果展示/);
+  return {search:true, referrals:true, workbench:true, preview:true, appFilter:true};
 }

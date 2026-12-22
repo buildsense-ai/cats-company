@@ -19,7 +19,7 @@ function referralLink(code) {
 
 export function UserReferralsDialog({ onClose, returnFocusRef }) {
   const dialogRef = useRef(null);
-  useDialogBehavior(dialogRef, { onClose, returnFocusRef, initialFocus: 'heading' });
+  useDialogBehavior(dialogRef, { onClose, returnFocusRef, initialFocus: 'heading', fullBackdrop: true });
 
   return (
     <div className="oc-modal-overlay oc-referrals-backdrop" onClick={onClose}>

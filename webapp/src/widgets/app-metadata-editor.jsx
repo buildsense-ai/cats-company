@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AppWindow, X } from 'lucide-react';
 import { api } from '../api';
+import { useFeedback } from '../components/feedback-system';
 import useDialogBehavior from '../utils/use-dialog-behavior';
 import { IMAGE_UPLOAD_ACCEPT, validateImageUpload } from '../utils/upload-rules';
 
@@ -19,13 +20,34 @@ export default function AppMetadataEditor({ app, onClose, onSaved }) {
   const titleRef = useRef(null);
   const fileRef = useRef(null);
   const busyRef = useRef(false);
+  const confirming = useRef(false);
+  const feedback = useFeedback();
   const activeRef = useRef(true);
   useEffect(() => {
     activeRef.current = true;
     return () => { activeRef.current = false; };
   }, []);
   const busy = saving || uploading;
-  const close = () => { if (!busyRef.current) onClose(); };
+  const dirty = title !== (app.title || app.name || app.id)
+    || description !== (app.description || '')
+    || iconURL !== (app.icon_url || '')
+    || visibility !== (app.visibility === 'private' ? 'private' : 'public');
+  const close = async () => {
+    if (busyRef.current || confirming.current) return;
+    if (!dirty) return onClose();
+    confirming.current = true;
+    try {
+      const discard = await feedback.confirm({
+        title: '放弃未保存的修改？',
+        message: '关闭后，刚才编辑的应用信息将丢失。',
+        confirmLabel: '放弃修改',
+        cancelLabel: '继续编辑',
+      });
+      if (discard && activeRef.current && !busyRef.current) onClose();
+    } finally {
+      confirming.current = false;
+    }
+  };
   useDialogBehavior(dialogRef, { onClose: close, initialFocusRef: titleRef });
 
   const upload = async (event) => {
@@ -83,7 +105,9 @@ export default function AppMetadataEditor({ app, onClose, onSaved }) {
   };
 
   return createPortal(
-    <div className="cc-app-editor-backdrop" onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
+    <div className="cc-app-editor-backdrop" onClick={(event) => {
+      if (!dirty && event.target === event.currentTarget) close();
+    }}>
       <section className="cc-app-editor" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="cc-app-editor-title" tabIndex={-1}>
         <header>
           <h2 id="cc-app-editor-title">编辑应用信息</h2>

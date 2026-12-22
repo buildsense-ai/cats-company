@@ -46,6 +46,8 @@
 
 .cc-library-header[data-library-view="apps"] {
   container: apps-header / inline-size;
+  /* Keep the filter in this container above app cards and their menus (z-index: 2). */
+  z-index: 3;
   grid-template-columns: max-content minmax(0, 1fr);
 }
 

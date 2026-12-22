@@ -83,16 +83,22 @@
 
 .cc-library-filter-toggle {
   display: flex;
+  width: 100%;
+  cursor: pointer;
+  font: inherit;
+  border: 0;
+  background: transparent;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-height: 36px;
-  padding-top: 8px;
+  padding: 8px 0 0;
   border-top: 1px solid var(--cc-border);
   color: var(--cc-text);
 }
 
 .cc-library-list-button:focus-visible,
+.cc-library-filter-toggle:focus-visible,
 .cc-library-filter-chips > button:focus-visible,
 .cc-library-filter-field .cc-library-filter-select-trigger:focus-visible {
   outline: 2px solid var(--cc-focus-ring);

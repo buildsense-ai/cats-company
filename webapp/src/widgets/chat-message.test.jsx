@@ -4723,6 +4723,28 @@ describe('ChatMessage gateway annotation card', () => {
     vi.clearAllMocks();
   });
 
+  it('opens the app batch in annotation order even with an intervening text-only note', async () => {
+    const annotations = ['a1', 'a2', 'a3'].map(id => ({
+      id, kind: 'element', body: '修改' + id, target: { element_id: id },
+    }));
+    const blocks = [['a3', 'crop'], ['a1', 'full'], ['a1', 'crop']].map(([id, role]) => ({
+      type: 'image', payload: { annotation_id: id, screenshot_role: role, url: `/uploads/images/${id}-${role}.jpg` },
+    }));
+    const gallery = blocks.map(({ payload }, i) => ({ id: `23:${i}:${payload.url}`, payload }));
+    const onOpenImage = vi.fn();
+    await act(async () => root.render(<ChatMessage isSelf isGroup={false} senderName="Me"
+      imageGallery={gallery} onOpenImage={onOpenImage} message={{
+        id: 23, type: 'text', content: '一起调整', content_blocks: blocks,
+        metadata: { gateway_annotations: {
+          contract_version: 'catsco.gateway-annotations.v1', agent_uid: 7, app_id: 'demo',
+          page: { path: '/board' }, annotations,
+        } },
+      }} />));
+    await act(async () => container.querySelector('.v3-file-annotation-evidence-button').click());
+    expect(onOpenImage).toHaveBeenCalledWith(gallery[2].id, expect.any(HTMLElement), gallery[2].payload,
+      [[gallery[2].id, gallery[1].id], [], [gallery[0].id]]);
+  });
+
   it('keeps application and target details behind one disclosure, including distinct notes', async () => {
     const message = {
       id: 7,

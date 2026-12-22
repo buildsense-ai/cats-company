@@ -57,6 +57,37 @@ it('only pins a readable first column on actual overflow, including after resizi
   expect(box.hasAttribute('tabindex')).toBe(false);
 });
 
+it('reserves the last known width on return but clears a stale wide hint before painting', async () => {
+  const reading = { key: 'first', positions: new Map(), wideTables: new Set() };
+  const seen = [];
+  let available = 420;
+  const measure = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function () {
+    if (this.matches('.oc-table-frame')) seen.push(this.firstElementChild.classList.contains('is-wide'));
+    return available;
+  });
+  const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function () {
+    return this.matches('table') ? 720 : 80;
+  });
+  const mount = id => act(async () => root.render(
+    <TableReadingContext.Provider value={reading}>
+      <div key={id} data-search-message-id="42"><ChatMarkdown html={html} /></div>
+    </TableReadingContext.Provider>
+  ));
+  try {
+    await mount('initial');
+    expect(reading.wideTables.size).toBe(2);
+    seen.length = 0;
+    available = 900;
+    await mount('resized');
+    expect(seen[0]).toBe(true);
+    expect(container.querySelector('.is-wide')).toBeNull();
+    expect(reading.wideTables.size).toBe(0);
+  } finally {
+    width.mockRestore();
+    measure.mockRestore();
+  }
+});
+
 it('keeps horizontal reading positions separate by conversation, message and table', async () => {
   const positions = new Map();
   const open = async (key, id, store = positions) => {

@@ -743,6 +743,26 @@ describe('ImageGalleryPreview', () => {
     document.querySelector('.oc-rich-image-gallery-preview')?.remove();
   });
 
+  it('navigates by annotation, preserves the view and skips text-only entries without renumbering', async () => {
+    const items = [[1, '选区'], [1, '全图'], [2, '选区'], [2, '全图'], [4, '选区']].map(([position, view], i) => ({
+      position, view, total: 4, id: String(i), payload: { url: `/uploads/images/${i}.png` },
+    }));
+    const change = vi.fn();
+    const render = index => root.render(<ImageGalleryPreview item={items[index]} index={index}
+      items={items} onClose={() => {}} onChange={change} triggerRef={{ current: null }} />);
+    await act(async () => render(2));
+    expect(document.querySelector('.cc-gallery-annotation').textContent).toContain('第 2 / 4 处');
+    await act(async () => document.querySelector('.cc-gallery-annotation [aria-pressed="false"]').click());
+    expect(change).toHaveBeenLastCalledWith(3);
+    await act(async () => render(3));
+    await act(async () => document.querySelector('[aria-label="上一处批注"]').click());
+    expect(change).toHaveBeenLastCalledWith(1);
+    await act(async () => document.querySelector('[aria-label="下一处批注"]').click());
+    expect(change).toHaveBeenLastCalledWith(4);
+    await act(async () => render(4));
+    expect(document.querySelector('[aria-label="下一处批注"]').disabled).toBe(true);
+  });
+
   it('shows boundary controls, supports keyboard navigation, and restores the trigger focus', async () => {
     const trigger = document.createElement('button');
     trigger.type = 'button';

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 
 const dialogStack = [];
-const inertOwners = new WeakMap();
+const isolationOwners = { inert: new WeakMap(), 'aria-hidden': new WeakMap() };
 const FOCUSABLE = 'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
 
 function visible(element) {
@@ -31,30 +31,34 @@ export function restoreDialogFocus(opener, returnFocusRef) {
   target?.focus({ preventScroll: true });
 }
 
-function isolateBackground(dialog) {
+function isolateBackground(dialog, attribute) {
   const isolated = [];
+  const owners = isolationOwners[attribute];
   for (let branch = dialog; branch.parentElement; branch = branch.parentElement) {
     [...branch.parentElement.children].forEach((sibling) => {
       if (sibling === branch || !(sibling instanceof HTMLElement)
         || ['SCRIPT', 'STYLE', 'LINK'].includes(sibling.tagName)) return;
-      const record = inertOwners.get(sibling) || { count: 0, originallyInert: sibling.hasAttribute('inert') };
+      const record = owners.get(sibling) || { count: 0, original: sibling.getAttribute(attribute) };
       record.count += 1;
-      inertOwners.set(sibling, record);
-      sibling.setAttribute('inert', '');
+      owners.set(sibling, record);
+      sibling.setAttribute(attribute, attribute === 'inert' ? '' : 'true');
       isolated.push(sibling);
     });
     if (branch.parentElement === document.body) break;
   }
   return () => isolated.forEach((element) => {
-    const record = inertOwners.get(element);
+    const record = owners.get(element);
     if (!record || --record.count > 0) return;
-    if (!record.originallyInert) element.removeAttribute('inert');
-    inertOwners.delete(element);
+    if (record.original === null) element.removeAttribute(attribute);
+    else element.setAttribute(attribute, record.original);
+    owners.delete(element);
   });
 }
 
 // Shared behavior only: callers keep their existing dialog markup and visual styles.
-export default function useDialogBehavior(dialogRef, { onClose, initialFocusRef, initialFocus = 'control', returnFocusRef, open = true } = {}) {
+export default function useDialogBehavior(dialogRef, {
+  onClose, initialFocusRef, initialFocus = 'control', returnFocusRef, open = true, fullBackdrop = false,
+} = {}) {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
@@ -62,7 +66,6 @@ export default function useDialogBehavior(dialogRef, { onClose, initialFocusRef,
     const dialog = dialogRef.current;
     if (!open || !dialog) return undefined;
     const opener = document.activeElement;
-    const releaseBackground = isolateBackground(dialog);
     const token = {};
     dialogStack.push(token);
     const isTopmost = () => dialogStack.at(-1) === token;
@@ -73,6 +76,10 @@ export default function useDialogBehavior(dialogRef, { onClose, initialFocusRef,
       || (initialFocus === 'heading' ? dialog.querySelector('.cc-dialog-reading-focus') : null)
       || focusables()[0] || dialog).focus({ preventScroll: true });
     focusFirst();
+    // A full-screen pointer shield plus the focus trap below already isolate
+    // input. Hide siblings from AT after moving focus out of the opener, without
+    // forcing an inert style recalculation across a long conversation.
+    const releaseBackground = isolateBackground(dialog, fullBackdrop ? 'aria-hidden' : 'inert');
 
     const handleFocus = (event) => {
       if (isTopmost() && !containsFocus(dialog, event.target)) focusFirst();
@@ -107,5 +114,5 @@ export default function useDialogBehavior(dialogRef, { onClose, initialFocusRef,
       releaseBackground();
       restoreDialogFocus(opener, returnFocusRef);
     };
-  }, [dialogRef, initialFocusRef, initialFocus, returnFocusRef, open]);
+  }, [dialogRef, initialFocusRef, initialFocus, returnFocusRef, open, fullBackdrop]);
 }

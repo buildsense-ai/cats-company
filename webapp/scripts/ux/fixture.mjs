@@ -134,6 +134,10 @@ export function installFixture({site, tasks, delay, theme}) {
         workbench ??= {id:crypto.randomUUID().replaceAll('-', ''), revision:1, definition:JSON.parse(options.body).initial};
         return Response.json({app:workbench});
       case '/api/artifacts/apps':
+        // Fill the first row under the filter with gateway cards. Launches stay local.
+        if (q.has('agent')) return Response.json({apps:['教学成果展示','课程日历','教研笔记'].map((title, i) => ({
+          id:'demo-' + i, title, agent:agent.uid, can_manage:i === 0, url:'https://artifact.catsco.cc/demo-' + i + '/',
+        }))});
         return Response.json({apps:[{id:'demo-report', title:'教学成果展示', creator_uid:user.uid, url:report}]});
       case '/api/agents/501/artifacts':
       case '/api/agents/502/artifacts': return Response.json({artifacts:[]});

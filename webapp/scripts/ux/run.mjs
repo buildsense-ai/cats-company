@@ -120,6 +120,7 @@ function render() {
       ' px。连续切换后仍在第 ' + result.table.offset + ' px 的横向位置。草稿、阅读位置、菜单与列表展开均通过。');
   }
   if (report.journey) lines.push('- 同一会话内通过了[搜索跳转](screenshots/journey-1-search.png)、[展开邀请记录](screenshots/journey-3-history.png)、[查看规则](screenshots/journey-3-rules.png)、[工作台分类](screenshots/journey-4-files.png)、[文件正文预览](screenshots/journey-5-preview.png)和返回检查。');
+  if (report.journey?.appFilter) lines.push('- 在有应用卡片的列表上打开[筛选菜单](screenshots/journey-6-app-filter.png)，选择来源 Agent、切换“我可管理”并按 Esc 收起，已核对筛选结果。');
   if (report.workbench) {
     const {idle, emptyMs, hitMs} = report.workbench;
     lines.push(`- 520 条任务，工作台闲置期间共发出 ${idle} 次文件列表请求。列表加载后，搜索无结果耗时 ${emptyMs} ms，附件选择器找到[旧文件](screenshots/picker-hit.png)耗时 ${hitMs} ms。添加前已核对来源。`);

@@ -5,12 +5,22 @@ import useDialogBehavior from '../utils/use-dialog-behavior';
 
 export const TableReadingContext = React.createContext(null);
 
-function rememberTable(scroller, reading) {
+function tableKey(scroller, reading) {
   const row = scroller.closest('[data-search-message-id]');
   if (!reading || !row) return;
   const index = [...row.querySelectorAll('.oc-table-scroll')].indexOf(scroller);
-  const key = JSON.stringify([reading.key, row.dataset.searchMessageId, index]);
-  const { positions } = reading;
+  return JSON.stringify([reading.key, row.dataset.searchMessageId, index]);
+}
+
+function rememberTable(scroller, reading) {
+  const key = tableKey(scroller, reading);
+  if (!key) return;
+  const { positions, wideTables } = reading;
+  if (wideTables) {
+    wideTables.delete(key);
+    if (scroller.classList.contains('is-wide')) wideTables.add(key);
+    if (wideTables.size > 64) wideTables.delete(wideTables.values().next().value);
+  }
   scroller.scrollLeft = positions.get(key) ?? 0;
   const save = () => {
     positions.delete(key);
@@ -162,11 +172,20 @@ function TableControl({ scroller }) {
 // the table is stable, outside the scroll area and without adding text nodes.
 export default function ChatMarkdown({ className, html, revealing = false }) {
   const root = useRef(null);
+  const reading = React.useContext(TableReadingContext);
   const [tables, setTables] = useState(null);
   const settled = !revealing && html.includes('oc-table-frame') ? html : null;
   useLayoutEffect(() => {
-    setTables(settled ? [...root.current.querySelectorAll('.oc-table-frame > .oc-table-scroll')] : null);
-  }, [settled]);
+    const boxes = settled ? [...root.current.querySelectorAll('.oc-table-frame > .oc-table-scroll')] : null;
+    // Reserve the expand button before the timeline measures its scroll height.
+    // observeTable still checks the actual width on every mount and resize.
+    if (boxes && reading?.wideTables?.size) {
+      for (const box of boxes) {
+        if (reading.wideTables.has(tableKey(box, reading))) box.classList.add('is-wide');
+      }
+    }
+    setTables(boxes);
+  }, [settled, reading]);
   return <>
     <div className={className} ref={root} dangerouslySetInnerHTML={{ __html: html }} />
     {tables?.map((box, index) => createPortal(<TableControl scroller={box} />, box.parentElement, index))}

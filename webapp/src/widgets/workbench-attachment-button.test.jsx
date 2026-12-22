@@ -83,6 +83,20 @@ const mount = (key = 'new-task') => act(async () => {
     : <MessagesView user={{ uid: 1 }} topic={key} topicName="当前会话" isGroup={false} composerDraftStore={store} />);
 });
 
+it.each(['new-task', 'p2p_1_2'])('opens the existing local picker for non-transferable files in %s', async key => {
+  api.getTopicFiles.mockResolvedValue({ files: [files[3]] });
+  store.setInputDraft(key, '别丢这段话');
+  await mount(key);
+  await open();
+  expect(dialog().querySelector('.cc-workbench-add').textContent).toBe('从本地上传');
+  const picker = vi.spyOn(container.querySelector('.v3-attachment-menu input[type="file"]'), 'click');
+  await add();
+  expect(picker).toHaveBeenCalledTimes(1);
+  expect(dialog()).toBeNull();
+  expect(container.querySelector('textarea.v3-composer-input').value).toBe('别丢这段话');
+  expect(api.sendMessage).not.toHaveBeenCalled();
+});
+
 it.each(['new-task', 'p2p_1_2'])('adds verified files to %s without sending or replacing the existing draft', async key => {
   const payload = { name: '原图.png', file_key: 'old.png', url: '/uploads/images/old.png' };
   store.setInputDraft(key, '请校对');

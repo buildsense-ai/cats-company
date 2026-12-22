@@ -47,7 +47,7 @@ function fileRow(item) {
   };
 }
 
-function WorkbenchAttachmentDialog({ userId, draftKey, draftStore, attachments, onAdd, onClose, returnFocusRef }) {
+function WorkbenchAttachmentDialog({ userId, draftKey, draftStore, attachments, onAdd, onBrowse, onClose, returnFocusRef }) {
   const dialogRef = useRef(null);
   const searchRef = useRef(null);
   const titleId = useId();
@@ -118,6 +118,8 @@ function WorkbenchAttachmentDialog({ userId, draftKey, draftStore, attachments, 
   const pending = new Set(attachments.map(attachmentIdentity).filter(Boolean));
   const chosen = new Map(selected.map(row => [row.identity, row.item.id]));
   const more = Boolean(files.pending?.length);
+  const offerUpload = onBrowse && !selected.length && !files.loading && !checking
+    && results.length > 0 && results.every(row => !row.attachment);
   const scan = more && !error && !files.incomplete && words.length > 0 && results.length < limit;
   const [settledQuery, setSettledQuery] = useState('');
   useEffect(() => {
@@ -194,7 +196,7 @@ function WorkbenchAttachmentDialog({ userId, draftKey, draftStore, attachments, 
               <Icon size={19} aria-hidden="true" />
               <span><strong title={item.title}>{item.title}</strong>
                 <small>{[item.source, date].filter(Boolean).join(' · ')}</small>
-                {reason && <small>{reason}</small>}
+                {reason && <small>{offerUpload ? '此文件无法转发' : reason}</small>}
               </span>
             </label>;
           })}
@@ -217,8 +219,16 @@ function WorkbenchAttachmentDialog({ userId, draftKey, draftStore, attachments, 
         {error && <p role="alert">{error}</p>}
         <footer>
           <button type="button" onClick={onClose}>取消</button>
-          <button type="button" className="cc-workbench-add" disabled={checking || !selected.length}
-            onClick={confirm}>{checking ? '正在核对…' : selected.length ? `添加（${selected.length}）` : '添加'}</button>
+          {offerUpload ? (
+            <button type="button" className="cc-workbench-add" onClick={() => {
+              if (!sessionValid()) return sessionExpired();
+              onClose();
+              onBrowse();
+            }}>从本地上传</button>
+          ) : (
+            <button type="button" className="cc-workbench-add" disabled={checking || !selected.length}
+              onClick={confirm}>{checking ? '正在核对…' : selected.length ? `添加（${selected.length}）` : '添加'}</button>
+          )}
         </footer>
       </section>
     </div>, document.body,
