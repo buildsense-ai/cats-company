@@ -1,0 +1,10 @@
+{
+  "base": "a7f9deb2",
+  "cond-A": "afafaf0559c5703e8899c95ae923f6712bfda730",
+  "cond-B": "aa45f08733832c79ecde9fabf3a2c13730d54a41",
+  "cond-C": "fef1a50f62224cc469dd1ad562064e6c69162031",
+  "task": "T1",
+  "replicates_per_condition": 3,
+  "subject_model": "magpie/devin/swe-2-1",
+  "judge_model": "magpie/catsco/deepseek-flash"
+}
