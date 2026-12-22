@@ -61,7 +61,7 @@ func (a *Adapter) GetModelCreditEligibility(ctx context.Context, uid int64) (boo
 		  e.expires_at DESC NULLS LAST,
 		  e.starts_at DESC,
 		e.id DESC
-		LIMIT 1`, uid, store.UserReferralPlanSlug, store.ModelCreditTaskPlanTierMin).Scan(&tier, &allowance)
+		LIMIT 1`, uid, store.UserReferralLegacyPlanSlug, store.ModelCreditTaskPlanTierMin).Scan(&tier, &allowance)
 	if err == sql.ErrNoRows {
 		// 没有生效中的订阅：先看账本里有没有「花钱买来的」点数（独立充值）。
 		// 充值是永久可花的余额，不是月额度，所以它能在没有任何套餐的情况下

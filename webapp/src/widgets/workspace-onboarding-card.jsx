@@ -187,14 +187,14 @@ export default function WorkspaceOnboardingCard({
     return () => controller.abort();
   }, [verifyTrial, referred, initiallyVisible, visible, userId, attempt]);
   const showOffers = !inviteRedeemed && !trial.active && !trial.loading && !trial.error;
-  const title = inviteRedeemed ? '套餐邀请码已兑换' : trial.active ? '好友邀请试用已生效' : '开始使用你的助手';
+  const title = inviteRedeemed ? '套餐邀请码已兑换' : trial.active ? '好友邀请入门版已生效' : '开始使用你的助手';
   const description = inviteRedeemed ? '套餐权益已加入当前账号。接下来看看怎么使用你的助手。'
-    : trial.loading ? '正在核对试用权益…'
-    : trial.error ? '暂时无法确认试用权益。可以重新查询，或先了解工作台。'
-    : trial.active ? 'DeepSeek Flash 试用至 ' + trial.date + '。'
+    : trial.loading ? '正在核对邀请奖励…'
+    : trial.error ? '暂时无法确认邀请奖励。可以重新查询，或先了解工作台。'
+    : trial.active ? '入门版套餐至 ' + trial.date + '。'
       + (Number.isFinite(trial.points) ? '当前可用 ' + trial.points.toLocaleString('zh-CN') + ' 积分。' : '')
       + (hasOwnAssistant ? '' : '云端助手正在准备中，可以先了解工作台。')
-    : trial.expired ? '好友邀请试用已到期，可兑换或选购套餐。' : '兑换或选购套餐，开始使用你的云端助手。';
+    : trial.expired ? '好友邀请入门版套餐已到期，可兑换或选购套餐。' : '兑换或选购套餐，开始使用你的云端助手。';
 
   useEffect(() => {
     setVisible(initiallyVisible);

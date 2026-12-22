@@ -32,15 +32,16 @@ CREATE TABLE IF NOT EXISTS user_referral_codes (
 );
 `
 
-const userReferralTrialDuration = 72 * time.Hour
-const userReferralTrialUnits = store.UserReferralTrialCredits * store.ModelCreditUnitsPerCredit
-
-// The V0 entitlement survives deletion of the original inviter and the end of the trial.
-// A fulfilled V1–V3 cash purchase restores sharing, including for existing unused codes.
+// The V0 trial entitlement and the V1 starter reward both come from a friend
+// referral. Either one blocks the invitee from sharing codes until they make
+// their first fulfilled V1-V3 cash purchase. The V0 slug stays in the check
+// for accounts that redeemed a code before the reward moved to V1.
 const userReferralInviterEligible = `u.state = 0 AND u.account_type = 'human' AND (
 	NOT EXISTS (
 		SELECT 1 FROM commercial_entitlements e JOIN commercial_plans p ON p.id = e.plan_id
-		WHERE e.uid = u.id AND p.slug = $2
+		WHERE e.uid = u.id AND (
+			p.slug = $2 OR (e.source = 'invite' AND e.source_ref = 'user-referral:' || u.id::text)
+		)
 	) OR EXISTS (
 		SELECT 1 FROM commercial_orders o JOIN commercial_plans p ON p.id = o.plan_id
 		WHERE o.uid = u.id AND o.channel = 'alipay_page' AND o.kind = 'plan' AND o.amount_fen > 0
@@ -58,7 +59,7 @@ func (a *Adapter) GetUserReferrals(uid int64) (*store.UserReferralStatus, error)
 	FROM owner
 	LEFT JOIN user_referral_codes incoming ON incoming.invitee_uid = owner.id
 	LEFT JOIN user_referral_codes outgoing ON owner.can_invite AND outgoing.inviter_uid = owner.id
-	ORDER BY outgoing.slot`, uid, store.UserReferralPlanSlug)
+	ORDER BY outgoing.slot`, uid, store.UserReferralLegacyPlanSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +105,7 @@ func (a *Adapter) CreateUserReferralCode(uid int64) error {
 	defer tx.Rollback()
 	var owner int64
 	err = tx.QueryRow(`SELECT u.id FROM users u WHERE u.id = $1 AND `+userReferralInviterEligible+`
-		FOR UPDATE OF u`, uid, store.UserReferralPlanSlug).Scan(&owner)
+		FOR UPDATE OF u`, uid, store.UserReferralLegacyPlanSlug).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.ErrUserReferralUnavailable
 	}
@@ -129,7 +130,7 @@ func (a *Adapter) UserReferralCodeExists(code string) (bool, error) {
 	err := a.db.QueryRow(`SELECT EXISTS (
 		SELECT 1 FROM user_referral_codes c JOIN users u ON u.id = c.inviter_uid
 		WHERE c.code = $1 AND c.redeemed_at IS NULL AND `+userReferralInviterEligible+`
-	)`, code, store.UserReferralPlanSlug).Scan(&available)
+	)`, code, store.UserReferralLegacyPlanSlug).Scan(&available)
 	return available, err
 }
 
@@ -144,10 +145,14 @@ func (a *Adapter) CreateUserWithReferral(user *types.User, code string) (int64, 
 	err = tx.QueryRow(`SELECT CURRENT_TIMESTAMP
 		FROM user_referral_codes c JOIN users u ON u.id = c.inviter_uid
 		WHERE c.code = $1 AND c.redeemed_at IS NULL AND `+userReferralInviterEligible+`
-		FOR UPDATE OF c`, code, store.UserReferralPlanSlug).Scan(&startsAt)
+		FOR UPDATE OF c`, code, store.UserReferralLegacyPlanSlug).Scan(&startsAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, store.ErrUserReferralUnavailable
 	}
+	if err != nil {
+		return 0, err
+	}
+	rewardPlan, err := loadUserReferralRewardPlan(tx)
 	if err != nil {
 		return 0, err
 	}
@@ -155,49 +160,96 @@ func (a *Adapter) CreateUserWithReferral(user *types.User, code string) (int64, 
 	if err != nil {
 		return 0, err
 	}
-	expiresAt := startsAt.Add(userReferralTrialDuration)
+	// A credit subscription runs for one anchored natural month. The reward
+	// follows the same boundary as a paid V1 purchase, so its renewal stacks
+	// after the reward window instead of starting a second overlapping period.
+	expiresAt := store.ModelCreditMonthlyBoundary(startsAt, 1)
 	if _, err := tx.Exec(`UPDATE user_referral_codes SET invitee_uid = $2, redeemed_at = $3, trial_expires_at = $4 WHERE code = $1`, code, uid, startsAt, expiresAt); err != nil {
-		return 0, err
-	}
-	planID, err := ensureUserReferralTrialPlan(tx)
-	if err != nil {
 		return 0, err
 	}
 	ref := "user-referral:" + fmt.Sprint(uid)
 	var entitlementID int64
 	if err := tx.QueryRow(`INSERT INTO commercial_entitlements(uid, plan_id, source, source_ref, state, starts_at, expires_at, invite_monthly_units)
-		VALUES ($1, $2, 'invite', $3, 'active', $4, $5, $6) RETURNING id`, uid, planID, ref, startsAt, expiresAt, userReferralTrialUnits).Scan(&entitlementID); err != nil {
+		VALUES ($1, $2, 'invite', $3, 'active', $4, $5, $6) RETURNING id`, uid, rewardPlan.id, ref, startsAt, expiresAt, rewardPlan.creditUnits).Scan(&entitlementID); err != nil {
 		return 0, err
 	}
 	if _, _, err := reconcileModelCreditMonthlyPeriod(ctx, tx, uid, startsAt); err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(`INSERT INTO cloud_worker_credits(uid, entitlement_id, source_ref, expires_at,
-		deployment_profile, billing_mode, retention_days, runtime_plan, expiry_mode)
-		VALUES ($1, $2, $3, $4, $5, $6, 3, $7, $8)`, uid, entitlementID, ref, expiresAt,
-		types.CloudWorkerPackedShared, types.CloudWorkerMonthly, types.CloudWorkerRuntimeLight, types.CloudWorkerExpiryFollowPlan); err != nil {
-		return 0, err
+	if rewardPlan.includesWorker {
+		expiryMode := ""
+		if rewardPlan.workerProfile == types.CloudWorkerPackedShared {
+			expiryMode = types.CloudWorkerExpiryFollowPlan
+		}
+		if _, err := tx.Exec(`INSERT INTO cloud_worker_credits(uid, entitlement_id, source_ref, expires_at,
+			deployment_profile, billing_mode, retention_days, runtime_plan, expiry_mode, retain_data)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE)`, uid, entitlementID, ref, expiresAt,
+			rewardPlan.workerProfile, rewardPlan.workerBilling, rewardPlan.workerRetentionDays,
+			rewardPlan.workerRuntimePlan, types.CloudWorkerExpiryModeOrDefault(expiryMode)); err != nil {
+			return 0, err
+		}
 	}
 	return uid, tx.Commit()
 }
 
-func ensureUserReferralTrialPlan(tx *sql.Tx) (int64, error) {
-	var id int64
-	err := tx.QueryRow(`SELECT id FROM commercial_plans WHERE slug = $1 AND state = 0 AND archived_at IS NULL
-		AND price_fen = 0 AND sale_state = 'hidden' AND plan_tier = 0 AND duration_days = 3`, store.UserReferralPlanSlug).Scan(&id)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return id, err
+type userReferralRewardPlan struct {
+	id                  int64
+	durationDays        int
+	creditUnits         int64
+	includesWorker      bool
+	workerProfile       string
+	workerBilling       string
+	workerRuntimePlan   string
+	workerRetentionDays int
+}
+
+// loadUserReferralRewardPlan resolves the public V1 starter package at reward
+// time. The entitlement snapshots its credit units, just like a paid order or
+// commercial invite, so later catalog edits cannot rewrite a friend's reward.
+func loadUserReferralRewardPlan(tx *sql.Tx) (*userReferralRewardPlan, error) {
+	plan := &userReferralRewardPlan{}
+	var rawBilling, rawProfile, rawRuntime string
+	var configuredRetention int
+	err := tx.QueryRow(`
+		SELECT id, duration_days, model_credit_units, cloud_worker_included,
+		       COALESCE(cloud_worker_billing_mode, ''),
+		       COALESCE(cloud_worker_deployment_profile, ''),
+		       cloud_worker_retention_days,
+		       COALESCE(cloud_worker_runtime_plan, '')
+		FROM commercial_plans
+		WHERE slug = $1 AND state = 0 AND archived_at IS NULL
+		  AND sale_state = 'public' AND plan_tier = 1
+		  AND duration_days = $2 AND model_credit_units > 0`,
+		store.UserReferralPlanSlug, commercialCreditSubscriptionDurationDays).Scan(
+		&plan.id, &plan.durationDays, &plan.creditUnits, &plan.includesWorker,
+		&rawBilling, &rawProfile, &configuredRetention, &rawRuntime,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("user referral reward plan %s is unavailable", store.UserReferralPlanSlug)
 	}
-	// Install the internal catalog row when the first invitation is redeemed.
-	if _, err := tx.Exec(`INSERT INTO commercial_plans(slug, name, duration_days, sale_state, plan_tier, model_credit_units,
-		cloud_worker_included, cloud_worker_deployment_profile, cloud_worker_runtime_plan)
-		VALUES ($1, 'V0 · 邀请', 3, 'hidden', 0, $2, TRUE, $3, $4) ON CONFLICT (slug) DO NOTHING`,
-		store.UserReferralPlanSlug, userReferralTrialUnits, types.CloudWorkerPackedShared, types.CloudWorkerRuntimeLight); err != nil {
-		return 0, err
+	if err != nil {
+		return nil, fmt.Errorf("load user referral reward plan: %w", err)
 	}
-	err = tx.QueryRow(`SELECT id FROM commercial_plans WHERE slug = $1 AND state = 0 AND archived_at IS NULL
-		AND price_fen = 0 AND sale_state = 'hidden' AND plan_tier = 0 AND duration_days = 3`, store.UserReferralPlanSlug).Scan(&id)
-	return id, err
+	if !plan.includesWorker {
+		return plan, nil
+	}
+	billing, valid := types.NormalizeCloudWorkerBilling(rawBilling)
+	if !valid {
+		return nil, fmt.Errorf("invalid user referral worker billing mode")
+	}
+	profile, valid := types.NormalizeCloudWorkerProfile(rawProfile)
+	if !valid {
+		return nil, fmt.Errorf("invalid user referral worker deployment profile")
+	}
+	runtimePlan, valid := types.NormalizeCloudWorkerRuntimePlan(rawRuntime)
+	if !valid {
+		return nil, fmt.Errorf("invalid user referral worker runtime plan")
+	}
+	plan.workerBilling = types.CloudWorkerBillingForProfile(profile, billing)
+	plan.workerProfile = profile
+	plan.workerRuntimePlan = runtimePlan
+	plan.workerRetentionDays = types.CloudWorkerRetentionDays(configuredRetention, plan.durationDays)
+	return plan, nil
 }
 
 func rewardUserReferral(tx *sql.Tx, order *types.CommercialOrder, tier int, now time.Time) error {

@@ -226,7 +226,7 @@ export default function UserReferralsPanel({ shareFirst = false } = {}) {
         <div className="oc-referrals-overview">
           <div className="oc-referrals-benefit">
             <h4>{t('referrals_guest_benefit')}</h4>
-            <p className="oc-referrals-benefit-value"><strong className="oc-referrals-credit-accent">400</strong> {t('referrals_credit_unit')}</p>
+            <p className="oc-referrals-benefit-value"><strong className="oc-referrals-credit-accent">4,000</strong> {t('referrals_credit_unit')}</p>
             <p className="oc-settings-secondary">{t('referrals_guest_trial')}</p>
           </div>
           <div className="oc-referrals-benefit">

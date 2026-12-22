@@ -805,8 +805,14 @@ func (a *Adapter) FulfillCommercialOrder(orderNo string, confirmation *types.Com
 		}
 		retainData := order.PlanModelCreditUnits > 0
 		if profile == types.CloudWorkerPackedShared {
-			if err := promoteUserReferralCloudWorker(tx, order.UID, entitlementID, order.OrderNo, expiresAt, retention, runtimePlan, retainData); err != nil {
+			legacyReferral, err := hasLegacyUserReferralCloudWorkerCredit(tx, order.UID)
+			if err != nil {
 				return nil, false, err
+			}
+			if legacyReferral {
+				if err := promoteUserReferralCloudWorker(tx, order.UID, entitlementID, order.OrderNo, expiresAt, retention, runtimePlan, retainData); err != nil {
+					return nil, false, err
+				}
 			}
 		}
 		// A renewal must not mint a second provisioning credit while the buyer

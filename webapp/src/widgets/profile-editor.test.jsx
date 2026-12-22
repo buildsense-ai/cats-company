@@ -91,6 +91,8 @@ describe('ProfileEditor settings', () => {
     api.getUserReferrals.mockResolvedValueOnce(response(['old'])).mockResolvedValueOnce(response(['old', 'new']));
     api.createUserReferralCode.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
     await act(async () => root.render(<UserReferralsPanel shareFirst />));
+    expect(container.textContent).toContain('4,000 积分');
+    expect(container.textContent).toContain('通过邀请链接注册，获 1 个月入门版套餐。');
     await act(async () => container.querySelector('.oc-referrals-link-refresh').click());
     expect(container.querySelector('.oc-referrals-share-row .oc-btn').disabled).toBe(true);
     expect(container.querySelector('#referrals-current-link').value).toBe('');
@@ -312,7 +314,7 @@ describe('ProfileEditor settings', () => {
     }
   });
 
-  it('keeps the mobile trial invite pane read-only before and after saving the profile', async () => {
+  it('keeps the mobile invite reward pane read-only before and after saving the profile', async () => {
     const trial = { expires_at: '2099-09-20T08:30:00Z', onboarding_eligible: true };
     api.getUserReferrals.mockResolvedValue({ can_invite: false, limit: 0, codes: [], trial });
     api.updateMe.mockResolvedValueOnce({ uid: 7, display_name: 'Bruce' });
@@ -322,6 +324,8 @@ describe('ProfileEditor settings', () => {
     await act(async () => findButton('邀请好友', home).click());
     expect(dialog.dataset.mobilePane).toBe('referrals');
     expect(container.querySelector('.oc-profile-mobile-page-header strong').textContent).toBe('邀请好友');
+    expect(container.textContent).toContain('入门版奖励');
+    expect(container.textContent).toContain('入门版套餐到期时间为');
     expect(container.textContent).toContain('购买 V1、V2 或 V3 套餐后可邀请好友。');
     expect(findButton('生成邀请码')).toBeUndefined();
     expect(findButton('领取 400 积分')).toBeUndefined();
