@@ -116,7 +116,7 @@ func modelCreditTaskPlanTier(ctx context.Context, tx *sql.Tx, uid int64, now tim
 		  e.expires_at DESC NULLS LAST,
 		  e.starts_at DESC,
 		  e.id DESC
-		LIMIT 1`, uid, now.UTC(), store.UserReferralPlanSlug, store.ModelCreditTaskPlanTierMin).Scan(&tier)
+		LIMIT 1`, uid, now.UTC(), store.UserReferralLegacyPlanSlug, store.ModelCreditTaskPlanTierMin).Scan(&tier)
 	if errors.Is(err, sql.ErrNoRows) {
 		// 没有生效订阅但有独立充值：paid 点数按 Relay 梯度默认的第 1 档计价。
 		// 只有真的花钱买过（paid > 0）才给档位，legacy 用户仍然拿不到可信快照

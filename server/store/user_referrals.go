@@ -8,9 +8,14 @@ import (
 )
 
 const (
-	UserReferralLimit        = 5
-	UserReferralPlanSlug     = "catsco-v0-referral"
-	UserReferralTrialCredits = 400
+	UserReferralLimit = 5
+	// UserReferralPlanSlug is the public V1 starter package granted to an
+	// invited friend for one natural month.
+	UserReferralPlanSlug = "catsco-credit-v1-monthly"
+	// UserReferralLegacyPlanSlug is the retired 3-day V0 trial. Keep it for
+	// existing rows and for accounts that must still finish a paid purchase
+	// before they can share referral codes.
+	UserReferralLegacyPlanSlug = "catsco-v0-referral"
 )
 
 var (

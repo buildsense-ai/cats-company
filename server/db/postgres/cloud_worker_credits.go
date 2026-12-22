@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
 )
 
@@ -830,6 +831,26 @@ func grantCloudWorkerCredit(tx *sql.Tx, uid int64, sourceRef string, expiresAt t
 		return fmt.Errorf("grant cloud worker credit: %w", err)
 	}
 	return nil
+}
+
+// hasLegacyUserReferralCloudWorkerCredit reports whether uid still owns the
+// retired V0 referral credit that needs to be promoted into a paid order. A V1
+// starter reward is already a normal package term, so a paid renewal stacks
+// after it and leaves the referral credit in place.
+func hasLegacyUserReferralCloudWorkerCredit(tx *sql.Tx, uid int64) (bool, error) {
+	ref := fmt.Sprintf("user-referral:%d", uid)
+	var legacy bool
+	err := tx.QueryRow(`SELECT EXISTS (
+		SELECT 1 FROM cloud_worker_credits c
+		LEFT JOIN commercial_entitlements e ON e.id = c.entitlement_id
+		LEFT JOIN commercial_plans p ON p.id = e.plan_id
+		WHERE c.uid = $1 AND c.source_ref = $2
+		  AND (c.entitlement_id IS NULL OR p.slug = $3)
+	)`, uid, ref, store.UserReferralLegacyPlanSlug).Scan(&legacy)
+	if err != nil {
+		return false, fmt.Errorf("check legacy user referral cloud worker credit: %w", err)
+	}
+	return legacy, nil
 }
 
 // promoteUserReferralCloudWorker transfers a V0 credential to the paid order.

@@ -72,7 +72,8 @@ describe('WorkspaceOnboardingCard', () => {
     await mount({ onDismiss });
     expect(buttonWithText('兑换套餐邀请码')).toBeUndefined();
     await act(async () => buttonWithText('重新查询').click());
-    expect(document.body.textContent).toContain('好友邀请试用已生效');
+    expect(document.body.textContent).toContain('好友邀请入门版已生效');
+    expect(document.body.textContent).toContain('入门版套餐至');
     expect(document.body.textContent).toContain('321 积分');
     expect(buttonWithText('查看套餐')).toBeUndefined();
     await act(async () => buttonWithText('开始功能引导').click());

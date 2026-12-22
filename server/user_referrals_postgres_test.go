@@ -52,6 +52,16 @@ func TestUserReferralHTTPAgainstPostgres(t *testing.T) {
 	if err := db.CreateSchema(); err != nil {
 		t.Fatal(err)
 	}
+	const rewardUnits = 4_000 * store.ModelCreditUnitsPerCredit
+	if _, err := db.CreateCommercialPlan(&types.CommercialPlan{
+		Slug: store.UserReferralPlanSlug, Name: "入门版", PriceFen: 3900, Currency: "CNY",
+		SaleState: "public", DurationDays: 30, PlanTier: 1, ModelCreditUnits: rewardUnits,
+		CloudWorkerIncluded: true, CloudWorkerBillingMode: types.CloudWorkerMonthly,
+		CloudWorkerDeploymentProfile: types.CloudWorkerPackedShared,
+		CloudWorkerRuntimePlan:       types.CloudWorkerRuntimeLight, CloudWorkerRetentionDays: 7,
+	}); err != nil {
+		t.Fatalf("seed V1 referral reward plan: %v", err)
+	}
 
 	owner := &types.User{Username: "referral-owner", AccountType: types.AccountHuman, PassHash: []byte("test")}
 	ownerID, err := db.CreateUser(owner)
@@ -122,7 +132,7 @@ func TestUserReferralHTTPAgainstPostgres(t *testing.T) {
 	} {
 		allowed, err := modelConfig.catalogModelAllowed(context.Background(), invitee.ID, model.id)
 		if err != nil || allowed != model.allowed {
-			t.Fatalf("V0 model %s: allowed=%v want=%v err=%v", model.id, allowed, model.allowed, err)
+			t.Fatalf("V1 model %s: allowed=%v want=%v err=%v", model.id, allowed, model.allowed, err)
 		}
 	}
 	select {
@@ -150,11 +160,11 @@ func TestUserReferralHTTPAgainstPostgres(t *testing.T) {
 	status := call(http.MethodGet, path, inviteeToken, http.StatusOK)
 	if status.CanInvite || status.Limit != 0 || len(status.Codes) != 0 ||
 		status.Trial == nil || status.Trial.OnboardingClaimed || status.Trial.OnboardingEligible {
-		t.Fatalf("unexpected trial after profile save: %+v", status)
+		t.Fatalf("unexpected reward after profile save: %+v", status)
 	}
 	account, err := db.GetModelCreditAccount(context.Background(), invitee.ID)
-	if err != nil || account == nil || account.MonthlyUnits != 400*store.ModelCreditUnitsPerCredit || account.GiftUnits != 0 {
-		t.Fatalf("expected only the initial 400 trial credits: account=%+v err=%v", account, err)
+	if err != nil || account == nil || account.MonthlyUnits != rewardUnits || account.GiftUnits != 0 {
+		t.Fatalf("expected the V1 starter reward credits: account=%+v err=%v", account, err)
 	}
 	invites = call(http.MethodGet, path, ownerToken, http.StatusOK)
 	if len(invites.Codes) != 1 || !invites.Codes[0].Redeemed || invites.Codes[0].RewardCredits != 0 {

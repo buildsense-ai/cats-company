@@ -225,8 +225,8 @@ describe('AuthGateway login', () => {
     expect(referralInput().value).toBe(search ? 'FRIEND+123' : '');
     const benefits = container.querySelector('#registration-referral-benefits');
     expect(benefits.textContent).toBe(search
-      ? '好友邀请你试用 CatsCo，享 3 天 DeepSeek Flash 和 400 积分。'
-      : '使用好友邀请码注册，可获得 3 天 DeepSeek Flash 试用，含 400 试用积分。');
+      ? '好友邀请你体验 CatsCo，注册可获得 1 个月入门版套餐，含 4,000 积分。'
+      : '使用好友邀请码注册，可获得 1 个月入门版套餐，含 4,000 积分。续费和到期按正常套餐规则处理。');
     expect(Boolean(benefits.compareDocumentPosition(referralInput()) & Node.DOCUMENT_POSITION_FOLLOWING))
       .toBe(Boolean(search));
     expect(container.textContent).not.toContain('再领取 400 积分');
