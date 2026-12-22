@@ -6,7 +6,7 @@ import { getAuthRevision, getToken, tokenMatchesAccount } from '../auth-session'
 import { attachmentFromContentBlock, attachmentIdentity } from '../chat-attachment-drag';
 import { readComposerDraftRevision } from '../utils/composer-draft-storage';
 import useDialogBehavior from '../utils/use-dialog-behavior';
-import { loadWorkbenchFiles } from '../views/personal-home-content';
+import { invalidateWorkbenchFiles, loadWorkbenchFiles } from '../views/personal-home-content';
 import './workbench-attachment-button.css';
 
 const pageSize = 32;
@@ -87,13 +87,16 @@ function WorkbenchAttachmentDialog({ userId, draftKey, draftStore, attachments, 
       setFiles(result);
     };
     try {
-      const result = await loadWorkbenchFiles(options, {
+      const result = await loadWorkbenchFiles({ ...options, userId }, {
         previous: action ? files : undefined, action,
         onFiles: partial => publish({ ...partial, loading: true }),
       });
       publish(result);
-    } catch {
-      publish({ items: [], incomplete: true });
+    } catch (failure) {
+      if (options.signal.aborted) return;
+      const denied = [401, 403, 404].includes(failure?.status);
+      if (denied) setSelected([]);
+      publish({ ...(denied ? { items: [] } : files), loading: false, incomplete: true });
     }
   }
 
@@ -115,12 +118,15 @@ function WorkbenchAttachmentDialog({ userId, draftKey, draftStore, attachments, 
   const pending = new Set(attachments.map(attachmentIdentity).filter(Boolean));
   const chosen = new Map(selected.map(row => [row.identity, row.item.id]));
   const more = Boolean(files.pending?.length);
-  const scan = more && !error && (words.length > 0 || !rows.length);
+  const scan = more && !error && !files.incomplete && words.length > 0 && results.length < limit;
+  const [settledQuery, setSettledQuery] = useState('');
   useEffect(() => {
-    if (!scan || files.loading || checking) return;
-    const timer = window.setTimeout(() => load('more'), query ? 250 : 0);
+    const timer = window.setTimeout(() => setSettledQuery(query), 180);
     return () => window.clearTimeout(timer);
-  }, [files, scan, query, checking]);
+  }, [query]);
+  useEffect(() => {
+    if (scan && !files.loading && !checking && settledQuery === query) void load('more');
+  }, [files, scan, settledQuery, query, checking]);
 
   function toggle(row) {
     setError('');
@@ -144,6 +150,7 @@ function WorkbenchAttachmentDialog({ userId, draftKey, draftStore, attachments, 
         return !fresh || fresh.unavailable || fresh.identity !== row.identity || fresh.item.title !== row.item.title;
       });
       if (changed || verified.incomplete) {
+        invalidateWorkbenchFiles();
         setError(changed ? `无法确认「${changed.item.title}」的访问权限或文件已变更，请重试或取消勾选。`
           : '暂时无法核对文件权限，请重试。');
         return;
@@ -193,8 +200,8 @@ function WorkbenchAttachmentDialog({ userId, draftKey, draftStore, attachments, 
           })}
           {results.length > limit && <button type="button" onClick={() => setLimit(limit + pageSize)}>显示更多</button>}
           {files.loading || scan ? <p role="status">正在读取工作台文件…</p>
-            : !results.length && !files.incomplete && <p role="status">{words.length ? '没有匹配的文件' : '工作台里还没有文件或图片'}</p>}
-          {!files.loading && !scan && more && results.length <= limit &&
+            : !results.length && !more && !files.incomplete && <p role="status">{words.length ? '没有匹配的文件' : '工作台里还没有文件或图片'}</p>}
+          {!files.loading && !files.incomplete && !scan && more && results.length <= limit &&
             <button type="button" disabled={checking} onClick={() => load('more')}>加载更多</button>}
           {!files.loading && files.incomplete && !error && <p role="alert">
             {rows.length ? '部分会话的文件加载失败。' : '工作台文件加载失败。'}

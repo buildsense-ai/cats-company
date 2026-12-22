@@ -900,6 +900,15 @@ html:root .oc-modal-overlay.oc-referrals-backdrop {
   min-block-size: 20px;
 }
 
+.oc-profile-draft-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--cc-text-secondary, inherit);
+}
+
 .oc-referrals-details {
   border-top: 1px solid var(--cc-border);
   padding-top: 4px;
@@ -991,8 +1000,19 @@ html:root .oc-modal-overlay.oc-referrals-backdrop {
     padding: 12px;
   }
 
+  .oc-referrals-benefit-value {
+    font-size: 13px;
+  }
+
   .oc-referrals-benefit-value strong {
-    font-size: 30px;
+    font-size: clamp(24px, 7.1vw, 30px);
+  }
+}
+
+@media (max-width: 360px) {
+  .oc-referrals-benefit-value strong {
+    display: block;
+    margin-block-end: 4px;
   }
 }
 

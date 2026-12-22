@@ -259,8 +259,8 @@ export default function PersonalHome({
     || (hasApps && (category.id === 'recent' || (category.id === 'favorites' && appFavorites.size > 0)));
   const hasMoreFiles = readFiles && Boolean(files.pending?.length)
     && (!needsFavorites || files.items.filter(item => favoriteSet.has(item.id)).length < favoriteSet.size);
-  const scanFiles = hasMoreFiles && (searching || Boolean(gallery) || category.id === 'favorites'
-    || Boolean(resultReturnRef.current) || resultItems.length < maxVisible);
+  const scanFiles = hasMoreFiles && !files.incomplete && ((searching && resultItems.length < maxVisible)
+    || category.id === 'favorites' || (Boolean(resultReturnRef.current) && !results.some(item => item.id === resultReturnRef.current.id)));
   const loading = loadingFavorites || (readFiles && files.loading) || (readApps && apps.loading) || scanFiles;
   useEffect(() => {
     if (scanFiles && !files.loading && !apps.loading) more();
@@ -286,7 +286,7 @@ export default function PersonalHome({
   useEffect(() => {
     const root = homeRef.current;
     const marker = moreResultsRef.current;
-    if (!root || !marker || (nextVisible <= maxVisible && (!hasMoreFiles || loading))) return;
+    if (!root || !marker || (nextVisible <= maxVisible && (!hasMoreFiles || incomplete || loading || resultItems.length < maxVisible))) return;
     const append = () => {
       if (nextVisible > maxVisible) setMaxVisible(current => Math.max(current, nextVisible));
       else if (!loading && hasMoreFiles) more();
@@ -314,7 +314,7 @@ export default function PersonalHome({
       active = false;
       observer.disconnect();
     };
-  }, [category.id, exportPreview, filePreview, launch, maxVisible, nextVisible, query, hasMoreFiles, loading, files.pending]);
+  }, [category.id, exportPreview, filePreview, launch, maxVisible, nextVisible, query, hasMoreFiles, incomplete, loading, files.pending]);
 
   useEffect(() => {
     if (!selecting || savingFavorites) return;
@@ -677,7 +677,60 @@ export default function PersonalHome({
       offset: row ? row.getBoundingClientRect().top - root.getBoundingClientRect().top : null };
   }
 
-  function openFile(item, file) {
+  // Keep the entry free of filenames, URLs and access tokens. Forward can
+  // reopen only a result still present in this account's live list.
+  const previewEntry = useRef(null);
+  const previewRestore = useRef(null);
+  previewRestore.current = id => {
+    const item = results.find(row => row.id === id);
+    if (!item || !homeURL(item.url || item.thumbnail)) return;
+    if (item.section === 'image') setGallery(id);
+    else if (item.section === 'file') openFile(item, fileFromItem(item), false);
+  };
+  useEffect(() => {
+    const restore = event => {
+      const entry = previewEntry.current;
+      if (!entry) return;
+      if (event.state?.ccView?.view === 'personal-home' && event.state.ccView.uid === user.uid
+        && event.state.ccView.preview === entry.key) {
+        previewRestore.current(entry.id);
+      } else {
+        setFilePreview(null);
+        setGallery(null);
+      }
+    };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, [user.uid]);
+
+  function rememberPreview(item) {
+    const state = window.history.state;
+    if (state?.ccView?.view !== 'personal-home' || state.ccView.uid !== user.uid) return;
+    const key = window.crypto.randomUUID?.() || String(performance.now());
+    try {
+      const next = { ...state, ccView: { ...state.ccView, preview: key } };
+      if (state.ccView.preview) window.history.replaceState(next, '');
+      else window.history.pushState(next, '');
+      previewEntry.current = { id: item.id, key };
+    } catch { /* Embedded viewers may disable history. Local close still works. */ }
+  }
+  function closePreview() {
+    setFilePreview(null);
+    setGallery(null);
+    if (previewEntry.current && window.history.state?.ccView?.preview === previewEntry.current.key) {
+      window.history.back();
+    }
+  }
+
+  function fileFromItem(item) {
+    return {
+      name: item.title, url: homeURL(item.url), mime_type: item.mimeType, size: item.size, file_key: item.fileKey,
+      topic_id: item.topic?.topicId, source_message_id: item.messageId, source_attachment_index: item.attachmentIndex,
+    };
+  }
+
+  function openFile(item, file, push = true) {
+    if (push) rememberPreview(item);
     window.clearTimeout(versionIntentTimer.current);
     fileReturnRef.current = captureResultPosition(item.id);
     const needsVersion = isOfficeVersionFile(file) && officeVersionSource(file);
@@ -694,6 +747,7 @@ export default function PersonalHome({
   }
 
   function openGallery(item, trigger) {
+    rememberPreview(item);
     imageTriggerRef.current = trigger;
     setGallery(item.id);
   }
@@ -714,10 +768,7 @@ export default function PersonalHome({
     const checked = selecting && selected.includes(item.id);
     const link = homeURL(item.url);
     const thumbnail = item.thumbnail || (item.section === 'image' ? link : '');
-    const file = item.section === 'file' && link ? {
-      name: item.title, url: link, mime_type: item.mimeType, size: item.size, file_key: item.fileKey,
-      topic_id: item.topic?.topicId, source_message_id: item.messageId, source_attachment_index: item.attachmentIndex,
-    } : null;
+    const file = item.section === 'file' && link ? fileFromItem(item) : null;
     const descriptor = file ? previewFileDescriptor(file) : null;
     const showActions = !editing && !selecting;
     const favoriteLabel = favorite ? '取消收藏' : '收藏';
@@ -808,7 +859,7 @@ export default function PersonalHome({
     onWheelCapture={() => { if (resultReturnRef.current) clearResultPosition(); }}>
     <div className="cc-personal-shell">
       {(filePreview || showWorkbenchActions) && <header className="cc-personal-top">
-        {filePreview && <button type="button" className="cc-personal-icon-btn" onClick={() => setFilePreview(null)}
+        {filePreview && <button type="button" className="cc-personal-icon-btn" onClick={closePreview}
           aria-label={searching ? '返回搜索结果' : '返回成果列表'}><ArrowLeft size={19} aria-hidden="true" /></button>}
         <div className="cc-personal-top-actions">
           {filePreview?.item.topic && <button type="button" className="oc-btn oc-btn-default" disabled={opening}
@@ -830,7 +881,7 @@ export default function PersonalHome({
         <p className="cc-personal-feedback">清单包含工作台标题、简介和内容名称。原文件和应用在工作台里打开。</p>
         <iframe srcDoc={exportPreview} sandbox="" title="导出的个人主页" />
       </section> : filePreview ? <section className="v3-file-preview-shell cc-personal-file-preview" aria-label="工作台文件预览">
-        {filePreview.file ? <FilePreviewPanel file={filePreview.file} previewBuffer={filePreview.buffer} onClose={() => setFilePreview(null)} />
+        {filePreview.file ? <FilePreviewPanel file={filePreview.file} previewBuffer={filePreview.buffer} onClose={closePreview} />
           : <LoadingState kind="document" label="正在读取文件版本" className="v3-file-preview-state" />}
       </section> : <>
         <div className={editing || chatOpen ? 'cc-personal-workarea is-editing' : 'cc-personal-workarea'}>
@@ -943,13 +994,15 @@ export default function PersonalHome({
               {resultItems.length > 0 && <ul data-mixed={mixedGrid || undefined} className={`cc-personal-items is-${gridLayout ? 'grid' : 'list'}${searching ? ' is-search-results' : ''}`}>
                 {resultItems.map(renderItem)}
               </ul>}
-              {!resultItems.length && !loading && !incomplete && !missingFavorites && <div className="cc-personal-empty">
+              {!resultItems.length && !hasMoreFiles && !loading && !incomplete && !missingFavorites && <div className="cc-personal-empty">
                 <p>{searching ? '没有找到匹配的成果。' : category.empty}</p>
                 {searching && category.id !== allSearchCategory.id && <button type="button" className="oc-btn oc-btn-default"
                   onClick={() => pickCategory(allSearchCategory.id)}>搜索全部</button>}
               </div>}
               {!resultItems.length && loading && <LoadingState compact kind="tasks"
                 label={loadingFavorites ? '正在读取收藏' : searching ? '正在查找成果' : '正在读取内容'} />}
+              {hasMoreFiles && !loading && !incomplete && resultItems.length < maxVisible &&
+                <button type="button" className="oc-btn oc-btn-default" onClick={more}>加载更多</button>}
               {(nextVisible > maxVisible || hasMoreFiles) && <div ref={moreResultsRef} className="cc-personal-result-sentinel" aria-hidden="true" />}
               {!resultItems.length && annotationAnchor(`${category.label}的内容区`)}
             </section>}
@@ -1044,7 +1097,11 @@ export default function PersonalHome({
       </>}
       {galleryIndex >= 0 && <ImageGalleryPreview item={galleryItems[galleryIndex]} index={galleryIndex} items={galleryItems}
         status={loading ? '正在读取更多图片…' : incomplete ? '部分图片未能加载' : ''} triggerRef={imageTriggerRef}
-        onClose={() => setGallery(null)} onChange={index => setGallery(galleryItems[index].id)} />}
+        onClose={closePreview} onChange={index => {
+          const { id } = galleryItems[index];
+          if (previewEntry.current) previewEntry.current.id = id;
+          setGallery(id);
+        }} />}
       {profileAgent && createPortal(<AgentProfileView agent={profileAgent} returnFocusRef={profileTriggerRef}
         onClose={() => setProfileAgent(null)} onBack={() => setProfileAgent(null)} />, document.body)}
       {capture && <GatewayAnnotationPopover textOnlyMode capture={capture} onCancel={cancelCapture}

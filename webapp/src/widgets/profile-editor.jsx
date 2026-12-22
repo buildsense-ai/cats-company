@@ -85,7 +85,8 @@ export default function ProfileEditor({
   const draftKey = 'profile-draft:' + (user?.uid || user?.id);
   const draft = useSessionOperations().get(draftKey);
   const [pictureBusy, setPictureBusy] = useState(false);
-  const [journal, changeJournal] = useState(() => draft?.journal || readJournal(theme === 'tide' ? journalKey(user) : null));
+  const [originalJournal] = useState(() => readJournal(theme === 'tide' ? journalKey(user) : null));
+  const [journal, changeJournal] = useState(() => draft?.journal || originalJournal);
   const [displayName, setDisplayName] = useState(draft?.displayName ?? user?.display_name ?? '');
   const [avatarUrl, setAvatarUrl] = useState(draft?.avatarUrl ?? user?.avatar_url ?? '');
   const [uploading, setUploading] = useState(false);
@@ -117,9 +118,11 @@ export default function ProfileEditor({
   const userUID = user?.uid || user?.id || '';
   const currentThemeLabel = THEME_OPTIONS.find(({ id }) => id === theme)?.label || '浅色';
 
+  const dirty = displayName !== (user.display_name ?? '') || avatarUrl !== (user.avatar_url ?? '')
+    || (tide && journal !== originalJournal && JSON.stringify(journal) !== JSON.stringify(originalJournal));
   const closeEditor = () => {
-    if (saving || uploading) return;
-    saveDraft(draftKey, null);
+    if (saving || uploading || pictureBusy) return;
+    saveDraft(draftKey, dirty ? { displayName, avatarUrl, journal } : null);
     onClose();
   };
   useDialogBehavior(modalRef, { onClose: closeEditor, returnFocusRef, initialFocus: 'heading' });
@@ -260,9 +263,8 @@ export default function ProfileEditor({
   };
 
   const openMobileDestination = (callback) => {
-    if (saving || uploading) return;
-    saveDraft(draftKey, { displayName, avatarUrl, journal });
-    onClose();
+    if (saving || uploading || pictureBusy) return;
+    closeEditor();
     callback?.();
   };
 
@@ -449,6 +451,18 @@ export default function ProfileEditor({
           </div>
 
           <div className="oc-profile-mobile-pane oc-profile-mobile-pane-profile">
+            {draft && dirty && <div className="oc-profile-draft-note">
+              <span role="status">已保留上次未保存的资料</span>
+              <button type="button" className="oc-btn oc-btn-default" disabled={saving || uploading || pictureBusy}
+                onClick={() => {
+                  setDisplayName(user.display_name ?? '');
+                  setAvatarUrl(user.avatar_url ?? '');
+                  setFailedAvatar(null);
+                  setError('');
+                  changeJournal(originalJournal);
+                  saveDraft(draftKey, null);
+                }}>还原</button>
+            </div>}
             <div className="oc-settings-avatar-block">
               <div className="oc-profile-avatar-wrap">
                 <Avatar name={displayName || user?.username} src={avatarUrl} size={96} identityFallback className="oc-profile-hero-avatar" />

@@ -147,12 +147,15 @@ export function installFixture({site, tasks, delay, theme}) {
       case '/local-xiaoba/api/store':
       case '/api/skillhub/skills': return Response.json({skills:[], items:[], total:0});
     }
-    if (/^\/api\/topics\/grp_\d+\/files$/.test(p)) {
-      const file = {message_id:102, created_at:messages[1]?.created_at};
-      return Response.json({files:p === '/api/topics/grp_1/files' ? [
+    if (p === '/api/workbench/files' || /^\/api\/topics\/grp_\d+\/files$/.test(p)) {
+      const file = {topic_id:'grp_1', message_id:102, created_at:messages[1]?.created_at};
+      const files = [
         {...file, id:'docs-1', type:'file', name:'上课总结.md', url:'/demo-artifacts/teaching-summary.md'},
         {...file, id:'image-1', type:'image', name:'课堂活动截图.png', url:'/demo-artifacts/catsco-tutorial-sample.png'},
-      ] : []});
+      ];
+      if (window.workbenchTestFile) files.push(window.workbenchTestFile);
+      const selected = p === '/api/workbench/files' ? files : files.filter(item => p === '/api/topics/' + item.topic_id + '/files');
+      return Response.json({files:selected, has_more:false});
     }
     // Unexpected API and asset requests hit the isolated static server, exposing real 404s.
     return nativeFetch(input, options);

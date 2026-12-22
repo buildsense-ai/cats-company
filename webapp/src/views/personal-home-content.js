@@ -4,10 +4,17 @@ import { getAuthRevision } from '../auth-session';
 
 const contentFreshnessMs = 30_000;
 let contentSnapshot = null;
+let fileSnapshot = null;
+let fileGeneration = 0;
+export function invalidateWorkbenchFiles() {
+  fileGeneration++;
+  fileSnapshot = null;
+  if (contentSnapshot) contentSnapshot.loadedAt = 0;
+}
 if (typeof window !== 'undefined') {
-  window.addEventListener('cc:auth-changed', () => { contentSnapshot = null; });
+  window.addEventListener('cc:auth-changed', () => { invalidateWorkbenchFiles(); contentSnapshot = null; });
   for (const event of ['cc:data-changed', 'cc:cloud-artifacts-changed']) {
-    window.addEventListener(event, () => { if (contentSnapshot) contentSnapshot.loadedAt = 0; });
+    window.addEventListener(event, invalidateWorkbenchFiles);
   }
 }
 
@@ -33,7 +40,75 @@ function mergeById(items) {
 const topicBatch = 12;
 const accessLost = error => [401, 403, 404].includes(Number(error?.status));
 
-export async function loadWorkbenchFiles(options, { previous, action, onFiles, verify } = {}) {
+function workbenchItem(file, topic, sourcePage) {
+  const { topicId, name: source } = topic;
+  const id = `file:${topicId}:${file.id}`;
+  return {
+    id, title: file.name || '未命名文件',
+    section: file.type === 'image' || file.mime_type?.startsWith('image/') ? 'image' : 'file',
+    topic, source, messageId: Number(file.message_id) || 0, updatedAt: file.created_at,
+    sourcePage, attachmentIndex: file.block_index,
+    url: homeURL(file.url), thumbnail: homeURL(file.thumbnail),
+    mimeType: file.mime_type, size: file.size, fileKey: file.file_key,
+  };
+}
+
+// A page contains at most 100 messages across all readable topics. The same
+// composite cursor also bounds a single-topic recheck before attaching.
+async function readFilePage(options, topics, previous) {
+  const cursor = previous?.pending[0] || {};
+  const page = await api.getWorkbenchFiles({ ...options, ...cursor });
+  if (!Array.isArray(page?.files)) throw new Error('Invalid workbench files');
+  const files = new Map(previous?.items.map(item => [item.id, item]));
+  const pages = new Map();
+  for (const file of page.files) {
+    const topic = topics.get(file.topic_id);
+    if (!topic) continue;
+    if (!pages.has(topic)) pages.set(topic, { topic, cursor });
+    const item = workbenchItem(file, topic, pages.get(topic));
+    files.set(item.id, item);
+  }
+  const pending = [];
+  if (page.has_more) {
+    const { next_before_id: beforeId, next_before_created_at: beforeCreatedAt } = page;
+    if (!(beforeId > 0) || !Number.isFinite(Date.parse(beforeCreatedAt))
+        || previous?.cursors?.has(beforeCreatedAt + '/' + beforeId)) {
+      throw new Error('Invalid workbench cursor');
+    }
+    pending.push({ beforeId, beforeCreatedAt });
+  }
+  const cursors = new Set(previous?.cursors);
+  if (pending.length) cursors.add(pending[0].beforeCreatedAt + '/' + pending[0].beforeId);
+  return { topics, items: [...files.values()], pending, cursors, incomplete: false };
+}
+
+export async function loadWorkbenchFiles({ userId, ...options }, args = {}) {
+  if (args.verify) return loadPages(options, args);
+  const auth = getAuthRevision();
+  const version = fileGeneration;
+  const cached = fileSnapshot;
+  if (userId && !args.action && cached?.userId === userId && auth === cached.auth
+      && Date.now() - cached.time < contentFreshnessMs) return cached.files;
+  let files;
+  try {
+    files = await loadPages(options, args);
+  } catch (error) {
+    if (cached === fileSnapshot && version === fileGeneration && auth === getAuthRevision()) {
+      fileSnapshot = null;
+      if (accessLost(error)) contentSnapshot = null;
+    }
+    throw error;
+  }
+  if (userId && !options.signal.aborted && auth === getAuthRevision() && version === fileGeneration) {
+    fileSnapshot = files.incomplete ? null : { userId, auth, time: Date.now(), files };
+  }
+  return files;
+}
+
+async function loadPages(options, { previous, action, onFiles, verify } = {}) {
+  if (previous?.topics && (action === 'more' || (action === 'retry' && previous.pending.length))) {
+    return readFilePage(options, previous.topics, previous);
+  }
   const extending = action === 'more';
   const retrying = action === 'retry' && previous?.failed?.length;
   const files = new Map((previous?.items || []).map(item => [item.id, item]));
@@ -58,6 +133,15 @@ export async function loadWorkbenchFiles(options, { previous, action, onFiles, v
         groupId: row.group_id, friendId: row.friend_id, avatar_url: row.avatar_url, isBot: row.is_bot, hasBot: row.has_bot,
       });
     }
+    if (topics.size && api.getWorkbenchFiles) {
+      try {
+        return await readFilePage(options, topics);
+      } catch (error) {
+        // Older servers do not have the aggregated endpoint. Never bypass
+        // an authorization failure or fan out on a transient outage.
+        if (options.signal.aborted || ![404, 405, 501].includes(error?.status)) throw error;
+      }
+    }
     for (const [key, file] of files) if (!topics.has(file.topic.topicId)) files.delete(key);
     // Refresh previously visible topics together. Defer older conversations
     // and subsequent pages until scrolling or a full search requests them.
@@ -78,7 +162,7 @@ export async function loadWorkbenchFiles(options, { previous, action, onFiles, v
     while (next < jobs.length && !options.signal.aborted) {
       const job = jobs[next++];
       const { topic, cursor, seen } = job;
-      const { topicId, name: source } = topic;
+      const { topicId } = topic;
       visited.add(topicId);
       try {
         const page = await api.getTopicFiles(topicId, { ...options, ...cursor, limit: cursor.beforeId || verify ? 100 : 24 });
@@ -88,14 +172,7 @@ export async function loadWorkbenchFiles(options, { previous, action, onFiles, v
         for (const file of page.files || []) {
           const id = `file:${topicId}:${file.id}`;
           replacements.get(topicId)?.add(id);
-          files.set(id, {
-            id, title: file.name || '未命名文件',
-            section: file.type === 'image' || file.mime_type?.startsWith('image/') ? 'image' : 'file',
-            topic, source, messageId: Number(file.message_id) || 0, updatedAt: file.created_at,
-            sourcePage, attachmentIndex: file.block_index,
-            url: homeURL(file.url), thumbnail: homeURL(file.thumbnail),
-            mimeType: file.mime_type, size: file.size, fileKey: file.file_key,
-          });
+          files.set(id, workbenchItem(file, topic, sourcePage));
         }
         if (page.has_more && !verify) {
           const key = `${page.next_before_id}:${page.next_before_created_at || ''}`;
@@ -268,6 +345,7 @@ export function usePersonalHomeContent(userId) {
     const controller = new AbortController();
     const { signal } = controller;
     const auth = getAuthRevision();
+    const version = fileGeneration;
     const isCurrent = () => !signal.aborted && auth === getAuthRevision();
     const options = { signal, timeoutMs: 12000 };
     const more = action?.type === 'more' && Boolean(snapshot);
@@ -289,7 +367,7 @@ export function usePersonalHomeContent(userId) {
     let frame = 0;
     let latest;
     const filesResult = !readFiles ? Promise.resolve(snapshot.files)
-      : loadWorkbenchFiles(options, { previous: snapshot?.files, action: action?.type, onFiles: partial => {
+      : loadWorkbenchFiles({ ...options, userId }, { previous: snapshot?.files, action: action?.type, onFiles: partial => {
         if (!isCurrent()) return;
         latest = partial;
         if (!frame) frame = window.requestAnimationFrame(() => {
@@ -311,7 +389,7 @@ export function usePersonalHomeContent(userId) {
     void Promise.all([filesResult, appsResult, rosterResult]).then(([files, apps, roster]) => {
       if (!isCurrent()) return;
       const incomplete = files.incomplete || apps.incomplete || roster.agentError;
-      contentSnapshot = { userId, auth, files, apps, roster, loadedAt: incomplete ? 0 : Date.now() };
+      contentSnapshot = { userId, auth, files, apps, roster, loadedAt: incomplete || version !== fileGeneration ? 0 : Date.now() };
       setFiles(files);
       setApps(apps);
     });

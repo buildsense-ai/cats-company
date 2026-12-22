@@ -11,8 +11,13 @@ export async function checkJourney({page, site, btn, txt, outputDir}) {
   await page.goto(site);
   await txt('课堂活动整理').click();
   await page.locator('.v3-timeline table').first().waitFor();
+  await page.evaluate(() => { window.problems['/api/messages/search'] = 503; });
   await btn('打开全局搜索').click();
   await page.locator('input[name="global-search"]').fill('本月的复盘');
+  const retry = page.locator('.cc-global-search-state.error button');
+  await retry.waitFor();
+  await page.evaluate(() => { delete window.problems['/api/messages/search']; });
+  await retry.click();
   const hit = page.locator('.cc-global-search-result').filter({hasText:'本月的复盘'}).first();
   await hit.waitFor();
   await capture('1-search');
@@ -29,6 +34,8 @@ export async function checkJourney({page, site, btn, txt, outputDir}) {
     const trigger = dialog.locator('#referrals-section-' + section);
     await trigger.click();
     await dialog.locator('#referrals-content-' + section).waitFor();
+    assert(await trigger.evaluate(el => el.nextElementSibling?.querySelector('[role="region"]')?.id === el.getAttribute('aria-controls')
+      || el.nextElementSibling?.id === el.getAttribute('aria-controls')), 'Content is not adjacent to the active heading');
     await capture('3-' + section);
     if (section === 'history') {
       const lastCode = dialog.locator('.oc-referrals-codes > li').last();
@@ -55,6 +62,11 @@ export async function checkJourney({page, site, btn, txt, outputDir}) {
   const preview = page.locator('.cc-personal-file-preview');
   await preview.frameLocator('iframe').getByText('教研组短版摘要').waitFor();
   await capture('5-preview');
+  await page.goBack();
+  await preview.waitFor({state:'hidden'});
+  await btn('打开 上课总结.md').waitFor();
+  await page.goForward();
+  await preview.waitFor();
   await page.keyboard.press('Escape');
   await preview.waitFor({state:'hidden'});
   await btn('打开 上课总结.md').waitFor();

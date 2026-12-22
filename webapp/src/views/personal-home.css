@@ -216,10 +216,14 @@
   .cc-personal-top-actions { gap: 5px; }
   .cc-personal-top .oc-btn { padding-inline: 7px; min-height: 40px; font-size: 12px; }
   .cc-personal-top .oc-btn svg { display: none; }
-  .cc-personal-cover { grid-template-columns: minmax(0, 1fr); padding: 15px 16px; }
-  .cc-personal-assistant { padding-top: 11px; border-top: 1px solid var(--personal-line); justify-content: space-between; }
-  .cc-personal-categories button { min-height: 44px; padding-inline: 8px; }
-  .cc-personal-searchbox { flex-basis: 100%; max-width: none; }
+  .cc-personal-cover { grid-template-columns: minmax(0, 1fr); padding: 10px 12px; gap: 6px; }
+  .cc-personal-assistant { padding-top: 6px; border-top: 1px solid var(--personal-line); justify-content: space-between; }
+  .cc-personal-discovery { margin-top: 8px; gap: 4px 8px; }
+  .cc-personal-categories { flex-basis: 100%; gap: 2px; }
+  .cc-personal-categories button { flex: 1 0 auto; min-height: 44px; justify-content: center; padding-inline: 5px; }
+  .cc-personal-categories button svg { display: none; }
+  .cc-personal-select-items { flex: none; width: 44px; height: 44px; }
+  .cc-personal-searchbox { flex: 1 1 0; max-width: none; }
   .cc-personal-intro { flex-wrap: wrap; }
   .cc-personal-intro > div { flex-basis: 100%; }
 }

@@ -154,6 +154,12 @@ export default function SearchOverlay({ open, onClose, onSelectResult, shortcuts
   const [activeResultIndex, setActiveResultIndex] = useState(-1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current && error) setAttempt(n => n + 1);
+    wasOpen.current = open;
+  }, [open, error]);
   const dialogRef = useRef(null);
   const inputRef = useRef(null);
   const listRef = useRef(null);
@@ -292,7 +298,7 @@ export default function SearchOverlay({ open, onClose, onSelectResult, shortcuts
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [category, query, updateActiveResult]);
+  }, [category, query, attempt, updateActiveResult]);
 
   if (!open) return null;
   const keyword = query.trim();
@@ -316,6 +322,11 @@ export default function SearchOverlay({ open, onClose, onSelectResult, shortcuts
               value={query}
               onFocus={() => updateActiveResult(-1)}
               onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.key !== 'Enter' || !error || event.nativeEvent.isComposing || event.repeat) return;
+                event.preventDefault();
+                setAttempt(n => n + 1);
+              }}
               placeholder="搜索消息、文件与产物…"
               aria-label="搜索消息、文件与产物"
             />
@@ -372,8 +383,11 @@ export default function SearchOverlay({ open, onClose, onSelectResult, shortcuts
           )}
           {keyword.length >= 2 && !loading && error && (
             <div className="cc-global-search-state error">
-              <strong>搜索暂时不可用</strong>
               <span>{error}</span>
+              <button type="button" className="oc-btn oc-btn-default" onClick={() => {
+                inputRef.current?.focus();
+                setAttempt(n => n + 1);
+              }}>重试</button>
             </div>
           )}
           {keyword.length >= 2 && !loading && !error && results.length === 0 && (

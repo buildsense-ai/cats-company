@@ -52,6 +52,22 @@ describe('ProfileEditor settings', () => {
     });
   }
 
+  it('preserves unsaved changes on close only for the same profile and supports discarding them', async () => {
+    await renderEditor();
+    const name = () => container.querySelector('#profile-display-name');
+    await act(async () => Simulate.change(name(), { target: { value: '暂存名字' } }));
+    await act(async () => container.querySelector('.oc-profile-editor-close').click());
+    await act(async () => root.render(null));
+    await renderEditor({ user: { uid: 22, display_name: '另一人' } });
+    expect(name().value).toBe('另一人');
+    await act(async () => root.render(null));
+    await renderEditor();
+    expect(name().value).toBe('暂存名字');
+    await act(async () => container.querySelector('.oc-profile-draft-note button').click());
+    expect(name().value).toBe('Bruce');
+    expect(api.updateMe).not.toHaveBeenCalled();
+  });
+
   it('keeps Tide model calls opt-in, account-specific and owner-only', async () => {
     await renderEditor({theme:'tide', onThemeChange:vi.fn()});
     const option = container.querySelector('.q-model-option input');
@@ -80,6 +96,7 @@ describe('ProfileEditor settings', () => {
     expect(container.querySelector('#referrals-current-link').value).toBe('');
     await act(async () => fail({ status: 500 }));
     expect(container.querySelector('#referrals-current-link').value).toContain('new');
+    expect(api.getUserReferrals).toHaveBeenCalledTimes(2);
     expect(api.createUserReferralCode).toHaveBeenCalledTimes(1);
     await act(async () => container.querySelector('#referrals-section-history').click());
     await act(async () => container.querySelector('#referrals-section-rules').click());
