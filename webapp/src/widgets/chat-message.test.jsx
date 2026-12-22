@@ -4777,7 +4777,7 @@ describe('ChatMessage gateway annotation card', () => {
     expect(card.textContent).not.toContain('/board');
   });
 
-  it.each(['', '\n\n共同要求：请一起修改'])('keeps a screenshot comment visible only once with the details open or closed (%s)', async extra => {
+  it.each(['', '\n\n共同要求：请一起修改'])('omits redundant details for a legacy region with an unlinked screenshot (%s)', async extra => {
     const body = '试剂盒也选不中了';
     const content = body + extra;
     await act(async () => root.render(<PreviewHarness isSelf message={{
@@ -4791,18 +4791,14 @@ describe('ChatMessage gateway annotation card', () => {
             coordinate_space: 'viewport', viewport: { width: 960, height: 640 } } }],
       } },
     }} />));
-    const toggle = container.querySelector('.v3-app-annotation-toggle');
-    expect(toggle.textContent).toBe('应用标注');
-    const image = container.querySelector('.oc-rich-image-thumb');
-    expect(image).not.toBeNull();
-    for (const expanded of [false, true, false]) {
-      expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
-      expect(container.textContent.includes('选区 25%,26%')).toBe(expanded);
-      expect(container.textContent.split(body)).toHaveLength(2);
-      if (extra) expect(container.textContent).toContain('请一起修改');
-      expect(container.querySelector('.oc-rich-image-thumb')).toBe(image);
-      await act(async () => toggle.click());
-    }
+    expect(container.querySelector('.v3-app-annotation-heading').textContent).toBe('应用标注');
+    expect(container.querySelector('.v3-app-annotation-toggle')).toBeNull();
+    expect(container.querySelector('.oc-rich-image-thumb')).not.toBeNull();
+    expect(container.textContent).not.toContain('25%,26%');
+    expect(container.textContent).not.toContain('50%, 38%');
+    expect(container.textContent.split(body)).toHaveLength(2);
+    expect(container.textContent).not.toContain('共同要求：');
+    if (extra) expect(container.textContent.split('请一起修改')).toHaveLength(2);
   });
 
   it.each(['', '\n\n共同要求：一起调整'])('compacts a single app screenshot pair without an annotation id (%s)', async extra => {
@@ -4821,20 +4817,49 @@ describe('ChatMessage gateway annotation card', () => {
       } },
     }} />));
     const card = container.querySelector('.v3-app-annotation');
-    const toggle = card.querySelector('button');
-    for (const expanded of [false, true]) {
-      expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
-      expect(card.querySelector('img')?.getAttribute('src')).toBe('/uploads/images/crop.jpg');
-      expect(container.querySelectorAll('.oc-rich-image-thumb')).toHaveLength(2);
-      expect(container.querySelector('.oc-rich-image img')?.getAttribute('src')).toBe('/uploads/images/other.jpg');
+    expect(card.querySelector('.v3-app-annotation-toggle')).toBeNull();
+    expect(card.querySelector('img')?.getAttribute('src')).toBe('/uploads/images/crop.jpg');
+    expect(container.querySelectorAll('.oc-rich-image-thumb')).toHaveLength(2);
+    expect(container.querySelector('.oc-rich-image img')?.getAttribute('src')).toBe('/uploads/images/other.jpg');
+    expect(container.textContent.split(body)).toHaveLength(2);
+    expect(container.textContent).not.toContain('共同要求：');
+    if (extra) expect(container.textContent.split('一起调整')).toHaveLength(2);
+    expect(card.textContent).not.toContain('#submit');
+    expect(card.textContent).not.toContain('完整截图');
+    await act(async () => card.querySelector('.v3-file-annotation-evidence-button').click());
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog.querySelector('img').getAttribute('src')).toBe('/uploads/images/crop.jpg');
+    const switchImage = dialog.querySelector('.v3-annotation-preview-switch');
+    await act(async () => switchImage.click());
+    expect(dialog.querySelector('img').getAttribute('src')).toBe('/uploads/images/full.jpg');
+    expect(dialog.querySelector('a').getAttribute('href')).toContain('full.jpg');
+    await act(async () => switchImage.click());
+    expect(dialog.querySelector('img').getAttribute('src')).toBe('/uploads/images/crop.jpg');
+  });
+
+  it.each([false, true])('hides only the generated label in a saved app comment (with screenshot: %s)', async withImage => {
+    const body = '检查这个字段';
+    const content = body + '\n\n共同要求：其他页面也检查一遍。\n\n共同要求：这句话是我写的。';
+    await act(async () => root.render(<PreviewHarness isSelf message={{
+      id: 23, type: 'text', content,
+      content_blocks: withImage ? [{ type: 'image', payload: {
+        annotation_id: 'a1', screenshot_role: 'crop', url: '/uploads/images/crop.jpg',
+      } }] : [],
+      metadata: { gateway_annotations: {
+        contract_version: 'catsco.gateway-annotations.v1', agent_uid: 7, app_id: 'demo', page: { path: '/board' },
+        annotations: [{ id: 'a1', kind: 'element', body, target: { element_id: 'submit' } }],
+      } },
+    }} />));
+    const toggle = container.querySelector('.v3-app-annotation-toggle');
+    expect(Boolean(toggle)).toBe(!withImage);
+    for (const expanded of withImage ? [false] : [false, true, false]) {
+      if (toggle) expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
       expect(container.textContent.split(body)).toHaveLength(2);
-      if (extra) expect(container.textContent.split('一起调整')).toHaveLength(2);
-      expect(card.textContent.includes('#submit')).toBe(expanded);
-      expect(Boolean(card.querySelector('[aria-label="预览完整截图"]'))).toBe(expanded);
-      if (!expanded) await act(async () => toggle.click());
+      expect(container.textContent.split('其他页面也检查一遍。')).toHaveLength(2);
+      expect(container.textContent.match(/共同要求：/g)).toHaveLength(1);
+      expect(container.textContent).toContain('共同要求：这句话是我写的。');
+      if (toggle) await act(async () => toggle.click());
     }
-    await act(async () => card.querySelector('[aria-label="预览完整截图"]').click());
-    expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/full.jpg');
   });
 
   it('renders one file comment with compact evidence that opens the original screenshot', async () => {
@@ -4864,7 +4889,8 @@ describe('ChatMessage gateway annotation card', () => {
     expect(crop).not.toBeNull();
     await act(async () => toggle.click());
     expect(container.textContent).toContain('第 2 页');
-    expect(container.querySelector('[aria-label="预览完整截图"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('10%,20%');
+    expect(container.querySelector('[aria-label="预览完整截图"]')).toBeNull();
     expect(container.querySelector('[aria-label="预览选区截图"]')).toBe(crop);
     await act(async () => container.querySelector('[aria-label="预览选区截图"]').click());
     expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe(screenshot.payload.url);
@@ -4898,7 +4924,8 @@ describe('ChatMessage gateway annotation card', () => {
     expect(container.querySelector('.oc-rich-image img')).not.toBeNull();
     for (const expanded of [false, true, false]) {
       expect(toggle.getAttribute('aria-expanded')).toBe(String(expanded));
-      expect(container.textContent.includes('页面滚动')).toBe(expanded);
+      expect(container.textContent).not.toContain('页面滚动');
+      expect(card.querySelector('.v3-file-annotation-position')).toBeNull();
       expect(container.textContent.includes('调整位置 0')).toBe(expanded);
       if (doc.supplement) expect(container.textContent.match(/一起修改/g)).toHaveLength(1);
       const rows = [...card.querySelectorAll('li')];
@@ -4906,12 +4933,13 @@ describe('ChatMessage gateway annotation card', () => {
       rows.forEach((row, i) => {
         const urls = [...row.querySelectorAll('img')].map(img => img.getAttribute('src'));
         expect(urls).toEqual([`/uploads/images/n${i}-crop.jpg`]);
-        expect(Boolean(row.querySelector('[aria-label$="完整截图"]'))).toBe(expanded);
+        expect(row.textContent).not.toContain('完整截图');
       });
       if (expanded) expect(rows[1].textContent).toContain('调整位置 1');
       await act(async () => toggle.click());
     }
-    await act(async () => card.querySelector('[aria-label="预览第 2 处完整截图"]').click());
+    await act(async () => card.querySelector('[aria-label="预览第 2 处选区截图"]').click());
+    await act(async () => document.querySelector('[role="dialog"] .v3-annotation-preview-switch').click());
     expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/n1-full.jpg');
   });
 
@@ -4943,7 +4971,7 @@ describe('ChatMessage gateway annotation card', () => {
     await act(async () => card.querySelector('button[aria-expanded]').click());
     const rows = [...card.querySelectorAll('li')];
     expect(rows.map(row => row.querySelectorAll('.v3-file-annotation-evidence-button').length))
-      .toEqual([2, 0, 0, 2]);
+      .toEqual([1, 0, 0, 1]);
     await act(async () => rows[3].querySelector('[aria-label="预览第 4 处选区截图"]').click());
     expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/a4-crop.jpg');
   });
@@ -4967,8 +4995,13 @@ describe('ChatMessage gateway annotation card', () => {
     expect(container.querySelectorAll('.v3-message-bubble')).toHaveLength(1);
     expect(container.textContent.split(content)).toHaveLength(2);
     expect(container.querySelectorAll('.oc-rich-image-thumb')).toHaveLength(count);
-    if (!count) expect(container.textContent).toContain('意见 3');
-    await act(async () => container.querySelector('.v3-app-annotation-toggle').click());
+    const toggle = container.querySelector('.v3-app-annotation-toggle');
+    if (!count) {
+      expect(toggle).toBeNull();
+      expect(container.textContent).toContain('意见 3');
+    } else {
+      await act(async () => toggle.click());
+    }
     const rows = [...container.querySelectorAll('.v3-app-annotation-previews li')];
     expect(rows).toHaveLength(4);
     rows.forEach((row, index) => {
@@ -4977,7 +5010,9 @@ describe('ChatMessage gateway annotation card', () => {
         ? '/uploads/images/a' + index + '-crop.jpg' : undefined);
     });
     if (count) {
-      await act(async () => rows[1].querySelector('[aria-label="预览第 2 处完整截图"]').click());
+      expect(rows[1].textContent).not.toContain('完整截图');
+      await act(async () => rows[1].querySelector('.v3-file-annotation-evidence-button').click());
+      await act(async () => document.querySelector('[role="dialog"] .v3-annotation-preview-switch').click());
       expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/uploads/images/a1-full.jpg');
     }
   });

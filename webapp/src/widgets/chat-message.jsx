@@ -34,7 +34,7 @@ import FileAnnotationEditor from './file-annotation-editor';
 import VideoFilePreview from './video-file-preview';
 import ImageViewport from './image-viewport';
 import LoadingState from './loading-state';
-import FileAnnotationCard, { AnnotationSelections } from './file-annotation-card';
+import FileAnnotationCard, { AnnotationHeading, AnnotationSelections } from './file-annotation-card';
 import { fileAnnotationPreviewFile, normalizeFileAnnotations } from '../utils/file-annotations';
 import '../styles/file-annotations.css';
 import {
@@ -104,15 +104,19 @@ function appAnnotationSupplement(text, body) {
   if (!body || typeof text !== 'string') return null;
   const comment = text.replace(/^批注 \d+（本批共 \d+ 条）\n/, '');
   if (comment === body) return '';
-  return comment.startsWith(body + '\n\n共同要求：') ? comment.slice(body.length).trimStart() : null;
+  const prefix = body + '\n\n共同要求：';
+  return comment.startsWith(prefix) ? comment.slice(prefix.length) : null;
 }
 
-function gatewayAnnotationTargetSummary(kind, target) {
-  if (kind === 'region' && target?.rect) {
-    const rect = target.rect;
-    const percent = (value) => `${Math.round(Number(value) * 100)}%`;
-    return `选区 ${percent(rect.x || 0)},${percent(rect.y || 0)} · ${percent(rect.width || 0)}×${percent(rect.height || 0)}`;
-  }
+function appAnnotationDisplayText(text, body, selections) {
+  const supplement = appAnnotationSupplement(text, body);
+  if (supplement === null) return text;
+  // A linked screenshot already shows the comment next to its thumbnail.
+  if (selections) return supplement;
+  return supplement ? body + '\n\n' + supplement : text;
+}
+
+function gatewayAnnotationTargetSummary(target) {
   if (target?.element_id) return `#${target.element_id}`;
   if (target?.selector) return String(target.selector);
   if (target?.text) return typeof target.text === 'string' ? target.text : String(target.text);
@@ -1640,22 +1644,23 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
         && block.presentation_role !== 'process',
     )
   ), [storedBlocks]);
-  const singleAppBody = appSelections?.rows.length === 1 ? appSelections.rows[0].note.body : '';
+  const singleAppBody = !fileAnnotationDoc && workingAnnotationDoc?.annotations.length === 1
+    ? workingAnnotationDoc.annotations[0].body : '';
   const displayTextBlocks = useMemo(() => (
     storedTextBlocks
       .map((block) => {
-        const text = appAnnotationSupplement(block.text, singleAppBody) ?? block.text;
+        const text = appAnnotationDisplayText(block.text, singleAppBody, appSelections);
         return { ...block, text: artifactsFirst ? removeRedundantArtifactAnnouncement(text, richBlocks) : text };
       })
       .filter((block) => block.text?.trim() && block.text !== appSelections?.summary
         && (!annotationSummaryPrefix || !block.text.startsWith(annotationSummaryPrefix)))
   ), [annotationSummaryPrefix, appSelections, artifactsFirst, richBlocks, storedTextBlocks, singleAppBody]);
   const renderedTextContent = useMemo(() => {
+    if (singleAppBody && !storedTextBlocks.length) return appAnnotationDisplayText(content, singleAppBody, appSelections);
     if (storedBlocks.length === 0) {
       if (appSelections && content === appSelections.summary) return '';
       return annotationSummaryPrefix && typeof content === 'string' && content.startsWith(annotationSummaryPrefix) ? '' : content;
     }
-    if (singleAppBody && !storedTextBlocks.length) return appAnnotationSupplement(content, singleAppBody) ?? content;
     return displayTextBlocks
       .map((block) => block.text)
       .join('\n\n');
@@ -1698,9 +1703,12 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
     return Number.isNaN(date.getTime()) ? date.toString() : messageTimeFormat.format(date);
   }, [message.created_at]);
   const displayName = senderName || message.from_name || `User ${message.from_uid || ''}`;
+  const originalText = useMemo(() => (
+    annotationSummaryPrefix || singleAppBody ? storedTextBlocks.map(block => block.text).join('\n\n') || content : renderedTextContent
+  ), [annotationSummaryPrefix, content, renderedTextContent, storedTextBlocks, singleAppBody]);
   const copyText = useMemo(() => (
-    buildMessageCopyText(content, annotationSummaryPrefix || singleAppBody ? storedTextBlocks.map(block => block.text).join('\n\n') || content : renderedTextContent, richBlocks, parsed)
-  ), [annotationSummaryPrefix, content, renderedTextContent, richBlocks, parsed, storedTextBlocks, singleAppBody]);
+    buildMessageCopyText(content, originalText, richBlocks, parsed)
+  ), [content, originalText, richBlocks, parsed]);
   const singleAttachment = parsed || (richBlocks.length === 1 ? richBlocks[0] : null);
   const imagePayload = singleAttachment?.payload || singleAttachment;
   const copyImage = singleAttachment?.type === 'image'
@@ -1991,10 +1999,10 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
             </div>
           )}
           {workingAnnotationDoc && <GatewayAnnotationCard key={message.id || message.seq_id}
-            doc={workingAnnotationDoc} messageText={renderedTextContent}
+            doc={workingAnnotationDoc} messageText={originalText}
             selections={appSelections}
-            renderEvidence={(block, prefix, textOnly) => <ImageContent key={block.__imageBlockIndex}
-              payload={block.payload} evidencePrefix={prefix} textOnly={textOnly}
+            renderEvidence={(block, prefix, alternates) => <ImageContent key={block.__imageBlockIndex}
+              payload={block.payload} evidencePrefix={prefix} alternates={alternates}
               evidenceLabel={block.payload.screenshot_role === 'full' ? '完整截图' : '标注的截图'}
               imageGallery={imageGallery} onOpenImage={onOpenImage}
               imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} />} />}
@@ -2002,8 +2010,8 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
             <div className="v3-message-content" ref={replyContentRef}>
               {fileAnnotationDoc && (
                 <FileAnnotationCard key={message.id || message.seq_id} doc={fileAnnotationDoc} evidence={richBlocks.filter(fileAnnotationEvidenceLabel)}
-                  renderEvidence={(block, prefix, textOnly) => <ImageContent key={block.__imageBlockIndex} payload={block.payload}
-                    evidenceLabel={fileAnnotationEvidenceLabel(block)} evidencePrefix={prefix} textOnly={textOnly}
+                  renderEvidence={(block, prefix, alternates) => <ImageContent key={block.__imageBlockIndex} payload={block.payload}
+                    evidenceLabel={fileAnnotationEvidenceLabel(block)} evidencePrefix={prefix} alternates={alternates}
                     imageGallery={imageGallery} onOpenImage={onOpenImage}
                     imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} />} />
               )}
@@ -2838,15 +2846,20 @@ function ChatImageThumbnail({ src, payload, evidenceLabel }) {
   );
 }
 
-function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '', onPreviewFile, evidenceLabel, evidencePrefix = '', textOnly = false }) {
-  const [expanded, setExpanded] = useState(false);
+function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '', onPreviewFile, evidenceLabel, evidencePrefix = '', alternates = [] }) {
+  // The conversation gallery already includes both shots. Standalone previews
+  // only receive the thumbnail, so let them open its paired screenshot too.
+  const [previewIndex, setPreviewIndex] = useState(-1);
+  const expanded = previewIndex >= 0;
+  const active = previewIndex > 0 ? alternates[previewIndex - 1]?.payload || payload : payload;
   const previewRef = useRef(null);
   const triggerRef = useRef(null);
   const closeButtonRef = useRef(null);
   const src = payload?.url || payload?.thumbnail;
   const resolvedSrc = resolveMediaURL(payload?.url || src);
   const thumbnail = evidenceLabel ? resolveMediaURL(payload.thumbnail || src) : resolvedSrc;
-  const downloadURL = downloadableMediaURL(resolvedSrc);
+  const previewSrc = active === payload ? resolvedSrc : resolveMediaURL(active.url || active.thumbnail);
+  const downloadURL = downloadableMediaURL(previewSrc);
 
   useEffect(() => {
     if (!expanded) return undefined;
@@ -2855,7 +2868,7 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        setExpanded(false);
+        setPreviewIndex(-1);
         return;
       }
       if (event.key !== 'Tab') return;
@@ -2896,7 +2909,7 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
       onOpenImage(matchingItem?.id || imageId || '', triggerRef.current, payload);
       return;
     }
-    setExpanded(true);
+    setPreviewIndex(0);
   };
   const annotateAction = onPreviewFile && payload.url ? (
     <button className="v3-file-annotate-action oc-rich-image-annotate" type="button"
@@ -2908,26 +2921,26 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
 
   const preview = expanded ? createPortal(
     <div
-      aria-label={`图片预览 ${payload.name || ''}`.trim()}
+      aria-label={`图片预览 ${active.name || ''}`.trim()}
       aria-modal="true"
       className="oc-modal-overlay oc-rich-image-preview"
-      onClick={() => setExpanded(false)}
+      onClick={() => setPreviewIndex(-1)}
       ref={previewRef}
       role="dialog"
     >
       <button
         aria-label="关闭图片预览"
         className="oc-rich-media-preview-close oc-rich-image-preview-close"
-        onClick={() => setExpanded(false)}
+        onClick={() => setPreviewIndex(-1)}
         ref={closeButtonRef}
         type="button"
       >
         <X size={20} />
       </button>
       <PwaDownloadLink
-        aria-label={`下载图片 ${payload.name || ''}`.trim()}
+        aria-label={`下载图片 ${active.name || ''}`.trim()}
         className="oc-rich-media-preview-download"
-        download={payload.name || true}
+        download={active.name || true}
         href={downloadURL || undefined}
         onClick={(event) => event.stopPropagation()}
         rel="noopener noreferrer"
@@ -2936,9 +2949,17 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
       >
         <Download size={20} />
       </PwaDownloadLink>
+      {alternates.length > 0 && (
+        <button type="button" className="v3-annotation-preview-switch" onClick={event => {
+          event.stopPropagation();
+          setPreviewIndex(index => (index + 1) % (alternates.length + 1));
+        }}>
+          {previewIndex < alternates.length ? '查看完整截图' : '返回选区截图'}
+        </button>
+      )}
       <img
-        src={resolvedSrc}
-        alt={payload.name ? `${payload.name} preview` : 'image preview'}
+        src={previewSrc}
+        alt={active.name ? `${active.name} preview` : 'image preview'}
         className="oc-rich-image-preview-media"
         onClick={(event) => event.stopPropagation()}
       />
@@ -2960,7 +2981,7 @@ function ImageContent({ payload, imageGallery = null, onOpenImage, imageId = '',
         ref={triggerRef}
         type="button"
       >
-        {!textOnly && <ChatImageThumbnail key={thumbnail} src={thumbnail} payload={payload} evidenceLabel={evidenceLabel} />}
+        <ChatImageThumbnail key={thumbnail} src={thumbnail} payload={payload} evidenceLabel={evidenceLabel} />
         {evidenceLabel && <span>{evidenceLabel}</span>}
       </button>
       {annotateAction}
@@ -4725,22 +4746,17 @@ function GatewayAnnotationCard({ doc, messageText, selections, renderEvidence })
   const showBodyBelow = single && !text && !selections;
   const showSelections = selections && (selections.linked.size > 0 || !text);
   const repeated = showBodyBelow || appAnnotationSupplement(text, body) !== null;
+  const showSource = !showSelections && !(repeated && items[0].kind === 'region');
   return (
     <>
       <div className={showSelections ? 'v3-app-annotation v3-annotation-summary' : 'v3-app-annotation'} data-contract={doc.contract_version}>
-        <button type="button" className="v3-app-annotation-toggle" aria-expanded={expanded}
-          onClick={event => {
-            event.stopPropagation();
-            setExpanded(value => !value);
-          }}>
-          <Bookmark size={13} aria-hidden="true" />
+        <AnnotationHeading rows={showSelections ? selections.rows : undefined} hasDetails={showSource}
+          expanded={expanded} onToggle={() => setExpanded(value => !value)}>
           应用标注{!single && ` · ${items.length} 处`}
-          <ChevronRight size={13} aria-hidden="true" />
-        </button>
+        </AnnotationHeading>
         {showSelections ? (
-          <AnnotationSelections rows={selections.rows} expanded={expanded} renderEvidence={renderEvidence}
-            positionOf={gatewayAnnotationTargetSummary} />
-        ) : expanded && (
+          <AnnotationSelections rows={selections.rows} expanded={expanded} renderEvidence={renderEvidence} />
+        ) : showSource && expanded && (
           <div className="v3-app-annotation-details">
             <div>{doc.app_id} · {doc.page.path}{doc.page.revision && `（${doc.page.revision}）`}</div>
             <ul className="v3-gateway-annotation-list">
@@ -4748,8 +4764,10 @@ function GatewayAnnotationCard({ doc, messageText, selections, renderEvidence })
                 <li key={annotation.id} className="v3-gateway-annotation-item">
                   <span className="v3-gateway-annotation-kind">{GATEWAY_ANNOTATION_KIND_LABELS[annotation.kind]}</span>
                   <span className="v3-gateway-annotation-copy">
-                    {annotation.label && <strong>{annotation.label}</strong>}
-                    <span>{gatewayAnnotationTargetSummary(annotation.kind, annotation.target)}</span>
+                    {annotation.kind !== 'region' && <>
+                      {annotation.label && <strong>{annotation.label}</strong>}
+                      <span>{gatewayAnnotationTargetSummary(annotation.target)}</span>
+                    </>}
                     {!repeated && <span className="v3-app-annotation-comment">{annotation.body}</span>}
                   </span>
                 </li>

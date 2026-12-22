@@ -1592,7 +1592,7 @@ body {
   line-height: 1.5;
 }
 
-.v3-app-annotation-toggle {
+.v3-app-annotation-heading {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1602,8 +1602,9 @@ body {
   background: transparent;
   color: inherit;
   font: inherit;
-  cursor: pointer;
 }
+
+.v3-app-annotation-toggle { cursor: pointer; }
 
 .v3-app-annotation-toggle:is(:hover, :focus-visible) {
   color: var(--v3-text-main);

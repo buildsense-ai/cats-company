@@ -2,6 +2,31 @@ import React, { useState } from 'react';
 import { Bookmark, ChevronRight } from 'lucide-react';
 import { fileAnnotationTargetSummary } from '../utils/file-annotations';
 
+function fileLocation({ kind, target }) {
+  if (kind === 'pdf') return `第 ${target.page} 页`;
+  if (kind === 'video') return `${Number(target.time_seconds).toFixed(2)}s`;
+  if (kind === 'text' || kind === 'cells') return fileAnnotationTargetSummary(kind, target);
+  return '';
+}
+
+function collapsedLimit(rows) {
+  return rows.every(row => row.preview) || rows.every(row => !row.preview) ? 5 : 3;
+}
+
+export function AnnotationHeading({ rows = [], hasDetails, expanded, onToggle, children }) {
+  const label = <><Bookmark size={13} aria-hidden="true" />{children}</>;
+  const canExpand = hasDetails || rows.length > collapsedLimit(rows) || rows.some(row => row.location)
+    || (rows.length > 1 && rows.every(row => row.preview));
+  if (!canExpand) return <div className="v3-app-annotation-heading">{label}</div>;
+  return (
+    <button type="button" className="v3-app-annotation-heading v3-app-annotation-toggle" aria-expanded={expanded}
+      onClick={event => { event.stopPropagation(); onToggle(); }}>
+      {label}
+      <ChevronRight size={13} aria-hidden="true" />
+    </button>
+  );
+}
+
 export default function FileAnnotationCard({ doc, evidence, renderEvidence }) {
   const [expanded, setExpanded] = useState(false);
   const { annotations, source, supplement } = doc;
@@ -16,22 +41,15 @@ export default function FileAnnotationCard({ doc, evidence, renderEvidence }) {
   const rows = annotations.map(note => {
     const images = pairs.get(note.id);
     const preview = images.find(image => image.payload.name === 'file-crop.jpg') || images[0];
-    return { note, preview, others: images.filter(image => image !== preview) };
+    return { note, location: fileLocation(note), preview, others: images.filter(image => image !== preview) };
   });
   return (
     <div className="v3-app-annotation v3-file-annotation v3-annotation-summary" data-contract={doc.contract_version}>
-      <button type="button" className="v3-app-annotation-toggle" aria-expanded={expanded}
-        onClick={event => {
-          event.stopPropagation();
-          setExpanded(value => !value);
-        }}>
-        <Bookmark size={13} aria-hidden="true" />
+      <AnnotationHeading rows={rows} hasDetails={unassigned.length > 0} expanded={expanded} onToggle={() => setExpanded(value => !value)}>
         文件批注 · <span title={source.name}>{source.name}</span>
         {!single && ` · ${annotations.length} 处`}
-        <ChevronRight size={13} aria-hidden="true" />
-      </button>
-      <AnnotationSelections rows={rows} expanded={expanded} renderEvidence={renderEvidence}
-        positionOf={fileAnnotationTargetSummary} />
+      </AnnotationHeading>
+      <AnnotationSelections rows={rows} expanded={expanded} renderEvidence={renderEvidence} />
       {expanded && unassigned.length > 0 && <div className="v3-file-annotation-evidence">
         {unassigned.map(image => renderEvidence(image))}
       </div>}
@@ -40,24 +58,20 @@ export default function FileAnnotationCard({ doc, evidence, renderEvidence }) {
   );
 }
 
-export function AnnotationSelections({ rows, expanded, renderEvidence, positionOf }) {
+export function AnnotationSelections({ rows, expanded, renderEvidence }) {
   const single = rows.length === 1;
   const strip = !expanded && !single && rows.every(row => row.preview);
-  const visible = expanded ? rows : rows.slice(0, strip || rows.every(row => !row.preview) ? 5 : 3);
+  const visible = expanded ? rows : rows.slice(0, collapsedLimit(rows));
   return (
     <ol className="v3-app-annotation-previews" data-expanded={!strip}
       onClick={event => event.stopPropagation()}>
-      {visible.map(({ note, preview, others }, index) => {
+      {visible.map(({ note, preview, others, location }, index) => {
         const prefix = single ? '' : `第 ${index + 1} 处`;
-        const position = positionOf(note.kind, note.target);
         return <li key={note.id}>
-          {preview && renderEvidence(preview, prefix)}
+          {preview && renderEvidence(preview, prefix, others)}
           {!strip && <div className="v3-file-annotation-text">
             <span>{note.body}</span>
-            {expanded && <div className="v3-file-annotation-position">
-              <span title={position}>{position}</span>
-              {others.map(image => renderEvidence(image, prefix, true))}
-            </div>}
+            {expanded && location && <div className="v3-file-annotation-position" title={location}>{location}</div>}
           </div>}
         </li>;
       })}
