@@ -89,11 +89,13 @@
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.cc-library-filter-toggle[aria-checked="true"] .oc-settings-switch,
 .oc-settings-switch[aria-checked="true"] {
   border-color: var(--cc-accent);
   background: var(--cc-accent);
 }
 
+.cc-library-filter-toggle[aria-checked="true"] .oc-settings-switch > span,
 .oc-settings-switch[aria-checked="true"] > span {
   transform: translateX(18px);
 }

@@ -426,13 +426,20 @@ describe('AppsView', () => {
       expect(panel.hidden).toBe(false);
       expect(document.activeElement).toBe(source);
       expect(container.querySelector('[aria-label="清除来源 Agent 筛选 开发者"]')).toBeTruthy();
-      await act(async () => panel.querySelector('[role="switch"]').click());
+      const toggle = panel.querySelector('[role="switch"]');
+      await act(async () => toggle.querySelector('span').click());
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
       expect(titles()).toEqual([]);
       expect(favorites.getAttribute('aria-pressed')).toBe('true');
       await act(async () => source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
       expect(panel.hidden).toBe(true);
       expect(document.activeElement).toBe(filter);
 
+      await act(async () => container.querySelector('.cc-apps-state .cc-apps-retry').click());
+      expect(favorites.getAttribute('aria-pressed')).toBe('false');
+      expect(container.querySelector('[aria-label="清除我可管理筛选"]')).toBeTruthy();
+      expect(container.querySelector('[aria-label="清除来源 Agent 筛选 开发者"]')).toBeTruthy();
+      await act(async () => favorites.click());
       await act(async () => container.querySelector('[aria-label="清除我可管理筛选"]').click());
       expect(titles()).toEqual(['好友应用']);
       await act(async () => container.querySelector('[aria-label="清除来源 Agent 筛选 开发者"]').click());
@@ -629,6 +636,29 @@ describe('AppsView', () => {
     // The saved card keeps the new audience, so its share label has to follow.
     expect(container.querySelector('button[aria-label^="复制 Saturday 演示应用"]').getAttribute('title'))
       .toContain('私有应用');
+  });
+
+  test('protects edited metadata on backdrop click and asks before discarding it', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      const dialog = await openEditor();
+      const description = dialog.querySelector('textarea');
+      await act(async () => { Simulate.change(description, { target: { value: '修改后内容' } }); });
+      await act(async () => dialog.parentElement.click());
+      expect(dialog.isConnected).toBe(true);
+      expect(confirm).not.toHaveBeenCalled();
+      await act(async () => {
+        description.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(description.value).toBe('修改后内容');
+      await act(async () => dialog.querySelector('.cc-app-editor-close').click());
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(dialog.isConnected).toBe(false);
+      expect(mocks.updateArtifactApp).not.toHaveBeenCalled();
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   test('keeps edits after a failed save and permits retry without optimistic success', async () => {

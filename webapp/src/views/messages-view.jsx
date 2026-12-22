@@ -141,6 +141,7 @@ import {
 const PAGE_SIZE = 50;
 const HISTORY_CACHE_MAX_TOPICS = 6;
 const HISTORY_CACHE_MAX_MESSAGES = 80;
+const INITIAL_HISTORY_ROWS = 12;
 const GROUP_PROFILE_CACHE_MAX = 32;
 const LIVE_MESSAGES_MAX = 400;
 const LIVE_MESSAGES_TRIM_TARGET = 300;
@@ -1302,6 +1303,7 @@ export default function MessagesView({
   const previewDockSnapRef = useRef(null);
   const previewDockAnimationRef = useRef(null);
   const [previewImageId, setPreviewImageId] = useState('');
+  const [previewGroups, setPreviewGroups] = useState(null);
   const [olderGalleryItems, setOlderGalleryItems] = useState([]);
   const [galleryHasMore, setGalleryHasMore] = useState(false);
   const [galleryLoading, setGalleryLoading] = useState(false);
@@ -1471,19 +1473,20 @@ export default function MessagesView({
   const [historySourceNotice, setHistorySourceNotice] = useState('');
   const historyAroundRef = useRef(0);
   const [historyLoaded, setHistoryLoaded] = useState(false);
-  const { anchors: readingAnchors, tables } = useMemo(() => {
+  const { anchors: readingAnchors, tables, wideTables } = useMemo(() => {
     const existing = readingByDraftStore.get(composerDraftStore);
     if (existing) return existing;
-    const positions = { anchors: new Map(), tables: new Map() };
+    const positions = { anchors: new Map(), tables: new Map(), wideTables: new Set() };
     if (composerDraftStore) readingByDraftStore.set(composerDraftStore, positions);
     return positions;
   }, [composerDraftStore]);
   const tableReading = useMemo(() => ({
-    positions: tables, key: historyCacheKey(user.uid, messagesTopic),
-  }), [tables, user.uid, messagesTopic]);
+    positions: tables, wideTables, key: historyCacheKey(user.uid, messagesTopic),
+  }), [tables, wideTables, user.uid, messagesTopic]);
   // Paint the newest rows of a cached conversation first. A saved reading
   // position or an explicit jump needs its anchor in the very first render.
   const deferredTopic = React.useDeferredValue(messagesTopic);
+  const [openingRows, setOpeningRows] = useState(INITIAL_HISTORY_ROWS);
   const openingAtBottom = deferredTopic !== messagesTopic && messagesTopic === topic
     && messages.length > 24 && !messageLocationRequest && !readingAnchors.has(historyCacheKey(user.uid, topic));
   const restoringReading = useRef(null);
@@ -3799,6 +3802,7 @@ export default function MessagesView({
     galleryAbortControllerRef.current?.abort();
     galleryAbortControllerRef.current = null;
     setPreviewImageId('');
+    setPreviewGroups(null);
     setOlderGalleryItems([]);
     setGalleryHasMore(false);
     setGalleryLoading(false);
@@ -3817,6 +3821,9 @@ export default function MessagesView({
     const cacheKey = historyCacheKey(user.uid, topic);
     const cachedHistory = historyCacheRef.current.get(cacheKey);
     const cachedQuestionIndex = questionIndexCacheRef.current.get(cacheKey);
+    const tail = cachedHistory?.tail;
+    setOpeningRows(tail && tail.width === window.innerWidth && tail.height === window.innerHeight
+      && tail.last === cachedHistory.messages.at(-1) ? tail.count : INITIAL_HISTORY_ROWS);
     const initialReply = takeInitialAgentReply?.(topic);
     setMessagesTopic(topic);
     setMessages(cachedHistory?.messages || []);
@@ -4552,6 +4559,30 @@ export default function MessagesView({
       lastTimelineScrollTopRef.current = timeline.scrollTop;
     }
   }, [messages, openingAtBottom, runtimePlan, typingPeerUid, awaitingAgentUid, conversationActivity, conversationConnection, conversationNotice, conversationStops, conversationTasks, refreshingHistory, loadingOlder]);
+
+  // Reuse the size of the last visible page, plus two rows of overscan. A
+  // tall table may fill the viewport by itself. Never truncate the cache or
+  // defer a requested reading anchor, and don't measure while switching.
+  useEffect(() => {
+    if (typeof requestAnimationFrame !== 'function' || openingAtBottom || refreshingHistory || messagesTopic !== topic || messages.length <= 24
+      || !stickToBottomRef.current || messages.at(-1)?._streaming) return;
+    const cached = historyCacheRef.current.get(historyCacheKey(user.uid, topic));
+    if (!cached?.messages.length) return;
+    const frame = requestAnimationFrame(() => {
+      const timeline = timelineRef.current;
+      if (!timeline || !stickToBottomRef.current || !isTimelineAtBottom(timeline)) return;
+      const top = timeline.getBoundingClientRect().top;
+      let row = timeline.querySelector('.v3-timeline-inner > .cc-message-anchor:last-child');
+      for (let count = 1; row && count < INITIAL_HISTORY_ROWS - 2; count++, row = row.previousElementSibling) {
+        if (!row.dataset.searchMessageId) break;
+        if (row.getBoundingClientRect().top <= top) {
+          cached.tail = { count: count + 2, width: window.innerWidth, height: window.innerHeight, last: cached.messages.at(-1) };
+          break;
+        }
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [messages, messagesTopic, openingAtBottom, refreshingHistory, topic, user.uid]);
 
   useEffect(() => {
     if (!liquidConversation) return undefined;
@@ -8545,7 +8576,7 @@ export default function MessagesView({
     }
   };
 
-  const openImagePreview = useCallback((imageId, trigger, payload = null) => {
+  const openImagePreview = useCallback((imageId, trigger, payload = null, groups = null) => {
     const resolvedItem = imageGallery.find((item) => item.id === imageId)
       || imageGallery.find((item) => (
         payload?.url && item?.payload?.url === payload.url
@@ -8562,6 +8593,7 @@ export default function MessagesView({
     };
     setGalleryHasMore(hasMoreHistoryRef.current);
     setGalleryStatus('');
+    setPreviewGroups(groups);
     setPreviewImageId(resolvedItem.id);
   }, [imageGallery]);
 
@@ -8572,10 +8604,19 @@ export default function MessagesView({
     setOlderGalleryItems([]);
     setGalleryStatus('');
     setPreviewImageId('');
+    setPreviewGroups(null);
   }, []);
 
-  const previewImageIndex = imageGallery.findIndex((item) => item.id === previewImageId);
-  const previewImage = previewImageIndex >= 0 ? imageGallery[previewImageIndex] : null;
+  const previewItems = useMemo(() => {
+    if (!previewGroups) return imageGallery;
+    const byId = new Map(imageGallery.map(item => [item.id, item]));
+    return previewGroups.flatMap((ids, position) => ids.map(id => byId.get(id)).filter(Boolean).map(item => {
+      const full = item.payload.screenshot_role === 'full' || item.payload.name === 'file-full.jpg';
+      return { ...item, position: position + 1, total: previewGroups.length, view: full ? '全图' : '选区' };
+    }));
+  }, [imageGallery, previewGroups]);
+  const previewImageIndex = previewItems.findIndex(item => item.id === previewImageId);
+  const previewImage = previewItems[previewImageIndex];
 
   const addComparisonDraft = composerBlocked || fileDrafts ? undefined : (attachment, sourceTopic) => {
     const id = attachmentIdentity(attachment);
@@ -9173,7 +9214,7 @@ export default function MessagesView({
 
         <TableReadingContext.Provider value={tableReading}>
         {groupedMessages.map((group, i) => {
-          if (openingAtBottom && i < groupedMessages.length - 12) return null;
+          if (openingAtBottom && i < groupedMessages.length - openingRows) return null;
           if (group.type === 'pending') return historyLoaded && (
             <div key={group.renderKey} className="cc-message-anchor cc-conversation-waiting">
               <ChatMessage tide={tide} key="message" message={group.message} isSelf={false} senderIsBot
@@ -9517,7 +9558,8 @@ export default function MessagesView({
             onPhoneUpload={modelInfo?.control ? undefined : openPhoneUploadDialog}
             onMention={isGroup ? () => { setAttachmentMenuOpen(false); openMentionPicker(); } : undefined}
           >
-            {!fileDrafts && !composerBlocked && <WorkbenchAttachmentButton
+            {browse => !fileDrafts && !composerBlocked && <WorkbenchAttachmentButton
+              onBrowse={browse}
               key={JSON.stringify(['workbench', user.uid, topic])}
               userId={user.uid} draftKey={topic} draftStore={composerDraftStoreRef.current}
               attachments={pendingAttachments} returnFocusRef={textareaRef}
@@ -9962,14 +10004,14 @@ export default function MessagesView({
           onAddComparisonDraft={addComparisonDraft}
           item={previewImage}
           index={previewImageIndex}
-          items={imageGallery}
-          hasOlder={galleryHasMore}
+          items={previewItems}
+          hasOlder={!previewGroups && galleryHasMore}
           loadingOlder={galleryLoading}
           status={galleryStatus}
           onLoadOlder={loadOlderGalleryPage}
           onClose={closeImagePreview}
           onChange={(nextIndex) => {
-            const next = imageGallery[nextIndex];
+            const next = previewItems[nextIndex];
             if (!next) return;
             setPreviewImageId(next.id);
           }}
@@ -11287,6 +11329,17 @@ export function mergeOwnServerEcho(messages, serverMessage, ownUID) {
   return next;
 }
 
+// Each annotation is one step. Stay on the same view when the next note has it.
+function adjacentImage(items, index, step) {
+  const current = items[index];
+  if (!current.position) return index + step;
+  let next = index + step;
+  while (items[next]?.position === current.position) next += step;
+  if (!items[next]) return next;
+  const matching = items.findIndex(image => image.position === items[next].position && image.view === current.view);
+  return matching >= 0 ? matching : next;
+}
+
 export function ImageGalleryPreview({ item, index, items, onClose, onChange, triggerRef,
   comparisonTopic, onAddComparisonDraft,
   hasOlder = false, loadingOlder = false, status = '', onLoadOlder }) {
@@ -11294,10 +11347,15 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
   const closeRef = useRef(null);
   const stateRef = useRef(null);
   const motion = useGalleryMotion(dialogRef, triggerRef, item.id, onClose);
-  stateRef.current = { item, index, items, onClose: motion.close, onChange, triggerRef, hasOlder, loadingOlder, onLoadOlder };
   const returnFocus = motion.returnFocus;
-  const hasPrevious = index > 0 || (hasOlder && !loadingOlder);
-  const hasNext = index < items.length - 1;
+  const previous = adjacentImage(items, index, -1);
+  const next = adjacentImage(items, index, 1);
+  const paired = item.position && items.some(entry => entry.position === item.position && entry.view !== item.view);
+  const hasPrevious = previous >= 0 || (hasOlder && !loadingOlder);
+  const hasNext = next < items.length;
+  const goPrevious = () => previous >= 0 ? onChange(previous) : onLoadOlder?.();
+  const goNext = () => onChange(next);
+  stateRef.current = { onClose: motion.close, triggerRef, hasPrevious, hasNext, goPrevious, goNext };
   const imageURL = resolveMediaURL(item.payload?.url || item.payload?.thumbnail);
   const downloadURL = downloadableMediaURL(imageURL);
 
@@ -11306,22 +11364,19 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
     const handleKeyDown = (event) => {
       const state = stateRef.current;
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      const currentHasPrevious = state.index > 0 || (state.hasOlder && !state.loadingOlder);
-      const currentHasNext = state.index < state.items.length - 1;
       if (event.key === 'Escape') {
         event.preventDefault();
         state.onClose();
         return;
       }
-      if (event.key === 'ArrowLeft' && currentHasPrevious) {
+      if (event.key === 'ArrowLeft' && state.hasPrevious) {
         event.preventDefault();
-        if (state.index > 0) state.onChange(state.index - 1);
-        else state.onLoadOlder?.();
+        state.goPrevious();
         return;
       }
-      if (event.key === 'ArrowRight' && currentHasNext) {
+      if (event.key === 'ArrowRight' && state.hasNext) {
         event.preventDefault();
-        state.onChange(state.index + 1);
+        state.goNext();
         return;
       }
       if (event.key !== 'Tab') return;
@@ -11362,16 +11417,24 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
         if (event.target === event.currentTarget) motion.close();
       }}
     >
-      {item.payload?.name && <span className="oc-rich-image-gallery-name" title={item.payload.name}>{item.payload.name}</span>}
+      {item.position ? (
+        <div className="cc-gallery-annotation" role="group" aria-label="批注截图">
+          <span aria-live="polite">第 {item.position} / {item.total} 处{!paired && ` · ${item.view}`}</span>
+          {paired && items.map((entry, i) => entry.position === item.position && (
+            <button type="button" key={entry.id} aria-pressed={index === i}
+              onClick={() => onChange(i)}>{entry.view}</button>
+          ))}
+        </div>
+      ) : item.payload?.name && <span className="oc-rich-image-gallery-name" title={item.payload.name}>{item.payload.name}</span>}
       {comparisonTopic && <FileVersionAction item={item} items={items} topic={comparisonTopic}
         onAddDraft={onAddComparisonDraft} />}
       <button
         type="button"
         className="oc-rich-image-gallery-nav is-previous"
-        aria-label="上一张图片"
+        aria-label={item.position ? '上一处批注' : '上一张图片'}
         disabled={!hasPrevious}
         aria-busy={loadingOlder || undefined}
-        onClick={() => index > 0 ? onChange(index - 1) : onLoadOlder?.()}
+        onClick={goPrevious}
       >
         {loadingOlder ? <LoaderCircle size={22} className="is-spinning" aria-hidden="true" />
           : <ChevronLeft size={30} strokeWidth={1.7} aria-hidden="true" />}
@@ -11410,9 +11473,9 @@ export function ImageGalleryPreview({ item, index, items, onClose, onChange, tri
       <button
         type="button"
         className="oc-rich-image-gallery-nav is-next"
-        aria-label="下一张图片"
+        aria-label={item.position ? '下一处批注' : '下一张图片'}
         disabled={!hasNext}
-        onClick={() => onChange(index + 1)}
+        onClick={goNext}
       >
         <ChevronRight size={30} strokeWidth={1.7} aria-hidden="true" />
       </button>

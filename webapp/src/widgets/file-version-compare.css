@@ -48,6 +48,9 @@
 .cc-version-dialog[open] { display: flex; flex-direction: column; }
 .cc-version-dialog::backdrop { background: rgb(0 0 0 / 48%); }
 .cc-version-dialog[data-choosing] { width: min(480px, 94vw); height: auto; max-height: 78dvh; }
+@media (min-width: 769px) {
+  .cc-version-dialog[data-choosing] { height: fit-content; }
+}
 .cc-version-dialog > :is(header, footer), .cc-compare-controls, .cc-compare-names {
   display: flex;
   align-items: center;

@@ -275,13 +275,11 @@ function AppListControls({
           <option value="">全部 Agent</option>
           {agents.map(agent => <option key={agentUID(agent)} value={agentUID(agent)}>{agentOptionLabel(agent)}</option>)}
         </LibraryFilterSelect>
-        <div className="cc-library-filter-toggle">
+        <button type="button" className="cc-library-filter-toggle" role="switch"
+          aria-checked={manageableOnly} onClick={() => onManageableChange(!manageableOnly)}>
           <span>我可管理</span>
-          <button type="button" className="oc-settings-switch" role="switch" aria-label="我可管理"
-            aria-checked={manageableOnly} onClick={() => onManageableChange(!manageableOnly)}>
-            <span aria-hidden="true" />
-          </button>
-        </div>
+          <span className="oc-settings-switch" aria-hidden="true"><span /></span>
+        </button>
       </LibraryFilter>
     </div>
   );
@@ -469,6 +467,7 @@ function AppsViewSession({ user = null, initialManageableOnly = false, viewState
   const selectedAgent = agents.find((agent) => agentUID(agent) === selectedAgentUID);
   const emptyTitle = query.trim() ? '没有找到匹配的应用' : favoritesOnly ? '当前范围内还没有收藏的应用' : manageableOnly ? '当前范围内没有可管理的应用' : selectedAgent ? '这个 Agent 还没有共享应用' : '还没有共享应用';
   const emptyCopy = query.trim() ? '换一个关键词，或清除搜索后查看全部。'
+    : favoritesOnly && (selectedAgent || manageableOnly) ? '退出收藏后，仍会保留当前筛选条件。'
     : embedded && (selectedAgent || manageableOnly) ? '调整筛选条件可浏览其他共享应用。'
     : favoritesOnly ? '点击应用卡片上的星标，即可在这里快速找到它。'
     : manageableOnly ? '切换到「全部应用」可继续浏览共享应用。' : 'Agent 分享的应用会出现在这里。';
@@ -708,7 +707,18 @@ function AppsViewSession({ user = null, initialManageableOnly = false, viewState
       {loading && <span className="cc-apps-loading-announcement" role="status">{loadingSummary || '正在加载共享应用…'}</span>}
       {!inToolbar && listNotice}
       {loading && apps.length === 0 && <div className="cc-apps-initial-loading">{showLoadingMotion && <LoadingState kind="apps" label="正在读取应用" announce={false} />}</div>}
-      {!loading && (!listError || compact) && visibleApps.length === 0 && <div className="cc-apps-state is-empty"><AppsGrid size={24} aria-hidden="true" /><strong>{emptyTitle}</strong><span>{emptyCopy}</span></div>}
+      {!loading && (!listError || compact) && visibleApps.length === 0 && (
+        <div className="cc-apps-state is-empty">
+          <AppsGrid size={24} aria-hidden="true" />
+          <strong>{emptyTitle}</strong>
+          <span>{emptyCopy}</span>
+          {!query.trim() && favoritesOnly && (
+            <button type="button" className="cc-apps-retry" onClick={() => setFavoritesOnly(false)}>
+              {manageableOnly ? '查看可管理应用' : selectedAgent ? '查看该助手的应用' : '查看全部应用'}
+            </button>
+          )}
+        </div>
+      )}
       {launchNotice}
       {visibleApps.length > 0 && (
         <div className="cc-apps-grid cc-apps-results">

@@ -982,7 +982,10 @@ function Catalogue(props) {
     && librarySkills.find(skill => !props.installedByID.has(skill.skillId) && (!skill.isLocalSkill || skill.canBind));
   const empty = recommended && !search ? <EmptyState icon={<Sparkles size={21} />} title={props.selectedCategory ? '当前分类暂无推荐能力' : '暂无推荐能力'} copy={props.embedded ? '关闭推荐即可查看此范围内的全部能力。' : '可切换到「全部」浏览能力。'} />
     : !search ? <EmptyState icon={<Search size={21} />} title={props.selectedCategory ? '当前分类暂无能力' : '暂无可用能力'}
-      copy={props.selectedCategory ? '切换到「全部分类」查看更多能力。' : ''} />
+      copy={props.selectedCategory ? '切换到「全部分类」查看更多能力。' :
+        <button type="button" className="cc-skillhub-empty-refresh" onClick={() => props.onSearch(props.query)}>
+          <RefreshCw size={14} aria-hidden="true" /> 刷新能力库
+        </button>} />
     : <EmptyState icon={<Search size={21} />} title='没有找到匹配的能力' copy='换一个更宽泛的关键词再试试。' />;
   return (
     <section id='skillhub-catalogue-panel' data-loading-region='' className='cc-skillhub-surface cc-skillhub-catalogue' role='tabpanel' aria-labelledby='skillhub-catalogue-tab'>

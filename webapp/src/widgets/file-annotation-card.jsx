@@ -68,7 +68,7 @@ export function AnnotationSelections({ rows, expanded, renderEvidence }) {
       {visible.map(({ note, preview, others, location }, index) => {
         const prefix = single ? '' : `第 ${index + 1} 处`;
         return <li key={note.id}>
-          {preview && renderEvidence(preview, prefix, others)}
+          {preview && renderEvidence(preview, prefix, others, rows)}
           {!strip && <div className="v3-file-annotation-text">
             <span>{note.body}</span>
             {expanded && location && <div className="v3-file-annotation-position" title={location}>{location}</div>}

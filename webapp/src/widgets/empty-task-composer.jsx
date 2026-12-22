@@ -44,6 +44,7 @@ import WorkbenchAttachmentButton from './workbench-attachment-button';
 const MAX_DROPPED_FILES = 200;
 const PHONE_UPLOAD_POLL_INTERVAL_MS = 2000;
 const AGENT_WHEEL_ROW_HEIGHT = 28;
+const desktopWheel = typeof window !== 'undefined' && window.matchMedia?.('(min-width: 769px)');
 const AGENT_WHEEL_TOUCHPAD_STEP_PX = 68;
 const AGENT_WHEEL_GESTURE_GAP_MS = 180;
 const AGENT_PREFERENCE_TIMEOUT_MS = 700;
@@ -69,7 +70,7 @@ function agentWheelAppearance(distance, pixelOffset = 0) {
   const progress = Math.abs(limitedDistance) / 2;
   const falloff = progress * progress * (3 - 2 * progress);
   return {
-    opacity: 1 - 0.82 * falloff,
+    opacity: 1 - (desktopWheel?.matches ? 0.38 : 0.82) * falloff,
     transform: `translateY(${pixelOffset}px) perspective(360px) translate3d(0, ${arcOffset}px, ${depth}px) rotateX(${-angleDegrees}deg) scale(${1 - 0.08 * falloff})`,
   };
 }
@@ -1057,7 +1058,8 @@ export default function EmptyTaskComposer({
       onFiles={uploadAttachmentFiles}
       onPhoneUpload={tide ? undefined : openPhoneUploadDialog}
     >
-      {!isSubmitting && !isUploadingAttachment && <WorkbenchAttachmentButton
+      {browse => !isSubmitting && !isUploadingAttachment && <WorkbenchAttachmentButton
+        onBrowse={browse}
         key={JSON.stringify(['workbench', userId, normalizedDraftKey])}
         userId={userId} draftKey={normalizedDraftKey} draftStore={revisionStore}
         attachments={pendingAttachments} returnFocusRef={textareaRef}

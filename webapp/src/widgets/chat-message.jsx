@@ -1635,6 +1635,20 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
   }, [fileAnnotationDoc, workingAnnotationDoc, richBlocks]);
   const regularRichBlocks = fileAnnotationDoc ? richBlocks.filter(block => !fileAnnotationEvidenceLabel(block))
     : appSelections ? richBlocks.filter(block => !appSelections.linked.has(block)) : richBlocks;
+  const renderEvidence = (block, prefix, alternates, rows) => {
+    const idOf = image => imageGalleryItemId(message, image.__imageBlockIndex, image.payload);
+    // Use the card's validated pairs, including text-only rows in the numbering.
+    // Build the navigation list only when a thumbnail is opened.
+    const open = rows && onOpenImage ? (id, trigger, payload) => {
+      const groups = rows.map(({ preview, others }) => preview ? [preview, ...others].map(idOf) : []);
+      onOpenImage(id, trigger, payload, groups);
+    } : onOpenImage;
+    return <ImageContent key={block.__imageBlockIndex} payload={block.payload}
+      evidenceLabel={fileAnnotationDoc ? fileAnnotationEvidenceLabel(block)
+        : block.payload.screenshot_role === 'full' ? '完整截图' : '标注的截图'}
+      evidencePrefix={prefix} alternates={alternates} imageGallery={imageGallery}
+      onOpenImage={open} imageId={idOf(block)} />;
+  };
   const annotationSummaryPrefix = fileAnnotationDoc
     ? `对文件「${fileAnnotationDoc.source.name}」做了 ${fileAnnotationDoc.annotations.length} 处批注：` : '';
   const storedTextBlocks = useMemo(() => (
@@ -2001,19 +2015,12 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
           {workingAnnotationDoc && <GatewayAnnotationCard key={message.id || message.seq_id}
             doc={workingAnnotationDoc} messageText={originalText}
             selections={appSelections}
-            renderEvidence={(block, prefix, alternates) => <ImageContent key={block.__imageBlockIndex}
-              payload={block.payload} evidencePrefix={prefix} alternates={alternates}
-              evidenceLabel={block.payload.screenshot_role === 'full' ? '完整截图' : '标注的截图'}
-              imageGallery={imageGallery} onOpenImage={onOpenImage}
-              imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} />} />}
+            renderEvidence={renderEvidence} />}
           {(fileAnnotationDoc || hasText || regularRichBlocks.length > 0) && (
             <div className="v3-message-content" ref={replyContentRef}>
               {fileAnnotationDoc && (
                 <FileAnnotationCard key={message.id || message.seq_id} doc={fileAnnotationDoc} evidence={richBlocks.filter(fileAnnotationEvidenceLabel)}
-                  renderEvidence={(block, prefix, alternates) => <ImageContent key={block.__imageBlockIndex} payload={block.payload}
-                    evidenceLabel={fileAnnotationEvidenceLabel(block)} evidencePrefix={prefix} alternates={alternates}
-                    imageGallery={imageGallery} onOpenImage={onOpenImage}
-                    imageId={imageGalleryItemId(message, block.__imageBlockIndex, block.payload)} />} />
+                  renderEvidence={renderEvidence} />
               )}
               {hasDeliverables && !hasImageLayout ? (
                 <>

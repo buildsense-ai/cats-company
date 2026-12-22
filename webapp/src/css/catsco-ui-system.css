@@ -1570,6 +1570,14 @@ html[data-theme="liquid"] .oc-auth-btn {
   display: none;
 }
 
+@media (min-width: 769px) {
+  /* Fade the clipped edges, keeping adjacent selectable names legible. */
+  .cc-new-task-agent-scroll {
+    -webkit-mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent);
+    mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent);
+  }
+}
+
 .cc-new-task-agent-wheel[data-busy="true"] .cc-new-task-agent-scroll {
   overflow-y: hidden;
 }
@@ -5257,6 +5265,14 @@ html[data-theme="liquid"] .oc-auth-btn {
 .v3-send:hover:not(:disabled) {
   background: var(--cc-accent-hover);
   transform: none;
+}
+@media (min-width: 769px) {
+  html:not([data-theme="liquid"]) .v3-send:enabled:not(.stop) {
+    background: color-mix(in srgb, var(--cc-accent) 85%, black);
+  }
+  html:not([data-theme="liquid"]) .v3-send:enabled:not(.stop):hover {
+    background: color-mix(in srgb, var(--cc-accent) 78%, black);
+  }
 }
 .v3-send.stop,
 .v3-send.stop:hover:not(:disabled) { background: var(--cc-danger); }

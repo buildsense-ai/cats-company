@@ -101,12 +101,14 @@ const VoiceHoldWave = React.memo(function VoiceHoldWave({ levelRef }) {
 
 export function ComposerAttachmentMenu({ open, disabled, onBrowse, onFiles, onPhoneUpload, onMention, children }) {
   const picker = useRef(null);
+  const browse = () => {
+    if (disabled) return;
+    onBrowse();
+    picker.current?.click();
+  };
   return (
     <div className={`v3-attachment-menu${open ? ' is-open' : ''}`} aria-hidden={!open}>
-      <button type="button" disabled={disabled} onClick={() => {
-        onBrowse();
-        picker.current?.click();
-      }}>
+      <button type="button" disabled={disabled} onClick={browse}>
         <Upload size={16} aria-hidden="true" /><span>上传文件或图片</span>
       </button>
       <input ref={picker} type="file" multiple hidden onChange={event => {
@@ -114,7 +116,7 @@ export function ComposerAttachmentMenu({ open, disabled, onBrowse, onFiles, onPh
         event.target.value = '';
         if (files.length) onFiles(files);
       }} />
-      {children}
+      {typeof children === 'function' ? children(browse) : children}
       {onPhoneUpload && <button type="button" disabled={disabled} aria-label="手机扫码上传" data-tooltip="手机扫码上传" onClick={onPhoneUpload}>
         <Smartphone size={16} aria-hidden="true" /><span>手机扫码上传</span>
       </button>}

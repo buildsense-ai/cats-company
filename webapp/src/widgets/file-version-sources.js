@@ -48,7 +48,8 @@ function alternatives(current, records) {
   if (!current) return null;
   const seen = new Set([current.src.split('?')[0]]);
   const choices = [];
-  for (const entry of records.reverse()) {
+  // An annotation batch is already in reading order. Ordinary files are newest first.
+  for (const entry of current.displayName ? records : records.reverse()) {
     if (!entry || entry.kind !== current.kind) continue;
     const path = entry.src.split('?')[0];
     if (seen.has(path)) continue;
@@ -60,9 +61,12 @@ function alternatives(current, records) {
 
 export function galleryComparison(item, items, topic, describe) {
   if (!topic || item?.source?.topic !== topic) return null;
-  const records = items.map(row => row.source?.topic === topic && row.payload?.url
-    ? record(row.source, row.attachmentIndex, fileAnnotationPreviewFile(row.payload, 'image'), describe)
-    : null);
+  const records = items.map(row => {
+    if (row.source?.topic !== topic || !row.payload?.url) return null;
+    const entry = record(row.source, row.attachmentIndex, fileAnnotationPreviewFile(row.payload, 'image'), describe);
+    if (entry && row.position) entry.displayName = `第 ${row.position} 处 · ${row.view}`;
+    return entry;
+  });
   return alternatives(records[items.indexOf(item)], records);
 }
 

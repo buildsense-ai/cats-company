@@ -919,6 +919,19 @@
 .cc-skillhub-empty svg {
   color: var(--cc-accent);
 }
+.cc-skillhub-empty-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: var(--cc-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.cc-skillhub-empty-refresh svg { color: inherit; }
+.cc-skillhub-empty-refresh:hover { color: var(--cc-text); }
 
 .cc-skillhub-empty strong {
   color: var(--cc-text-secondary);

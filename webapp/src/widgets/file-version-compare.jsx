@@ -114,8 +114,8 @@ function Comparison({ pair, current, loadedText, onAddDraft, onReselect }) {
       {!bound && <button type="button" onClick={onReselect}>换个文件</button>}
     </div>
     <div className="cc-compare-names">
-      <span title={before.file.name}>原 · {before.file.name}</span>
-      <span title={after.file.name}>新 · {after.file.name}</span>
+      <span title={before.file.name}>{before.displayName || `原 · ${before.file.name}`}</span>
+      <span title={after.file.name}>{after.displayName || `新 · ${after.file.name}`}</span>
     </div>
     <div className="cc-compare-content" data-loading-region="">
       <View before={before} after={after} current={current} loadedText={loadedText} mode={mode} newer={newer} />
@@ -156,20 +156,20 @@ function ComparisonDialog({ model, loadedText, onAddDraft, onClose }) {
       if (event.key === 'Escape') { event.preventDefault(); onClose(); }
     }}>
     <header>
-      <h2>{pair ? '版本对比' : '选择同一会话中的文件'}</h2>
+      <h2>{pair ? '版本对比' : current.displayName ? '选择批注截图' : '选择同一会话中的文件'}</h2>
       <button type="button" aria-label="关闭对比" onClick={onClose}><X size={18} /></button>
     </header>
     {pair ? <Comparison key={pair.before.key + pair.after.key} pair={pair} current={current}
       loadedText={loadedText} onAddDraft={onAddDraft} onReselect={() => setSelectedKey('')} />
       : <>
-        <p>与「{current.file.name}」对比，按发送顺序区分新旧。</p>
+        <p>{current.displayName ? `与「${current.displayName}」对比` : `与「${current.file.name}」对比，按发送顺序区分新旧。`}</p>
         <div className="cc-compare-options">
           {choices.map(entry => {
             const date = new Date(entry.created);
             return <button key={entry.key} type="button" onClick={() => setSelectedKey(entry.key)}>
               {entry.kind === 'image' ? <img src={entry.src} loading="lazy" alt="" /> : <FileText size={18} />}
-              <span>{entry.file.name}</span>
-              <small>{Number.isFinite(date.getTime()) ? timeFormat.format(date) : `消息 ${entry.id}`} · 附件 {entry.index + 1}</small>
+              <span>{entry.displayName || entry.file.name}</span>
+              {!entry.displayName && <small>{Number.isFinite(date.getTime()) ? timeFormat.format(date) : `消息 ${entry.id}`} · 附件 {entry.index + 1}</small>}
             </button>;
           })}
         </div>
