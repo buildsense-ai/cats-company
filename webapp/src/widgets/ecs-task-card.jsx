@@ -262,7 +262,7 @@ function JobSummary({ job, label, number, showLabel, delivered = false }) {
           : '请在租期内按原路径补收并核对清单，再申请退机。'}</small>}
     {count > 0 && <div>{delivered
       ? `已归档 ${count} 个文件，已交付到聊天的产物见上方。`
-      : '已归档 ' + count + ' 个文件，交付待核验 · 待交付文件请取回并发送至原会话。'}</div>}
+      : '已归档 ' + count + ' 个文件；如尚未交付，请让助手取回并发送至原会话。'}</div>}
     {count === 0 && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
   </div>;
 }

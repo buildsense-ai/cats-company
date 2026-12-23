@@ -103,7 +103,7 @@ it('updates the same rental and separates job IDs, without claiming success or d
   expect(card.textContent).toContain('实扣 0 积分');
   expect(card.textContent).toContain('作业失败');
   expect(card.textContent).toContain('结果待核验');
-  expect(card.textContent).toContain('已归档 1 个文件，交付待核验');
+  expect(card.textContent).toContain('已归档 1 个文件；如尚未交付，请让助手取回并发送至原会话。');
   expect(card.textContent).not.toMatch(/作业运行中|已交付|成功|待结算|private|%/);
   expect(el.querySelectorAll('.cc-ecs')[1].textContent).toContain('待结算');
 });
@@ -168,7 +168,7 @@ it.each([
 ])('shows only user-facing job state for %s / %s without agent recovery instructions', (state, problem, label) => {
   const card = render(job('j', state, 'a', { problem, artifacts: [{ path: 'private' }], logs: 'private' }));
   expect(card.querySelector('[role=status]').textContent).toBe(label);
-  expect(card.textContent).toContain('已归档 1 个文件，交付待核验');
+  expect(card.textContent).toContain('已归档 1 个文件；如尚未交付，请让助手取回并发送至原会话。');
   expect(card.textContent).not.toMatch(/已交付|private|作业运行中|%|请检查|请核对|检查点|避免重复|补收|续租费用/);
 });
 
