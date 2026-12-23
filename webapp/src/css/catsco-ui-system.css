@@ -4550,6 +4550,20 @@ html[data-theme="liquid"] .oc-auth-btn {
   min-width: 0;
 }
 
+/* A file preview can leave less room than a full date and four actions. */
+@container catsco-chat-column (max-width: 460px) {
+  .v3-message .v3-message-footer {
+    max-width: 100%;
+    flex-wrap: wrap;
+    gap: 0 6px;
+  }
+  .v3-message-footer .v3-msg-time { flex: none; }
+  .v3-message-footer .v3-message-actions {
+    gap: 2px;
+    margin-left: 0;
+  }
+}
+
 .v3-message:hover .v3-message-footer .v3-message-actions,
 .v3-message:focus-within .v3-message-footer .v3-message-actions,
 .v3-message-footer .v3-message-actions.open {

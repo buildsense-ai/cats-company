@@ -1,4 +1,5 @@
 import React, { act } from 'react';
+import { MessageDayProvider } from './message-time';
 import { createRoot } from 'react-dom/client';
 import { Simulate } from 'react-dom/test-utils';
 import { readFileSync } from 'node:fs';
@@ -1262,11 +1263,40 @@ describe('ChatMessage rich file rendering', () => {
     expect(readURL).not.toHaveBeenCalled();
   });
 
-  it.each(['2026-06-09T07:08:00Z', 'bad timestamp'])('preserves the local time label for %s', async (created_at) => {
+  it.each([
+    ['2026-01-01T00:03:00', '今天 00:03', '2026年1月1日 00:03'],
+    ['2025-12-31T23:59:00', '昨天 23:59', '2025年12月31日 23:59'],
+    ['2025-12-30T09:05:00', '2025年12月30日 09:05', '2025年12月30日 09:05'],
+  ])('labels local calendar days across New Year for %s', async (local, label, full) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 1, 12));
+    const created_at = new Date(local).toISOString();
     await act(async () => root.render(<ChatMessage message={{ id: 1, content: '记录', created_at }} />));
-    expect(container.querySelector('time.v3-msg-time')?.textContent).toBe(
-      new Date(created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    );
+    const stamp = container.querySelector('time.v3-msg-time');
+    expect(stamp.textContent).toBe(label);
+    expect(stamp.title).toBe(full);
+    expect(stamp.getAttribute('datetime')).toBe(created_at);
+  });
+
+  it('refreshes existing message dates at midnight and after resuming a sleeping tab', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 5, 10, 23, 59, 59));
+    await act(async () => root.render(<MessageDayProvider>
+      <ChatMessage isSelf message={{ id: 1, content: '记录', created_at: '2026-06-09T23:45:00' }} />
+      <ChatMessage message={{ id: 2, content: '回复', created_at: '2026-06-10T12:02:00' }} />
+    </MessageDayProvider>));
+    const labels = () => Array.from(container.querySelectorAll('time.v3-msg-time'), t => t.textContent);
+    expect(labels()).toEqual(['昨天 23:45', '今天 12:02']);
+    await act(async () => { vi.advanceTimersByTime(1100); });
+    expect(labels()).toEqual(['6月9日 23:45', '昨天 12:02']);
+    vi.setSystemTime(new Date(2026, 5, 13));
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(labels()).toEqual(['6月9日 23:45', '6月10日 12:02']);
+  });
+
+  it.each(['bad timestamp', undefined])('skips unusable timestamps (%s)', async (created_at) => {
+    await act(async () => root.render(<ChatMessage message={{ id: 1, content: '记录', created_at }} />));
+    expect(container.querySelector('time.v3-msg-time')).toBeNull();
   });
 
   it('renders message actions at the lower left and time at the lower right', async () => {

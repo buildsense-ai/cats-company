@@ -1903,7 +1903,8 @@ function TinodeWebApp({ location }) {
   const activateResolvedTopic = useCallback((nextTopic, initialReply) => {
     if (!nextTopic?.topicId) return;
     initialAgentReplyRef.current = initialReply?.agentUid && initialReply?.messageId
-      ? { messageId: initialReply.messageId, agentUid: initialReply.agentUid, topicId: nextTopic.topicId } : null;
+      ? { messageId: initialReply.messageId, agentUid: initialReply.agentUid, topicId: nextTopic.topicId,
+        message: initialReply.message, agent: initialReply.agent, motion: initialReply.motion } : null;
     setTaskDraft(null);
     setEmptyTaskSelectedAgent(null);
     setActiveTopic(nextTopic);
@@ -2988,8 +2989,10 @@ export function LocalAssistantBar({ tide = false, summaryState, onSummarize, age
           activeAgent={activeAgent}
         />
       </div>}
-      {!tide && journey ? <div className="v3-shell-title cc-task-journey">{journey}
+      {!tide && journey ? <div className="v3-shell-title cc-task-journey" role="group" aria-label="任务历史导航">
+        {journey.back}
         <EditableConversationTitle inline title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />
+        {journey.forward}
       </div> : <EditableConversationTitle title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />}
       {tide && conversationActions}
       {onSummarize && <button type="button" className="q-summarize" data-state={summaryState}

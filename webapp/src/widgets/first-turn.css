@@ -1,0 +1,101 @@
+.v3-chat-column .cc-empty-task:has(.cc-first-turn) {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  background: transparent;
+}
+.cc-empty-task-inner:has(> .cc-first-turn) { display: contents; text-align: start; }
+/* Tide's home puts the brand over the sky. The chat has a 56px toolbar
+   instead, and its composer has a shorter text area. */
+html[data-theme="tide"] .cc-empty-task:has(.cc-first-turn) { padding-top: 56px; }
+html[data-theme="tide"] .cc-first-turn ~ .v3-composer .v3-composer-row .v3-composer-input {
+  min-height: 46px;
+}
+html[data-theme="tide"] .cc-empty-task:has(.cc-first-turn) :is(.tide-sky, .tide-controls, .sprig) {
+  opacity: 0;
+  pointer-events: none;
+}
+.cc-first-turn { min-height: 0; }
+.cc-first-turn ~ .cc-empty-task-heading {
+  position: absolute;
+  inset-inline: 0;
+  margin-inline: auto;
+  pointer-events: none;
+  opacity: 0;
+}
+.cc-first-turn ~ .v3-composer ~ * { display: none; }
+.cc-first-turn .cc-message-anchor { position: relative; }
+.cc-first-send-warning {
+  position: absolute;
+  transform: translate(-100%, -50%);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--cc-danger-text);
+  cursor: pointer;
+}
+.cc-first-send-warning[hidden] { display: none; }
+.cc-first-send-warning svg {
+  transition: fill 120ms ease;
+  fill: transparent;
+}
+.cc-first-send-warning:is(:hover, :focus-visible, [aria-expanded="true"]) svg {
+  fill: color-mix(in srgb, currentColor 9%, transparent);
+}
+.cc-first-send-warning:focus-visible {
+  outline: 2px solid var(--cc-focus-ring);
+  outline-offset: -4px;
+}
+.v3-friend-action-menu.cc-first-send-menu {
+  --cc-menu-item-height: 34px;
+  --cc-menu-item-icon-size: 15px;
+  --cc-menu-item-gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 5px;
+  min-width: min(204px, 100vw - 16px);
+  padding: 5px;
+  border-radius: var(--cc-radius-lg);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 7%);
+}
+.cc-first-send-reason {
+  grid-column: 1 / -1;
+  padding: 5px 6px 1px;
+  text-align: center;
+  color: var(--cc-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.v3-friend-action-menu.cc-first-send-menu button {
+  padding: 0;
+  justify-content: center;
+}
+.cc-first-send-menu button + button { position: relative; }
+.cc-first-send-menu button + button::before {
+  content: '';
+  position: absolute;
+  left: -3px;
+  width: 1px;
+  height: 14px;
+  background: var(--cc-border-strong);
+  pointer-events: none;
+  /* Keep the rule hidden while crossing the gap or fading out a hover. */
+  transition: opacity 0s 120ms;
+}
+.cc-first-send-menu:has(button:is(:hover, :focus-visible)) button + button::before {
+  opacity: 0;
+  transition-delay: 0s;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cc-first-turn ~ .cc-empty-task-heading { animation: cc-greeting-out 110ms ease-out; }
+  html[data-theme="tide"] .cc-empty-task:has(.cc-first-turn) .tide-sky { animation: cc-greeting-out 160ms ease-out; }
+}
+@keyframes cc-greeting-out { from { opacity: 1; } }

@@ -85,9 +85,29 @@
   .cc-quick-start > :not([data-action]) { grid-column: 1 / -1; }
   .cc-quick-result[data-action] { margin-bottom: 3px; }
 }
-.v3-shell-title.cc-task-journey { display: flex; gap: 1px; align-items: center; min-width: 0; }
-.cc-task-journey .cc-travel-button { flex: none; width: 26px; height: 28px; justify-content: center; padding: 0; color: var(--cc-muted); }
+/* Reserve both sides even at the start or end of task history. */
+.v3-shell-title.cc-task-journey {
+  display: grid;
+  grid-template-columns: 28px minmax(0, auto) 28px;
+  align-items: center;
+  min-width: 0;
+}
+.cc-task-journey .cc-travel-button {
+  grid-column: 1;
+  grid-row: 1;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  color: var(--cc-muted);
+}
+.cc-task-journey .cc-travel-button:last-child { grid-column: 3; }
+.cc-task-journey .cc-travel-button:focus-visible {
+  outline: 2px solid var(--cc-text);
+  outline-offset: -2px;
+}
 .cc-task-journey > :is(.cc-inline-task-title, .v3-shell-title-input) {
+  grid-column: 2;
+  grid-row: 1;
   position: relative;
   inset: auto;
   transform: none;

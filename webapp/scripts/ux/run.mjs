@@ -6,9 +6,10 @@ import {openBrowser} from './browser.mjs';
 import {measureRound} from './timing.mjs';
 import {compare} from './budget.mjs';
 import {checkStability} from './stability.mjs';
+import {checkExecutionDetails} from './execution.mjs';
 import {checkTideDrag} from './tide-drag.mjs';
 import {checkTideMotion} from './tide-motion.mjs';
-import {checkJourney} from './journey.mjs';
+import {checkFirstSendFailure, checkFirstTurn, checkJourney} from './journey.mjs';
 import {checkPhoneTable, checkWorkbench} from './workbench.mjs';
 
 const {values} = parseArgs({options:{
@@ -79,6 +80,12 @@ async function benchmark(key, dir) {
           report.errors.push(error.message);
         }
       }
+      console.log('UX execution details');
+      report.execution = await withPage(lab, {tasks:28, theme:'liquid'}, 'execution',
+        session => checkExecutionDetails({...session, outputDir:shots}));
+      console.log('UX first message');
+      report.firstTurn = await withPage(lab, {tasks:28}, 'first-turn', checkFirstTurn);
+      report.firstSendFailure = await withPage(lab, {tasks:28}, 'first-send-failure', checkFirstSendFailure);
       console.log('UX journey');
       report.journey = await withPage(lab, {tasks:520, delay:75, theme:'light'}, 'journey',
         session => checkJourney({...session, outputDir:shots}));
@@ -114,6 +121,9 @@ function render() {
     lines.push('');
   }
   lines.push('## 连续操作与视觉稳定性', '');
+  if (report.firstTurn) lines.push(`- 首条消息等待回执至少 600 ms，切入对话前后共采样 ${report.firstTurn.frames} 帧，已检查消息连续显示、输入栏位置和重复气泡。`);
+  if (report.firstSendFailure?.retried) lines.push('- 模拟首条消息发送失败，已检查菜单位置、左右方向键、Esc 返回焦点和重发，重发后只有一个任务和一条消息。');
+  if (report.execution) lines.push(`- 聊天停在底部时，开合[执行详情](screenshots/execution-bottom.png)和步骤输出共采样 ${report.execution.frames} 帧，最大位移 ${report.execution.maxShift} px。`);
   for (const [theme, result] of Object.entries(report.stability)) {
     lines.push('- ' + theme + ' · 搜索弹窗开合采样 ' + result.search.frames + ' 帧，最大位移 ' + result.search.maxShift +
       ' px。切回宽表格后采样 ' + result.restore.frames + ' 帧，最大离底距离 ' + result.restore.maxGap +

@@ -1,6 +1,104 @@
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 
+// Hold the acknowledgement until the optimistic layout has settled. Inspect
+// every painted state across activation, including any transient banners.
+export async function checkFirstTurn({page, site}) {
+  await page.goto(site);
+  const input = page.locator('.cc-empty-task textarea[name=message]');
+  await input.fill('整理今天的待办事项');
+  await page.locator('.cc-empty-task .v3-send:enabled').waitFor();
+  await page.evaluate(() => {
+    window.firstTurnGate = new Promise(resolve => { window.ackFirstTurn = resolve; });
+    const query = selector => document.querySelector(selector);
+    window.firstFrames = [];
+    const sample = () => {
+      const rect = query('.v3-message.is-self .v3-message-bubble')?.getBoundingClientRect();
+      const box = query('.v3-composer-box')?.getBoundingClientRect();
+      window.firstFrames.push({
+        top:box?.top, height:box?.height, x:rect?.x, y:rect?.y,
+        loading:Boolean(query('.cc-history-loading, .cc-empty-task .v3-attachment-notice')),
+      });
+      window.firstFrameId = requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await input.press('Enter');
+  await page.locator('.cc-first-turn .v3-message.is-self').waitFor();
+  // Keep the request pending past the old delayed status animation.
+  await page.waitForFunction(() => window.auditCalls.some(call =>
+    call.p === '/api/messages/send' && performance.now() - call.start >= 600));
+  assert.equal(await page.locator('.cc-first-turn').getAttribute('aria-busy'), 'true');
+  assert.equal(await page.locator('.cc-first-turn').getByText(/发送中/).count(), 0);
+  assert.equal(await page.locator('.v3-working-label').count(), 0);
+  await page.evaluate(() => { window.ackFirstTurn(); });
+  await page.locator('.v3-working-label').filter({hasText:'正在思考'}).waitFor();
+  await page.waitForFunction(() => window.auditCalls.some(c => c.p.startsWith('/api/messages?') && c.end));
+  const frames = await page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    cancelAnimationFrame(window.firstFrameId);
+    return window.firstFrames;
+  });
+  const final = frames.at(-1);
+  const start = frames.findIndex(frame => frame.y != null);
+  assert(start > 0 && final.top > frames[0].top, 'First message or docked composer missing');
+  for (const [index, frame] of frames.entries()) {
+    assert(!frame.loading && frame.height <= Math.max(frames[0].height, final.height) + 1, 'Transient loading or composer resize');
+    if (index < start) continue;
+    assert(Math.abs(frame.height - final.height) <= 1, 'Composer resized after first message');
+    assert(Math.abs(frame.x - final.x) <= 1 && Math.abs(frame.y - final.y) <= 6, 'First message disappeared or jumped');
+    assert(frame.top >= frames[index - 1].top - 1, 'Composer moved backwards');
+  }
+  assert.equal(await page.locator('.v3-message.is-self').count(), 1);
+  return {frames:frames.length};
+}
+
+export async function checkFirstSendFailure({page, site}) {
+  await page.goto(site);
+  const input = page.locator('.cc-empty-task textarea[name=message]');
+  const text = '帮我把今天的待办按优先级排一下。';
+  await input.fill(text);
+  await page.locator('.cc-empty-task .v3-send:enabled').waitFor();
+  await page.evaluate(() => {
+    window.firstTurnGate = Promise.resolve();
+    window.problems['/api/messages/send'] = 503;
+  });
+  await input.press('Enter');
+  const warning = page.getByRole('button', {name:'发送遇到问题，查看操作'});
+  const menu = page.getByRole('menu', {name:'消息发送操作'});
+  await warning.waitFor();
+  await page.locator('.cc-first-turn .cc-message-anchor').evaluate(row =>
+    Promise.all(row.getAnimations().map(animation => animation.finished)));
+  assert.equal(await menu.count(), 0);
+  const bubble = page.locator('.cc-first-turn .v3-message-bubble');
+  const initial = await bubble.boundingBox();
+  const icon = await warning.boundingBox();
+  assert(Math.abs(icon.x + icon.width - initial.x) <= 1, 'Failure action detached from message');
+  await warning.click();
+  await menu.waitFor();
+  assert.deepEqual(await bubble.boundingBox(), initial);
+  assert((await menu.boundingBox()).y > initial.y + initial.height, 'Failure menu covers message');
+  const retry = menu.getByRole('menuitem', {name:'重新发送'});
+  const edit = menu.getByRole('menuitem', {name:'编辑消息'});
+  const left = await retry.boundingBox();
+  const right = await edit.boundingBox();
+  assert(left.y === right.y && left.x + left.width <= right.x, 'Failure actions should share a row');
+  await page.keyboard.press('ArrowRight');
+  assert(await edit.evaluate(button => button === document.activeElement));
+  await page.keyboard.press('Escape');
+  assert(await warning.evaluate(button => button === document.activeElement));
+  await warning.click();
+  await page.evaluate(() => { delete window.problems['/api/messages/send']; });
+  await retry.click();
+  await page.locator('.v3-working-label').filter({hasText:'正在思考'}).waitFor();
+  assert.equal(await page.locator('.v3-message.is-self').count(), 1);
+  assert.equal(await warning.count(), 0);
+  const calls = await page.evaluate(() => window.auditCalls.map(call => call.p));
+  assert.equal(calls.filter(path => path === '/api/groups/create').length, 1);
+  assert.equal(calls.filter(path => path === '/api/messages/send').length, 2);
+  return {retried:true};
+}
+
 // Walk a single session end to end. Reviewers inspect the saved screens for
 // readability, visual hierarchy and anything the numeric checks miss.
 export async function checkJourney({page, site, btn, txt, outputDir}) {
@@ -25,6 +123,15 @@ export async function checkJourney({page, site, btn, txt, outputDir}) {
   await page.locator('.v3-shell-title').filter({hasText:'十二月项目复盘'}).waitFor();
   await page.locator('.v3-timeline').filter({hasText:'本月的复盘'}).waitFor();
   await capture('2-conversation');
+  await btn('返回上一个任务').click();
+  const title = page.locator('.cc-inline-task-title');
+  await title.filter({hasText:'课堂活动整理'}).waitFor();
+  const forward = btn('前进到下一个任务');
+  const right = await forward.boundingBox();
+  const name = await title.boundingBox();
+  assert(right.x >= name.x + name.width, 'Forward button must follow the task title');
+  await forward.click();
+  await title.filter({hasText:'十二月项目复盘'}).waitFor();
 
   await btn('邀请好友获积分').click();
   await page.locator('#referrals-current-link:enabled').waitFor();

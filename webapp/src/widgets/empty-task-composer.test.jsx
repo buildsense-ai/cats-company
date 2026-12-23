@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Simulate } from 'react-dom/test-utils';
 
 vi.mock('../api', () => ({
+  resolveMediaURL: url => url,
   api: {
     getAgents: vi.fn(),
     getMyBots: vi.fn(),
@@ -1953,6 +1954,119 @@ describe('EmptyTaskComposer', () => {
     expect(onResolveAgentTopic).toHaveBeenCalledTimes(1);
     expect(api.sendMessage).toHaveBeenCalledWith('grp_401', { type: 'text', content: '检查这段代码', client_msg_id: expect.any(String), metadata: { client_msg_id: expect.any(String) } });
     expect(onActivateTopic).toHaveBeenCalledWith(resolvedTopic, expect.objectContaining({ messageId: 102 }));
+  });
+
+  it('shows the first bubble before creation and carries the acknowledged message into the task', async () => {
+    let finishCreate;
+    const onResolveAgentTopic = vi.fn(() => new Promise(resolve => { finishCreate = resolve; }));
+    const { onActivateTopic } = await mountComposer({ heading: <h1>新任务</h1>, onResolveAgentTopic });
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    await typeInto(textarea, '查询进度');
+    await pressEnter(textarea);
+    expect(container.querySelector('.cc-first-turn .v3-message.is-self').textContent).toContain('查询进度');
+    expect(container.querySelector('.cc-first-turn').getAttribute('aria-busy')).toBe('true');
+    expect(container.querySelector('.cc-first-turn').textContent).not.toContain('发送中');
+    expect(container.textContent).not.toContain('正在创建任务并发送');
+    expect(container.textContent).not.toContain('正在思考');
+    expect(textarea.value).toBe('');
+    expect(textarea.disabled).toBe(true);
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    await act(async () => finishCreate({ topicId: 'grp_401' }));
+    expect(onActivateTopic).toHaveBeenCalledWith({ topicId: 'grp_401' }, expect.objectContaining({
+      message: expect.objectContaining({ topic_id: 'grp_401', seq_id: 101, content: '查询进度', from_uid: '7' }),
+      agent: expect.objectContaining({ display_name: '代码审查助手' }),
+    }));
+  });
+
+  it.each(['重新发送', '编辑消息'])('keeps the failed first message for %s', async action => {
+    const { onResolveAgentTopic, onActivateTopic } = await mountComposer({ heading: <h1>新任务</h1> });
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    api.sendMessage.mockRejectedValueOnce(new Error('连接中断'));
+    await typeInto(textarea, '检查这段代码');
+    await pressEnter(textarea);
+    expect(container.querySelector('.cc-first-turn').textContent).toContain('检查这段代码');
+    expect(container.querySelector('.cc-first-turn').getAttribute('aria-busy')).toBe('false');
+    expect(onActivateTopic).not.toHaveBeenCalled();
+    const trigger = container.querySelector('.cc-first-send-warning');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('.cc-first-send-menu')).toBeNull();
+    await act(async () => Simulate.click(trigger));
+    const menu = document.getElementById(trigger.getAttribute('aria-controls'));
+    expect(menu.textContent).toContain('未确认送达');
+    const button = [...menu.querySelectorAll('[role="menuitem"]')].find(b => b.textContent === action);
+    await act(async () => Simulate.click(button));
+    expect(document.querySelector('.cc-first-send-menu')).toBeNull();
+    if (action === '编辑消息') {
+      expect(textarea.value).toBe('检查这段代码');
+      expect(textarea.disabled).toBe(false);
+      expect(container.querySelector('.cc-first-turn')).toBeNull();
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    } else {
+      expect(onResolveAgentTopic).toHaveBeenCalledTimes(1);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+      expect(api.sendMessage.mock.calls[1][1].client_msg_id).toBe(api.sendMessage.mock.calls[0][1].client_msg_id);
+      expect(onActivateTopic).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('dismisses the first message menu without sending and reconciles a lost acknowledgement on retry', async () => {
+    const { onActivateTopic, onResolveAgentTopic } = await mountComposer({ heading: <h1>新任务</h1> });
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    api.sendMessage.mockRejectedValueOnce(new Error('连接中断'));
+    await typeInto(textarea, '检查这段代码');
+    await pressEnter(textarea);
+    const trigger = container.querySelector('.cc-first-send-warning');
+    await act(async () => trigger.click());
+    expect(document.activeElement.textContent).toBe('重新发送');
+    await act(async () => Simulate.keyDown(document.activeElement, { key: 'ArrowRight' }));
+    expect(document.activeElement.textContent).toBe('编辑消息');
+    await act(async () => Simulate.keyDown(document.activeElement, { key: 'ArrowLeft' }));
+    expect(document.activeElement.textContent).toBe('重新发送');
+    await act(async () => Simulate.keyDown(document.activeElement, { key: 'Escape' }));
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => trigger.click());
+    await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+    expect(document.querySelector('.cc-first-send-menu')).toBeNull();
+    expect(onActivateTopic).not.toHaveBeenCalled();
+    const { client_msg_id } = api.sendMessage.mock.calls[0][1];
+    api.getMessages.mockResolvedValueOnce({ messages: [{ seq_id: 567, client_msg_id, from_uid: '7' }] });
+    await act(async () => trigger.click());
+    await act(async () => {
+      const retry = document.activeElement;
+      retry.click();
+      retry.click();
+      await flushPromises();
+    });
+    expect(api.getMessages).toHaveBeenCalledTimes(1);
+    expect(onResolveAgentTopic).toHaveBeenCalledTimes(1);
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(onActivateTopic).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ messageId: 567 }));
+  });
+
+  it('restores text and the uploaded file when editing a failed first message', async () => {
+    await mountComposer({ heading: <h1>新任务</h1>, composerDraftStore: createComposerDraftStore('7') });
+    const file = new File(['data'], 'brief.pdf', { type: 'application/pdf' });
+    api.uploadFile.mockResolvedValueOnce({
+      file_key: file.name, url: '/uploads/files/brief.pdf', name: file.name, size: file.size, mime_type: file.type,
+    });
+    await act(async () => Simulate.click(container.querySelector('button.v3-composer-plus')));
+    const fileInput = container.querySelector('input[type="file"]');
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
+    await act(async () => {
+      Simulate.change(fileInput);
+      await flushPromises();
+    });
+    const textarea = container.querySelector('textarea.v3-composer-input');
+    api.sendMessage.mockRejectedValueOnce(new Error('连接中断'));
+    await typeInto(textarea, '看下这个文件');
+    await pressEnter(textarea);
+    await act(async () => container.querySelector('.cc-first-send-warning').click());
+    await act(async () => document.querySelectorAll('.cc-first-send-menu [role="menuitem"]')[1].click());
+    expect(textarea.value).toBe('看下这个文件');
+    expect(container.querySelector('.v3-composer-attachment-chip.is-file').textContent).toContain('brief.pdf');
+    expect(api.uploadFile).toHaveBeenCalledTimes(1);
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
   });
 
   it('does not submit Enter while a Chinese IME composition is active', async () => {

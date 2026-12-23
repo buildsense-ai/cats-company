@@ -103,6 +103,23 @@ export function installFixture({site, tasks, delay, theme}) {
       case '/api/bots/model-config':
         return Response.json({configured:true, status:'applied', desired:model, applied:model, models:[{id:'demo', label:'体验模型'}]});
       case '/api/groups': return Response.json({groups});
+      case '/api/groups/create': {
+        if (!window.firstTurnGate) return nativeFetch(input, options);
+        const id = groups.length + 1;
+        const topic = 'grp_' + id;
+        const group = {...groups[0], id, name:JSON.parse(options.body).name, created_at:new Date().toISOString()};
+        groups.unshift(group);
+        conversations.unshift({...group, id:topic, topic, topic_id:topic, group_id:id, is_group:true});
+        return Response.json({group, topic_id:topic, group_id:id});
+      }
+      case '/api/messages/send': {
+        if (!window.firstTurnGate) return nativeFetch(input, options);
+        await window.firstTurnGate;
+        const sent = {...JSON.parse(options.body), id:groups[0].id * 100 + 1, seq_id:1,
+          from_uid:user.uid, from_name:user.display_name, role:'user', created_at:new Date().toISOString()};
+        messages.push(sent);
+        return Response.json(sent);
+      }
       case '/api/groups/info':
         return Response.json({group:groups.find(g => g.id === Number(q.get('id'))), members:[{...user, user_id:user.uid}, agent]});
       case '/api/conversations': return Response.json({conversations});

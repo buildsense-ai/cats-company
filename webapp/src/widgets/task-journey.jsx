@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Bot, LayoutGrid, MessageSquare, Plus, Users, UserRound } from 'lucide-react';
+import { Bot, ChevronLeft, ChevronRight, LayoutGrid, MessageSquare, Plus, Users, UserRound } from 'lucide-react';
 import { recentApps } from '../utils/recent-apps';
 
 const empty = { ids: [], position: -1 };
@@ -30,12 +30,12 @@ export function useTaskJourney(uid, topicId, index, feedback) {
   const back = topicId ? history.position - 1 : history.position;
   const next = history.position + 1;
   if (back < 0 && next >= history.ids.length) return null;
-  return <>
-    {back >= 0 && <button type="button" className="cc-travel-button" onClick={() => go(back)}
-      aria-label="返回上一个任务" title="返回上一个任务"><ArrowLeft size={16} /></button>}
-    {topicId && next < history.ids.length && <button type="button" className="cc-travel-button" onClick={() => go(next)}
-      aria-label="前进到下一个任务" title="前进到下一个任务"><ArrowRight size={16} /></button>}
-  </>;
+  return {
+    back: back >= 0 && <button type="button" className="cc-travel-button" onClick={() => go(back)}
+      aria-label="返回上一个任务" title="返回上一个任务"><ChevronLeft size={17} aria-hidden="true" /></button>,
+    forward: topicId && next < history.ids.length && <button type="button" className="cc-travel-button" onClick={() => go(next)}
+      aria-label="前进到下一个任务" title="前进到下一个任务"><ChevronRight size={17} aria-hidden="true" /></button>,
+  };
 }
 
 export function quickActions({ uid, index, openApp, newTask, openHome, switchAccount }) {

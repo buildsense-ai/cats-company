@@ -172,6 +172,31 @@
   box-sizing: border-box;
 }
 
+.v3-working-process .v3-working-details-inline[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--cc-border);
+  border-radius: var(--cc-radius-md);
+  background: linear-gradient(var(--cc-panel) 0 100%), var(--cc-bg);
+  color: var(--cc-text);
+  box-shadow: 0 8px 26px rgb(0 0 0 / 12%);
+  overscroll-behavior: contain;
+}
+html .v3-message .v3-working-process .v3-working-details-inline[popover] .v3-working-steps {
+  margin: 0;
+  padding: 4px;
+  border: 0;
+}
+.v3-working-details-inline[popover] .v3-wpi-narrative {
+  padding-inline-start: 28px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .v3-working-details-inline:popover-open { animation: cc-details-in 130ms ease-out; }
+}
+@keyframes cc-details-in { from { opacity: 0; } }
+
 .v3-working-process .v3-wpi-tool-header {
   gap: 8px;
   width: 100%;

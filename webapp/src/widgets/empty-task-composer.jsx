@@ -38,6 +38,8 @@ import {
   validateImageUpload,
 } from '../utils/upload-rules';
 import ChatComposer, { ComposerAttachmentMenu } from './chat-composer';
+import FirstTurn, { firstTurnMotion } from './first-turn';
+import { statusMessage } from '../auth-session';
 import PhoneUploadDialog from './phone-upload-dialog';
 import WorkbenchAttachmentButton from './workbench-attachment-button';
 
@@ -148,6 +150,7 @@ export default function EmptyTaskComposer({
   const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [firstTurn, setFirstTurn] = useState(null);
   const [phoneUploadDialogOpen, setPhoneUploadDialogOpen] = useState(false);
   const [phoneUploadSession, setPhoneUploadSession] = useState(initialPhoneUploadSession);
   const [phoneUploadError, setPhoneUploadError] = useState('');
@@ -925,9 +928,11 @@ export default function EmptyTaskComposer({
     sendInFlightRef.current = true;
     setIsSubmitting(true);
     setAttachmentMenuOpen(false);
-    setAttachmentStatus({ tone: 'info', message: '正在创建任务并发送...' });
+    const showFirstTurn = Boolean(heading) && window.innerWidth > 768;
+    setAttachmentStatus(showFirstTurn ? null : { tone: 'info', message: '正在创建任务并发送...' });
 
     let messageSent = false;
+    let sendFailed = false;
     let taskCreated = false;
     let resolvedTopic = null;
     try {
@@ -958,6 +963,11 @@ export default function EmptyTaskComposer({
         content: displayContent,
         ...(attachments.length ? { content_blocks: contentBlocks } : {}),
       };
+      const preview = showFirstTurn ? {
+        message: { ...payload, from_uid: userId, created_at: new Date().toISOString() },
+        motion: firstTurn ? null : firstTurnMotion(textareaRef.current),
+      } : null;
+      if (preview) setFirstTurn(preview);
       const context = readComposerTaskContextDraft(composerDraftStore, normalizedDraftKey);
       const signature = JSON.stringify([userId, normalizedDraftKey, agentKey(agent),
         context?.projectId, context?.deviceId, payload]);
@@ -1015,26 +1025,39 @@ export default function EmptyTaskComposer({
         setAttachmentStatus(null);
       }
 
-      await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId: sent?.seq_id || sent?.id,
+      const messageId = sent?.seq_id || sent?.id;
+      await onActivateTopic(resolvedTopic, { agentUid: agent.uid || agent.id, messageId,
+        ...(preview && messageId ? {
+          motion: preview.motion,
+          agent: { display_name: taskAgentName(agent), avatar_url: agent.avatar_url },
+          message: { ...preview.message, id: messageId, seq_id: messageId, topic_id: topicId,
+            created_at: sent.created_at || preview.message.created_at, client_msg_id: clientId, _liveDelivery: true },
+        } : {}),
         ...(tide && ownedTaskAgent(agent) && taskModelEnabled(userId) ? { titleSource: [text, ...attachments.map(file => file.name)].filter(Boolean).join(' ') } : {}) });
       window.dispatchEvent(new Event('cc:data-changed'));
     } catch (error) {
       if (taskCreated && !messageSent) window.dispatchEvent(new Event('cc:data-changed'));
       if (!mountedRef.current) return;
-      setAttachmentStatus({
-        tone: 'error',
-        message: messageSent
-          ? '消息已发送，但暂时无法打开新任务。请从任务列表中重新进入。'
-          : taskCreated
-            ? '任务已保留，发送结果还没确认。再次发送会先核对原消息。'
-            : (error?.message || '暂时无法创建任务，请稍后重试。'),
-      });
+      sendFailed = !messageSent;
+      let message = error?.message || '暂时无法创建任务，请稍后重试。';
+      if (messageSent) {
+        message = '消息已发送，但暂时无法打开新任务。请从任务列表中重新进入。';
+      } else if (taskCreated && showFirstTurn) {
+        message = error?.status ? statusMessage(error.status) : '未确认送达，重发前会自动核对';
+      } else if (taskCreated) {
+        message = '任务已保留，发送结果还没确认。再次发送会先核对原消息。';
+      }
+      setAttachmentStatus({ tone: 'error', message });
     } finally {
       transition?.release();
       sendInFlightRef.current = false;
-      if (mountedRef.current) setIsSubmitting(false);
+      if (mountedRef.current) {
+        setIsSubmitting(false);
+        // A cancelled transition has no request left to wait for.
+        if (!sendFailed) setFirstTurn(null);
+      }
     }
-  }, [tide, clearDraftAfterSend, composerDraftStore, normalizedDraftKey, revisionStore, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
+  }, [tide, heading, firstTurn, clearDraftAfterSend, composerDraftStore, normalizedDraftKey, revisionStore, confirmCenteredAgent, isUploadingAttachment, onAcquireTaskTransition, onActivateTopic, onResolveAgentTopic, syncPhoneUploads, userId]);
 
   const handleKeyDown = (event) => {
     const nativeEvent = event.nativeEvent || event;
@@ -1214,8 +1237,16 @@ export default function EmptyTaskComposer({
           onClose={() => setProfileAgent(null)} onBack={() => setProfileAgent(null)} />,
         document.body,
       )}
+      {firstTurn && <FirstTurn turn={firstTurn} tide={tide} onRetry={handleSend}
+        error={!isSubmitting && attachmentStatus?.message}
+        onEdit={() => {
+          setFirstTurn(null);
+          setAttachmentStatus(null);
+          requestAnimationFrame(() => textareaRef.current?.focus());
+        }} />}
       {heading ? (
-        <div className="cc-empty-task-heading">
+        <div className="cc-empty-task-heading" inert={firstTurn ? '' : undefined}
+          style={firstTurn ? { top: firstTurn.motion?.headingTop } : undefined}>
           <div className="cc-empty-task-heading-content">
             {heading}
             {agentSelector}
@@ -1223,11 +1254,11 @@ export default function EmptyTaskComposer({
         </div>
       ) : agentSelector}
       <ChatComposer
-        className={className}
+        className={firstTurn ? '' : className}
         textareaRef={textareaRef}
-        value={input}
+        value={firstTurn ? '' : input}
         placeholder={placeholder}
-        disabled={isSubmitting}
+        disabled={Boolean(firstTurn) || isSubmitting}
         onChange={handleInputChange}
         textareaProps={{ onBlur: flushDraft }}
         onKeyDown={handleKeyDown}
@@ -1235,10 +1266,10 @@ export default function EmptyTaskComposer({
         onVoiceFinal={handleVoiceFinal}
         voiceInputAvailable={voiceInputAvailable}
         createVoiceSession={createVoiceSession}
-        voiceInputDisabled={isSubmitting || isUploadingAttachment}
+        voiceInputDisabled={Boolean(firstTurn) || isSubmitting || isUploadingAttachment}
         voiceSessionKey={`new-task:${selectedAgentId || ''}`}
         attachmentOpen={attachmentMenuOpen}
-        attachmentDisabled={isUploadingAttachment || isSubmitting}
+        attachmentDisabled={Boolean(firstTurn) || isUploadingAttachment || isSubmitting}
         onAttachmentToggle={() => {
           setAttachmentMenuOpen((open) => !open);
         }}
@@ -1248,7 +1279,8 @@ export default function EmptyTaskComposer({
         agentPickerVisible={false}
         onSend={handleSend}
         sendDisabled={
-          isSubmitting
+          Boolean(firstTurn)
+          || isSubmitting
           || isUploadingAttachment
           || !selectedAgent
           || (!input.trim() && pendingAttachments.length === 0)
@@ -1256,7 +1288,7 @@ export default function EmptyTaskComposer({
         onCloseMenus={() => {
           setAttachmentMenuOpen(false);
         }}
-        attachments={pendingAttachments}
+        attachments={firstTurn ? [] : pendingAttachments}
         attachmentRemovalDisabled={isSubmitting}
         onRemoveAttachment={(index) => {
           const current = pendingAttachmentsRef.current;
@@ -1268,7 +1300,7 @@ export default function EmptyTaskComposer({
           replaceAttachments(current.filter((_, attachmentIndex) => attachmentIndex !== index));
           setAttachmentStatus(null);
         }}
-        notices={notices}
+        notices={firstTurn ? null : notices}
         modelInfo={modelInfo}
         overlay={phoneUploadDialogOpen && (
           <PhoneUploadDialog
@@ -1286,6 +1318,7 @@ export default function EmptyTaskComposer({
         ) : null}
         rootProps={{
           'aria-label': '新任务输入栏',
+          inert: firstTurn ? '' : undefined,
           onDragEnter: handleDragEnter,
           onDragOver: handleDragOver,
           onDragLeave: handleDragLeave,
