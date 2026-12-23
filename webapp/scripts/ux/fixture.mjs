@@ -75,6 +75,9 @@ export function installFixture({site, tasks, delay, theme}) {
     if (url.origin !== site || !(p.startsWith('/api/') || p.startsWith('/local-xiaoba/api/'))) return nativeFetch(input, options);
     const row = {p:p + url.search, method:options.method || input.method || 'GET', start:Math.round(performance.now())};
     window.auditCalls.push(row);
+    if (window.firstRosterGate && (p === '/api/agents' || p === '/api/groups/info')) {
+      await window.firstRosterGate;
+    }
     const ms = window.latency[p] ?? delay;
     if (ms) await new Promise(resolve => setTimeout(resolve, ms));
     row.end = Math.round(performance.now());
