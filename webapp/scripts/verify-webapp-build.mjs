@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import postcss from 'postcss';
+import { entryVersion } from '../src/utils/pwa-version.js';
 
 const BUILD_ROOT = new URL('../build/', import.meta.url);
 const assetsRoot = new URL('./assets/', BUILD_ROOT);
@@ -35,6 +36,18 @@ for (const entry of requiredPrecacheEntries) {
 
 if (serviceWorker.includes('"url":"index.html')) {
   fail('service worker unexpectedly precaches navigation HTML');
+}
+
+// A mismatch makes even a freshly loaded tab look out of date.
+const html = readFileSync(new URL('./index.html', BUILD_ROOT), 'utf8');
+const pageVersion = entryVersion(Array.from(
+  html.matchAll(/<(?:script|link)\b[^>]*\b(?:src|href)="([^"]+)"/g), match => match[1],
+));
+const workerVersion = entryVersion(Array.from(
+  serviceWorker.matchAll(/"url":"([^"]+)"/g), match => match[1],
+));
+if (!pageVersion || pageVersion !== workerVersion) {
+  fail('page and service worker must identify the same entry files for update notices');
 }
 
 if (serviceWorker.includes('"url":"assets/tinode-web-')) {
