@@ -1744,6 +1744,7 @@ export default function MessagesView({
   const previousScrollRef = useRef(null);
   const pendingOlderHistoryAnchorRef = useRef(null);
   const stickToBottomRef = useRef(true);
+  const readingStepsId = useRef(null);
   const lastTimelineScrollTopRef = useRef(0);
   const textareaRef = useRef(null);
   const mentionRangeRef = useRef(null);
@@ -3910,6 +3911,7 @@ export default function MessagesView({
     const explicitTarget = messageLocationRequest?.topicId === topic && Number(messageLocationRequest.messageId) > 0;
     const reading = !explicitTarget && readingAnchors.get(cacheKey);
     restoringReading.current = reading || null;
+    readingStepsId.current = null;
     stickToBottomRef.current = !reading;
     lastTimelineScrollTopRef.current = 0;
     setHasMoreHistory(Boolean(cachedHistory?.hasMore));
@@ -4538,6 +4540,17 @@ export default function MessagesView({
     });
   }, [messages, topic, user.uid]);
 
+  // Opening steps at the bottom adds height below the avatar without firing
+  // a scroll event. Don't mistake that height for a new reply to follow.
+  const followReplyGrowth = useCallback(() => {
+    const timeline = timelineRef.current;
+    if (!timeline || !stickToBottomRef.current) return;
+    if (readingStepsId.current && document.getElementById(readingStepsId.current)) return;
+    readingStepsId.current = null;
+    timeline.scrollTop = timeline.scrollHeight;
+    lastTimelineScrollTopRef.current = timeline.scrollTop;
+  }, []);
+
   // Restore an older-history anchor, or follow updates while the reader
   // remains at the latest position.
   React.useLayoutEffect(() => {
@@ -4569,11 +4582,10 @@ export default function MessagesView({
       restoreTimelineReadingAnchor(timeline, previousScrollRef.current);
       previousScrollRef.current = null;
       lastTimelineScrollTopRef.current = timeline.scrollTop;
-    } else if (stickToBottomRef.current) {
-      timeline.scrollTop = timeline.scrollHeight;
-      lastTimelineScrollTopRef.current = timeline.scrollTop;
+    } else {
+      followReplyGrowth();
     }
-  }, [messages, openingAtBottom, runtimePlan, typingPeerUid, awaitingAgentUid, conversationActivity, conversationConnection, conversationNotice, conversationStops, conversationTasks, refreshingHistory, loadingOlder]);
+  }, [messages, openingAtBottom, runtimePlan, typingPeerUid, awaitingAgentUid, conversationActivity, conversationConnection, conversationNotice, conversationStops, conversationTasks, refreshingHistory, loadingOlder, followReplyGrowth]);
 
   // Reuse the size of the last visible page, plus two rows of overscan. A
   // tall table may fill the viewport by itself. Never truncate the cache or
@@ -4602,14 +4614,9 @@ export default function MessagesView({
   useEffect(() => {
     if (!liquidConversation) return undefined;
     const timeline = timelineRef.current;
-    const followReplyGrowth = () => {
-      if (!timeline || !stickToBottomRef.current) return;
-      timeline.scrollTop = timeline.scrollHeight;
-      lastTimelineScrollTopRef.current = timeline.scrollTop;
-    };
     timeline?.addEventListener('cc:reply-layout', followReplyGrowth);
     return () => timeline?.removeEventListener('cc:reply-layout', followReplyGrowth);
-  }, [liquidConversation, topic]);
+  }, [liquidConversation, topic, followReplyGrowth]);
 
   const loadQuestionNavigationHistory = useCallback(async ({ continueOlder = false } = {}) => {
     const targetTopic = topic;
@@ -4754,6 +4761,7 @@ export default function MessagesView({
       historyAroundRef.current = anchorId;
       if (sourceMissing) setHistorySourceNotice('原消息已无法定位，已显示最新聊天记录。');
       if (sourceMissing || toLatest) {
+        readingStepsId.current = null;
         stickToBottomRef.current = true;
         restoringReading.current = null;
         setHighlightedMessageId(0);
@@ -5780,6 +5788,7 @@ export default function MessagesView({
       }
 
       if (!switchesTopic && activeTopicRef.current === topic) {
+        readingStepsId.current = null;
         stickToBottomRef.current = true;
         optimisticMessageAdded = true;
         if (replyAgentUid) {
@@ -6240,6 +6249,7 @@ export default function MessagesView({
       clearRuntimePlan();
     }
     const tempId = Date.now();
+    readingStepsId.current = null;
     stickToBottomRef.current = true;
     setMessages((current) => mergeMessages(current, [{
       id: tempId,
@@ -8578,6 +8588,7 @@ export default function MessagesView({
     if (movedUp && !isTimelineAtBottom(el)) {
       stickToBottomRef.current = false;
     } else if (isTimelineAtBottom(el) && !historyHasNewer) {
+      readingStepsId.current = null;
       stickToBottomRef.current = true;
     }
     if (historyHasNewer && !newerHistoryNotice && !conversationShareMode && currentScrollTop > previousScrollTop
@@ -9140,6 +9151,13 @@ export default function MessagesView({
             aria-label={previewExpanded && previewContextOpen ? '对话上下文' : undefined}
             ref={timelineRef}
             onScroll={handleTimelineScroll}
+            onClickCapture={event => {
+              // Nested tool results can also expand after scrolling back to the end.
+              const button = event.target.closest('button[aria-expanded="false"]');
+              const detailsId = button?.closest('.cc-execution-disclosure')
+                ?.querySelector('.v3-working-toggle[aria-controls]')?.getAttribute('aria-controls');
+              if (detailsId) readingStepsId.current = detailsId;
+            }}
             onWheel={handleTimelineInteraction}
             onTouchStart={handleTimelineInteraction}
             onPointerDown={handleTimelineInteraction}
