@@ -82,6 +82,7 @@ type ComputeTaskHandler struct {
 	catalog        []computeTaskSKU
 	workerToken    string
 	allowed        map[int64]bool
+	allAccounts    bool
 	capacityPolicy store.ComputeTaskAdmissionPolicy
 	maxWallSeconds int
 	catalogPath    string
@@ -220,6 +221,14 @@ func ComputeTaskQueueTimeoutFromEnv() (time.Duration, error) {
 	return time.Duration(seconds) * time.Second, nil
 }
 
+// allows reports whether uid can use the Cats Slurm compute path.
+func (h *ComputeTaskHandler) allows(uid int64) bool {
+	if h == nil || uid <= 0 {
+		return false
+	}
+	return h.allAccounts || h.allowed[uid]
+}
+
 func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandler, error) {
 	file := strings.TrimSpace(os.Getenv("CATSCOMPANY_COMPUTE_TASK_CATALOG_FILE"))
 	token := strings.TrimSpace(os.Getenv("CATSCOMPANY_COMPUTE_TASK_WORKER_TOKEN"))
@@ -231,12 +240,15 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 		return nil, errors.New("compute task store, catalog, worker token and account allowlist are required")
 	}
 	allowed := make(map[int64]bool)
-	for _, account := range strings.Split(accounts, ",") {
-		uid, err := strconv.ParseInt(strings.TrimSpace(account), 10, 64)
-		if err != nil || uid <= 0 {
-			return nil, errors.New("invalid compute task account allowlist")
+	allAccounts := accounts == "*"
+	if !allAccounts {
+		for _, account := range strings.Split(accounts, ",") {
+			uid, err := strconv.ParseInt(strings.TrimSpace(account), 10, 64)
+			if err != nil || uid <= 0 {
+				return nil, errors.New("invalid compute task account allowlist")
+			}
+			allowed[uid] = true
 		}
-		allowed[uid] = true
 	}
 	capacityPolicy, err := computeTaskAdmissionPolicyFromEnv()
 	if err != nil {
@@ -255,7 +267,7 @@ func NewComputeTaskHandlerFromEnv(st store.ComputeTaskStore) (*ComputeTaskHandle
 		return nil, err
 	}
 	return &ComputeTaskHandler{
-		store: st, catalog: catalog, workerToken: token, allowed: allowed, images: images, data: data,
+		store: st, catalog: catalog, workerToken: token, allowed: allowed, allAccounts: allAccounts, images: images, data: data,
 		catalogPath: file,
 
 		capacityPolicy: capacityPolicy,
@@ -950,7 +962,7 @@ func (h *ComputeTaskHandler) serveAccount(w http.ResponseWriter, r *http.Request
 	uid := UIDFromContext(r.Context())
 	id := strings.TrimPrefix(r.URL.Path, computeTaskRoute)
 	w.Header().Set("Cache-Control", "no-store")
-	if !h.allowed[uid] || !computeTaskIDPattern.MatchString(id) {
+	if !h.allows(uid) || !computeTaskIDPattern.MatchString(id) {
 		computeTaskHTTPError(w, http.StatusNotFound, "compute_task_not_found")
 		return
 	}

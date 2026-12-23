@@ -256,6 +256,7 @@ type ecsRentalMachine struct {
 	Billed           bool                `json:"billed,omitempty"`
 	ChargedUnits     int64               `json:"charged_units,omitempty"`
 	Problem          string              `json:"problem,omitempty"`
+	ProblemCode      string              `json:"problem_code,omitempty"`
 	ReviewSince      time.Time           `json:"review_since,omitzero"`
 	ReviewReason     string              `json:"review_reason,omitempty"`
 
@@ -616,6 +617,9 @@ func rentalView(r store.ECSRental, doc ecsRentalDocument, now time.Time) map[str
 		}
 		if m.Problem != "" {
 			v["problem"] = m.Problem
+		}
+		if m.ProblemCode != "" {
+			v["problem_code"] = m.ProblemCode
 		}
 		if !m.ReviewSince.IsZero() {
 			v["review_since"], v["review_reason"] = m.ReviewSince, m.ReviewReason

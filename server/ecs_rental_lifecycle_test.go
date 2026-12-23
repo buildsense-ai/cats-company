@@ -321,6 +321,26 @@ func TestECSRentalAllAccountsRequiresAnAuthenticatedUID(t *testing.T) {
 	}
 }
 
+func TestECSRentalRejectedProblemMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, code, wantCode, wantText string
+	}{
+		{"no stock", "aliyun", "OperationDenied.NoStock", ecsProblemCreateRejectedNoStock, "无可用库存"},
+		{"quota", "aliyun", "QuotaExceeded", ecsProblemCreateRejectedQuota, "配额或账号受限"},
+		{"invalid", "aliyun", "InvalidParameter", ecsProblemCreateRejectedInvalid, "配置参数不被供应商支持"},
+		{"other provider error", "aliyun", "OperationDenied.NoPermission", ecsProblemCreateRejected, "OperationDenied.NoPermission"},
+		{"ctyun or unknown", "ctyun", "", ecsProblemCreateRejected, "未交付、未收费"},
+		{"unavailable code", "aliyun", "unavailable", ecsProblemCreateRejected, "未交付、未收费"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, text := ecsRejectedProblem(tc.provider, tc.code)
+			if code != tc.wantCode || !strings.Contains(text, tc.wantText) || !strings.Contains(text, "未交付、未收费") {
+				t.Fatalf("problem = %q / %q, want %q containing %q", code, text, tc.wantCode, tc.wantText)
+			}
+		})
+	}
+}
+
 func TestECSRentalStatusOmitsConnectionDetails(t *testing.T) {
 	readyAt := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
 	cloudIP := "203.0.113.17"
@@ -727,8 +747,11 @@ func TestECSRentalFailedProviderOrderRefundsWithoutWaiting(t *testing.T) {
 	if st.current.State != store.ECSRentalFailed || st.current.ChargedUnits != 0 {
 		t.Fatalf("a failed provider order must settle immediately with a full refund: %+v", st.current)
 	}
-	if got := doc.Machines[0]; got.State != "done" || !got.Billed || got.ChargedUnits != 0 {
+	if got := doc.Machines[0]; got.State != "done" || !got.Billed || got.ChargedUnits != 0 || got.ProblemCode != ecsProblemOrderNotCreated {
 		t.Fatalf("machine was not closed as undelivered: %+v", got)
+	}
+	if len(st.receipts) != 1 || !strings.Contains(string(st.receipts[0].Payload), "云主机订单未生成实例") {
+		t.Fatalf("failed receipt must include the failure reason: %+v", st.receipts)
 	}
 }
 

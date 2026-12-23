@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -492,6 +493,31 @@ func TestComputeTaskQueueTimeoutFromEnv(t *testing.T) {
 		if (err == nil) != tc.valid || got != tc.want {
 			t.Errorf("setting %q: got %s, %v", tc.value, got, err)
 		}
+	}
+}
+
+func TestComputeTaskAccountAllowlistSupportsWildcard(t *testing.T) {
+	dir := t.TempDir()
+	writeCatalogFixture(t, dir, "c8e.large.2")
+	t.Setenv("CATSCOMPANY_COMPUTE_TASK_CATALOG_FILE", filepath.Join(dir, "compute-task-catalog.json"))
+	t.Setenv("CATSCOMPANY_COMPUTE_TASK_WORKER_TOKEN", strings.Repeat("t", 32))
+
+	t.Setenv("CATSCOMPANY_COMPUTE_TASK_ACCOUNTS", "*")
+	all, err := NewComputeTaskHandlerFromEnv(&computeTaskMCPStore{})
+	if err != nil {
+		t.Fatalf("wildcard accounts: %v", err)
+	}
+	if !all.allows(38) || !all.allows(98765) || all.allows(0) || all.allows(-1) || (*ComputeTaskHandler)(nil).allows(38) {
+		t.Fatal("wildcard accounts must allow every authenticated uid only")
+	}
+
+	t.Setenv("CATSCOMPANY_COMPUTE_TASK_ACCOUNTS", "38, 42")
+	explicit, err := NewComputeTaskHandlerFromEnv(&computeTaskMCPStore{})
+	if err != nil {
+		t.Fatalf("explicit accounts: %v", err)
+	}
+	if !explicit.allows(38) || !explicit.allows(42) || explicit.allows(43) || explicit.allows(0) {
+		t.Fatal("explicit allowlist must retain its existing behavior")
 	}
 }
 
