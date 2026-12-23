@@ -86,7 +86,7 @@ func testComputeTaskReceipt(quoteID string, uid int64, status string, chargedUni
 		QuoteID:   quoteID,
 		CallerUID: uid,
 		Status:    status,
-		Payload: store.BuildComputeTaskReceiptPayload(receiptID, quoteID, status, status, chargedUnits,
+		Payload: store.BuildComputeTaskReceiptPayload(receiptID, quoteID, store.ComputeTaskReceiptEventSettled, status, status, chargedUnits,
 			store.ComputeTaskProgress{Phase: "released"}, createdAt),
 		CreatedAt: createdAt,
 	}
@@ -101,7 +101,7 @@ func TestComputeTaskReceiptProjectsNewAndStoredSlurmPayloads(t *testing.T) {
 		Phase: "released", SlurmJobID: "42", Output: "job output", MasterOrderID: "private-order",
 		Problem: "Slurm ended in FAILED with exit code 1:0",
 	}
-	fresh := store.BuildComputeTaskReceiptPayload("ctr_fresh", "hpc_fresh", "failed", "failed", 0, progress, legacy.CreatedAt)
+	fresh := store.BuildComputeTaskReceiptPayload("ctr_fresh", "hpc_fresh", store.ComputeTaskReceiptEventFinal, "failed", "failed", 0, progress, legacy.CreatedAt)
 	pusher := &fakeComputeTaskReceiptPusher{online: 1}
 	st := newFakeComputeTaskReceiptStore(legacy)
 	if delivered, err := NewComputeTaskReceiptDeliverer(st, pusher).SweepOnce(context.Background()); err != nil || delivered != 1 || len(pusher.pushed) != 1 {

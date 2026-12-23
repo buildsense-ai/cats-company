@@ -70,6 +70,60 @@ func TestComputeTaskReceiptMigrationMatchesStartupSchema(t *testing.T) {
 	}
 }
 
+func TestComputeTaskReceiptEventsMigrationMatchesStartupSchema(t *testing.T) {
+	upRaw, err := os.ReadFile("../migrations/postgres/000109_compute_task_receipt_events.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := stripSQLComments(string(upRaw))
+	if want := stripSQLComments(migrateComputeTaskReceiptEvents); up != want {
+		t.Fatalf("000109_compute_task_receipt_events.up.sql differs from migrateComputeTaskReceiptEvents:\n got: %s\nwant: %s", up, want)
+	}
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS event VARCHAR(16) NOT NULL DEFAULT 'settled'",
+		"DROP CONSTRAINT IF EXISTS compute_task_receipts_quote_id_key",
+		"CHECK (event IN ('settled', 'final'))",
+		"CREATE UNIQUE INDEX IF NOT EXISTS uk_compute_task_receipts_quote_event",
+	} {
+		if !strings.Contains(up, fragment) {
+			t.Fatalf("000109 up migration is missing %q", fragment)
+		}
+	}
+	downRaw, err := os.ReadFile("../migrations/postgres/000109_compute_task_receipt_events.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	down := stripSQLComments(string(downRaw))
+	for _, fragment := range []string{
+		"DROP INDEX IF EXISTS uk_compute_task_receipts_quote_event",
+		"DROP COLUMN IF EXISTS event",
+		"ADD CONSTRAINT compute_task_receipts_quote_id_key UNIQUE (quote_id)",
+	} {
+		if !strings.Contains(down, fragment) {
+			t.Fatalf("000109 down migration is missing %q", fragment)
+		}
+	}
+	source, err := os.ReadFile("schema.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := string(source)
+	start := strings.Index(list, "statements := []string{")
+	if start < 0 {
+		t.Fatal("schema.go has no CreateSchema statement list")
+	}
+	list = list[start:]
+	end := strings.Index(list, "\n\t}\n")
+	if end < 0 {
+		t.Fatal("schema.go statement list is incomplete")
+	}
+	table := strings.Index(list[:end], "\t\tcreateComputeTaskReceiptsTable,")
+	events := strings.Index(list[:end], "\t\tmigrateComputeTaskReceiptEvents,")
+	if table < 0 || events < 0 || table > events {
+		t.Fatal("CreateSchema must run createComputeTaskReceiptsTable before migrateComputeTaskReceiptEvents")
+	}
+}
+
 // 回执 id 由 quote_id 确定性派生，payload 字段就是 WS 消息体（不依赖数据库）。
 func TestComputeTaskReceiptPayloadContract(t *testing.T) {
 	quoteID := "hpc_0123456789abcdef0123456789abcdef"
@@ -81,14 +135,15 @@ func TestComputeTaskReceiptPayloadContract(t *testing.T) {
 		t.Fatalf("receipt id is not deterministic: %q then %q", receiptID, again)
 	}
 	now := time.Date(2026, 3, 1, 2, 3, 4, 0, time.UTC)
-	payload := store.BuildComputeTaskReceiptPayload(receiptID, quoteID, store.ComputeTaskCompleted, store.ComputeTaskCompleted,
+	payload := store.BuildComputeTaskReceiptPayload(receiptID, quoteID, store.ComputeTaskReceiptEventFinal, store.ComputeTaskCompleted, store.ComputeTaskCompleted,
 		120_000_000, store.ComputeTaskProgress{Phase: "released", SlurmJobID: "job-7"}, now)
 	var decoded store.ComputeTaskReceiptPayload
 	if err := json.Unmarshal(payload, &decoded); err != nil {
 		t.Fatalf("decode receipt payload: %v (%s)", err, payload)
 	}
 	if decoded.ContractVersion != "catsco.compute-task-receipt.v1" || decoded.ReceiptID != receiptID ||
-		decoded.QuoteID != quoteID || decoded.Status != store.ComputeTaskCompleted || decoded.State != store.ComputeTaskCompleted ||
+		decoded.QuoteID != quoteID || decoded.Event != store.ComputeTaskReceiptEventFinal ||
+		decoded.Status != store.ComputeTaskCompleted || decoded.State != store.ComputeTaskCompleted ||
 		decoded.ChargedUnits != 120_000_000 || decoded.Progress.SlurmJobID != "job-7" || decoded.CreatedAt != "2026-03-01T02:03:04Z" {
 		t.Fatalf("receipt payload = %+v", decoded)
 	}
@@ -134,7 +189,7 @@ func TestPostgresComputeTaskReceiptWrittenOnFinish(t *testing.T) {
 		t.Fatalf("after finish receipts = %+v err=%v, want 1", receipts, err)
 	}
 	receipt := receipts[0]
-	if receipt.ReceiptID != store.ComputeTaskReceiptIDForQuote(quote.ID) || receipt.QuoteID != quote.ID ||
+	if receipt.ReceiptID != store.ComputeTaskReceiptIDForQuoteEvent(quote.ID, store.ComputeTaskReceiptEventFinal) || receipt.QuoteID != quote.ID ||
 		receipt.CallerUID != uid || receipt.Status != store.ComputeTaskCompleted || receipt.DeliveryAttempts != 0 {
 		t.Fatalf("completed receipt = %+v", receipt)
 	}
@@ -143,7 +198,7 @@ func TestPostgresComputeTaskReceiptWrittenOnFinish(t *testing.T) {
 		t.Fatalf("decode receipt payload: %v (%s)", err, receipt.Payload)
 	}
 	if payload.ContractVersion != "catsco.compute-task-receipt.v1" || payload.ReceiptID != receipt.ReceiptID ||
-		payload.QuoteID != quote.ID || payload.Status != store.ComputeTaskCompleted ||
+		payload.QuoteID != quote.ID || payload.Event != store.ComputeTaskReceiptEventFinal || payload.Status != store.ComputeTaskCompleted ||
 		payload.State != store.ComputeTaskCompleted || payload.ChargedUnits != 120*unit ||
 		payload.Progress.Phase != "released" || payload.Progress.SlurmJobID != "job-7" || payload.CreatedAt == "" {
 		t.Fatalf("receipt payload = %+v", payload)
