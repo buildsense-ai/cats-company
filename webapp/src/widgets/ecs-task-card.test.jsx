@@ -423,23 +423,37 @@ it('rejects missing, conflicting, failed, mis-scoped and narrative local evidenc
   }
 });
 
-it('localizes per-machine egress impact on trials, quotes and rental updates without copying notices', () => {
+it('keeps localized egress metering notes out of summaries and dedupes them inside configuration details', () => {
   const cases = [['disabled', '仅用于预占'], ['pending', '等待首个核实样本'], ['incomplete', '到量仍会回收'],
     ['unknown', '能力未知'], ['unavailable', '无核实样本'], ['monitoring', '采样延迟可能导致超额'], ['ended', '只计已核实']];
   const machines = cases.map(([egress_metering]) => ({ ...machine, egress_metering, egress_notice: 'private' }));
-  const data = { ...preview, machines };
+  const withDuplicate = [...machines, { ...machines[0] }];
+  const data = { ...preview, machines: withDuplicate };
   const card = render([use('p', 'preview'), result('p', data), use('q', 'quote'), result('q', { ...data, quote_id: order }),
-    ...status('s', 'active', other, { machines })]);
-  const groups = [...card.querySelectorAll('tbody tr'), el.querySelectorAll('.cc-ecs')[1]];
-  for (const group of groups) {
-    const rows = group.querySelectorAll('.cc-ecs-machine');
-    expect(rows).toHaveLength(cases.length);
-    cases.forEach(([, effect], i) => expect(rows[i].textContent).toContain(effect));
+    ...status('s', 'active', other, { machines: withDuplicate })]);
+  const summaries = [...el.querySelectorAll('.cc-ecs-machine')];
+  expect(summaries.length).toBeGreaterThan(0);
+  for (const summary of summaries) {
+    cases.forEach(([, effect]) => expect(summary.textContent).not.toContain(effect));
   }
+  const sections = [...card.querySelectorAll('.cc-ecs-details section')];
+  expect(sections.length).toBeGreaterThan(0);
+  for (const section of sections) {
+    cases.forEach(([, effect]) => {
+      expect(section.textContent).toContain(effect);
+      expect(section.textContent.split(effect)).toHaveLength(2);
+    });
+  }
+  const statusDetails = el.querySelectorAll('.cc-ecs')[1].querySelector('.cc-ecs-details');
+  cases.forEach(([, effect]) => {
+    expect(statusDetails.textContent).toContain(effect);
+    expect(statusDetails.textContent.split(effect)).toHaveLength(2);
+  });
   expandTools();
   expect(el.textContent).not.toMatch(/private|disabled|pending|monitoring/);
   expect(render(status('s', 'active', order, { machines: [{ ...machine, egress_metering: 'private' },
-    { ...machines[0], egress_billing: 'shared_nat' }] })).textContent).not.toMatch(/private|仅用于预占/);
+    { ...machines[0], egress_billing: 'shared_nat' }] })).querySelector('.cc-ecs-details').textContent)
+    .not.toMatch(/private|仅用于预占/);
 });
 
 it('keeps pending counts visible next to archived files, even after the owner discards them', () => {
