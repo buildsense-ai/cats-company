@@ -456,6 +456,17 @@ it('keeps localized egress metering notes out of summaries and dedupes them insi
     .not.toMatch(/private|仅用于预占/);
 });
 
+it('reserves warning styling for actionable risks and keeps informational small print neutral', () => {
+  const previewCard = render([use('p', 'preview'), result('p', preview)]);
+  const spot = [...previewCard.querySelectorAll('small')].find(el => el.textContent === '含抢占式');
+  expect(spot).toBeTruthy();
+  expect(spot.classList.contains('cc-ecs-warning')).toBe(false);
+  const timeoutCard = render(job('j', 'timeout', 'run'));
+  const advice = [...timeoutCard.querySelectorAll('small')].find(el => el.textContent.includes('检查超时设置'));
+  expect(advice).toBeTruthy();
+  expect(advice.classList.contains('cc-ecs-warning')).toBe(true);
+});
+
 it('keeps pending counts visible next to archived files, even after the owner discards them', () => {
   const info = { terminal: true, machine_index: 0, artifacts: [{ path: 'private' }],
     pending_results: { result_files: ['private', 'secret'], result_dirs: ['private'] } };

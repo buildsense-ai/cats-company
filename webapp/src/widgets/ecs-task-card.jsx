@@ -221,8 +221,8 @@ function Lease({ machine, number, active }) {
   return <div>
     {number} 号机{state && ` · ${state}`}
     {hasDue && ` · 到期时间 ${new Date(due).toLocaleString('zh-CN')}（本地时间）`}
-    {!!machine?.problem && <small>主机状态异常，请核对租约和结算回执。</small>}
-    {watch && now >= warningAt && <small>{now >= due
+    {!!machine?.problem && <small className="cc-ecs-warning">主机状态异常，请核对租约和结算回执。</small>}
+    {watch && now >= warningAt && <small className="cc-ecs-warning">{now >= due
       ? '已到回执中的租期截止时间，请核对最新租约和已归档文件。'
       : '租期临近到期，请先保存检查点和结果。如需续租，请先确认费用。'}</small>}
   </div>;
@@ -257,7 +257,7 @@ function JobSummary({ job, label, number, showLabel }) {
   if (!showLabel && !missing && !advice && !(count || (count === 0 && job.terminal === true))) return null;
   return <div className="cc-ecs-note">
     {showLabel && <>作业 {number}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`} · {label}</>}
-    {missing && <small>归档不完整。
+    {missing && <small className="cc-ecs-warning">归档不完整。
       {missing.output && '默认输出目录尚未确认保存。'}
       {(missing.files > 0 || missing.dirs > 0) && `尚有 ${missing.files} 个文件、${missing.dirs} 个目录未归档。`}
       {discarded ? '已确认放弃这些结果。' : job.state === 'collecting' ? '正在保存，请等待回执，避免重复收集。'
@@ -267,7 +267,7 @@ function JobSummary({ job, label, number, showLabel }) {
           : '请在租期内按原路径补收并核对清单，再申请退机。'}</small>}
     {count > 0 && <div>已归档 {count} 个文件，交付待核验 · 待交付文件请取回并发送至原会话。</div>}
     {count === 0 && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
-    {advice && <small>{advice}</small>}
+    {advice && <small className="cc-ecs-warning">{advice}</small>}
   </div>;
 }
 
@@ -290,14 +290,14 @@ function RentalNote({ card, mode = 'full' }) {
     <MachineSummary machines={machines} showTerms />
     {machines.map((machine, i) => <Lease key={i} machine={machine} number={i + 1} active={data.state === 'active'} />)}
     {data.state === 'provisioning' && <div>请等待主机就绪后再执行作业，避免重复下单。</div>}
-    {data.state === 'failed' && <small>请核对开通结果和预占释放情况，再决定是否重新下单。</small>}
+    {data.state === 'failed' && <small className="cc-ecs-warning">请核对开通结果和预占释放情况，再决定是否重新下单。</small>}
   </div>;
 }
 
 function BlockedNotice({ card }) {
   const index = card.blockedIndex;
   if (index == null || card.current?.blockedIndex != null) return null;
-  return <small>此前 {index + 1} 号机退机被拦截，请及时核对计费状态。</small>;
+  return <small className="cc-ecs-warning">此前 {index + 1} 号机退机被拦截，请及时核对计费状态。</small>;
 }
 
 function JobNotes({ card }) {
@@ -517,7 +517,7 @@ function TaskCard({ title, card, estimates, current, evaluations, operations, re
       <DiscardControl card={card} />
       <TaskDetails card={card} />
     </>}
-    {(card.stale || estimates?.some(row => row.stale)) && <small>暂时无法更新，显示上次已知状态。</small>}
+    {(card.stale || estimates?.some(row => row.stale)) && <small className="cc-ecs-warning">暂时无法更新，显示上次已知状态。</small>}
     {card.catalog && <Catalog catalog={card.catalog} embedded />}
   </section>;
 }
@@ -549,7 +549,7 @@ function Catalog({ catalog, embedded }) {
       <span role="status" className={rows.length ? '' : 'is-uncertain'}>{status[0]}</span>
     </div>
     {received && <div className="cc-ecs-note">{note}</div>}
-    {status.length > 1 && <small>{status.slice(1).join(' · ')}</small>}
+    {status.length > 1 && <small className="cc-ecs-warning">{status.slice(1).join(' · ')}</small>}
     {list && <Details title="规格与开放状态">{list}</Details>}
   </section>;
 }

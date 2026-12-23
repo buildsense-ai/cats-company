@@ -26,7 +26,7 @@
   color: var(--cc-accent-text);
   font-weight: 600;
 }
-.cc-ecs-heading .is-uncertain[role='status'], .cc-ecs small { color: var(--cc-warning-text); }
+.cc-ecs-heading .is-uncertain[role='status'], .cc-ecs .cc-ecs-warning { color: var(--cc-warning-text); }
 .cc-ecs .cc-ecs-stages {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(68px, 1.5fr);
@@ -97,7 +97,7 @@
 }
 .cc-ecs-copy:hover { background: var(--cc-hover); }
 .cc-ecs-copy:focus-visible { outline: 2px solid var(--cc-focus-ring); outline-offset: 2px; }
-.cc-ecs-copy-status { margin-top: 4px; color: var(--cc-text-secondary); }
+.cc-ecs .cc-ecs-copy-status { margin-top: 4px; color: var(--cc-text-secondary); }
 .cc-ecs table {
   border-collapse: collapse;
   width: 100%;
@@ -111,7 +111,7 @@
 .cc-ecs thead th:nth-child(2) { width: 21%; }
 .cc-ecs tr > :last-child { text-align: end; font-weight: 600; }
 .cc-ecs tbody tr { border-bottom: 1px solid var(--cc-border); }
-.cc-ecs small { display: block; font-size: 12px; }
+.cc-ecs small { display: block; font-size: 12px; color: var(--cc-text-secondary); }
 .cc-ecs-note, .cc-ecs-details { margin-block-start: 8px; color: var(--cc-text-secondary); font-size: 12px; }
 .cc-ecs details { margin: 4px -4px 0; }
 .cc-ecs details:last-child { margin-bottom: -8px; }
