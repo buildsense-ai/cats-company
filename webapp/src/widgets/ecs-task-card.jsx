@@ -66,16 +66,15 @@ function MachineSummary({ machines, showTerms }) {
     // Keep distinct offers apart even if their public hardware labels match.
     const spec = machine?.spec;
     const hardware = hardwareText(machine?.hardware);
-    const notice = egressNotice(machine);
-    const key = JSON.stringify([machine?.provider, spec, hardware, machine?.hourly_units, machine?.max_units, notice]);
-    const group = groups.get(key) || { hardware, notice, term: duration(spec?.duration_seconds), numbers: [] };
+    const offer = egressNotice(machine);
+    const key = JSON.stringify([machine?.provider, spec, hardware, machine?.hourly_units, machine?.max_units, offer]);
+    const group = groups.get(key) || { hardware, term: duration(spec?.duration_seconds), numbers: [] };
     group.numbers.push(index + 1);
     groups.set(key, group);
   });
-  return [...groups.values()].map(({ hardware, notice, term, numbers }) => <div className="cc-ecs-machine" key={numbers[0]}>
+  return [...groups.values()].map(({ hardware, term, numbers }) => <div className="cc-ecs-machine" key={numbers[0]}>
     {numbers.join('、')} 号机 × {numbers.length} 台{showTerms && ` · 租期 ${term}`}
     {hardware ? <div className="cc-ecs-hardware">每台 {hardware}</div> : ' · 硬件未知'}
-    {notice && <small>{notice}</small>}
   </div>);
 }
 
@@ -96,14 +95,16 @@ function Batch({ data, number, label, compareLocal }) {
 function Configuration({ data }) {
   const scale = data.units_per_credit;
   const parts = data.reserve_breakdown;
+  const machines = machinesOf(data);
   const breakdown = [['租期', parts?.rental_units], ['开通', parts?.startup_units], ['宽限', parts?.grace_units], ['流量', parts?.egress_units]];
   const reconciles = breakdown.every(([, value]) => valid(value))
     && breakdown.reduce((sum, [, value]) => sum + value, 0) === data.max_units;
   const expiry = typeof data.quote_expires_at === 'string' && Date.parse(data.quote_expires_at);
+  const meteringNotices = [...new Set(machines.map(egressNotice).filter(Boolean))];
   return <>
     {data.quote_id && <div>报价编号 · {data.quote_id}</div>}
     {data.state === 'quoted' && Number.isFinite(expiry) && <div>报价到期 · {new Date(expiry).toLocaleString('zh-CN')}（本地时间）</div>}
-    {machinesOf(data).map((machine, i) => {
+    {machines.map((machine, i) => {
       const spec = machine?.spec;
       const mode = spec?.purchase_mode === 'spot' ? '抢占式，可被回收' : spec?.purchase_mode === 'on_demand' ? '按量' : '';
       const fields = [hardwareText(machine?.hardware) || '硬件未知', mode, `租期 ${duration(spec?.duration_seconds)}`,
@@ -117,6 +118,7 @@ function Configuration({ data }) {
       return <div key={i}><strong>{i + 1} 号机</strong><div>{fields.filter(Boolean).join(' · ')}</div></div>;
     })}
     {reconciles && <div>整批预占构成 · {breakdown.map(([name, value]) => `${name} ${credits(value, scale)}`).join(' / ')}</div>}
+    {meteringNotices.map(notice => <div className="cc-ecs-note" key={notice}>{notice}</div>)}
   </>;
 }
 
