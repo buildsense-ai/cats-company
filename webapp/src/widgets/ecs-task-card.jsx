@@ -190,6 +190,20 @@ const machineStates = {
   ready: '已就绪', releasing: '回收中', recovering: '核对资源中', awaiting_bill: '待结算', done: '已结束',
 };
 
+const machineProblemText = {
+  create_rejected_no_stock: '云主机规格当前缺货，未交付、未收费。请更换可用区、规格或购买模式后重新报价。',
+  create_rejected_quota: '云主机受供应商配额限制，未交付、未收费。请联系支持处理配额后再重新报价。',
+  create_rejected_invalid: '云主机配置参数不被供应商支持，未交付、未收费。请重新查询目录并调整配置后报价。',
+  create_rejected: '云主机开通被供应商拒绝，未交付、未收费。请核对库存提示和配置后重新报价。',
+  order_not_created: '云主机订单未生成实例，按未交付处理，预占积分已退还。',
+  undelivered: '等待期内未找到已开通资源，按未交付处理，预占积分已退还。',
+};
+
+function leaseProblemText(machine) {
+  const code = machine?.problem_code;
+  return typeof code === 'string' && Object.hasOwn(machineProblemText, code) ? machineProblemText[code] : '';
+}
+
 function leaseTime(value) {
   // Accept timestamps with an explicit zone only, never a duration or a quote deadline.
   if (typeof value !== 'string' || !/^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return NaN;
@@ -217,11 +231,12 @@ function Lease({ machine, number, active }) {
     return () => clearTimeout(timer);
   }, [watch, due, warningAt]);
   const state = typeof machine?.state === 'string' && Object.hasOwn(machineStates, machine.state) ? machineStates[machine.state] : '';
-  if (!state && !hasDue && !machine?.problem) return null;
+  const problem = leaseProblemText(machine);
+  if (!state && !hasDue && !problem && !machine?.problem) return null;
   return <div>
     {number} 号机{state && ` · ${state}`}
     {hasDue && ` · 到期时间 ${new Date(due).toLocaleString('zh-CN')}（本地时间）`}
-    {!!machine?.problem && <small className="cc-ecs-warning">主机状态异常，请核对租约和结算回执。</small>}
+    {(problem || machine?.problem) && <small className="cc-ecs-warning">{problem || '主机状态异常，请核对租约和结算回执。'}</small>}
     {watch && now >= warningAt && <small className="cc-ecs-warning">{now >= due
       ? '已到回执中的租期截止时间，请核对最新租约和已归档文件。'
       : '租期临近到期，请先保存检查点和结果。如需续租，请先确认费用。'}</small>}

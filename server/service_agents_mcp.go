@@ -222,9 +222,9 @@ func (h *ServiceAgentsMCPHandler) buildServer(callerUID int64) *mcp.Server {
 	}
 	h.addRunStatusTool(srv, callerUID)
 	registered["catsco_run_status"] = struct{}{}
-	if h.computeSnapshotPath != "" || h.computeTasks != nil && h.computeTasks.allowed[callerUID] || h.ecsRentals.allowed(callerUID) {
+	if h.computeSnapshotPath != "" || h.computeTasks.allows(callerUID) || h.ecsRentals.allowed(callerUID) {
 		tasks := h.computeTasks
-		if tasks == nil || !tasks.allowed[callerUID] {
+		if !tasks.allows(callerUID) {
 			tasks = &ComputeTaskHandler{botOwner: h.bots}
 		}
 		tasks.addUnifiedTool(srv, callerUID, h.computeSnapshotPath, h.ecsRentals)

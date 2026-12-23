@@ -541,6 +541,16 @@ it('requires one unambiguous release failure matching this order and machine', (
   }
 });
 
+it('shows a safe failure reason for known machine problem codes and ignores raw problem text', () => {
+  const card = render(status('s', 'failed', order, {
+    charged_units: 0, released_units: preview.max_units,
+    machines: [{ ...machine, state: 'done', problem_code: 'create_rejected_no_stock', problem: 'private https://secret' }],
+  }));
+  expect(card.textContent).toContain('云主机规格当前缺货，未交付、未收费');
+  expect(card.textContent).toContain('重新报价');
+  expect(card.textContent).not.toMatch(/private|secret|https:/);
+});
+
 it('switches reached stage tabs between evaluation, confirm, provision, run and settlement', async () => {
   const ready = { ...machine, state: 'ready', ready_at: '2026-02-01T00:00:00Z', due_at: '2026-02-01T00:10:00Z' };
   const card = render([

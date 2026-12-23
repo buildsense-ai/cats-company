@@ -256,6 +256,9 @@ func (h *ECSRentalHandler) advanceRental(ctx context.Context, rental store.ECSRe
 	default:
 		rental.State = "failed"
 		message := "云主机未交付。资源已回收，预占积分已退回。"
+		if reason := rentalFailureReason(doc); reason != "" {
+			message += " " + reason
+		}
 		if delivered {
 			rental.State = "settled"
 			message = fmt.Sprintf("云主机已回收并完成结算，实扣 %s 积分。", computeCreditText(charged))
@@ -378,12 +381,14 @@ func (h *ECSRentalHandler) advanceMachine(ctx context.Context, uid int64, m *ecs
 				// The provider order will not deliver an instance. Stop holding credits.
 				m.State, m.NextCheck, m.Billed, m.ChargedUnits = "done", now, true, 0
 				m.ReviewSince, m.ReviewReason = time.Time{}, ""
+				m.ProblemCode = ecsProblemOrderNotCreated
 				m.Problem = "云主机订单未生成实例，按未交付处理，预占积分已退还。"
 				recovery = lookup
 			} else if rentalUndelivered(lookup) && now.Sub(m.StartedAt) >= ecsUndeliveredSettleAfter {
 				// The provider answered for both identities and nothing exists. Stop holding credits.
 				m.State, m.NextCheck, m.Billed, m.ChargedUnits = "done", now, true, 0
 				m.ReviewSince, m.ReviewReason = time.Time{}, ""
+				m.ProblemCode = ecsProblemUndelivered
 				m.Problem = "等待期内始终未找到已开通资源，按未交付处理，预占积分已退还。"
 				recovery = lookup
 			} else if now.Sub(m.StartedAt) >= ecsRecoveryReviewAfter {
@@ -532,6 +537,44 @@ func (m *ecsRentalMachine) quotedUsage(asOf time.Time) (compute, egress, total i
 	return compute, egress, min(m.MaxUnits, maxComputeJSONInteger, compute+egress), true
 }
 
+const (
+	ecsProblemCreateRejected        = "create_rejected"
+	ecsProblemCreateRejectedNoStock = "create_rejected_no_stock"
+	ecsProblemCreateRejectedQuota   = "create_rejected_quota"
+	ecsProblemCreateRejectedInvalid = "create_rejected_invalid"
+	ecsProblemOrderNotCreated       = "order_not_created"
+	ecsProblemUndelivered           = "undelivered"
+)
+
+func ecsRejectedProblem(provider, providerCode string) (string, string) {
+	if provider == "aliyun" && providerCode != "" && providerCode != "unavailable" {
+		kind := ecsProblemCreateRejected
+		lower := strings.ToLower(providerCode)
+		switch {
+		case strings.Contains(lower, "nostock"), strings.Contains(lower, "stocknotenough"),
+			strings.Contains(lower, "notavailable"), strings.Contains(lower, "soldout"):
+			kind = ecsProblemCreateRejectedNoStock
+		case strings.Contains(lower, "quota"), strings.Contains(lower, "limitexceeded"),
+			strings.Contains(lower, "arrearage"):
+			kind = ecsProblemCreateRejectedQuota
+		case strings.HasPrefix(providerCode, "Invalid"), strings.Contains(lower, "malformed"),
+			strings.Contains(lower, "notsupported"):
+			kind = ecsProblemCreateRejectedInvalid
+		}
+		switch kind {
+		case ecsProblemCreateRejectedNoStock:
+			return kind, fmt.Sprintf("云主机开通失败：供应商当前规格无可用库存（%s），未交付、未收费。请更换规格、可用区或购买模式后重新报价。", providerCode)
+		case ecsProblemCreateRejectedQuota:
+			return kind, fmt.Sprintf("云主机开通失败：供应商配额或账号受限（%s），未交付、未收费。请联系支持处理配额后再重新报价。", providerCode)
+		case ecsProblemCreateRejectedInvalid:
+			return kind, fmt.Sprintf("云主机开通失败：配置参数不被供应商支持（%s），未交付、未收费。请重新查询目录并调整配置后报价。", providerCode)
+		default:
+			return kind, fmt.Sprintf("云主机开通失败（%s），未交付、未收费。请核对库存提示和配置，或联系支持后重新报价。", providerCode)
+		}
+	}
+	return ecsProblemCreateRejected, "云主机开通失败，未交付、未收费。请核对库存提示和配置后重新报价。"
+}
+
 func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m *ecsRentalMachine, now time.Time, firstAttempt bool) {
 	secret, err := h.machineSecret(uid, *m)
 	if err != nil {
@@ -548,7 +591,11 @@ func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m
 		m.Order, m.State, m.NextCheck = order, "provisioning", now
 	case rejected && firstAttempt:
 		m.State, m.Ciphertext, m.Billed = "done", "", true
-		m.Problem = "云主机开通失败，未交付、未收费。"
+		code := ""
+		if m.Provider == "aliyun" {
+			code = aliyunrental.ErrorCode(err)
+		}
+		m.ProblemCode, m.Problem = ecsRejectedProblem(m.Provider, code)
 	case rejected:
 		// A replay can be rejected after the original request reached the provider.
 		m.State, m.NextCheck, m.Ciphertext = "recovering", now, ""
@@ -556,6 +603,15 @@ func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m
 	default:
 		m.Problem = "正在核对云主机开通结果。"
 	}
+}
+
+func rentalFailureReason(doc ecsRentalDocument) string {
+	for _, m := range doc.Machines {
+		if m.Problem != "" {
+			return m.Problem
+		}
+	}
+	return ""
 }
 
 func (m *ecsRentalMachine) requireReview(now time.Time, reason, problem string) {
