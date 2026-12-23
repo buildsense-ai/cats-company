@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronRight, Cpu } from 'lucide-react';
 import { useEcsLive } from './ecs-live';
-import { ecsCards, gpuModel, pendingCounts } from './ecs-compute';
+import { ecsCards, ecsToolPairs, gpuModel, pendingCounts } from './ecs-compute';
 import DiscardRelease from './ecs-discard-release';
 import './ecs-task-card.css';
 
@@ -269,39 +269,254 @@ function JobSummary({ job, label, number, showLabel }) {
   </div>;
 }
 
-function Progress({ card }) {
-  const { rental, jobs, current } = card;
-  const data = rental?.data;
+function RentalNote({ card, mode = 'full' }) {
+  const { rental, current } = card;
+  if (!rental) return null;
+  const data = rental.data;
   const terminal = ['settled', 'failed'].includes(data?.state);
   const machines = machinesOf(data);
-  const index = card.blockedIndex;
-  const discarded = [...jobs.values()].some(({ data }) => data.discard_confirmed === true && data.machine_index === index);
-  return <>
-    {rental && <div className="cc-ecs-note">
+  const showCost = mode === 'full' || mode === 'settlement' || (mode === 'run' && !terminal);
+  return <div className="cc-ecs-note">
+    {showCost && <>
       {current !== rental && `租约回执：${rental.label} · `}
       {machines.length > 0 && `${machines.length} 台 · `}
       {terminal ? `实扣 ${credits(data.charged_units, data.units_per_credit)}`
         : `整批最高预占 ${credits(data.max_units, data.units_per_credit)}（非实扣）`}
       {!terminal && valid(data.estimated_units) && <div>回执时整批预估 {credits(data.estimated_units, data.units_per_credit)}（非实扣）</div>}
       {terminal && valid(data.released_units) && ` · 释放预占 ${credits(data.released_units, data.units_per_credit)}`}
-      <MachineSummary machines={machines} showTerms />
-      {machines.map((machine, i) => <Lease key={i} machine={machine} number={i + 1} active={data.state === 'active'} />)}
-      {data.state === 'provisioning' && <div>请等待主机就绪后再执行作业，避免重复下单。</div>}
-      {data.state === 'failed' && <small>请核对开通结果和预占释放情况，再决定是否重新下单。</small>}
-    </div>}
-    {index != null && current.blockedIndex == null && <small>此前 {index + 1} 号机退机被拦截，请及时核对计费状态。</small>}
-    {[...jobs.values()].map((job, i) => <JobSummary key={job.data.job_id} job={job.data} label={job.label}
-      number={i + 1} showLabel={jobs.size > 1 || current !== job} />)}
-    {index != null && !discarded && !terminal && !machines[index]?.release_requested &&
-      <DiscardRelease key={index} order={card.order} index={index} />}
-    {(rental || jobs.size > 0) && <Details title="任务详情">
-      {rental ? <Configuration data={data} /> : <div>报价编号 · {card.order}</div>}
-      {[...jobs.values()].map(({ data: job, label }, i) => <div key={job.job_id}>
-        作业 {i + 1} · {label}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`}
-        {job.terminal === true && valid(job.exit_code) && ` · 退出码 ${job.exit_code}`}
-      </div>)}
-    </Details>}
+    </>}
+    <MachineSummary machines={machines} showTerms />
+    {machines.map((machine, i) => <Lease key={i} machine={machine} number={i + 1} active={data.state === 'active'} />)}
+    {data.state === 'provisioning' && <div>请等待主机就绪后再执行作业，避免重复下单。</div>}
+    {data.state === 'failed' && <small>请核对开通结果和预占释放情况，再决定是否重新下单。</small>}
+  </div>;
+}
+
+function BlockedNotice({ card }) {
+  const index = card.blockedIndex;
+  if (index == null || card.current?.blockedIndex != null) return null;
+  return <small>此前 {index + 1} 号机退机被拦截，请及时核对计费状态。</small>;
+}
+
+function JobNotes({ card }) {
+  const { jobs, current } = card;
+  return <>{[...jobs.values()].map((job, i) => <JobSummary key={job.data.job_id} job={job.data} label={job.label}
+    number={i + 1} showLabel={jobs.size > 1 || current !== job} />)}</>;
+}
+
+function DiscardControl({ card }) {
+  const { rental, jobs } = card;
+  const data = rental?.data;
+  const terminal = ['settled', 'failed'].includes(data?.state);
+  const machines = machinesOf(data);
+  const index = card.blockedIndex;
+  const discarded = [...jobs.values()].some(({ data: job }) => job.discard_confirmed === true && job.machine_index === index);
+  if (index == null || discarded || terminal || machines[index]?.release_requested) return null;
+  return <DiscardRelease key={index} order={card.order} index={index} />;
+}
+
+function TaskDetails({ card }) {
+  const { rental, jobs } = card;
+  if (!rental && jobs.size === 0) return null;
+  return <Details title="任务详情">
+    {rental ? <Configuration data={rental.data} /> : <div>报价编号 · {card.order}</div>}
+    {[...jobs.values()].map(({ data: job, label }, i) => <div key={job.job_id}>
+      作业 {i + 1} · {label}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`}
+      {job.terminal === true && valid(job.exit_code) && ` · 退出码 ${job.exit_code}`}
+    </div>)}
+  </Details>;
+}
+
+function Progress({ card }) {
+  return <>
+    <RentalNote card={card} />
+    <BlockedNotice card={card} />
+    <JobNotes card={card} />
+    <DiscardControl card={card} />
+    <TaskDetails card={card} />
   </>;
+}
+
+const runActions = new Set([
+  'software_catalog', 'software_resolve', 'software_fetch', 'put_file', 'get_file',
+  'exec', 'exec_status', 'exec_logs', 'collect', 'list_artifacts', 'get_artifact', 'extend', 'shorten',
+]);
+const runActionLabels = {
+  software_catalog: '查询软件目录', software_resolve: '解析软件包', software_fetch: '获取软件',
+  put_file: '上传文件', get_file: '读取文件', exec: '执行命令', exec_status: '查询作业状态',
+  exec_logs: '读取作业日志', collect: '收集结果', list_artifacts: '列出产物',
+  get_artifact: '取回产物', extend: '延长租期', shorten: '缩短租期',
+};
+const stagePlaceholders = [
+  '尚未进行评估。',
+  '尚未确认方案。确认正式报价前不会开通资源。',
+  '尚未开通资源。',
+  '尚未开始运行作业。',
+  '尚未进入交付 / 结算。',
+];
+
+function operationsByOrder(blocks) {
+  const byOrder = new Map();
+  const pairs = (blocks || []).filter(item => item?.type === 'tool_pair' && item.name === 'catsco_compute');
+  if (!pairs.length) {
+    for (const pair of ecsToolPairs(blocks).values()) {
+      if (pair?.type === 'tool_pair' && pair.name === 'catsco_compute') pairs.push(pair);
+    }
+  }
+  for (const pair of pairs) {
+    if (pair.input?.mode !== 'ecs') continue;
+    const order = pair.ecs?.order;
+    const action = pair.input?.action;
+    if (!order || !runActions.has(action)) continue;
+    const records = byOrder.get(order) || new Map();
+    const key = typeof pair.id === 'string' && pair.id ? pair.id : `${action}:${records.size}`;
+    if (!records.has(key)) {
+      const data = pair.ecs.snapshot?.data;
+      const jobId = typeof data?.job_id === 'string' && /^[\w-]{1,48}$/.test(data.job_id) ? data.job_id : '';
+      const exitCode = valid(data?.exit_code) ? data.exit_code : null;
+      const label = pair.isError ? (pair.result || '调用失败')
+        : pair.ecs.snapshot ? (pair.result || '状态未知') : '已调用';
+      records.set(key, { key, action, label, jobId, exitCode });
+    }
+    byOrder.set(order, records);
+  }
+  return new Map([...byOrder].map(([order, records]) => [order, [...records.values()]]));
+}
+
+function OperationLog({ records, card }) {
+  const [copied, setCopied] = React.useState('');
+  if (!records.length) return <div className="cc-ecs-note">运行阶段暂无可核实的工具调用记录。</div>;
+  const labelFor = item => item.jobId && card?.jobs?.get(item.jobId)?.label ? card.jobs.get(item.jobId).label : item.label;
+  const summary = records.map((item, i) => `${i + 1}. ${runActionLabels[item.action] || item.action} (${item.action}) · ${labelFor(item)}`
+    + `${item.jobId ? ` · 作业 ${item.jobId}` : ''}${item.exitCode != null ? ` · 退出码 ${item.exitCode}` : ''}`).join('\n');
+  const copy = () => {
+    const write = navigator.clipboard?.writeText;
+    if (typeof write !== 'function') {
+      setCopied('复制失败，请手动选择文本');
+      return;
+    }
+    Promise.resolve(write.call(navigator.clipboard, summary)).then(
+      () => setCopied('已复制操作摘要'),
+      () => setCopied('复制失败，请手动选择文本'),
+    );
+  };
+  return <div className="cc-ecs-ops">
+    <div className="cc-ecs-note">运行操作记录</div>
+    <ul className="cc-ecs-op-list">{records.map(item => <li key={item.key}>
+      <strong>{runActionLabels[item.action] || item.action}</strong>
+      <code>{item.action}</code>
+      <span>{labelFor(item)}</span>
+      {item.jobId && <small>作业 {item.jobId}{item.exitCode != null ? ` · 退出码 ${item.exitCode}` : ''}</small>}
+    </li>)}</ul>
+    <button type="button" className="cc-ecs-copy" onClick={copy}>复制操作摘要</button>
+    {copied && <small className="cc-ecs-copy-status">{copied}</small>}
+  </div>;
+}
+
+function StageTabs({ currentStage, activeStage, onSelect }) {
+  return <ol className="cc-ecs-stages" role="tablist" aria-label="算力阶段">
+    {stages.map((name, i) => <li key={name} role="tab"
+      aria-selected={i === activeStage}
+      aria-current={i === currentStage ? 'step' : undefined}
+      className={i > currentStage ? 'is-future' : undefined}
+      tabIndex={0}
+      onClick={() => onSelect(i)}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onSelect(i);
+        }
+      }}>{name}</li>)}
+  </ol>;
+}
+
+function ConfirmSummary({ card }) {
+  const data = card.rental?.data;
+  if (!data) {
+    return <div className="cc-ecs-note">
+      已确认任务{card.order && ` #${card.order.slice(-6)}`}；方案详情未随任务卡片保留。
+    </div>;
+  }
+  const machines = machinesOf(data);
+  return <div className="cc-ecs-note">
+    <div>用户确认的正式方案 · 最高预占不等于实扣</div>
+    {machines.length > 0 && <div>{machines.length} 台 · 整批最高预占 {credits(data.max_units, data.units_per_credit)}（非实扣）</div>}
+    <MachineSummary machines={machines} showTerms />
+  </div>;
+}
+
+function TaskCard({ title, card, estimates, current, evaluations, operations }) {
+  const currentStage = current?.stage ?? null;
+  const defaultStage = estimates ? 0 : (currentStage ?? 0);
+  const [active, setActive] = React.useState(defaultStage);
+  const previousStage = React.useRef(currentStage);
+  React.useEffect(() => {
+    if (!estimates && currentStage != null && previousStage.current !== currentStage) setActive(currentStage);
+    previousStage.current = currentStage;
+  }, [currentStage, estimates]);
+
+  let body;
+  if (currentStage == null) {
+    body = estimates ? <Comparison estimates={estimates} /> : <Progress card={card} />;
+  } else if (active > currentStage) {
+    body = <div className="cc-ecs-note">{stagePlaceholders[active]}</div>;
+  } else if (estimates) {
+    if (active === 0) body = <Comparison estimates={estimates} />;
+    else {
+      const quotes = estimates.filter(row => row.stage === 1);
+      body = quotes.length
+        ? <Comparison estimates={quotes} />
+        : <div className="cc-ecs-note">尚未确认方案。确认正式报价前不会开通资源。</div>;
+    }
+  } else if (active === 0) {
+    body = evaluations?.length
+      ? <Comparison estimates={evaluations} />
+      : <div className="cc-ecs-note">评估阶段的候选方案未随任务卡片保留，可在原对话中查看。</div>;
+  } else if (active === 1) {
+    body = <ConfirmSummary card={card} />;
+  } else if (active === 2) {
+    body = card.rental
+      ? <><div className="cc-ecs-section-title">资源开通</div><RentalNote card={card} mode="provision" /></>
+      : <div className="cc-ecs-note">开通记录未随任务卡片保留。</div>;
+  } else if (active === 3) {
+    body = <>
+      <RentalNote card={card} mode="run" />
+      <OperationLog records={operations} card={card} />
+      {card.jobs.size > 0 ? <JobNotes card={card} /> : <div className="cc-ecs-note">暂无作业记录。</div>}
+    </>;
+  } else {
+    body = <>
+      <div className="cc-ecs-section">
+        <div className="cc-ecs-section-title">产物与交付</div>
+        {card.jobs.size > 0 ? <JobNotes card={card} /> : <div className="cc-ecs-note">尚未归档作业产物。</div>}
+      </div>
+      <div className="cc-ecs-section">
+        <div className="cc-ecs-section-title">费用结算</div>
+        {card.rental ? <RentalNote card={card} mode="settlement" /> : <div className="cc-ecs-note">结算记录未随任务卡片保留。</div>}
+      </div>
+    </>;
+  }
+
+  return <section className="cc-ecs" aria-label={title}>
+    <div className="cc-ecs-heading">
+      <Cpu aria-hidden="true" size={16} /><strong>{title}</strong>
+      {card.order && <span>#{card.order.slice(-6)}</span>}
+      <span role="status" className={current?.stage == null ? 'is-uncertain' : ''}>{current?.label}</span>
+    </div>
+    {currentStage != null && <StageTabs currentStage={currentStage} activeStage={active} onSelect={setActive} />}
+    <div className="cc-ecs-stage" role={currentStage != null ? 'tabpanel' : undefined}
+      aria-label={currentStage != null ? stages[active] : undefined}>
+      {body}
+      <span hidden aria-hidden="true" />
+    </div>
+    {!estimates && currentStage != null && <>
+      <BlockedNotice card={card} />
+      <DiscardControl card={card} />
+      <TaskDetails card={card} />
+    </>}
+    {(card.stale || estimates?.some(row => row.stale)) && <small>暂时无法更新，显示上次已知状态。</small>}
+    {card.catalog && <Catalog catalog={card.catalog} embedded />}
+  </section>;
 }
 
 function Catalog({ catalog, embedded }) {
@@ -338,22 +553,29 @@ function Catalog({ catalog, embedded }) {
 
 export default function EcsTaskCards({ blocks, finished }) {
   const live = useEcsLive(blocks);
-  return ecsCards(blocks, finished, live).map((card, index) => {
-    const { estimates, catalog } = card;
-    if (catalog && !estimates) return <Catalog key="catalog" catalog={catalog} />;
-    const current = estimates ? estimates.find(row => row.stage === 1) || estimates.find(row => row.data) || estimates.at(-1) : card.current;
-    const title = estimates ? '算力方案' : '算力任务';
-    return <section className="cc-ecs" key={card.order || index} aria-label={title}>
-      <div className="cc-ecs-heading">
-        <Cpu aria-hidden="true" size={16} /><strong>{title}</strong>
-        {card.order && <span>#{card.order.slice(-6)}</span>}
-        <span role="status" className={current.stage == null ? 'is-uncertain' : ''}>{current.label}</span>
-      </div>
-      {current.stage != null && <ol aria-label="算力阶段">{stages.map((name, i) =>
-        <li key={name} aria-current={i === current.stage ? 'step' : undefined}>{name}</li>)}</ol>}
-      {estimates ? <Comparison estimates={estimates} /> : <Progress card={card} />}
-      {(card.stale || estimates?.some(row => row.stale)) && <small>暂时无法更新，显示上次已知状态。</small>}
-      {catalog && <Catalog catalog={catalog} embedded />}
-    </section>;
-  });
+  const cards = ecsCards(blocks, finished, live);
+  const estimateCard = cards.find(card => card.estimates);
+  const evaluations = estimateCard?.estimates || null;
+  const catalog = cards.find(card => card.catalog)?.catalog || null;
+  const tasks = cards.filter(card => !card.estimates && !card.catalog);
+  const orderIds = new Set(tasks.map(card => card.order).filter(Boolean));
+  const mergeIntoTask = tasks.length > 0 && tasks.every(card => card.current?.stage != null);
+  const hasUnconfirmedQuote = Boolean(evaluations?.some(row => row?.data?.quote_id && !orderIds.has(row.data.quote_id)));
+  const showEstimates = Boolean(evaluations) && (!mergeIntoTask || hasUnconfirmedQuote);
+  const shownEstimates = hasUnconfirmedQuote
+    ? evaluations.filter(row => !row?.data?.quote_id || !orderIds.has(row.data.quote_id))
+    : evaluations;
+  const attachCatalog = !showEstimates && Boolean(catalog) && Boolean(evaluations);
+  const operations = operationsByOrder(blocks);
+  return <>
+    {showEstimates && <TaskCard key="estimates" title="算力方案" card={{ catalog }} estimates={shownEstimates}
+      current={shownEstimates.find(row => row.stage === 1) || shownEstimates.find(row => row.data) || shownEstimates.at(-1)}
+      operations={[]} />}
+    {!showEstimates && catalog && !attachCatalog && <Catalog key="catalog" catalog={catalog} />}
+    {tasks.map((card, index) => {
+      const withCatalog = attachCatalog && index === 0 ? { ...card, catalog } : card;
+      return <TaskCard key={card.order || index} title="算力任务" card={withCatalog}
+        evaluations={evaluations} current={card.current} operations={operations.get(card.order) || []} />;
+    })}
+  </>;
 }

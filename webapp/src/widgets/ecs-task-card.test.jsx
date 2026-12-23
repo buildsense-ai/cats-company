@@ -515,6 +515,111 @@ it('requires one unambiguous release failure matching this order and machine', (
   }
 });
 
+it('switches reached stage tabs between evaluation, confirm, provision, run and settlement', async () => {
+  const ready = { ...machine, state: 'ready', ready_at: '2026-02-01T00:00:00Z', due_at: '2026-02-01T00:10:00Z' };
+  const card = render([
+    ...status('s', 'active', order, { machines: [ready] }),
+    ...job('j', 'completed', 'run1', { terminal: true, exit_code: 0, artifacts: [{ path: 'private' }] }),
+    use('e', 'exec_status', { quote_id: order, job_id: 'run2' }),
+    result('e', { mode: 'ecs', quote_id: order, job_id: 'run2', state: 'running' }),
+    use('f', 'software_fetch', { quote_id: order, software_id: 'private' }),
+    result('f', { ...preview, quote_id: order }),
+    ...status('z', 'settled', order, { charged_units: 1000000, released_units: 408064840, machines: [ready] }),
+  ]);
+  const tabs = card.querySelectorAll('[role=tab]');
+  expect([...tabs].map(tab => tab.textContent)).toEqual(['评估', '确认', '开通', '运行', '交付 / 结算']);
+  expect(tabs).toHaveLength(5);
+  expect(tabs[4].getAttribute('aria-selected')).toBe('true');
+  expect(card.textContent).toContain('已归档 1 个文件');
+  act(() => tabs[3].click());
+  expect(tabs[3].getAttribute('aria-selected')).toBe('true');
+  expect(card.textContent).toContain('运行操作记录');
+  expect(card.textContent).toContain('查询作业状态');
+  expect(card.textContent).toContain('获取软件');
+  expect(card.textContent).toContain('software_fetch');
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  try {
+    await act(async () => card.querySelector('.cc-ecs-copy').click());
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('查询作业状态'));
+    expect(card.textContent).toContain('已复制操作摘要');
+  } finally {
+    delete navigator.clipboard;
+  }
+  expect(card.innerHTML).not.toMatch(/private/);
+  act(() => tabs[1].click());
+  expect(card.textContent).toContain('用户确认的正式方案');
+  expect(card.textContent).toContain('1 号机 × 1 台 · 租期 3 分钟');
+  act(() => tabs[2].click());
+  expect(card.textContent).toContain('1 号机 · 已就绪');
+  act(() => tabs[0].click());
+  expect(card.textContent).toContain('评估阶段的候选方案未随任务卡片保留');
+});
+
+it('lets an evaluation card switch from all quotes to the confirmed offer, and shows future placeholders', () => {
+  const card = render([use('p', 'preview'), result('p', preview),
+    use('q', 'quote'), result('q', { ...preview, quote_id: order })]);
+  const tabs = card.querySelectorAll('[role=tab]');
+  expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+  expect(card.querySelectorAll('tbody tr')).toHaveLength(2);
+  act(() => tabs[1].click());
+  expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+  expect(card.querySelectorAll('tbody tr')).toHaveLength(1);
+  expect(card.textContent).toContain('报价未下单');
+  act(() => tabs[2].click());
+  expect(card.textContent).toContain('尚未开通资源');
+  const task = render(status('t', 'active', order));
+  const taskTabs = task.querySelectorAll('[role=tab]');
+  act(() => taskTabs[4].click());
+  expect(task.textContent).toContain('尚未进入交付 / 结算');
+});
+
+it('does not echo command, base64 or output contents into the run operation log', () => {
+  const card = render([
+    ...status('s', 'active', order),
+    use('e', 'exec', { quote_id: order, command: 'cat /private/secret', stdin_base64: 'c2VjcmV0' }),
+    result('e', { mode: 'ecs', quote_id: order, job_id: 'run', state: 'running', stdout: 'private-output' }),
+    ...job('j', 'running', 'run'),
+  ]);
+  const tabs = card.querySelectorAll('[role=tab]');
+  act(() => tabs[3].click());
+  expect(card.textContent).toContain('运行操作记录');
+  expect(card.textContent).toContain('执行命令');
+  expect(card.textContent).toContain('已调用');
+  expect(card.innerHTML).not.toMatch(/private|secret|c2VjcmV0|stdout/);
+});
+it('merges confirmed evaluation history into one task panel and keeps stage content separate', () => {
+  const ready = { ...machine, state: 'ready', ready_at: '2026-02-01T00:00:00Z', due_at: '2026-02-01T00:10:00Z' };
+  const card = render([
+    use('p', 'preview'), result('p', preview),
+    use('q', 'quote'), result('q', { ...preview, quote_id: order }),
+    use('c', 'confirm', { quote_id: order }), result('c', { ...preview, quote_id: order, state: 'active', machines: [ready] }),
+    ...job('j', 'completed', 'run1', { terminal: true, exit_code: 0, artifacts: [{ path: 'private' }] }),
+    ...status('s', 'settled', order, { charged_units: 1000000, released_units: 408064840, machines: [ready] }),
+  ]);
+  expect(el.querySelectorAll('.cc-ecs')).toHaveLength(1);
+  const tabs = card.querySelectorAll('[role=tab]');
+  expect(tabs).toHaveLength(5);
+  expect(tabs[4].getAttribute('aria-selected')).toBe('true');
+  expect(card.textContent).toContain('产物与交付');
+  expect(card.textContent).toContain('已归档 1 个文件');
+  expect(card.textContent).toContain('费用结算');
+  expect(card.textContent).toContain('实扣 1 积分');
+  expect(card.innerHTML).not.toMatch(/private/);
+  act(() => tabs[0].click());
+  expect(card.querySelectorAll('tbody tr')).toHaveLength(1);
+  act(() => tabs[1].click());
+  expect(card.textContent).toContain('用户确认的正式方案');
+  expect(card.textContent).toContain('整批最高预占 409.06484 积分（非实扣）');
+  act(() => tabs[2].click());
+  expect(card.textContent).toContain('资源开通');
+  expect(card.textContent).toContain('1 号机 · 已就绪');
+  expect(card.textContent).not.toContain('实扣 1 积分');
+  act(() => tabs[3].click());
+  expect(card.textContent).not.toContain('实扣 1 积分');
+  expect(card.textContent).toContain('运行操作记录');
+});
+
 describe('owner discard and single-machine release', () => {
   const target = { quote_id: order, machine_index: 1 };
   const response = (data, status = 200) => ({ status, json: async () => data });
