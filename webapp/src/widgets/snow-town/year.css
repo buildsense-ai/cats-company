@@ -1,0 +1,44 @@
+.snow-post dialog[data-page]:is([data-page=note],[data-page=journal],[data-page=sky],[data-page=mill],[data-page=station],[data-page=beacon]){
+ --pad:clamp(18px,5vw,34px);width:min(458px,94vw);padding:30px var(--pad) 24px;max-height:92dvh;overflow:auto;background:radial-gradient(ellipse at 100% 0,#f7e9d3,transparent 55%),#fffbf2;box-shadow:0 28px 90px #031d3280,inset 0 0 0 1px #fff8e6;border-radius:23px;color:#1b4040;font:15px/1.65 "PingFang SC","Microsoft YaHei",system-ui,sans-serif
+}
+.snow-post dialog[data-page] .closeBook{display:grid;place-items:center;width:32px;height:32px;top:18px;right:18px;padding:0;background:#263f40;color:white;border:0}
+.snow-post dialog[data-page] .route-kicker,.snow-post dialog[data-page] .year-stop>small:first-child{color:#90502e;letter-spacing:.12em;display:block;text-align:left;font:500 12px/1.6 system-ui;padding-right:38px}
+.snow-post dialog[data-page] :is(.year-stop h2,.route-kicker+h2){text-align:left;font:600 25px/1.45 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;letter-spacing:.04em;margin:7px 0 15px}
+.snow-post dialog[data-page] .route-kicker+h2+p{font-size:14px;color:#546760;margin:-7px 0 20px}
+.snow-post dialog[data-page] .itinerary button{display:grid;grid-template-columns:38px 1fr auto 17px;gap:10px;align-items:center;width:100%;color:#214746;font-size:15px;padding:13px 0;border-bottom:1px solid #76543420;letter-spacing:0;border-radius:0;background:none}
+.snow-post dialog[data-page] .itinerary button:hover{transform:translateX(3px);background:#eaddc833}
+.itinerary i{display:grid;place-items:center;border-radius:13px;width:38px;height:38px;background:#dee9e5;color:#2b6457}
+.itinerary [data-stop=tower] i{background:#dfe8f1;color:#355372}
+.itinerary [data-stop=mill] i{background:#fae6c7;color:#985822}
+.itinerary [data-stop=beacon] i{background:#f6ded1;color:#a14b32}
+.snow-post dialog[data-page] .itinerary span{font:13px/1.55 system-ui;color:#70604c}
+.snow-post dialog[data-page] .pair{display:flex;justify-content:space-between;align-items:center;margin:21px 0 0;gap:10px;flex-wrap:wrap;width:100%;box-sizing:border-box}
+.snow-post dialog[data-page] .pair button{box-sizing:border-box;max-width:100%;padding:11px 18px;min-height:42px;line-height:1.45;letter-spacing:.02em;font-family:system-ui;background:#eae9dd;color:#284742;border:0}
+.snow-post dialog[data-page] .pair button:last-child{margin-left:auto;background:#20564f;color:white}
+.snow-post dialog[data-page] .pair button:hover{background:#974932;color:white}
+.snow-post dialog[data-page=desk] .pair{padding-bottom:10px}
+.snow-post dialog[data-page=desk]>p{margin:0;padding:20px 60px 18px 22px;color:#fff6d9;font:16px/1.65 system-ui}
+.snow-post dialog[data-page=desk] .year-tag{color:#ffdfac;background:#fff1;padding:5px 13px;border-radius:20px}
+.snow-post dialog[data-page=letter] .stationery>small{display:block;padding-right:24px}
+.snow-post dialog[data-page=letter] .stationery p{font:16px/1.95 "PingFang SC","Microsoft YaHei",sans-serif;color:#243f3f}
+.year-stop{text-align:center;overflow-wrap:anywhere}
+.year-stop strong,.year-stop .month-total{display:block;font:600 28px/1.45 system-ui;color:#234d49;font-variant-numeric:tabular-nums;margin-top:12px}
+.year-stop.beacon strong,.year-stop.mill strong{font:normal 46px/1.2 Georgia,serif;color:#194847}
+.year-stop small{font-size:12px;letter-spacing:.02em!important;color:#72543b!important}
+.year-stop .year-line,.night-scene{display:block;width:100%;margin:10px auto 0}
+.night-scene{border-radius:16px}
+.night-scene g circle{filter:drop-shadow(0 0 3px #ffdb91)}
+.snow-post dialog .year-numbers{display:grid;grid-template-columns:1fr 1fr;font-size:14px;margin:18px 0 12px;background:#efe6d566;padding:22px 0;border-radius:16px}
+.snow-post dialog .year-numbers>div{display:block}
+.year-numbers>div+div{border-left:1px solid #dec7a5}
+.year-numbers svg{color:#995331;stroke-width:1.5}
+.snow-post dialog .year-months{display:grid;grid-template-columns:repeat(12,minmax(0,1fr))}
+.snow-post dialog[data-page] .year-months button{display:grid;place-items:center;border:0;background:none;color:#673e30;padding:0;min-width:0;width:100%;height:32px;font:14px Georgia;box-shadow:none}
+.snow-post dialog[data-page] .year-months button[aria-pressed=true]{color:white;background:#20564f;border-radius:10px}
+.snow-post .year-tags{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px;margin:18px 0 0;padding:0;list-style:none}
+.snow-post .year-tags li{padding:5px 11px;border-radius:20px;color:#26584e;background:#e2eee6;font:500 13px/1.55 "PingFang SC","Microsoft YaHei",sans-serif;white-space:nowrap}
+.snow-post .year-tags li:first-child{color:#873e26;background:#f6e4cc}
+.snow-post .year-tags li:last-child{color:#38516a;background:#e6ecf3}
+@media(max-width:390px){.snow-post .year-tags li{font-size:12px;padding:4px 8px}.snow-post .year-tags{gap:5px}}
+@media(max-width:390px){.snow-post dialog[data-page] .itinerary button{gap:5px;font-size:14px}.snow-post dialog[data-page] .pair button{padding:10px 12px;font-size:13px}}
+@media(prefers-reduced-motion:no-preference){.year-stop,.itinerary{animation:yearReveal .4s ease-out}.year-stop circle{transition:r .2s}@keyframes yearReveal{from{opacity:0;transform:translateY(7px)}}}

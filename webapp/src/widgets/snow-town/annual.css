@@ -1,0 +1,98 @@
+.snow-post dialog[data-page]{--pad:clamp(19px,5vw,36px);box-sizing:border-box;max-height:92dvh;width:min(500px,94vw);padding:0 var(--pad) 24px;background:repeating-linear-gradient(103deg,#a96c1a03 1px,transparent 2px 5px),linear-gradient(105deg,#f8edcf,#fffaec 69%,#f6e9c8);color:#253f40;box-shadow:0 35px 85px #07172780,inset 0 0 0 1px #fff8dc,inset 0 0 0 7px #fff5df,inset 0 0 0 8px #c795566b;font:16px/1.85 Georgia,"Songti SC","SimSun",serif;overflow-wrap:anywhere;border-radius:15px;overscroll-behavior:contain;scrollbar-width:thin}
+.snow-post dialog[data-page]::backdrop{background:#0a1c2fcc;backdrop-filter:blur(8px)}
+.snow-post dialog[data-page] .closeBook{z-index:3;position:absolute;right:14px;top:14px;background:#1125338f;border:1px solid #fff5d457;color:#fffae5}
+.snow-post dialog[data-page] .closeBook:hover{background:#933f32;transform:rotate(12deg)}
+.snow-post dialog[data-page]>small{display:block;color:#884431;font:12px/1.6 system-ui;letter-spacing:.16em;margin:0 0 5px}
+.snow-post dialog[data-page] h2{font-size:clamp(22px,5vw,28px);line-height:1.42;font-weight:600;letter-spacing:.055em;margin:7px 0 15px}
+.snow-post dialog[data-page] p{margin:9px 0 15px}
+.snow-post .panorama{display:block;width:calc(100% + 2 * var(--pad));margin:0 calc(-1 * var(--pad)) 11px;height:auto}
+.snow-post dialog[data-page] button{backdrop-filter:none}
+.snow-post dialog[data-page] .stop-foot{margin-top:17px;border-top:1px solid #b28d5545;padding-top:13px;justify-content:flex-end}
+.snow-post dialog[data-page] .stop-foot button{background:none;color:#28504c;padding:6px 0;border:0}
+.snow-post dialog[data-page] .stop-foot button:after{content:'→';font-size:20px}
+.snow-post dialog[data-page] button:focus-visible{outline:3px solid #d89446;outline-offset:2px}
+.snow-post .signed{align-items:center;padding-top:8px}
+.signed i{font:17px KaiTi,serif;color:#8b4736}.signed b{font-size:23px}
+.snow-post dialog[data-page=mail] p{font:17px/2.03 'KaiTi',serif;letter-spacing:.03em;background:repeating-linear-gradient(transparent 0 calc(2.03em - 1px),#a3835025 calc(2.03em - 1px) 2.03em)}
+.snow-post dialog[data-page=mail] strong{font:italic bold 22px/1 Georgia;color:#a04b36}
+.imprint{width:58px;height:58px;display:flex;box-sizing:border-box;border-radius:50%;position:relative;align-items:center;justify-content:center;flex-direction:column;gap:3px;border:3px double;outline:1px dashed;outline-offset:2px}
+.imprint b{font:9px Georgia;letter-spacing:.04em}
+.snow-post dialog[data-page=mail] .imprint{float:right;transform:rotate(16deg);color:#ab4534;margin:-6px 2px 10px 10px}
+.snow-post dialog[data-page=journal]{width:min(548px,94vw)}
+.snow-post .totals{display:grid;grid-template-columns:repeat(3,1fr);background:#215352;border-radius:7px;color:#fff1cd;padding:12px 2px;margin:12px auto 18px}
+.totals span{text-align:center;font:12px/1.7 system-ui}
+.totals span+span{border-left:1px solid #e6d4a947}
+.totals b{display:block;font:24px/1.16 Georgia;color:#ffda91}
+.snow-post .passport{grid-template-columns:repeat(4,1fr);gap:9px 4px}
+.snow-post dialog .passport button,.snow-post dialog .passport button[data-seen=true]{border:0;background:none;gap:10px;padding:7px 0 4px;color:#826e56;transform:none;font:13px/1.45 serif}
+.snow-post .passport .imprint{font:12px Georgia}
+.snow-post dialog .passport button[data-seen=true]{color:#a44230}
+.passport button[data-seen=true] .imprint{background:#bc533018;transform:rotate(-10deg)}
+.passport button[data-seen=false] .imprint{opacity:.58;border:1px dashed;outline:none}
+.snow-post dialog .passport button:hover .imprint{background:#245550;color:#fff2cd}
+.snow-post dialog[data-page=journal] p{font:13px/1.7 system-ui;text-align:center;margin:14px 0 0;color:#7c604d}
+.snow-post .stub{display:grid;align-items:center;grid-template-columns:1fr auto 1fr 20%;gap:9px;text-align:center;background:#245758;color:#ffe7b4;mask:radial-gradient(circle at left center,transparent 6px,#000 7px) left/51% 100% no-repeat,radial-gradient(circle at right center,transparent 6px,#000 7px) right/51% 100% no-repeat;border-radius:5px;padding:10px 14px;margin-bottom:12px}
+.stub span{font:11px/1.6 system-ui;letter-spacing:.1em}.stub b{display:block;font:21px/1.45 Georgia,serif;color:#fff7e1}
+.stub i{height:80%;border-left:1px dashed #f7dfabbd;background:repeating-linear-gradient(90deg,#fff0c6 0 2px,transparent 2px 5px,#fff0c6 5px 6px,transparent 6px 8px,#fff0c6 8px 13px,transparent 13px 17px);background-clip:content-box;padding-left:12px}
+.snow-post dialog[data-page] .months{grid-template-columns:repeat(6,1fr)}
+.snow-post dialog[data-page] .months button{gap:2px;font:12px system-ui;border-radius:5px;padding:6px 1px}
+.months b{font:17px Georgia}
+.snow-post dialog[data-page] .ride-note{font-size:15px;border-left:2px solid #ae5833;padding-left:12px}
+.snow-post .footDays{max-height:25vh;overflow-y:auto;padding:5px}
+.snow-post .footDays button{padding:9px 0}
+.snow-post dialog .footDays button:hover,.snow-post dialog .months button:hover{background:#ad5434;color:white}
+.snow-post dialog .watch{display:flex;gap:15px;align-items:baseline;padding:8px 0;border-bottom:1px dotted #b39369}
+.watch time{color:#ae4632;font:italic 17px Georgia}
+.snow-post .folio{border:1px solid #cbb991;border-left:6px solid #954533;padding:15px 24px;background:linear-gradient(90deg,transparent 15px,#b6413729 15px 16px,transparent 16px),repeating-linear-gradient(#fffbec 0 27px,#ded3b9 27px 28px);box-shadow:2px 3px #f7eac8,3px 4px #cabeaa,6px 7px #fff9e6,2px 10px 18px #58321c33;transform:rotate(-1deg)}
+.folio h3{line-height:28px;margin:12px 0 18px}.folio span{color:#836750}
+.snow-post dialog .leaves button:first-child{background:none;border-color:#96795460;color:#753c31}
+.snow-post dialog[data-page=tree]{text-align:center}
+.snow-post dialog[data-page=tree] .parcel{margin-top:65px;background:linear-gradient(180deg,#ce5340 0 20%,#832a23 20% 22%,#ac382c 24% 100%);border:1px solid #8a2a1b}
+.snow-post dialog .parcel:hover{transform:translateY(-4px) rotate(-3deg)}
+.snow-post dialog[data-page=sky]{background:radial-gradient(ellipse at 50% 41%,#214d60,#102d43 68%,#091c31);box-shadow:0 36px 66px #00102ba8,inset 0 0 0 1px #edcc8380,inset 0 0 0 7px #132b40,inset 0 0 0 8px #e2c3824d;color:#ffedbf;padding-top:29px}
+.snow-post dialog[data-page=sky]>small{color:#dac498}
+.snow-post .memory-sky{position:relative;background:radial-gradient(1px 1px at 25% 53%,#ffe7a9 60%,transparent) 0 0/31px 43px,radial-gradient(1px 1px at 72% 23%,#fff6 80%,transparent) 0 0/54px 57px,radial-gradient(ellipse at 65% 30%,#236677,#11283b 72%);outline:1px solid #e2bd7869;outline-offset:6px;margin:22px auto}
+.meridian{position:absolute;inset:-5px;border-radius:50%;background:repeating-conic-gradient(#ffe4acbb 0 .4deg,transparent .4deg 5deg);mask:radial-gradient(closest-side,transparent calc(100% - 5px),black calc(100% - 4px))}
+.snow-post .memory-caption{color:#ffe4a8}
+.snow-post dialog.atlas-dialog[data-page]{padding:23px 18px}
+.snow-post dialog.atlas-dialog .paperMap{box-shadow:inset 0 0 0 3px #fff6d8,inset 0 0 0 4px #13555c68;background:repeating-linear-gradient(125deg,#b0d4ca 0 3px,#a4cfc9 3px 4px)}
+@media(max-width:470px){
+ .snow-post dialog[data-page] .imprint{width:48px;height:48px}
+ .imprint b{font-size:8px}
+ .snow-post dialog[data-page=mail] h2{font-size:20px}
+ .snow-post dialog[data-page=mail] p{font-size:16px}
+ .snow-post dialog[data-page] .months{grid-template-columns:repeat(4,1fr)}
+ .snow-post dialog[data-page] .passport button{font-size:12px}
+ .snow-post dialog.atlas-dialog[data-page]{padding:18px 9px}
+ .snow-post dialog[data-page] .panorama{margin-bottom:6px}
+}
+@media(prefers-reduced-motion:no-preference){
+ .flake-print{animation:paperSnow 6s ease-in-out infinite alternate}
+ .print-mill{animation:turnPrint 30s linear infinite}
+ .ray-print{animation:rayShine 4.2s ease-in-out infinite alternate;transform-origin:0 13px}
+ .print-train{animation:trackPrint 1.3s cubic-bezier(.2,.8,.2,1)}
+ .snow-post dialog[open] .imprint,.keepsake{animation:pressInk .48s ease-out both}
+ .stub,.ride-note,.snow-post .footDays+p{animation:mailin .36s ease-out}
+}
+@keyframes paperSnow{from{transform:translate(-4px,-12px)}to{transform:translate(4px,10px)}}
+@keyframes rayShine{to{transform:rotate(-16deg);opacity:.65}}
+@keyframes trackPrint{from{transform:translateX(-390px)}}
+@keyframes turnPrint{to{transform:rotate(360deg)}}
+@keyframes pressInk{from{scale:1.36;opacity:0}65%{scale:.96;opacity:1}to{scale:1}}
+
+
+.snow-post .passport .count-seal{display:grid;align-content:center;justify-items:center;gap:8px;font:12px serif;color:#8c7355}
+.count-seal b{display:grid;place-items:center;width:54px;height:54px;font:italic 16px Georgia;border:1px dashed;border-radius:50%}
+.count-seal[data-full=true] b{background:#225251;color:#ffd383;outline:1px solid #af8956;outline-offset:2px;font-size:24px}
+@media(max-height:720px) and (min-width:520px){
+ .snow-post dialog[data-page]{padding-bottom:17px}
+ .snow-post dialog[data-page] .stop-foot{margin-top:10px;padding-top:7px}
+ .snow-post dialog[data-page] .panorama{margin-bottom:6px}
+ .snow-post dialog[data-page=journal] .totals{padding:8px 0;margin:7px auto 11px}
+ .snow-post dialog[data-page] h2{margin-bottom:10px}
+ .snow-post dialog[data-page=station] .ride-note{margin:7px 0}
+}
+
+.snow-post .field-note{padding:16px 0;margin-bottom:16px;border-bottom:1px dashed #b78148;color:#244845}
+.snow-post .field-note summary{cursor:pointer;font-size:14px;color:#874735}
+.snow-post .field-note details p{font-size:13px;line-height:1.55}

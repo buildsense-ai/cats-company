@@ -1,3 +1,5 @@
+import { AnnualEntry } from './annual-entry';
+import { TideYear } from './tide-year';
 import { dismissTideDialog } from '../utils/tide-dismiss';
 import { journalKey, useJournal } from './tide-journal';
 import { createPortal } from 'react-dom';
@@ -17,7 +19,7 @@ const messages = {
   quiet: ['你好', ''],
 };
 
-export function TideGreeting({ user, scene, openTask, completedTasks }) {
+export function TideGreeting({ api, agent, user, scene, openTask, completedTasks }) {
   const completed = completedTasks?.length;
   const [alternateScene, change] = useState(null);
   const alternate = alternateScene === scene;
@@ -40,7 +42,7 @@ export function TideGreeting({ user, scene, openTask, completedTasks }) {
       {completed != null && <span>已完成 <b>{completed}</b> 个任务</span>}
       <span aria-hidden="true">{detail ? '−' : '＋'}</span>
     </button>}
-    {detail && <TaskCalendar scene={scene} openTask={openTask} tasks={completedTasks || []} created={days > 0 ? created : null} close={() => setDetail(false)} />}
+    {detail && <TaskCalendar owner={user?.uid || user?.id} key={user?.uid || user?.id} api={api} uid={agent?.uid || agent?.id} name={name} scene={scene} openTask={openTask} tasks={completedTasks || []} ready={completed != null} created={days > 0 ? created : null} close={() => setDetail(false)} />}
   </div>;
 }
 
@@ -87,7 +89,8 @@ function CalendarSea({ night, moment }) {
   </svg>;
 }
 
-function TaskCalendar({ tasks, created, close, scene, openTask }) {
+export function TaskCalendar({ annual=false, owner, api, uid, name, tasks, ready, created, close, scene, openTask }) {
+  const [report, setReport] = useState(annual);
   const latest = tasks.reduce((last, task) => task.at > last && task.at <= Date.now() ? task.at : last, 0);
   const ref = useRef(null);
   const [selected, select] = useState(() => new Date(latest || Date.now()));
@@ -132,9 +135,16 @@ function TaskCalendar({ tasks, created, close, scene, openTask }) {
     select(activeDays.length ? new Date(Math.max(...activeDays)) : next);
   }
   const dismiss = () => dismissTideDialog(ref.current, close);
-  return createPortal(<dialog className="q-calendar" ref={ref} aria-label="陪伴日历"
+  return createPortal(<dialog className={report===true ? "snow-annual" : "q-calendar"} ref={ref} aria-label={report ? "年度报告" : "陪伴日历"}
     onCancel={e => { e.preventDefault(); dismiss(); }} onClick={e => { if (e.target === ref.current) dismiss(); }}>
-    <section className="q-spread">
+    {report===true ? <AnnualEntry uid={uid} api={api} owner={owner} year={year} tasks={tasks}
+      back={close}
+      classic={()=>setReport('classic')}/> : report ? <TideYear key={uid} api={api} uid={uid} name={name} tasks={tasks} year={year} created={created} dismiss={dismiss}
+      back={date => {
+        if (date) select(date);
+        setReport(false);
+
+      }} /> : <section className="q-spread">
       <div className="q-page">
         <div className="q-dateline">
           <CalendarSea night={scene === 'night'} moment={current[0]?.id} />
@@ -191,6 +201,6 @@ function TaskCalendar({ tasks, created, close, scene, openTask }) {
           </details>
         </footer>
       </div>
-    </section>
+    </section>}
   </dialog>, document.body);
 }

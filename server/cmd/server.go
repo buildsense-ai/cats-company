@@ -1535,6 +1535,8 @@ func main() {
 	mux.HandleFunc("/api/bots/definition", ownerAuthWithDB(botDefinitionHandler.HandleOwnerDefinition))
 	mux.HandleFunc("/api/bots/definition/model", ownerAuthWithDB(botDefinitionHandler.HandleOwnerModel))
 	mux.HandleFunc("/api/bots/definition/prompt", ownerAuthWithDB(botDefinitionHandler.HandleOwnerPrompt))
+	annualLimit := httpLimiter.LimitUser(server.HTTPRateLimitConfig{Name: "annual_report", Limit: 24, Window: time.Minute, Burst: 6})
+	mux.HandleFunc("/api/annual-report", ownerAuthWithDB(annualLimit(server.NewAnnualReportHandler(db, conversationHandler))))
 	previewLimit := httpLimiter.LimitUser(server.HTTPRateLimitConfig{Name: "bot_prompt_preview", Limit: 12, Window: time.Minute, Burst: 4})
 	mux.HandleFunc("/api/bots/definition/prompt-preview", ownerAuthWithDB(previewLimit(botDefinitionHandler.HandleOwnerPromptPreview)))
 	mux.HandleFunc("/api/bots/definition/prompt-visibility", ownerAuthWithDB(botDefinitionHandler.HandleOwnerPromptVisibility))

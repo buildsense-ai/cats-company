@@ -13,6 +13,7 @@ import (
 func (a *Adapter) CreateSchema() error {
 	tables := []string{
 		createUsersTable,
+		createAnnualReports,
 		createPushSubscriptionsTable,
 		createFriendsTable,
 		createTopicsTable,

@@ -1,6 +1,6 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { TideGreeting } from './tide-greeting';
+import { TideGreeting, TaskCalendar } from './tide-greeting';
 
 it('shows dated completions in local time and keeps undated tasks out of the grid', async () => {
   const host = document.createElement('div');
@@ -57,6 +57,59 @@ it('counts the signup date as day one and only offers the hundredth day once rea
     expect(document.querySelector('.q-month [aria-current]').getAttribute('aria-pressed')).toBe('true');
     await act(async () => document.querySelector('.q-keepsakes button').click());
     expect(document.querySelector('.q-moment').textContent).toContain('初见');
+  } finally {
+    await act(async () => view.unmount());
+    Object.assign(proto, { showModal, close });
+  }
+});
+
+it('reviews dated tasks by year and month and returns to the selected day', async () => {
+
+  const proto = HTMLDialogElement.prototype;
+  const { showModal, close } = proto;
+  proto.showModal = proto.close = () => {};
+  const host = document.createElement('div');
+  const view = createRoot(host);
+  const year = new Date().getFullYear() - 1;
+  const tasks = [
+    { id:1, name:'书单', at:+new Date(year, 0, 1) },
+    { id:2, name:'年末', at:+new Date(year, 11, 31, 23, 59) },
+    { id:3, name:'同一天', at:+new Date(year, 11, 31, 12) },
+    { id:4, name:'无日期', at:0 },
+    { id:5, name:'未来', at:+new Date(year + 2, 0, 1) },
+  ];
+  const click = selector => act(async () => document.querySelector(selector).click());
+  try {
+    await act(async () => view.render(<TaskCalendar annual scene="night" tasks={tasks} close={()=>{}} />));
+    expect(document.querySelector('.snow-letter-error').textContent).toContain('暂未开放');
+    await click('.annual-classic');
+    const report = document.querySelector('.q-year');
+    expect(report.querySelector('.qy-dock button:last-child').disabled).toBe(true);
+    await click('.qy-dock button:first-of-type');
+    expect(report.querySelector('.qy-drawer').textContent).toContain('书单');
+    await click('.qy-drawer header button');
+    expect(report.querySelectorAll('.qy-dock button:enabled')).toHaveLength(2);
+    await click('.qy-free');
+    await click('.qy-dock button:last-child');
+    expect(report.textContent).toContain('完成了 3 个任务');
+    expect(report.textContent).toContain('有 2 天');
+    expect(report.querySelector('.qy-list').textContent).toContain('年末');
+    const select = report.querySelector('select');
+    const change = value => act(async () => {
+      select.value = String(value);
+      select.dispatchEvent(new Event('change', { bubbles:true }));
+    });
+    await click('.qy-drawer header button');
+    await change(year + 1);
+    await click('.qy-dock button:last-child');
+    expect(report.textContent).toContain('还没有完成记录');
+    await click('.qy-drawer header button');
+    await change(year);
+    await click('.qy-free');
+    await click('.qy-dock button:last-child');
+    await click('.qy-chart button');
+    await click('.qy-list button');
+    expect(document.querySelector('.q-records').textContent).toContain('书单');
   } finally {
     await act(async () => view.unmount());
     Object.assign(proto, { showModal, close });

@@ -1,0 +1,71 @@
+.snow-post dialog:is([data-page=journal],[data-page=puzzle],[data-page=prize],[data-page=letter],[data-page=reply]){padding-top:32px}
+.snow-post dialog .pair{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:16px}
+.snow-post dialog .pair button{background:#24504b;padding:11px 16px}
+.snow-post dialog .pair button:last-child{background:#933b2c}
+.snow-post dialog .pair button:hover{background:#682e20}
+.snow-post dialog button:disabled{opacity:.45;cursor:default}
+.note-sheet .cutprint{width:calc(100% + 2 * var(--pad));margin:0 calc(-1 * var(--pad)) 18px;aspect-ratio:2.52}
+.note-sheet .cutprint img{height:auto;transform:translateY(-12%)}
+.note-sign{text-align:right;color:#973a28;font:23px KaiTi,serif;letter-spacing:.15em}
+.snow-post dialog .itinerary button{display:flex;justify-content:space-between;text-align:left;border:0;border-radius:0;background:none;color:#315654;width:100%;padding:14px 2px;border-bottom:1px dashed #a675444f}
+.itinerary b{min-width:5.2em}
+.itinerary span{font:13px/1.6 serif;flex:1;color:#765438}
+.snow-post dialog .itinerary button:hover{background:#a6754410}
+.cubicles,.benches,.gears{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;padding:10px;border-radius:12px;background:linear-gradient(115deg,#543320,#321c14);box-shadow:inset 0 0 0 2px #a87347}
+.snow-post .cubicles button,.snow-post .benches button{position:relative;border-radius:4px;justify-content:center;flex-direction:column;background:linear-gradient(110deg,#b77242,#804023);box-shadow:inset 0 2px #ffc57866,0 3px #201212;padding:16px 0}
+.snow-post .cubicles button:hover{transform:translateY(3px);filter:brightness(1.17)}
+.cubicles span{background:#feebbf;border:3px ridge #e8b462;color:#522919;padding:3px 5px;font:14px serif}
+.cubicles i{width:17px;height:12px;border-radius:50%;box-shadow:0 3px 3px #340e00;background:radial-gradient(at 36% 22%,#fff6b1,#b5722c 60%,#5d2f12)}
+.scope-hunt,.nightBay{position:relative;aspect-ratio:1.6;overflow:hidden;border-radius:11px;background:radial-gradient(at 30% 80%,#315474,#0b1b37);box-shadow:0 0 0 3px #bf9750}
+.scope-hunt svg:not(button svg){position:absolute;inset:0;width:100%;height:100%}
+.snow-post dialog .scope-hunt button,.snow-post dialog .nightBay button{position:absolute;translate:-50% -50%;padding:0;justify-content:center;width:40px;height:40px;background:none;border:none;font-size:20px;color:#aacbea}
+.snow-post dialog .scope-hunt .amber{color:#ffde7f;text-shadow:0 0 12px #ffc24e;font-size:32px}
+.scope-hunt .amber[aria-pressed=true]{box-shadow:0 0 16px #ffe2959e}
+.gears{display:flex;justify-content:center;align-items:center;gap:0;padding:38px;color:#edbd70;background:radial-gradient(#784c2c,#392520)}
+.gears svg{transition:opacity .3s,transform .6s}
+.gears svg[style*="opacity: 1"]{transform:rotate(55deg)}
+.nightBay i{position:absolute;top:-10%;height:120%;width:18%;translate:-50%;background:linear-gradient(90deg,transparent,#ffedac9c,transparent);mix-blend-mode:screen}
+.snow-post dialog .nightBay button{top:73%;left:76%}
+.nightBay span{display:block;rotate:24deg;width:14px;height:23px;border:2px solid ivory;border-radius:6px;background:#4c9295;box-shadow:0 3px 7px #163541}
+.nightBay span:before{content:"";display:block;width:9px;height:8px;margin:-10px auto 0;background:#b67b42;border-bottom:5px solid #cd1e11}
+.nightBay .caught span{box-shadow:0 0 19px 9px #fff3a9}
+.snow-post dialog[data-page=puzzle] input{width:100%;margin:22px 0 0;accent-color:#a14331}
+.snow-post .benches button{background:linear-gradient(#22544e,#143633);padding:34px 0;color:#efc783}
+.benches svg+svg{position:absolute;top:42%;color:#fff0c8;fill:#ad432d}
+.snow-post dialog .goldTicket{display:flex;width:100%;justify-content:space-between;padding:30px 20px;border-radius:6px;background:linear-gradient(115deg,#c18e34,#ffe6a3,#dfaf54);color:#593211;font:18px serif;border:4px double #97561e}
+.snow-post dialog .quiet{background:none;color:#8c472c;border:1px solid #af744e61}
+.clue{min-height:1.8em;color:#844322;font-size:14px}
+.snow-post canvas.giftModel{height:clamp(150px,35dvh,290px);cursor:grab;background:radial-gradient(ellipse at 50% 66%,#ffe9b9,#edcf9217 69%)}
+.snow-post dialog[data-page=desk]{width:min(94vw,850px,116dvh);padding:0 0 14px;background:#311c17}
+.writingDesk{position:relative}
+.writingDesk img{display:block;width:100%;aspect-ratio:1.5}
+.snow-post dialog .writingDesk button.hotspot{position:absolute;translate:-50% -50%;background:transparent;border:none;justify-content:center;padding:0;transform:none}
+.writingDesk .hotspot span{opacity:0;position:absolute;bottom:0;background:#261512ed;color:#ffe7bc;padding:6px 12px;border-radius:30px;white-space:nowrap;transition:opacity .22s}
+.writingDesk .hotspot:is(:hover,:focus-visible) span,.writingDesk .wax span{opacity:1}
+.writingDesk .hotspot:hover{box-shadow:inset 0 0 20px #fff1b041}
+.wax{left:48.7%;top:51%;width:36%;height:32%}
+.wax i{width:23%;aspect-ratio:1;border-radius:50%;box-shadow:0 0 0 2px #ffe6ab,0 0 14px #ffd15d;animation:breathe 2.6s ease infinite}
+.wax.crack i:before{content:"";position:absolute;left:47%;top:33%;height:34%;width:6%;background:#451610;clip-path:polygon(70% 0,40% 48%,85% 44%,12% 100%,46% 53%,10% 56%);animation:unfold .38s both}
+.snow-post dialog[data-page=desk] .pair{padding:0 18px}
+.snow-post dialog[data-page=desk] small{color:#f6deb7;flex:1}
+.snow-post dialog[data-page=letter]{width:min(94vw,615px);padding-inline:clamp(24px,6vw,56px)}
+.stationery{animation:unfold .45s ease-out;transform-origin:top}
+.snow-post dialog .stationery p{line-height:2;letter-spacing:.035em;margin:15px 0}
+.snow-post dialog[data-page=reply] textarea{width:100%;height:26dvh;box-sizing:border-box;padding:13px;background:#fff8e4;border:1px solid #bc9561;border-radius:6px;color:#443726;font:16px/2 serif}
+@keyframes unfold{from{opacity:0;transform:translateY(-6px) scaleY(.96)}to{opacity:1;transform:none}}
+@keyframes breathe{50%{opacity:.36;transform:scale(1.14)}}
+@media(max-width:520px){.snow-post dialog[data-page=desk] small{flex-basis:100%}.snow-post dialog .pair button{font-size:13px;padding:10px 11px}.snow-post dialog .itinerary button{gap:4px}.wax span{font-size:11px;translate:0 65%}}
+@media(prefers-reduced-motion:reduce){.snow-post .stationery,.snow-post .wax i,.wax.crack i:before{animation:none}}
+.snow-post dialog[data-page=desk]{box-shadow:0 25px 80px #080f18ac,0 0 0 1px #bd905f77}
+.snow-post dialog[data-page=desk] .closeBook{padding:8px;right:6px;top:6px}
+.snow-post dialog[data-page=letter]{width:min(94vw,656px)}
+.snow-post dialog .stationery p{margin:12px 0;line-height:1.9}
+@media(max-height:770px){.snow-post dialog .stationery p{margin:10px 0;line-height:1.82}}
+@media(max-width:520px){.snow-post dialog[data-page=desk] .closeBook{top:1px;right:1px;padding:6px}.snow-post .writingDesk .wax span{display:none}.snow-post dialog .stationery p{line-height:1.94}}
+
+.snow-post footer span.rail-tip{display:none}
+@media(max-width:760px){.snow-post footer span.rail-tip{display:inline-block;font:14px serif;background:#10253eaa;padding:10px 18px;border-radius:22px}}
+
+.snow-post .giftNote{border-left:2px solid #c89653;padding:5px 12px;font:16px/1.75 KaiTi,serif}
+.snow-post header nav button[aria-label="退出小镇"]{padding:9px}
+@media(max-width:530px){.snow-post header>span{display:none}.snow-post header nav{margin-left:auto}}

@@ -985,6 +985,9 @@ export const api = {
     'GET',
     `/api/agents/prompt?uid=${encodeURIComponent(uid)}`, undefined, { timeoutMs: 10_000, ...options },
   ),
+  getAnnualReport: (year, signal) => request('GET', '/api/annual-report?year=' + year, undefined, {signal, timeoutMs: 10000}),
+  generateAnnualReport: (year, topics) => request('POST', '/api/annual-report?year=' + year,
+    {timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone, topics}, {timeoutMs:100000}),
   previewBotPrompt: (uid, prompt, question, signal) => request('POST',
     `/api/bots/definition/prompt-preview?uid=${encodeURIComponent(uid)}`, { prompt, question }, { signal }),
   updateBotDefinitionPrompt: (uid, revision, prompt) => request(

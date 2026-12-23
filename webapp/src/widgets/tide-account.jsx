@@ -1,9 +1,12 @@
 import { createPortal } from 'react-dom';
 import React, { useEffect, useRef, useState } from 'react';
 import { MonitorSmartphone, PenTool, Settings, Wallet } from 'lucide-react';
+import ChristmasGift from './christmas-gift';
+import { TaskCalendar } from './tide-greeting';
 import Avatar from './avatar';
 
-export default function TideAccount({ user, avatar, triggerRef, onHome, onSettings, onAccount, onStudio, onDevices, active }) {
+export default function TideAccount({ api, tasks, agent, user, avatar, triggerRef, onHome, onSettings, onAccount, onStudio, onDevices, active }) {
+  const [annual, setAnnual] = useState(false);
   const [peek, setPeek] = useState(false);
   const [touch, setTouch] = useState(false);
   const [hint, setHint] = useState(null);
@@ -29,7 +32,12 @@ export default function TideAccount({ user, avatar, triggerRef, onHome, onSettin
       document.removeEventListener('pointerdown', outside);
     };
   }, []);
-  return <div className="tide-account" ref={host} data-peek={peek} data-touch={touch}
+  return <>
+  <button type="button" className="snow-launch" aria-label="年度报告" title="年度报告 · 自动使用已完成任务的标题、时间和摘要生成" disabled={!tasks}
+    onClick={()=>{reveal(false);setAnnual(true)}}><ChristmasGift/></button>
+  {annual && <TaskCalendar key={user.uid} annual owner={user.uid} api={api} uid={agent?.uid||agent?.id} name={user.display_name||user.username}
+    tasks={tasks||[]} scene="night" close={()=>setAnnual(false)}/>}
+  <div className="tide-account" ref={host} data-peek={peek} data-touch={touch}
     onPointerEnter={e => { if (e.pointerType === 'mouse') { setTouch(false); reveal(true, 110); } }}
     onPointerLeave={e => { if (e.pointerType === 'mouse' && !host.current.querySelector(':focus-visible')) reveal(false, 260); }}
     onBlur={e => { if (!host.current.contains(e.relatedTarget)) reveal(false); }}
@@ -60,5 +68,5 @@ export default function TideAccount({ user, avatar, triggerRef, onHome, onSettin
     </div>
     {peek && !touch && hint && createPortal(<div className="tide-menu-tip" role="tooltip"
       style={{left:hint.left,top:hint.top}}>{hint.label}</div>,document.body)}
-  </div>;
+  </div></>;
 }

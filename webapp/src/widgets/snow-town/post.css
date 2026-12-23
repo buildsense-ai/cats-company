@@ -1,0 +1,93 @@
+.snow-post {position:fixed;inset:0;background:#122849;color:#fff4db}
+.snow-post canvas{display:block;width:100%;height:100%;touch-action:none}
+.snow-post :is(header,footer){position:absolute;left:4%;right:4%;display:flex;align-items:center;justify-content:space-between;pointer-events:none;text-shadow:0 2px 7px #102449}
+.snow-post header{top:4%;font:16px serif;letter-spacing:.13em}
+.snow-post footer{bottom:5%;font-weight:600}
+.snow-post :is(button,a){display:inline-flex;align-items:center;gap:9px;border:1px solid #ffedc855;padding:12px 19px;border-radius:32px;background:#112443ad;backdrop-filter:blur(14px);color:inherit;cursor:pointer;text-decoration:none;pointer-events:auto;transition:background .3s,transform .3s;font:14px sans-serif;letter-spacing:.04em}
+.snow-post :is(button,a):hover{background:#633c34;transform:translateY(-2px);color:#fff}
+.snow-post dialog{border:none;padding:clamp(24px,5vw,48px);width:min(440px,92%);border-radius:14px;background:#fff4da;color:#573831;font:17px/1.8 serif}
+.snow-post dialog[open]{animation:mailin .45s ease-out}
+.snow-post dialog::backdrop{background:#07163080;backdrop-filter:blur(7px)}
+.snow-post dialog small{letter-spacing:.15em;color:#965237}
+.snow-post dialog button{background:#913d36;color:white}
+.snow-post dialog a{background:transparent;padding-inline:10px}
+.snow-post dialog div{display:flex;justify-content:space-between;flex-wrap:wrap}
+.snow-post>p{position:absolute;top:42%;text-align:center;width:100%}
+@keyframes mailin{from{opacity:0;transform:translateY(18px) rotate(-3deg)}}
+@media(max-width:600px){.snow-post footer small{display:none}.snow-post footer{justify-content:center}}
+@media(prefers-reduced-motion:reduce){.snow-post dialog[open]{animation:none}}
+.snow-post canvas:focus{outline:none}
+.snow-post footer span{display:flex;gap:7px}
+.snow-post output{position:absolute;left:50%;transform:translateX(-50%);bottom:17%;background:#241927d9;padding:12px 22px;border-radius:30px;width:max-content;max-width:96%}
+.snow-post .sky-dialog{background:linear-gradient(145deg,#193458,#081630);color:#fff2d3;border:1px solid #e5c27955;text-align:center;padding:24px;width:min(500px,94%)}
+.snow-post .sky-dialog small{color:#c7ddee}
+.sky-dialog h2{font-size:24px;margin:7px 0}
+.sky-dialog .memory-sky{width:min(100%,46vh);aspect-ratio:1;margin:0 auto;position:relative;background:radial-gradient(ellipse at center,#31679480,transparent 70%);border-radius:50%;border:1px solid #a3c3ed44;box-shadow:inset 0 0 25px #011023}
+.memory-sky svg{position:absolute;inset:0;width:100%;height:100%}
+.snow-post .memory-sky button{position:absolute;translate:-50% -50%;justify-content:center;font-size:21px;width:38px;height:38px;color:#effaff;background:none;backdrop-filter:none;border:none;padding:0;text-shadow:0 0 9px #9bdcff}
+.snow-post .memory-sky button:is(:hover,[aria-pressed=true]){color:#ffdf92;transform:scale(1.48);text-shadow:0 0 12px #ffc65c}
+.snow-post .sky-dialog div button{background:#ffffff0d}
+.memory-caption{margin:12px 0 19px}
+@media(max-width:850px){.snow-post footer small{display:none}.snow-post footer{justify-content:center}.snow-post footer button{padding:11px 12px;gap:5px;font-size:13px}.snow-post footer span{flex-wrap:wrap;justify-content:center}}
+.snow-post .night-count{font:13px/1.6 sans-serif;margin:0 0 12px;color:#c7ddee}
+@media(prefers-reduced-motion:no-preference){.memory-caption{animation:mailin .32s ease-out}.memory-sky polyline:last-child{animation:startrace .55s ease-out}}
+@keyframes startrace{from{opacity:0}to{opacity:1}}
+@media(max-height:740px){.sky-dialog .memory-sky{width:min(100%,38vh)}.snow-post .sky-dialog{padding:15px 24px}}
+.snow-post header nav{display:flex;gap:8px}
+.snow-post .door-hint{position:absolute;bottom:15%;left:50%;translate:-50% 0;background:#152136d9;max-width:95%;width:max-content;font-size:14px;padding:12px 20px;border-color:#f7d99f77}
+.snow-post .enter-office{color:#32201c;background:#ffe1a5;border-color:#ffedba}
+.snow-post .enter-office:hover{background:#fff1cc;color:#35221c}
+@media(max-width:1020px){.snow-post footer small{display:none}.snow-post footer{justify-content:center}}
+@media(max-width:560px){
+ .snow-post header{font-size:14px;letter-spacing:0;left:3%;right:3%;top:2%}
+ .snow-post header nav{gap:4px}
+ .snow-post header nav :is(button,a){gap:4px;font-size:12px;padding:11px 9px}
+ .snow-post footer{left:1%;right:1%;bottom:3%}
+ .snow-post footer span{gap:4px}
+ .snow-post footer span button{gap:3px;padding:13px 9px}
+ .snow-post footer span button svg{width:14px}
+}
+@media(max-width:359px){.snow-post footer span button svg{display:none}.snow-post header nav svg{display:none}}
+
+
+.snow-post.reviewing > :not(canvas){display:none!important}
+.snow-post .mapLink,.snow-post header nav [aria-pressed=true]{background:#225254d9}
+.snow-post dialog{max-height:92dvh;scrollbar-width:thin}
+.snow-post dialog .closeBook{position:absolute;top:12px;right:12px;padding:9px;background:#412d271c;color:inherit}
+.snow-post dialog .closeBook:hover{background:#7a4d3a;color:white}
+.snow-post dialog h2{font-weight:500;letter-spacing:.045em;margin:6px 0 14px}
+.snow-post dialog.atlas-dialog{width:min(540px,94vw);text-align:center;padding:24px;background:#fff5df}
+.atlas-dialog::backdrop{backdrop-filter:blur(8px)}
+.paperMap{position:relative;width:min(100%,64vh);aspect-ratio:1.07;margin:0 auto;background:#a9d2cf;border-radius:12px;overflow:hidden}
+.paperMap svg{position:absolute;inset:0;width:100%;height:100%}
+.snow-post .paperMap button{position:absolute;translate:-50% -50%;display:grid;padding:7px 10px;gap:3px;border-radius:11px;background:#204c46;color:#fff5d6;border:1px solid #f8e0a4;font-size:13px;box-shadow:0 3px 9px #22423138;white-space:nowrap}
+.snow-post .paperMap button:hover,.snow-post .paperMap button:focus-visible{background:#923d2b}
+.paperMap em{font-style:normal;font-size:11px;opacity:.85}
+.legend{margin-top:14px;font-size:13px;display:flex;align-items:center;justify-content:center;gap:6px}
+.months,.footDays{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.footDays{grid-template-columns:repeat(3,1fr)}
+.snow-post :is(.months,.footDays) button{padding:11px 1px;justify-content:center;font-size:13px;background:#78483615;color:#673826;border-radius:10px;flex-direction:column}
+.snow-post :is(.months,.footDays) button[aria-pressed=true]{background:#225555;color:white}
+.folio{background:repeating-linear-gradient(#fff8ed,#fff8ed 27px,#e4d9bd 28px);padding:26px 14px;box-shadow:0 5px 18px #62381420;margin-bottom:23px;transform:rotate(-2deg);border-left:5px solid #99543b}
+.folio h3{font-size:22px;font-weight:500}
+.folio span{font-size:12px;letter-spacing:.14em}
+.snow-post dialog .stop-foot{margin-top:18px}
+.snow-post dialog .stop-foot button{background:#265653}
+.snow-post dialog .parcel{display:flex;margin:48px auto 36px;align-items:flex-end;justify-content:center;border-radius:8px;width:170px;height:130px;background:linear-gradient(#c94736 0 22%,#702128 22% 25%,#a93735 25%);box-shadow:0 14px 21px #9f473455;position:relative}
+.parcel:before{content:'';position:absolute;background:#ffcf66;top:0;bottom:42px;width:18px}
+.parcel:after{content:'∞';position:absolute;top:-62px;font:94px/1 serif;color:#e6a53a}
+.gift-card{display:block;max-height:48vh;max-width:100%;border-radius:7px;margin:auto;box-shadow:0 10px 16px #69351820}
+.snow-post dialog a.saveGift{color:#713c29;margin-top:15px}
+.snow-post dialog a.saveGift:hover{color:white}
+@media(max-width:540px){.snow-post dialog.atlas-dialog{padding:17px 9px}.atlas-dialog h2{font-size:21px}.snow-post .paperMap button{font-size:12px;padding:6px;gap:1px}.snow-post header span{max-width:38vw}.snow-post header nav button[aria-label]{padding:10px}.snow-post header nav button[aria-label] svg{display:block}}
+@media(prefers-reduced-motion:no-preference){.folio,.gift-card{animation:mailin .4s ease-out}}
+.passport{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.snow-post dialog .passport button{border:1px dashed #9d8259;flex-direction:column;padding:12px 4px;font:13px serif;background:none;color:#816752;border-radius:12px;gap:4px}
+.passport span{font:22px serif}
+.snow-post dialog .passport [data-seen=true]{color:#973225;transform:rotate(-4deg);border:3px double #9c392c;background:#b53a2110}
+.snow-post dialog .passport button:hover{background:#24554e;color:white}
+.passport+p{font-size:14px}
+.snow-post .paperMap svg{translate:0 3%}
+.snow-post .paperMap button{transition:transform .2s}
+.snow-post output{font-size:14px;text-align:center}
+@media(max-width:450px){.snow-post footer button{font-size:14px}.passport{grid-template-columns:repeat(2,1fr)}}

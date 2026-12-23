@@ -2459,7 +2459,7 @@ function TinodeWebApp({ location }) {
           <UserRoundPlus size={17} aria-hidden="true" />
           {!appSidebarCollapsed && <span>{t('referrals_entry')}</span>}
         </button>
-        {isTide ? <TideAccount user={user} avatar={visuals.images?.rail} triggerRef={profileTriggerRef} active={activeView === 'tide-profile'}
+        {isTide ? <TideAccount api={api} tasks={completedTasks} agent={draftAgent} user={user} avatar={visuals.images?.rail} triggerRef={profileTriggerRef} active={activeView === 'tide-profile'}
           onHome={() => openHome()} onSettings={() => openPrefs('appearance')}
           onStudio={() => openHome('tide-studio')}
           onAccount={() => setShowRelayModal(true)} onDevices={() => openPrefs('devices')} /> : <ProfileFooter
@@ -3183,7 +3183,7 @@ function NoActiveTask({
         <EmptyTaskComposer
           tide={Boolean(tide)}
           userId={user?.uid}
-          heading={tide ? <TideGreeting openTask={openTask} completedTasks={completedTasks} user={user} scene={tide[0]} /> : <h1>{guideProgress && initialAgent?.first_task_started === false ? firstVisitGreeting(user, initialAgent) : formatEmptyTaskGreeting(user)}</h1>}
+          heading={tide ? <TideGreeting api={api} agent={initialAgent} openTask={openTask} completedTasks={completedTasks} user={user} scene={tide[0]} /> : <h1>{guideProgress && initialAgent?.first_task_started === false ? firstVisitGreeting(user, initialAgent) : formatEmptyTaskGreeting(user)}</h1>}
           placeholder={tide ? '有什么想法，和我聊聊…' : guideProgress ? '说说你想做什么' : undefined}
           initialAgent={initialAgent}
           composerDraftStore={composerDraftStore}
