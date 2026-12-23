@@ -5771,6 +5771,25 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelectorAll('[data-message-content="例如"]')).toHaveLength(1);
   });
 
+  it('shows the acknowledged first message during history loading and reconciles the server id', async () => {
+    const topic = 'grp_19';
+    const message = { topic_id: topic, id: 1, seq_id: 1, from_uid: 1, type: 'text', content: '开始任务', _liveDelivery: true };
+    let finishHistory;
+    api.getMessages.mockReturnValueOnce(new Promise(resolve => { finishHistory = resolve; }));
+    const takeInitialAgentReply = () => ({ agentUid: 2, messageId: 1, message });
+    await mountTopic(root, topic, { isGroup: true, groupId: 19, takeInitialAgentReply });
+    expect(container.querySelector('.cc-history-loading')).toBeNull();
+    expect(container.querySelectorAll('[data-message-content="开始任务"]')).toHaveLength(1);
+    expect(container.querySelector('[data-reply-pending="waiting"]')).not.toBeNull();
+    await act(async () => finishHistory({ messages: [
+      { ...message, id: 812 },
+      { id: 813, seq_id: 2, from_uid: 2, type: 'text', content: '已收到' },
+    ] }));
+    expect(container.querySelectorAll('[data-message-content="开始任务"]')).toHaveLength(1);
+    expect(container.querySelector('[data-message-content="已收到"]')).not.toBeNull();
+    expect(container.querySelector('[data-reply-pending]')).toBeNull();
+  });
+
   it.each([false, true])('uses the first sent message when opening a new task, with a saved reply: %s', async alreadyReplied => {
     const topic = 'grp_19';
     const first = { id: 100, from_uid: 1, type: 'text', content: '开始任务' };

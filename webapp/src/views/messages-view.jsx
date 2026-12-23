@@ -8,6 +8,8 @@ import t from '../i18n';
 import ChatMessage, { createCloudArtifactPreviewFile, downloadableMediaURL, FilePreviewPanel, FileVersionAction, hasWorkingSources, workingWikiInjections } from '../widgets/chat-message';
 import { comparisonSource, restoreAttachment } from '../widgets/file-version-sources';
 import { TableReadingContext } from '../widgets/chat-markdown';
+import { MessageDayProvider } from '../widgets/message-time';
+import { animateFirstTurn } from '../widgets/first-turn';
 import { clearMarkdownRenderCache } from '../widgets/markdown-utils';
 import { revealReplyExcerpt } from '../widgets/reply-excerpt';
 import WikiInjectionPanel from '../widgets/wiki-injection-panel';
@@ -1529,6 +1531,8 @@ export default function MessagesView({
   }, [topic]);
   const deliveries = useRef(new Map());
   const [awaitingAgentUid, setAwaitingAgentUid] = useState(0);
+  const firstTurnMotionRef = useRef(null);
+  const [firstResponder, setFirstResponder] = useState(null);
   const [localQueueStore] = useState(createComposerQueueStore);
   const queueStore = composerQueueStore || localQueueStore;
   const readQueue = useCallback(() => queueStore.read(topic), [queueStore, topic]);
@@ -3825,8 +3829,16 @@ export default function MessagesView({
     setOpeningRows(tail && tail.width === window.innerWidth && tail.height === window.innerHeight
       && tail.last === cachedHistory.messages.at(-1) ? tail.count : INITIAL_HISTORY_ROWS);
     const initialReply = takeInitialAgentReply?.(topic);
+    const sent = initialReply?.message;
+    const targetMessageId = messageLocationRequest?.topicId === topic
+      ? Number(messageLocationRequest.messageId) || 0
+      : 0;
+    const firstMessage = sent?.topic_id === topic && sameUID(sent.from_uid, user.uid)
+      && !cachedHistory && !targetMessageId ? sent : null;
+    firstTurnMotionRef.current = firstMessage ? initialReply.motion : null;
+    setFirstResponder(firstMessage ? { uid: initialReply.agentUid, ...initialReply.agent } : null);
     setMessagesTopic(topic);
-    setMessages(cachedHistory?.messages || []);
+    setMessages(cachedHistory?.messages || (firstMessage ? [firstMessage] : []));
     setQuestionIndexItems(cachedQuestionIndex?.items || []);
     setQuestionIndexHasMore(Boolean(cachedQuestionIndex?.hasMore));
     setQuestionIndexLimitReached(Boolean(cachedQuestionIndex?.limitReached));
@@ -3878,7 +3890,7 @@ export default function MessagesView({
     setMembers(cachedGroupProfile?.members || []);
     setGroupInfo(cachedGroupProfile?.group || null);
     setPeerProfile(null);
-    setHistoryLoaded(Boolean(cachedHistory));
+    setHistoryLoaded(Boolean(cachedHistory || firstMessage));
     setHistoryError('');
     setOlderHistoryError('');
     setAutoHistoryLimitReached(false);
@@ -3923,13 +3935,11 @@ export default function MessagesView({
     phoneUploadTopicRef.current = restoredPhoneUploadSession ? topic : '';
     phoneUploadSyncRef.current = null;
     phoneUploadFileKeysRef.current = new Set();
-    const targetMessageId = messageLocationRequest?.topicId === topic
-      ? Number(messageLocationRequest.messageId) || 0
-      : 0;
     setHighlightedMessageId(targetMessageId);
     const readingId = reading && !cachedHistory?.messages?.some(row => String(historyMessageID(row)) === reading.messageID)
       ? Number(reading.messageID) || 0 : 0;
-    loadHistory(topic, targetMessageId || readingId, { workbenchSource: fromPersonalHome || Boolean(readingId), initialReply });
+    loadHistory(topic, targetMessageId || readingId, { workbenchSource: fromPersonalHome || Boolean(readingId),
+      initialReply, firstMessage });
     if (isGroup && groupId) {
       loadGroupMembers();
     } else {
@@ -4682,7 +4692,7 @@ export default function MessagesView({
     }
   }, [topic, user.uid]);
 
-  const loadHistory = async (targetTopic = topic, aroundId = 0, { workbenchSource = false, toLatest = false, initialReply } = {}) => {
+  const loadHistory = async (targetTopic = topic, aroundId = 0, { workbenchSource = false, toLatest = false, initialReply, firstMessage } = {}) => {
     failedHistoryRef.current = null;
     const requestID = ++historyRequestRef.current;
     historyAbortControllerRef.current?.abort();
@@ -4713,7 +4723,7 @@ export default function MessagesView({
     setLoadingOlder(false);
     autoHistoryPageCountRef.current = 0;
     setAutoHistoryLimitReached(false);
-    if (!hasCachedHistory && !toLatest) {
+    if (!hasCachedHistory && !toLatest && !firstMessage) {
       setHistoryLoaded(false);
     }
     try {
@@ -4772,6 +4782,8 @@ export default function MessagesView({
         // deliveries out of that page until the reader returns to latest.
         const candidates = replaceWindow && reachesLatest ? [...cachedLatest, ...current] : current;
         const retained = candidates.filter(row => {
+          if (row === firstMessage && (delivered.has(row.client_msg_id) || visibleMessages.some(remote =>
+            sameUID(remote.from_uid, row.from_uid) && historyMessageID(remote) === historyMessageID(row)))) return false;
           if (row._pending) return !delivered.has(row.client_msg_id);
           if (row._streaming) return !streams.has(getStreamId(row));
           if (!replaceWindow) return true;
@@ -4808,7 +4820,7 @@ export default function MessagesView({
     } catch (e) {
       if (activeTopicRef.current === targetTopic && historyRequestRef.current === requestID) {
         if (e?.code !== REQUEST_ERROR_CODE.ABORTED) {
-          failedHistoryRef.current = { cacheKey, aroundId, options: { workbenchSource, toLatest, initialReply } };
+          failedHistoryRef.current = { cacheKey, aroundId, options: { workbenchSource, toLatest, initialReply, firstMessage } };
           setHistoryError(describeResourceLoadError(e, '聊天记录', {
             hasPreviousResult: Boolean(cachedHistory),
             loadedAt: cachedHistory?.loadedAt,
@@ -7659,7 +7671,7 @@ export default function MessagesView({
       const senderUID = parseUid(msg.from_uid);
       const member = memberMap.get(senderUID);
       const rosterAgent = availableAgentByUID.get(senderUID);
-      const senderProfile = member || rosterAgent;
+      const senderProfile = member || rosterAgent || (sameUID(senderUID, firstResponder?.uid) ? firstResponder : null);
       return {
         name: senderProfile?.display_name
           || senderProfile?.username
@@ -7910,6 +7922,7 @@ export default function MessagesView({
     messagesTopic,
     liquidConversation,
     waitingAgentUid,
+    firstResponder,
     workingState.active,
     workingState.responderUid,
     runtimePlan,
@@ -7922,6 +7935,14 @@ export default function MessagesView({
     topicName,
     user.uid,
   ]);
+
+  useLayoutEffect(() => {
+    if (historyLoaded && firstTurnMotionRef.current && messagesTopic === topic) {
+      const cancel = animateFirstTurn(chatColumnRef.current, firstTurnMotionRef.current);
+      firstTurnMotionRef.current = null;
+      return cancel;
+    }
+  }, [historyLoaded, messagesTopic, topic]);
 
   useLayoutEffect(() => {
     committedTimelineGroupsRef.current = { topic, groups: groupedMessages };
@@ -9073,7 +9094,10 @@ export default function MessagesView({
               <BookOpen size={17} aria-hidden="true" />
             </button>
           )) : topBar}
-          <ConversationForkNotice fork={conversationFork} canCreate={forkEligible} historyLoading={!historyLoaded} />
+          {/* A newly created task already accepted a message. Keep the fork
+              guard and errors, but don't insert a transient status above it. */}
+          <ConversationForkNotice fork={conversationFork} canCreate={forkEligible}
+            historyLoading={!historyLoaded || Boolean(firstResponder)} />
           <PublicationRepairPanel key={`${user.uid}:${topic}`} userUid={user.uid} topic={topic} isGroup={isGroup} groupId={groupId} />
           {cloudWorkerPending && activeCloudWorker && !cloudWorkerUpdateVisible && (
             <section className="cc-cloud-worker-pending-notice" role="status" aria-live="polite">
@@ -9212,6 +9236,7 @@ export default function MessagesView({
           </div>
         )}
 
+        <MessageDayProvider>
         <TableReadingContext.Provider value={tableReading}>
         {groupedMessages.map((group, i) => {
           if (openingAtBottom && i < groupedMessages.length - openingRows) return null;
@@ -9380,6 +9405,7 @@ export default function MessagesView({
           );
         })}
         </TableReadingContext.Provider>
+        </MessageDayProvider>
           {historyHasNewer && newerHistoryNotice && !conversationShareMode && (
             <div className="v3-history-state is-compact" role="status">
               <span>{newerHistoryNotice}</span>

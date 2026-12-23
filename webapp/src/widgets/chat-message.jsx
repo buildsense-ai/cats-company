@@ -1,4 +1,6 @@
 import { TideFold } from './tide-fold';
+import { useExecutionPopover } from './use-execution-popover';
+import { MessageTime } from './message-time';
 import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { openWithoutSavedAccounts } from '../utils/account-sessions';
@@ -65,7 +67,6 @@ import './chat-activity-motion.css';
 import { diaryAgentUID, diaryToolView } from './diary-sources';
 
 const WORKING_TEXT_PREFIX = 'AI文本:';
-const messageTimeFormat = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
 const HIDDEN_TOOL_PROGRESS_NAMES = new Set([
   'send_text',
   'send_file',
@@ -1222,6 +1223,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
     item.type === 'assistant_text' ? [item] : (item.narratives || [])
   )).filter((item) => item.type === 'assistant_text' && item.text?.trim());
   const hasDetails = detailBlocks.length > 0;
+  const floatingDetails = useExecutionPopover(open && hasDetails, triggerRef, detailsRef, setOpen);
   const complete = executionState ? ['replied', 'completed'].includes(executionState) : completeOverride || isPlanComplete(plan);
   const finished = complete || stopped || ['failed', 'cancelled'].includes(executionState);
   const statusLabel = replyPending === 'waiting' ? '正在思考'
@@ -1287,7 +1289,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
     }
   }, [active, detailBlocks.length, hasDetails, open, reserveStatus, running, showDots, statusLabel]);
 
-  const liveTool = tide && !open && currentStep?.type === 'tool_pair'
+  const liveTool = tide && (!open || floatingDetails) && currentStep?.type === 'tool_pair'
     ? toolPresentation(currentStep.name, currentStep.input) : null;
   const statusContent = (
     <>
@@ -1305,7 +1307,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
     </>
   );
   const planContent = planItem && showDetails ? (
-    <div className={`v3-working-plan${open && hasDetails ? ' is-after-details' : ''}`}>
+    <div className={`v3-working-plan${open && hasDetails && !floatingDetails ? ' is-after-details' : ''}`}>
       <WorkingPlanCard item={planItem} />
     </div>
   ) : null;
@@ -1316,6 +1318,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
   };
 
   useEffect(() => {
+    if (floatingDetails) return undefined;
     const details = detailsRef.current;
     const timeline = details?.closest('.v3-timeline');
     if (!timeline) return undefined;
@@ -1335,13 +1338,14 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
 
     details.addEventListener('wheel', handleBoundaryWheel, { passive: false });
     return () => details.removeEventListener('wheel', handleBoundaryWheel);
-  }, [hasDetails, open]);
+  }, [hasDetails, open, floatingDetails]);
 
   useEffect(() => {
     if (!open || !hasDetails) return undefined;
 
     const handleKeyDown = (event) => {
-      if (event.key !== 'Escape' || !triggerRef.current?.closest('.v3-working-process')?.contains(document.activeElement)) return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (!floatingDetails && !triggerRef.current?.closest('.v3-working-process')?.contains(document.activeElement)) return;
       if (document.activeElement?.closest('.cc-memory-disclosure')) return;
       event.preventDefault();
       setOpen(false);
@@ -1352,7 +1356,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [hasDetails, open]);
+  }, [hasDetails, open, floatingDetails]);
 
   if (safeBlocks.length === 0 && !complete && !replyPending && !reserveReplyStatus && executionState !== 'finishing') return null;
 
@@ -1387,11 +1391,12 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
             {injections.length > 1 && <span className="v3-working-summary">{injections.length} 次</span>}
           </button>}
         </div>
-        <TideFold enabled={tide} open={open && hasDetails} className="qw-fold">{() => (
+        <TideFold enabled={tide && !floatingDetails} open={open && hasDetails} className="qw-fold">{() => (
           <div
             ref={detailsRef}
             id={stepsID}
-            className="v3-working-details-inline"
+            popover={floatingDetails ? 'manual' : undefined}
+            className={tide && floatingDetails ? 'v3-working-details-inline qw-fold' : 'v3-working-details-inline'}
             role="region"
             aria-label="过程详情"
             tabIndex={0}
@@ -1751,10 +1756,6 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
     return null;
   }, [computeOnly, storedBlocks, content]);
 
-  const timeString = useMemo(() => {
-    const date = new Date(message.created_at || Date.now());
-    return Number.isNaN(date.getTime()) ? date.toString() : messageTimeFormat.format(date);
-  }, [message.created_at]);
   const displayName = senderName || message.from_name || `User ${message.from_uid || ''}`;
   const originalText = useMemo(() => (
     annotationSummaryPrefix || singleAppBody ? storedTextBlocks.map(block => block.text).join('\n\n') || content : renderedTextContent
@@ -2254,7 +2255,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
               </div>
             )}
           </div>
-          <time className="v3-msg-time" dateTime={message.created_at || undefined}>{timeString}</time>
+          <MessageTime value={message.created_at} />
         </div>}
       </div>
     </div>

@@ -102,13 +102,17 @@ it('returns through tasks, discards a forward branch and never navigates into an
     const index = useRef();
     index.current = { uid, tasks: ['A','B','C'].map(id => ({ id })), selectConversation: row => choose(row.id) };
     const controls = useTaskJourney(uid, id, index);
-    return <>{controls}<output>{id}</output>
+    return <>{controls?.back}<output>{id}</output>{controls?.forward}
       <button onClick={() => choose('B')}>B</button><button onClick={() => choose('C')}>C</button></>;
   }
   render(<History uid={1} />);
   click(container.querySelector('output + button'));
+  expect(button('返回上一个任务').querySelector('.lucide-chevron-left')).toBeTruthy();
+  expect(button('前进到下一个任务')).toBeNull();
   click(button('返回上一个任务'));
   expect(container.querySelector('output').textContent).toBe('A');
+  expect(button('前进到下一个任务').querySelector('.lucide-chevron-right')).toBeTruthy();
+  expect(button('返回上一个任务')).toBeNull();
   click(button('前进到下一个任务'));
   expect(container.querySelector('output').textContent).toBe('B');
   click(button('返回上一个任务'));
