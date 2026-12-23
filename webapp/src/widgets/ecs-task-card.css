@@ -56,6 +56,12 @@
 .cc-ecs-section-title { color: var(--cc-text); font-size: 12px; font-weight: 600; }
 .cc-ecs-stage > .cc-ecs-section-title { margin-top: 4px; }
 .cc-ecs-section > .cc-ecs-section-title + .cc-ecs-note { margin-block-start: 4px; }
+.cc-ecs-deliverables { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 8px; margin: 4px 0 8px; min-width: 0; }
+.cc-ecs-deliverables > * { min-width: 0; max-width: 100%; }
+.cc-ecs .cc-ecs-deliverables .v3-attachment-card.v3-artifact-card { width: min(390px, 100%); min-width: 0; max-width: 100%; margin-top: 0; }
+.cc-ecs .cc-ecs-deliverables .oc-rich-image { max-width: 100%; }
+.cc-ecs .cc-ecs-deliverables .oc-rich-image-trigger .oc-rich-image-thumb { max-width: min(240px, 100%); height: auto; }
+.cc-ecs .cc-ecs-deliverables .oc-rich-video { width: min(240px, 100%); max-width: 100%; }
 .cc-ecs-ops { margin-top: 10px; }
 .cc-ecs-op-list {
   list-style: none;

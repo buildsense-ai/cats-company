@@ -79,6 +79,9 @@ vi.mock('../widgets/chat-message', async (importOriginal) => {
         data-working-count={String(props.workingMessages?.length || 0)}
         data-working-message-ids={(props.workingMessages || []).map((message) => message.id).join(',')}
         data-artifacts-first={String(Boolean(props.artifactsFirst))}
+        data-suppress-delivery-artifacts={String(Boolean(props.suppressDeliveryArtifacts))}
+        data-compute-deliverable-count={String((props.computeDeliverablesMessage?.content_blocks || []).filter((block) => ['file', 'image', 'audio', 'voice'].includes(block?.type)).length)}
+        data-compute-deliverable-names={(props.computeDeliverablesMessage?.content_blocks || []).filter((block) => ['file', 'image', 'audio', 'voice'].includes(block?.type)).map((block) => block?.payload?.name || '').filter(Boolean).join(',')}
         data-content-block-count={String(props.message?.content_blocks?.length || 0)}
         data-source-message-ids={(props.message?._display_source_messages || []).map(message => message.id).join(',')}
         data-text-block-roles={textBlocks.map((block) => block.presentation_role || 'body').join(',')}
@@ -4001,6 +4004,85 @@ describe('MessagesView composer draft isolation', () => {
     expect(mergedOutput?.dataset.messageContent).toBe('图文简报已发。');
     expect(mergedOutput?.dataset.sourceMessageIds).toBe('136,137');
     expect(mergedOutput?.dataset.senderName).toBe('自迭代测试');
+  });
+
+  it('moves compute turn attachments into the working task panel instead of the reply bubble', async () => {
+    mockAgentPeer();
+    api.getMessages.mockResolvedValueOnce({
+      messages: [
+        {
+          id: 140,
+          topic_id: 'p2p_1_2',
+          from_uid: 1,
+          type: 'text',
+          content: '把成片和报告发回会话',
+          created_at: '2026-07-20T12:10:00Z',
+        },
+        {
+          id: 141,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          type: 'tool_use',
+          content: 'catsco_compute',
+          metadata: {
+            id: 'ecs-141',
+            turn_id: 'turn-ecs',
+            input: { mode: 'ecs', action: 'preview' },
+          },
+          created_at: '2026-07-20T12:10:01Z',
+        },
+        {
+          id: 142,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          type: 'tool_result',
+          content: '工具引导\n{"mode":"ecs","state":"quoted","machines":[{"spec":{"provider":"aliyun","duration_seconds":60}}]}',
+          metadata: { tool_use_id: 'ecs-141', turn_id: 'turn-ecs' },
+          created_at: '2026-07-20T12:10:02Z',
+        },
+        {
+          id: 143,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          role: 'assistant',
+          type: 'text',
+          content: {
+            type: 'file',
+            payload: {
+              name: 'render.mp4',
+              url: '/uploads/files/render.mp4',
+              size: 2048,
+              mime_type: 'video/mp4',
+            },
+          },
+          metadata: { turn_id: 'turn-ecs' },
+          created_at: '2026-07-20T12:10:03Z',
+        },
+        {
+          id: 144,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          role: 'assistant',
+          type: 'text',
+          content: '成片和报告已发回。',
+          metadata: { turn_id: 'turn-ecs' },
+          created_at: '2026-07-20T12:10:04Z',
+        },
+      ],
+    });
+
+    await mountTopic(root, 'p2p_1_2');
+    await act(async () => {
+      await flushPromises();
+    });
+
+    const working = container.querySelector('[data-working-only="true"]');
+    expect(working?.dataset.computeDeliverableCount).toBe('1');
+    expect(working?.dataset.computeDeliverableNames).toBe('render.mp4');
+    const output = container.querySelector('[data-message-id="144"]');
+    expect(output?.dataset.artifactsFirst).toBe('true');
+    expect(output?.dataset.suppressDeliveryArtifacts).toBe('true');
+    expect(output?.dataset.textBlockTexts).toBe('成片和报告已发回。');
   });
 
   it('uses the latest delivery event as the single reply timestamp source', async () => {

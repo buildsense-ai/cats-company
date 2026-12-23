@@ -620,6 +620,34 @@ it('merges confirmed evaluation history into one task panel and keeps stage cont
   expect(card.textContent).toContain('运行操作记录');
 });
 
+it('shows returned documents, images and videos inside the delivery tab', () => {
+  const ready = { ...machine, state: 'ready', ready_at: '2026-02-01T00:00:00Z', due_at: '2026-02-01T00:10:00Z' };
+  const deliverables = {
+    id: 777,
+    content_blocks: [
+      { type: 'file', payload: { name: '分析报告.pdf', url: '/uploads/files/report.pdf', size: 1200, mime_type: 'application/pdf' } },
+      { type: 'image', payload: { name: '渲染总览.png', url: '/uploads/images/overview.png', mime_type: 'image/png', width: 640, height: 360 } },
+      { type: 'file', payload: { name: '成片.mp4', url: '/uploads/files/demo.mp4', size: 2048, mime_type: 'video/mp4' } },
+      { type: 'text', text: '结果已发回。' },
+    ],
+  };
+  const card = render([
+    ...status('s', 'settled', order, { charged_units: 1000000, released_units: 408064840, machines: [ready] }),
+    ...job('j', 'completed', 'run1', { terminal: true, exit_code: 0, artifacts: [{ path: 'private' }] }),
+  ], { computeDeliverablesMessage: deliverables });
+  expect(card.textContent).toContain('产物与交付');
+  const files = card.querySelector('.cc-ecs-deliverables');
+  expect(files).not.toBeNull();
+  expect(files.children).toHaveLength(3);
+  expect(files.textContent).toContain('分析报告.pdf');
+  expect(files.querySelector('[aria-label="预览图片 渲染总览.png"]')).not.toBeNull();
+  expect(files.querySelector('video')).not.toBeNull();
+  expect(files.querySelector('.v3-attachment-card')).not.toBeNull();
+  expect(files.querySelector('img')?.getAttribute('src')).toContain('overview.png');
+  expect(el.querySelector('.v3-message-content .v3-attachment-card')).toBeNull();
+  expect(card.innerHTML).not.toContain('private');
+});
+
 describe('owner discard and single-machine release', () => {
   const target = { quote_id: order, machine_index: 1 };
   const response = (data, status = 200) => ({ status, json: async () => data });

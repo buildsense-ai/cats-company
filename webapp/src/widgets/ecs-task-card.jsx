@@ -445,7 +445,7 @@ function ConfirmSummary({ card }) {
   </div>;
 }
 
-function TaskCard({ title, card, estimates, current, evaluations, operations }) {
+function TaskCard({ title, card, estimates, current, evaluations, operations, renderDeliverables = null }) {
   const currentStage = current?.stage ?? null;
   const defaultStage = estimates ? 0 : (currentStage ?? 0);
   const [active, setActive] = React.useState(defaultStage);
@@ -488,6 +488,7 @@ function TaskCard({ title, card, estimates, current, evaluations, operations }) 
     body = <>
       <div className="cc-ecs-section">
         <div className="cc-ecs-section-title">产物与交付</div>
+        {renderDeliverables && <div className="cc-ecs-deliverables">{renderDeliverables()}</div>}
         {card.jobs.size > 0 ? <JobNotes card={card} /> : <div className="cc-ecs-note">尚未归档作业产物。</div>}
       </div>
       <div className="cc-ecs-section">
@@ -551,7 +552,7 @@ function Catalog({ catalog, embedded }) {
   </section>;
 }
 
-export default function EcsTaskCards({ blocks, finished }) {
+export default function EcsTaskCards({ blocks, finished, renderDeliverables = null }) {
   const live = useEcsLive(blocks);
   const cards = ecsCards(blocks, finished, live);
   const estimateCard = cards.find(card => card.estimates);
@@ -574,8 +575,10 @@ export default function EcsTaskCards({ blocks, finished }) {
     {!showEstimates && catalog && !attachCatalog && <Catalog key="catalog" catalog={catalog} />}
     {tasks.map((card, index) => {
       const withCatalog = attachCatalog && index === 0 ? { ...card, catalog } : card;
+      const withDeliverables = renderDeliverables && index === tasks.length - 1 ? renderDeliverables : null;
       return <TaskCard key={card.order || index} title="算力任务" card={withCatalog}
-        evaluations={evaluations} current={card.current} operations={operations.get(card.order) || []} />;
+        evaluations={evaluations} current={card.current} operations={operations.get(card.order) || []}
+        renderDeliverables={withDeliverables} />;
     })}
   </>;
 }
