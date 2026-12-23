@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { canQueueSkill, createSkillInstallQueue } from '../utils/skillhub-install-queue';
 import { api, getAuthRevision, getToken, isCurrentAuthSession, requestSkillHubDeviceTool } from '../api';
 import { useFeedback } from '../components/feedback-system';
 import {
@@ -389,6 +390,7 @@ export function buildCurrentAgentSkills(formalSkills = [], localSkills = []) {
       formal: false,
       local: true,
       localOnly: true,
+      ...(skillId ? { workspaceReference: skillId } : {}),
       localName: local.name,
       displayName: local.name,
       description: local.description,
@@ -1189,6 +1191,7 @@ async function copyText(value) {
 
 export default function SkillHubView({
   user,
+  installQueues,
   initialAgent = null,
   initialAgentId = null,
   skillHubUpdateSummary = null,
@@ -1319,6 +1322,17 @@ export default function SkillHubView({
   );
 
   const selectedAgentIsFriend = isFriendBotUID(bots, selectedBotUID);
+  const localQueues = useMemo(() => new Map(), [user?.uid]);
+  const installQueue = useMemo(() => {
+    const queues = installQueues || localQueues;
+    const key = JSON.stringify([user?.uid, selectedBotUID, selectedAgentIsFriend]);
+    if (!queues.has(key)) queues.set(key, createSkillInstallQueue());
+    return queues.get(key);
+  }, [installQueues, localQueues, selectedBotUID, selectedAgentIsFriend, user?.uid]);
+  const installs = useSyncExternalStore(installQueue.subscribe, installQueue.getSnapshot);
+  useEffect(() => {
+    if (definitionReady) installQueue.reconcile(definition.skills);
+  }, [definitionReady, definition.skills, installQueue]);
 
   const visiblePublicationReports = useMemo(() => {
     if (selectedAgentIsFriend || !shouldUseDurablePublicationUI(publicationCapabilities)) return {};
@@ -1431,6 +1445,14 @@ export default function SkillHubView({
       selectedAgentIsFriend ? [] : localSkills,
     ).map(skill => ({ ...skill, addedAt: skill.addedAt || skill.added_at || skill.installedAt || skill.installed_at || addedTimes[skill.skillId] }));
   }, [definition.skills, localSkills, selectedAgentIsFriend, selectedBotUID, user?.uid, viewerSkills]);
+
+  useEffect(() => {
+    if (!definitionReady || !runtimeWorkspaceKnown || installs.busy) return;
+    const appliedIDs = definition.skills
+      .filter(skill => addedSkillPresentationByID.get(skill.skillId)?.localDetails)
+      .map(skill => skill.skillId);
+    installQueue.confirmApplied(appliedIDs);
+  }, [addedSkillPresentationByID, definition.skills, definitionReady, installQueue, installs.busy, runtimeWorkspaceKnown]);
 
   const selectedAgent = useMemo(() => (
     bots.find((bot) => String(botUID(bot)) === selectedBotUID) || null
@@ -1866,10 +1888,10 @@ export default function SkillHubView({
     );
   }, [loadDevices, loadLocalWorkspace]);
 
-  const applyDefinitionToRuntime = useCallback(async (botUID) => {
+  const applyDefinitionToRuntime = useCallback(async (botUID, route) => {
     const requestedBotUID = String(botUID || '').trim();
-    const requestedDeviceID = selectedDeviceIDRef.current;
-    const selectedDevice = devicesRef.current.find(
+    const requestedDeviceID = route ? route.deviceId : selectedDeviceIDRef.current;
+    const selectedDevice = route || devicesRef.current.find(
       device => String(device?.deviceId || '') === requestedDeviceID,
     );
     if (!requestedBotUID || !requestedDeviceID) return { status: 'unavailable' };
@@ -1887,8 +1909,8 @@ export default function SkillHubView({
         toolName: SKILLHUB_DEVICE_TOOLS.applyDefinition,
         botUID: requestedBotUID,
       });
-      if (result?.applied !== true) return { status: 'pending', result };
-      await loadLocalWorkspace(requestedBotUID, requestedDeviceID);
+      if (result?.applied !== true || (result.apply_status || result.applyStatus) === 'degraded') return { status: 'pending', result };
+      if (!route) await loadLocalWorkspace(requestedBotUID, requestedDeviceID);
       return { status: 'applied', result };
     } catch (error) {
       // The Definition write has already succeeded. Keep that success visible
@@ -2024,6 +2046,20 @@ export default function SkillHubView({
     loadLocalWorkspace(selectedBotUID, selectedDeviceID).catch(() => {});
   }, [bots, loadLocalWorkspace, selectedBotUID, selectedDeviceID]);
 
+  useEffect(() => installQueue.subscribe(event => {
+    if (!event || selectedBotUIDRef.current !== selectedBotUID || selectedAgentIsFriend) return;
+    if (event.saved) {
+      definitionRequestRef.current += 1;
+      setDefinition(event.saved);
+      definitionBotUIDRef.current = selectedBotUID;
+      setDefinitionBotUID(selectedBotUID);
+      setLoadingDefinition(false);
+      setDefinitionError('');
+    }
+    if (event.refresh) void loadDefinition(selectedBotUID);
+    if (event.applied && selectedDeviceIDRef.current) void loadLocalWorkspace(selectedBotUID, selectedDeviceIDRef.current);
+  }), [installQueue, selectedBotUID, selectedAgentIsFriend, loadDefinition, loadLocalWorkspace]);
+
   const saveSkills = async (skills, expected = {}) => {
     const requestedBotUID = expected.botUID || selectedBotUIDRef.current;
     const requestedRevision = expected.revision ?? definition.revision;
@@ -2034,7 +2070,7 @@ export default function SkillHubView({
       || definitionBotUID !== requestedBotUID
       || loadingDefinition
     ) return { ok: false, stale: true };
-    if (saving) return { ok: false, busy: true };
+    if (saving || installQueue.getSnapshot().busy) return { ok: false, busy: true };
     const requestID = saveRequestRef.current + 1;
     saveRequestRef.current = requestID;
     definitionRequestRef.current += 1;
@@ -2841,8 +2877,55 @@ export default function SkillHubView({
     }
   };
 
+  const queueAdditions = async skills => {
+    const botUID = selectedBotUID;
+    if (!botUID || !definitionReady || selectedAgentIsFriend || saving || sharingSkill
+      || skillAction || syncingWorkspace || skillMutationRef.current) return false;
+    const pending = installQueue.getSnapshot().items.filter(item => item.state !== 'failed' && item.state !== 'done');
+    const candidates = [...installedCapabilities, ...pending];
+    const conflicts = [];
+    for (const skill of skills) {
+      const match = findSameNameInstalledCapability(skill, candidates);
+      if (match) conflicts.push(`“${skill.displayName || skill.skillId}”（${describeInstalledCapability(match)}）`);
+      candidates.push(skill);
+    }
+    const token = getToken();
+    const authRevision = getAuthRevision();
+    if (conflicts.length) {
+      const version = skills.length === 1 && formatSkillHubVersion(skills[0].latestVersion);
+      const confirmed = await feedback.confirm({
+        title: `已存在同名能力${conflicts.length === 1 ? conflicts[0].split('（')[0] : ''}`,
+        message: `已有同名能力：${conflicts.join('、')}。继续添加会再装一份，界面上会出现两个同名条目，需要你手动清理旧的那份。如果只是想升级${version ? `到 ${version}` : ''}，建议先删除本地旧版本。`,
+        confirmLabel: '仍然添加',
+      });
+      if (!confirmed) return false;
+    }
+    if (selectedBotUIDRef.current !== botUID || !isCurrentAuthSession(token, authRevision)) return false;
+    const device = devicesRef.current.find(item => String(item.deviceId) === selectedDeviceIDRef.current);
+    const agentName = botLabel(selectedAgent);
+    setActionNotice('');
+    setDefinitionError('');
+    installQueue.enqueue(skills, {
+      botUID, ownerUID: user.uid, definition, delay: installQueues && skills.length === 1 ? 350 : 0,
+      targetUnchanged: () => selectedBotUIDRef.current === botUID,
+      apply: () => device ? applyDefinitionToRuntime(botUID, device) : Promise.resolve({ status: 'unavailable' }),
+      onSaved: onRefreshSkillHubUpdateSummary,
+      onFinish: items => {
+        const done = items.filter(item => item.state === 'done').length;
+        feedback.notify({ message: done === items.length
+          ? `${agentName} 已添加 ${done} 项能力，运行环境已应用。`
+          : `${agentName} 有 ${items.length - done} 项能力尚未生效，请返回 SkillHub 查看。` });
+      },
+    });
+    return true;
+  };
+
   const installLibrarySkill = async (skill) => {
     setLibraryLocalError('');
+    if (canQueueSkill(skill) && !installedByID.has(skill.skillId)) {
+      return queueAdditions([skill]);
+    }
+    if (installQueue.getSnapshot().busy) return;
     if (!skill?.isLocalSkill) {
       await installSkill(skill);
       return;
@@ -2905,6 +2988,19 @@ export default function SkillHubView({
     agentPickerContainer={agentPickerContainer}
     onRegisterNavigation={onRegisterNavigation}
     actionNotice={actionNotice}
+    installs={installs}
+    onQueueAdditions={queueAdditions}
+    onDismissInstalls={installQueue.dismiss}
+    onRetryApply={async () => {
+      if (!definitionReady || installQueue.getSnapshot().busy || saving || skillAction || sharingSkill || syncingWorkspace || selectedAgentIsFriend) return;
+      const botUID = selectedBotUID;
+      setSkillAction({ type: 'apply' });
+      const result = await applyDefinitionToRuntime(botUID);
+      if (botUID !== selectedBotUIDRef.current) return;
+      setSkillAction(null);
+      if (result.status === 'applied') installQueue.confirmApplied(definition.skills.map(skill => skill.skillId));
+      setActionNotice(result.status === 'applied' ? '运行环境已应用。' : '运行环境等待应用，请检查 XiaoBa 连接。');
+    }}
     activeSection={activeSection}
     addedSkillQuery={addedSkillQuery}
     addedSkillPresentationByID={addedSkillPresentationByID}
@@ -2940,6 +3036,7 @@ export default function SkillHubView({
     localWorkspaceRevision={localWorkspaceRevision}
     runtimeRouteError={runtimeRouteError}
     runtimeWorkspaceKnown={runtimeWorkspaceKnown}
+    localWorkspaceIncomplete={localWorkspaceIncomplete}
     onChangeSection={(section) => {
       setActiveSection(section);
       if (!embedded && section === 'added') {
@@ -2955,6 +3052,13 @@ export default function SkillHubView({
     onQueryChange={setQuery}
     onRefreshDefinition={() => loadDefinition()}
     onRefreshLocal={refreshLocalWorkspace}
+    onRefreshInventory={async () => {
+      const botUID = selectedBotUID;
+      const previous = selectedDeviceIDRef.current;
+      const devices = await loadDevices();
+      const next = resolveAutomaticSkillHubDeviceID(devices);
+      if (next && next === previous && botUID === selectedBotUIDRef.current) await loadLocalWorkspace(botUID, next);
+    }}
     onRemoveSkill={removeSkill}
     onSearch={searchCatalogue}
     onSelectAgent={(nextBotUID) => {
@@ -2982,7 +3086,7 @@ export default function SkillHubView({
     onSyncWorkspace={syncWorkspaceToAgent}
     onUpdateSkill={updateSkill}
     query={query}
-    saving={saving}
+    saving={saving || installs.busy}
     selectedAgentName={selectedAgent ? botLabel(selectedAgent) : ''}
     selectedAgentRelation={selectedAgent?.relation || 'owner'}
     skillHubUpdateDetailsByID={skillHubUpdateSummary?.detailsBySkillID}

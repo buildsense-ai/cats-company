@@ -583,6 +583,7 @@ function TinodeWebApp({ location }) {
   const appReviewDrafts = useMemo(() => new Map(), [user?.uid]);
   useAppReviewUnload(appReviewDrafts);
   const skillHubViewStateRef = useMemo(() => ({ current: null }), [user?.uid]);
+  const skillInstallQueues = useMemo(() => new Map(), [user?.uid]);
   const openLibraryTab = (tab, agent = null) => {
     lastLibraryTabRef.current = tab;
     if (libraryTabKey) writeStorageValue(libraryTabKey, tab);
@@ -2551,7 +2552,7 @@ function TinodeWebApp({ location }) {
                   onEdit={() => openPrefs('profile')} onHome={openHome} onLibrary={openLibraryTab}
                   onIdea={() => handleNewTask()}
                   apps={<AppsView user={user} reviewDrafts={appReviewDrafts} initialManageableOnly />}
-                  skills={<SkillHubView user={user} skillHubUpdateSummary={skillHubUpdateSummary}
+                  skills={<SkillHubView user={user} installQueues={skillInstallQueues} skillHubUpdateSummary={skillHubUpdateSummary}
                     onRefreshSkillHubUpdateSummary={refreshSkillHubUpdateSummary} onStartPublicationRepair={startPublicationRepair} />}
                   vault={<PersonalWorkbenchApp tide embedded user={user} reviewDrafts={appReviewDrafts}
                     onResolveAgent={resolveAgentTopic} onOpenTopic={openPersonalHomeTopic} onOpenProfile={() => openPrefs('profile')} />}/>
@@ -2647,6 +2648,7 @@ function TinodeWebApp({ location }) {
                         agentPickerContainer={libraryHeaderControls}
                         tourStep={libraryTourStep} onTourStep={setLibraryTourStep} onTourFinish={returnFromLibrary}
                         viewStateRef={skillHubViewStateRef}
+                        installQueues={skillInstallQueues}
                         initialAgent={skillHubInitialAgent}
                         skillHubUpdateSummary={skillHubUpdateSummary}
                         onRegisterSkillHubCatalogue={registerSkillHubCatalogue}
