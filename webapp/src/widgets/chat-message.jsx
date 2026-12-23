@@ -1647,7 +1647,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
       .filter(block => ['file', 'image', 'audio', 'voice'].includes(block.type));
   }, [computeDeliverablesMessage]);
   const displayRichBlocks = suppressDeliveryArtifacts
-    ? regularRichBlocks.filter(block => !['file', 'image', 'audio', 'voice'].includes(block.type))
+    ? regularRichBlocks.filter(block => !block._compute_deliverable)
     : regularRichBlocks;
   const renderDeliverables = useMemo(() => {
     if (!deliveredBlocks.length) return null;

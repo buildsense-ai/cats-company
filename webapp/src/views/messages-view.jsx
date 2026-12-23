@@ -10773,6 +10773,75 @@ function messageHasEcsCompute(message) {
   return Array.isArray(message.content_blocks) && message.content_blocks.some(isEcsComputeToolUse);
 }
 
+function parseToolResultObject(content) {
+  if (typeof content !== 'string' || content.length > 32768) return null;
+  const candidates = [content.trim(), ...content.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith('{'))];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (error) {
+      // Not JSON; keep looking at explicit JSON lines.
+    }
+  }
+  return null;
+}
+
+function collectEcsArtifactDeliveries(messages) {
+  const deliveryCallIds = new Set();
+  for (const message of messages || []) {
+    const type = String(message?.type || message?.msg_type || '').toLowerCase();
+    if (type === 'tool_use' && String(message.content || '').trim() === 'catsco_compute') {
+      const id = typeof message.metadata?.id === 'string' ? message.metadata.id : '';
+      const input = jsonObjectInput(message.metadata?.input);
+      if (id && input?.action === 'get_artifact' && input.deliver_to_chat === true) deliveryCallIds.add(id);
+    }
+    if (!Array.isArray(message?.content_blocks)) continue;
+    for (const block of message.content_blocks) {
+      if (block?.type !== 'tool_use') continue;
+      if (String(block.name || block.content || '').trim() !== 'catsco_compute') continue;
+      const id = typeof block.id === 'string' ? block.id : '';
+      const input = jsonObjectInput(block.input);
+      if (id && input?.action === 'get_artifact' && input.deliver_to_chat === true) deliveryCallIds.add(id);
+    }
+  }
+  if (!deliveryCallIds.size) return [];
+  const expected = [];
+  const addExpected = (value) => {
+    if (!value || typeof value.name !== 'string' || !value.name) return;
+    if (!Number.isSafeInteger(value.size) || value.size < 0) return;
+    expected.push({ name: value.name, size: value.size });
+  };
+  for (const message of messages || []) {
+    const results = [];
+    const type = String(message?.type || message?.msg_type || '').toLowerCase();
+    if (type === 'tool_result' && deliveryCallIds.has(message.metadata?.tool_use_id)) {
+      results.push({ content: message.content, isError: message.metadata?.is_error === true });
+    }
+    if (Array.isArray(message?.content_blocks)) {
+      for (const block of message.content_blocks) {
+        if (block?.type !== 'tool_result' || !deliveryCallIds.has(block.tool_use_id)) continue;
+        results.push({ content: block.content ?? block.text, isError: block.is_error === true });
+      }
+    }
+    for (const item of results) {
+      if (item.isError) continue;
+      const data = parseToolResultObject(item.content);
+      if (data?.delivered !== true) continue;
+      if (data.attachment && typeof data.attachment === 'object') addExpected(data.attachment);
+      else addExpected(data);
+    }
+  }
+  return expected;
+}
+
+function artifactMatchesDelivery(block, deliveries) {
+  const payload = block?.payload;
+  if (!payload || typeof payload.name !== 'string' || !Number.isSafeInteger(payload.size)) return false;
+  return deliveries.some(item => item.name === payload.name && item.size === payload.size);
+}
+
 function hasAssistantBlockFormatting(value) {
   const text = String(value || '');
   return /(?:^|\n)[\t ]*(?:#{1,6}[\t ]+|[-*+][\t ]+|\d+[.)][\t ]+|>[\t ]+|```|~~~|\|.+\|[\t ]*$)/m.test(text);
@@ -10951,14 +11020,33 @@ function reorderAssistantTurnBundle(groups) {
     group.type !== 'working' && !processGroupIndexes.has(index)
   ));
   const mergedOutput = mergeAssistantOutputGroups(outputGroups);
-  const moveDeliverables = Boolean(hasEcsWorking && mergedOutput
-    && deliveryArtifactBlocks(mergedOutput.message).length > 0);
-  const outputGroup = mergedOutput && moveDeliverables
-    ? { ...mergedOutput, suppressDeliveryArtifacts: true }
-    : mergedOutput;
+  const expectedDeliveries = hasEcsWorking
+    ? collectEcsArtifactDeliveries(sourceWorkingGroups.flatMap((group) => group.messages || []))
+    : [];
+  const outputArtifacts = mergedOutput ? deliveryArtifactBlocks(mergedOutput.message) : [];
+  const movedArtifacts = expectedDeliveries.length
+    ? outputArtifacts.filter((block) => artifactMatchesDelivery(block, expectedDeliveries))
+    : [];
+  const moveDeliverables = movedArtifacts.length > 0;
+  let deliverablesMessage = null;
+  let outputGroup = mergedOutput;
+  if (moveDeliverables) {
+    const moved = new Set(movedArtifacts);
+    const blocks = (mergedOutput.message?.content_blocks || []).map((block) => (
+      moved.has(block) ? { ...block, _compute_deliverable: true } : block
+    ));
+    deliverablesMessage = { ...mergedOutput.message, content_blocks: blocks.filter((block) => block._compute_deliverable) };
+    outputGroup = {
+      ...mergedOutput,
+      message: { ...mergedOutput.message, content_blocks: blocks },
+      suppressDeliveryArtifacts: true,
+    };
+  }
+  const remainingOutputBlocks = (outputGroup?.message?.content_blocks || [])
+    .filter((block) => !block?._compute_deliverable);
   const keepOutputGroup = Boolean(outputGroup) && (!moveDeliverables
-    || Boolean(String(mergedOutput?.message?.content || '').trim())
-    || (mergedOutput?.message?.content_blocks || []).some((block) => !DELIVERY_ARTIFACT_TYPES.has(block?.type)));
+    || Boolean(String(outputGroup.message?.content || '').trim())
+    || remainingOutputBlocks.length > 0);
   const workingGroups = sourceWorkingGroups.length > 0
     ? [{
       ...sourceWorkingGroups[0],
@@ -10968,7 +11056,7 @@ function reorderAssistantTurnBundle(groups) {
       conversationStreaming: Boolean(mergedOutput?.message?._streaming),
       explicitTurnKey: [...sourceWorkingGroups].reverse().find((group) => group.explicitTurnKey)?.explicitTurnKey || '',
       fallbackTurnKey: [...sourceWorkingGroups].reverse().find((group) => group.fallbackTurnKey)?.fallbackTurnKey || '',
-      ...(moveDeliverables ? { computeDeliverablesMessage: mergedOutput.message } : {}),
+      ...(moveDeliverables ? { computeDeliverablesMessage: deliverablesMessage } : {}),
     }]
     : [];
   const ordered = [...workingGroups, ...(keepOutputGroup ? [outputGroup] : [])];

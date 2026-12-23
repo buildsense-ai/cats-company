@@ -446,11 +446,21 @@ describe('ChatMessage rich file rendering', () => {
               {
                 type: 'file',
                 payload: {
+                  name: 'agent-notes.pdf',
+                  url: '/uploads/files/agent-notes.pdf',
+                  size: 1024,
+                  mime_type: 'application/pdf',
+                },
+              },
+              {
+                type: 'file',
+                payload: {
                   name: 'render.mp4',
                   url: '/uploads/files/render.mp4',
                   size: 2048,
                   mime_type: 'video/mp4',
                 },
+                _compute_deliverable: true,
               },
               { type: 'text', text: '成片已发回。', presentation_role: 'result' },
             ],
@@ -467,9 +477,9 @@ describe('ChatMessage rich file rendering', () => {
       await Promise.resolve();
     });
 
-    expect(container.querySelector('.v3-attachment-card')).toBeNull();
-    expect(container.querySelector('.v3-message-deliverables')).toBeNull();
-    expect(container.querySelector('.v3-message')?.classList.contains('has-file-only')).toBe(false);
+    expect(container.querySelectorAll('.v3-attachment-card')).toHaveLength(1);
+    expect(container.querySelector('.v3-attachment-name')?.textContent).toBe('agent-notes.pdf');
+    expect(container.textContent).not.toContain('render.mp4');
     expect(container.textContent).toContain('成片已发回。');
   });
 
