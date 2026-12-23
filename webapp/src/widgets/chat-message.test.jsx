@@ -435,6 +435,31 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelectorAll('.v3-msg-time')).toHaveLength(1);
   });
 
+  it('reports growing text under a file to the liquid timeline independently of the execution steps', async () => {
+    document.documentElement.dataset.theme = 'liquid';
+    const resized = new Map();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(notify) { this.notify = notify; }
+      observe(element) { resized.set(element, this.notify); }
+      disconnect() {}
+    });
+    const events = [];
+    container.addEventListener('cc:reply-layout', event => events.push(event.target));
+    await act(async () => {
+      root.render(<ChatMessage artifactsFirst senderIsBot senderName="CatsCo" isSelf={false} message={{
+        id: 20, from_uid: 2, content_blocks: [
+          { type: 'file', payload: { name: 'report.zip', url: '/uploads/files/report.zip' } },
+          { type: 'text', text: '交付说明' },
+        ],
+      }} />);
+    });
+    const summary = container.querySelector('.v3-message-followup-text');
+    expect(summary).not.toBeNull();
+    events.length = 0;
+    resized.get(summary)();
+    expect(events).toEqual([summary]);
+  });
+
   it('hides returned attachments from the chat bubble when they belong to the compute panel', async () => {
     await act(async () => {
       root.render(
@@ -2113,6 +2138,7 @@ describe('ChatMessage rich file rendering', () => {
       const disclosure = identity.closest('.cc-execution-disclosure');
       expect(disclosure.firstElementChild).toBe(identity);
       expect(details.parentElement).toBe(disclosure);
+      expect(details.hasAttribute('popover')).toBe(false);
       expect(details.querySelectorAll('.v3-wpi-tool-step')).toHaveLength(4);
       // A flex parent would let a theme's negative order move the list above the avatar.
       expect(getComputedStyle(disclosure).display).toBe('flow-root');

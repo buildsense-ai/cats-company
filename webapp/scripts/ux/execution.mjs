@@ -53,10 +53,12 @@ export async function checkExecutionDetails({page, site, txt, btn, outputDir}) {
 
   await toggle.evaluate(button => {
     const pane = button.closest('.v3-timeline');
-    const avatar = button.closest('.cc-execution-identity').querySelector('.v3-avatar');
+    const identity = button.closest('.cc-execution-identity');
+    const avatar = identity.querySelector('.v3-avatar');
     const reply = Array.from(pane.querySelectorAll('.v3-message-content')).at(-1);
-    const read = () => [pane.scrollTop, pane.scrollHeight, ...[avatar, button, reply].map(el => el.getBoundingClientRect().top)];
+    const read = () => [pane.scrollTop, ...[avatar, identity.querySelector('.v3-msg-name'), button].map(el => el.getBoundingClientRect().top)];
     const initial = read();
+    const initialReply = reply.getBoundingClientRect().top;
     let frames = 0;
     let maxShift = 0;
     let frame;
@@ -66,21 +68,26 @@ export async function checkExecutionDetails({page, site, txt, btn, outputDir}) {
       maxShift = Math.max(maxShift, ...current.map((n, i) => Math.abs(n - initial[i])));
       frame = requestAnimationFrame(sample);
     };
+    window.replyShift = () => reply.getBoundingClientRect().top - initialReply;
     window.finishExecutionCheck = () => {
       cancelAnimationFrame(frame);
-      return {frames, maxShift};
+      return {frames, maxShift, collapsedShift:window.replyShift()};
     };
     sample();
   });
   await toggle.click();
   await panel.waitFor();
+  assert.equal(await panel.getAttribute('popover'), null, 'Execution steps must be inline');
   await page.locator('.v3-timeline').dispatchEvent('cc:reply-layout');
   await page.evaluate(() => new Promise(requestAnimationFrame));
+  const replyShift = await page.evaluate(() => window.replyShift());
+  assert(replyShift >= (await panel.boundingBox()).height - 1, 'Steps overlapped the reply');
+  await page.screenshot({path:join(outputDir, 'execution-bottom.png')});
   await panel.locator('.v3-wpi-tool-header').first().click();
   await panel.locator('.v3-wpi-tool-result').waitFor();
   // A layout notification from a streaming reply must not lift the avatar.
   await page.locator('.v3-timeline').dispatchEvent('cc:reply-layout');
-  await page.screenshot({path:join(outputDir, 'execution-bottom.png')});
+  await page.screenshot({path:join(outputDir, 'execution-step.png')});
   await page.keyboard.press('Escape');
   await panel.waitFor({state:'hidden'});
   assert(await toggle.evaluate(el => el === document.activeElement), 'Escape lost the disclosure button');
@@ -91,11 +98,14 @@ export async function checkExecutionDetails({page, site, txt, btn, outputDir}) {
   await toggle.click();
   await panel.waitFor();
   await page.locator('.v3-local-assistant-bar').click({position:{x:3, y:3}});
+  assert(await panel.isVisible(), 'Clicking elsewhere closed inline steps');
+  await toggle.click();
   await panel.waitFor({state:'hidden'});
   const result = await page.evaluate(async () => {
     await new Promise(requestAnimationFrame);
     return window.finishExecutionCheck();
   });
-  assert(result.maxShift <= 0.5, 'Execution disclosure shifted the transcript by ' + result.maxShift + 'px');
-  return result;
+  assert(result.maxShift <= 0.5, 'Execution disclosure moved the avatar or scroll position by ' + result.maxShift + 'px');
+  assert(Math.abs(result.collapsedShift) <= 0.5, 'Reply did not return after collapsing details');
+  return {...result, replyShift};
 }

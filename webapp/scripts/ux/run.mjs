@@ -123,7 +123,7 @@ function render() {
   lines.push('## 连续操作与视觉稳定性', '');
   if (report.firstTurn) lines.push(`- 首条消息等待回执至少 600 ms，切入对话前后共采样 ${report.firstTurn.frames} 帧，已检查消息连续显示、输入栏位置和重复气泡。`);
   if (report.firstSendFailure?.retried) lines.push('- 模拟首条消息发送失败，已检查菜单位置、左右方向键、Esc 返回焦点和重发，重发后只有一个任务和一条消息。');
-  if (report.execution) lines.push(`- 聊天停在底部时，开合[执行详情](screenshots/execution-bottom.png)和步骤输出共采样 ${report.execution.frames} 帧，最大位移 ${report.execution.maxShift} px。`);
+  if (report.execution) lines.push(`- 聊天停在底部时，开合[执行详情](screenshots/execution-bottom.png)和[步骤输出](screenshots/execution-step.png)共采样 ${report.execution.frames} 帧，头像、姓名、按钮和滚动位置最大位移 ${report.execution.maxShift} px。展开时回复下移 ${report.execution.replyShift} px，收起后回到原位。`);
   for (const [theme, result] of Object.entries(report.stability)) {
     lines.push('- ' + theme + ' · 搜索弹窗开合采样 ' + result.search.frames + ' 帧，最大位移 ' + result.search.maxShift +
       ' px。切回宽表格后采样 ' + result.restore.frames + ' 帧，最大离底距离 ' + result.restore.maxGap +
