@@ -434,6 +434,55 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelectorAll('.v3-msg-time')).toHaveLength(1);
   });
 
+  it('hides returned attachments from the chat bubble when they belong to the compute panel', async () => {
+    await act(async () => {
+      root.render(
+        <ChatMessage
+          message={{
+            id: 22,
+            from_uid: 2,
+            content: '成片已发回。',
+            content_blocks: [
+              {
+                type: 'file',
+                payload: {
+                  name: 'agent-notes.pdf',
+                  url: '/uploads/files/agent-notes.pdf',
+                  size: 1024,
+                  mime_type: 'application/pdf',
+                },
+              },
+              {
+                type: 'file',
+                payload: {
+                  name: 'render.mp4',
+                  url: '/uploads/files/render.mp4',
+                  size: 2048,
+                  mime_type: 'video/mp4',
+                },
+                _compute_deliverable: true,
+              },
+              { type: 'text', text: '成片已发回。', presentation_role: 'result' },
+            ],
+            created_at: '2026-06-09T00:00:00Z',
+          }}
+          artifactsFirst
+          suppressDeliveryArtifacts
+          isSelf={false}
+          isGroup={false}
+          senderName="CatsCo"
+          senderIsBot
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(container.querySelectorAll('.v3-attachment-card')).toHaveLength(1);
+    expect(container.querySelector('.v3-attachment-name')?.textContent).toBe('agent-notes.pdf');
+    expect(container.textContent).not.toContain('render.mp4');
+    expect(container.textContent).toContain('成片已发回。');
+  });
+
   it('removes a redundant artifact delivery announcement from the result summary', async () => {
     await act(async () => {
       root.render(

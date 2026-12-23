@@ -1186,7 +1186,7 @@ function revealActivity(node) {
   node.animate([{ opacity: .72 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
 }
 
-function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, directReply, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection }) {
+function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, directReply, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection, renderDeliverables = null }) {
   const liquidConversation = useLiquidConversation();
   const [revealingNarratives, setRevealingNarratives] = useState({});
   const [open, setOpen] = useState(false);
@@ -1430,7 +1430,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
         )}</TideFold>
         {(!open || hasDetails) && planContent}
       </div>
-      {hasCompute && <EcsTaskCards blocks={safeBlocks} finished={finished} />}
+      {hasCompute && <EcsTaskCards blocks={safeBlocks} finished={finished} renderDeliverables={renderDeliverables} />}
       {progressMessages.length > 0 && (
         <div className="cc-working-conversation">
           {progressMessages.map((item, index) => (
@@ -1519,7 +1519,7 @@ export function messagePreviewPayload(message, payload, annotationTopicId, attac
     annotation_source: fileAnnotationSourceForPreview(message, payload, annotationTopicId) };
 }
 
-function ChatMessageComponent({ tide = false, message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, artifactV2 = null, onWikiInjection, activeInjection }) {
+function ChatMessageComponent({ tide = false, message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, artifactV2 = null, onWikiInjection, activeInjection, computeDeliverablesMessage = null, suppressDeliveryArtifacts = false }) {
   const selectedQuote = message.metadata?.reply_excerpt;
   const { quotedText, quoteSource } = useMemo(() => {
     const validRange = Number.isSafeInteger(selectedQuote?.start) && selectedQuote.start >= 0
@@ -1562,6 +1562,10 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
   const previewMessageFile = useCallback((payload, attachmentType = payload?.type, startAnnotation = false) => {
     onPreviewFileCallback?.(messagePreviewPayload(message, payload, annotationTopicId, attachmentType, startAnnotation));
   }, [annotationTopicId, message, onPreviewFileCallback]);
+  const previewDeliverableFile = useCallback((payload, attachmentType = payload?.type, startAnnotation = false) => {
+    if (!computeDeliverablesMessage) return;
+    onPreviewFileCallback?.(messagePreviewPayload(computeDeliverablesMessage, payload, annotationTopicId, attachmentType, startAnnotation));
+  }, [annotationTopicId, computeDeliverablesMessage, onPreviewFileCallback]);
   const onPreviewFile = onPreviewFileCallback ? previewMessageFile : undefined;
   const [copyState, setCopyState] = useState('');
   useEffect(() => {
@@ -1635,6 +1639,41 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
   }, [fileAnnotationDoc, workingAnnotationDoc, richBlocks]);
   const regularRichBlocks = fileAnnotationDoc ? richBlocks.filter(block => !fileAnnotationEvidenceLabel(block))
     : appSelections ? richBlocks.filter(block => !appSelections.linked.has(block)) : richBlocks;
+  const deliveredBlocks = useMemo(() => {
+    const blocks = Array.isArray(computeDeliverablesMessage?.content_blocks)
+      ? computeDeliverablesMessage.content_blocks : [];
+    return blocks
+      .map((block, index) => ({ ...block, __imageBlockIndex: index }))
+      .filter(block => ['file', 'image', 'audio', 'voice'].includes(block.type));
+  }, [computeDeliverablesMessage]);
+  const displayRichBlocks = suppressDeliveryArtifacts
+    ? regularRichBlocks.filter(block => !block._compute_deliverable)
+    : regularRichBlocks;
+  const renderDeliverables = useMemo(() => {
+    if (!deliveredBlocks.length) return null;
+    return () => deliveredBlocks.map((block, index) => (
+      <RichContent
+        key={`compute-${block.type}-${block.__imageBlockIndex ?? index}`}
+        content={block}
+        agentReply={senderIsBot && !isSelf}
+        onPreviewFile={onPreviewFileCallback ? previewDeliverableFile : undefined}
+        activePreviewFile={activePreviewFile}
+        imageGallery={imageGallery}
+        onOpenImage={onOpenImage}
+        imageId={imageGalleryItemId(computeDeliverablesMessage, block.__imageBlockIndex ?? index, block?.payload)}
+      />
+    ));
+  }, [
+    activePreviewFile,
+    computeDeliverablesMessage,
+    deliveredBlocks,
+    imageGallery,
+    isSelf,
+    onOpenImage,
+    onPreviewFileCallback,
+    previewDeliverableFile,
+    senderIsBot,
+  ]);
   const renderEvidence = (block, prefix, alternates, rows) => {
     const idOf = image => imageGalleryItemId(message, image.__imageBlockIndex, image.payload);
     // Use the card's validated pairs, including text-only rows in the numbering.
@@ -1689,7 +1728,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
     && !workingOnly
     && !message._streaming
   );
-  const hasFileOnly = !fileAnnotationDoc && !hasText && richBlocks.length > 0 && richBlocks.every(
+  const hasFileOnly = !fileAnnotationDoc && !hasText && displayRichBlocks.length > 0 && displayRichBlocks.every(
     (block) => (block.type === 'file' || block.type === 'audio' || block.type === 'voice')
       && !isInlineVideoFile(block.payload)
       && !isInlineAudioFile(block.payload),
@@ -1723,11 +1762,11 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
   const copyText = useMemo(() => (
     buildMessageCopyText(content, originalText, richBlocks, parsed)
   ), [content, originalText, richBlocks, parsed]);
-  const singleAttachment = parsed || (richBlocks.length === 1 ? richBlocks[0] : null);
+  const singleAttachment = parsed || (displayRichBlocks.length === 1 ? displayRichBlocks[0] : null);
   const imagePayload = singleAttachment?.payload || singleAttachment;
   const copyImage = singleAttachment?.type === 'image'
     || (singleAttachment?.type === 'file' && isImageFile(imagePayload));
-  const hasDeliverables = artifactsFirst && regularRichBlocks.length > 0;
+  const hasDeliverables = artifactsFirst && displayRichBlocks.length > 0;
   const hasArtifactFirstSummary = hasDeliverables && hasText;
   const artifactFollowupSections = useMemo(() => {
     // Liquid replies share one presentation queue, including text delivered with files.
@@ -1923,15 +1962,15 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
     };
   }, [messageActionsOpen, moreActionsOpen]);
 
-  if (!replyPending && !hasText && richBlocks.length === 0 && workingBlocks.length === 0 && !workingAnnotationDoc && !fileAnnotationDoc) return null;
+  if (!replyPending && !hasText && displayRichBlocks.length === 0 && workingBlocks.length === 0 && !workingAnnotationDoc && !fileAnnotationDoc) return null;
 
   const hasQuote = Boolean(replyMessage || Number(message.reply_to) > 0);
   const hasImageLayout = isSelf && !fileAnnotationDoc && !workingAnnotationDoc
-    && (parsed?.type === 'image' || (richBlocks.length > 0 && richBlocks.every(block => block.type === 'image')));
+    && (parsed?.type === 'image' || (displayRichBlocks.length > 0 && displayRichBlocks.every(block => block.type === 'image')));
   const isAgentReplyStreaming = senderIsBot && !isSelf && !workingOnly && Boolean(message._streaming) && !message._stopped;
   const reserveReplyStatus = isAgentReplyStreaming && !isConsecutive && !hasQuote
     && workingBlocks.length === 0 && !isConversationProcessMessage(message);
-  const hasReplyContent = (hasText && !parsed) || (replyArriving && (parsed || richBlocks.length > 0));
+  const hasReplyContent = (hasText && !parsed) || (replyArriving && (parsed || displayRichBlocks.length > 0));
   const showsCompletedReply = senderIsBot && !isSelf && !isConsecutive
     && workingBlocks.length === 0 && hasReplyContent && !workingOnly && !replyPending && !replyStreaming
     && !message._pending && !message._streaming && !message._stopped && !isConversationProcessMessage(message)
@@ -2003,7 +2042,8 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
               replyPending={replyPending} reserveReplyStatus={reserveReplyStatus || (directReply && replyRevealing)}
               directReply={directReply}
               replyStreaming={replyStreaming} memoryBranchActive={memoryBranchActive} showDetails={showThinking}
-              onWikiInjection={onWikiInjection} activeInjection={activeInjection} />
+              onWikiInjection={onWikiInjection} activeInjection={activeInjection}
+              renderDeliverables={renderDeliverables} />
           )}
           {groupsExecutionIdentity && quote}
 
@@ -2016,7 +2056,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
             doc={workingAnnotationDoc} messageText={originalText}
             selections={appSelections}
             renderEvidence={renderEvidence} />}
-          {(fileAnnotationDoc || hasText || regularRichBlocks.length > 0) && (
+          {(fileAnnotationDoc || hasText || displayRichBlocks.length > 0) && (
             <div className="v3-message-content" ref={replyContentRef}>
               {fileAnnotationDoc && (
                 <FileAnnotationCard key={message.id || message.seq_id} doc={fileAnnotationDoc} evidence={richBlocks.filter(fileAnnotationEvidenceLabel)}
@@ -2025,7 +2065,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
               {hasDeliverables && !hasImageLayout ? (
                 <>
                   <div className="v3-message-deliverables" data-message-part="artifacts">
-                    {regularRichBlocks.map((block, index) => (
+                    {displayRichBlocks.map((block, index) => (
                       <RichContent
                         key={`${block.type}-${index}`}
                         content={block}
@@ -2045,7 +2085,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
                 </>
               ) : (
                 <>
-                  {hasImageLayout && regularRichBlocks.map((block, index) => (
+                  {hasImageLayout && displayRichBlocks.map((block, index) => (
                     <RichContent
                       key={`${block.type}-${index}`}
                       content={block}
@@ -2069,7 +2109,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
                       {showStreamingCursor && <span className="oc-streaming-cursor" aria-hidden="true">|</span>}
                     </>
                   )}
-                  {!artifactsFirst && !hasImageLayout && regularRichBlocks.map((block, index) => (
+                  {!artifactsFirst && !hasImageLayout && displayRichBlocks.map((block, index) => (
                     <RichContent
                       key={`${block.type}-${index}`}
                       content={block}
