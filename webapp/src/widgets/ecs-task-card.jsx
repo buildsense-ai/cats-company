@@ -228,33 +228,13 @@ function Lease({ machine, number, active }) {
   </div>;
 }
 
-function recovery(job) {
-  switch (job.problem) {
-    case 'process_lost': return '作业进程失联。先核对日志和已保存的检查点，确认进程已停止后再决定是否重跑。';
-    case 'artifacts_incomplete': return job.state === 'collecting'
-      ? '文件归档不完整，仍在收集。请等待回执，避免重复收集。'
-      : '文件归档不完整。请核对已归档清单，若主机仍可用，在租期内补收缺失文件。';
-    case 'remote_unavailable': return '远端暂不可达。请稍后核对主机和作业状态，避免重复执行。';
-    case 'launch_unconfirmed': return '无法确认作业是否启动。请核对远端进程，避免重复执行。';
-    case 'resource_unavailable': return '主机资源不可用。请核对租约和已归档文件。';
-    case 'insufficient_time': return '租期不足。请核对到期时间和续租费用后再安排作业。';
-    case 'command_unavailable': return '启动命令不可用。请检查作业配置。';
-    default:
-      if (job.state === 'timeout') return '请检查超时设置、剩余租期和检查点。';
-      if (job.problem || job.state === 'failed' || (job.terminal === true && valid(job.exit_code) && job.exit_code !== 0)) {
-        return '请核对退出码、作业日志和已保存的结果。';
-      }
-  }
-}
-
 function JobSummary({ job, label, number, showLabel }) {
   const files = job.artifacts;
   const known = Array.isArray(files) && files.length <= 32 && files.every(file => file && typeof file === 'object' && !Array.isArray(file));
   const count = valid(job.artifact_count) ? job.artifact_count : known ? files.length : null;
   const missing = pendingCounts(job);
   const discarded = job.discard_confirmed === true;
-  const advice = missing && ['artifacts_incomplete', 'results_pending'].includes(job.problem) ? null : recovery(job);
-  if (!showLabel && !missing && !advice && !(count || (count === 0 && job.terminal === true))) return null;
+  if (!showLabel && !missing && !(count || (count === 0 && job.terminal === true))) return null;
   return <div className="cc-ecs-note">
     {showLabel && <>作业 {number}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`} · {label}</>}
     {missing && <small className="cc-ecs-warning">归档不完整。
@@ -267,7 +247,6 @@ function JobSummary({ job, label, number, showLabel }) {
           : '请在租期内按原路径补收并核对清单，再申请退机。'}</small>}
     {count > 0 && <div>已归档 {count} 个文件，交付待核验 · 待交付文件请取回并发送至原会话。</div>}
     {count === 0 && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
-    {advice && <small className="cc-ecs-warning">{advice}</small>}
   </div>;
 }
 

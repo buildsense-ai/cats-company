@@ -159,19 +159,17 @@ it('distinguishes partial compute cost, batch estimates, holds and actual charge
 });
 
 it.each([
-  ['failed', 'process_lost', '进程失联', '检查点'],
-  ['collecting', 'artifacts_incomplete', '归档不完整', '避免重复收集'],
-  ['failed', 'artifacts_incomplete', '归档不完整', '补收缺失文件'],
-  ['running', 'remote_unavailable', '远端暂不可达', '避免重复执行'],
-  ['failed', 'insufficient_time', '租期不足', '续租费用'],
-  ['timeout', '', '作业超时', '超时设置'],
-])('shows safe recovery for %s / %s without inventing delivery', (state, problem, reason, next) => {
+  ['failed', 'process_lost', '作业失败'],
+  ['collecting', 'artifacts_incomplete', '收集结果中'],
+  ['failed', 'artifacts_incomplete', '作业失败'],
+  ['running', 'remote_unavailable', '作业状态待核验'],
+  ['failed', 'insufficient_time', '作业失败'],
+  ['timeout', '', '作业超时'],
+])('shows only user-facing job state for %s / %s without agent recovery instructions', (state, problem, label) => {
   const card = render(job('j', state, 'a', { problem, artifacts: [{ path: 'private' }], logs: 'private' }));
-  expect(card.textContent).toContain(reason);
-  expect(card.textContent).toContain(next);
+  expect(card.querySelector('[role=status]').textContent).toBe(label);
   expect(card.textContent).toContain('已归档 1 个文件，交付待核验');
-  expect(card.textContent).not.toMatch(/已交付|private|作业运行中|%/);
-  if (problem === 'remote_unavailable') expect(card.querySelector('[role=status]').textContent).toBe('作业状态待核验');
+  expect(card.textContent).not.toMatch(/已交付|private|作业运行中|%|请检查|请核对|检查点|避免重复|补收|续租费用/);
 });
 
 it('drops stale warnings, hides untrusted fields and handles an explicit empty archive', () => {
@@ -179,7 +177,8 @@ it('drops stale warnings, hides untrusted fields and handles an explicit empty a
     ...job('2', 'completed', 'a', { terminal: true, exit_code: 0, artifacts: [] }),
     ...job('3', 'failed', 'b', { problem: 'private', artifacts: [null, 'private'] })]);
   expect(card.textContent).toContain('暂无已归档文件');
-  expect(card.textContent).toContain('请核对退出码');
+  expect(card.textContent).toContain('作业失败');
+  expect(card.textContent).not.toContain('请核对退出码');
   expandTools();
   expect(el.textContent).not.toMatch(/private|远端暂不可达|已归档 2|已交付|成功/);
 });
@@ -461,10 +460,12 @@ it('reserves warning styling for actionable risks and keeps informational small 
   const spot = [...previewCard.querySelectorAll('small')].find(el => el.textContent === '含抢占式');
   expect(spot).toBeTruthy();
   expect(spot.classList.contains('cc-ecs-warning')).toBe(false);
-  const timeoutCard = render(job('j', 'timeout', 'run'));
-  const advice = [...timeoutCard.querySelectorAll('small')].find(el => el.textContent.includes('检查超时设置'));
-  expect(advice).toBeTruthy();
-  expect(advice.classList.contains('cc-ecs-warning')).toBe(true);
+  const missingCard = render(job('j', 'completed', 'a', {
+    terminal: true, artifacts: [{ path: 'private' }], pending_results: { result_files: ['private'] },
+  }));
+  const warning = [...missingCard.querySelectorAll('small')].find(el => el.textContent.includes('归档不完整'));
+  expect(warning).toBeTruthy();
+  expect(warning.classList.contains('cc-ecs-warning')).toBe(true);
 });
 
 it('keeps pending counts visible next to archived files, even after the owner discards them', () => {
