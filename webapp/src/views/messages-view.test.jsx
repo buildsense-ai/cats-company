@@ -4026,7 +4026,6 @@ describe('MessagesView composer draft isolation', () => {
           content: 'catsco_compute',
           metadata: {
             id: 'ecs-141',
-            turn_id: 'turn-ecs',
             input: { mode: 'ecs', action: 'preview' },
           },
           created_at: '2026-07-20T12:10:01Z',
@@ -4037,7 +4036,7 @@ describe('MessagesView composer draft isolation', () => {
           from_uid: 2,
           type: 'tool_result',
           content: '工具引导\n{"mode":"ecs","state":"quoted","machines":[{"spec":{"provider":"aliyun","duration_seconds":60}}]}',
-          metadata: { tool_use_id: 'ecs-141', turn_id: 'turn-ecs' },
+          metadata: { tool_use_id: 'ecs-141' },
           created_at: '2026-07-20T12:10:02Z',
         },
         {
@@ -4046,6 +4045,7 @@ describe('MessagesView composer draft isolation', () => {
           from_uid: 2,
           role: 'assistant',
           type: 'text',
+          reply_to: 140,
           content: {
             type: 'file',
             payload: {
@@ -4055,7 +4055,6 @@ describe('MessagesView composer draft isolation', () => {
               mime_type: 'video/mp4',
             },
           },
-          metadata: { turn_id: 'turn-ecs' },
           created_at: '2026-07-20T12:10:03Z',
         },
         {
@@ -4064,8 +4063,9 @@ describe('MessagesView composer draft isolation', () => {
           from_uid: 2,
           role: 'assistant',
           type: 'text',
+          reply_to: 140,
           content: '成片和报告已发回。',
-          metadata: { turn_id: 'turn-ecs' },
+          metadata: { catsco_turn_done: 'turn-ecs' },
           created_at: '2026-07-20T12:10:04Z',
         },
       ],
