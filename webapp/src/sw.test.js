@@ -54,6 +54,20 @@ describe('service worker API routing', () => {
     vi.unstubAllGlobals();
   });
 
+  test('identifies the exact waiting entry files without activating the worker', async () => {
+    self.__WB_MANIFEST = [
+      { url: 'assets/index-new.js' }, 'offline.html', { url: 'assets/index-style.css' },
+    ];
+    await import('./sw');
+    const receive = self.addEventListener.mock.calls.find(([type]) => type === 'message')[1];
+    const port = { postMessage: vi.fn() };
+    receive({ data: { type: 'CATSCO_ENTRY_VERSION' }, ports: [port] });
+    expect(port.postMessage).toHaveBeenCalledWith('index-new.js|index-style.css');
+    expect(self.skipWaiting).not.toHaveBeenCalled();
+    receive({ data: { type: 'SKIP_WAITING' } });
+    expect(self.skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
   test('lets API mutation requests bypass Workbox request cloning', async () => {
     await import('./sw');
 

@@ -11,7 +11,7 @@ const pwaRegistrationMocks = vi.hoisted(() => {
   return {
     state,
     getPwaUpdateServiceWorker: vi.fn(() => state.updateServiceWorker),
-    subscribeToPwaRefresh: vi.fn((listener) => {
+    subscribeToPwaUpdateNotice: vi.fn((listener) => {
       state.refreshListener = listener;
       return () => {
         if (state.refreshListener === listener) state.refreshListener = null;
@@ -22,7 +22,7 @@ const pwaRegistrationMocks = vi.hoisted(() => {
 
 vi.mock('../pwa-registration', () => ({
   getPwaUpdateServiceWorker: pwaRegistrationMocks.getPwaUpdateServiceWorker,
-  subscribeToPwaRefresh: pwaRegistrationMocks.subscribeToPwaRefresh,
+  subscribeToPwaUpdateNotice: pwaRegistrationMocks.subscribeToPwaUpdateNotice,
 }));
 
 import PwaUpdateController from './pwa-update-controller';

@@ -8,12 +8,17 @@ import { NetworkOnly } from 'workbox-strategies';
 import { sameOriginNotificationURL } from './utils/notification-url';
 import { cleanupNavigationCaches } from './utils/navigation-cache';
 import { navigationFallback } from './utils/navigation-fallback';
+import { entryVersion } from './utils/pwa-version';
 
 clientsClaim();
 cleanupOutdatedCaches();
 
+const precache = self.__WB_MANIFEST;
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
+  if (event.data?.type === 'CATSCO_ENTRY_VERSION') {
+    event.ports[0]?.postMessage(entryVersion(precache));
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -66,7 +71,7 @@ registerRoute(new NavigationRoute(navigationHandler, {
 
 // Register the precache route after NavigationRoute. Navigation HTML is not
 // part of the manifest, so failed navigations can only use offline.html.
-precacheAndRoute(self.__WB_MANIFEST);
+precacheAndRoute(precache);
 
 function notificationFromEvent(event) {
   let payload = {};

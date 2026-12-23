@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   getPwaUpdateServiceWorker,
-  subscribeToPwaRefresh,
+  subscribeToPwaUpdateNotice,
 } from '../pwa-registration';
 import './pwa-controller.css';
 
@@ -13,7 +13,7 @@ export default function PwaUpdateController() {
   const [focused, setFocused] = useState(false);
   const remaining = useRef(NOTICE_DURATION_MS);
 
-  useEffect(() => subscribeToPwaRefresh(() => setNeedRefresh(true)), []);
+  useEffect(() => subscribeToPwaUpdateNotice(() => setNeedRefresh(true)), []);
 
   // The toast portal and the workspace share this offset. Avoid body:has()
   // making every insert/remove in a conversation invalidate the whole page.
