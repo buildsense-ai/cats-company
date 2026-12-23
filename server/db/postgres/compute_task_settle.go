@@ -112,7 +112,7 @@ func (a *Adapter) SettleComputeTask(ctx context.Context, id, lease string, progr
 	if !succeeded {
 		terminal = store.ComputeTaskFailed
 	}
-	if err := insertComputeTaskReceiptTx(ctx, tx, id, uid, terminal, units, progress, now); err != nil {
+	if err := insertComputeTaskReceiptTx(ctx, tx, id, uid, store.ComputeTaskReceiptEventSettled, terminal, units, progress, now); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

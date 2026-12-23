@@ -24,3 +24,14 @@ CREATE TABLE IF NOT EXISTS compute_task_receipts (
 CREATE INDEX IF NOT EXISTS idx_compute_task_receipts_pending
     ON compute_task_receipts (created_at) WHERE delivered_at IS NULL;
 `
+
+// migrateComputeTaskReceiptEvents mirrors 000109_compute_task_receipt_events.up.sql.
+// It runs after the original 000085 table so fresh schemas and migrated schemas
+// both allow one settled and one final receipt per quote.
+const migrateComputeTaskReceiptEvents = `
+ALTER TABLE compute_task_receipts ADD COLUMN IF NOT EXISTS event VARCHAR(16) NOT NULL DEFAULT 'settled';
+ALTER TABLE compute_task_receipts DROP CONSTRAINT IF EXISTS compute_task_receipts_quote_id_key;
+ALTER TABLE compute_task_receipts DROP CONSTRAINT IF EXISTS compute_task_receipts_event_check;
+ALTER TABLE compute_task_receipts ADD CONSTRAINT compute_task_receipts_event_check CHECK (event IN ('settled', 'final'));
+CREATE UNIQUE INDEX IF NOT EXISTS uk_compute_task_receipts_quote_event ON compute_task_receipts (quote_id, event);
+`

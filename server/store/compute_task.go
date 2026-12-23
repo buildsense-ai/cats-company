@@ -293,8 +293,16 @@ type ComputeTaskStore interface {
 	FinishComputeTask(context.Context, string, string, ComputeTaskProgress, int64, bool, time.Time) error
 }
 
-// ComputeTaskReceiptContract 是算力任务终态回执 payload 的契约版本（= WS 消息体）。
+// ComputeTaskReceiptContract 是算力任务回执 payload 的契约版本（= WS 消息体）。
 const ComputeTaskReceiptContract = "catsco.compute-task-receipt.v1"
+
+// 回执事件：settle 先发作业结果/扣费（节点还在后台回收），finish 在
+// released/rejected 后再发最终回收结果。旧客户端忽略 event 字段时只消费
+// 第一条，保持原来的单回执行为。
+const (
+	ComputeTaskReceiptEventSettled = "settled"
+	ComputeTaskReceiptEventFinal   = "final"
+)
 
 // ComputeTaskReceipt 是算力任务终态回执的收件箱条目：与 finish 的状态变更同一事务
 // 写入，投递器按 caller_uid 推给调用方在线连接（至少一次 + 离线留存 + receipt_id 幂等）。
@@ -319,6 +327,7 @@ type ComputeTaskReceiptPayload struct {
 	ContractVersion string              `json:"contract_version"`
 	ReceiptID       string              `json:"receipt_id"`
 	QuoteID         string              `json:"quote_id"`
+	Event           string              `json:"event"`
 	Status          string              `json:"status"`
 	State           string              `json:"state"`
 	ChargedUnits    int64               `json:"charged_units"`
@@ -328,11 +337,12 @@ type ComputeTaskReceiptPayload struct {
 
 // BuildComputeTaskReceiptPayload 组装回执 JSON；生成失败时退回最小可解析对象，
 // 绝不因为编码问题让结算事务失败。
-func BuildComputeTaskReceiptPayload(receiptID, quoteID, status, state string, chargedUnits int64, progress ComputeTaskProgress, createdAt time.Time) json.RawMessage {
+func BuildComputeTaskReceiptPayload(receiptID, quoteID, event, status, state string, chargedUnits int64, progress ComputeTaskProgress, createdAt time.Time) json.RawMessage {
 	payload := ComputeTaskReceiptPayload{
 		ContractVersion: ComputeTaskReceiptContract,
 		ReceiptID:       receiptID,
 		QuoteID:         quoteID,
+		Event:           event,
 		Status:          status,
 		State:           state,
 		ChargedUnits:    chargedUnits,
@@ -341,19 +351,29 @@ func BuildComputeTaskReceiptPayload(receiptID, quoteID, status, state string, ch
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return json.RawMessage(`{"contract_version":"` + ComputeTaskReceiptContract + `","receipt_id":"` + receiptID + `"}`)
+		return json.RawMessage(`{"contract_version":"` + ComputeTaskReceiptContract + `","receipt_id":"` + receiptID + `","event":"` + event + `"}`)
 	}
 	return encoded
 }
 
-// ComputeTaskReceiptIDForQuote 由 quote_id 确定性派生回执 id（幂等去重载体：
-// "hpc_xxx" → "ctr_xxx"）——同一个任务至多一份回执，重投不产生重复。
+// ComputeTaskReceiptIDForQuote 由 quote_id 确定性派生旧版/结算回执 id（幂等去重载体：
+// "hpc_xxx" → "ctr_xxx"）。
 func ComputeTaskReceiptIDForQuote(quoteID string) string {
 	suffix := strings.TrimPrefix(quoteID, "hpc_")
 	if suffix == "" {
 		suffix = quoteID
 	}
 	return "ctr_" + suffix
+}
+
+// ComputeTaskReceiptIDForQuoteEvent 按事件派生确定性回执 ID：settled 沿用旧
+// ctr_<quote>，final 使用 ctr_<quote>_final，两者互不冲突且重放稳定。
+func ComputeTaskReceiptIDForQuoteEvent(quoteID, event string) string {
+	base := ComputeTaskReceiptIDForQuote(quoteID)
+	if event == ComputeTaskReceiptEventFinal {
+		return base + "_final"
+	}
+	return base
 }
 
 // ComputeTaskReceiptTerminal 报告 state 是否是会写回执的终态。

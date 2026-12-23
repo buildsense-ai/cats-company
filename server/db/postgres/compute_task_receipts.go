@@ -10,28 +10,34 @@ import (
 	"github.com/openchat/openchat/server/store"
 )
 
-// Cats 算力任务的终态回执收件箱（迁移 000085）。
+// Cats 算力任务的回执收件箱（迁移 000085 + 000109）。
+//
+// 一个任务可以有两阶段回执：settle 写 event=settled（作业结果/扣费先到），
+// finish/expire 写 event=final（节点真正 released/rejected 后）。receipt_id 由
+// quote_id + event 确定性派生，重放不会产生重复；真实终态/结算与回执同事务写入。
 //
 // 回执在 FinishComputeTask 的事务内写入：和结算、终态同一个提交，所以不存在
-// 「扣了钱却没有回执」的中间态。receipt_id 由 quote_id 确定性派生，quote_id 上还有
-// UNIQUE 约束，ON CONFLICT DO NOTHING 让 finish 重放永远只有一份回执。
+// 「扣了钱却没有回执」的中间态。旧客户端忽略 event 时只消费第一条 settled，
+// finish 的 final 回执会作为新 receipt_id 被新客户端接管。
 
 var _ store.ComputeTaskReceiptStore = (*Adapter)(nil)
 
-// insertComputeTaskReceiptTx 在 finish 的同一事务里写终态回执。
-// state 是任务落盘的终态；payload 的 status 与 state 同值（回执状态 = 任务终态）。
-func insertComputeTaskReceiptTx(ctx context.Context, tx *sql.Tx, quoteID string, uid int64, state string, chargedUnits int64, progress store.ComputeTaskProgress, now time.Time) error {
-	receiptID := store.ComputeTaskReceiptIDForQuote(quoteID)
-	payload := store.BuildComputeTaskReceiptPayload(receiptID, quoteID, state, state, chargedUnits, progress, now)
+// insertComputeTaskReceiptTx 写一条终态回执；event 必须是 settled 或 final。
+func insertComputeTaskReceiptTx(ctx context.Context, tx *sql.Tx, quoteID string, uid int64, event, state string, chargedUnits int64, progress store.ComputeTaskProgress, now time.Time) error {
+	if event != store.ComputeTaskReceiptEventSettled && event != store.ComputeTaskReceiptEventFinal {
+		return fmt.Errorf("insert compute task receipt: invalid event %q", event)
+	}
+	receiptID := store.ComputeTaskReceiptIDForQuoteEvent(quoteID, event)
+	payload := store.BuildComputeTaskReceiptPayload(receiptID, quoteID, event, state, state, chargedUnits, progress, now)
 	// notify_bot_uid 从任务行取：报价时定下、确认时复制过来。缺行时退回 0
 	// （账号级调用），投递器就只推 caller_uid，与旧行为一致。
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO compute_task_receipts (receipt_id, quote_id, caller_uid, notify_bot_uid, status, payload_json, created_at)
-		VALUES ($1::varchar, $2::varchar, $3::bigint,
+		INSERT INTO compute_task_receipts (receipt_id, quote_id, event, caller_uid, notify_bot_uid, status, payload_json, created_at)
+		VALUES ($1::varchar, $2::varchar, $3::varchar, $4::bigint,
 		        COALESCE((SELECT notify_bot_uid FROM compute_tasks WHERE quote_id = $2::varchar), 0),
-		        $4::varchar, $5::jsonb, $6::timestamptz)
+		        $5::varchar, $6::jsonb, $7::timestamptz)
 		ON CONFLICT DO NOTHING`,
-		receiptID, quoteID, uid, state, string(payload), now); err != nil {
+		receiptID, quoteID, event, uid, state, string(payload), now); err != nil {
 		return fmt.Errorf("insert compute task receipt: %w", err)
 	}
 	return nil

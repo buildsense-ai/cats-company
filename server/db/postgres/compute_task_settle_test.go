@@ -129,4 +129,19 @@ func TestPostgresComputeTaskEarlySettleThenFinish(t *testing.T) {
 	if events := countComputeTaskLedgerEvents(t, db, uid, quote.ID, store.ModelCreditEventSettle, store.ModelCreditBucketPaid); events != 1 {
 		t.Fatalf("finish must not book a second settle, got %d", events)
 	}
+	// 两阶段回执：settle 写 settled，finish 再写 final；重放不增加第三份。
+	var receiptRows int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM compute_task_receipts WHERE quote_id = $1`, quote.ID).Scan(&receiptRows); err != nil || receiptRows != 2 {
+		t.Fatalf("finish receipts = %d err=%v, want 2", receiptRows, err)
+	}
+	var eventRows int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM compute_task_receipts WHERE quote_id = $1 AND event IN ('settled','final')`, quote.ID).Scan(&eventRows); err != nil || eventRows != 2 {
+		t.Fatalf("finish receipt events = %d err=%v, want 2", eventRows, err)
+	}
+	if err := db.FinishComputeTask(ctx, quote.ID, lease, final, unit, true, released.Add(time.Second)); err != nil {
+		t.Fatalf("finish replay after release: %v", err)
+	}
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM compute_task_receipts WHERE quote_id = $1`, quote.ID).Scan(&receiptRows); err != nil || receiptRows != 2 {
+		t.Fatalf("finish replay receipts = %d err=%v, want 2", receiptRows, err)
+	}
 }
