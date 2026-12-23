@@ -672,6 +672,9 @@ it('shows returned documents, images and videos inside the delivery tab', () => 
     ...job('j', 'completed', 'run1', { terminal: true, exit_code: 0, artifacts: [{ path: 'private' }] }),
   ], { computeDeliverablesMessage: deliverables });
   expect(card.textContent).toContain('产物与交付');
+  expect(card.textContent).toContain('已归档 1 个文件，已交付到聊天的产物见上方。');
+  expect(card.textContent).not.toContain('交付待核验');
+  expect(card.textContent).not.toContain('待交付文件请取回并发送至原会话');
   const files = card.querySelector('.cc-ecs-deliverables');
   expect(files).not.toBeNull();
   expect(files.children).toHaveLength(3);

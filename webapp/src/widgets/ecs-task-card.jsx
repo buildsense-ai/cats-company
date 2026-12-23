@@ -243,7 +243,7 @@ function Lease({ machine, number, active }) {
   </div>;
 }
 
-function JobSummary({ job, label, number, showLabel }) {
+function JobSummary({ job, label, number, showLabel, delivered = false }) {
   const files = job.artifacts;
   const known = Array.isArray(files) && files.length <= 32 && files.every(file => file && typeof file === 'object' && !Array.isArray(file));
   const count = valid(job.artifact_count) ? job.artifact_count : known ? files.length : null;
@@ -260,7 +260,9 @@ function JobSummary({ job, label, number, showLabel }) {
           ? '请在租期内按原路径补收，并核对默认输出和指定路径的清单。'
           : '请在租期内补收默认输出并核对清单，再申请退机。')
           : '请在租期内按原路径补收并核对清单，再申请退机。'}</small>}
-    {count > 0 && <div>已归档 {count} 个文件，交付待核验 · 待交付文件请取回并发送至原会话。</div>}
+    {count > 0 && <div>{delivered
+      ? `已归档 ${count} 个文件，已交付到聊天的产物见上方。`
+      : '已归档 ' + count + ' 个文件，交付待核验 · 待交付文件请取回并发送至原会话。'}</div>}
     {count === 0 && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
   </div>;
 }
@@ -294,10 +296,10 @@ function BlockedNotice({ card }) {
   return <small className="cc-ecs-warning">此前 {index + 1} 号机退机被拦截，请及时核对计费状态。</small>;
 }
 
-function JobNotes({ card }) {
+function JobNotes({ card, delivered = false }) {
   const { jobs, current } = card;
   return <>{[...jobs.values()].map((job, i) => <JobSummary key={job.data.job_id} job={job.data} label={job.label}
-    number={i + 1} showLabel={jobs.size > 1 || current !== job} />)}</>;
+    number={i + 1} showLabel={jobs.size > 1 || current !== job} delivered={delivered} />)}</>;
 }
 
 function DiscardControl({ card }) {
@@ -485,7 +487,7 @@ function TaskCard({ title, card, estimates, current, evaluations, operations, re
       <div className="cc-ecs-section">
         <div className="cc-ecs-section-title">产物与交付</div>
         {renderDeliverables && <div className="cc-ecs-deliverables">{renderDeliverables()}</div>}
-        {card.jobs.size > 0 ? <JobNotes card={card} /> : <div className="cc-ecs-note">尚未归档作业产物。</div>}
+        {card.jobs.size > 0 ? <JobNotes card={card} delivered={Boolean(renderDeliverables)} /> : <div className="cc-ecs-note">尚未归档作业产物。</div>}
       </div>
       <div className="cc-ecs-section">
         <div className="cc-ecs-section-title">费用结算</div>
