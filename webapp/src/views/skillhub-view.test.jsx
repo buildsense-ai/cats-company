@@ -38,7 +38,7 @@ import SkillHubView, {
   skillHubPublicationErrorCode,
   waitForSkillHubPublicationCommitStatus,
 } from './skillhub-view';
-import { api, requestSkillHubDeviceTool } from '../api';
+import { api, isCurrentAuthSession, requestSkillHubDeviceTool } from '../api';
 import { FeedbackProvider } from '../components/feedback-system';
 import SkillHubContent, { resolveRuntimeSkillPresentation } from './skillhub-content';
 import {
@@ -2507,7 +2507,7 @@ describe('SkillHubView', () => {
     expect(api.getSkillHubVersions).not.toHaveBeenCalled();
   });
 
-  it('keeps runtime status off overview cards while retaining unpublished context', async () => {
+  it('shows mismatches only for verified workspaces and filters workspace-only skills', async () => {
     const workspaceRevision = 'c'.repeat(64);
     api.getBotDefinitionSkills.mockResolvedValue({
       botId: '42',
@@ -2585,8 +2585,15 @@ describe('SkillHubView', () => {
       .find((item) => item.querySelector('h3')?.textContent === label);
     expect(itemFor('applied')).toBeTruthy();
     expect(itemFor('tools/pending')).toBeTruthy();
-    expect(container.querySelector('.cc-skillhub-availability')).toBeNull();
     expect(itemFor('workspace-only')?.textContent).toContain('尚未发布 · 当前运行工作区');
+    expect(itemFor('tools/pending').textContent).toContain('版本不一致');
+    expect(itemFor('applied').textContent).not.toContain('版本不一致');
+    await act(async () => container.querySelector('.cc-skill-source-trigger').click());
+    const workspaceOption = [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('仅在运行环境'));
+    await act(async () => workspaceOption.click());
+    expect(itemFor('workspace-only')).toBeTruthy();
+    expect(itemFor('applied')).toBeUndefined();
+    expect(itemFor('tools/pending')).toBeUndefined();
   });
 
   it('keeps configured Skills neutral when the Runtime workspace cannot be read', async () => {
@@ -4385,7 +4392,8 @@ describe('SkillHubView', () => {
     expectOneLoader();
     await act(async () => refresh.resolve({ botId: '42', revision: 2, skills: [] }));
     expect(container.querySelector('.cc-loading-state')).toBeNull();
-    expect(container.textContent).toContain('还没有添加能力');
+    expect(container.textContent).toContain('当前没有已配置的能力');
+    expect(container.textContent).toContain('尚未核实运行环境');
   });
 
   it('ignores a late definition response after switching bots', async () => {
@@ -5392,6 +5400,114 @@ describe('SkillHubView', () => {
     });
   });
 
+  function prepareCatalogue() {
+    const skills = ['one', 'two', 'three', 'four'].map(name => ({
+      id: `tools/${name}`, name, latestVersion: '1.0.0', contentHash: 'e'.repeat(64),
+    }));
+    api.searchSkillHubSkills.mockResolvedValue({ skills });
+    api.updateBotDefinitionSkills.mockImplementation(async (botId, revision, refs) => ({
+      botId, revision: revision + 1, skills: refs,
+    }));
+    return skills;
+  }
+
+  it('lets another card queue while saving and uses the returned revision for all later clicks', async () => {
+    prepareCatalogue();
+    const first = deferred();
+    api.updateBotDefinitionSkills.mockReturnValueOnce(first.promise);
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
+    await openCatalogue();
+    const buttons = [...container.querySelectorAll('.cc-skillhub-card-actions button.primary')];
+    await act(async () => buttons[0].click());
+    expect(buttons[0].disabled).toBe(true);
+    expect(buttons[1].disabled).toBe(false);
+    await act(async () => buttons.slice(1).forEach(button => button.click()));
+    expect(api.updateBotDefinitionSkills).toHaveBeenCalledTimes(1);
+    const initial = api.updateBotDefinitionSkills.mock.calls[0][2];
+    await act(async () => first.resolve({ botId: '42', revision: 6, skills: initial }));
+    expect(api.updateBotDefinitionSkills).toHaveBeenCalledTimes(2);
+    const [bot, revision, refs] = api.updateBotDefinitionSkills.mock.calls[1];
+    expect([bot, revision]).toEqual(['42', 6]);
+    expect(refs).toEqual(expect.arrayContaining(initial));
+    expect(new Set(refs.map(item => item.skillId)).size).toBe(5);
+    expect(container.querySelector('.cc-skill-install-bar').textContent).toContain('4 项已保存');
+  });
+
+  it('submits selected additions together, retaining the configured skills, and applies once', async () => {
+    prepareCatalogue();
+    api.getDevices.mockResolvedValue({ devices: [{
+      deviceId: 'server', runtimeRole: 'server', botUid: '42', active: true, routeConnected: true, routable: true,
+      capabilities: ['skillhub.localWorkspace.get', 'skillhub.localWorkspace.pagination.v1',
+        'skillhub.localWorkspace.applyDefinition', 'skillhub.localSkill.share', 'skillhub.localSkill.finalize'],
+    }] });
+    requestSkillHubDeviceTool.mockImplementation(async ({ toolName }) => toolName.endsWith('applyDefinition')
+      ? { schema: 'xiaoba.skillhub.local_workspace.apply_definition.v1', bot_uid: '42', applied: true }
+      : { schema: 'xiaoba.skillhub.local_workspace.v1', bot_uid: '42', active_bot_uid: '42', skills: [] });
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
+    await openCatalogue();
+    await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent.includes('批量添加')).click());
+    const choices = [...container.querySelectorAll('.cc-skill-pick')];
+    expect(choices).toHaveLength(4);
+    await act(async () => choices.forEach(choice => choice.click()));
+    expect(api.updateBotDefinitionSkills).not.toHaveBeenCalled();
+    await act(async () => container.querySelector('.cc-skill-selection button.primary').click());
+    expect(api.updateBotDefinitionSkills).toHaveBeenCalledTimes(1);
+    const [bot, revision, refs] = api.updateBotDefinitionSkills.mock.calls[0];
+    expect([bot, revision]).toEqual(['42', 3]);
+    expect(refs.map(ref => ref.skillId).sort()).toEqual(['tools/four', 'tools/one', 'tools/review', 'tools/three', 'tools/two']);
+    expect(requestSkillHubDeviceTool.mock.calls.filter(([req]) => req.toolName.endsWith('applyDefinition'))).toHaveLength(1);
+    expect(container.querySelector('.cc-skill-install-bar').textContent).toContain('已添加 4 项能力');
+  });
+
+  it('keeps a failed lookup retryable without resubmitting the other addition', async () => {
+    const [first, second] = prepareCatalogue();
+    api.searchSkillHubSkills.mockResolvedValue({ skills: [first, { ...second, contentHash: '' }] });
+    api.getSkillHubSkill.mockRejectedValueOnce(new Error('版本读取失败')).mockResolvedValueOnce(second);
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
+    await openCatalogue();
+    await act(async () => container.querySelectorAll('.cc-skillhub-card-actions button.primary').forEach(button => button.click()));
+    expect(api.updateBotDefinitionSkills.mock.calls[0][2].map(item => item.skillId)).toEqual(['tools/review', first.id]);
+    await act(async () => container.querySelector('.cc-skill-install-bar [aria-expanded]').click());
+    expect(container.textContent).toContain('版本读取失败');
+    await act(async () => container.querySelector('.cc-skill-install-bar li button').click());
+    expect(api.updateBotDefinitionSkills.mock.calls[1][2].map(item => item.skillId)).toEqual(['tools/review', first.id, second.id]);
+  });
+
+  it('does not send a queued write after the session changes during lookup', async () => {
+    const detail = deferred();
+    api.searchSkillHubSkills.mockResolvedValue({ skills: [{ id: 'tools/lookup', name: 'lookup' }] });
+    api.getSkillHubSkill.mockReturnValueOnce(detail.promise);
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
+    await openCatalogue();
+    await act(async () => addButton(container).click());
+    isCurrentAuthSession.mockReturnValue(false);
+    try {
+      await act(async () => detail.resolve({ id: 'tools/lookup', latestVersion: '1', contentHash: 'a'.repeat(64) }));
+      expect(api.updateBotDefinitionSkills).not.toHaveBeenCalled();
+      expect(container.querySelector('.cc-skill-install-bar')).toBeNull();
+    } finally {
+      isCurrentAuthSession.mockReturnValue(true);
+    }
+  });
+
+  it('groups quick clicks across view unmount without writing a different Agent', async () => {
+    prepareCatalogue();
+    const queues = new Map();
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} installQueues={queues} />));
+    await openCatalogue();
+    vi.useFakeTimers();
+    const buttons = [...container.querySelectorAll('.cc-skillhub-card-actions button.primary')];
+    await act(async () => buttons[0].click());
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+    await act(async () => buttons[1].click());
+    await act(async () => root.render(null));
+    expect(api.updateBotDefinitionSkills).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(350));
+    expect(api.updateBotDefinitionSkills).toHaveBeenCalledTimes(1);
+    expect(api.updateBotDefinitionSkills.mock.calls[0].slice(0, 2)).toEqual(['42', 3]);
+    expect(api.updateBotDefinitionSkills.mock.calls[0][2]).toHaveLength(3);
+  });
+
   it('installs once when the device list resolves between the click and the version hash', async () => {
     const detail = deferred();
     const devices = deferred();
@@ -5405,7 +5521,8 @@ describe('SkillHubView', () => {
     const add = [...container.querySelectorAll('.cc-skillhub-card-actions button.primary')];
     expect(add).toHaveLength(2);
     await act(async () => add[0].click());
-    expect(add[1].disabled).toBe(true);
+    expect(add[0].disabled).toBe(true);
+    expect(add[1].disabled).toBe(false);
     const id = api.getSkillHubSkill.mock.calls.at(-1)[0];
     await act(async () => devices.resolve({ devices: [{
       deviceId: 'desktop', runtimeRole: 'desktop', active: true, routeConnected: true, routable: true,
