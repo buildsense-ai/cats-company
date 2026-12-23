@@ -5771,6 +5771,36 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelectorAll('[data-message-content="例如"]')).toHaveLength(1);
   });
 
+  it.each([true, false])('identifies a new task Agent before the roster loads (first message preview: %s)', async preview => {
+    const topic = 'grp_19';
+    const first = { topic_id: topic, id: 1, from_uid: 1, type: 'text', content: '新任务' };
+    const agents = deferred();
+    const members = deferred();
+    api.getAgents.mockReturnValue(agents.promise);
+    api.getGroupInfo.mockReturnValue(members.promise);
+    api.getMessages.mockResolvedValue({ messages: [first] });
+    const takeInitialAgentReply = () => ({
+      agentUid: 'usr2', messageId: 1, message: preview ? first : undefined,
+    });
+    await mountTopic(root, topic, { isGroup: true, groupId: 19, takeInitialAgentReply });
+    const pending = container.querySelector('[data-reply-pending="waiting"]');
+    expect(pending).not.toBeNull();
+    await act(async () => wsHandler({ info: { topic, from: 'usr2', what: 'kp' } }));
+    expect(container.querySelector('.v3-peer-typing')).toBeNull();
+    expect(container.querySelector('[data-reply-pending="waiting"]')).toBe(pending);
+
+    // A different group member still gets a real typing indicator.
+    await act(async () => wsHandler({ info: { topic, from: 'usr3', what: 'kp' } }));
+    expect(container.querySelector('.v3-peer-typing')).not.toBeNull();
+    await act(async () => {
+      agents.resolve({ agents: [{ uid: 2, display_name: '助手' }] });
+      members.resolve({ members: [{ user_id: 2, is_bot: true }, { user_id: 3 }] });
+    });
+    await act(async () => wsHandler({ info: { topic, from: 'usr2', what: 'kp' } }));
+    expect(container.querySelector('.v3-peer-typing')).toBeNull();
+    expect(container.querySelectorAll('[data-reply-pending]')).toHaveLength(1);
+  });
+
   it('shows the acknowledged first message during history loading and reconciles the server id', async () => {
     const topic = 'grp_19';
     const message = { topic_id: topic, id: 1, seq_id: 1, from_uid: 1, type: 'text', content: '开始任务', _liveDelivery: true };
@@ -5781,12 +5811,37 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.querySelector('.cc-history-loading')).toBeNull();
     expect(container.querySelectorAll('[data-message-content="开始任务"]')).toHaveLength(1);
     expect(container.querySelector('[data-reply-pending="waiting"]')).not.toBeNull();
+    await act(async () => wsHandler({ info: { topic, from: 'usr2', what: 'kp' } }));
+    expect(container.querySelector('.v3-peer-typing')).toBeNull();
     await act(async () => finishHistory({ messages: [
       { ...message, id: 812 },
       { id: 813, seq_id: 2, from_uid: 2, type: 'text', content: '已收到' },
     ] }));
     expect(container.querySelectorAll('[data-message-content="开始任务"]')).toHaveLength(1);
     expect(container.querySelector('[data-message-content="已收到"]')).not.toBeNull();
+    expect(container.querySelector('[data-message-content="已收到"]').dataset.senderIsBot).toBe('true');
+    expect(container.querySelector('.v3-peer-typing')).toBeNull();
+    expect(container.querySelector('[data-reply-pending]')).toBeNull();
+  });
+
+  it('does not let delayed initial history clear the next prompt’s Agent wait', async () => {
+    const topic = 'grp_19';
+    const message = { topic_id: topic, id: 1, from_uid: 1, type: 'text', content: '开始任务' };
+    const history = deferred();
+    api.getMessages.mockReturnValueOnce(history.promise);
+    api.getGroupInfo.mockResolvedValue({ members: [{ user_id: 1 }, { user_id: 2, is_bot: true }] });
+    const takeInitialAgentReply = () => ({ agentUid: 2, messageId: 1, message });
+    await mountTopic(root, topic, { isGroup: true, groupId: 19, takeInitialAgentReply });
+    const composer = container.querySelector('textarea.v3-composer-input');
+    await act(async () => typeDraft(composer, '补充一条'));
+    await act(async () => Simulate.keyDown(composer, { key: 'Enter' }));
+    expect(api.sendMessage).toHaveBeenCalled();
+    await act(async () => history.resolve({ messages: [
+      message, { id: 2, from_uid: 2, type: 'text', content: '第一条的回复' },
+    ] }));
+    expect(container.querySelector('[data-message-content="第一条的回复"]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-reply-pending="waiting"]')).toHaveLength(1);
+    await act(async () => wsHandler({ data: { topic, from: 'usr2', seq: 101, type: 'text', content: '补充已收到' } }));
     expect(container.querySelector('[data-reply-pending]')).toBeNull();
   });
 

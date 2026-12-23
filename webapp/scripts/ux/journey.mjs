@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 // Hold the acknowledgement until the optimistic layout has settled. Inspect
 // every painted state across activation, including any transient banners.
 export async function checkFirstTurn({page, site}) {
+  let channel;
+  await page.routeWebSocket(url => url.origin === site.replace('http:', 'ws:') && url.pathname === '/v0/channels',
+    socket => { channel = socket; });
   await page.goto(site);
   const input = page.locator('.cc-empty-task textarea[name=message]');
   await input.fill('整理今天的待办事项');
@@ -18,6 +21,7 @@ export async function checkFirstTurn({page, site}) {
       window.firstFrames.push({
         top:box?.top, height:box?.height, x:rect?.x, y:rect?.y,
         loading:Boolean(query('.cc-history-loading, .cc-empty-task .v3-attachment-notice')),
+        peerTyping:Boolean(query('.v3-peer-typing')),
       });
       window.firstFrameId = requestAnimationFrame(sample);
     };
@@ -31,18 +35,27 @@ export async function checkFirstTurn({page, site}) {
   assert.equal(await page.locator('.cc-first-turn').getAttribute('aria-busy'), 'true');
   assert.equal(await page.locator('.cc-first-turn').getByText(/发送中/).count(), 0);
   assert.equal(await page.locator('.v3-working-label').count(), 0);
-  await page.evaluate(() => { window.ackFirstTurn(); });
+  await page.evaluate(() => {
+    window.firstRosterGate = new Promise(resolve => { window.releaseRoster = resolve; });
+    window.ackFirstTurn();
+  });
   await page.locator('.v3-working-label').filter({hasText:'正在思考'}).waitFor();
-  await page.waitForFunction(() => window.auditCalls.some(c => c.p.startsWith('/api/messages?') && c.end));
+  // The selected Agent can signal activity before the member list is available.
+  const history = await page.waitForFunction(() => window.auditCalls.find(c => c.p.startsWith('/api/messages?') && c.end)?.p);
+  const topic = new URL(await history.jsonValue(), site).searchParams.get('topic_id');
+  assert(topic && channel, 'New task or local WebSocket missing');
+  channel.send(JSON.stringify({info:{topic, from:'usr501', what:'kp'}}));
   const frames = await page.evaluate(async () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     cancelAnimationFrame(window.firstFrameId);
+    window.releaseRoster();
     return window.firstFrames;
   });
   const final = frames.at(-1);
   const start = frames.findIndex(frame => frame.y != null);
   assert(start > 0 && final.top > frames[0].top, 'First message or docked composer missing');
   for (const [index, frame] of frames.entries()) {
+    assert(!frame.peerTyping, 'Agent activity displayed as peer typing');
     assert(!frame.loading && frame.height <= Math.max(frames[0].height, final.height) + 1, 'Transient loading or composer resize');
     if (index < start) continue;
     assert(Math.abs(frame.height - final.height) <= 1, 'Composer resized after first message');
@@ -50,6 +63,7 @@ export async function checkFirstTurn({page, site}) {
     assert(frame.top >= frames[index - 1].top - 1, 'Composer moved backwards');
   }
   assert.equal(await page.locator('.v3-message.is-self').count(), 1);
+  assert.equal(await page.locator('.v3-working-label').filter({hasText:'正在思考'}).count(), 1);
   return {frames:frames.length};
 }
 

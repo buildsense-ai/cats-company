@@ -3836,7 +3836,12 @@ export default function MessagesView({
     const firstMessage = sent?.topic_id === topic && sameUID(sent.from_uid, user.uid)
       && !cachedHistory && !targetMessageId ? sent : null;
     firstTurnMotionRef.current = firstMessage ? initialReply.motion : null;
-    setFirstResponder(firstMessage ? { uid: initialReply.agentUid, ...initialReply.agent } : null);
+    // The selected Agent is known even when the first send has no local preview.
+    // Its typing event can arrive before either roster request completes.
+    const firstAgentUid = parseUid(initialReply?.agentUid);
+    setFirstResponder(firstAgentUid ? {
+      ...initialReply.agent, uid: firstAgentUid, hasPreview: Boolean(firstMessage),
+    } : null);
     setMessagesTopic(topic);
     setMessages(cachedHistory?.messages || (firstMessage ? [firstMessage] : []));
     setQuestionIndexItems(cachedQuestionIndex?.items || []);
@@ -3913,7 +3918,7 @@ export default function MessagesView({
     setLiveWorkingKey('');
     waitingTurn.current = null;
     setAwaitingAgentUid(initialReply && !historyIncludesAgentReply(cachedHistory?.messages, initialReply)
-      ? parseUid(initialReply.agentUid) : 0);
+      ? firstAgentUid : 0);
     setConversationActivity({});
     setConversationStops([]);
     setConversationTasks({});
@@ -4755,7 +4760,8 @@ export default function MessagesView({
       }
       const rawMessages = res.messages || [];
       const { visibleMessages } = normalizeHistoryMessages(rawMessages);
-      if (initialReply && historyIncludesAgentReply(visibleMessages, initialReply)) {
+      if (initialReply && !waitingTurn.current && historyIncludesAgentReply(visibleMessages, initialReply)) {
+        setTypingPeerUid(uid => sameUID(uid, initialReply.agentUid) ? null : uid);
         setAwaitingAgentUid(uid => sameUID(uid, initialReply.agentUid) ? 0 : uid);
       }
       const hasMore = typeof res.has_more === 'boolean'
@@ -7632,6 +7638,7 @@ export default function MessagesView({
   }, [members]);
   const inferredAgentUIDs = useMemo(() => {
     const uids = new Set(availableAgentUIDs);
+    if (firstResponder?.uid) uids.add(firstResponder.uid);
     members.forEach((member) => {
       if (member?.is_bot || member?.account_type === 'bot') {
         const uid = parseUid(member.user_id);
@@ -7645,7 +7652,7 @@ export default function MessagesView({
       }
     });
     return uids;
-  }, [availableAgentUIDs, members, messages]);
+  }, [availableAgentUIDs, firstResponder, members, messages]);
   const agentTyping = peerTyping && (inferredAgentUIDs.has(typingPeerUid) || (!isGroup && peerIsBot));
   const waitingAgentUid = (agentTyping ? typingPeerUid : 0) || awaitingAgentUid;
   const pendingReplyStatus = conversationConnection === 'connected' ? 'waiting' : conversationConnection;
@@ -9097,7 +9104,7 @@ export default function MessagesView({
           {/* A newly created task already accepted a message. Keep the fork
               guard and errors, but don't insert a transient status above it. */}
           <ConversationForkNotice fork={conversationFork} canCreate={forkEligible}
-            historyLoading={!historyLoaded || Boolean(firstResponder)} />
+            historyLoading={!historyLoaded || firstResponder?.hasPreview} />
           <PublicationRepairPanel key={`${user.uid}:${topic}`} userUid={user.uid} topic={topic} isGroup={isGroup} groupId={groupId} />
           {cloudWorkerPending && activeCloudWorker && !cloudWorkerUpdateVisible && (
             <section className="cc-cloud-worker-pending-notice" role="status" aria-live="polite">
