@@ -583,8 +583,15 @@ func (h *ECSRentalHandler) createRentalMachine(ctx context.Context, uid int64, m
 	}
 	order, err := h.cloudFor(m.Provider).Create(ctx, m.Spec.Spec, m.Name, m.CreateToken, secret.Password, secret.HostPrivateKey)
 	rejected := errors.Is(err, ctyunrental.ErrRejected) || errors.Is(err, aliyunrental.ErrRejected)
-	if err != nil && m.Provider == "aliyun" {
-		log.Printf("ECS rental create failed: provider=aliyun rejected=%t code=%s", rejected, aliyunrental.ErrorCode(err))
+	if err != nil {
+		provider, code := m.Provider, ""
+		if provider == "" {
+			provider = "ctyun"
+		}
+		if m.Provider == "aliyun" {
+			code = aliyunrental.ErrorCode(err)
+		}
+		log.Printf("ECS rental create failed: provider=%s rejected=%t code=%s", provider, rejected, code)
 	}
 	switch {
 	case err == nil:
