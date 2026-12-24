@@ -1485,6 +1485,8 @@ html[data-theme="dark"] .cc-skill-inventory-footer > .cc-skill-awaiting { color:
 .cc-skillhub-local-card { min-height: 175px; }
 .cc-skillhub-local-card > code { margin-top: 10px; }
 .is-spinning { animation: cc-skillhub-spin var(--cc-control-spin-cycle, 900ms) linear infinite; }
+/* The desktop RefreshCw glyph's arrowheads point counterclockwise. */
+.cc-skillhub-page .lucide-refresh-cw.is-spinning { animation-direction: reverse; }
 @keyframes cc-skillhub-spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 768px) {
