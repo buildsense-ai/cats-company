@@ -50,6 +50,7 @@ type privateSkillMetadataReference struct {
 	SkillID              string `json:"skillId"`
 	Version              string `json:"version"`
 	DisplayName          string `json:"displayName,omitempty"`
+	ViewerSummary        string `json:"viewerSummary,omitempty"`
 	RevisionNumber       int64  `json:"revisionNumber,omitempty"`
 	LastChangedByUserUID int64  `json:"lastChangedByUserUid,omitempty"`
 	LastChangedAt        string `json:"lastChangedAt,omitempty"`
@@ -338,7 +339,7 @@ func (h *SkillHubProxyHandler) ResolvePrivateSkillMetadata(
 		if _, ok := requested[key]; !ok || !validBotSkillDisplayName(name) {
 			continue
 		}
-		presentation := BotSkillDisplayMetadata{DisplayName: name}
+		presentation := BotSkillDisplayMetadata{DisplayName: name, ViewerSummary: safeSkillSummary(skill.ViewerSummary)}
 		if skill.RevisionNumber > 0 && skill.RevisionNumber <= 1_000_000_000 {
 			presentation.RevisionNumber = skill.RevisionNumber
 		}

@@ -51,6 +51,7 @@ type botViewerSkill struct {
 	SkillID        string `json:"skillId"`
 	Version        string `json:"version"`
 	DisplayName    string `json:"displayName,omitempty"`
+	Description    string `json:"description,omitempty"`
 	RevisionNumber int64  `json:"revisionNumber,omitempty"`
 	LastChangedBy  string `json:"lastChangedBy,omitempty"`
 	LastChangedAt  string `json:"lastChangedAt,omitempty"`
@@ -64,6 +65,7 @@ type botDefinitionSkillResponse struct {
 	Version        string `json:"version"`
 	ContentHash    string `json:"contentHash"`
 	DisplayName    string `json:"displayName,omitempty"`
+	Description    string `json:"description,omitempty"`
 	RevisionNumber int64  `json:"revisionNumber,omitempty"`
 	LastChangedBy  string `json:"lastChangedBy,omitempty"`
 	LastChangedAt  string `json:"lastChangedAt,omitempty"`
@@ -190,8 +192,9 @@ func (h *BotDefinitionHandler) HandleViewerSkills(w http.ResponseWriter, r *http
 		for _, skill := range record.Definition.Skills {
 			presentation := metadata[botSkillMetadataKey(skill.SkillID, skill.Version)]
 			response.Skills = append(response.Skills, botViewerSkill{
-				AddedAt: record.SkillAddedAt[skill.SkillID],
-				Source:  skill.Source, SkillID: skill.SkillID, Version: skill.Version,
+				Description: presentation.ViewerSummary,
+				AddedAt:     record.SkillAddedAt[skill.SkillID],
+				Source:      skill.Source, SkillID: skill.SkillID, Version: skill.Version,
 				DisplayName: presentation.DisplayName, RevisionNumber: presentation.RevisionNumber,
 				LastChangedBy: presentation.LastChangedBy, LastChangedAt: presentation.LastChangedAt,
 				ChangeSource: presentation.ChangeSource,
@@ -394,8 +397,9 @@ func (h *BotDefinitionHandler) writeSkills(
 		for _, skill := range record.Definition.Skills {
 			presentation := metadata[botSkillMetadataKey(skill.SkillID, skill.Version)]
 			response.Skills = append(response.Skills, botDefinitionSkillResponse{
-				AddedAt: record.SkillAddedAt[skill.SkillID],
-				Source:  skill.Source, SkillID: skill.SkillID, Version: skill.Version,
+				Description: presentation.ViewerSummary,
+				AddedAt:     record.SkillAddedAt[skill.SkillID],
+				Source:      skill.Source, SkillID: skill.SkillID, Version: skill.Version,
 				ContentHash: skill.ContentHash,
 				DisplayName: presentation.DisplayName, RevisionNumber: presentation.RevisionNumber,
 				LastChangedBy: presentation.LastChangedBy, LastChangedAt: presentation.LastChangedAt,
@@ -537,6 +541,26 @@ func validBotSkillContentHash(value string) bool {
 		}
 	}
 	return true
+}
+
+// SkillHub supplies a separate, display-only sentence. Never fall back to the
+// raw private package description. Match the Cloud output contract.
+func safeSkillSummary(value string) string {
+	if utf8.RuneCountInString(value) > 48 {
+		return ""
+	}
+	han := 0
+	for _, r := range value {
+		if unicode.Is(unicode.Han, r) {
+			han++
+		} else if !strings.ContainsRune(" ，。！？、；：“”《》（）", r) {
+			return ""
+		}
+	}
+	if han < 8 {
+		return ""
+	}
+	return value
 }
 
 func validBotSkillDisplayName(value string) bool {

@@ -123,7 +123,7 @@ func TestBotDefinitionSkillsResolvePrivateDisplayNamesWithoutExposingPackageData
 			t.Fatalf("unexpected metadata scope bot=%d skills=%+v", botUID, skills)
 		}
 		return map[string]BotSkillDisplayMetadata{botSkillMetadataKey("priv_owned", "v_1"): {
-			DisplayName: "cloud-html-artifact", RevisionNumber: 3, LastChangedBy: "lin",
+			DisplayName: "cloud-html-artifact", ViewerSummary: "把网页发布为可分享的应用。", RevisionNumber: 3, LastChangedBy: "lin",
 			LastChangedAt: "2026-08-22T02:03:04Z", ChangeSource: "conversation_mutation",
 		}}, nil
 	})
@@ -136,6 +136,9 @@ func TestBotDefinitionSkillsResolvePrivateDisplayNamesWithoutExposingPackageData
 		t.Fatalf("owner status=%d body=%s", ownerRec.Code, ownerRec.Body.String())
 	}
 
+	if !strings.Contains(ownerRec.Body.String(), `"description":"把网页发布为可分享的应用。"`) {
+		t.Fatal("owner did not receive the display summary")
+	}
 	db.friends[[2]int64{8, 43}] = true
 	viewer := httptest.NewRequest(http.MethodGet, "/api/agents/skills?uid=43", nil)
 	viewer = viewer.WithContext(context.WithValue(viewer.Context(), uidKey, int64(8)))
@@ -144,7 +147,7 @@ func TestBotDefinitionSkillsResolvePrivateDisplayNamesWithoutExposingPackageData
 	if viewerRec.Code != http.StatusOK || !strings.Contains(viewerRec.Body.String(), `"displayName":"cloud-html-artifact"`) {
 		t.Fatalf("viewer status=%d body=%s", viewerRec.Code, viewerRec.Body.String())
 	}
-	for _, field := range []string{`"revisionNumber":3`, `"lastChangedBy":"lin"`, `"lastChangedAt":"2026-08-22T02:03:04Z"`, `"changeSource":"conversation_mutation"`} {
+	for _, field := range []string{`"description":"把网页发布为可分享的应用。"`, `"revisionNumber":3`, `"lastChangedBy":"lin"`, `"lastChangedAt":"2026-08-22T02:03:04Z"`, `"changeSource":"conversation_mutation"`} {
 		if !strings.Contains(viewerRec.Body.String(), field) {
 			t.Fatalf("viewer response missing safe metadata %s: %s", field, viewerRec.Body.String())
 		}
