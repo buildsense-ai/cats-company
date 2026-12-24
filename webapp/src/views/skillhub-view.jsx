@@ -1240,7 +1240,6 @@ export default function SkillHubView({
   const [catalogueError, setCatalogueError] = useState('');
   const [definitionError, setDefinitionError] = useState('');
   const [localSkills, setLocalSkills] = useState([]);
-  const [localSkillsPath, setLocalSkillsPath] = useState('');
   const [localWorkspaceRevision, setLocalWorkspaceRevision] = useState('');
   const [localWorkspaceIncomplete, setLocalWorkspaceIncomplete] = useState(false);
   const [localSkillsError, setLocalSkillsError] = useState('');
@@ -1254,8 +1253,11 @@ export default function SkillHubView({
   const [publicationCapabilities, setPublicationCapabilities] = useState(null);
   const [syncingWorkspace, setSyncingWorkspace] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [activeSection, setActiveSection] = useState(() =>
-    restoredView.activeSection || (embedded && !initialAgent && !initialAgentId ? 'catalogue' : 'added'));
+  const [activeSection, setActiveSection] = useState(() => {
+    // Older workspace snapshots can still point at the retired directory tab.
+    if (restoredView.activeSection) return restoredView.activeSection === 'catalogue' ? 'catalogue' : 'added';
+    return embedded && !initialAgent && !initialAgentId ? 'catalogue' : 'added';
+  });
   const [skillAction, setSkillAction] = useState(null);
   const [actionNotice, setActionNotice] = useState('');
   const [devices, setDevices] = useState([]);
@@ -1535,7 +1537,6 @@ export default function SkillHubView({
         requestedBotSwitchRef.current = '';
         localRequestRef.current += 1;
         setLocalSkills([]);
-        setLocalSkillsPath('');
         setLocalWorkspaceRevision('');
         setLocalWorkspaceIncomplete(false);
         setLocalNotice('');
@@ -1727,7 +1728,6 @@ export default function SkillHubView({
     localRequestRef.current = requestID;
     if (!requestedBotUID || !requestedDeviceID) {
       setLocalSkills([]);
-      setLocalSkillsPath('');
       setLocalWorkspaceRevision('');
       setLocalWorkspaceIncomplete(false);
       setLocalNotice('');
@@ -1749,7 +1749,6 @@ export default function SkillHubView({
     // its active workspace. The local bridge reads the currently active
     // workspace, so stale cards could otherwise upload the wrong Skill.
     setLocalSkills([]);
-    setLocalSkillsPath('');
     setLocalWorkspaceRevision('');
     setLocalWorkspaceIncomplete(false);
     setLocalSkillsError('');
@@ -1881,7 +1880,6 @@ export default function SkillHubView({
         }
         return next;
       });
-      setLocalSkillsPath(String(workspace?.skills_path || '').trim());
       setLocalWorkspaceRevision(String(workspace?.workspace_revision || '').trim().toLowerCase());
       setLocalWorkspaceIncomplete(workspace?.legacyTruncated === true);
       setLocalNotice(workspace?.legacyTruncated === true
@@ -1890,7 +1888,6 @@ export default function SkillHubView({
     } catch (error) {
       if (!isCurrentRequest()) return;
       setLocalSkills([]);
-      setLocalSkillsPath('');
       setLocalWorkspaceRevision('');
       setLocalWorkspaceIncomplete(false);
       if (error?.code === 'BOT_ACTIVE_ON_SERVER_RUNTIME') {
@@ -2071,7 +2068,6 @@ export default function SkillHubView({
     if (isFriendBotUID(bots, selectedBotUID)) {
       localRequestRef.current += 1;
       setLocalSkills([]);
-      setLocalSkillsPath('');
       setLocalWorkspaceRevision('');
       setLocalWorkspaceIncomplete(false);
       setLocalSkillsError('');
@@ -2984,16 +2980,6 @@ export default function SkillHubView({
     await syncLocalLibrarySkill(skill);
   };
 
-  const copyLocalSkillsPath = async () => {
-    if (!localSkillsPath) return;
-    try {
-      await navigator.clipboard.writeText(localSkillsPath);
-      setLocalNotice('当前生效的本地 Skills 路径已复制。');
-    } catch {
-      setLocalSkillsError(`无法自动复制，请手动复制：${localSkillsPath}`);
-    }
-  };
-
   const loadSkillHistory = useCallback(async (historyBotUID, skill, { beforeRevisionNumber = 0 } = {}) => {
     const botUID = String(historyBotUID || '').trim();
     const skillID = String(skill?.skillId || '').trim();
@@ -3067,7 +3053,6 @@ export default function SkillHubView({
     onLoadPublicationReport={loadPublicationReport}
     onRepairPublication={onStartPublicationRepair ? repairPublication : undefined}
     localSkillsError={localSkillsError}
-    localSkillsPath={localSkillsPath}
     localWorkspaceRevision={localWorkspaceRevision}
     runtimeRouteError={runtimeRouteError}
     runtimeWorkspaceKnown={runtimeWorkspaceKnown}
@@ -3080,7 +3065,6 @@ export default function SkillHubView({
     }}
     onAddedSkillQuery={setAddedSkillQuery}
     onRefreshSkillHubUpdateSummary={onRefreshSkillHubUpdateSummary}
-    onCopyLocalPath={copyLocalSkillsPath}
     librarySkills={librarySkills}
     onInstallSkill={installLibrarySkill}
     onLoadSkillHistory={loadSkillHistory}
@@ -3098,9 +3082,7 @@ export default function SkillHubView({
     onSearch={searchCatalogue}
     onSelectAgent={(nextBotUID) => {
       devicesRequestRef.current += 1;
-      // Friends expose BotDefinition metadata only. Leave an owner's Runtime
-      // workspace before entering that read-only context, while preserving the
-      // workspace view when switching between Bots the user owns.
+      // Friend Bots only expose their synced abilities.
       if (isFriendBotUID(bots, nextBotUID)) setActiveSection('added');
       selectedBotUIDRef.current = nextBotUID;
       // Clear the previous Bot's route before selecting a new one. Device
