@@ -1,0 +1,34 @@
+dialog.snow-annual{border:0;padding:0;border-radius:20px;background:#132939;color:#fff5db;width:min(92vw,530px);max-height:92dvh;overflow:auto;box-shadow:0 24px 80px #071d3370}
+.snow-annual::backdrop{background:#0d2232b5;backdrop-filter:blur(7px)}
+dialog.snow-annual:has(.snow-post){inset:0;width:100%;height:100%;max-width:none;max-height:none;border-radius:0;margin:0}
+.snow-entry{background:radial-gradient(ellipse at 90% 0%,#edc48632,transparent 60%),radial-gradient(1px 1px at 20% 16%,#fff8,transparent) 0 0/69px 53px,linear-gradient(155deg,#142d40,#23435a);padding:clamp(20px,5vw,36px);font:15px/1.9 system-ui}
+.snow-entry nav{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.snow-entry button,.snow-entry select{border-radius:30px;border:1px solid #ffefd636;color:inherit;background:#142c3c;padding:10px 14px;cursor:pointer;font:14px system-ui}
+.snow-entry .snow-primary{color:#382919;background:#ffdead}
+.snow-entry button:disabled{opacity:.6;cursor:default}
+.snow-entry button:hover{border-color:#f9d9aa}
+.snow-entry small{display:block;margin-top:34px;color:#ffdb9e;letter-spacing:.16em}
+.snow-entry h2{font:clamp(24px,5vw,32px)/1.5 Georgia,serif;color:inherit;margin:8px 0}
+.snow-entry p{margin:15px 0;color:#fff9eb}
+.snow-entry .snow-status{padding:12px 16px;background:#11283c88;border-radius:13px;color:#f9deb6}
+.snow-entry .snow-meta{color:#cedeec;font-size:13px;margin-top:25px}
+.snow-list{max-height:30dvh;overflow:auto;background:#0b223980;border-radius:10px;padding:10px}
+.snow-list label{display:flex;align-items:baseline;gap:10px;overflow-wrap:anywhere;border-bottom:1px solid #ffffff14;padding:6px 0}
+.snow-list time{white-space:nowrap;font-size:12px;color:#ffdb9e}
+.snow-list input{accent-color:#ad5537}
+
+dialog.snow-annual,.snow-annual .snow-post dialog{position:fixed;inset:0;margin:auto}
+.snow-entry .snow-classic{padding:0;background:none;border:0;color:#dce9ee;font-size:13px}
+.snow-entry .snow-classic:hover{text-decoration:underline}
+.snow-entry .snow-frontispiece{display:block;margin:18px 0 0;aspect-ratio:3.45;background:url('./snow-town/winter-prints.png') no-repeat 0 12%/202% auto;border-radius:12px;box-shadow:inset 0 0 0 1px #f2d9a544}
+.snow-frontispiece+small{margin-top:16px}
+@media(max-height:710px){.snow-entry .snow-frontispiece{display:none}.snow-entry{padding:18px}}
+
+html[data-theme="tide"] button.snow-launch{position:absolute;bottom:70px;left:calc(var(--rail)/2 - 20px);width:40px;height:40px;display:grid;place-items:center;padding:0;border-radius:50%;border:1px solid #b6894b55;background:radial-gradient(circle at 38% 20%,#fffdf2,#ffedcd);box-shadow:inset 0 0 0 2px #fff9ebaa,0 2px 6px #53331914;color:#863023;transition:transform .22s,background .22s}
+html[data-theme="tide"] button.snow-launch:hover{transform:translateY(-2px);background:#ffedc0;color:#803923}
+html[data-theme="tide"] .tide-account[data-peek=true] .tide-shortcuts{z-index:3}
+
+.snow-check{font-size:14px;padding:14px 0;border-top:1px solid #fff3;overflow-wrap:anywhere}
+.snow-check summary{color:#ffdb9e;cursor:pointer}
+.snow-check article{margin-top:12px;padding:3px 18px;background:#fffae8;border-radius:12px}
+.snow-entry .snow-check article p{color:#393126;font:16px/1.9 Georgia,serif}

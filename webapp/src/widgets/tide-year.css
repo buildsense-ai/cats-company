@@ -1,0 +1,121 @@
+html[data-theme="tide"] .q-calendar .q-year-open {
+  display:inline-flex;vertical-align:middle;margin-left:10px;padding:5px 9px;gap:5px;
+  border-radius:20px;background:color-mix(in srgb,var(--cc-panel) 82%,transparent);font-size:12px;
+}
+html[data-theme="tide"] .q-calendar .q-year-open:hover {background:var(--cc-panel)}
+.q-year {--inset:clamp(16px,4vw,36px)}
+.qy-sky {
+  background:radial-gradient(ellipse at 90% 110%,#f8b38988,transparent 57%),
+    radial-gradient(1px 1px at 23% 33%,#fff9,transparent) 0 0/117px 73px,
+    radial-gradient(1.5px 1.5px at 74% 48%,#fff9,transparent) 0 0/159px 97px,
+    linear-gradient(168deg,#102337,#244665 68%,#55758e);
+  color:#fff9ed;padding:16px var(--inset) 20px;
+}
+.q-year header {display:flex;align-items:center;justify-content:space-between}
+html[data-theme="tide"] .q-year header button {gap:4px;min-width:32px;min-height:34px;font-size:13px}
+.q-year select {margin-left:auto;margin-right:12px;background:#ffffff14;color:inherit;border-radius:18px;border:1px solid #ffffff40;padding:5px 10px;font:inherit;cursor:pointer}
+.q-year option {color:#16283b;background:#fff}
+.qy-story {margin-top:22px;text-align:center}
+.qy-story>span {font-size:12px;letter-spacing:.24em;color:#ffdfa7}
+.qy-story h2 {margin:6px auto 8px;font:400 clamp(17px,3vw,25px)/1.55 Georgia,"Songti SC",serif;text-wrap:balance;color:inherit}
+.qy-story p {font-size:12px;margin:0 0 20px;color:#f4f6ff}
+.qy-story em {font:normal 1.35em Georgia,serif;color:#ffdfa7}
+.qy-chart {display:flex;position:relative;height:128px;margin:0 -8px}
+.qy-chart svg {position:absolute;inset:0;width:100%;height:100px;opacity:.65;pointer-events:none}
+html[data-theme="tide"] .qy-chart button {position:relative;flex:1;align-items:flex-end;font-size:12px;border-radius:10px}
+html[data-theme="tide"] .qy-chart button:disabled {opacity:.62}
+.qy-chart i {position:absolute;width:8px;height:8px;background:#ffefbe;border-radius:50%;transform:translateY(-50%);box-shadow:0 0 12px 2px #ffdc94aa}
+.qy-chart button:disabled i {background:#acc0cb;width:4px;height:4px;box-shadow:none}
+.qy-chart button:is([aria-pressed=true],:enabled:hover) i {outline:1px solid #ffeabd;outline-offset:6px;box-shadow:0 0 18px 6px #ffe39cb3}
+html[data-theme="tide"] .qy-chart button[aria-pressed=true] {background:#ffffff12;color:#ffefbe}
+.qy-log {padding:22px var(--inset) 12px}
+.qy-log small {color:var(--cc-text-secondary);margin-left:12px;display:inline-block}
+.qy-list {max-height:174px;overflow:auto;scrollbar-width:thin;margin-top:12px}
+html[data-theme="tide"] .qy-list button {gap:16px;width:100%;padding:12px 4px;border-top:1px solid var(--cc-border);text-align:left}
+.qy-list span {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qy-list time {font-size:12px;min-width:44px;font-variant-numeric:tabular-nums}
+.qy-list time,.qy-list button:hover span {color:var(--cc-accent)}
+.q-year footer {font-size:12px;color:var(--cc-text-secondary);padding:0 var(--inset) 20px}
+@media(prefers-reduced-motion:no-preference) {
+  .qy-chart polyline {animation:qy-line .78s ease-out}
+  .qy-log,.qy-story {animation:qy-in .32s ease-out}
+  .qy-chart i {transition:box-shadow .2s}
+  @keyframes qy-line {from {stroke-dasharray:1;stroke-dashoffset:1} to {stroke-dasharray:1;stroke-dashoffset:0}}
+  @keyframes qy-in {from {opacity:0;transform:translateY(5px)}}
+}
+@media(max-width:480px) {
+  html[data-theme="tide"] .qy-chart button {font-size:10px}
+  .qy-log small {display:block;margin:4px 0}
+}
+
+.qy-words {display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+html[data-theme="tide"] .qy-drawer .qy-words button {border:1px solid currentColor;border-radius:18px;padding:6px 12px}
+html[data-theme="tide"] .qy-words button[aria-pressed=true] {background:#254356;color:#fffaf1}
+html[data-theme="tide"] .qy-drawer .qy-memory {display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:6px}
+.qy-drawer select {display:block;max-width:100%;margin:12px 0}
+.qy-drawer .qy-mail p {display:block;line-height:1.85;white-space:pre-line}
+.qy-mail small {display:block;margin:10px 0;letter-spacing:.05em}
+html[data-theme="tide"] .q-calendar:has(.qy-winter) {width:min(1120px,96vw);max-width:none;max-height:94dvh;overflow:hidden}
+.qy-winter {height:min(780px,93dvh);position:relative;isolation:isolate;background:linear-gradient(#09223e,#477c95);color:#fff9ec;overflow:hidden}
+.qy-snow {width:100%;height:100%;position:absolute;inset:0;touch-action:none;cursor:grab;z-index:-1}
+.qy-snow:active {cursor:grabbing}
+.qy-top {padding:12px 20px}
+.qy-title {position:absolute;top:8.5%;width:100%;pointer-events:none;text-align:center;text-shadow:0 2px 18px #12304c}
+.qy-title small {font-size:clamp(10px,1.55dvh,14px);color:#ffdf9f;letter-spacing:.3em}
+.qy-title h2 {margin:6px auto;font:500 clamp(22px,min(5.3dvh,8vw),46px)/1.3 "Songti SC",SimSun,serif;letter-spacing:.09em;color:inherit;max-width:90%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.qy-dock {position:absolute;bottom:3.4%;left:50%;transform:translateX(-50%);display:flex;width:min(94%,474px);border-radius:26px;padding:6px;background:#0b253edd;box-shadow:0 6px 26px #05142644;backdrop-filter:blur(14px);border:1px solid #d9f7ff40}
+.qy-dock>div {position:absolute;bottom:calc(100% + 8px);width:100%;text-align:center;font-size:12px;text-shadow:0 1px 5px #10233d,0 1px 3px #10233d;pointer-events:none}
+html[data-theme="tide"] .qy-dock button {flex:1;flex-direction:column;font-size:12px;gap:4px;height:clamp(44px,7.4dvh,60px);border-radius:19px;transition:background .2s}
+html[data-theme="tide"] .qy-dock button:hover {background:#ffffff17}
+.qy-dock button[data-lit] svg {color:#ffcf79;filter:drop-shadow(0 0 7px #ffb047)}
+.qy-shade {position:absolute;inset:0;background:#03112850;display:flex;justify-content:flex-end;padding:14px}
+.qy-drawer {--cc-text-secondary:#425968;--cc-border:#24345522;--cc-accent:#235d5d;--inset:12px;align-self:center;width:min(100%,445px);max-height:100%;overflow:auto;scrollbar-width:thin;box-sizing:border-box;background:#fcf9ef;color:#193b46;border-radius:24px;padding:0 24px 20px;box-shadow:0 14px 60px #07111d50;overflow-wrap:anywhere}
+.qy-drawer header {position:sticky;top:0;z-index:2;padding:12px 0;background:#fcf9ef;color:#885136;letter-spacing:.12em}
+.qy-drawer h2,.qy-drawer h3 {font:500 24px/1.5 "Songti SC",SimSun,serif;color:inherit;margin:8px 0}
+.qy-drawer h3 {font-size:19px}
+.qy-drawer p {line-height:1.9;margin:10px 0}
+.qy-drawer article,.qy-drawer footer {padding:16px 0 0;border-top:1px solid #24465427;margin-top:16px}
+html[data-theme="tide"] .qy-drawer button {min-height:32px;color:#216563}
+.qy-drawer .qy-story {background:linear-gradient(165deg,#152a40,#335975);color:#fffbef;margin:0 -12px;padding:16px;border-radius:16px}
+.qy-drawer .qy-story h2 {font-size:18px}
+html[data-theme="tide"] .qy-drawer .qy-chart button {color:#fffbef;font-size:10px}
+.qy-drawer select {background:#e3ebe4;border-color:#dde4db}
+.qy-hours div {display:grid;grid-template-columns:34px 1fr 32px;align-items:center;gap:8px}
+.qy-hours i {height:5px;border-radius:8px;background:#c78554}
+@media (max-height:620px) {
+ .qy-title {top:9%}
+ .qy-title small,.qy-dock>div {display:none}
+ .qy-dock {bottom:1%}
+ .qy-top {padding:2px 10px}
+}
+@media(prefers-reduced-motion:no-preference) {
+ .qy-drawer {animation:qy-in .32s ease-out}
+}
+html[data-theme="tide"] .qy-drawer .qy-save {width:100%;background:#165749;color:#fff6d7;border-radius:16px;padding:9px}
+.qy-drawer .qy-list {padding:0}
+.qy-drawer .qy-words button[aria-pressed=true] {color:#fff}
+html[data-theme="tide"] .qy-drawer .qy-words button[aria-pressed=true] {color:#fff}
+.qy-beacon,.qy-hint {position:absolute;pointer-events:none;translate:-50% -50%}
+.qy-beacon {width:32px;height:32px;border:2px solid #fff4be;border-radius:50%;box-shadow:0 0 12px #ffcf60,inset 0 0 12px #ffe093}
+.qy-hint {translate:-50% calc(-100% - 22px);padding:7px 12px;border:1px solid #ffdfa255;border-radius:20px;white-space:nowrap;background:#11273cf5;box-shadow:0 4px 16px #0b1d3855;font-size:13px;color:#fff4d3}
+.qy-top .qy-music {margin-left:auto;margin-right:14px}
+.qy-top select {margin-left:0}
+html[data-theme="tide"] .qy-winter .qy-free {position:absolute;left:22px;top:52px;font-size:12px;color:#d2e8f4;background:#142f4a77;border-radius:15px;padding:5px 10px}
+html[data-theme="tide"] .qy-dock button[data-next] {background:#ffdb9e24;color:#ffe3a2;box-shadow:inset 0 0 0 1px #ffdf9866}
+html[data-theme="tide"] .qy-dock button:disabled {opacity:.44}
+html[data-theme="tide"] .qy-drawer button.qy-next {width:100%;margin-top:18px;padding:10px 12px;border-radius:18px;color:#fff7dd;background:#205354;font-size:13px}
+@media(prefers-reduced-motion:no-preference) {
+ .qy-beacon {animation:qy-pulse 1.7s ease-in-out infinite}
+ @keyframes qy-pulse {50% {scale:1.3;box-shadow:0 0 22px #ffcc74,inset 0 0 12px #ffe093}}
+}
+@media(max-width:680px),(max-height:620px) {
+ html[data-theme="tide"] .qy-winter .qy-free {top:auto;bottom:1px;left:50%;translate:-50% 0;font-size:11px;padding:3px 9px}
+ .qy-dock {bottom:29px}
+ .qy-top {padding:6px 10px}
+ .qy-top .qy-music {margin-right:6px}
+ .qy-dock>div {font-size:11px;background:#12304bba;border-radius:18px;padding:3px 0}
+}
+@media(max-height:620px) {
+ .qy-dock {bottom:1%;width:70%;max-width:420px}
+ html[data-theme="tide"] .qy-winter .qy-free {left:4px;bottom:5px;translate:none}
+}

@@ -35,6 +35,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 	statements := []string{
 		createUpdatedAtFunction,
 		createUsersTable,
+		createAnnualReports,
 		createPushSubscriptionsTable,
 		createFriendsTable,
 		createTopicsTable,

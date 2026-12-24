@@ -1,0 +1,19 @@
+.snow-letter-load{box-sizing:border-box;padding:clamp(34px,7vw,64px) clamp(22px,6vw,52px);text-align:center;background:radial-gradient(ellipse at top,#34566a,transparent 75%),#102739;color:#fff7e6;font:15px/1.7 "PingFang SC","Microsoft YaHei",sans-serif}
+.snow-letter-load h2{font-size:24px;font-weight:550;color:inherit;letter-spacing:.06em;margin:14px 0}
+.snow-letter-load small,.snow-letter-load p{color:#d9e8ee;display:block;font-size:14px;line-height:1.75;margin:9px 0}
+.snow-letter-load .letter-pen{margin:32px auto 15px;width:62px;height:72px;border-radius:6px;background:repeating-linear-gradient(#fff4d9 0 11px,#e4d3b3 11px 12px);transform:rotate(-7deg);box-shadow:0 10px 20px #07141e66}
+.letter-pen svg{width:46px;height:46px;stroke-width:1.35;color:#183f42;fill:#eec48c;transform:translate(19px,6px)}
+.letter-bar{max-width:252px;height:4px;border-radius:8px;overflow:hidden;background:#ffffff26;margin:24px auto 16px}
+.letter-bar i{display:block;width:38%;height:100%;border-radius:8px;background:#ffd79e}
+.letter-bar[data-ready=true] i{width:100%}
+@media(prefers-reduced-motion:no-preference){
+.letter-bar[data-ready=false] i{animation:inkTravel 1.8s ease-in-out infinite alternate}
+.letter-pen svg:first-child.lucide-feather{animation:writingNib 2.4s ease-in-out infinite}
+@keyframes inkTravel{to{transform:translateX(163%)}}
+@keyframes writingNib{0%,100%{transform:translate(4px,-4px) rotate(-9deg)}35%{transform:translate(29px,1px) rotate(5deg)}48%{transform:translate(4px,10px) rotate(-8deg)}84%{transform:translate(29px,15px)}}}
+dialog.snow-annual .snow-letter-error{background:#fff9ed;color:#253e42;overflow-wrap:anywhere}
+.snow-letter-error svg{color:#993e32}
+.snow-letter-error p,.snow-letter-error small{color:#674037;font-size:14px}
+.snow-letter-error nav{display:flex;align-items:center;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:24px}
+.snow-letter-error :is(button,select){border:1px solid #d9cbb5;border-radius:24px;padding:10px 16px;color:#284541;background:#faf4e8;font-size:15px;cursor:pointer}
+.snow-letter-error button:last-child{background:#22564e;color:#fff;border-color:#22564e}
