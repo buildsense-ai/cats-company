@@ -1,9 +1,17 @@
-import React, { useState } from 'react';
+import { reviewPilot } from './review-pilot';
+import React, { lazy, useState } from 'react';
 import '../dev/tide-lab.css';
 import Gallery from '../dev/exhibits/gallery';
 import { TideSky } from './tide-sky';
 
-export default function TideExhibition({ tide, onIdea, onApps, onSkills }) {
+const ReviewExhibition = lazy(() => import('./review-exhibition'));
+
+export default function TideExhibition({ uid, ...props }) {
+  if (reviewPilot(uid)) return <ReviewExhibition {...props}/>;
+  return <SampleExhibition {...props}/>;
+}
+
+function SampleExhibition({ tide, onIdea, onApps, onSkills }) {
   const [hall, setHall] = useState(true);
   const [query, search] = useState('');
   return <main className="tl" data-gallery="true" aria-label="造物库预览">

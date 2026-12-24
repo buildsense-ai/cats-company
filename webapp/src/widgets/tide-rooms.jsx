@@ -1,3 +1,4 @@
+import { reviewPilot, PilotSubmit } from './review-pilot';
 import React, { Suspense, useState } from 'react';
 import { ArrowUpRight, BookOpen, Box, FolderOpen, PenTool, Stamp } from 'lucide-react';
 import TideHome from './tide-home';
@@ -29,7 +30,7 @@ export default function TideRooms({profile,user,apps,skills,vault,onEdit,onLibra
         <button key={name} aria-pressed={section===name} onClick={()=>setSection(name)}>
           <Icon size={16}/>{name}</button>)}
     </div>
-    {section==='作品管理' && <p className="trm-hint">社区投稿尚未开放。这里可以管理现有应用，应用的访问权限保持不变。</p>}
+    {section==='作品管理' && (reviewPilot(user?.uid) ? <PilotSubmit uid={user.uid}/> : <p className="trm-hint">社区投稿尚未开放。这里可以管理现有应用，应用的访问权限保持不变。</p>)}
     {pane(section)}
   </main>;
 }

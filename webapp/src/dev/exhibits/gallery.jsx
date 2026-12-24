@@ -48,7 +48,7 @@ function Notes({data, update, onIdea}) {
   </div>;
 }
 
-export default function Gallery({embedded,initialCategory = "全部",hall,query,search,all,published,open,onIdea}) {
+export default function Gallery({embedded,initialCategory = "全部",hall,query,search,all,published,approved=[],open,onIdea}) {
   const [volume, setVolume] = useState(0);
   const [category, filter] = useState(initialCategory);
   const [sorted, sort] = useState(false);
@@ -73,7 +73,7 @@ export default function Gallery({embedded,initialCategory = "全部",hall,query,
   const [title,en,desc,ids] = seasons[volume];
   const cover = byIndex(ids[0]);
   const exhibiting = hall && !query.trim();
-  const items = published ? [published,...collection] : collection;
+  const items = published ? [published,...collection] : [...approved,...collection];
   const count = item => (item.calls || 0) + (data[item.id] || 0);
   const filtered = items.filter(item =>
     (category === '全部' || (category === '已收藏' ? data.saved?.includes(item.id) : item.category === category))
@@ -92,7 +92,8 @@ export default function Gallery({embedded,initialCategory = "全部",hall,query,
       <Bookmark size={17} fill={saved?'currentColor':'none'}/></button>;
   }
   function stats(item) {
-    return <small className="tc-stats"><Play size={12}/>{count(item).toLocaleString()} 次调用
+    if (item.community) return <small className="tc-stats">社区作品　·　V{item.version}</small>;
+    return <small className="tc-stats">{approved.length ? "示例 · " : null}<Play size={12}/>{count(item).toLocaleString()} 次调用
       <Heart size={13} fill={data.likes?.includes(item.id)?'currentColor':'none'}/>
       {Math.round((item.calls || 0)*.065)+Number(!!data.likes?.includes(item.id))}</small>;
   }
@@ -128,7 +129,9 @@ export default function Gallery({embedded,initialCategory = "全部",hall,query,
     {warning && <p role="status">{warning}</p>}
     <div key={exhibiting ? "hall" : category + sorted} className="tc-plates" data-hall={exhibiting}>{visible.map(item =>
       <article key={item.id}>
-        <button className="tc-piece" onClick={() => select(item)}><span><img loading="lazy" src={item.cover} alt=""/></span>
+        <button className="tc-piece" data-community={item.community||undefined} onClick={() => select(item)}><span>{item.community && !item.cover ?
+          <span className="tc-community-print" data-kind={item.category}><em>{item.title}</em></span>
+          : <img loading="lazy" src={item.cover} alt=""/>}</span>
           <b>{item.title}</b><small>{item.author}　 /　 {item.category}</small><p>{item.description}</p>{stats(item)}</button>
         {saveButton(item)}
       </article>)}</div>
