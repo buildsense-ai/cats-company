@@ -35,6 +35,7 @@ type BotDefinitionHandler struct {
 // It never participates in the canonical BotDefinition or Runtime activation.
 type BotSkillDisplayMetadata struct {
 	DisplayName          string
+	ViewerSummary        string
 	RevisionNumber       int64
 	LastChangedByUserUID int64
 	LastChangedBy        string

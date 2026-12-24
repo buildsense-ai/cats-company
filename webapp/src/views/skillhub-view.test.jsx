@@ -129,6 +129,7 @@ describe('SkillHubView', () => {
         skillId: 'private/review',
         version: 'v2',
         displayName: 'cloud-html-artifact',
+        description: '把网页发布为可分享的应用。',
         revisionNumber: 2,
         lastChangedBy: 'lin',
         lastChangedAt: '2026-08-22T02:03:04Z',
@@ -3896,6 +3897,7 @@ describe('SkillHubView', () => {
     expect(api.getBotDefinitionSkills).toHaveBeenCalledWith('42');
     expect(api.getDevices).not.toHaveBeenCalled();
     expect(container.textContent).toContain('cloud-html-artifact');
+    expect(container.querySelector('.cc-skillhub-added-item .cc-skillhub-card-copy p')?.textContent).toBe('把网页发布为可分享的应用。');
     expect(container.textContent).not.toContain('私有能力');
     expect(container.textContent).toContain('第 2 版');
     expect(container.textContent).toContain('自有能力');

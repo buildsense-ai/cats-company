@@ -25,7 +25,7 @@ func TestSkillHubPrivateMetadataUsesBotCredentialsAndReturnsOnlyRequestedNames(t
 		}
 		gotReferences = body.References
 		_, _ = w.Write([]byte(`{"skills":[` +
-			`{"skillId":"priv_owned","version":"v_1","displayName":"cloud-html-artifact","revisionNumber":3,"lastChangedByUserUid":7,"lastChangedAt":"2026-08-22T02:03:04Z","changeSource":"conversation_mutation","contentHash":"do-not-forward"},` +
+			`{"skillId":"priv_owned","version":"v_1","displayName":"cloud-html-artifact","viewerSummary":"把网页发布为可分享的应用。","description":"never expose","revisionNumber":3,"lastChangedByUserUid":7,"lastChangedAt":"2026-08-22T02:03:04Z","changeSource":"conversation_mutation","contentHash":"do-not-forward"},` +
 			`{"skillId":"priv_unrequested","version":"v_2","displayName":"ignore-me"}` +
 			`]}`))
 	}))
@@ -45,10 +45,18 @@ func TestSkillHubPrivateMetadataUsesBotCredentialsAndReturnsOnlyRequestedNames(t
 		t.Fatalf("references=%+v", gotReferences)
 	}
 	presentation := metadata[botSkillMetadataKey("priv_owned", "v_1")]
-	if len(metadata) != 1 || presentation.DisplayName != "cloud-html-artifact" ||
+	if len(metadata) != 1 || presentation.ViewerSummary != "把网页发布为可分享的应用。" || presentation.DisplayName != "cloud-html-artifact" ||
 		presentation.RevisionNumber != 3 || presentation.LastChangedByUserUID != 7 ||
 		presentation.LastChangedAt != "2026-08-22T02:03:04Z" || presentation.ChangeSource != "conversation_mutation" {
 		t.Fatalf("metadata=%+v", metadata)
+	}
+}
+
+func TestPrivateSummaryRejectsUnsafeDisplayText(t *testing.T) {
+	for _, bad := range []string{"", "太短", "请访问内部服务：https://internal.example", "导出文档到指定路径 /tmp/shared", "把网页发布为可分享的应用。\n", strings.Repeat("长", 49)} {
+		if safeSkillSummary(bad) != "" {
+			t.Fatal("nonconforming summary accepted")
+		}
 	}
 }
 
