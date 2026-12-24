@@ -10,10 +10,20 @@ try {
     localStorage.setItem('catsco:tide:welcome:v1:7010','done')
     const fetchFixture=window.fetch
     window.annualMethods=[]
+    window.letters=[]
     window.fetch=async (input,options={})=>{
       const path=new URL(input.url||input,location.href).pathname
       if(path==='/api/annual-report'){
         window.annualMethods.push(options.method||'GET')
+        if(options.method==='POST'){
+          window.letters.push(JSON.parse(options.body))
+          return Response.json({pending:true},{status:202})
+        }
+        if(window.letters.length)return Response.json({report:{pages:[['示例年报正文']]}})
+        if(window.ownModels)return Response.json({enabled:false,accountModels:[
+          {kind:'account',name:'deepseek-flash',revision:0},
+          {kind:'account',name:'MiniMax-M3',revision:0,billing:'credits'}
+        ]})
         return Response.json({enabled:false,pending:false})
       }
       const response=await fetchFixture(input,options)
@@ -33,7 +43,7 @@ try {
     await page.screenshot({path:process.env.SKY_SHOTS+'/'+name+'.jpg',quality:90})
   }
   await click('年度报告')
-  await page.getByText(/请先为当前小巴设置/).waitFor()
+  await page.getByText(/没有找到可用的写信模型/).waitFor()
   await shot('no-letter')
   await click('进入小镇')
   await page.locator('.itinerary button').first().waitFor()
@@ -61,10 +71,35 @@ try {
   await click('继续逛逛')
   await page.locator('.snow-post footer').getByText('回看四站').click()
   await recap.waitFor()
-  await recap.getByText('退出小镇').click()
-  await page.locator('.snow-launch').waitFor()
+  await page.evaluate(()=>{window.ownModels=true})
+  await click('返回写信封面')
+  const model=page.getByLabel('本次写信使用的模型')
+  const consent=page.getByRole('button',{name:'同意，请小巴写信'})
+  await model.waitFor()
+  assert.ok(await consent.isDisabled())
+  assert.equal(await model.inputValue(),'')
+  await shot('letter-picker-mobile')
+  await model.selectOption({label:'MiniMax-M3'})
+  await page.getByText(/使用你账号的点数/).waitFor()
+  await model.selectOption({label:'deepseek-flash'})
+  assert.ok(await consent.isEnabled())
+  await page.setViewportSize({width:1343,height:889})
+  await shot('letter-picker')
   const methods=await page.evaluate(()=>window.annualMethods)
   assert.ok(methods.length&&methods.every(m=>m==='GET'))
+  await consent.click()
+  await page.getByText('小巴正在写信').waitFor()
+  await click('先关闭，稍后再来')
+  await click('年度报告')
+  await page.getByText('小巴的信到了').waitFor()
+  await click('进入小镇')
+  await page.locator('.snow-post footer').getByText('回邮局取信').click()
+  await click('拆开信封')
+  await page.getByText('示例年报正文').waitFor()
+  const letters=await page.evaluate(()=>window.letters)
+  assert.equal(letters.length,1)
+  assert.equal(letters[0].confirmed,true)
+  assert.deepEqual(letters[0].model,{kind:'account',name:'deepseek-flash',revision:0})
   assert.deepEqual(errors,[])
-  console.log('Annual recap without a model passed')
+  console.log('Annual recap, account selection and letter retrieval passed')
 }finally{await lab.close()}

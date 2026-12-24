@@ -21,6 +21,7 @@ type annualModelInfo struct {
 	Kind     string `json:"kind"`
 	Revision int64  `json:"revision"`
 	Host     string `json:"host,omitempty"`
+	Billing  string `json:"billing,omitempty"`
 }
 type annualWriter struct {
 	info  annualModelInfo
@@ -39,7 +40,9 @@ var annualRelayClient = &http.Client{Timeout: annualJobTimeout, CheckRedirect: f
 // no proxy, no redirects. A custom key can only go to its own configured host.
 var annualCustomClient = newPushHTTPClientWithNetwork(net.DefaultResolver.LookupIPAddr, (&net.Dialer{Timeout: 10 * time.Second}).DialContext, annualJobTimeout)
 
-func (h *BotModelConfigHandler) annualWriter(ctx context.Context, owner, bot int64) (*annualWriter, error) {
+type annualActiveModel func(bot, owner int64) (DeviceModelStatus, bool)
+
+func (h *BotModelConfigHandler) annualWriter(ctx context.Context, owner, bot int64, active annualActiveModel) (*annualWriter, error) {
 	if h == nil || h.owners == nil || h.models == nil || owner <= 0 || bot <= 0 {
 		return nil, nil
 	}
@@ -48,10 +51,10 @@ func (h *BotModelConfigHandler) annualWriter(ctx context.Context, owner, bot int
 		return nil, nil
 	}
 	cfg, err := h.models.GetBotModelConfig(bot)
-	if err != nil || cfg == nil {
+	if err != nil {
 		return nil, err
 	}
-	if cfg.Kind == botModelKindCustom {
+	if cfg != nil && cfg.Kind == botModelKindCustom {
 		custom, err := h.decryptCustomModel(bot, cfg.CustomCiphertext)
 		if err != nil {
 			return nil, errAnnualAccess
@@ -67,11 +70,55 @@ func (h *BotModelConfigHandler) annualWriter(ctx context.Context, owner, bot int
 			},
 		}, nil
 	}
-	if !botModelConfigIsConfigured(cfg) || (cfg.Kind != "" && cfg.Kind != botModelKindCatalog) || h.relayAdmin == nil {
-		return nil, nil
+	if botModelConfigIsConfigured(cfg) && (cfg.Kind == "" || cfg.Kind == botModelKindCatalog) {
+		return h.annualRelayWriter(owner, catalogRuntimeDescriptorForBot(bot, cfg.ModelID), annualModelInfo{Kind: botModelKindCatalog, Revision: cfg.Revision})
 	}
-	runtime := catalogRuntimeDescriptorForBot(bot, cfg.ModelID)
-	if runtime == nil {
+	// Match the task composer for device-managed assistants. Only use an
+	// applied relay identity after checking ownership above. A local custom
+	// model cannot supply a key to this service.
+	if active != nil {
+		status, ok := active(bot, owner)
+		if ok && status.Source == "relay" {
+			runtime := catalogRuntimeDescriptorForBot(bot, status.Model)
+			if runtime != nil {
+				allowed, e := h.catalogModelAllowed(ctx, owner, runtime.CatalogModelID)
+				if e != nil {
+					return nil, e
+				}
+				if allowed {
+					return h.annualRelayWriter(owner, runtime, annualModelInfo{Kind: "device"})
+				}
+			}
+		}
+	}
+	return nil, nil
+}
+
+// A shared or unset assistant never supplies credentials. Offer the signed-in
+// user's catalog as a separate, explicitly selected, one-letter choice.
+func (h *BotModelConfigHandler) annualChoices(ctx context.Context, owner int64) ([]*annualWriter, string) {
+	if h == nil || owner <= 0 || h.relayAdmin == nil {
+		return nil, "暂时无法读取账号模型，请稍后重新查收。"
+	}
+	items, notice := h.catalogWithUsage(ctx, owner, false)
+	var choices []*annualWriter
+	for _, item := range items {
+		if !item.Available || item.Runtime == nil {
+			continue
+		}
+		w, err := h.annualRelayWriter(owner, item.Runtime, annualModelInfo{Kind: "account", Billing: item.BillingMode})
+		if err != nil {
+			return nil, "暂时无法连接账号模型，请稍后重新查收。"
+		}
+		if w != nil {
+			choices = append(choices, w)
+		}
+	}
+	return choices, notice
+}
+
+func (h *BotModelConfigHandler) annualRelayWriter(owner int64, runtime *botModelRuntimeDescriptor, info annualModelInfo) (*annualWriter, error) {
+	if h.relayAdmin == nil || runtime == nil {
 		return nil, nil
 	}
 	protocol := "anthropic"
@@ -84,8 +131,9 @@ func (h *BotModelConfigHandler) annualWriter(ctx context.Context, owner, bot int
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errAnnualAccess
 	}
+	info.Name = runtime.Model
 	return &annualWriter{
-		info: annualModelInfo{Kind: botModelKindCatalog, Name: runtime.Model, Revision: cfg.Revision},
+		info: info,
 		write: func(ctx context.Context, m []annualMoment) (annualText, error) {
 			allowed, err := h.catalogModelAllowed(ctx, owner, runtime.CatalogModelID)
 			if err != nil || !allowed {

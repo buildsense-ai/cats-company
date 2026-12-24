@@ -81,7 +81,7 @@ it('reviews dated tasks by year and month and returns to the selected day', asyn
   const click = selector => act(async () => document.querySelector(selector).click());
   try {
     await act(async () => view.render(<TaskCalendar annual scene="night" tasks={tasks} close={()=>{}} />));
-    expect(document.querySelector('.snow-cover').textContent).toContain('请先为当前小巴设置');
+    expect(document.querySelector('.snow-cover').textContent).toContain('没有找到可用的写信模型');
     await click('.annual-classic');
     const report = document.querySelector('.q-year');
     expect(report.querySelector('.qy-dock button:last-child').disabled).toBe(true);
