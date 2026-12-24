@@ -196,6 +196,7 @@ export default function SkillHubContent(props) {
     </CustomSelect>
   ) : null;
   const canRetryDefinition = definitionError && !definitionReady && selectedBotUID && props.onRefreshDefinition;
+  const showSelection = inCatalogue && selection && !props.isReadOnly;
   const scrollProps = { ref: pageRef, onScroll: rememberScroll };
   return (
     <main {...(!embedded && scrollProps)} className='cc-skillhub-page' aria-label={embedded ? 'SkillHub' : undefined}
@@ -254,6 +255,7 @@ export default function SkillHubContent(props) {
           sortOrder={sortOrders[visibleSection]}
           onSortChange={value => changeSort(visibleSection, value)}
         />
+        {!showSelection && props.installs && !props.isReadOnly && <SkillInstallBar key={selectedBotUID} {...props} />}
         <div className='cc-skillhub-results' {...(embedded && scrollProps)}>
           {props.botsError && <div className="cc-skillhub-alert error" role="alert">
             <span>{props.botsError}</span>
@@ -285,7 +287,7 @@ export default function SkillHubContent(props) {
             </>
           )}
         </div>
-        {inCatalogue && selection && !props.isReadOnly ? (
+        {showSelection && (
           <aside className="cc-skill-install-bar cc-skill-selection">
             <div className="cc-skill-bar-row">
               <span>已选 {selection.size} 项</span>
@@ -294,7 +296,7 @@ export default function SkillHubContent(props) {
                 onClick={submitSelected}>添加至 {props.selectedAgentName}</button>
             </div>
           </aside>
-        ) : props.installs && !props.isReadOnly && <SkillInstallBar key={selectedBotUID} {...props} />}
+        )}
       </div>
     </main>
   );
