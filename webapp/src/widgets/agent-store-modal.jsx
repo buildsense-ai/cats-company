@@ -530,6 +530,67 @@ const botVisibilityDescription = (visibility) => (
 
 const DailyNotesPanel = lazy(() => import('./daily-notes/daily-notes-panel'));
 
+function SkillSummarySetting({ botId }) {
+  const [setting, setSetting] = useState(null);
+  const [status, setStatus] = useState('loading');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setStatus('loading');
+    api.getSkillSummarySetting(botId).then((data) => {
+      if (!active) return;
+      setSetting(data);
+      setStatus('ready');
+    }).catch(() => { if (active) setStatus('error'); });
+    return () => { active = false; };
+  }, [botId, attempt]);
+
+  const save = async (enabled) => {
+    if (!setting || status === 'saving') return;
+    setStatus('saving');
+    try {
+      setSetting(await api.setSkillSummarySetting(botId, enabled, setting.revision));
+      setStatus('saved');
+    } catch {
+      setStatus('error');
+    }
+  };
+  const ready = status === 'ready' || status === 'saved';
+  return (
+    <section className="cc-agent-artifact-controls cc-agent-summary-setting">
+      <div className="cc-agent-artifact-policy-copy" id="cc-summary-details">
+        <strong>自动完善能力介绍</strong>
+        <span>由平台模型根据当前和今后启用的自有 Skill 简介生成中文介绍，展示给能查看能力清单的人。不扣 Agent 额度，不改原文件。</span>
+        <span aria-live="polite">
+          {status === 'loading' && '正在读取设置…'}
+          {status === 'saving' && '正在保存…'}
+          {status === 'error' && '暂时无法确认设置，请重新加载。'}
+          {ready && setting?.legacy && '已有单独授权。开启将替换原授权，之后关闭不会恢复。'}
+          {ready && !setting?.legacy && (setting?.enabled
+            ? '已开启，介绍将陆续显示。关闭会停止生成并移除这些介绍。'
+            : '已关闭。更改立即生效。')}
+        </span>
+      </div>
+      {status === 'error' ? (
+        <button type="button" className="oc-btn oc-btn-default" onClick={() => setAttempt(n => n + 1)}>重新加载</button>
+      ) : (
+        <>
+          {setting?.legacy && (
+            <button type="button" className="oc-btn oc-btn-default" disabled={!ready}
+              onClick={() => save(false)}>撤销原授权</button>
+          )}
+          <button type="button" role="switch" className="cc-agent-artifact-switch"
+            aria-label="自动完善能力介绍" aria-describedby="cc-summary-details"
+            aria-checked={Boolean(setting?.enabled)} disabled={!ready}
+            onClick={() => save(!setting.enabled)}>
+            <span aria-hidden="true" />
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+
 function AgentManageSection({ id, title, summary, icon: Icon, open, onToggle, variant = '', bodyClassName = '', children }) {
   const headingId = `${id}-heading`;
   const contentId = `${id}-content`;
@@ -2728,6 +2789,9 @@ export default function AgentStoreModal({
                   前往 SkillHub 管理
                 </button>
               </section>
+              {isOwnedBot(editingBot) && (
+                <SkillSummarySetting key={editingBot.id || editingBot.uid} botId={editingBot.id || editingBot.uid} />
+              )}
               </AgentManageSection>
 
               <AgentManageSection

@@ -976,6 +976,10 @@ export const api = {
   getBotModelConfig: (uid, { includeUsage = false } = {}) =>
     request('GET', `/api/bots/model-config?uid=${uid}${includeUsage ? '&include_usage=1' : ''}`),
   updateBotModelConfig: (uid, modelConfig) => request('PATCH', `/api/bots/model-config?uid=${uid}`, modelConfig),
+  getSkillSummarySetting: (uid) => request('GET', `/api/bots/skill-summaries?uid=${encodeURIComponent(uid)}`),
+  setSkillSummarySetting: (uid, enabled, revision) => request(
+    'PUT', `/api/bots/skill-summaries?uid=${encodeURIComponent(uid)}`, { enabled, revision },
+  ),
   getBotDefinitionSkills: (uid) => request('GET', `/api/bots/definition/skills?uid=${encodeURIComponent(uid)}`),
   getBotDefinitionPrompt: (uid, options = {}) => request(
     'GET',
