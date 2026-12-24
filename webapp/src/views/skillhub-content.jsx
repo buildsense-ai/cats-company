@@ -51,9 +51,10 @@ function normalizeSkillSearchValue(value) {
     .replace(/\/{2,}/g, '/');
 }
 
+const sourceLabels = { hub: 'SkillHub', own: '自有能力' };
+
 function abilitySource(skill, presentations) {
-  if (skill.localOnly) return 'workspace';
-  return presentations?.get(skill.skillId)?.privateReference ? 'private' : 'hub';
+  return skill.localOnly || presentations?.get(skill.skillId)?.privateReference ? 'own' : 'hub';
 }
 
 export default function SkillHubContent(props) {
@@ -404,7 +405,7 @@ function SkillNavigation(props) {
             className="cc-skillhub-category-select" triggerClassName="cc-skill-source-trigger"
             menuClassName="cc-skillhub-sort-options" value={props.source} onValueChange={props.onSource}>
             <option value="">全部来源</option>
-            {[['hub', '来自 SkillHub'], ['private', 'Agent 私有'], ['workspace', '仅在运行环境']].map(([id, title]) =>
+            {Object.entries(sourceLabels).map(([id, title]) =>
               <option key={id} value={id}>{title}（{props.definition.skills.filter(skill => abilitySource(skill, props.addedSkillPresentationByID) === id).length}）</option>)}
           </CustomSelect>
         )}
@@ -514,7 +515,7 @@ function AddedSkills(props) {
       ) : definition.skills.length === 0 ? (
         <div className='cc-skillhub-empty cc-skillhub-empty-added'>
           <Package size={22} aria-hidden='true' /><strong>{isReadOnly ? '暂无已同步能力' : showInventory && !props.runtimeWorkspaceKnown ? '当前没有已配置的能力' : '还没有添加能力'}</strong>
-          <span>{isReadOnly ? '该 Agent 尚未把能力同步到 BotDefinition，其运行环境中独有的本地 Skill 也不会在这里显示。' : '前往能力库，为当前 Agent 选择第一项能力。'}</span>
+          <span>{isReadOnly ? '这里只展示该助手已同步的能力。' : '前往能力库，为当前 Agent 选择第一项能力。'}</span>
           {!isReadOnly && <button type='button' className='primary' onClick={() => onChangeSection('catalogue')}>浏览能力库</button>}
         </div>
       ) : (
@@ -530,7 +531,7 @@ function AddedSkills(props) {
             <EmptyState
               icon={<Search size={21} />}
               title='没有找到匹配的能力'
-              copy='试试能力名称、SkillHub ID 或运行目录名。'
+              copy={props.source || props.selectedCategory ? '试试切换到全部来源或全部分类。' : '试试能力名称、SkillHub ID 或运行目录名。'}
             />
           )}
         </div>
@@ -559,13 +560,15 @@ const AddedSkillItem = memo(function AddedSkillItem({ runtimeWorkspaceKnown, ins
   const updating = skillAction?.skillId === skill.skillId && (skillAction?.type === 'update' || skillAction?.update);
   const actionsDisabled = saving || Boolean(sharingSkill) || !definitionReady || Boolean(skillAction);
   const localVersionMismatch = !skill.localOnly && Boolean(skill.local) && !localDetails;
+  const source = abilitySource(skill, addedSkillPresentationByID);
+  const runtimeStatus = !runtimeWorkspaceKnown ? '尚未核实'
+    : skill.localOnly ? '已在运行环境中' : localDetails ? '已生效'
+    : localVersionMismatch ? '版本不一致' : '等待生效';
   const awaiting = !isReadOnly && runtimeWorkspaceKnown && !skill.localOnly && !localDetails && !installs?.busy;
   const versionLabel = formatAddedSkillVersion(skill, privateReference);
   const updatable = !isReadOnly && !skill.localOnly && isSkillHubUpdateAvailable(skill, details);
   const latestVersionLabel = updatable ? formatSkillHubVersion(details.latestVersion) : '';
   const versionTransition = latestVersionLabel && latestVersionLabel !== versionLabel;
-  const authorLabel = privateReference ? `最近变更：${skill.lastChangedBy || '修改者未记录'}` : formatSkillHubPublisher(details || skill);
-  const uploadedAt = skillUploadedTimestamp(metadata);
   const removeLabel = skill.localOnly ? '删除本地能力'
     : skill.local ? localVersionMismatch ? '从 Agent 移除并删除本地旧版本' : '从 Agent 移除并删除本地' : '从 Agent 移除';
   const triggerRef = useRef(null);
@@ -584,7 +587,7 @@ const AddedSkillItem = memo(function AddedSkillItem({ runtimeWorkspaceKnown, ins
         <SkillIllustration skill={metadata} category={categoryOf(metadata)} />
         <div className='cc-skillhub-card-copy'>
           <div className='cc-skillhub-card-title cc-skillhub-added-title'><h3 title={label}>{label}</h3></div>
-          <p>{localized.description}</p>
+          {localized.description?.trim() && <p>{localized.description}</p>}
         </div>
         <div className='cc-skillhub-card-actions cc-skillhub-added-actions'>
           {updatable && <button type='button' className='cc-skillhub-update-action'
@@ -601,19 +604,16 @@ const AddedSkillItem = memo(function AddedSkillItem({ runtimeWorkspaceKnown, ins
           </button>}
         </div>
       </div>
-      <div className='cc-skillhub-card-footer'>
-        <div className='cc-skillhub-card-source'>
-          <span className='cc-skillhub-card-publisher'>{skill.localOnly ? (skill.workspaceReference ? '仅在运行环境 · 未加入当前配置' : '尚未发布 · 当前运行工作区')
-            : privateReference ? `${authorLabel} · Bot 私有 · 仅当前 Agent 可用` : `发布人：${authorLabel}`}</span>
-          {awaiting ? <span className="cc-skill-awaiting">{skill.local ? '版本不一致' : '等待生效'}</span> :
-            <time dateTime={uploadedAt ? new Date(uploadedAt).toISOString() : undefined}>{uploadedAt ? formatCataloguePublishedTime(uploadedAt) : skill.localOnly ? '仅在运行环境' : '上传时间待确认'}</time>}
-          <span className='cc-skillhub-card-version' title={versionTransition ? `当前版本 ${versionLabel}，可更新到 ${latestVersionLabel}` : undefined}>
-            版本：{versionLabel}{versionTransition && <> <span aria-hidden='true'>→</span><span className='cc-visually-hidden'>，可更新到 </span> <strong className='cc-skillhub-update-version'>{latestVersionLabel}</strong></>}
-          </span>
-        </div>
+      <div className="cc-skillhub-card-footer cc-skill-inventory-footer">
+        <span className={`cc-skill-origin is-${source}`}>{sourceLabels[source]}</span>
+        {awaiting && <span className="cc-skill-awaiting">{runtimeStatus}</span>}
+        {versionLabel && <span className="cc-skillhub-card-version" title={versionTransition ? `当前版本 ${versionLabel}，可更新到 ${latestVersionLabel}` : undefined}>
+          {versionLabel}{versionTransition && <> <span aria-hidden="true">→</span><span className="cc-visually-hidden">，可更新到 </span> <strong className="cc-skillhub-update-version">{latestVersionLabel}</strong></>}
+        </span>}
       </div>
       {detailsOpen && createPortal(
         <SkillDetailsDialog readOnly={isReadOnly} details={{ ...details, description: localized.description }}
+          runtimeStatus={runtimeStatus}
           historyBotUID={selectedBotUID} label={label} localDetails={localDetails} onClose={closeDetails}
           onLoadSkillHistory={onLoadSkillHistory} privateReference={privateReference} skill={skill} />,
         document.body,
@@ -622,7 +622,7 @@ const AddedSkillItem = memo(function AddedSkillItem({ runtimeWorkspaceKnown, ins
   );
 });
 
-function SkillDetailsDialog({ cataloguePreview = false, readOnly = false, details, historyBotUID, label, localDetails, onClose, onLoadSkillHistory, privateReference, skill }) {
+function SkillDetailsDialog({ cataloguePreview = false, readOnly = false, details, historyBotUID, label, runtimeStatus, localDetails, onClose, onLoadSkillHistory, privateReference, skill }) {
   const dialogRef = useRef(null);
   const closeButtonRef = useRef(null);
   const titleId = useId();
@@ -640,11 +640,11 @@ function SkillDetailsDialog({ cataloguePreview = false, readOnly = false, detail
   const [historyCursor, setHistoryCursor] = useState(0);
   const [historyError, setHistoryError] = useState('');
   const [historyLoading, setHistoryLoading] = useState(!localOnly);
-  const description = localOnly && !cataloguePreview
-    ? skill.workspaceReference ? '此能力在当前运行环境中，尚未加入该 Agent 的云端配置。'
-      : '该能力当前存在于此 Agent 的 XiaoBa 运行工作区，尚未发布到 SkillHub，也未写入 Agent 的云端能力配置。'
-    : details?.description || skill?.description || localDetails?.description
-      || (cataloguePreview ? '这个能力暂时没有补充说明。' : '此能力已写入当前 Agent 的配置。');
+  const description = details?.description || skill?.description || localDetails?.description
+    || (cataloguePreview ? '这个能力暂时没有补充说明。' : '');
+  const version = formatAddedSkillVersion(skill, privateReference);
+  const publisher = !localOnly && !privateReference && formatSkillHubPublisher(details, formatSkillHubPublisher(skill, ''));
+  const publishedAt = !localOnly && !privateReference && skillUploadedTimestamp({ ...skill, ...details });
 
   useDialogBehavior(dialogRef, { onClose: requestClose, initialFocusRef: closeButtonRef });
 
@@ -697,27 +697,39 @@ function SkillDetailsDialog({ cataloguePreview = false, readOnly = false, detail
         role='dialog'
         aria-modal='true'
         aria-labelledby={titleId}
-        aria-describedby={descriptionId}
+        aria-describedby={description ? descriptionId : undefined}
       >
         <header className='cc-skillhub-detail-header'>
           <span className='cc-skillhub-detail-icon' aria-hidden='true'><Package size={19} /></span>
           <div>
-            <span>{localOnly ? '本地能力' : privateReference ? 'Agent 私有能力' : 'SkillHub 能力'}</span>
+            <span>{localOnly ? (cataloguePreview ? '本地能力' : '自有能力') : privateReference ? '自有能力' : 'SkillHub 能力'}</span>
             <h2 id={titleId}>{label}</h2>
           </div>
           <button ref={closeButtonRef} type='button' className='icon-button' aria-label='关闭能力详情' disabled={editorState.busy} onClick={requestClose}>
             <X size={17} aria-hidden='true' />
           </button>
         </header>
-        <p id={descriptionId} className='cc-skillhub-detail-description'>{description}</p>
+        {description && <p id={descriptionId} className='cc-skillhub-detail-description'>{description}</p>}
         {!localOnly && !privateReference && skill?.skillId && skill?.version && <MarketplaceIntroduction
           key={`${skill.skillId}:${skill.version}:${readOnly}`}
           target={{ skillId: skill.skillId, version: skill.version }} readOnly={readOnly} onEditorState={setEditorState}
         />}
         <dl className='cc-skillhub-detail-meta'>
           <div><dt>{localOnly ? '本地能力名' : privateReference ? '能力引用' : 'SkillHub ID'}</dt><dd><code translate='no'>{localOnly ? skill.localName || label : skill.skillId}</code></dd></div>
-          <div><dt>{localOnly ? '发布状态' : cataloguePreview ? '最新版本' : '当前版本'}</dt><dd>{localOnly ? (skill.workspaceReference ? '未核实' : '尚未发布') : formatAddedSkillVersion(skill, privateReference)}</dd></div>
-          <div><dt>{localOnly ? '存放范围' : privateReference ? '可见范围' : '发布者'}</dt><dd>{localOnly ? '当前运行工作区' : privateReference ? '仅当前 Agent' : formatSkillHubPublisher(details || skill, 'SkillHub')}</dd></div>
+          {cataloguePreview && localOnly && <div><dt>发布状态</dt><dd>尚未发布</dd></div>}
+          {!localOnly && (version || cataloguePreview) && <div><dt>{cataloguePreview ? '最新版本' : '当前版本'}</dt><dd>{version || '版本待确认'}</dd></div>}
+          {localOnly ? <div><dt>存放范围</dt><dd>当前运行工作区</dd></div>
+            : privateReference ? <div><dt>可见范围</dt><dd>仅当前 Agent</dd></div>
+            : (publisher || cataloguePreview) && <div><dt>发布者</dt><dd>{publisher || 'SkillHub'}</dd></div>}
+          {!cataloguePreview && <>
+            {publishedAt > 0 && <div><dt>发布时间</dt><dd>{formatCataloguePublishedTime(publishedAt)}</dd></div>}
+            {skill.lastChangedBy && <div><dt>最近变更</dt><dd>{skill.lastChangedBy}</dd></div>}
+            {skill.lastChangedAt && <div><dt>变更时间</dt><dd>{formatHistoryTime(skill.lastChangedAt)}</dd></div>}
+            {!readOnly && <>
+              <div><dt>云端配置</dt><dd>{localOnly ? '未关联当前助手的配置' : '已加入当前助手的配置'}</dd></div>
+              <div><dt>运行状态</dt><dd>{runtimeStatus}</dd></div>
+            </>}
+          </>}
         </dl>
         {!localOnly && !privateReference && skill?.skillId && <SkillVisibilityControl
           skillId={skill.skillId}
@@ -728,13 +740,11 @@ function SkillDetailsDialog({ cataloguePreview = false, readOnly = false, detail
           <div className='cc-skillhub-history-heading'>
             <div>
               <h3 id={`${titleId}-history`}>版本历史</h3>
-              <p>{localOnly ? '本地能力发布后才会生成云端版本历史。' : '版本历史仅供查看，暂不支持回退或切换版本。'}</p>
+              <p>{localOnly ? '当前没有关联的云端版本。' : '版本历史仅供查看，暂不支持回退或切换版本。'}</p>
             </div>
             {!localOnly && historyError && <button type='button' onClick={() => loadHistory()}>重试</button>}
           </div>
-          {localOnly ? (
-            <p className='cc-skillhub-history-empty'>尚无云端版本记录。</p>
-          ) : historyLoading && history.length === 0 ? (
+          {localOnly ? null : historyLoading && history.length === 0 ? (
             <p className='cc-skillhub-history-empty' role='status'><RefreshCw className='is-spinning' size={13} aria-hidden='true' /> 正在读取版本历史…</p>
           ) : historyError && history.length === 0 ? (
             <p className='cc-skillhub-history-error' role='alert'>{historyError}</p>
@@ -1271,10 +1281,8 @@ function formatAddedSkillVersion(skill, privateReference) {
   if (privateReference && Number.isSafeInteger(skill?.revisionNumber) && skill.revisionNumber > 0) {
     return `第 ${skill.revisionNumber} 版`;
   }
-  if (privateReference) return '私有版本待确认';
-  const version = String(skill?.version || '').trim();
-  if (!version) return '版本待确认';
-  return version.startsWith('v') ? version : `v${version}`;
+  if (privateReference || skill?.localOnly) return '';
+  return formatSkillHubVersion(skill?.version);
 }
 
 function CustomSkills(props) {

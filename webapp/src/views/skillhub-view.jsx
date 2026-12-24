@@ -366,14 +366,27 @@ function isFriendBotUID(bots, uid) {
   return Boolean(bot && isFriendBot(bot));
 }
 
+// A matching name can justify one more read, never a merge or a deletion.
+function hasUnlinkedNames(skills) {
+  const names = new Set(skills.filter(skill => skill.localOnly && !skill.workspaceReference)
+    .map(skill => skill.localName?.trim()).filter(Boolean));
+  return names.size > 0 && skills.some(skill => skill.formal && !skill.local
+    && names.has((skill.displayName || skill.localName || '').trim()));
+}
+
 export function buildCurrentAgentSkills(formalSkills = [], localSkills = []) {
   const formal = Array.isArray(formalSkills) ? formalSkills : [];
-  const localByReference = new Map((Array.isArray(localSkills) ? localSkills : []).map((local) => [
-    String(local?.skillHub?.reference?.skillId || '').trim(), local,
-  ]).filter(([skillId]) => skillId));
+  const localByReference = new Map();
+  for (const local of Array.isArray(localSkills) ? localSkills : []) {
+    const id = String(local?.skillHub?.reference?.skillId || '').trim();
+    if (!id) continue;
+    if (!localByReference.has(id)) localByReference.set(id, []);
+    localByReference.get(id).push(local);
+  }
   const formalIDs = new Set(formal.map((skill) => String(skill?.skillId || '').trim()).filter(Boolean));
   const result = formal.map((skill) => {
-    const localDetails = localByReference.get(String(skill?.skillId || '').trim()) || null;
+    const candidates = localByReference.get(String(skill?.skillId || '').trim()) || [];
+    const localDetails = candidates.find(local => hasExactLocalSkillReference(skill, local)) || candidates[0] || null;
     return { ...skill, formal: true, local: Boolean(localDetails), localDetails };
   });
   for (const local of (Array.isArray(localSkills) ? localSkills : [])) {
@@ -802,7 +815,8 @@ export function resolveAddedSkillPresentation(skill, catalogueByID, localSkillsB
     hasCompleteReference: hasCompleteSkillHubReference(skill),
     privateReference,
     label: details?.displayName || skill?.displayName || skill?.localName || localDetails?.name || (privateReference ? '私有能力' : skillId),
-    description: details?.description || skill?.description || localDetails?.description || '此能力已写入当前 Agent 的配置。',
+    description: [details?.presentationSummary?.summary, details?.description, skill?.description, localDetails?.description]
+      .find(value => typeof value === 'string' && value.trim())?.trim() || '',
   };
 }
 
@@ -1258,6 +1272,7 @@ export default function SkillHubView({
   const libraryRequestRef = useRef(0);
   const catalogueRequestRef = useRef(0);
   const localRequestRef = useRef(0);
+  const recheckedInventory = useRef('');
   const saveRequestRef = useRef(0);
   const publicationObservationRef = useRef(0);
   const publicationRepairRef = useRef(null);
@@ -1377,17 +1392,6 @@ export default function SkillHubView({
     return [...merged.values()];
   }, [definition.skills, localSkills, selectedAgentIsFriend]);
 
-  const localSkillsByReference = useMemo(() => {
-    const result = new Map();
-    for (const skill of localSkills) {
-      const skillId = String(skill?.skillHub?.reference?.skillId || '').trim();
-      if (!skillId) continue;
-      const candidates = result.get(skillId) || [];
-      candidates.push(skill);
-      result.set(skillId, candidates);
-    }
-    return result;
-  }, [localSkills]);
   const runtimeWorkspaceKnown = !selectedAgentIsFriend
     && Boolean(localWorkspaceRevision)
     && !localWorkspaceIncomplete
@@ -1423,21 +1427,6 @@ export default function SkillHubView({
     onRegisterSkillHubCatalogue?.(publicCatalogue);
   }, [librarySkills, onRegisterSkillHubCatalogue]);
 
-  const addedSkillPresentationByID = useMemo(() => new Map(
-    buildCurrentAgentSkills(
-      selectedAgentIsFriend ? viewerSkills : definition.skills,
-      selectedAgentIsFriend ? [] : localSkills,
-    ).map((skill) => [
-      skill.skillId,
-      resolveAddedSkillPresentation(
-        skill,
-        catalogueByID,
-        localSkillsByReference,
-        skillHubUpdateSummary?.detailsBySkillID,
-      ),
-    ]),
-  ), [catalogueByID, definition.skills, localSkills, localSkillsByReference, selectedAgentIsFriend, skillHubUpdateSummary?.detailsBySkillID, viewerSkills]);
-
   const displaySkills = useMemo(() => {
     const addedTimes = readSkillAdditionTimes(user?.uid, selectedBotUID);
     return buildCurrentAgentSkills(
@@ -1445,6 +1434,52 @@ export default function SkillHubView({
       selectedAgentIsFriend ? [] : localSkills,
     ).map(skill => ({ ...skill, addedAt: skill.addedAt || skill.added_at || skill.installedAt || skill.installed_at || addedTimes[skill.skillId] }));
   }, [definition.skills, localSkills, selectedAgentIsFriend, selectedBotUID, user?.uid, viewerSkills]);
+
+  const addedSkillPresentationByID = useMemo(() => {
+    const references = new Map(displaySkills.map(skill => [skill.skillId, skill.localDetails]));
+    return new Map(displaySkills.map(skill => [
+      skill.skillId, resolveAddedSkillPresentation(skill, catalogueByID, references, skillHubUpdateSummary?.detailsBySkillID),
+    ]));
+  }, [catalogueByID, displaySkills, skillHubUpdateSummary?.detailsBySkillID]);
+
+  // A sync can finish between the initial definition and workspace reads.
+  // Never apply, switch devices or drop the first inventory on a failed retry.
+  useEffect(() => {
+    if (activeSection !== 'added' || !definitionReady || !runtimeWorkspaceKnown || !selectedDeviceID
+      || saving || syncingWorkspace || sharingSkill || skillAction || installs.busy || !hasUnlinkedNames(displaySkills)) return;
+    const key = JSON.stringify([user?.uid, selectedBotUID, selectedDeviceID, definition.revision]);
+    if (recheckedInventory.current === key) return;
+    const requestID = localRequestRef.current;
+    const definitionRequest = definitionRequestRef.current;
+    const token = getToken();
+    const revision = getAuthRevision();
+    let cancelled = false;
+    const current = () => !cancelled && requestID === localRequestRef.current
+      && definitionRequest === definitionRequestRef.current && selectedBotUIDRef.current === selectedBotUID
+      && selectedDeviceIDRef.current === selectedDeviceID && isCurrentAuthSession(token, revision);
+    const timer = setTimeout(async () => {
+      if (!current()) return;
+      recheckedInventory.current = key;
+      const toolName = SKILLHUB_DEVICE_TOOLS.workspace;
+      try {
+        const workspace = await collectSkillHubWorkspacePages({
+          isCurrent: current,
+          readPage: async payload => assertSkillHubDeviceResult(await requestSkillHubDeviceTool({
+            deviceId: selectedDeviceID, ownerUserId: user.uid, toolName,
+            payload: { bot_uid: selectedBotUID, ...payload }, timeoutMs: 20_000,
+          }), { toolName, botUID: selectedBotUID }),
+        });
+        if (!current() || !workspace?.workspace_revision || workspace.legacyTruncated
+          || String(workspace.bot_uid) !== selectedBotUID) return;
+        setLocalSkills(normalizeLocalSkills(workspace));
+        setLocalWorkspaceRevision(workspace.workspace_revision);
+      } catch {
+        // The original records remain separately manageable without proof of identity.
+      }
+    }, 800);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [activeSection, definitionReady, definition.revision, runtimeWorkspaceKnown, selectedDeviceID, selectedBotUID,
+    user?.uid, displaySkills, saving, syncingWorkspace, sharingSkill, skillAction, installs.busy]);
 
   useEffect(() => {
     if (!definitionReady || !runtimeWorkspaceKnown || installs.busy) return;

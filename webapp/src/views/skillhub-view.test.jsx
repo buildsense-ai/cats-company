@@ -2475,8 +2475,9 @@ describe('SkillHubView', () => {
     expect(container.querySelector('[aria-label="已配置能力"]')).toBeTruthy();
     expect(container.querySelector('.cc-skillhub-ability-group-heading')).toBeNull();
     expect(localItem.querySelector('.cc-skillhub-availability')).toBeNull();
-    expect(localItem.textContent).toContain('尚未发布 · 当前运行工作区');
-    expect(localItem.textContent).not.toContain('版本未确认');
+    expect(localItem.textContent).toContain('自有能力');
+    expect(localItem.querySelector('.cc-skillhub-card-version')).toBeNull();
+    expect(localItem.textContent).not.toMatch(/待确认|当前运行工作区/);
 
     const addedSearch = container.querySelector('#cc-skillhub-added-search-input');
     expect(addedSearch).toBeTruthy();
@@ -2497,14 +2498,61 @@ describe('SkillHubView', () => {
     expect(dialog).toBeTruthy();
     expect(dialog.textContent).toContain('本地能力');
     expect(dialog.textContent).toContain('本地能力名web-search');
-    expect(dialog.textContent).toContain('发布状态尚未发布');
+    expect(dialog.textContent).toContain('云端配置未关联当前助手的配置');
+    expect(dialog.textContent).toContain('运行状态尚未核实');
     expect(dialog.textContent).toContain('存放范围当前运行工作区');
-    expect(dialog.textContent).toContain('尚未发布到 SkillHub');
+    expect(dialog.textContent).toContain('Search the web');
     expect(dialog.textContent).not.toContain('local:draft-1');
     expect(dialog.textContent).not.toContain('版本待确认');
     expect(dialog.textContent).not.toContain('发布者SkillHub');
     expect(api.getAgentSkillVersions).not.toHaveBeenCalled();
     expect(api.getSkillHubVersions).not.toHaveBeenCalled();
+  });
+
+  it.each(['linked', 'different', 'unlinked', 'offline'])('rechecks same names once without guessing identity: %s', async result => {
+    const name = 'skillhub-format-check';
+    const skill = { skillId: 'priv_sample', version: 'private-1', contentHash: 'c'.repeat(64),
+      displayName: name, revisionNumber: 1, lastChangedBy: 'Bot 自动同步' };
+    api.getBotDefinitionSkills.mockResolvedValue({ botId: '42', revision: 3, skills: [skill] });
+    api.getDevices.mockResolvedValue({ devices: [{
+      deviceId: 'server', runtimeRole: 'server', botUid: '42', active: true, routeConnected: true, routable: true,
+      capabilities: ['skillhub.localWorkspace.get', 'skillhub.localWorkspace.pagination.v1',
+        'skillhub.localSkill.share', 'skillhub.localSkill.finalize', 'skillhub.localSkill.delete'],
+    }] });
+    const page = reference => ({
+      schema: 'xiaoba.skillhub.local_workspace.v1', bot_uid: '42', active_bot_uid: '42',
+      workspace_revision: (reference ? 'b' : 'a').repeat(64), total_skills: 1,
+      page_offset: 0, next_offset: null, truncated: false,
+      skills: [{ local_skill_id: 'stable-id', name, description: '检查名称格式', skill_hub: { reference } }],
+    });
+    requestSkillHubDeviceTool.mockResolvedValueOnce(page());
+    if (result === 'offline') requestSkillHubDeviceTool.mockRejectedValueOnce(new Error('offline'));
+    else requestSkillHubDeviceTool.mockResolvedValue(page(result === 'linked' ? skill :
+      result === 'different' ? { ...skill, skillId: 'priv_other' } : undefined));
+    vi.useFakeTimers();
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
+    const cards = () => [...container.querySelectorAll('.cc-skillhub-added-item')];
+    expect(cards()).toHaveLength(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(requestSkillHubDeviceTool.mock.calls.map(([req]) => req.toolName)).toEqual([
+      'skillhub.localWorkspace.get', 'skillhub.localWorkspace.get',
+    ]);
+    expect(api.updateBotDefinitionSkills).not.toHaveBeenCalled();
+    expect(cards()).toHaveLength(result === 'linked' ? 1 : 2);
+    expect(container.textContent).not.toContain('Bot 自动同步');
+    if (result === 'linked') {
+      expect(cards()[0].textContent).toContain('检查名称格式');
+      expect(cards()[0].textContent).not.toContain('等待生效');
+      await act(async () => cards()[0].querySelector('.cc-skillhub-card-open').click());
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog.textContent).toContain('最近变更Bot 自动同步');
+      expect(dialog.textContent).toContain('运行状态已生效');
+    } else {
+      const configured = cards().find(card => card.textContent.includes('第 1 版'));
+      expect(configured.textContent).toContain('等待生效');
+      expect(configured.textContent).not.toContain('检查名称格式');
+    }
   });
 
   it('shows mismatches only for verified workspaces and filters workspace-only skills', async () => {
@@ -2585,11 +2633,14 @@ describe('SkillHubView', () => {
       .find((item) => item.querySelector('h3')?.textContent === label);
     expect(itemFor('applied')).toBeTruthy();
     expect(itemFor('tools/pending')).toBeTruthy();
-    expect(itemFor('workspace-only')?.textContent).toContain('尚未发布 · 当前运行工作区');
+    expect(itemFor('workspace-only')?.textContent).toContain('自有能力');
+    expect(itemFor('applied').querySelector('.cc-skill-origin').textContent).toBe('SkillHub');
     expect(itemFor('tools/pending').textContent).toContain('版本不一致');
     expect(itemFor('applied').textContent).not.toContain('版本不一致');
     await act(async () => container.querySelector('.cc-skill-source-trigger').click());
-    const workspaceOption = [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('仅在运行环境'));
+    const options = [...document.querySelectorAll('[role="option"]')];
+    expect(options.map(item => item.textContent)).toEqual(['全部来源', 'SkillHub（2）', '自有能力（1）']);
+    const workspaceOption = options[2];
     await act(async () => workspaceOption.click());
     expect(itemFor('workspace-only')).toBeTruthy();
     expect(itemFor('applied')).toBeUndefined();
@@ -3172,7 +3223,8 @@ describe('SkillHubView', () => {
     api.getBotBodyStatus.mockResolvedValue({ bot_uid: 42, bound: true, body_id: 'remote-body' });
     await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
     expect(container.textContent).not.toContain('运行环境暂未连接');
-    expect(container.textContent).toContain('此能力已写入当前 Agent 的配置。');
+    expect(container.textContent).not.toContain('此能力已写入当前 Agent 的配置。');
+    expect(container.querySelector('.cc-skillhub-added-item .cc-skillhub-card-copy p')).toBeNull();
     await openCatalogue();
     expect(container.textContent).not.toContain('运行环境暂未连接');
     expect(container.querySelector('.cc-skillhub-alert.error')).toBeNull();
@@ -3856,8 +3908,9 @@ describe('SkillHubView', () => {
     expect(api.getDevices).not.toHaveBeenCalled();
     expect(container.textContent).toContain('cloud-html-artifact');
     expect(container.textContent).not.toContain('私有能力');
-    expect(container.textContent).toContain('版本：第 2 版');
-    expect(container.textContent).toContain('最近变更：lin');
+    expect(container.textContent).toContain('第 2 版');
+    expect(container.textContent).toContain('自有能力');
+    expect(container.textContent).not.toMatch(/最近变更|上传时间待确认|仅当前 Agent/);
     expect(container.textContent).not.toContain('v2');
     expect(container.querySelector('.cc-skillhub-readonly-badge')).toBeNull();
     expect(container.querySelector('.cc-skillhub-content-header')).toBeNull();
@@ -3883,6 +3936,8 @@ describe('SkillHubView', () => {
       beforeRevision: 0,
     });
     expect(dialog.textContent).toContain('版本历史');
+    expect(dialog.textContent).toContain('最近变更lin');
+    expect(dialog.textContent).not.toContain('运行状态');
     expect(dialog.textContent).toContain('第 2 版');
     expect(dialog.textContent).toContain('当前使用');
     expect(dialog.textContent).toContain('第 1 版');
@@ -4060,7 +4115,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
     });
     expect(container.querySelector('.cc-skillhub-added-title h3')?.textContent).toBe('local-demo');
-    expect(container.querySelector('.cc-skillhub-card-publisher')?.textContent).toContain('仅当前 Agent 可用');
+    expect(container.querySelector('.cc-skill-origin')?.textContent).toBe('自有能力');
     expect(container.textContent).not.toContain('priv_local1');
 
     expect(container.querySelector('button[aria-label="复制 local-demo"]')).toBeNull();
@@ -5822,7 +5877,7 @@ describe('SkillHubView', () => {
     const transition = itemFor('Summarize').querySelector('.cc-skillhub-card-version');
     expect(transition.title).toBe('当前版本 v1.0.0，可更新到 v2.0.0');
     expect(transition.querySelector('.cc-skillhub-update-version')?.textContent).toBe('v2.0.0');
-    expect(itemFor('Review').querySelector('.cc-skillhub-card-version').textContent).toBe('版本：v1.0.0');
+    expect(itemFor('Review').querySelector('.cc-skillhub-card-version').textContent).toBe('v1.0.0');
     expect(itemFor('Review').querySelector('.cc-skillhub-availability.is-update')).toBeNull();
 
     await act(async () => {
@@ -5883,7 +5938,7 @@ describe('SkillHubView', () => {
     }]);
     expect(refreshUpdateSummary).toHaveBeenCalledTimes(1);
     expect(container.querySelector('.cc-skillhub-update-action')).toBeNull();
-    expect(container.querySelector('.cc-skillhub-card-version').textContent).toBe('版本：v2.0.0');
+    expect(container.querySelector('.cc-skillhub-card-version').textContent).toBe('v2.0.0');
   });
 
   it('stops a direct update when the SkillHub detail belongs to another skill', async () => {
