@@ -8,7 +8,7 @@ import { AnchoredGuideLoupe } from '../widgets/guide-loupe';
 import ToolbarSearch from '../widgets/toolbar-search';
 import { createPortal } from 'react-dom';
 import {
-  Check, Clipboard, FolderOpen, Globe, Info, Trash2,
+  Check, Clipboard, ChevronDown, Globe, Info, Trash2,
   Activity, AppWindow, AudioLines, BookOpenCheck, BriefcaseBusiness, ChartNoAxesCombined,
   ClipboardCheck, Code2, FileText, FlaskConical, Globe2, GraduationCap, Image as ImageIcon,
   Landmark, Lock, PackageMinus, PanelsTopLeft, Palette, PenLine, Save, ShieldCheck, Sparkles,
@@ -171,12 +171,7 @@ export default function SkillHubContent(props) {
     actionNotice, activeSection, definition, definitionError, definitionReady, isLocalEnabled,
     loadingDefinition, saving, selectedBotUID, sharingSkill, skillAction,
   } = props;
-  // A friend Bot is metadata-only. Keep this guard in the rendering boundary
-  // as well as in the Agent-switch handler so stale UI state can never expose
-  // the owner's Runtime workspace actions, even for a single render.
-  const visibleSection = activeSection === 'custom' && !isLocalEnabled
-    ? 'added'
-    : activeSection;
+  const visibleSection = activeSection === 'catalogue' ? 'catalogue' : 'added';
   const inCatalogue = visibleSection === 'catalogue';
   const catalogueFilter = !marketplaceEnabled && catalogueCategory === 'recommended' ? '' : catalogueCategory;
   const visibleCategory = inCatalogue ? catalogueFilter : category;
@@ -269,22 +264,21 @@ export default function SkillHubContent(props) {
             </div>
           )}
           {actionNotice && <div className='cc-skillhub-alert success' role='status'>{actionNotice}</div>}
-          {visibleSection === 'custom' ? <CustomSkills {...categorizedProps} /> : (
-            <>
-              {!embedded && <div className='cc-skillhub-category-toolbar'>
-                <SkillCategoryFilters value={visibleCategory} onChange={selectCategory}
-                  showRecommended={showRecommended} showOther={showOther} />
-              </div>}
-              {((saving && !props.installs?.busy) || skillAction) && !loadingDefinition && (
-                <div className='cc-skillhub-progress' role='status'>
-                  <RefreshCw className='is-spinning' size={14} aria-hidden='true' />
-                  {skillAction?.type === 'apply' ? '正在应用配置…' : skillAction?.type === 'remove' ? '正在移除能力…' : skillAction?.update ? '正在更新能力…' : '正在添加能力…'}
-                </div>
-              )}
-              {visibleSection === 'added' ? <AddedSkills key={props.selectedBotUID} {...categorizedProps} onChangeSection={guardedProps.onChangeSection} /> : <Catalogue key={props.selectedBotUID} {...categorizedProps} selectedCategory={curatedOrder ? '' : catalogueFilter}
-                recommended={marketplaceEnabled && (embedded ? recommendedOnly : curatedOrder)}
-                recommendationsUnavailable={recommendationsUnavailable} onRecommendationsUnavailable={fallBackToAll} />}
-            </>
+          {!embedded && <div className='cc-skillhub-category-toolbar'>
+            <SkillCategoryFilters value={visibleCategory} onChange={selectCategory}
+              showRecommended={showRecommended} showOther={showOther} />
+          </div>}
+          {((saving && !props.installs?.busy) || skillAction) && !loadingDefinition && (
+            <div className='cc-skillhub-progress' role='status'>
+              <RefreshCw className='is-spinning' size={14} aria-hidden='true' />
+              {skillAction?.type === 'apply' ? '正在应用配置…' : skillAction?.type === 'remove' ? '正在移除能力…' : skillAction?.update ? '正在更新能力…' : '正在添加能力…'}
+            </div>
+          )}
+          {visibleSection === 'added' ? <AddedSkills key={props.selectedBotUID} {...categorizedProps} onChangeSection={guardedProps.onChangeSection} /> : <Catalogue key={props.selectedBotUID} {...categorizedProps} selectedCategory={curatedOrder ? '' : catalogueFilter}
+            recommended={marketplaceEnabled && (embedded ? recommendedOnly : curatedOrder)}
+            recommendationsUnavailable={recommendationsUnavailable} onRecommendationsUnavailable={fallBackToAll} />}
+          {!inCatalogue && selectedBotUID && isLocalEnabled && !props.isReadOnly && (
+            <PublicationTools {...categorizedProps} saving={saving || Boolean(skillAction)} />
           )}
         </div>
         {showSelection && (
@@ -372,7 +366,7 @@ function AgentSelect({ agents, disabled, onChange, value, emptyLabel }) {
 }
 
 function SkillNavigation(props) {
-  const { activeSection, addedCount, embedded, isLocalEnabled, categorySelect, onChangeSection, onRefreshDefinition, selectedBotUID, loadingDefinition, saving, sharingSkill } = props;
+  const { activeSection, addedCount, embedded, categorySelect, onChangeSection, onRefreshDefinition, selectedBotUID, loadingDefinition, saving, sharingSkill } = props;
   return (
     <nav ref={props.navRef} className='cc-skillhub-navigation' aria-label='Agent 能力视图'>
       <div className='cc-skillhub-tabs-actions'>
@@ -383,16 +377,9 @@ function SkillNavigation(props) {
           <button type='button' id='skillhub-catalogue-tab' role='tab' aria-selected={activeSection === 'catalogue'} aria-controls='skillhub-catalogue-panel' className={activeSection === 'catalogue' ? 'active' : ''} onClick={() => onChangeSection('catalogue')}>
             能力库
           </button>
-          {isLocalEnabled && (
-            <button type='button' id='skillhub-custom-tab' role='tab' aria-selected={activeSection === 'custom'}
-              aria-controls='skillhub-custom-panel' className={`cc-skillhub-custom-entry${activeSection === 'custom' ? ' active' : ''}`}
-              onClick={() => onChangeSection('custom')}>
-              运行目录
-            </button>
-          )}
         </SlidingSegments>
       </div>
-      {activeSection !== 'custom' && (!embedded || categorySelect) && <div key={activeSection} className='cc-skillhub-navigation-tools'>
+      {(!embedded || categorySelect) && <div key={activeSection} className='cc-skillhub-navigation-tools'>
         <SkillSearch {...props} />
         {props.showRecommendationToggle && <button type='button' className='cc-library-list-button' aria-pressed={props.recommendedOnly} onClick={props.onToggleRecommended}>
           <Sparkles size={16} aria-hidden='true' /> 推荐
@@ -552,7 +539,7 @@ function AbilityGroup({ label, skills, ...props }) {
   );
 }
 
-const AddedSkillItem = memo(function AddedSkillItem({ runtimeWorkspaceKnown, installs, addedSkillPresentationByID, categoryOf, definitionReady, isReadOnly, language, onLoadSkillHistory, onRemoveSkill, onUpdateSkill, saving, selectedBotUID, sharingSkill, skill, skillAction }) {
+const AddedSkillItem = memo(function AddedSkillItem({ runtimeWorkspaceKnown, installs, addedSkillPresentationByID, categoryOf, definitionReady, isReadOnly, language, onLoadSkillHistory, onRemoveSkill, onUpdateSkill, saving, selectedBotUID, sharingSkill, skill, skillAction, syncingWorkspace }) {
   const presentation = addedSkillPresentationByID.get(skill.skillId);
   const { description: originalDescription, details, label: originalLabel, localDetails, privateReference } = presentation;
   const metadata = { ...skill, ...details };
@@ -560,7 +547,7 @@ const AddedSkillItem = memo(function AddedSkillItem({ runtimeWorkspaceKnown, ins
   const label = localized.name;
   const removing = skillAction?.type === 'remove' && skillAction.skillId === skill.skillId;
   const updating = skillAction?.skillId === skill.skillId && (skillAction?.type === 'update' || skillAction?.update);
-  const actionsDisabled = saving || Boolean(sharingSkill) || !definitionReady || Boolean(skillAction);
+  const actionsDisabled = saving || syncingWorkspace || Boolean(sharingSkill) || !definitionReady || Boolean(skillAction);
   const localVersionMismatch = !skill.localOnly && Boolean(skill.local) && !localDetails;
   const source = abilitySource(skill, addedSkillPresentationByID);
   const runtimeStatus = !runtimeWorkspaceKnown ? '尚未核实'
@@ -1287,14 +1274,23 @@ function formatAddedSkillVersion(skill, privateReference) {
   return formatSkillHubVersion(skill?.version);
 }
 
-function CustomSkills(props) {
-  const { devices, localSkills, localSkillsError, loadingDevices, loadingLocalSkills, localNotice, localSkillsPath, runtimeRouteError, selectedDeviceID } = props;
+function PublicationTools(props) {
+  const [expanded, setExpanded] = useState(false);
   return (
-    <section id='skillhub-custom-panel' role='tabpanel' data-loading-region='' className='cc-skillhub-surface cc-skillhub-custom' aria-labelledby='skillhub-custom-tab'>
-      <div className='cc-skillhub-custom-header'>
-        <div><span className='cc-skillhub-section-kicker'>开发者工具</span><h2 id='skillhub-custom-title'>运行工作区（真实目录）</h2><p>这里展示当前运行环境的 Skills 目录，可能与助手当前配置不同。执行覆盖会用该目录替换助手配置。</p></div>
-      </div>
-      <CustomToolbar {...props} localSkillsPath={localSkillsPath} />
+    <div className="cc-skillhub-publication-tools">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        <ChevronDown size={15} aria-hidden="true" /> 发布与同步
+      </button>
+      {expanded && <PublicationActions key={props.selectedBotUID} {...props} />}
+    </div>
+  );
+}
+
+function PublicationActions(props) {
+  const { devices, localSkills, localSkillsError, loadingDevices, loadingLocalSkills, localNotice, runtimeRouteError, selectedDeviceID } = props;
+  return (
+    <section data-loading-region="" className="cc-skillhub-custom" aria-label="发布与同步">
+      <CustomToolbar {...props} />
       {!loadingDevices && devices?.length === 0 && !runtimeRouteError && !localSkillsError && (
         <div className='cc-skillhub-alert error' role='alert'>没有检测到支持 SkillHub 的在线 XiaoBa 运行环境，请确认对应 XiaoBa 已启动、已更新并连接到 CatsCo。</div>
       )}
@@ -1315,8 +1311,8 @@ function CustomSkills(props) {
 }
 
 function CustomToolbar({
-  devices, loadingDevices, loadingLocalSkills, localSkills, localSkillsPath,
-  localWorkspaceRevision, onCopyLocalPath, onRefreshLocal, onSyncWorkspace,
+  devices, loadingDevices, loadingLocalSkills, localSkills,
+  localWorkspaceRevision, onRefreshLocal, onSyncWorkspace,
   saving, selectedBotUID, selectedDeviceID, sharingSkill, supportsWorkspaceSync,
   syncingWorkspace,
 }) {
@@ -1341,11 +1337,10 @@ function CustomToolbar({
       : '用当前运行工作区完整覆盖该 Agent 的 BotDefinition 配置；未发布 Skill 保持 Bot 私有。';
   return (
     <div className='cc-skillhub-custom-toolbar'>
-      <div className='cc-skillhub-local-path'><FolderOpen size={15} aria-hidden='true' />{isServerRuntime
-        ? <span>{`服务器运行工作区 · ${selectedDevice?.displayName || 'XiaoBa Server'}`}</span>
-        : <code>{localSkillsPath || (loadingDevices || loadingLocalSkills ? '正在检查工作区…' : '')}</code>}</div>
+      <div className="cc-skillhub-runtime-label">{isServerRuntime
+        ? `服务器 · ${selectedDevice.displayName || 'XiaoBa Server'}`
+        : selectedDevice ? '本地设备' : ''}</div>
       <div className='cc-skillhub-local-actions'>
-        {!isServerRuntime && <button type='button' onClick={onCopyLocalPath} disabled={!localSkillsPath}><Clipboard size={14} aria-hidden='true' /> 复制路径</button>}
         <button type='button' className='primary' onClick={onSyncWorkspace} disabled={syncDisabled} title={syncTitle}>
           <Share2 size={14} aria-hidden='true' /> {syncingWorkspace ? '覆盖中…' : '用此工作区覆盖 Agent 配置'}
         </button>
@@ -1410,7 +1405,7 @@ const CustomCard = memo(function CustomCard({ categoryOf, onSkillCategoryChange,
   const canShare = !blocked && skill.canShare !== false && skill.source !== 'system' && !shared;
   const statusClass = blocked ? 'blocked' : shared ? 'synced' : 'local';
   const statusLabel = blocked ? '无法发布' : shared ? '已发布' : '未发布';
-  const { directory, displayName, publisher, version } = resolveRuntimeSkillPresentation(skill, catalogueByID, skillHubUpdateDetailsByID);
+  const { displayName, publisher, version } = resolveRuntimeSkillPresentation(skill, catalogueByID, skillHubUpdateDetailsByID);
   const publicationReport = publicationReports?.[skill.localSkillId] || null;
   return (
     <article className='cc-skillhub-local-card'>
@@ -1418,7 +1413,6 @@ const CustomCard = memo(function CustomCard({ categoryOf, onSkillCategoryChange,
       <p className={blocked ? 'cc-skillhub-validation-error' : undefined} title={skill.shareError || skill.description || undefined}>
         {skill.shareError || skill.description || '这个自定义能力暂时没有补充说明。'}
       </p>
-      {directory && <div className='cc-skillhub-local-directory'><span>目录：</span><code>{directory}</code></div>}
       {(version || publisher) && <div className='cc-skillhub-local-meta'>
         {version && <span>版本 {version}</span>}
         {publisher && <span>发布者 {publisher}</span>}

@@ -488,11 +488,10 @@ describe('SkillHubView', () => {
     });
   }
 
-  async function openCustomSkills() {
+  async function openPublicationTools() {
+    if (!container.querySelector('#skillhub-added-panel')) await openAdded();
     await act(async () => {
-      Simulate.click([...container.querySelectorAll('button')]
-        .find((button) => button.textContent.includes('运行目录')));
-      await Promise.resolve();
+      Simulate.click(container.querySelector('.cc-skillhub-publication-tools > button'));
     });
     for (const card of container.querySelectorAll('.cc-skillhub-local-card')) await chooseCategory(card);
   }
@@ -1659,7 +1658,7 @@ describe('SkillHubView', () => {
         root.render(<SkillHubView user={{ uid: 7 }} {...props} />);
         await Promise.resolve();
       });
-      await openCustomSkills();
+      await openPublicationTools();
       expect(container.querySelector('.cc-skillhub-local-card')).toBeTruthy();
     }
 
@@ -1668,7 +1667,7 @@ describe('SkillHubView', () => {
         root.render(<FeedbackProvider><SkillHubView user={{ uid: 7 }} /></FeedbackProvider>);
         await Promise.resolve();
       });
-      await openCustomSkills();
+      await openPublicationTools();
       expect(container.querySelector('.cc-skillhub-local-card')).toBeTruthy();
     }
 
@@ -1878,8 +1877,8 @@ describe('SkillHubView', () => {
         await openWorkspace();
         await publish();
         expect(sessionStorage.getItem(storageKey)).toBeNull();
-        expect(container.querySelector('[role="status"]')).toBeNull();
-        expect(container.querySelector('[role="alert"]')).toBeTruthy();
+        expect(container.querySelector('.cc-skillhub-custom [role="status"]')).toBeNull();
+        expect(container.querySelector('.cc-skillhub-custom [role="alert"]')).toBeTruthy();
         if (kind === 'capture failure') expect(container.textContent).toContain('publication.capture_rejected');
         if (kind === 'report rejection') {
           const reportButton = container.querySelector('.cc-skillhub-publication-report-button');
@@ -2222,7 +2221,7 @@ describe('SkillHubView', () => {
         await vi.advanceTimersByTimeAsync(12 * 20_000);
       });
       expect(container.textContent).toContain('当前页面轮询已结束');
-      expect(container.querySelector('[role="status"]')).toBeNull();
+      expect(container.querySelector('.cc-skillhub-custom [role="status"]')).toBeNull();
       expect(sessionStorage.getItem(storageKey)).not.toBeNull();
       expect(admissions()).toHaveLength(1);
       expectNoLegacyMutations();
@@ -2254,10 +2253,10 @@ describe('SkillHubView', () => {
 
     expect(container.querySelector('h1')?.textContent).toBe('Agent 能力');
     expect(container.querySelector('#skillhub-added-tab')?.getAttribute('aria-selected')).toBe('true');
-    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(2);
     expect(container.querySelector('.cc-skillhub-installed')).toBeNull();
-    expect(container.querySelector('.cc-skillhub-tabs .cc-skillhub-custom-entry')?.textContent).toContain('运行目录');
-    expect(container.querySelector('.cc-skillhub-custom-entry svg')).toBeNull();
+    expect(container.querySelector('#skillhub-custom-tab')).toBeNull();
+    expect(container.querySelector('.cc-skillhub-publication-tools > button').getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('#skillhub-added-tab')?.textContent).not.toContain('Agent');
     expect(container.querySelector('.cc-skillhub-availability')).toBeNull();
     expect(container.textContent).not.toContain('已配置，等待运行环境应用');
@@ -2273,12 +2272,8 @@ describe('SkillHubView', () => {
     await openAdded();
     expect(container.querySelector('.cc-skillhub-agent-context')).toBeTruthy();
 
-    await act(async () => {
-      Simulate.click(container.querySelector('.cc-skillhub-custom-entry'));
-      await Promise.resolve();
-    });
-    expect(container.querySelector('#skillhub-custom-title')?.textContent).toBe('运行工作区（真实目录）');
-    expect(container.textContent).toContain('Skills 目录');
+    expect(container.querySelector('#skillhub-custom-panel')).toBeNull();
+    expect(container.textContent).not.toContain('运行目录');
   });
 
   it('orders overview cards by addition time and uses names for undated legacy references', async () => {
@@ -2926,8 +2921,8 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    await openCustomSkills();
-    expect(container.textContent).toContain('服务器运行工作区 · Saturday Runtime');
+    await openPublicationTools();
+    expect(container.textContent).toContain('服务器 · Saturday Runtime');
     expect(container.textContent).not.toContain('/srv/xiaoba/private/skills');
     expect([...container.querySelectorAll('button')].some(button => button.textContent.includes('复制路径'))).toBe(false);
 
@@ -2950,7 +2945,7 @@ describe('SkillHubView', () => {
     ))).toBe(false);
   });
 
-  it('shows the SkillHub title together with the Runtime directory and published metadata', async () => {
+  it('shows the SkillHub title and published metadata without the runtime directory', async () => {
     api.getBotDefinitionSkills.mockResolvedValue({
       botId: '42',
       revision: 3,
@@ -3007,7 +3002,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    await openCustomSkills();
+    await openPublicationTools();
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 10));
     });
@@ -3015,7 +3010,7 @@ describe('SkillHubView', () => {
     const card = container.querySelector('.cc-skillhub-local-card');
     expect(card).not.toBeNull();
     expect(card.querySelector('strong')?.textContent).toBe('石墨文档读取');
-    expect(card.textContent).toContain('目录：shimo-reader');
+    expect(card.textContent).not.toContain('目录：shimo-reader');
     expect(card.textContent).toContain('版本 v1.0.6');
     expect(card.textContent).toContain('发布者 arrowhaken · UID 85');
   });
@@ -3080,7 +3075,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    await openCustomSkills();
+    await openPublicationTools();
     const syncButton = [...container.querySelectorAll('button')]
       .find(button => button.textContent.includes('用此工作区覆盖 Agent 配置'));
     expect(syncButton).toBeTruthy();
@@ -3191,7 +3186,7 @@ describe('SkillHubView', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
     });
 
-    await openCustomSkills();
+    await openPublicationTools();
     const picker = container.querySelector('.cc-skillhub-bot-picker select');
     await act(async () => {
       picker.value = '44';
@@ -3230,7 +3225,7 @@ describe('SkillHubView', () => {
     expect(container.querySelector('.cc-skillhub-alert.error')).toBeNull();
     expect(requestSkillHubDeviceTool).not.toHaveBeenCalled();
 
-    await openCustomSkills();
+    await openPublicationTools();
     expect(container.querySelector('.cc-skillhub-custom [role="status"]')?.textContent).toContain('当前助手的运行环境暂未连接。');
     expect(container.textContent).not.toContain('还没有自定义能力');
     const refresh = () => [...container.querySelectorAll('.cc-skillhub-local-actions button')].find(button => button.textContent.includes('刷新'));
@@ -3328,7 +3323,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    await openCustomSkills();
+    await openPublicationTools();
     const picker = container.querySelector('.cc-skillhub-bot-picker select');
     await act(async () => {
       picker.value = '44';
@@ -3381,7 +3376,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    await openCustomSkills();
+    await openPublicationTools();
     const picker = container.querySelector('.cc-skillhub-bot-picker select');
     await act(async () => {
       picker.value = '44';
@@ -3448,7 +3443,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    await openCustomSkills();
+    await openPublicationTools();
     const picker = container.querySelector('.cc-skillhub-bot-picker select');
     await act(async () => {
       picker.value = '44';
@@ -3736,25 +3731,19 @@ describe('SkillHubView', () => {
     expect(document.body.querySelector('.cc-skillhub-agent-options .cc-skillhub-agent-update-badge')).toBeNull();
   });
 
-  it('keeps all three tabs available in the workspace and allows returning to the overview', async () => {
-    const changeSection = vi.fn();
-    await act(async () => {
-      root.render(<SkillHubContent
-        agentOptions={[{ value: '42', label: 'Owner Bot', updateCount: 2 }]}
-        selectedBotUID='42' activeSection='custom' isLocalEnabled
-        definition={{ skills: [] }} localSkills={[]} devices={[]}
-        onChangeSection={changeSection} onSelectAgent={() => {}}
-      />);
-    });
-    expect(container.querySelector('.cc-skillhub-updates-filter')).toBeNull();
-    expect(container.querySelector('.cc-skillhub-agent-update-hint')).toBeNull();
-    expect(container.querySelectorAll('.cc-skillhub-tabs [role="tab"]')).toHaveLength(3);
-    expect(container.querySelector('#skillhub-custom-tab').getAttribute('aria-selected')).toBe('true');
-    expect(container.querySelector('#skillhub-custom-panel').getAttribute('aria-labelledby')).toBe('skillhub-custom-tab');
-    expect(container.querySelector('.cc-skillhub-back')).toBeNull();
-    const tab = container.querySelector('#skillhub-added-tab');
-    await act(async () => Simulate.click(tab));
-    expect(changeSection).toHaveBeenCalledWith('added');
+  it.each([true, false])('recovers a retired directory snapshot into existing abilities (embedded: %s)', async embedded => {
+    const viewStateRef = { current: { userUID: '7', activeSection: 'custom', selectedBotUID: '42' } };
+    await act(async () => root.render(<SkillHubView user={{ uid: 7 }} embedded={embedded} viewStateRef={viewStateRef} />));
+    expect(viewStateRef.current.activeSection).toBe('added');
+    expect([...container.querySelectorAll('.cc-skillhub-tabs [role="tab"]')].map(tab => tab.id))
+      .toEqual(['skillhub-added-tab', 'skillhub-catalogue-tab']);
+    expect(container.querySelector('#skillhub-added-tab').getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('#skillhub-added-panel')).toBeTruthy();
+    expect(container.querySelector('#skillhub-custom-panel, .cc-skillhub-local-card')).toBeNull();
+    expect(container.textContent).not.toContain('运行目录');
+    await openCatalogue({ all: false });
+    expect(viewStateRef.current.activeSection).toBe('catalogue');
+    expect(container.querySelector('.cc-skillhub-publication-tools')).toBeNull();
   });
 
   it('loads only owner bots and binds a precise SkillHub reference', async () => {
@@ -3893,7 +3882,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
     expect(container.textContent).toContain('用此工作区覆盖 Agent 配置');
     api.getDevices.mockClear();
     await act(async () => {
@@ -3916,7 +3905,7 @@ describe('SkillHubView', () => {
     expect(container.querySelector('.cc-skillhub-content-header')).toBeNull();
     expect(container.querySelector('[aria-label="已同步能力"]')).toBeTruthy();
     expect(container.querySelector('.cc-skillhub-ability-group-heading')).toBeNull();
-    expect(container.querySelector('.cc-skillhub-custom-entry')).toBeNull();
+    expect(container.querySelector('.cc-skillhub-publication-tools')).toBeNull();
     expect(container.textContent).not.toContain('用此工作区覆盖 Agent 配置');
     expect(container.querySelector('.cc-skillhub-availability')).toBeNull();
     expect(container.textContent).not.toContain('已配置，等待运行环境应用');
@@ -4120,10 +4109,11 @@ describe('SkillHubView', () => {
 
     expect(container.querySelector('button[aria-label="复制 local-demo"]')).toBeNull();
 
-    await openCustomSkills();
+    await openPublicationTools();
     expect(container.querySelector('.cc-skillhub-device-picker')).toBeNull();
     expect(container.textContent).toContain('local-demo');
-    expect(container.textContent).toContain('C:\\xiaoba\\skills');
+    expect(container.textContent).not.toContain('C:\\xiaoba\\skills');
+    expect(container.textContent).not.toContain('复制路径');
     expect(requestSkillHubDeviceTool).toHaveBeenCalledWith(expect.objectContaining({
       deviceId: 'alice-device',
       toolName: 'skillhub.localWorkspace.get',
@@ -4215,7 +4205,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
 
     const card = container.querySelector('.cc-skillhub-local-card');
     expect(card.textContent).toContain('cloud-html-artifact');
@@ -4275,7 +4265,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
 
     await act(async () => {
       Simulate.click(container.querySelector('.cc-skillhub-local-card button'));
@@ -4387,7 +4377,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
     await act(async () => {
       Simulate.click(container.querySelector('.cc-skillhub-local-card button'));
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -4508,7 +4498,7 @@ describe('SkillHubView', () => {
     }));
     await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
     await act(async () => Simulate.change(container.querySelector('.cc-skillhub-bot-picker select'), { target: { value: '44' } }));
-    await openCustomSkills();
+    await openPublicationTools();
     const refreshButton = () => [...container.querySelectorAll('.cc-skillhub-local-actions button')].find(button => button.textContent.includes('刷新'));
     expect(refreshButton().disabled).toBe(true);
     if (phase === 'loading') {
@@ -4715,7 +4705,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
 
     expect(requestSkillHubDeviceTool).toHaveBeenCalledWith(expect.objectContaining({
       toolName: 'skillhub.localWorkspace.get',
@@ -4753,7 +4743,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
 
     expect(container.textContent).toContain('等待目标 XiaoBa 响应超时');
     expect(container.textContent).not.toContain('等待本地 XiaoBa 响应超时');
@@ -4824,7 +4814,7 @@ describe('SkillHubView', () => {
           bot_uid: '44',
           active_bot_uid: '44',
           skills_path: 'C:\\xiaoba\\bot-b\\skills',
-          skills: [],
+          skills: [{ local_skill_id: 'bot-b-test', name: 'Bot B test skill', relative_path: 'bot-b-test' }],
         });
       }
       if (toolName === 'skillhub.localBot.switch') {
@@ -4843,7 +4833,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
     const picker = container.querySelector('.cc-skillhub-bot-picker select');
     await act(async () => {
       picker.value = '44';
@@ -4874,7 +4864,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
     });
 
-    expect(container.textContent).toContain('C:\\xiaoba\\bot-b\\skills');
+    expect(container.querySelector('.cc-skillhub-local-card')?.textContent).toContain('Bot B test skill');
     expect(container.textContent).not.toContain('no route');
     expect(globalThis.localStorage.getItem('catsco.skillhub.selectedBot.7')).toBe('44');
   });
@@ -4935,7 +4925,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
     const picker = container.querySelector('.cc-skillhub-bot-picker select');
     await act(async () => {
       picker.value = '44';
@@ -5007,7 +4997,7 @@ describe('SkillHubView', () => {
           bot_uid: '44',
           active_bot_uid: '44',
           skills_path: 'C:\\xiaoba\\bot-b\\skills',
-          skills: [],
+          skills: [{ local_skill_id: 'bot-b-test', name: 'Bot B test skill', relative_path: 'bot-b-test' }],
         });
       }
       if (toolName === 'skillhub.localBot.switch') {
@@ -5026,7 +5016,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
     const picker = container.querySelector('.cc-skillhub-bot-picker select');
     await act(async () => {
       picker.value = '44';
@@ -5046,7 +5036,7 @@ describe('SkillHubView', () => {
         && request.payload.bot_uid === '44'
       ));
     expect(botBSwitches).toHaveLength(2);
-    expect(container.textContent).toContain('C:\\xiaoba\\bot-b\\skills');
+    expect(container.querySelector('.cc-skillhub-local-card')?.textContent).toContain('Bot B test skill');
   });
 
   it('does not repeat recovery when the one re-submitted switch returns a retryable error', async () => {
@@ -5100,7 +5090,7 @@ describe('SkillHubView', () => {
           bot_uid: '44',
           active_bot_uid: '44',
           skills_path: 'C:\\xiaoba\\bot-b\\skills',
-          skills: [],
+          skills: [{ local_skill_id: 'bot-b-test', name: 'Bot B test skill', relative_path: 'bot-b-test' }],
         });
       }
       if (toolName === 'skillhub.localBot.switch') {
@@ -5125,7 +5115,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
     const picker = container.querySelector('.cc-skillhub-bot-picker select');
     await act(async () => {
       picker.value = '44';
@@ -5145,7 +5135,7 @@ describe('SkillHubView', () => {
         && request.payload.bot_uid === '44'
       ));
     expect(botBSwitches).toHaveLength(2);
-    expect(container.textContent).toContain('C:\\xiaoba\\bot-b\\skills');
+    expect(container.querySelector('.cc-skillhub-local-card')?.textContent).toContain('Bot B test skill');
   });
 
   it('does not switch back to a stale Bot after a late BOT_NOT_ACTIVE response', async () => {
@@ -5188,7 +5178,7 @@ describe('SkillHubView', () => {
           bot_uid: '44',
           active_bot_uid: '44',
           skills_path: 'C:\\xiaoba\\bot-b\\skills',
-          skills: [],
+          skills: [{ local_skill_id: 'bot-b-test', name: 'Bot B test skill', relative_path: 'bot-b-test' }],
         });
       }
       if (toolName === 'skillhub.localBot.switch') {
@@ -5206,7 +5196,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
     expect(requestSkillHubDeviceTool).toHaveBeenCalledWith(expect.objectContaining({
       toolName: 'skillhub.localWorkspace.get',
       payload: expect.objectContaining({ bot_uid: '42' }),
@@ -5236,7 +5226,7 @@ describe('SkillHubView', () => {
         && request.payload.bot_uid === '42'
       ));
     expect(staleSwitches).toHaveLength(0);
-    expect(container.textContent).toContain('C:\\xiaoba\\bot-b\\skills');
+    expect(container.querySelector('.cc-skillhub-local-card')?.textContent).toContain('Bot B test skill');
   });
 
   it('switches the current Bot after one refresh discovers the first desktop XiaoBa', async () => {
@@ -5281,7 +5271,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
+    await openPublicationTools();
     expect(container.textContent).toContain('没有检测到支持 SkillHub 的在线 XiaoBa 运行环境');
 
     await act(async () => {
@@ -5300,7 +5290,7 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(container.textContent).toContain('C:\\xiaoba\\skills');
+    expect(container.querySelector('.cc-skillhub-custom').textContent).toContain('还没有自定义能力');
     expect(requestSkillHubDeviceTool.mock.calls.filter(([request]) => (
       request.toolName === 'skillhub.localWorkspace.get'
     ))).toHaveLength(1);
@@ -5347,8 +5337,8 @@ describe('SkillHubView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await openCustomSkills();
-    expect(container.textContent).toContain('C:\\xiaoba\\skills');
+    await openPublicationTools();
+    expect(container.querySelector('.cc-skillhub-custom').textContent).toContain('还没有自定义能力');
     expect(requestSkillHubDeviceTool).toHaveBeenCalledTimes(1);
 
     await act(async () => {
