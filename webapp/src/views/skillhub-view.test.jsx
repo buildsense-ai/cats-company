@@ -5476,6 +5476,10 @@ describe('SkillHubView', () => {
     await act(async () => buttons[0].click());
     expect(buttons[0].disabled).toBe(true);
     expect(buttons[1].disabled).toBe(false);
+    const progress = container.querySelector('.cc-skillhub-navigation + .cc-skill-install-progress');
+    expect(progress.nextElementSibling).toBe(container.querySelector('.cc-skillhub-results'));
+    await act(async () => progress.querySelector('[aria-expanded]').click());
+    expect(progress.querySelector('.cc-skill-bar-row + progress + ul')).toBeTruthy();
     await act(async () => buttons.slice(1).forEach(button => button.click()));
     expect(api.updateBotDefinitionSkills).toHaveBeenCalledTimes(1);
     const initial = api.updateBotDefinitionSkills.mock.calls[0][2];
@@ -5505,6 +5509,9 @@ describe('SkillHubView', () => {
     expect(choices).toHaveLength(4);
     await act(async () => choices.forEach(choice => choice.click()));
     expect(api.updateBotDefinitionSkills).not.toHaveBeenCalled();
+    expect(container.querySelector('.cc-skillhub-results + .cc-skill-selection')).toBeTruthy();
+    expect(container.querySelector('.cc-skill-install-progress')).toBeNull();
+    vi.useFakeTimers();
     await act(async () => container.querySelector('.cc-skill-selection button.primary').click());
     expect(api.updateBotDefinitionSkills).toHaveBeenCalledTimes(1);
     const [bot, revision, refs] = api.updateBotDefinitionSkills.mock.calls[0];
@@ -5512,6 +5519,10 @@ describe('SkillHubView', () => {
     expect(refs.map(ref => ref.skillId).sort()).toEqual(['tools/four', 'tools/one', 'tools/review', 'tools/three', 'tools/two']);
     expect(requestSkillHubDeviceTool.mock.calls.filter(([req]) => req.toolName.endsWith('applyDefinition'))).toHaveLength(1);
     expect(container.querySelector('.cc-skill-install-bar').textContent).toContain('已添加 4 项能力');
+    expect(container.querySelector('.cc-skill-selection')).toBeNull();
+    await act(async () => container.querySelector('.cc-skill-install-progress [aria-expanded]').click());
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(container.querySelector('.cc-skill-install-progress')).toBeNull();
   });
 
   it('keeps a failed lookup retryable without resubmitting the other addition', async () => {
@@ -5520,7 +5531,9 @@ describe('SkillHubView', () => {
     api.getSkillHubSkill.mockRejectedValueOnce(new Error('版本读取失败')).mockResolvedValueOnce(second);
     await act(async () => root.render(<SkillHubView user={{ uid: 7 }} />));
     await openCatalogue();
+    vi.useFakeTimers();
     await act(async () => container.querySelectorAll('.cc-skillhub-card-actions button.primary').forEach(button => button.click()));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(api.updateBotDefinitionSkills.mock.calls[0][2].map(item => item.skillId)).toEqual(['tools/review', first.id]);
     await act(async () => container.querySelector('.cc-skill-install-bar [aria-expanded]').click());
     expect(container.textContent).toContain('版本读取失败');

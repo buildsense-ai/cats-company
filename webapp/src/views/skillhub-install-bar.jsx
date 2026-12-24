@@ -20,17 +20,24 @@ export default function SkillInstallBar({
   const allApplied = done === items.length && done > 0 && !busy;
   const disabled = !definitionReady || saving || Boolean(skillAction || sharingSkill || syncingWorkspace);
   useEffect(() => {
-    if (!allApplied || expanded) return;
+    if (!allApplied) return;
     const timer = window.setTimeout(onDismissInstalls, 4000);
     return () => window.clearTimeout(timer);
-  }, [allApplied, expanded, onDismissInstalls]);
+  }, [allApplied, onDismissInstalls]);
   if (!items.length) return null;
   const Icon = busy ? RefreshCw : allApplied ? Check : Info;
   const message = busy ? `正在为 ${selectedAgentName} 添加能力 · ${settled}/${items.length}`
     : allApplied ? `${selectedAgentName} 已添加 ${done} 项能力，运行环境已应用`
     : [done && `${done} 项已生效`, pending && `${pending} 项已保存，运行环境等待应用`,
       failed && `${failed} 项添加失败`].filter(Boolean).join(' · ');
-  return <aside className="cc-skill-install-bar" aria-label="能力添加进度">
+  return <aside className="cc-skill-install-bar cc-skill-install-progress" aria-label="能力添加进度">
+    <div className="cc-skill-bar-row">
+      <Icon className={busy ? 'is-spinning' : ''} size={17} aria-hidden="true" />
+      <span role="status">{message}{!expanded && failed === 1 && items.length === 1 && <small>{items[0].error}</small>}</span>
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起' : '详情'}</button>
+      {!busy && <button type="button" aria-label="关闭添加进度" onClick={onDismissInstalls}><X size={16} /></button>}
+    </div>
+    {busy && <progress max={items.length} value={settled} aria-label="已处理能力数" />}
     {expanded && <ul>
       {items.map(item => <li key={item.skillId}>
         <span>{item.displayName || item.skillId}{item.error && <small>{item.error}</small>}</span>
@@ -40,12 +47,5 @@ export default function SkillInstallBar({
       </li>)}
       {pending > 0 && <li><button type="button" disabled={disabled} onClick={onRetryApply}>重试应用配置</button></li>}
     </ul>}
-    <div className="cc-skill-bar-row">
-      <Icon className={busy ? 'is-spinning' : ''} size={17} aria-hidden="true" />
-      <span role="status">{message}{!expanded && failed === 1 && items.length === 1 && <small>{items[0].error}</small>}</span>
-      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起' : '详情'}</button>
-      {!busy && <button type="button" aria-label="关闭添加进度" onClick={onDismissInstalls}><X size={16} /></button>}
-    </div>
-    {busy && <progress max={items.length} value={settled} aria-label="已处理能力数" />}
   </aside>;
 }
