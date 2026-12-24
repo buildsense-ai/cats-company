@@ -203,6 +203,7 @@ type uploadPayload struct {
 	URL      string `json:"url"`
 	Name     string `json:"name"`
 	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256,omitempty"`
 	Type     string `json:"type"`
 	MimeType string `json:"mime_type"`
 }
@@ -320,6 +321,7 @@ func (h *UploadHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 		URL:      url,
 		Name:     header.Filename,
 		Size:     written,
+		SHA256:   digest,
 		Type:     uploadType,
 		MimeType: mimeType,
 	})
@@ -517,7 +519,7 @@ func (h *UploadHandler) handleMobileUploadFile(w http.ResponseWriter, r *http.Re
 	if uploadType == "image" {
 		subDir = "images"
 	}
-	written, _, err := saveUploadReader(r.Context(), h.storage, "uploads/"+subDir+"/"+fileKey, file, int64(maxSize), mimeType)
+	written, digest, err := saveUploadReader(r.Context(), h.storage, "uploads/"+subDir+"/"+fileKey, file, int64(maxSize), mimeType)
 	if err != nil {
 		writeUploadJSON(w, http.StatusInternalServerError, map[string]string{"error": "upload failed"})
 		return
@@ -528,6 +530,7 @@ func (h *UploadHandler) handleMobileUploadFile(w http.ResponseWriter, r *http.Re
 		URL:      fmt.Sprintf("%s/%s/%s", h.baseURL, subDir, fileKey),
 		Name:     header.Filename,
 		Size:     written,
+		SHA256:   digest,
 		Type:     uploadType,
 		MimeType: mimeType,
 	}
@@ -1419,6 +1422,7 @@ func (h *UploadHandler) receiveRawUpload(
 		URL:      fmt.Sprintf("%s/%s/%s", h.baseURL, subDir, fileKey),
 		Name:     fileName,
 		Size:     written,
+		SHA256:   digest,
 		Type:     uploadType,
 		MimeType: mimeType,
 	}, true

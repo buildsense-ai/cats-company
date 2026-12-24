@@ -146,10 +146,7 @@ func (h *UploadHandler) receiveChunk(w http.ResponseWriter, r *http.Request, nam
 	}()
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(chunkIdleTimeout))
 	length := end - start + 1
-	var dst io.Writer = s.file
-	if topic != "" {
-		dst = io.MultiWriter(s.file, s.digest)
-	}
+	var dst io.Writer = io.MultiWriter(s.file, s.digest)
 	n, err := io.Copy(dst, http.MaxBytesReader(w, r.Body, length))
 	if err != nil || n != length {
 		writeUploadIncomplete(w)
@@ -179,7 +176,7 @@ func (h *UploadHandler) receiveChunk(w http.ResponseWriter, r *http.Request, nam
 		writeUploadJSON(w, http.StatusInternalServerError, map[string]string{"error": "upload failed"})
 		return uploadPayload{}, false
 	}
-	return uploadPayload{FileKey: key, URL: h.baseURL + "/files/" + key, Name: name, Size: size, Type: "file", MimeType: mime}, true
+	return uploadPayload{FileKey: key, URL: h.baseURL + "/files/" + key, Name: name, Size: size, SHA256: fmt.Sprintf("%x", s.digest.Sum(nil)), Type: "file", MimeType: mime}, true
 }
 
 // ServeContent handles HEAD and byte ranges without staging a second multi-GiB

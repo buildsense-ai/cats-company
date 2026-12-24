@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +67,9 @@ func TestHandleUploadPreservesSkillArchiveAttachment(t *testing.T) {
 			}
 			if response.Name != fileName || response.Type != "file" || !strings.HasSuffix(response.FileKey, ".skill") {
 				t.Fatalf("archive identity changed: %+v", response)
+			}
+			if want := fmt.Sprintf("%x", sha256.Sum256(content)); response.SHA256 != want {
+				t.Fatalf("upload sha256 = %q, want %q", response.SHA256, want)
 			}
 			download := httptest.NewRecorder()
 			handler.HandleServeFile(download, httptest.NewRequest(http.MethodGet, response.URL, nil))
@@ -1902,6 +1906,7 @@ func TestHandleUploadKeepsLargeBodyOutOfHeapAndStoresItIntact(t *testing.T) {
 	var body struct {
 		FileKey string `json:"file_key"`
 		Size    int64  `json:"size"`
+		SHA256  string `json:"sha256"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode response: %v", err)
@@ -1909,8 +1914,8 @@ func TestHandleUploadKeepsLargeBodyOutOfHeapAndStoresItIntact(t *testing.T) {
 	// Everything past multipartMemoryLimit is spilled to a temp file, so a
 	// matching size and body proves the spill path still delivers the whole part
 	// and that the temp files are cleaned up rather than accumulating.
-	if body.Size != int64(len(content)) {
-		t.Fatalf("size = %d, want %d", body.Size, len(content))
+	if body.Size != int64(len(content)) || body.SHA256 != fmt.Sprintf("%x", sha256.Sum256(content)) {
+		t.Fatalf("size/sha256 = %d/%q, want %d/%x", body.Size, body.SHA256, len(content), sha256.Sum256(content))
 	}
 	stored, err := os.ReadFile(filepath.Join(root, "files", body.FileKey))
 	if err != nil {
