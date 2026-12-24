@@ -10,7 +10,7 @@
 .qp-library {width:min(1060px,94%);margin:30px auto 60px}
 .qp .qp-line,.qp .qp-actions {display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .qp .qp-line {justify-content:space-between}
-.qp h2,.qp h3 {font:550 28px/1.4 "Songti SC",serif;margin:0;color:inherit}
+.qp h2,.qp h3 {font:600 28px/1.4 "Songti SC",serif;margin:0;color:inherit}
 .qp h3 {font-size:23px;margin-top:16px}
 .qp .qp-paper,.qp-empty {border-radius:19px;padding:20px;border:1px solid var(--rule);background:var(--paper);margin:18px 0;white-space:pre-wrap}
 .qp-empty {text-align:center;padding:64px 16px}

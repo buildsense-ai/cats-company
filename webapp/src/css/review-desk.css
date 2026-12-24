@@ -62,7 +62,7 @@
 .ib-row img,.ib-overview img{display:block;width:clamp(52px,4.75vw,75px);height:clamp(47px,4vw,62px);object-fit:cover;border-radius:10px}
 .ib-summary{display:flex;flex-direction:column;min-width:0;flex:1;gap:5px}
 .ib-summary>span{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ib-muted)}
-.ib-summary strong{font-size:15px;font-weight:550;color:var(--cc-text);text-overflow:ellipsis;overflow:hidden}
+.ib-summary strong{font-size:15px;font-weight:600;color:var(--cc-text);text-overflow:ellipsis;overflow:hidden}
 .ib-summary time,.ib-summary em{font-style:normal;font-size:12px;margin-left:auto}
 .ib-summary em{color:var(--ib-ink);display:flex;align-items:center;gap:5px}
 .ib-summary i,.ib-credit i{width:3px;height:3px;border-radius:6px;background:currentColor;opacity:.54}
@@ -102,7 +102,7 @@
 .ib-subtabs button[aria-pressed=true]{color:var(--ib-ink);border-color:var(--ib-ink);font-weight:600}
 .ib-prose,.ib-events{color:var(--cc-text-secondary);line-height:1.9;font-size:14px;overflow-wrap:anywhere}
 .ib-prose p{margin:12px 0 8px}
-.ib-prose strong{font-weight:550;margin-right:14px;color:var(--cc-text)}
+.ib-prose strong{font-weight:500;margin-right:14px;color:var(--cc-text)}
 .ib-reason{background:var(--cc-panel-raised);padding:10px 16px;margin-top:14px;border-radius:9px}
 .ib-decision{margin:0 var(--pad);position:relative;background:transparent;flex:none}
 .ib-actions{gap:14px;padding:clamp(13px,2.1vh,23px) 0;border-top:1px solid var(--ib-line);font-size:14px}
@@ -133,7 +133,7 @@
 .ib-events li{padding:10px 0 14px 24px;border-left:1px solid var(--cc-border-strong);position:relative}
 .ib-events li:before{content:'';position:absolute;left:-5px;top:20px;width:9px;height:9px;background:var(--ib-ink);border-radius:50%;box-shadow:0 0 0 5px var(--cc-panel)}
 .ib-events li:last-child{border-color:transparent}
-.ib-events strong{display:block;font-size:15px;color:var(--cc-text);font-weight:550}
+.ib-events strong{display:block;font-size:15px;color:var(--cc-text);font-weight:600}
 .ib-events small{color:var(--ib-muted)}
 .ib-events p{margin:6px 0}
 .ib-toast{background:var(--cc-text);color:var(--cc-panel);position:fixed;top:82px;left:50%;transform:translate(-50%,0);padding:10px 20px;gap:8px;z-index:10;max-width:92vw;font-size:14px;border-radius:24px;box-shadow:0 9px 30px #1925321c}
