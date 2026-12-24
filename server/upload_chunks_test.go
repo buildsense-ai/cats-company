@@ -183,3 +183,38 @@ func TestDeliveryTwoGiB(t *testing.T) {
 	}
 	t.Logf("%d bytes, SHA-256 %s, HTTP %d", size, digest, rec.Code)
 }
+
+func TestDeliveryChunkPublishesSHA256(t *testing.T) {
+	t.Setenv("CATSCO_UPLOAD_STAGING_DIR", t.TempDir())
+	h := NewUploadHandler(t.TempDir(), "/uploads")
+	content := []byte("chunked-sha")
+	send := func(id string, start int64, body []byte, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/upload?type=file&raw=1", bytes.NewReader(body))
+		req.Header.Set(rawUploadFileNameHeader, "result.bin")
+		req.Header.Set(rawUploadFileSizeHeader, fmt.Sprint(len(content)))
+		req.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+int64(len(body))-1, len(content)))
+		if id != "" {
+			req.Header.Set("X-CatsCo-Upload-Id", id)
+		}
+		rec := httptest.NewRecorder()
+		h.HandleUpload(rec, req.WithContext(context.WithValue(req.Context(), uidKey, int64(7))))
+		if rec.Code != want {
+			t.Fatalf("chunk at %d: status=%d want %d body=%s", start, rec.Code, want, rec.Body)
+		}
+		return rec
+	}
+	var progress struct {
+		ID string `json:"upload_id"`
+	}
+	if err := json.Unmarshal(send("", 0, content[:5], 202).Body.Bytes(), &progress); err != nil || progress.ID == "" {
+		t.Fatalf("chunk session: %v %+v", err, progress)
+	}
+	var result uploadPayload
+	if err := json.Unmarshal(send(progress.ID, 5, content[5:], 200).Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%x", sha256.Sum256(content)); result.SHA256 != want {
+		t.Fatalf("sha256 = %q, want %q", result.SHA256, want)
+	}
+}

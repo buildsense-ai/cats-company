@@ -10859,10 +10859,12 @@ function collectEcsArtifactDeliveries(messages) {
   }
   if (!deliveryCallIds.size) return [];
   const expected = [];
+  const validSha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : '';
   const addExpected = (value) => {
     if (!value || typeof value.name !== 'string' || !value.name) return;
     if (!Number.isSafeInteger(value.size) || value.size < 0) return;
-    expected.push({ name: value.name, size: value.size });
+    const sha256 = validSha(value.sha256);
+    expected.push({ name: value.name, size: value.size, ...(sha256 ? { sha256 } : {}) });
   };
   for (const message of messages || []) {
     const results = [];
@@ -10890,7 +10892,15 @@ function collectEcsArtifactDeliveries(messages) {
 function artifactMatchesDelivery(block, deliveries) {
   const payload = block?.payload;
   if (!payload || typeof payload.name !== 'string' || !Number.isSafeInteger(payload.size)) return false;
-  return deliveries.some(item => item.name === payload.name && item.size === payload.size);
+  const payloadSha = typeof payload.sha256 === 'string' && /^[a-f0-9]{64}$/.test(payload.sha256)
+    ? payload.sha256 : '';
+  return deliveries.some(item => {
+    if (item.name !== payload.name || item.size !== payload.size) return false;
+    // Both sides carry SHA-256: require exact bytes. Older clients/servers that
+    // omit it keep the historical name+size fallback until they upgrade.
+    if (item.sha256 && payloadSha) return item.sha256 === payloadSha;
+    return true;
+  });
 }
 
 function hasAssistantBlockFormatting(value) {

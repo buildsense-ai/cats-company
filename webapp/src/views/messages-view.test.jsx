@@ -4080,6 +4080,7 @@ describe('MessagesView composer draft isolation', () => {
               name: 'render.mp4',
               url: '/uploads/files/render.mp4',
               size: 2048,
+              sha256: 'a'.repeat(64),
               mime_type: 'video/mp4',
             },
           },
@@ -4129,6 +4130,92 @@ describe('MessagesView composer draft isolation', () => {
     expect(output?.dataset.artifactsFirst).toBe('true');
     expect(output?.dataset.suppressDeliveryArtifacts).toBe('true');
     expect(output?.dataset.textBlockTexts).toBe('成片和报告已发回。');
+  });
+
+  it('does not attribute a same-name same-size attachment whose sha256 differs from the compute receipt', async () => {
+    mockAgentPeer();
+    api.getMessages.mockResolvedValueOnce({
+      messages: [
+        {
+          id: 160,
+          topic_id: 'p2p_1_2',
+          from_uid: 1,
+          type: 'text',
+          content: '把成片发回会话',
+          created_at: '2026-07-20T12:30:00Z',
+        },
+        {
+          id: 161,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          type: 'tool_use',
+          content: 'catsco_compute',
+          metadata: {
+            id: 'ecs-161',
+            input: {
+              mode: 'ecs',
+              action: 'get_artifact',
+              quote_id: 'ecs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              job_id: 'job-ecs',
+              artifact_id: 'artifact-1',
+              deliver_to_chat: true,
+            },
+          },
+          created_at: '2026-07-20T12:30:01Z',
+        },
+        {
+          id: 162,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          type: 'tool_result',
+          content: JSON.stringify({ delivered: true, name: 'render.mp4', size: 2048, sha256: 'a'.repeat(64) }),
+          metadata: { tool_use_id: 'ecs-161' },
+          created_at: '2026-07-20T12:30:02Z',
+        },
+        {
+          id: 163,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          role: 'assistant',
+          type: 'text',
+          reply_to: 160,
+          content: {
+            type: 'file',
+            payload: {
+              name: 'render.mp4',
+              url: '/uploads/files/other-render.mp4',
+              size: 2048,
+              sha256: 'b'.repeat(64),
+              mime_type: 'video/mp4',
+            },
+          },
+          created_at: '2026-07-20T12:30:03Z',
+        },
+        {
+          id: 164,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          role: 'assistant',
+          type: 'text',
+          reply_to: 160,
+          content: '另一个视频已发送。',
+          metadata: { catsco_turn_done: 'turn-ecs-mismatch' },
+          created_at: '2026-07-20T12:30:04Z',
+        },
+      ],
+    });
+
+    await mountTopic(root, 'p2p_1_2');
+    await act(async () => {
+      await flushPromises();
+    });
+
+    const working = container.querySelector('[data-working-only="true"]');
+    expect(working?.dataset.computeDeliverableCount).toBe('0');
+    const output = container.querySelector('[data-message-id="164"]');
+    expect(output?.dataset.artifactsFirst).toBe('true');
+    expect(output?.dataset.suppressDeliveryArtifacts).toBe('false');
+    expect(output?.dataset.textBlockTexts).toBe('另一个视频已发送。');
   });
 
   it('keeps agent attachments in chat when no compute artifact delivery receipt exists', async () => {
