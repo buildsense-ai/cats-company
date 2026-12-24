@@ -2,7 +2,7 @@ import React from 'react'
 import {places,roads} from './places.js'
 import {MapPin} from 'lucide-react'
 const project=([x,z])=>[50+x*2.45,54+z*2.12]
-export function Atlas({player,seen,travel}){
+export function Atlas({player,seen,travel,hasLetter}){
  const [px,py]=project(player)
  return <>
   <small>晴间　/　雪松镇旅行手记</small>
@@ -20,7 +20,7 @@ export function Atlas({player,seen,travel}){
     {Object.entries(places).map(([k,p])=>{
       const [x,y]={tower:[34,16],mill:[30,47],office:[61,49],station:[67,70],beacon:[76,27]}[k]
       return <button key={k} data-place={k} style={{left:x+'%',top:y+'%'}} onClick={()=>travel(k)}>
-        <b>{seen.includes(k)?'✓ ':''}{p.name}</b><em>{p.hint}</em>
+        <b>{seen.includes(k)?'✓ ':''}{p.name}</b><em>{k==='office'&&!hasLetter?'四站回顾':p.hint}</em>
       </button>
     })}
   </section>

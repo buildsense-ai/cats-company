@@ -1,4 +1,4 @@
-.snow-post dialog[data-page]:is([data-page=note],[data-page=journal],[data-page=sky],[data-page=mill],[data-page=station],[data-page=beacon]){
+.snow-post dialog[data-page]:is([data-page=note],[data-page=journal],[data-page=recap],[data-page=sky],[data-page=mill],[data-page=station],[data-page=beacon]){
  --pad:clamp(18px,5vw,34px);width:min(458px,94vw);padding:30px var(--pad) 24px;max-height:92dvh;overflow:auto;background:radial-gradient(ellipse at 100% 0,#f7e9d3,transparent 55%),#fffbf2;box-shadow:0 28px 90px #031d3280,inset 0 0 0 1px #fff8e6;border-radius:23px;color:#1b4040;font:15px/1.65 "PingFang SC","Microsoft YaHei",system-ui,sans-serif
 }
 .snow-post dialog[data-page] .closeBook{display:grid;place-items:center;width:32px;height:32px;top:18px;right:18px;padding:0;background:#263f40;color:white;border:0}

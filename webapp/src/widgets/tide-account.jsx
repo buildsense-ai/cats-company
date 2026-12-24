@@ -33,7 +33,7 @@ export default function TideAccount({ api, tasks, agent, user, avatar, triggerRe
     };
   }, []);
   return <>
-  <button type="button" className="snow-launch" aria-label="年度报告" title="年度报告 · 自动使用已完成任务的标题、时间和摘要生成" disabled={!tasks}
+  <button type="button" className="snow-launch" aria-label="年度报告" title="年度报告 · 回顾四站，或用当前小巴的模型写信" disabled={!tasks}
     onClick={()=>{reveal(false);setAnnual(true)}}><ChristmasGift/></button>
   {annual && <TaskCalendar key={user.uid} annual owner={user.uid} api={api} uid={agent?.uid||agent?.id} name={user.display_name||user.username}
     tasks={tasks||[]} scene="night" close={()=>setAnnual(false)}/>}

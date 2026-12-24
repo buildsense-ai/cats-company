@@ -19,13 +19,13 @@ func (a *Adapter) ReadAnnual(ctx context.Context, owner int64, year int) (string
 	err := a.db.QueryRowContext(ctx, `SELECT content,lease_until FROM annual_reports WHERE owner_uid=? AND report_year=?`, owner, year).Scan(&text, &lease)
 	return text, lease, err
 }
-func (a *Adapter) ClaimAnnual(ctx context.Context, owner int64, year int, now, lease int64) (bool, error) {
-	// Insert only a placeholder. A conditional update chooses the winner even
-	// when MySQL reports matched rows for a duplicate key.
+func (a *Adapter) ClaimAnnual(ctx context.Context, owner int64, year int, previousLease, lease int64, previousContent string) (bool, error) {
+	// First claim or an explicit retry. Match both the exact prior result
+	// and lease so concurrent submissions cannot replace a completed letter.
 	if _, err := a.db.ExecContext(ctx, `INSERT INTO annual_reports (owner_uid, report_year, lease_until, content) VALUES (?, ?, ?, '') ON DUPLICATE KEY UPDATE owner_uid=owner_uid`, owner, year, 0); err != nil {
 		return false, err
 	}
-	res, err := a.db.ExecContext(ctx, `UPDATE annual_reports SET lease_until=? WHERE owner_uid=? AND report_year=? AND content='' AND lease_until<=?`, lease, owner, year, now)
+	res, err := a.db.ExecContext(ctx, `UPDATE annual_reports SET content='',lease_until=? WHERE owner_uid=? AND report_year=? AND lease_until=? AND content=?`, lease, owner, year, previousLease, previousContent)
 	if err != nil {
 		return false, err
 	}

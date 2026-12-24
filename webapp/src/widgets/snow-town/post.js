@@ -31,10 +31,15 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
    o.userData.color=new T.Color(color)
    o.position.set(x,y,z);o.scale.set(w,h,d);p.add(o);return o
  }
- const box=(p,...a)=>shape(p,cube,...a), soft=(p,...a)=>shape(p,round,...a), ball=(p,...a)=>shape(p,sphere,...a)
+ // Small trim and berries use fewer segments, while the hero shapes keep their silhouette.
+ const trim=new RoundedBoxGeometry(1,1,1,1,.13),berry=new T.SphereGeometry(1,8,6)
+ const twig=new T.CylinderGeometry(1,1,1,8)
+ const box=(p,...a)=>shape(p,cube,...a)
+ const soft=(p,c,x,y,z,w,h,d,glow)=>shape(p,max(w,h,d)<.66?trim:round,c,x,y,z,w,h,d,glow)
+ const ball=(p,c,x,y,z,w,h,d,glow)=>shape(p,max(w,h,d)<.16?berry:sphere,c,x,y,z,w,h,d,glow)
  function rod(p,c,a,b,r){
    const m=a.clone().lerp(b,.5)
-   const o=shape(p,cylinder,c,...m.toArray(),r,a.distanceTo(b),r)
+   const o=shape(p,r<.075?twig:cylinder,c,...m.toArray(),r,a.distanceTo(b),r)
    o.quaternion.setFromUnitVectors(V(0,1,0),b.clone().sub(a).normalize())
    return o
  }
@@ -44,16 +49,22 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
    const inv=root.matrixWorld.clone().invert(), batches=new Map()
    root.traverse(o=>{
      if(!o.isMesh)return
-     const geo=o.geometry.index?o.geometry.toNonIndexed():o.geometry.clone()
-     geo.applyMatrix4(new T.Matrix4().multiplyMatrices(inv,o.matrixWorld))
+     const transform=new T.Matrix4().multiplyMatrices(inv,o.matrixWorld)
+     const geo=o.geometry.clone().applyMatrix4(transform)
+     // Keep shared vertices indexed. Rounded boxes arrive without an index.
+     if(!geo.index)geo.setIndex(Array.from({length:geo.attributes.position.count},(_,i)=>i))
      const colors=new Float32Array(geo.attributes.position.count*3)
      for(let i=0;i<colors.length;i+=3)o.userData.color.toArray(colors,i)
      geo.setAttribute('color',new T.BufferAttribute(colors,3))
-     if(!batches.has(o.material))batches.set(o.material,[])
-     batches.get(o.material).push(geo)
+     // Cull distant streets independently in both the main view and the river reflection.
+     const e=transform.elements
+     const cell=root===fixed?Math.floor(e[12]/7)+','+Math.floor(e[14]/7):''
+     const key=o.material.id+':'+cell
+     if(!batches.has(key))batches.set(key,{mat:o.material,gs:[]})
+     batches.get(key).gs.push(geo)
    })
    root.clear()
-   for(const [mat,gs] of batches){
+   for(const {mat,gs} of batches.values()){
      const mesh=new T.Mesh(mergeGeometries(gs),mat)
      mesh.castShadow=mesh.receiveShadow=mat===lit
      root.add(mesh)
@@ -310,8 +321,12 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
  bake(fixed)
  // Clear the sight line through nearby roofs and foliage, keeping their shadows.
  const eyeTarget=V()
+ const painted=new Map()
  for(const mesh of fixed.children){
-   const mat=mesh.material=mesh.material.clone()
+   const source=mesh.material
+   if(painted.has(source)){mesh.material=painted.get(source);continue}
+   const mat=mesh.material=source.clone()
+   painted.set(source,mat)
    mat.onBeforeCompile=shader=>{
      if(mat.isMeshStandardMaterial)paint(shader)
      shader.uniforms.traveller={value:eyeTarget}
@@ -377,9 +392,14 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
  for(let i=0;i<930;i++)flakes.push(rng()*29-14,rng()*16,rng()*29-18)
  const flurry=points(flakes,.029,0xfff9f1)
  const smoke=Array.from({length:6},()=>halo(6,6,-5,1,0xb3bfea,.24))
+ // Canvas only. The UI and the annual cards keep the native screen resolution.
+ let redraw=true
  function resize(){
    const {clientWidth:w,clientHeight:h}=canvas
-   renderer.setPixelRatio(min(devicePixelRatio,1.6));renderer.setSize(w,h,false)
+   if(!w||!h)return
+   const ratio=min(devicePixelRatio,1.6,Math.sqrt(2600000/(w*h)))
+   renderer.setDrawingBufferSize(w,h,ratio)
+   redraw=true
    camera.aspect=w/h;camera.fov=w<h?61:48;camera.updateProjectionMatrix()
  }
  resize()
@@ -480,7 +500,10 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
    if(e.code==='Space'&&!e.repeat&&jump===0&&e.target.tagName!=='BUTTON'){
      e.preventDefault();velocity=4.1
    }
-   if(/^(Arrow|Key[WASD])/.test(e.code)){route=[];arrival=null;notify(null)}
+   if(/^(Arrow|Key[WASD])/.test(e.code)){
+     if(e.code.startsWith('Arrow'))e.preventDefault()
+     if(route.length||arrival){route=[];arrival=null;notify(null)}
+   }
    keys.add(e.code)
  })
  listen(window,'keyup',e=>keys.delete(e.code))
@@ -543,10 +566,12 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
    go([x,z])
  })
  const clock=new T.Clock()
- let phase=0,t=0,track=0,step=0
+ let phase=0,t=0,track=0,step=0,followY=null
  const clamp=T.MathUtils.clamp
  const pressed=(a,b)=>Number(keys.has(a)||keys.has(b))
  function frame(){
+   if((paused&&!redraw)||document.hidden)return
+   redraw=false
    const dt=min(clock.getDelta(),.05)
    if(!reduced)t+=dt
    if(!reduced||riding)rideTime+=dt
@@ -568,17 +593,15 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
    dz=dz*cos(yaw)-localX*sin(yaw)
    const pace=arrival||keys.has('ShiftLeft')||keys.has('ShiftRight')?5.6:3.45
    let amount=pace*dt
+   // Consume reached waypoints before walking, avoiding a stationary frame at each bend.
    if(!paused&&route.length){
-     dx=route[0][0]-posP.x;dz=route[0][1]-posP.z
-     const left=Math.hypot(dx,dz)
-     amount=min(left,amount)
-     if(left<.001){
-       route.shift()
-       if(!route.length&&arrival){
-         if(distanceTo(arrival)<1.25){pitch=.05;interact(arrival)}
-         else {arrival=null;notify(null)}
-       }
-       dx=dz=0
+     while(route.length&&Math.hypot(route[0][0]-posP.x,route[0][1]-posP.z)<.001)route.shift()
+     if(route.length){
+       dx=route[0][0]-posP.x;dz=route[0][1]-posP.z
+       amount=min(Math.hypot(dx,dz),amount)
+     }else if(arrival){
+       if(distanceTo(arrival)<1.25){pitch=.05;interact(arrival)}
+       else {arrival=null;notify(null)}
      }
    }
    const len=Math.hypot(dx,dz)
@@ -599,7 +622,9 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
    }
    const onBridge=onDeck(posP.x,posP.z)
    posP.y=onBridge?bridgeY(posP.z):land(posP.x,posP.z)
-   const baseY=posP.y
+   // Smooth hills and bridge seams for the camera only, without delaying player input.
+   followY=followY===null||reduced?posP.y:followY+(posP.y-followY)*(1-exp(-dt*12))
+   const baseY=followY
    if(!paused){
      velocity-=dt*10
      jump=max(0,jump+dt*velocity)
@@ -626,7 +651,7 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
    flurry.position.x=.44*sin(t*.6)
    const a=flurry.geometry.attributes.position
    if(!reduced)for(let i=0;i<a.count;i++)a.setY(i,(a.getY(i)-dt*(.39+i%7*.07)+16)%16)
-   a.needsUpdate=true
+   if(!reduced)a.needsUpdate=true
    const narrow=camera.aspect<1
    const focus=clamp((6-posP.z)/7,0,1)
    const offset=(1-focus)*(narrow?.1:.52)
@@ -661,10 +686,10 @@ export function runPost(canvas, read, reduced, changeRoom, notify, onOrbit=()=>{
  return {
    visit,ride,autoRail,progress(n){lightsOn=n;rooms.office?.setReady(n===4)},
    position:()=>[posP.x,posP.z],
-   pause(){paused=true;keys.clear();route=[];arrival=null;notify(null)},
+   pause(){paused=true;redraw=true;keys.clear();route=[];arrival=null;notify(null)},
    light(mode){lightMode=mode},
    exit:()=>riding?ride(false):enter(null),
-   resume(){paused=false},
+   resume(){clock.getDelta();paused=false},
    dispose(){
      Object.values(rooms).forEach(room=>room.dispose())
 

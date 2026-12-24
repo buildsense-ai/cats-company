@@ -1,19 +1,175 @@
-.snow-letter-load{box-sizing:border-box;padding:clamp(34px,7vw,64px) clamp(22px,6vw,52px);text-align:center;background:radial-gradient(ellipse at top,#34566a,transparent 75%),#102739;color:#fff7e6;font:15px/1.7 "PingFang SC","Microsoft YaHei",sans-serif}
-.snow-letter-load h2{font-size:24px;font-weight:550;color:inherit;letter-spacing:.06em;margin:14px 0}
-.snow-letter-load small,.snow-letter-load p{color:#d9e8ee;display:block;font-size:14px;line-height:1.75;margin:9px 0}
-.snow-letter-load .letter-pen{margin:32px auto 15px;width:62px;height:72px;border-radius:6px;background:repeating-linear-gradient(#fff4d9 0 11px,#e4d3b3 11px 12px);transform:rotate(-7deg);box-shadow:0 10px 20px #07141e66}
-.letter-pen svg{width:46px;height:46px;stroke-width:1.35;color:#183f42;fill:#eec48c;transform:translate(19px,6px)}
-.letter-bar{max-width:252px;height:4px;border-radius:8px;overflow:hidden;background:#ffffff26;margin:24px auto 16px}
-.letter-bar i{display:block;width:38%;height:100%;border-radius:8px;background:#ffd79e}
-.letter-bar[data-ready=true] i{width:100%}
+.snow-letter-load{padding:60px 28px;text-align:center;background:#17314b;color:#fff7e6;font:15px/1.7 "PingFang SC","Microsoft YaHei",sans-serif}
+dialog.snow-annual:has(.snow-cover){
+  width:min(94vw,1020px);
+  max-height:94dvh;
+  border-radius:20px;
+  background:#fff9ed;
+  box-shadow:0 25px 100px #06172c70;
+}
+.snow-annual .snow-cover{
+  position:relative;
+  display:grid;
+  grid-template-columns:57fr 43fr;
+  isolation:isolate;
+  background:radial-gradient(ellipse at top left,#fffdf6,transparent 80%),#fff8e9;
+  color:#18334b;
+  text-align:left;
+  font:15px/1.75 "PingFang SC","Microsoft YaHei",sans-serif;
+  overflow-wrap:anywhere;
+}
+.snow-cover .snow-cover-art{
+  position:absolute;
+  inset:0;
+  width:57%;
+  height:100%;
+  object-fit:cover;
+  object-position:59% 62%;
+}
+.snow-cover .snow-page{
+  grid-column:2;
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  min-height:474px;
+  box-sizing:border-box;
+  padding:34px clamp(26px,3.1vw,44px) 25px;
+}
+.snow-cover :is(button,select){
+  appearance:none;
+  padding:0;
+  border:0;
+  border-radius:0;
+  background:none;
+  color:inherit;
+  cursor:pointer;
+  font:inherit;
+}
+.snow-cover :is(button,select):focus-visible{outline:3px solid #c37a3c;outline-offset:3px}
+.snow-cover .snow-dismiss{
+  position:absolute;
+  top:16px;
+  right:16px;
+  z-index:1;
+  display:grid;
+  width:34px;
+  height:34px;
+  place-items:center;
+  border-radius:50%;
+  color:#55606b;
+}
+.snow-cover .snow-dismiss:hover{background:#eae3d6}
+.snow-cover .snow-imprint,.snow-imprint label{
+  display:flex;
+  align-items:center;
+  gap:9px;
+  color:#a54b2a;
+  font-size:14px;
+  font-weight:550;
+  letter-spacing:.1em;
+}
+.snow-imprint label{position:relative}
+.snow-imprint select{font:600 15px/1.7 Georgia,serif;letter-spacing:.06em;padding-right:19px}
+.snow-imprint label svg{position:absolute;right:0;pointer-events:none}
+.snow-imprint select:hover{text-decoration:underline;text-underline-offset:3px}
+.snow-cover .snow-message{
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  margin:20px 0;
+}
+.snow-cover .snow-message h2{
+  color:#172f45;
+  margin:0;
+  font:700 clamp(26px,2.5vw,34px)/1.36 "Songti SC","STSong","Noto Serif SC","SimSun",serif;
+  letter-spacing:.025em;
+}
+.snow-cover p{margin:0;color:#4c5963;font:inherit}
+.snow-cover .snow-message p{margin-top:14px;text-wrap:pretty}
+.snow-cover .snow-message .snow-caution{color:#953f2a}
+.snow-cover .snow-consent{
+  padding:13px 0 18px;
+  border-top:1px dashed #d9c7ac;
+  font-size:13px;
+  line-height:1.65;
+}
+.snow-cover .snow-consent p{color:#695d50;text-wrap:pretty}
+.snow-cover .snow-consent p+p{margin-top:5px}
+.snow-cover .snow-consent b{font-weight:600;color:#29465a}
+.snow-cover nav{display:block}
+.snow-cover .snow-main{
+  width:100%;
+  min-height:47px;
+  display:flex;
+  gap:10px;
+  align-items:center;
+  justify-content:center;
+  color:#fff9ed;
+  background:#1c405e;
+  border-radius:30px;
+  font-size:16px;
+  font-weight:550;
+  letter-spacing:.055em;
+  transition:background .2s;
+}
+.snow-cover .snow-main:not(:disabled):hover{background:#285476}
+.snow-cover .snow-main:disabled{cursor:wait;opacity:.7}
+.snow-cover .snow-links{
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  gap:15px;
+  margin-top:12px;
+  min-height:26px;
+  font-size:13px;
+  color:#60584d;
+}
+.snow-cover .snow-links button+button{box-shadow:-1px 0 0 #d8c6ad;padding-left:15px}
+.snow-cover .snow-links button:hover{text-decoration:underline;text-underline-offset:4px}
+.snow-cover .snow-ink{position:relative;margin:38px 0 8px;border-bottom:1px dashed #c6b69c}
+.snow-ink svg{position:absolute;left:0;bottom:0;color:#a54b2a;fill:#ffe2b2}
+.snow-ink:before{content:"";display:block;height:2px;background:#a54b2a;transform-origin:left;transform:scaleX(.2)}
 @media(prefers-reduced-motion:no-preference){
-.letter-bar[data-ready=false] i{animation:inkTravel 1.8s ease-in-out infinite alternate}
-.letter-pen svg:first-child.lucide-feather{animation:writingNib 2.4s ease-in-out infinite}
-@keyframes inkTravel{to{transform:translateX(163%)}}
-@keyframes writingNib{0%,100%{transform:translate(4px,-4px) rotate(-9deg)}35%{transform:translate(29px,1px) rotate(5deg)}48%{transform:translate(4px,10px) rotate(-8deg)}84%{transform:translate(29px,15px)}}}
-dialog.snow-annual .snow-letter-error{background:#fff9ed;color:#253e42;overflow-wrap:anywhere}
-.snow-letter-error svg{color:#993e32}
-.snow-letter-error p,.snow-letter-error small{color:#674037;font-size:14px}
-.snow-letter-error nav{display:flex;align-items:center;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:24px}
-.snow-letter-error :is(button,select){border:1px solid #d9cbb5;border-radius:24px;padding:10px 16px;color:#284541;background:#faf4e8;font-size:15px;cursor:pointer}
-.snow-letter-error button:last-child{background:#22564e;color:#fff;border-color:#22564e}
+  .snow-message h2{animation:letterArrival .34s ease-out}
+  @keyframes letterArrival{from{opacity:0;transform:translateY(5px)}}
+  .snow-ink svg{animation:letterNib 3.8s ease-in-out infinite}
+  .snow-ink:before{animation:letterInk 3.8s ease-in-out infinite}
+  @keyframes letterNib{0%{left:0}22%{transform:rotate(12deg)}27%{transform:rotate(-9deg)}50%{transform:rotate(10deg)}54%{transform:rotate(-13deg)}85%{left:90%;opacity:1}100%{left:90%;opacity:0}}
+  @keyframes letterInk{0%{transform:scaleX(0)}85%{transform:scaleX(.91);opacity:1}100%{transform:scaleX(.91);opacity:0}}
+}
+@media(max-width:840px){
+  .snow-annual .snow-cover{grid-template-columns:50fr 50fr}
+  .snow-cover .snow-cover-art{width:50%;object-position:67% 60%}
+  .snow-cover .snow-page{padding:26px 22px 20px;min-height:440px}
+}
+@media(max-width:700px),(max-width:920px) and (min-height:800px){
+  dialog.snow-annual:has(.snow-cover){width:min(92vw,460px);border-radius:17px}
+  .snow-annual .snow-cover{display:block;font-size:14px}
+  .snow-cover .snow-cover-art{
+    display:block;
+    position:static;
+    width:100%;
+    height:clamp(154px,29dvh,290px);
+    object-position:54% 57%;
+  }
+  .snow-cover .snow-dismiss{top:12px;right:12px;background:#fff9edec;color:#17314b}
+  .snow-cover .snow-page{min-height:355px;padding:19px 24px 16px}
+  .snow-cover .snow-message{margin:12px 0 15px}
+  .snow-cover .snow-message h2{font-size:clamp(23px,6.6vw,28px)}
+  .snow-cover .snow-message p{margin-top:8px}
+  .snow-cover .snow-consent{padding:10px 0 14px}
+  .snow-cover .snow-main{min-height:44px;font-size:15px}
+  .snow-cover .snow-links{margin-top:9px}
+}
+@media(min-width:701px) and (max-width:920px) and (min-height:800px){
+  dialog.snow-annual:has(.snow-cover){width:540px}
+  .snow-cover .snow-cover-art{height:clamp(290px,37dvh,360px)}
+  .snow-cover .snow-page{padding:22px 36px 16px}
+}
+@media(max-width:360px),(max-width:700px) and (max-height:690px){
+  .snow-cover .snow-page{padding:13px 17px 10px;min-height:318px}
+  .snow-cover .snow-message{margin:7px 0 10px}
+  .snow-cover .snow-message p{margin-top:5px;line-height:1.55}
+  .snow-cover .snow-message h2{font-size:22px}
+  .snow-cover .snow-consent{font-size:12px;padding:8px 0 10px}
+}
