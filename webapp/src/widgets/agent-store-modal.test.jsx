@@ -15,6 +15,8 @@ vi.mock('../api', () => ({
     getAgentChannelBindings: vi.fn(),
     getAgentPrompt: vi.fn(),
     getBotDefinitionPrompt: vi.fn(),
+    getSkillSummarySetting: vi.fn(),
+    setSkillSummarySetting: vi.fn(),
     getBotDefinitionSkills: vi.fn(),
     getBotInviteCode: vi.fn(),
     getFriends: vi.fn(),
@@ -104,6 +106,8 @@ describe('AgentStoreModal', () => {
       definition: { prompt: { selected: 'default' } },
       runtime: { appliedRevision: 2, lastAttemptRevision: 2, appliedAt: '2026-08-13T08:00:00Z' },
     });
+    api.getSkillSummarySetting.mockReset().mockResolvedValue({ enabled: false, legacy: false, revision: 'off' });
+    api.setSkillSummarySetting.mockReset();
     api.getBotDefinitionSkills.mockReset().mockResolvedValue({ revision: 0, skills: [] });
     api.getBotInviteCode.mockReset().mockResolvedValue({});
     api.getFriends.mockReset().mockResolvedValue({ friends: [] });
@@ -1428,6 +1432,22 @@ describe('AgentStoreModal', () => {
     expect(behavior?.textContent).toContain('默认设定');
     expect(summary?.textContent).toContain('能力配置');
     expect(summary?.textContent).toContain('已启用 2 个 Skill');
+    const toggle = container.querySelector('[role="switch"][aria-label="自动完善能力介绍"]');
+    expect(api.getSkillSummarySetting).toHaveBeenCalledWith(42);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(api.setSkillSummarySetting).not.toHaveBeenCalled();
+    api.setSkillSummarySetting.mockResolvedValueOnce({ enabled: true, revision: 'owner1' });
+    await act(async () => { Simulate.click(toggle); });
+    expect(api.setSkillSummarySetting).toHaveBeenCalledWith(42, true, 'off');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    api.setSkillSummarySetting.mockRejectedValueOnce(new Error('changed'));
+    await act(async () => { Simulate.click(toggle); });
+    expect(api.setSkillSummarySetting).toHaveBeenCalledWith(42, false, 'owner1');
+    expect(container.textContent).toContain('请重新加载');
+    api.getSkillSummarySetting.mockResolvedValueOnce({ enabled: false, legacy: true, revision: 'batch1' });
+    await act(async () => { Simulate.click(container.querySelector('.cc-agent-summary-setting .oc-btn')); });
+    expect(container.textContent).toContain('已有单独授权');
+    expect(api.setSkillSummarySetting).toHaveBeenCalledTimes(2);
     expect(container.textContent).not.toContain('技能可见范围');
 
     await act(async () => {
