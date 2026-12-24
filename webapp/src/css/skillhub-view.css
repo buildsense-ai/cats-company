@@ -58,7 +58,6 @@
 }
 .cc-skillhub-page .cc-skill-selection button.primary { max-width: 54%; overflow-wrap: anywhere; white-space: normal; }
 .cc-skill-inventory-note { font-size: 13px; color: var(--cc-text-secondary); padding: 0 0 14px; }
-.cc-skill-awaiting { color: var(--cc-text-secondary); }
 .cc-skillhub-card.is-picked { box-shadow: inset 0 0 0 2px var(--cc-accent); }
 .cc-skillhub-card-actions .cc-skill-pick { position: relative; cursor: pointer; width: 20px; height: 20px; accent-color: var(--cc-accent); }
 .cc-skill-pick:disabled { cursor: default; opacity: .4; }
@@ -1381,7 +1380,32 @@ html[data-theme='dark'] .cc-skillhub-card-illustration[data-icon-key='test'] { -
 .cc-skillhub-page .cc-skillhub-card-actions button:active:not(:disabled) { transform: none; }
 .cc-skillhub-page .cc-skillhub-card-actions button.cc-skillhub-delete-action { color: #808086; }
 .cc-skillhub-page .cc-skillhub-card-actions button.cc-skillhub-delete-action:hover:not(:disabled) { background: var(--cc-selected); color: #808086; }
-.cc-skillhub-overview-card.cc-skillhub-card { gap: 0; }
+.cc-skillhub-overview-card.cc-skillhub-card { gap: 0; min-height: 156px; }
+.cc-skillhub-overview-card .cc-skill-inventory-footer {
+  margin-top: 14px;
+  padding-top: 12px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cc-skill-inventory-footer > :is(.cc-skill-origin, .cc-skill-awaiting) {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  font-weight: var(--cc-font-weight-medium);
+  line-height: 18px;
+}
+.cc-skill-inventory-footer > .cc-skill-origin.is-hub { color: var(--cc-success-text); }
+.cc-skill-inventory-footer > .cc-skill-origin.is-own { color: #2462ae; }
+.cc-skill-inventory-footer > .cc-skill-awaiting { color: #a54906; }
+html[data-theme="dark"] .cc-skill-inventory-footer > .cc-skill-origin.is-own { color: #91c6ff; }
+html[data-theme="dark"] .cc-skill-inventory-footer > .cc-skill-awaiting { color: #ffbc77; }
+.cc-skill-inventory-footer > .cc-skillhub-card-version {
+  margin-left: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
 .cc-skillhub-card .cc-skillhub-added-copy p { white-space: normal; }
 .cc-skillhub-card-actions button svg { width: 20px; height: 20px; }
 .cc-skillhub-overview-card.is-updatable { --cc-skillhub-card-actions-width: auto; }
