@@ -96,6 +96,30 @@ dialog.snow-annual:has(.snow-cover){
 .snow-cover .snow-consent p{color:#695d50;text-wrap:pretty}
 .snow-cover .snow-consent p+p{margin-top:5px}
 .snow-cover .snow-consent b{font-weight:600;color:#29465a}
+.snow-cover .snow-model{position:relative;display:block;margin:0 0 10px}
+.snow-cover .snow-model select{
+  display:block;
+  box-sizing:border-box;
+  width:100%;
+  border:1px solid #cfbea4;
+  border-radius:10px;
+  background:#fffcf5;
+  padding:8px 36px 8px 12px;
+  font-size:14px;
+  color:#193c58;
+  text-overflow:ellipsis;
+}
+.snow-cover .snow-model svg{position:absolute;top:50%;right:12px;transform:translateY(-50%);pointer-events:none}
+.snow-post dialog p button.letter-invite{
+  display:inline;
+  padding:3px 0;
+  border:0;
+  background:none;
+  font:inherit;
+  color:#22564e;
+  text-decoration:underline;
+  text-underline-offset:3px;
+}
 .snow-cover nav{display:block}
 .snow-cover .snow-main{
   width:100%;
@@ -113,7 +137,16 @@ dialog.snow-annual:has(.snow-cover){
   transition:background .2s;
 }
 .snow-cover .snow-main:not(:disabled):hover{background:#285476}
-.snow-cover .snow-main:disabled{cursor:wait;opacity:.7}
+.snow-cover .snow-main:disabled{cursor:default;opacity:.7}
+.snow-cover:has(.snow-model) .snow-message{margin:12px 0}
+.snow-cover:has(.snow-model) .snow-consent{padding:10px 0 13px}
+@media(max-width:700px) and (max-height:720px){
+  .snow-cover:has(.snow-model) .snow-message p{font-size:13px;line-height:1.5}
+  .snow-cover:has(.snow-model) .snow-cover-art{height:23dvh}
+  .snow-cover:has(.snow-model) .snow-message{margin:5px 0 8px}
+  .snow-cover:has(.snow-model) .snow-consent{padding:7px 0 9px}
+  .snow-cover:has(.snow-model) .snow-model{margin-bottom:6px}
+}
 .snow-cover .snow-links{
   display:flex;
   justify-content:center;

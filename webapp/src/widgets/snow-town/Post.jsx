@@ -18,7 +18,7 @@ import './hunt.css'
 import './year.css'
 import {Telescope, Waves, Wind, TrainFront, Check, ChevronRight} from 'lucide-react'
 const symbols={tower:Telescope,beacon:Waves,mill:Wind,station:TrainFront}
-export default function Post({fixture,reduced,leave}){
+export default function Post({fixture,reduced,leave,invitation}){
  const canvas=useRef(),engine=useRef(),dialog=useRef(),inside=useRef(null)
  const data=fixture.data,scope=storageKey(fixture.key,data.year)
  const [save,update]=useState(()=>restore(scope)),[warning,warn]=useState(false)
@@ -123,7 +123,7 @@ export default function Post({fixture,reduced,leave}){
      {(view==='note'||view==='journal'||recap)&&<>
        <small className="route-kicker">{data.year}　 /　年度足迹　 {seen.length} / 4</small>
        <h2>{recap?'四站都走过了':full?officeLabel:'雪松镇的四站'}</h2>
-       {recap?<p>{data.notice}选一站，回看年度足迹。</p>
+       {recap?<p>{data.notice} {invitation&&<button className="letter-invite" onClick={invitation}>返回写信封面</button>}</p>
          :!full&&<p>{hasLetter?'走完四站，回邮局拆信。':'走完四站，回邮局翻看年度足迹。'}</p>}
        <section className="itinerary">{stops.map(k=>{
           const Icon=symbols[k],done=seen.includes(k)

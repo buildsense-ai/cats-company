@@ -46,11 +46,15 @@ type annualHandler struct {
 	list    func(context.Context, int64, bool) ([]*types.ConversationSummary, error)
 	store   annualStore
 	resolve func(context.Context, int64, int64) (*annualWriter, error)
+	choices func(context.Context, int64) ([]*annualWriter, string)
 }
 
-func NewAnnualReportHandler(db any, conversations *ConversationHandler, models *BotModelConfigHandler) http.HandlerFunc {
+func NewAnnualReportHandler(db any, conversations *ConversationHandler, models *BotModelConfigHandler, agents *AgentHandler) http.HandlerFunc {
 	store, _ := db.(annualStore)
-	h := annualHandler{store: store, list: conversations.listConversations, resolve: models.annualWriter}
+	h := annualHandler{store: store, list: conversations.listConversations, choices: models.annualChoices,
+		resolve: func(ctx context.Context, owner, bot int64) (*annualWriter, error) {
+			return models.annualWriter(ctx, owner, bot, agents.resolveAgentModelStatus)
+		}}
 	return h.serve
 }
 func (h annualHandler) serve(w http.ResponseWriter, r *http.Request) {
@@ -111,10 +115,23 @@ func (h annualHandler) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var choices []*annualWriter
+	var notice string
+	if writer == nil && h.choices != nil {
+		choices, notice = h.choices(ctx, owner)
+	}
 	if r.Method == "GET" {
 		status := map[string]any{"enabled": writer != nil}
 		if writer != nil {
 			status["model"] = writer.info
+		} else if len(choices) > 0 {
+			options := make([]annualModelInfo, 0, len(choices))
+			for _, choice := range choices {
+				options = append(options, choice.info)
+			}
+			status["accountModels"] = options
+		} else if notice != "" {
+			status["notice"] = notice
 		}
 		if last.Failure != "" {
 			status["failure"] = last.Failure
@@ -123,8 +140,8 @@ func (h annualHandler) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, status)
 		return
 	}
-	if writer == nil {
-		fail(403, "当前小巴没有可用的云端模型")
+	if writer == nil && len(choices) == 0 {
+		fail(403, "当前账号没有可用的写信模型")
 		return
 	}
 	var input struct {
@@ -140,7 +157,14 @@ func (h annualHandler) serve(w http.ResponseWriter, r *http.Request) {
 		fail(400, "年报参数无效")
 		return
 	}
-	if !input.Confirmed || input.Model != writer.info || input.RetryOf != last.Attempt {
+	// Never trust a model name, provider, host or price lane from the client.
+	for _, choice := range choices {
+		if choice.info == input.Model {
+			writer = choice
+			break
+		}
+	}
+	if writer == nil || !input.Confirmed || input.Model != writer.info || input.RetryOf != last.Attempt {
 		fail(409, "请重新确认本次写信使用的模型")
 		return
 	}
