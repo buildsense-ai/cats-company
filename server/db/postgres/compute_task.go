@@ -422,6 +422,7 @@ func (a *Adapter) expireQueuedComputeTask(ctx context.Context, id string, cutoff
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE compute_tasks
 		   SET state = 'failed', charged_units = 0, progress = $2::jsonb,
+		       settled_at = $3, settled_units = 0, settled_succeeded = FALSE,
 		       lease = '', lease_expires_at = NULL, admitted_nodes = 0, updated_at = $3
 		 WHERE quote_id = $1`, id, string(raw), now); err != nil {
 		return false, fmt.Errorf("expire compute task: %w", err)
@@ -808,8 +809,11 @@ func (a *Adapter) FinishComputeTask(ctx context.Context, id, lease string, progr
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE compute_tasks
 		SET state = $2, charged_units = $3, progress = $4::jsonb,
+		    settled_at = COALESCE(settled_at, $5),
+		    settled_units = COALESCE(settled_units, $3),
+		    settled_succeeded = COALESCE(settled_succeeded, $6),
 		    lease = '', lease_expires_at = NULL, admitted_nodes = 0, updated_at = $5
-		WHERE quote_id = $1`, id, terminal, actualUnits, string(raw), now); err != nil {
+		WHERE quote_id = $1`, id, terminal, actualUnits, string(raw), now, succeeded); err != nil {
 		return fmt.Errorf("finish compute task: %w", err)
 	}
 	// 终态回执与结算同事务：commit 之后一定存在一份待投递回执（客户端据 quote_id 唤醒

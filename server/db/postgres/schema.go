@@ -297,6 +297,8 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		migrateComputeTaskNotifyBot,
 		// 000109：一个任务允许 settled 与 final 两阶段回执。
 		migrateComputeTaskReceiptEvents,
+		// 000111：历史终态任务回填 settled_*，并禁止终态行再次缺少结算事实。
+		migrateComputeTaskSettledBackfill,
 		createECSRentalTables,
 		createECSJobs,
 		createComputeTransfers,

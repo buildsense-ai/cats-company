@@ -325,6 +325,10 @@ func TestPostgresComputeTaskReserveSettleAndRelease(t *testing.T) {
 		done.ChargedUnits == nil || *done.ChargedUnits != 120*unit || done.Lease != "" {
 		t.Fatalf("finished task must carry the charge and drop the lease: %#v %v", done, err)
 	}
+	if done.SettledAt == nil || done.SettledUnits == nil || *done.SettledUnits != 120*unit ||
+		done.SettledSucceeded == nil || !*done.SettledSucceeded {
+		t.Fatalf("direct finish must stamp settled facts: %#v", done)
+	}
 	if events := countComputeTaskLedgerEvents(t, db, uid, quote.ID, store.ModelCreditEventSettle, store.ModelCreditBucketMonthly); events != 1 {
 		t.Fatalf("finish must book one monthly settle event, got %d", events)
 	}
@@ -699,6 +703,10 @@ func TestPostgresComputeTaskQueueTimeoutReleasesReservation(t *testing.T) {
 	}
 	if run.ChargedUnits == nil || *run.ChargedUnits != 0 {
 		t.Fatalf("timed-out task must charge nothing: %#v", run.ChargedUnits)
+	}
+	if run.SettledAt == nil || run.SettledUnits == nil || *run.SettledUnits != 0 ||
+		run.SettledSucceeded == nil || *run.SettledSucceeded {
+		t.Fatalf("timed-out task must stamp a zero-unit failed settlement: %#v", run)
 	}
 	if run.Progress.Phase != "rejected" || !strings.Contains(run.Progress.Problem, "queue timeout") {
 		t.Fatalf("timed-out task must explain the deadline: %#v", run.Progress)
