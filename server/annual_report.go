@@ -1,16 +1,14 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"github.com/openchat/openchat/server/store/types"
 	"io"
+	"log"
 	"net/http"
-	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,11 +17,11 @@ import (
 	"unicode/utf8"
 )
 
-// The authenticated owner is the only partition key. Never use a bot key or
-// fall back to the owner's paid relay credentials.
+// Letters are private to the authenticated owner, once per year. A bot ID
+// selects a model, never the owner, the task scope or the stored letter.
 type annualStore interface {
 	ReadAnnual(context.Context, int64, int) (string, int64, error)
-	ClaimAnnual(context.Context, int64, int, int64, int64) (bool, error)
+	ClaimAnnual(context.Context, int64, int, int64, int64, string) (bool, error)
 	FinishAnnual(context.Context, int64, int, int64, string) error
 }
 type annualMoment struct {
@@ -34,27 +32,25 @@ type annualMoment struct {
 type annualText struct {
 	Pages [][]string `json:"pages"`
 }
-type annualHandler struct {
-	list     func(context.Context, int64, bool) ([]*types.ConversationSummary, error)
-	store    annualStore
-	year     int
-	generate func(context.Context, []annualMoment) (annualText, error)
+
+// A failed attempt is persisted separately from successful pages, in the
+// same private row. No upstream errors, keys or task content are saved on failure.
+type annualFailure struct {
+	Failure string `json:"failure,omitempty"`
+	Attempt int64  `json:"attempt,omitempty"`
 }
 
-func NewAnnualReportHandler(db any, conversations *ConversationHandler) http.HandlerFunc {
+const annualJobTimeout = 4 * time.Minute
+
+type annualHandler struct {
+	list    func(context.Context, int64, bool) ([]*types.ConversationSummary, error)
+	store   annualStore
+	resolve func(context.Context, int64, int64) (*annualWriter, error)
+}
+
+func NewAnnualReportHandler(db any, conversations *ConversationHandler, models *BotModelConfigHandler) http.HandlerFunc {
 	store, _ := db.(annualStore)
-	year, _ := strconv.Atoi(os.Getenv("CATS_ANNUAL_YEAR"))
-	key := strings.TrimSpace(os.Getenv("CATS_ANNUAL_SPONSOR_KEY"))
-	base := strings.TrimRight(relayEnv("CATS_RELAY_ANTHROPIC_BASE_URL", relayBaseURL()+"/anthropic"), "/")
-	endpoint, err := url.Parse(base + "/v1/messages")
-	h := annualHandler{store: store, list: conversations.listConversations}
-	if key != "" && year >= 2020 && err == nil && endpoint.Scheme == "https" && endpoint.Host != "" && endpoint.User == nil && endpoint.RawQuery == "" && endpoint.Fragment == "" {
-		h.year = year
-		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		h.generate = func(ctx context.Context, m []annualMoment) (annualText, error) {
-			return modelAnnual(ctx, client, endpoint.String(), key, m)
-		}
-	}
+	h := annualHandler{store: store, list: conversations.listConversations, resolve: models.annualWriter}
 	return h.serve
 }
 func (h annualHandler) serve(w http.ResponseWriter, r *http.Request) {
@@ -85,36 +81,67 @@ func (h annualHandler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UnixMilli()
-	enabled := year == h.year && h.generate != nil
+	var last annualFailure
 	if content != "" {
 		var report annualText
-		if json.Unmarshal([]byte(content), &report) != nil || !report.valid() {
+		if json.Unmarshal([]byte(content), &report) == nil && report.valid() {
+			writeJSON(w, 200, map[string]any{"report": report})
+			return
+		}
+		if len(report.Pages) != 0 || json.Unmarshal([]byte(content), &last) != nil || last.Failure == "" || last.Attempt <= 0 {
 			fail(503, "年报读取失败")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"report": report})
-		return
-	}
-	if r.Method == "GET" {
-		writeJSON(w, 200, map[string]bool{"enabled": enabled, "pending": until > now})
-		return
-	}
-	if !enabled {
-		fail(403, "本年度未开放赠送")
-		return
 	}
 	if until > now {
-		fail(409, "生成中，请稍后查看")
+		writeJSON(w, http.StatusOK, map[string]bool{"pending": true})
+		return
+	}
+	// A worker that stopped before persisting a result must not restart a
+	// paid call on its own. Require fresh consent for the expired attempt.
+	if until > 0 {
+		last = annualFailure{Failure: "interrupted", Attempt: until}
+	}
+	bot, _ := strconv.ParseInt(r.URL.Query().Get("uid"), 10, 64)
+	var writer *annualWriter
+	if bot > 0 && h.resolve != nil {
+		writer, err = h.resolve(ctx, owner, bot)
+		if err != nil {
+			fail(503, "暂时无法读取小巴的模型设置")
+			return
+		}
+	}
+	if r.Method == "GET" {
+		status := map[string]any{"enabled": writer != nil}
+		if writer != nil {
+			status["model"] = writer.info
+		}
+		if last.Failure != "" {
+			status["failure"] = last.Failure
+			status["attempt"] = last.Attempt
+		}
+		writeJSON(w, 200, status)
+		return
+	}
+	if writer == nil {
+		fail(403, "当前小巴没有可用的云端模型")
 		return
 	}
 	var input struct {
-		Zone   string   `json:"timeZone"`
-		Topics []string `json:"topics"`
+		RetryOf   int64           `json:"retryOf,omitempty"`
+		Confirmed bool            `json:"confirmed"`
+		Model     annualModelInfo `json:"model"`
+		Zone      string          `json:"timeZone"`
+		Topics    []string        `json:"topics"`
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
 	d.DisallowUnknownFields()
 	if d.Decode(&input) != nil || d.Decode(&struct{}{}) != io.EOF || len(input.Topics) == 0 || len(input.Topics) > 10000 || input.Zone == "" || len(input.Zone) > 80 {
 		fail(400, "年报参数无效")
+		return
+	}
+	if !input.Confirmed || input.Model != writer.info || input.RetryOf != last.Attempt {
+		fail(409, "请重新确认本次写信使用的模型")
 		return
 	}
 	zone, err := time.LoadLocation(input.Zone)
@@ -133,8 +160,13 @@ func (h annualHandler) serve(w http.ResponseWriter, r *http.Request) {
 		fail(422, "没有可用的已完成任务")
 		return
 	}
-	lease := now + 120000
-	ok, err := h.store.ClaimAnnual(ctx, owner, year, now, lease)
+	// Atomically replace the exact empty/failed state the user confirmed.
+	// Only the winning request may start a billable call.
+	lease := time.Now().Add(annualJobTimeout + 30*time.Second).UnixMilli()
+	if lease <= last.Attempt {
+		lease = last.Attempt + 1
+	}
+	ok, err := h.store.ClaimAnnual(ctx, owner, year, until, lease, content)
 	if err != nil {
 		fail(503, "年报服务暂不可用")
 		return
@@ -143,24 +175,49 @@ func (h annualHandler) serve(w http.ResponseWriter, r *http.Request) {
 		fail(409, "请稍后重新查看年报")
 		return
 	}
-	// A tab being closed must not trigger a second paid request on reopen.
-	job, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
-	defer cancel()
-	report, err := h.generate(job, moments)
-	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer stop()
-	if err != nil || !report.valid() {
-		// Keep the short lease on failure to bound repeated sponsored calls.
-		fail(502, "暂时没写好，两分钟后可重试")
-		return
-	}
-	b, _ := json.Marshal(report)
-	if h.store.FinishAnnual(finish, owner, year, lease, string(b)) != nil {
-		fail(503, "年报保存失败")
-		return
-	}
-	writeJSON(w, 200, map[string]any{"report": report})
+	go h.writeLetter(owner, year, lease, writer, moments)
+	writeJSON(w, http.StatusAccepted, map[string]bool{"pending": true})
 }
+
+// Do not retain the HTTP request or its cancellation signal after acceptance.
+func (h annualHandler) writeLetter(owner int64, year int, lease int64, writer *annualWriter, moments []annualMoment) {
+	job, cancel := context.WithTimeout(context.Background(), annualJobTimeout)
+	defer cancel()
+	// An unexpected provider failure must not bring down the HTTP process.
+	defer func() {
+		if recover() != nil {
+			log.Print("annual report worker interrupted")
+		}
+	}()
+	report, err := writer.write(job, moments)
+	var data []byte
+	if err == nil && report.valid() {
+		data, _ = json.Marshal(report)
+	} else {
+		reason := "generation"
+		switch {
+		case errors.Is(err, errAnnualAccess):
+			reason = "access"
+		case errors.Is(err, errAnnualQuota):
+			reason = "quota"
+		}
+		data, _ = json.Marshal(annualFailure{Failure: reason, Attempt: lease})
+	}
+	// Retry only the conditional database write, never the model request.
+	for attempt := 0; attempt < 3; attempt++ {
+		finish, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		err = h.store.FinishAnnual(finish, owner, year, lease, string(data))
+		stop()
+		if err == nil || errors.Is(err, sql.ErrNoRows) {
+			return
+		}
+		if attempt < 2 {
+			time.Sleep(time.Second)
+		}
+	}
+	log.Print("annual report result could not be saved")
+}
+
 func (a annualText) valid() bool {
 	if len(a.Pages) == 0 || len(a.Pages) > 128 {
 		return false
@@ -223,49 +280,12 @@ const annualPrompt = `你是小巴。用户请求如下。附带的任务日期�
 至于写什么、怎么写、写多长，都由你决定。
 我想读一封真正写给我的、属于2026年的信。`
 
-func modelAnnual(ctx context.Context, client *http.Client, endpoint, key string, m []annualMoment) (annualText, error) {
+func annualPages(text string) (annualText, error) {
 	var result annualText
-	bad := errors.New("annual generation failed")
-	if len(m) == 0 || len(m[0].Date) < 4 {
-		return result, bad
-	}
-	prompt := strings.ReplaceAll(annualPrompt, "2026", m[0].Date[:4])
-	data, _ := json.Marshal(m)
-	body, _ := json.Marshal(map[string]any{"model": previewModel, "max_tokens": 8192, "stream": false, "system": prompt, "messages": []map[string]string{{"role": "user", "content": string(data)}}})
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
-	if err != nil {
-		return result, bad
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("x-api-key", key)
-	resp, err := client.Do(req)
-	if err != nil {
-		return result, bad
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return result, bad
-	}
-	var answer struct {
-		StopReason string                        `json:"stop_reason"`
-		Content    []struct{ Type, Text string } `json:"content"`
-	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(&answer) != nil {
-		return result, bad
-	}
-	var text strings.Builder
-	for _, part := range answer.Content {
-		if part.Type == "text" {
-			text.WriteString(part.Text)
-		}
-	}
-	if answer.StopReason == "max_tokens" {
-		return result, bad
-	}
+	bad := errors.New("invalid annual letter")
 	var page []string
 	size := 0
-	for _, p := range strings.Split(text.String(), "\n") {
+	for _, p := range strings.Split(text, "\n") {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue

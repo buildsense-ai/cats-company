@@ -11,7 +11,7 @@ export function Desk({data,opened,read,replay,go}){
   if(opened||matchMedia('(prefers-reduced-motion: reduce)').matches)return read()
   split(true);timer.current=setTimeout(read,470)
  }
- if(!data.report?.pages?.length)return <><h2>四站已解锁</h2><p>信还没到。返回年报查看写信进度。</p></>
+ if(!data.report?.pages?.length)return null
  return <>
  {star&&<p>年度标签　<b className="year-tag">{star[1]}</b></p>}
  <section className="writingDesk">
