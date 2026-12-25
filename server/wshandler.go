@@ -338,6 +338,9 @@ func newHubWithState(db store.Store, rl *RateLimiter, shared sharedRuntimeState,
 		taskStatusDelivery:  make(chan struct{}, 1),
 		botConnectionEpochs: make(map[int64]uint64),
 	}
+	if agentTurns, ok := db.(store.GroupAgentTurnStore); ok {
+		hub.groupTurns.store = agentTurns
+	}
 	hub.userDevices.groupShareCurrent = hub.groupDeviceGrantCurrent
 	hub.publicationWorkspaceEntries = publicationWorkspaceEntriesEnabled()
 	hub.publicationEntryLimits = NewHTTPRateLimiter()

@@ -1,10 +1,12 @@
 package server
 
 import (
+	"log"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
 )
 
@@ -21,6 +23,7 @@ type groupAgentTurnTracker struct {
 	mu    sync.Mutex
 	ttl   time.Duration
 	turns map[int64]map[int64]groupAgentTurn
+	store store.GroupAgentTurnStore
 }
 
 func newGroupAgentTurnTracker(ttl time.Duration) *groupAgentTurnTracker {
@@ -50,11 +53,17 @@ func (t *groupAgentTurnTracker) begin(groupID, botUID, initiatorUID int64, reque
 	if _, active := t.turns[groupID][botUID]; active {
 		return false
 	}
-	t.turns[groupID][botUID] = groupAgentTurn{
+	if persisted, ok := t.loadPersistedLocked(groupID, botUID, now); ok {
+		t.turns[groupID][botUID] = persisted
+		return false
+	}
+	turn := groupAgentTurn{
 		initiatorUID: initiatorUID,
 		requestSeqID: requestSeqID,
 		updatedAt:    now,
 	}
+	t.turns[groupID][botUID] = turn
+	t.persistTurnLocked(groupID, botUID, turn)
 	return true
 }
 
@@ -68,19 +77,24 @@ func (t *groupAgentTurnTracker) initiatedRunBy(groupID, botUID, requesterUID int
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	now := time.Now()
 	groupTurns := t.turns[groupID]
-	turn, ok := groupTurns[botUID]
+	if turn, ok := groupTurns[botUID]; ok {
+		if now.Sub(turn.updatedAt) > t.ttl {
+			t.clearLocked(groupID, botUID)
+		} else {
+			return turn.initiatorUID == requesterUID && (runID == "" || turn.runID == runID)
+		}
+	}
+	persisted, ok := t.loadPersistedLocked(groupID, botUID, now)
 	if !ok {
 		return false
 	}
-	if time.Since(turn.updatedAt) > t.ttl {
-		delete(groupTurns, botUID)
-		if len(groupTurns) == 0 {
-			delete(t.turns, groupID)
-		}
-		return false
+	if t.turns[groupID] == nil {
+		t.turns[groupID] = make(map[int64]groupAgentTurn)
 	}
-	return turn.initiatorUID == requesterUID && (runID == "" || turn.runID == runID)
+	t.turns[groupID][botUID] = persisted
+	return persisted.initiatorUID == requesterUID && (runID == "" || persisted.runID == runID)
 }
 
 // observeTaskStatus binds the reserved request to the agent's explicit run ID.
@@ -102,7 +116,16 @@ func (t *groupAgentTurnTracker) observeTaskStatus(groupID, botUID int64, runID, 
 	groupTurns := t.turns[groupID]
 	turn, ok := groupTurns[botUID]
 	if !ok {
-		return
+		persisted, found := t.loadPersistedLocked(groupID, botUID, now)
+		if !found {
+			return
+		}
+		if t.turns[groupID] == nil {
+			t.turns[groupID] = make(map[int64]groupAgentTurn)
+		}
+		groupTurns = t.turns[groupID]
+		turn = persisted
+		groupTurns[botUID] = turn
 	}
 
 	if state == "running" || state == "waiting" {
@@ -112,12 +135,14 @@ func (t *groupAgentTurnTracker) observeTaskStatus(groupID, botUID int64, runID, 
 		turn.runID = runID
 		turn.updatedAt = now
 		groupTurns[botUID] = turn
+		t.persistTurnLocked(groupID, botUID, turn)
 		return
 	}
 	if turn.runID != runID {
 		return
 	}
 	t.clearLocked(groupID, botUID)
+	t.deletePersistedLocked(groupID, botUID)
 }
 
 func (t *groupAgentTurnTracker) pruneExpiredLocked(now time.Time) {
@@ -150,12 +175,43 @@ func (t *groupAgentTurnTracker) activeBots(groupID int64) []int64 {
 	defer t.mu.Unlock()
 	now := time.Now()
 	t.pruneExpiredLocked(now)
-	groupTurns := t.turns[groupID]
-	if len(groupTurns) == 0 {
+	bots := make(map[int64]struct{})
+	for botUID := range t.turns[groupID] {
+		bots[botUID] = struct{}{}
+	}
+	if t.store != nil {
+		records, err := t.store.ListGroupAgentTurns(groupID)
+		if err != nil {
+			log.Printf("group agent turn store: list group=%d: %v", groupID, err)
+		} else {
+			for _, record := range records {
+				if record == nil || record.BotUID <= 0 || record.InitiatorUID <= 0 {
+					continue
+				}
+				if record.UpdatedAt.IsZero() || now.Sub(record.UpdatedAt) > t.ttl {
+					t.deletePersistedLocked(groupID, record.BotUID)
+					continue
+				}
+				bots[record.BotUID] = struct{}{}
+				if t.turns[groupID] == nil {
+					t.turns[groupID] = make(map[int64]groupAgentTurn)
+				}
+				if _, exists := t.turns[groupID][record.BotUID]; !exists {
+					t.turns[groupID][record.BotUID] = groupAgentTurn{
+						initiatorUID: record.InitiatorUID,
+						requestSeqID: int(record.RequestSeqID),
+						runID:        strings.TrimSpace(record.RunID),
+						updatedAt:    record.UpdatedAt,
+					}
+				}
+			}
+		}
+	}
+	if len(bots) == 0 {
 		return nil
 	}
-	uids := make([]int64, 0, len(groupTurns))
-	for botUID := range groupTurns {
+	uids := make([]int64, 0, len(bots))
+	for botUID := range bots {
 		uids = append(uids, botUID)
 	}
 	return uids
@@ -168,6 +224,7 @@ func (t *groupAgentTurnTracker) clear(groupID, botUID int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.clearLocked(groupID, botUID)
+	t.deletePersistedLocked(groupID, botUID)
 }
 
 func (t *groupAgentTurnTracker) clearLocked(groupID, botUID int64) {
@@ -175,6 +232,56 @@ func (t *groupAgentTurnTracker) clearLocked(groupID, botUID int64) {
 	delete(groupTurns, botUID)
 	if len(groupTurns) == 0 {
 		delete(t.turns, groupID)
+	}
+}
+
+func (t *groupAgentTurnTracker) loadPersistedLocked(groupID, botUID int64, now time.Time) (groupAgentTurn, bool) {
+	if t.store == nil {
+		return groupAgentTurn{}, false
+	}
+	record, err := t.store.GetGroupAgentTurn(groupID, botUID)
+	if err != nil {
+		log.Printf("group agent turn store: get group=%d bot=%d: %v", groupID, botUID, err)
+		return groupAgentTurn{}, false
+	}
+	if record == nil || record.InitiatorUID <= 0 {
+		return groupAgentTurn{}, false
+	}
+	if record.UpdatedAt.IsZero() || now.Sub(record.UpdatedAt) > t.ttl {
+		t.deletePersistedLocked(groupID, botUID)
+		return groupAgentTurn{}, false
+	}
+	return groupAgentTurn{
+		initiatorUID: record.InitiatorUID,
+		requestSeqID: int(record.RequestSeqID),
+		runID:        strings.TrimSpace(record.RunID),
+		updatedAt:    record.UpdatedAt,
+	}, true
+}
+
+func (t *groupAgentTurnTracker) persistTurnLocked(groupID, botUID int64, turn groupAgentTurn) {
+	if t.store == nil {
+		return
+	}
+	record := &types.GroupAgentTurn{
+		GroupID:      groupID,
+		BotUID:       botUID,
+		InitiatorUID: turn.initiatorUID,
+		RequestSeqID: int64(turn.requestSeqID),
+		RunID:        turn.runID,
+		UpdatedAt:    turn.updatedAt,
+	}
+	if err := t.store.UpsertGroupAgentTurn(record); err != nil {
+		log.Printf("group agent turn store: upsert group=%d bot=%d: %v", groupID, botUID, err)
+	}
+}
+
+func (t *groupAgentTurnTracker) deletePersistedLocked(groupID, botUID int64) {
+	if t.store == nil {
+		return
+	}
+	if err := t.store.DeleteGroupAgentTurn(groupID, botUID); err != nil {
+		log.Printf("group agent turn store: delete group=%d bot=%d: %v", groupID, botUID, err)
 	}
 }
 

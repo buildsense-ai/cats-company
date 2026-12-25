@@ -50,6 +50,7 @@ func (a *Adapter) CreateSchema() error {
 		createRateLimitTable,
 		createGroupsTable,
 		createGroupMembersTable,
+		createGroupAgentTurnsTable,
 		createWikiCatalog,
 		"CREATE TABLE IF NOT EXISTS wiki_injections (" + wikiinjection.InjectionColumns + ")",
 		"CREATE TABLE IF NOT EXISTS wiki_injection_votes (" + wikiinjection.VoteColumns + ")",
@@ -1014,6 +1015,22 @@ CREATE TABLE IF NOT EXISTS group_members (
     INDEX idx_gm_user (user_id),
     FOREIGN KEY (group_id) REFERENCES ` + "`groups`" + `(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+`
+
+const createGroupAgentTurnsTable = `
+CREATE TABLE IF NOT EXISTS group_agent_turns (
+    group_id BIGINT NOT NULL,
+    bot_uid BIGINT NOT NULL,
+    initiator_uid BIGINT NOT NULL,
+    request_seq_id BIGINT NOT NULL DEFAULT 0,
+    run_id VARCHAR(128) NOT NULL DEFAULT '',
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (group_id, bot_uid),
+    INDEX idx_group_agent_turns_updated_at (updated_at),
+    CONSTRAINT fk_group_agent_turns_group FOREIGN KEY (group_id) REFERENCES ` + "`groups`" + `(id) ON DELETE CASCADE,
+    CONSTRAINT fk_group_agent_turns_bot FOREIGN KEY (bot_uid) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_group_agent_turns_initiator FOREIGN KEY (initiator_uid) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 `
 
