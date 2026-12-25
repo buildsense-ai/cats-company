@@ -136,10 +136,10 @@ def dispatch(db,who,body,op,catalogue=None):
         covers.attach(db,items)
         issue=curation.board(db)['live']
         if issue and not set(issue['order']).issubset(r['seq'] for r in items): issue=None
-        return dict(items=items,issue=issue,admin=admin,uid=uid,incomplete=bool(unavailable))
+        return dict(items=items,issue=curation.render_images(db,issue,public=True),admin=admin,uid=uid,incomplete=bool(unavailable))
     if op in ('draft','publish','withdraw'):
         check(admin,'仅限审核员',403)
-        return curation.edit(db,uid,op,body,source.verify,field)
+        return curation.editor_view(db,curation.edit(db,uid,op,body,source.verify,field))
     if op=='queue':
         check(admin,'仅限审核员',403)
         items=rows("SELECT "+PRIVATE+",reviewer FROM submissions ORDER BY (state='pending') DESC,seq DESC")
@@ -150,7 +150,7 @@ def dispatch(db,who,body,op,catalogue=None):
             logs.setdefault(log['seq'],[]).append(log)
         for item in items:
             item.update(slug=curation.slug(item),candidate=item['seq'] in picked,log=logs.get(item['seq'],[]))
-        return dict(items=items,uid=uid,board=curation.board(db))
+        return dict(items=items,uid=uid,board=curation.editor_view(db,curation.board(db)))
     check(op in ('open','approve','return','remove','source','candidate'))
     if op!='open': check(admin,'仅限审核员',403)
     r=row(body.get('seq'))
@@ -241,7 +241,8 @@ class Handler(BaseHTTPRequestHandler):
             check(self.headers.get_content_type()=='application/json','需要 JSON',415)
             size=int(self.headers.get('Content-Length','0'))
             op=self.path[len(BASE+'api/'):]
-            check(0<size<=(300*1024 if op=='apply' else 16384),'请求过大',413)
+            limit={'apply':300,'draft':800,'publish':800}.get(op,16)
+            check(0<size<=limit*1024,'请求过大',413)
             auth=self.headers.get('Authorization','')
             if not auth and op in PUBLIC_READ:
                 who=('','','')
@@ -251,8 +252,7 @@ class Handler(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(size).decode())
             check(isinstance(body,dict))
             if size>16384:
-                metadata={k:v for k,v in body.items() if k!='cover'}
-                check(len(json.dumps(metadata,ensure_ascii=False).encode())<=16384,'投稿资料太大',413)
+                curation.check_size(body,op)
             with closing(sqlite3.connect(args.db,timeout=10)) as db,db:
                 db.row_factory=sqlite3.Row
                 vault=Vault(origin,registry,who[0],who[2])
