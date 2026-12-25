@@ -6,6 +6,8 @@ import { reviewRequest as request } from '../utils/creation-review';
 import '../css/creation-review.css';
 import ReviewDesk from './review-desk';
 import { CoverInput, WorkCover } from './submission-cover';
+import CreationLikes from './creation-likes';
+import {referenceDraft,transferSelection} from '../utils/creation-reference';
 import {art} from './editors/art';
 export { ReviewDesk };
 
@@ -39,7 +41,11 @@ function useList(action,trigger=0) {
     request(action).then(data=>{if(active)set({data})},e=>{if(active)set({error:e.message})});
     return ()=>{active=false};
   },[action,revision,trigger]);
-  return {...state,retry:()=>bump(n=>n+1)};
+  function updateLikes(seq,{likes,liked}){
+    set(prev=>prev.data?{data:{...prev.data,items:prev.data.items.map(row=>
+      row.seq===seq?{...row,likes,liked}:row)}}:prev);
+  }
+  return {...state,retry:()=>bump(n=>n+1),updateLikes};
 }
 
 function PublicLink({url}) {
@@ -174,8 +180,9 @@ export function PublishButton(){
     {opened&&<MyWorks close={()=>show(false)}/>}</div>;
 }
 
-export function Catalogue({children,tide}){
-  const {data,error,retry}=useList('gallery');
+export function Catalogue({children,tide,onIdea}){
+  const {data,error,retry,updateLikes}=useList('gallery');
+  const [preparing,prepare]=useState(null);
   const [desk,show]=useState(false);
   const [item,select]=useState(null);
   const [message,fail]=useState('');
@@ -192,17 +199,36 @@ export function Catalogue({children,tide}){
       if(tab)tab.location.replace(url);else location.assign(url);
     } catch(e){tab?.close();fail(e.message);retry()}
   }
+  async function remix(work) {
+    if(preparing)return;
+    prepare(work.seq);fail('');
+    try {
+      if(!onIdea) return transferSelection(work.seq,data?.uid);
+      const idea=await referenceDraft(work.seq);
+      select(null);
+      await onIdea(idea);
+    } catch(e){fail(e.message)}
+    finally{prepare(null)}
+  }
   const works=data?.items || [];
   const panel=desk ? <ReviewDesk tide={tide} changed={retry} exit={()=>{show(false);retry()}}/> :
     !data ? <div className="qp"><Loading error={error} retry={retry}/></div> : data.incomplete ? <div className="qp"><p role="status">部分造物暂时无法核对，已隐藏。<button onClick={retry}>重新检查</button></p></div> : null;
   return <>
-    {children({works,viewer:data?.uid,ready:!!data,issue:data?.issue,admin:data?.admin,desk,panel,refresh:retry,
+    {children({works,viewer:data?.uid,remix,preparing,ready:!!data,issue:data?.issue,admin:data?.admin,desk,panel,refresh:retry,
       toggleDesk:()=>show(!desk),select:work=>{fail('');select(work)}})}
-    {item&&<Sheet name={item.title} close={()=>select(null)}>
-      <WorkCover className="ed-work-art" item={item} fallback={art(item)?.cover}/><small>{item.category} · {item.author}{item.author !== '晴间选送' && ' · V' + item.version}</small>
-      <p>{item.brief}</p><div className="qp-paper">{item.instructions}</div>
+    {!item&&message&&<div className="qp qp-failure" role="alert">{message}<button onClick={()=>fail('')}>关闭</button></div>}
+    {item&&<Sheet name={item.title} busy={!!preparing} close={()=>select(null)}>
+      <WorkCover className="ed-work-art" item={item} fallback={art(item)?.cover}/><div className="qp-byline"><span>{item.author==='晴间选送'?item.author:'作者 · '+item.author}</span>
+        <span>{item.category} · V{item.version}</span></div>
+      <p>{item.brief}</p>
+      {data?.issue?.order.includes(item.seq)&&data.issue.design?.notes?.[item.seq]&&<p className="qp-note">策展短评　{data.issue.design.notes[item.seq]}</p>}
+      <div className="qp-paper"><strong>使用说明</strong>{item.instructions}</div>
+      <CreationLikes key={item.seq} item={item} account={data?.uid} changed={updateLikes}/>
       {message&&<p role="alert">{message}</p>}
-      <button className="qp-main" onClick={()=>open(item)}>打开造物<ArrowUpRight size={15}/></button>
+      <div className="qp-actions qp-work-actions">
+        <button className="qp-main" onClick={()=>open(item)}>打开造物<ArrowUpRight size={15}/></button>
+        <button disabled={!!preparing} onClick={()=>remix(item)}>{preparing?'正在准备…':'我也要做'}</button>
+      </div>
     </Sheet>}
   </>;
 }
