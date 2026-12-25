@@ -150,12 +150,13 @@ export function buildShareSummaryText(review) {
     lines.push(`— 授权执行 ${r.execution.totalToolCalls} 次真实工具操作${remotePart}`);
   }
 
-  const deliverableTotal = r.deliverables.filesCount
-    + r.deliverables.imagesCount
-    + r.deliverables.officeRevisions
-    + r.deliverables.annotatedReviews;
-  if (deliverableTotal > 0) {
-    lines.push(`— 累计交付与修订 ${deliverableTotal} 份文件、图表与批注版本`);
+  const deliverableParts = [];
+  if (r.deliverables.filesCount > 0) deliverableParts.push(`往返文件 ${r.deliverables.filesCount} 份`);
+  if (r.deliverables.officeRevisions > 0) deliverableParts.push(`本年最后在线修订 Office 附件 ${r.deliverables.officeRevisions} 份`);
+  if (r.deliverables.annotatedReviews > 0) deliverableParts.push(`带批注修订 ${r.deliverables.annotatedReviews} 次`);
+  if (r.deliverables.imagesCount > 0) deliverableParts.push(`视觉协作 ${r.deliverables.imagesCount} 张`);
+  if (deliverableParts.length > 0) {
+    lines.push(`— 交付与修订记录：${deliverableParts.join(' · ')}`);
   }
 
   if (r.memory.wikiCount > 0 || r.evolution.skillEvolutions > 0) {
@@ -227,8 +228,8 @@ export function renderYearReviewPosterBlob(review) {
     { value: `${r.execution.totalToolCalls}`, unit: '次', label: '授权工具执行' },
     {
       value: `${r.deliverables.filesCount + r.deliverables.officeRevisions + r.deliverables.annotatedReviews}`,
-      unit: '份',
-      label: '文件交付与修订',
+      unit: '项',
+      label: '交付与修订记录',
     },
   ];
   const colW = (width - 112) / 4;

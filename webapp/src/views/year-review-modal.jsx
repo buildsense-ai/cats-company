@@ -38,6 +38,7 @@ export default function YearReviewModal({
   const [rawReview, setRawReview] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const [privacyMode, setPrivacyMode] = useState('personal'); // 'personal' | 'redacted'
+  const [selectedMonth, setSelectedMonth] = useState(0);
   const [feedback, setFeedback] = useState('');
   const [exporting, setExporting] = useState(false);
 
@@ -51,6 +52,7 @@ export default function YearReviewModal({
       .then((payload) => {
         if (controller.signal.aborted) return;
         setRawReview(payload);
+        setSelectedMonth(0);
         setLoading(false);
       })
       .catch((err) => {
@@ -76,7 +78,7 @@ export default function YearReviewModal({
       await navigator.clipboard.writeText(buildShareSummaryText(review));
       setFeedback('已复制脱敏分享摘要');
     } catch {
-      setFeedback('当前环境不支持自动复制，请切换至脱敏分享版截图保存');
+      setFeedback('当前环境不支持自动复制，请点击「保存分享长图」导出脱敏图片');
     }
   }, [review]);
 
@@ -111,9 +113,18 @@ export default function YearReviewModal({
     () => Math.max(1, ...(review?.monthlyActiveDays || [1])),
     [review],
   );
+  const activeMonth = useMemo(() => {
+    if (selectedMonth >= 1 && selectedMonth <= 12) return selectedMonth;
+    if (review?.busiestMonth >= 1 && review?.busiestMonth <= 12) return review.busiestMonth;
+    return 1;
+  }, [review?.busiestMonth, selectedMonth]);
 
   return (
-    <div className="cc-yr-overlay" onClick={onClose}>
+    <div
+      className={`cc-yr-overlay${isRedacted ? ' is-redacted' : ''}`}
+      data-privacy-mode={isRedacted ? 'redacted' : 'personal'}
+      onClick={onClose}
+    >
       <div
         ref={dialogRef}
         className="cc-yr-dialog"
@@ -292,23 +303,62 @@ export default function YearReviewModal({
                       <span className="cc-yr-section-meta">{review.busiestMonth} 月最为忙碌</span>
                     )}
                   </div>
-                  <div className="cc-yr-month-chart" role="img" aria-label="1 至 12 月活跃天数分布">
+                  <div className="cc-yr-month-chart" role="group" aria-label="1 至 12 月活跃天数与协作回合">
                     {review.monthlyActiveDays.map((days, index) => {
+                      const monthNum = index + 1;
+                      const turns = review.monthlyTurns[index] || 0;
                       const heightPct = days > 0 ? Math.max(12, Math.round((days / maxMonthActive) * 100)) : 5;
-                      const isPeak = days > 0 && index + 1 === review.busiestMonth;
+                      const isPeak = days > 0 && monthNum === review.busiestMonth;
+                      const isSelected = monthNum === activeMonth;
                       return (
-                        <div key={index} className="cc-yr-month-col" title={`${index + 1} 月活跃 ${days} 天，共 ${review.monthlyTurns[index]} 回合`}>
-                          <div className="cc-yr-month-track">
-                            <div
+                        <button
+                          key={monthNum}
+                          type="button"
+                          className={`cc-yr-month-col${isSelected ? ' is-selected' : ''}`}
+                          data-month={monthNum}
+                          aria-pressed={isSelected}
+                          aria-label={`${monthNum} 月：活跃 ${days} 天，共 ${turns} 回合${isPeak ? '，全年峰值' : ''}`}
+                          onClick={() => setSelectedMonth(monthNum)}
+                        >
+                          <span className="cc-yr-month-track" aria-hidden="true">
+                            <span
                               className={`cc-yr-month-bar${days > 0 ? ' is-active' : ''}${isPeak ? ' is-peak' : ''}`}
                               style={{ height: `${heightPct}%` }}
                             />
-                          </div>
-                          <span className="cc-yr-month-label">{index + 1}月</span>
-                        </div>
+                          </span>
+                          <span className="cc-yr-month-label" aria-hidden="true">{monthNum}月</span>
+                        </button>
                       );
                     })}
                   </div>
+                  <div className="cc-yr-month-readout" aria-live="polite">
+                    <span className="cc-yr-month-readout-month">{activeMonth} 月</span>
+                    <span>活跃 {review.monthlyActiveDays[activeMonth - 1] || 0} 天</span>
+                    <span aria-hidden="true">·</span>
+                    <span>共 {review.monthlyTurns[activeMonth - 1] || 0} 回合</span>
+                    {(review.monthlyActiveDays[activeMonth - 1] || 0) > 0 && activeMonth === review.busiestMonth && (
+                      <span className="cc-yr-month-readout-badge">全年峰值</span>
+                    )}
+                  </div>
+                  <table className="cc-yr-month-table cc-yr-sr-only">
+                    <caption>1 至 12 月活跃天数与协作回合明细</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">月份</th>
+                        <th scope="col">活跃天数</th>
+                        <th scope="col">协作回合</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {review.monthlyActiveDays.map((days, index) => (
+                        <tr key={index + 1}>
+                          <th scope="row">{index + 1} 月</th>
+                          <td>{days} 天</td>
+                          <td>{review.monthlyTurns[index] || 0} 回合</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                   <div className="cc-yr-rhythm-facts">
                     {review.peakWindow && <span>高频推进时段：{review.peakWindow}</span>}
                     {review.lateNightDays > 0 && <span>深夜仍在并肩推进：{review.lateNightDays} 天</span>}
@@ -386,8 +436,8 @@ export default function YearReviewModal({
                     )}
                     {review.deliverables.officeRevisions > 0 && (
                       <li className="cc-yr-ledger-row">
-                        <span className="cc-yr-ledger-key">Office 在线编辑保存新版本</span>
-                        <span className="cc-yr-ledger-val">{review.deliverables.officeRevisions} 次</span>
+                        <span className="cc-yr-ledger-key">本年最后在线修订的 Office 附件</span>
+                        <span className="cc-yr-ledger-val">{review.deliverables.officeRevisions} 份</span>
                       </li>
                     )}
                     {review.deliverables.annotatedReviews > 0 && (
@@ -432,10 +482,14 @@ export default function YearReviewModal({
                     </div>
                   )}
 
-                  {isRedacted && redactedCount > 0 && (
+                  {isRedacted && (
                     <div className="cc-yr-redacted-notice">
                       <ShieldCheck size={15} strokeWidth={1.8} aria-hidden="true" />
-                      <span>已隐去 {redactedCount} 项私密项目、任务与记忆标题，当前页面可安全截图或分享。</span>
+                      <span>
+                        {redactedCount > 0
+                          ? `已隐去 ${redactedCount} 项私密项目、任务与记忆标题，背后工作台已完全遮蔽，当前页面可安全截图或分享。`
+                          : '背后工作台已完全遮蔽，当前页面可安全截图或分享。'}
+                      </span>
                     </div>
                   )}
                 </section>

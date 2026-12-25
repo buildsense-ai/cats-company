@@ -11,6 +11,7 @@ vi.mock('../api', () => ({
 import { api } from '../api';
 import YearReviewModal from './year-review-modal';
 import YearReviewInvitation from '../widgets/year-review-invitation';
+import { buildShareSummaryText } from '../utils/year-review';
 import { shouldDeferWorkspaceOnboarding } from './tinode-web';
 
 const fullFixture = {
@@ -283,5 +284,93 @@ describe('YearReviewModal', () => {
       root.render(<YearReviewInvitation userId="43" onOpen={onOpen} />);
     });
     expect(container.querySelector('.cc-yr-empty-banner')).toBeTruthy();
+  });
+
+  it('activates full-viewport opaque curtain in redacted mode and directs clipboard failures to poster export instead of screenshots', async () => {
+    api.getYearReview.mockResolvedValueOnce(fullFixture);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockRejectedValue(new Error('permission denied')),
+      },
+    });
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const overlay = container.querySelector('.cc-yr-overlay');
+    expect(overlay?.getAttribute('data-privacy-mode')).toBe('personal');
+    expect(overlay?.classList.contains('is-redacted')).toBe(false);
+
+    // Clipboard failure while still in personal mode must NEVER recommend taking a raw screenshot.
+    const copyBtn = container.querySelector('button[data-action="copy-share-summary"]');
+    await act(async () => copyBtn.click());
+    await flush();
+
+    const footerStatus = container.querySelector('.cc-yr-footer-status')?.textContent || '';
+    expect(footerStatus).toContain('保存分享长图');
+    expect(footerStatus).not.toContain('截图');
+
+    // Switching to redacted share mode enables the opaque curtain state on the full-viewport overlay.
+    const redactedTab = container.querySelector('button[data-privacy-mode="redacted"]');
+    await act(async () => redactedTab.click());
+    expect(overlay?.getAttribute('data-privacy-mode')).toBe('redacted');
+    expect(overlay?.classList.contains('is-redacted')).toBe(true);
+  });
+
+  it('labels Office version bindings as distinct attachments by latest edit rather than historical save counts', async () => {
+    api.getYearReview.mockResolvedValueOnce(fullFixture);
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const deliverablesText = container.querySelector('[data-chapter="deliverables"]')?.textContent || '';
+    expect(deliverablesText).not.toContain('保存新版本');
+    expect(deliverablesText).toContain('最后在线修订的 Office 附件');
+    expect(deliverablesText).toContain('12 份');
+
+    const shareSummary = buildShareSummaryText(fullFixture);
+    expect(shareSummary).not.toContain('保存新版本');
+    expect(shareSummary).toContain('最后在线修订');
+  });
+
+  it('exposes accessible monthly active days and turns for active and zero months via table and tap controls', async () => {
+    api.getYearReview.mockResolvedValueOnce(fullFixture);
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const chart = container.querySelector('.cc-yr-month-chart');
+    expect(chart?.getAttribute('role')).not.toBe('img');
+
+    // Screen-reader data table includes all 12 months, covering zero-activity Jan and peak Nov.
+    const rows = Array.from(container.querySelectorAll('.cc-yr-month-table tbody tr'));
+    expect(rows).toHaveLength(12);
+    expect(rows[0].textContent).toContain('1 月');
+    expect(rows[0].textContent).toContain('0 天');
+    expect(rows[0].textContent).toContain('0 回合');
+    expect(rows[10].textContent).toContain('11 月');
+    expect(rows[10].textContent).toContain('14 天');
+    expect(rows[10].textContent).toContain('185 回合');
+
+    // Default tap readout highlights busiest month (11 月), and tapping a zero month (1 月) shows its values.
+    const readout = container.querySelector('.cc-yr-month-readout');
+    expect(readout?.textContent).toContain('11 月');
+    expect(readout?.textContent).toContain('14 天');
+    expect(readout?.textContent).toContain('185 回合');
+
+    const janBtn = container.querySelector('button.cc-yr-month-col[data-month="1"]');
+    expect(janBtn).toBeTruthy();
+    await act(async () => janBtn.click());
+    expect(janBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(readout?.textContent).toContain('1 月');
+    expect(readout?.textContent).toContain('0 天');
+    expect(readout?.textContent).toContain('0 回合');
   });
 });
