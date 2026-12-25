@@ -150,13 +150,14 @@ func (h *YearReviewHandler) HandleMyYearReview(w http.ResponseWriter, r *http.Re
 	ctx, cancel := context.WithTimeout(r.Context(), h.timeout)
 	defer cancel()
 
-	facts, err := reviewStore.LoadYearReviewFacts(ctx, uid, start, end)
+	acc := newYearReviewAccumulator(user.ID, year)
+	facts, err := reviewStore.LoadYearReviewFacts(ctx, uid, start, end, acc.VisitStreamedMessage)
 	if err != nil {
 		writeYearReviewJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load year review"})
 		return
 	}
 
-	summary := buildYearReview(user, facts, year, now)
+	summary := acc.Finalize(user, facts, now)
 	h.putCached(key, summary, now)
 	writeYearReviewJSON(w, http.StatusOK, summary)
 }
@@ -223,7 +224,126 @@ func (h *YearReviewHandler) putCached(key yearReviewCacheKey, summary types.Year
 	h.cacheMu.Unlock()
 }
 
-func buildYearReview(user *types.User, raw *store.YearReviewRawFacts, year int, now time.Time) types.YearReview {
+type yearReviewAccumulator struct {
+	uid                   int64
+	year                  int
+	activeDaySet          map[string]time.Time
+	lateNightDaySet       map[string]bool
+	monthlyDaySets        []map[string]bool
+	monthlyTurns          []int
+	windowCounts          []int
+	partnerTurns          map[int64]int
+	privateTaskTopicsSeen map[string]bool
+	userMessages          int
+	partnerReplies        int
+	filesCount            int
+	imagesCount           int
+	voiceCount            int
+	annotatedReviews      int
+	execStats             types.YearReviewExecution
+}
+
+func newYearReviewAccumulator(uid int64, year int) *yearReviewAccumulator {
+	monthlyDaySets := make([]map[string]bool, 12)
+	for i := range monthlyDaySets {
+		monthlyDaySets[i] = make(map[string]bool)
+	}
+	return &yearReviewAccumulator{
+		uid:                   uid,
+		year:                  year,
+		activeDaySet:          make(map[string]time.Time),
+		lateNightDaySet:       make(map[string]bool),
+		monthlyDaySets:        monthlyDaySets,
+		monthlyTurns:          make([]int, 12),
+		windowCounts:          make([]int, 5), // 0:清晨 05-09, 1:上午 09-12, 2:午后 12-18, 3:夜晚 18-23, 4:深夜 23-05
+		partnerTurns:          make(map[int64]int),
+		privateTaskTopicsSeen: make(map[string]bool),
+	}
+}
+
+func (a *yearReviewAccumulator) VisitStreamedMessage(m store.YearReviewMessageFact) {
+	a.ingestMessage(m, nil, nil)
+}
+
+func (a *yearReviewAccumulator) ingestMessage(
+	m store.YearReviewMessageFact,
+	actorSet map[int64]bool,
+	userMsgIDs map[int64]bool,
+) {
+	localTime := m.CreatedAt.In(yearReviewCST)
+	if localTime.Year() != a.year {
+		return
+	}
+	monthIdx := int(localTime.Month()) - 1
+	dayKey := localTime.Format("2006-01-02")
+	blocks := parseYearReviewContentBlocks(m.ContentBlocks)
+
+	isActor := m.IsActorSender || m.FromUID == a.uid || (actorSet != nil && actorSet[m.FromUID])
+	if isActor {
+		if !isVisibleYearReviewTurn(m.MsgType, m.Content, blocks) {
+			return
+		}
+		a.userMessages++
+		a.activeDaySet[dayKey] = time.Date(localTime.Year(), localTime.Month(), localTime.Day(), 0, 0, 0, 0, yearReviewCST)
+		a.monthlyDaySets[monthIdx][dayKey] = true
+		a.monthlyTurns[monthIdx]++
+		if m.IsPrivateTask && m.TopicID != "" {
+			a.privateTaskTopicsSeen[m.TopicID] = true
+		}
+
+		hour := localTime.Hour()
+		a.windowCounts[timeWindowIndex(hour)]++
+		if hour == 23 || hour < 5 {
+			a.lateNightDaySet[dayKey] = true
+		}
+
+		switch m.MsgType {
+		case "file":
+			a.filesCount++
+		case "image":
+			a.imagesCount++
+		case "voice":
+			a.voiceCount++
+		}
+		if m.HasAnnotations || messageHasAnnotations(m.Metadata) {
+			a.annotatedReviews++
+		}
+		return
+	}
+
+	if !m.IsBotSender {
+		// Another human in a shared group: strictly excluded.
+		return
+	}
+	attributedToUser := m.IsPrivateTask || m.DirectReplyToActor || (m.ReplyTo > 0 && userMsgIDs != nil && userMsgIDs[m.ReplyTo])
+	if !attributedToUser {
+		return
+	}
+
+	// Tool blocks on internal runtime rows still represent work executed for this user,
+	// whereas only user-visible replies count toward reply, monthly, and partner turn metrics.
+	// Historical remote target calls are counted without overriding current active device authorizations.
+	accumulateToolExecutionBlocks(&a.execStats, blocks)
+	if !isVisibleYearReviewTurn(m.MsgType, m.Content, blocks) {
+		return
+	}
+
+	a.partnerReplies++
+	a.monthlyTurns[monthIdx]++
+	a.partnerTurns[m.FromUID]++
+	if m.IsPrivateTask && m.TopicID != "" {
+		a.privateTaskTopicsSeen[m.TopicID] = true
+	}
+
+	switch m.MsgType {
+	case "file":
+		a.filesCount++
+	case "image":
+		a.imagesCount++
+	}
+}
+
+func (a *yearReviewAccumulator) Finalize(user *types.User, raw *store.YearReviewRawFacts, now time.Time) types.YearReview {
 	if raw == nil {
 		raw = &store.YearReviewRawFacts{}
 	}
@@ -236,142 +356,51 @@ func buildYearReview(user *types.User, raw *store.YearReviewRawFacts, year int, 
 	if user.CreatedAt.IsZero() {
 		joinedCST = now.In(yearReviewCST)
 	}
-	companionDays := computeCompanionDays(joinedCST, year, now.In(yearReviewCST))
+	companionDays := computeCompanionDays(joinedCST, a.year, now.In(yearReviewCST))
 
-	actorSet := map[int64]bool{user.ID: true}
-	for _, linked := range raw.LinkedActorUIDs {
-		if linked > 0 {
-			actorSet[linked] = true
+	if len(raw.Messages) > 0 {
+		actorSet := map[int64]bool{user.ID: true}
+		for _, linked := range raw.LinkedActorUIDs {
+			if linked > 0 {
+				actorSet[linked] = true
+			}
+		}
+		userMsgIDs := make(map[int64]bool, len(raw.Messages))
+		for _, m := range raw.Messages {
+			if (m.IsActorSender || actorSet[m.FromUID]) && m.ID > 0 {
+				userMsgIDs[m.ID] = true
+			}
+		}
+		for _, m := range raw.Messages {
+			a.ingestMessage(m, actorSet, userMsgIDs)
 		}
 	}
 
-	// Pass 1: index IDs of messages authored by this user (or linked channel identities)
-	// so multi-person group bot replies are attributed ONLY when replying directly to this user.
-	userMsgIDs := make(map[int64]bool, len(raw.Messages))
-	for _, m := range raw.Messages {
-		if actorSet[m.FromUID] && m.ID > 0 {
-			userMsgIDs[m.ID] = true
-		}
-	}
-
-	activeDaySet := make(map[string]time.Time)
-	lateNightDaySet := make(map[string]bool)
-	monthlyDaySets := make([]map[string]bool, 12)
-	for i := range monthlyDaySets {
-		monthlyDaySets[i] = make(map[string]bool)
-	}
-	monthlyTurns := make([]int, 12)
-	windowCounts := make([]int, 5) // 0:清晨 05-09, 1:上午 09-12, 2:午后 12-18, 3:夜晚 18-23, 4:深夜 23-05
-
-	deviceSet := make(map[string]bool)
+	// AuthorizedDevices reflects currently valid authorized device bindings/selections only;
+	// historical tool_use targets never reinstate revoked devices.
+	deviceSet := make(map[string]bool, len(raw.AuthorizedDeviceID))
 	for _, dev := range raw.AuthorizedDeviceID {
 		if trimmed := strings.TrimSpace(dev); trimmed != "" {
 			deviceSet[trimmed] = true
 		}
 	}
-
-	partnerTurns := make(map[int64]int)
-	privateTaskTopicsSeen := make(map[string]bool)
-
-	var (
-		userMessages     int
-		partnerReplies   int
-		filesCount       int
-		imagesCount      int
-		voiceCount       int
-		annotatedReviews int
-		execStats        types.YearReviewExecution
-	)
-
-	for _, m := range raw.Messages {
-		localTime := m.CreatedAt.In(yearReviewCST)
-		if localTime.Year() != year {
-			continue
-		}
-		monthIdx := int(localTime.Month()) - 1
-		dayKey := localTime.Format("2006-01-02")
-		blocks := parseYearReviewContentBlocks(m.ContentBlocks)
-
-		if actorSet[m.FromUID] {
-			if !isVisibleYearReviewTurn(m.MsgType, m.Content, blocks) {
-				continue
-			}
-			userMessages++
-			activeDaySet[dayKey] = time.Date(localTime.Year(), localTime.Month(), localTime.Day(), 0, 0, 0, 0, yearReviewCST)
-			monthlyDaySets[monthIdx][dayKey] = true
-			monthlyTurns[monthIdx]++
-			if m.IsPrivateTask && m.TopicID != "" {
-				privateTaskTopicsSeen[m.TopicID] = true
-			}
-
-			hour := localTime.Hour()
-			windowCounts[timeWindowIndex(hour)]++
-			if hour == 23 || hour < 5 {
-				lateNightDaySet[dayKey] = true
-			}
-
-			switch m.MsgType {
-			case "file":
-				filesCount++
-			case "image":
-				imagesCount++
-			case "voice":
-				voiceCount++
-			}
-			if messageHasAnnotations(m.Metadata) {
-				annotatedReviews++
-			}
-			continue
-		}
-
-		if !m.IsBotSender {
-			// Another human in a shared group: strictly excluded.
-			continue
-		}
-		attributedToUser := m.IsPrivateTask || (m.ReplyTo > 0 && userMsgIDs[m.ReplyTo])
-		if !attributedToUser {
-			continue
-		}
-
-		// Tool blocks on internal runtime rows still represent work executed for this user,
-		// whereas only user-visible replies count toward reply, monthly, and partner turn metrics.
-		accumulateToolExecutionBlocks(&execStats, deviceSet, blocks)
-		if !isVisibleYearReviewTurn(m.MsgType, m.Content, blocks) {
-			continue
-		}
-
-		partnerReplies++
-		monthlyTurns[monthIdx]++
-		partnerTurns[m.FromUID]++
-		if m.IsPrivateTask && m.TopicID != "" {
-			privateTaskTopicsSeen[m.TopicID] = true
-		}
-
-		switch m.MsgType {
-		case "file":
-			filesCount++
-		case "image":
-			imagesCount++
-		}
-	}
-
-	execStats.AuthorizedDevices = len(deviceSet)
+	a.execStats.AuthorizedDevices = len(deviceSet)
 
 	monthlyActiveDays := make([]int, 12)
 	busiestMonth := 0
 	busiestScore := 0
 	for i := 0; i < 12; i++ {
-		monthlyActiveDays[i] = len(monthlyDaySets[i])
-		score := monthlyActiveDays[i]*1000 + monthlyTurns[i]
+		monthlyActiveDays[i] = len(a.monthlyDaySets[i])
+		score := monthlyActiveDays[i]*1000 + a.monthlyTurns[i]
 		if score > busiestScore {
 			busiestScore = score
 			busiestMonth = i + 1
 		}
 	}
 
-	longestStreak := computeLongestStreak(activeDaySet)
-	peakWindow := selectPeakWindow(windowCounts, userMessages)
-	topPartner := selectTopPartner(partnerTurns, raw.OwnedBots, raw.PartnerBots)
+	longestStreak := computeLongestStreak(a.activeDaySet)
+	peakWindow := selectPeakWindow(a.windowCounts, a.userMessages)
+	topPartner := selectTopPartner(a.partnerTurns, raw.OwnedBots, raw.PartnerBots)
 
 	projectNames := uniqueBoundedStrings(raw.ProjectNames, maxYearReviewHighlights)
 	projectsCount := raw.ProjectsCount
@@ -380,8 +409,8 @@ func buildYearReview(user *types.User, raw *store.YearReviewRawFacts, year int, 
 	}
 	taskHighlights := uniqueBoundedStrings(raw.PrivateTaskTitles, maxYearReviewHighlights)
 	privateTasksCount := raw.PrivateTasksCount
-	if len(privateTaskTopicsSeen) > privateTasksCount {
-		privateTasksCount = len(privateTaskTopicsSeen)
+	if len(a.privateTaskTopicsSeen) > privateTasksCount {
+		privateTasksCount = len(a.privateTaskTopicsSeen)
 	}
 
 	wikiTitles := uniqueBoundedStrings(raw.WikiTitles, 4)
@@ -393,11 +422,11 @@ func buildYearReview(user *types.User, raw *store.YearReviewRawFacts, year int, 
 	channels := normalizeChannelLabels(raw.ConnectedChannels)
 
 	deliverables := types.YearReviewDeliverables{
-		FilesCount:        filesCount,
-		ImagesCount:       imagesCount,
-		VoiceCount:        voiceCount,
+		FilesCount:        a.filesCount,
+		ImagesCount:       a.imagesCount,
+		VoiceCount:        a.voiceCount,
 		OfficeRevisions:   raw.OfficeRevisions,
-		AnnotatedReviews:  annotatedReviews,
+		AnnotatedReviews:  a.annotatedReviews,
 		ArtifactTagsCount: raw.ArtifactTagsCount,
 		ProjectsCount:     projectsCount,
 		ProjectNames:      projectNames,
@@ -413,41 +442,41 @@ func buildYearReview(user *types.User, raw *store.YearReviewRawFacts, year int, 
 		SkillPublications: raw.SkillPublications,
 	}
 
-	totalTurns := userMessages + partnerReplies
-	isFull := len(activeDaySet) >= 3 || totalTurns >= 10
+	totalTurns := a.userMessages + a.partnerReplies
+	isFull := len(a.activeDaySet) >= 3 || totalTurns >= 10
 	mode := "starter"
 	if isFull {
 		mode = "full"
 	}
 
-	chapters := buildAdaptiveChapters(mode, len(activeDaySet), userMessages, execStats, len(channels), deliverables, memory, evolution, raw.CollaborativeGroups)
-	archetype, partnerNote := deriveArchetypeAndNote(mode, displayName, companionDays, len(activeDaySet), topPartner, execStats, deliverables, memory, evolution, channels)
+	chapters := buildAdaptiveChapters(mode, len(a.activeDaySet), a.userMessages, a.execStats, len(channels), deliverables, memory, evolution, raw.CollaborativeGroups)
+	archetype, partnerNote := deriveArchetypeAndNote(mode, displayName, companionDays, len(a.activeDaySet), topPartner, a.execStats, deliverables, memory, evolution, channels)
 
 	return types.YearReview{
-		Year:                year,
+		Year:                a.year,
 		Mode:                mode,
 		GeneratedAt:         now.UTC().Format(time.RFC3339),
 		DisplayName:         displayName,
 		AvatarURL:           user.AvatarURL,
 		JoinedAt:            joinedCST.Format("2006-01-02"),
 		CompanionDays:       companionDays,
-		ActiveDays:          len(activeDaySet),
+		ActiveDays:          len(a.activeDaySet),
 		LongestStreakDays:   longestStreak,
-		LateNightDays:       len(lateNightDaySet),
-		UserMessages:        userMessages,
-		PartnerReplies:      partnerReplies,
+		LateNightDays:       len(a.lateNightDaySet),
+		UserMessages:        a.userMessages,
+		PartnerReplies:      a.partnerReplies,
 		PrivateTasksCount:   privateTasksCount,
 		CollaborativeGroups: raw.CollaborativeGroups,
 		PeakWindow:          peakWindow,
 		BusiestMonth:        busiestMonth,
 		MonthlyActiveDays:   monthlyActiveDays,
-		MonthlyTurns:        monthlyTurns,
+		MonthlyTurns:        a.monthlyTurns,
 		ConnectedChannels:   channels,
 		TopPartner:          topPartner,
 		Archetype:           archetype,
 		PartnerNote:         partnerNote,
 		Chapters:            chapters,
-		Execution:           execStats,
+		Execution:           a.execStats,
 		Deliverables:        deliverables,
 		Memory:              memory,
 		Evolution:           evolution,
@@ -568,7 +597,7 @@ func isVisibleYearReviewTurn(msgType, content string, blocks []types.ContentBloc
 	return !isInternalAgentWorkingMessage(displayType, content, blocks)
 }
 
-func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, deviceSet map[string]bool, blocks []types.ContentBlock) {
+func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, blocks []types.ContentBlock) {
 	for _, block := range blocks {
 		if block.Type != "tool_use" {
 			continue
@@ -594,7 +623,6 @@ func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, deviceSet m
 
 		if target := extractToolRemoteTarget(block.Input); target != "" {
 			stats.RemoteTargetCalls++
-			deviceSet[target] = true
 		}
 	}
 }
@@ -798,18 +826,14 @@ func deriveArchetypeAndNote(
 	}
 
 	switch {
-	case exec.TotalToolCalls > 0 && (exec.AuthorizedDevices >= 2 || (exec.RemoteTargetCalls >= 2 && exec.AuthorizedDevices >= 1)):
-		envClause := fmt.Sprintf("连接 %d 个授权环境", exec.AuthorizedDevices)
-		if exec.AuthorizedDevices >= 2 {
-			envClause = fmt.Sprintf("跨越 %d 个授权环境", exec.AuthorizedDevices)
-		}
+	case exec.TotalToolCalls > 0 && exec.AuthorizedDevices >= 2:
 		return types.YearReviewArchetype{
 				ID:      "cross_device_commander",
 				Title:   "跨端调度指挥官",
 				Summary: "让工作在最合适的授权电脑间无缝流转，不再被单一屏幕束缚。",
 			}, fmt.Sprintf(
-				"这一年你与 %s 并肩工作了 %d 天，%s完成了 %d 次工具执行。你只管交代目标，剩下的路它替你跑通。",
-				partnerName, activeDays, envClause, exec.TotalToolCalls,
+				"这一年你与 %s 并肩工作了 %d 天，跨越 %d 个授权环境完成了 %d 次工具执行。你只管交代目标，剩下的路它替你跑通。",
+				partnerName, activeDays, exec.AuthorizedDevices, exec.TotalToolCalls,
 			)
 	case evolution.SkillEvolutions > 0 || evolution.SkillPublications > 0:
 		return types.YearReviewArchetype{

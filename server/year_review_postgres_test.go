@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/openchat/openchat/server/db/postgres"
+	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
 )
 
@@ -133,10 +135,30 @@ func TestYearReviewPostgresContract(t *testing.T) {
 		t.Fatalf("after 2105 topics + 25500 unrelated group rows: mode=%s days=%d msgs=%d, want full/4/6",
 			rBusy.Mode, rBusy.ActiveDays, rBusy.UserMessages)
 	}
-	// Also verify user 8's own 25,500 messages across keyset pages were counted completely without 25,000 cap truncation.
+	// Also verify user 8's own 25,500 messages across keyset pages were counted completely without 25,000 cap truncation,
+	// AND streamed page-by-page with zero rows retained in facts.Messages.
 	rUser8FullYear := fetchReview(8)
 	if rUser8FullYear.UserMessages != 25500 {
 		t.Fatalf("keyset pagination truncated user 8's 25500 messages: got %d, want 25500", rUser8FullYear.UserMessages)
+	}
+	streamedCount := 0
+	rawFacts8, err := adapter.LoadYearReviewFacts(
+		context.Background(),
+		8,
+		time.Date(2026, time.January, 1, 0, 0, 0, 0, yearReviewCST).UTC(),
+		time.Date(2027, time.January, 1, 0, 0, 0, 0, yearReviewCST).UTC(),
+		func(m store.YearReviewMessageFact) {
+			streamedCount++
+			if len(m.Metadata) != 0 {
+				t.Fatalf("expected streamed message row not to carry raw metadata bytes, got %d bytes", len(m.Metadata))
+			}
+		},
+	)
+	if err != nil {
+		t.Fatalf("LoadYearReviewFacts(8): %v", err)
+	}
+	if len(rawFacts8.Messages) != 0 || streamedCount != 25500 {
+		t.Fatalf("expected O(1) streaming with 0 retained rows and 25500 streamed rows, got retained=%d streamed=%d", len(rawFacts8.Messages), streamedCount)
 	}
 
 	// 3. Item 4: Internal runtime rows (thinking / tool_use / tool_result) must not count as replies.
@@ -156,20 +178,27 @@ func TestYearReviewPostgresContract(t *testing.T) {
 		t.Fatalf("top partner turns=%+v, want 1", rRuntime.TopPartner)
 	}
 
-	// 4. Item 8: Revoked device bindings & stale selection pointing to revoked device must be excluded.
+	// 4. Item 8: Revoked device bindings & stale selection pointing to revoked device must be excluded,
+	// even when historical tool_use blocks carry input.target referencing those revoked devices.
 	execSQL(`
 		INSERT INTO group_device_share_bindings(owner_uid, device_id, epoch, active, revoked_before_ms) VALUES
 			(7, 'revoked-dev-1', 2, false, 100),
 			(7, 'revoked-dev-2', 2, false, 100);
 		INSERT INTO conversation_device_selections(actor_uid, session_key, device_id, revision, source, updated_at_ms, owner_uid) VALUES
 			(7, 'sess-old', 'revoked-dev-1', 'r1', 'manual', 100, 7);
+		INSERT INTO messages(topic_id, from_uid, content, content_blocks, created_at) VALUES
+			('p2p_7_9', 9, 'read_file', '[{"type":"tool_use","name":"read_file","id":"past1","input":{"target":"revoked-dev-1"}}]', '2026-10-04T02:00:00Z'),
+			('p2p_7_9', 9, 'write_file', '[{"type":"tool_use","name":"write_file","id":"past2","input":{"target":"revoked-dev-2"}}]', '2026-10-05T02:00:00Z');
 	`)
 	rRevoked := fetchReview(7)
+	if rRevoked.Execution.RemoteTargetCalls != 2 {
+		t.Fatalf("historical remote_target_calls=%d, want 2", rRevoked.Execution.RemoteTargetCalls)
+	}
 	if rRevoked.Execution.AuthorizedDevices != 0 {
-		t.Fatalf("revoked devices counted as active: authorized_devices=%d, want 0", rRevoked.Execution.AuthorizedDevices)
+		t.Fatalf("revoked devices with historical uses counted as active: authorized_devices=%d, want 0", rRevoked.Execution.AuthorizedDevices)
 	}
 	if rRevoked.Archetype.ID == "cross_device_commander" {
-		t.Fatalf("revoked devices promoted archetype to cross_device_commander: %+v", rRevoked.Archetype)
+		t.Fatalf("revoked devices with historical uses promoted archetype to cross_device_commander: %+v", rRevoked.Archetype)
 	}
 
 	// 5. Item 3: Multi-human agent_task must use direct-reply & personal scope for BOTH invitee and owner.
@@ -221,6 +250,67 @@ func TestYearReviewPostgresContract(t *testing.T) {
 	for _, h := range rOwnerAfterInvitee.Deliverables.TaskHighlights {
 		if h == "共享机密并购任务" {
 			t.Fatalf("multi-human agent_task title leaked into owner's private TaskHighlights: %v", rOwnerAfterInvitee.Deliverables.TaskHighlights)
+		}
+	}
+
+	// Even after guests leave group_members, historical human participation in grp_3000 must keep
+	// guest replies, tool calls, Office bindings, wiki entries, and task titles isolated from owner 7.
+	if err := adapter.RemoveGroupMember(3000, 8); err != nil {
+		t.Fatalf("RemoveGroupMember(3000, 8): %v", err)
+	}
+	if err := adapter.RemoveGroupMember(3000, 11); err != nil {
+		t.Fatalf("RemoveGroupMember(3000, 11): %v", err)
+	}
+	rOwnerAfterGuestsLeave := fetchReview(7)
+	if rOwnerAfterGuestsLeave.PartnerReplies != rOwnerAfterInvitee.PartnerReplies {
+		t.Fatalf("after guests left, owner partner_replies changed from %d to %d", rOwnerAfterInvitee.PartnerReplies, rOwnerAfterGuestsLeave.PartnerReplies)
+	}
+	if rOwnerAfterGuestsLeave.Execution.TotalToolCalls != rOwnerAfterInvitee.Execution.TotalToolCalls || rOwnerAfterGuestsLeave.Execution.CommandActions != 0 {
+		t.Fatalf("after guests left, owner absorbed guest tool calls: before=%+v after=%+v", rOwnerAfterInvitee.Execution, rOwnerAfterGuestsLeave.Execution)
+	}
+	if rOwnerAfterGuestsLeave.Deliverables.OfficeRevisions != 1 {
+		t.Fatalf("after guests left, owner office_revisions=%d, want 1", rOwnerAfterGuestsLeave.Deliverables.OfficeRevisions)
+	}
+	if rOwnerAfterGuestsLeave.Memory.WikiCount != 0 {
+		t.Fatalf("after guests left, owner wiki_count=%d, want 0", rOwnerAfterGuestsLeave.Memory.WikiCount)
+	}
+	for _, h := range rOwnerAfterGuestsLeave.Deliverables.TaskHighlights {
+		if h == "共享机密并购任务" {
+			t.Fatalf("after guests left, multi-human agent_task title leaked into owner TaskHighlights: %v", rOwnerAfterGuestsLeave.Deliverables.TaskHighlights)
+		}
+	}
+
+	// Also verify an Office-only guest who never sent a message and later left group_members
+	// still keeps that agent_task classified as multi-human (no wiki/title/Office leak to owner).
+	execSQL(`
+		INSERT INTO topics(id, type) VALUES ('grp_3099', 'group');
+		INSERT INTO "groups"(id, name, owner_id, group_kind, created_at) VALUES
+			(3099, '访客仅改文档后离群任务', 7, 'agent_task', '2026-11-07T01:00:00Z');
+		INSERT INTO group_members(group_id, user_id, role) VALUES
+			(3099, 7, 'owner'), (3099, 8, 'member'), (3099, 9, 'member');
+		INSERT INTO messages(id, topic_id, from_uid, content, msg_type, metadata, created_at) VALUES
+			(90010, 'grp_3099', 7, 'upload draft', 'file', '{"file_annotations":{"v":1},"huge_payload":"ignored"}', '2026-11-07T02:00:00Z');
+		INSERT INTO file_version_bindings(topic_id, source_message_id, source_attachment_index, source_file_key, latest_file_key, latest_url, latest_name, latest_mime_type, updated_by_uid, created_at, updated_at) VALUES
+			('grp_3099', 90010, 0, 'ko1', 'ko2', '/u/ko2', 'guest_edit.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 8, '2026-11-07T02:10:00Z', '2026-11-07T02:10:00Z');
+		INSERT INTO wiki_catalog(id, bot_uid, topic_id, title, created_at, revision) VALUES
+			('w_office_guest_task', 9, 'grp_3099', '访客改文档共享记忆', '2026-11-07T02:15:00.000000Z', '1');
+	`)
+	if err := adapter.RemoveGroupMember(3099, 8); err != nil {
+		t.Fatalf("RemoveGroupMember(3099, 8): %v", err)
+	}
+	rOwnerAfterOfficeGuestLeaves := fetchReview(7)
+	if rOwnerAfterOfficeGuestLeaves.Deliverables.AnnotatedReviews != 1 {
+		t.Fatalf("expected SQL has_annotations to count owner's annotated file msg once, got %d", rOwnerAfterOfficeGuestLeaves.Deliverables.AnnotatedReviews)
+	}
+	if rOwnerAfterOfficeGuestLeaves.Deliverables.OfficeRevisions != 1 {
+		t.Fatalf("expected departed guest's Office binding in grp_3099 to stay excluded, got office_revisions=%d", rOwnerAfterOfficeGuestLeaves.Deliverables.OfficeRevisions)
+	}
+	if rOwnerAfterOfficeGuestLeaves.Memory.WikiCount != 0 {
+		t.Fatalf("expected wiki in grp_3099 with departed Office guest to stay excluded, got wiki_count=%d", rOwnerAfterOfficeGuestLeaves.Memory.WikiCount)
+	}
+	for _, h := range rOwnerAfterOfficeGuestLeaves.Deliverables.TaskHighlights {
+		if h == "访客仅改文档后离群任务" {
+			t.Fatalf("departed Office guest's agent_task title leaked into owner TaskHighlights: %v", rOwnerAfterOfficeGuestLeaves.Deliverables.TaskHighlights)
 		}
 	}
 

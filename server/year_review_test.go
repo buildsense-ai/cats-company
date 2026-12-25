@@ -16,10 +16,11 @@ import (
 
 type fakeYearReviewStore struct {
 	store.Store
-	users     map[int64]*types.User
-	rawByUser map[int64]*store.YearReviewRawFacts
-	calls     int
-	err       error
+	users          map[int64]*types.User
+	rawByUser      map[int64]*store.YearReviewRawFacts
+	streamMessages bool
+	calls          int
+	err            error
 }
 
 func (s *fakeYearReviewStore) GetUser(uid int64) (*types.User, error) {
@@ -29,7 +30,12 @@ func (s *fakeYearReviewStore) GetUser(uid int64) (*types.User, error) {
 	return s.users[uid], nil
 }
 
-func (s *fakeYearReviewStore) LoadYearReviewFacts(_ context.Context, uid int64, start, end time.Time) (*store.YearReviewRawFacts, error) {
+func (s *fakeYearReviewStore) LoadYearReviewFacts(
+	_ context.Context,
+	uid int64,
+	start, end time.Time,
+	visit store.YearReviewMessageVisitor,
+) (*store.YearReviewRawFacts, error) {
 	s.calls++
 	if s.err != nil {
 		return nil, s.err
@@ -40,6 +46,33 @@ func (s *fakeYearReviewStore) LoadYearReviewFacts(_ context.Context, uid int64, 
 	}
 	_ = start
 	_ = end
+	if s.streamMessages {
+		actorSet := map[int64]bool{uid: true}
+		for _, linked := range raw.LinkedActorUIDs {
+			if linked > 0 {
+				actorSet[linked] = true
+			}
+		}
+		userMsgIDs := make(map[int64]bool, len(raw.Messages))
+		for _, m := range raw.Messages {
+			if (m.IsActorSender || actorSet[m.FromUID]) && m.ID > 0 {
+				userMsgIDs[m.ID] = true
+			}
+		}
+		for _, m := range raw.Messages {
+			streamed := m
+			streamed.IsActorSender = streamed.IsActorSender || actorSet[streamed.FromUID]
+			streamed.DirectReplyToActor = streamed.DirectReplyToActor || (!streamed.IsPrivateTask && streamed.IsBotSender && streamed.ReplyTo > 0 && userMsgIDs[streamed.ReplyTo])
+			streamed.HasAnnotations = streamed.HasAnnotations || messageHasAnnotations(streamed.Metadata)
+			streamed.Metadata = nil
+			if visit != nil {
+				visit(streamed)
+			}
+		}
+		cloned := *raw
+		cloned.Messages = nil
+		return &cloned, nil
+	}
 	return raw, nil
 }
 
@@ -195,7 +228,7 @@ func TestYearReviewFullAggregationAndGroupPrivacyIsolation(t *testing.T) {
 			7: {
 				LinkedActorUIDs:    []int64{7001}, // Bound WeChat actor UID
 				ConnectedChannels:  []string{"weixin", "feishu"},
-				AuthorizedDeviceID: []string{"office-mac"},
+				AuthorizedDeviceID: []string{"office-mac", "home-linux"},
 				OwnedBots: []store.YearReviewPartnerBot{
 					{UID: 42, DisplayName: "小八", AvatarURL: "/uploads/xiaoba.png", Role: "general", IsOwned: true},
 				},
@@ -678,7 +711,7 @@ func TestYearReviewDoesNotFabricateDeviceCountsOrPromoteZeroExecutionDevices(t *
 		t.Fatalf("expected non-cross-device archetype when TotalToolCalls=0, got %s (%s)", got1.Archetype.ID, got1.PartnerNote)
 	}
 
-	// Case 2: 3 remote target calls all on ONE remote computer -> must NEVER fabricate "2 个授权环境".
+	// Case 2: 3 remote target calls all on ONE active remote computer -> must NEVER fabricate "2 个授权环境".
 	oneRemoteBlocks, _ := json.Marshal([]types.ContentBlock{
 		{Type: "tool_use", ID: "t1", Name: "execute_shell", Input: map[string]interface{}{"target": "single-mac"}},
 		{Type: "tool_use", ID: "t2", Name: "read_file", Input: map[string]interface{}{"target": "single-mac"}},
@@ -691,6 +724,7 @@ func TestYearReviewDoesNotFabricateDeviceCountsOrPromoteZeroExecutionDevices(t *
 		},
 		rawByUser: map[int64]*store.YearReviewRawFacts{
 			7: {
+				AuthorizedDeviceID: []string{"single-mac"},
 				Messages: []store.YearReviewMessageFact{
 					{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:00:00")},
 					{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "完成。", MsgType: "text", ContentBlocks: oneRemoteBlocks, CreatedAt: mustShanghaiTime(t, "2026-11-01 09:01:00")},
@@ -706,11 +740,54 @@ func TestYearReviewDoesNotFabricateDeviceCountsOrPromoteZeroExecutionDevices(t *
 	if err := json.Unmarshal(rec2.Body.Bytes(), &got2); err != nil {
 		t.Fatal(err)
 	}
-	if got2.Execution.AuthorizedDevices != 1 {
-		t.Fatalf("authorized_devices=%d, want 1", got2.Execution.AuthorizedDevices)
+	if got2.Execution.RemoteTargetCalls != 3 || got2.Execution.AuthorizedDevices != 1 {
+		t.Fatalf("remote_target_calls=%d authorized_devices=%d, want 3 and 1", got2.Execution.RemoteTargetCalls, got2.Execution.AuthorizedDevices)
+	}
+	if got2.Archetype.ID == "cross_device_commander" {
+		t.Fatalf("single authorized device must not become cross_device_commander: %+v", got2.Archetype)
 	}
 	if got2.PartnerNote != "" && (containsSubstring(got2.PartnerNote, "2 个授权") || containsSubstring(got2.PartnerNote, "跨越 2")) {
 		t.Fatalf("PartnerNote fabricated 2 devices when only 1 exists: %q", got2.PartnerNote)
+	}
+
+	// Case 3: Historical tool_use.input.target referencing revoked devices (old1, old2) streamed with
+	// empty raw.Messages -> RemoteTargetCalls preserved as historical execution fact, AuthorizedDevices stays 0.
+	revokedTargetBlocks, _ := json.Marshal([]types.ContentBlock{
+		{Type: "tool_use", ID: "p1", Name: "read_file", Input: map[string]interface{}{"target": "old1"}},
+		{Type: "tool_use", ID: "p2", Name: "write_file", Input: map[string]interface{}{"target": "old2"}},
+		{Type: "text", Text: "历史执行记录。"},
+	})
+	dbRevokedTargets := &fakeYearReviewStore{
+		streamMessages: true,
+		users: map[int64]*types.User{
+			7: {ID: 7, Username: "u7", DisplayName: "陈默", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-01-01 09:00:00")},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			7: {
+				AuthorizedDeviceID: nil, // old1 and old2 were revoked (active=false)
+				Messages: []store.YearReviewMessageFact{
+					{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-10-01 09:00:00")},
+					{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "历史执行记录。", MsgType: "text", ContentBlocks: revokedTargetBlocks, CreatedAt: mustShanghaiTime(t, "2026-10-01 09:01:00")},
+					{ID: 3, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-10-02 09:00:00")},
+					{ID: 4, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-10-03 09:00:00")},
+				},
+			},
+		},
+	}
+	rec3 := httptest.NewRecorder()
+	NewYearReviewHandler(dbRevokedTargets).HandleMyYearReview(rec3, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	var got3 types.YearReview
+	if err := json.Unmarshal(rec3.Body.Bytes(), &got3); err != nil {
+		t.Fatal(err)
+	}
+	if got3.Execution.RemoteTargetCalls != 2 {
+		t.Fatalf("historical remote_target_calls=%d, want 2", got3.Execution.RemoteTargetCalls)
+	}
+	if got3.Execution.AuthorizedDevices != 0 {
+		t.Fatalf("revoked historical targets reinstated authorized_devices=%d, want 0", got3.Execution.AuthorizedDevices)
+	}
+	if got3.Archetype.ID == "cross_device_commander" {
+		t.Fatalf("revoked historical targets promoted archetype to cross_device_commander: %+v", got3.Archetype)
 	}
 }
 

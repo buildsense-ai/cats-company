@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/openchat/openchat/server/store"
 )
 
 func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) {
@@ -73,20 +74,20 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 		WithArgs(uid).
 		WillReturnRows(sqlmock.NewRows([]string{"device_id"}).AddRow("linux-workstation"))
 
-	// 6a. Private topics attributed messages scan
+	// 6a. Private topics attributed messages scan (streamed without retaining raw metadata)
 	mock.ExpectQuery(`SELECT m\.id, m\.topic_id, m\.from_uid, \(u\.account_type = 'bot'\) AS is_bot`).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "topic_id", "from_uid", "is_bot", "sender_name", "avatar_url", "bot_role", "is_owned", "reply_to", "content", "msg_type", "content_blocks", "metadata", "created_at",
+			"id", "topic_id", "from_uid", "is_bot", "sender_name", "avatar_url", "bot_role", "is_owned", "reply_to", "content", "msg_type", "content_blocks", "has_annotations", "created_at",
 		}).
-			AddRow(int64(1), "grp_100", int64(7), false, "陈默", "", "", false, int64(0), "请修复巡检", "text", nil, nil, msgTime).
-			AddRow(int64(2), "grp_100", int64(42), true, "小八", "/uploads/xiaoba.png", "general", true, int64(0), "已完成", "text", []byte(`[{"type":"tool_use","name":"read_file"},{"type":"text","text":"已完成"}]`), nil, msgTime))
+			AddRow(int64(1), "grp_100", int64(7), false, "陈默", "", "", false, int64(0), "请修复巡检", "file", nil, true, msgTime).
+			AddRow(int64(2), "grp_100", int64(42), true, "小八", "/uploads/xiaoba.png", "general", true, int64(0), "已完成", "text", []byte(`[{"type":"tool_use","name":"read_file"},{"type":"text","text":"已完成"}]`), false, msgTime))
 
 	// 6b. Shared topics attributed messages scan (filters by actor & parent.from_uid IN SQL)
 	mock.ExpectQuery(`SELECT m\.id, m\.topic_id, m\.from_uid, \(u\.account_type = 'bot'\) AS is_bot`).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "topic_id", "from_uid", "is_bot", "sender_name", "avatar_url", "bot_role", "is_owned", "reply_to", "content", "msg_type", "content_blocks", "metadata", "created_at",
+			"id", "topic_id", "from_uid", "is_bot", "sender_name", "avatar_url", "bot_role", "is_owned", "reply_to", "content", "msg_type", "content_blocks", "has_annotations", "created_at",
 		}).
-			AddRow(int64(3), "grp_200", int64(7), false, "陈默", "", "", false, int64(0), "群内提问", "text", nil, nil, msgTime))
+			AddRow(int64(3), "grp_200", int64(7), false, "陈默", "", "", false, int64(0), "群内提问", "text", nil, false, msgTime))
 
 	// 7a. Office bindings (private batch + shared user-authored batch)
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM file_version_bindings WHERE topic_id IN`).
@@ -115,9 +116,15 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 
 	adapter := &Adapter{db: sqlDB}
-	facts, err := adapter.LoadYearReviewFacts(context.Background(), uid, start, end)
+	var streamed []store.YearReviewMessageFact
+	facts, err := adapter.LoadYearReviewFacts(context.Background(), uid, start, end, func(m store.YearReviewMessageFact) {
+		streamed = append(streamed, m)
+	})
 	if err != nil {
 		t.Fatalf("LoadYearReviewFacts error: %v", err)
+	}
+	if len(facts.Messages) != 0 {
+		t.Fatalf("expected facts.Messages to remain empty when streaming, got %d retained rows", len(facts.Messages))
 	}
 
 	if len(facts.LinkedActorUIDs) != 1 || facts.LinkedActorUIDs[0] != 701 {
@@ -137,8 +144,8 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 	if len(facts.PrivateTaskTitles) != 2 || facts.PrivateTaskTitles[0] != "年度预算核算" || facts.PrivateTaskTitles[1] != "自动化巡检脚本修复" {
 		t.Fatalf("unexpected PrivateTaskTitles=%v", facts.PrivateTaskTitles)
 	}
-	if len(facts.Messages) != 3 || !facts.Messages[0].IsPrivateTask || !facts.Messages[1].IsPrivateTask || facts.Messages[2].IsPrivateTask {
-		t.Fatalf("unexpected message IsPrivateTask flags: %+v", facts.Messages)
+	if len(streamed) != 3 || !streamed[0].IsPrivateTask || !streamed[0].HasAnnotations || !streamed[1].IsPrivateTask || streamed[2].IsPrivateTask {
+		t.Fatalf("unexpected streamed message flags: %+v", streamed)
 	}
 	if facts.ProjectsCount != 25 || facts.OfficeRevisions != 2 || facts.ArtifactTagsCount != 3 || facts.WikiCount != 53 || facts.SkillEvolutions != 4 || facts.SkillPublications != 1 {
 		t.Fatalf("unexpected counts: %+v", facts)

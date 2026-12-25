@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/openchat/openchat/server/store"
-	"github.com/openchat/openchat/server/store/types"
 )
 
 var _ store.YearReviewStore = (*Adapter)(nil)
@@ -34,40 +32,15 @@ type yearReviewWikiTitleRow struct {
 	id        string
 }
 
-// compactYearReviewBlocks strips bulky tool_result/thinking text bodies so full-year
-// paged scans stay bounded in memory while keeping block types and tool_use targets intact.
-func compactYearReviewBlocks(raw []byte) []byte {
-	if len(raw) <= 512 {
-		return raw
-	}
-	var blocks []types.ContentBlock
-	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return nil
-	}
-	slim := make([]types.ContentBlock, 0, len(blocks))
-	for _, b := range blocks {
-		item := types.ContentBlock{
-			Type: b.Type,
-			Name: b.Name,
-		}
-		if b.Type == "tool_use" && len(b.Input) > 0 {
-			if target, ok := b.Input["target"]; ok && target != nil {
-				item.Input = map[string]interface{}{"target": target}
-			}
-		}
-		slim = append(slim, item)
-	}
-	encoded, err := json.Marshal(slim)
-	if err != nil {
-		return raw
-	}
-	return encoded
-}
-
 // LoadYearReviewFacts loads indexed annual collaboration facts for one user across
-// the entire [start, end) window without truncating topics or losing activity to
-// unrelated group chatter.
-func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end time.Time) (*store.YearReviewRawFacts, error) {
+// the entire [start, end) window, streaming attributable message rows through visit
+// so memory stays O(1) without truncating topics or losing activity to group chatter.
+func (a *Adapter) LoadYearReviewFacts(
+	ctx context.Context,
+	uid int64,
+	start, end time.Time,
+	visit store.YearReviewMessageVisitor,
+) (*store.YearReviewRawFacts, error) {
 	facts := &store.YearReviewRawFacts{
 		PartnerBots: make(map[int64]store.YearReviewPartnerBot),
 	}
@@ -232,31 +205,64 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 	friendRows.Close()
 
 	// 3. Groups where user (or linked channel actor) is a member.
-	// An agent_task is private ONLY when owned by this user AND no other human member is present.
-	groupArgs := make([]interface{}, 0, len(actorList)*2)
-	for _, actor := range actorList {
-		groupArgs = append(groupArgs, actor)
+	// An agent_task is private ONLY when owned by this user AND has neither current
+	// nor historical participation by another human (checked via indexed topic_id probes).
+	groupArgs := make([]interface{}, len(actorList))
+	for i, actor := range actorList {
+		groupArgs[i] = actor
 	}
-	notInStart := len(groupArgs) + 1
-	for _, actor := range actorList {
-		groupArgs = append(groupArgs, actor)
-	}
+	actorsSQL := inPlaceholders(1, len(actorList))
 	groupQuery := fmt.Sprintf(
 		`SELECT DISTINCT g.id, g.name, g.owner_id, COALESCE(g.group_kind, 'standard'), g.created_at,
-		        EXISTS (
-		            SELECT 1
-		            FROM group_members gm2
-		            JOIN users u2 ON u2.id = gm2.user_id
-		            WHERE gm2.group_id = g.id
-		              AND u2.account_type = 'human'
-		              AND gm2.user_id NOT IN (%s)
-		        ) AS has_other_human
+		        CASE
+		            WHEN COALESCE(g.group_kind, 'standard') = 'agent_task' AND g.owner_id IN (%s) THEN (
+		                EXISTS (
+		                    SELECT 1
+		                    FROM group_members gm2
+		                    JOIN users u2 ON u2.id = gm2.user_id
+		                    WHERE gm2.group_id = g.id
+		                      AND u2.account_type = 'human'
+		                      AND gm2.user_id NOT IN (%s)
+		                )
+		                OR EXISTS (
+		                    SELECT 1
+		                    FROM messages m2
+		                    JOIN users u2 ON u2.id = m2.from_uid
+		                    WHERE m2.topic_id = ('grp_' || g.id::text)
+		                      AND u2.account_type = 'human'
+		                      AND m2.from_uid NOT IN (%s)
+		                )
+		                OR EXISTS (
+		                    SELECT 1
+		                    FROM file_version_bindings fvb2
+		                    JOIN users u2 ON u2.id = fvb2.updated_by_uid
+		                    WHERE fvb2.topic_id = ('grp_' || g.id::text)
+		                      AND u2.account_type = 'human'
+		                      AND fvb2.updated_by_uid NOT IN (%s)
+		                )
+		                OR EXISTS (
+		                    SELECT 1
+		                    FROM group_invite_requests gir2
+		                    JOIN users u2 ON u2.id = gir2.invitee_id
+		                    WHERE gir2.group_id = g.id
+		                      AND gir2.status = 'approved'
+		                      AND u2.account_type = 'human'
+		                      AND gir2.invitee_id NOT IN (%s)
+		                )
+		                OR EXISTS (
+		                    SELECT 1
+		                    FROM group_device_shares gds2
+		                    WHERE gds2.topic_id = ('grp_' || g.id::text)
+		                      AND (gds2.grantee_uid NOT IN (%s) OR gds2.owner_uid NOT IN (%s))
+		                )
+		            )
+		            ELSE true
+		        END AS has_other_human
 		 FROM group_members gm
 		 JOIN "groups" g ON g.id = gm.group_id
 		 WHERE gm.user_id IN (%s)
 		 ORDER BY g.created_at DESC, g.id DESC`,
-		inPlaceholders(notInStart, len(actorList)),
-		inPlaceholders(1, len(actorList)),
+		actorsSQL, actorsSQL, actorsSQL, actorsSQL, actorsSQL, actorsSQL, actorsSQL, actorsSQL,
 	)
 	groupRows, err := a.db.QueryContext(ctx, groupQuery, groupArgs...)
 	if err != nil {
@@ -475,7 +481,22 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 					        COALESCE(NULLIF(u.display_name, ''), u.username), COALESCE(u.avatar_url, ''),
 					        COALESCE(bc.role, 'general'), COALESCE(bc.owner_id, 0) = $3,
 					        COALESCE(m.reply_to, 0), LEFT(LTRIM(COALESCE(m.content, '')), 32),
-					        m.msg_type, m.content_blocks, m.metadata, m.created_at
+					        m.msg_type,
+					        CASE
+					            WHEN m.content_blocks IS NULL OR jsonb_typeof(m.content_blocks) <> 'array' THEN NULL
+					            ELSE (
+					                SELECT jsonb_agg(
+					                    CASE
+					                        WHEN elem->>'type' = 'tool_use' AND jsonb_typeof(elem->'input') = 'object' AND (elem->'input') ? 'target'
+					                        THEN jsonb_build_object('type', elem->'type', 'name', elem->'name', 'input', jsonb_build_object('target', elem->'input'->'target'))
+					                        ELSE jsonb_build_object('type', elem->'type', 'name', elem->'name')
+					                    END
+					                )
+					                FROM jsonb_array_elements(m.content_blocks) AS elem
+					            )
+					        END AS content_blocks,
+					        ((COALESCE(m.metadata, '{}'::jsonb) ? 'file_annotations') OR (COALESCE(m.metadata, '{}'::jsonb) ? 'gateway_annotations')) AS has_annotations,
+					        m.created_at
 					 FROM messages m
 					 JOIN users u ON u.id = m.from_uid
 					 LEFT JOIN bot_config bc ON bc.user_id = u.id
@@ -500,17 +521,17 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 					var m store.YearReviewMessageFact
 					var senderName, avatarURL, botRole string
 					var isOwned bool
-					var rawBlocks []byte
 					if err := msgRows.Scan(
 						&m.ID, &m.TopicID, &m.FromUID, &m.IsBotSender,
 						&senderName, &avatarURL, &botRole, &isOwned,
-						&m.ReplyTo, &m.Content, &m.MsgType, &rawBlocks, &m.Metadata, &m.CreatedAt,
+						&m.ReplyTo, &m.Content, &m.MsgType, &m.ContentBlocks, &m.HasAnnotations, &m.CreatedAt,
 					); err != nil {
 						msgRows.Close()
 						return fmt.Errorf("scan year review message: %w", err)
 					}
-					m.ContentBlocks = compactYearReviewBlocks(rawBlocks)
+					m.IsActorSender = actorSet[m.FromUID]
 					m.IsPrivateTask = isPrivateBatch
+					m.DirectReplyToActor = !isPrivateBatch && m.IsBotSender
 					if isPrivateBatch {
 						activePrivateTopics[m.TopicID] = true
 					}
@@ -525,7 +546,9 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 							}
 						}
 					}
-					facts.Messages = append(facts.Messages, m)
+					if visit != nil {
+						visit(m)
+					}
 					cursorAt = m.CreatedAt
 					cursorID = m.ID
 					pageCount++
@@ -550,14 +573,6 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 	}
 	if err := loadAttributedMessages(sharedTopics, false); err != nil {
 		return nil, err
-	}
-	if len(privateTopics) > 0 && len(sharedTopics) > 0 && len(facts.Messages) > 1 {
-		sort.Slice(facts.Messages, func(i, j int) bool {
-			if facts.Messages[i].CreatedAt.Equal(facts.Messages[j].CreatedAt) {
-				return facts.Messages[i].ID < facts.Messages[j].ID
-			}
-			return facts.Messages[i].CreatedAt.Before(facts.Messages[j].CreatedAt)
-		})
 	}
 
 	// Finalize in-year private tasks count & titles (created in year OR active in year).
