@@ -12,10 +12,10 @@
   background: url('./hat.svg') center / contain no-repeat;
   pointer-events: none;
 }
-.v3-app[data-christmas] .v3-composer-box {
+.v3-app[data-christmas] .v3-chat-column .v3-composer-box {
   position: relative;
 }
-.v3-app[data-christmas] .v3-composer-box:where(:not(.has-attachments, .has-context):not(:has(> .v3-composer-notices:not(:empty))))::after {
+.v3-app[data-christmas] .v3-chat-column .v3-composer-box:where(:not(.has-attachments, .has-context):not(:has(> .v3-composer-notices:not(:empty))))::after {
   content: "";
   position: absolute;
   top: -15px;
@@ -41,6 +41,7 @@
   overflow: hidden;
   pointer-events: none;
   container-type: size;
+  contain: strict;
   --wire: #736752a6;
   --snowbank: #f8fbff;
 }

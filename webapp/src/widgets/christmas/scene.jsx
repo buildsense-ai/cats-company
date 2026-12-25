@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useRef, useSyncExternalStore } from 'react';
+import React, { memo, startTransition, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Snowflake, Play, X } from 'lucide-react';
 import { WinterVillage } from './village';
 import { Kitten, Pine } from './keepsakes';
@@ -76,22 +76,30 @@ const Garland = memo(function Garland() {
 
 function ChristmasScene({home, lit, setLit, paused, pause, onChristmasChange}) {
   const canvas = useRef(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    // Give the composer a paint before mounting the detailed SVGs and sizing the canvas.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => startTransition(() => setReady(true)));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const allowed = useSyncExternalStore(watchMotion, motionAllowed);
-  const moving = allowed && !paused;
+  const moving = ready && allowed && !paused;
   useEffect(() => {
     if (moving) return startSnow(canvas.current, home);
   }, [moving, home]);
   return <div className={home ? 'cc-winter is-home' : 'cc-winter is-chat'} data-lit={lit} data-paused={!moving}>
-    {home && <>
+    {home && ready && <>
       <WinterVillage />
       <Garland />
     </>}
     {moving && <canvas ref={canvas} aria-hidden="true"/>}
     {home && <>
-      <div className="cc-winter-scene">
+      {ready && <div className="cc-winter-scene">
         <Pine lit={lit} onChange={() => setLit(value => !value)}/>
         <Kitten />
-      </div>
+      </div>}
       <div className="cc-winter-controls" role="group" aria-label="圣诞模式">
         {!reduced.matches && <button type="button" className="cc-winter-toggle" onClick={() => pause(value => !value)}
           title={paused ? '继续飘雪' : '暂停飘雪'} aria-label={paused ? '继续飘雪' : '暂停飘雪'}>

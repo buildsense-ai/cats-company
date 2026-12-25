@@ -2339,8 +2339,8 @@ function TinodeWebApp({ location }) {
     />
   );
   const localAssistantBar = renderLocalAssistantBar();
-  const winter = christmas && !isTide && !isMobileSidebar && activeView === 'chats';
-  const ambience = winter && (
+  const winter = christmas && !isTide && !isMobileSidebar;
+  const ambience = winter && activeView === 'chats' && (
     <RecoverableChunkErrorBoundary>
       <Suspense fallback={null}>
         <ChristmasScene home={!activeTopic || showOnboardingPreview} lit={lightsOn} setLit={setLightsOn}
