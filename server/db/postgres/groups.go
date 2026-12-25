@@ -1,6 +1,8 @@
 package postgres
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -93,6 +95,11 @@ func (a *Adapter) GetGroup(groupID int64) (*types.Group, error) {
 func (a *Adapter) IsChannelManagedGroup(groupID int64) (bool, error) {
 	var managed bool
 	err := a.db.QueryRow(`SELECT group_kind IN ('channel_managed', 'artifact_review') FROM "groups" WHERE id = $1`, groupID).Scan(&managed)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A missing group is not channel-managed; authorization still checks
+		// membership and rejects access, without surfacing a lookup error.
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("is channel managed group: %w", err)
 	}
