@@ -154,23 +154,6 @@ describe('ProfileEditor settings', () => {
     expect(document.activeElement).toBe(save);
   });
 
-  it('keeps Christmas independent of the selected theme and hides the switch when unavailable', async () => {
-    const onThemeChange = vi.fn();
-    const onChristmasChange = vi.fn();
-    const toggle = () => container.querySelector('[role="switch"][aria-label="圣诞氛围"]');
-    await renderEditor({onThemeChange});
-    expect(toggle()).toBeNull();
-    await renderEditor({onThemeChange, onChristmasChange});
-    expect(toggle().getAttribute('aria-checked')).toBe('false');
-    await act(async () => toggle().click());
-    expect(onChristmasChange).toHaveBeenCalledWith(true);
-    await renderEditor({onThemeChange, onChristmasChange, christmas: true});
-    expect(toggle().getAttribute('aria-checked')).toBe('true');
-    await act(async () => toggle().click());
-    expect(onChristmasChange).toHaveBeenLastCalledWith(false);
-    expect(onThemeChange).not.toHaveBeenCalled();
-  });
-
   it('shows five explicit themes and selects an available theme', async () => {
     const onThemeChange = vi.fn();
     await renderEditor({ onThemeChange });

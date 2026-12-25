@@ -63,8 +63,6 @@ export default function ProfileEditor({
   user,
   theme = 'light', tideStart = 'appearance',
   onThemeChange,
-  christmas = false,
-  onChristmasChange,
   liquidThemeAccess = { loading: false, unlocked: false },
   onUnlockLiquidTheme,
   onClose,
@@ -560,15 +558,6 @@ export default function ProfileEditor({
                   );
                 })}
               </div>
-              {onChristmasChange && (
-                <div className="oc-profile-thinking-toggle">
-                  <span className="oc-profile-thinking-label">圣诞氛围</span>
-                  <button type="button" className="oc-settings-switch" role="switch" aria-checked={christmas}
-                    aria-label="圣诞氛围" onClick={() => onChristmasChange(!christmas)}>
-                    <span aria-hidden="true" />
-                  </button>
-                </div>
-              )}
               {tide && <label className="q-model-option" key={user.uid}>
                 <input type="checkbox" defaultChecked={taskModelEnabled(user.uid)} onChange={event => {
                   if (!setTaskModel(user.uid, event.target.checked)) {
