@@ -1836,12 +1836,18 @@ export async function wsSendTaskControl({ topic, source_uid: agentUid, run_id: r
 } = {}) {
   const stop = action === 'stop_task';
   const label = stop ? '停止' : '补充';
+  const makeError = (message, code, fallback = false) => {
+    const error = new Error(message);
+    error.code = code;
+    error.taskControlFallback = fallback;
+    return error;
+  };
   if (!wsConn || wsConn.readyState !== WebSocket.OPEN) {
-    throw new Error(`实时连接已断开，请等待重连后再${label}。`);
+    throw makeError(`实时连接已断开，请等待重连后再${label}。`, 'task_control_unavailable', true);
   }
   signal?.throwIfAborted();
   if (!stop && new TextEncoder().encode(text).length > 8192) {
-    throw new Error('补充内容过长，请缩短后重试。');
+    throw makeError('补充内容过长，请缩短后重试。', 'task_control_invalid', true);
   }
   const id = nextMsgId();
   const requestId = `task-${Date.now()}-${id}-${Math.random().toString(36).slice(2, 10)}`;
@@ -1858,20 +1864,20 @@ export async function wsSendTaskControl({ topic, source_uid: agentUid, run_id: r
       else resolve(result);
     };
     const abort = () => finish(signal.reason);
-    const startTimeout = (timeout, message) => {
+    const startTimeout = (timeout, error) => {
       clearTimeout(timer);
-      timer = setTimeout(() => finish(new Error(message)), timeout);
+      timer = setTimeout(() => finish(error instanceof Error ? error : makeError(error, 'task_control_unconfirmed', false)), timeout);
     };
     const removeHandler = onWSMessage((message) => {
       if (message?._type === 'ws_close' || message?._type === 'ws_auth_expired') {
-        finish(new Error(`实时连接已断开，尚未确认${label}结果。`));
+        finish(makeError(`实时连接已断开，尚未确认${label}结果。`, 'task_control_unconfirmed', false));
         return;
       }
       const ctrl = message?.ctrl;
       if (ctrl?.id === id) {
         if (ctrl.code === 202 && ctrl.params?.task_control === 'task-control.v1' && ctrl.params?.stream_id === requestId) {
           if (stop && ctrl.params.stop_transport === 'stream_cancel') {
-            startTimeout(30_000, '停止请求已转发，尚未确认 Agent 已停止。');
+            startTimeout(30_000, makeError('停止请求已转发，尚未确认 Agent 已停止。', 'task_control_unconfirmed', false));
           }
           return;
         }
@@ -1882,8 +1888,15 @@ export async function wsSendTaskControl({ topic, source_uid: agentUid, run_id: r
           501: 'Agent 版本暂不支持此操作，请升级 Agent。',
           503: 'Agent 连接或任务状态暂不可用，请稍后再试。',
         }[ctrl.code];
-        finish(new Error(reason || (ctrl.code === 200
-          ? '服务端版本暂不支持此操作。' : `${label}请求未能送达。`)));
+        const code = {
+          403: 'task_control_forbidden',
+          409: 'task_control_inactive',
+          429: 'task_control_rate_limited',
+          501: 'task_control_unsupported',
+          503: 'task_control_unavailable',
+        }[ctrl.code] || 'task_control_dispatch_failed';
+        finish(makeError(reason || (ctrl.code === 200
+          ? '服务端版本暂不支持此操作。' : `${label}请求未能送达。`), code, true));
         return;
       }
       const data = message?.data;
@@ -1894,18 +1907,18 @@ export async function wsSendTaskControl({ topic, source_uid: agentUid, run_id: r
         switch (metadata.result) {
           case 'accepted':
             onAccepted?.();
-            startTimeout(stop ? 30_000 : 300_000, stop
+            startTimeout(stop ? 30_000 : 300_000, makeError(stop
               ? 'Agent 已收到停止请求，尚未确认退出。可以稍后重试。'
-              : '尚未确认 Agent 已消费补充，草稿已保留。');
+              : '尚未确认 Agent 已消费补充，草稿已保留。', 'task_control_unconfirmed', false));
             break;
           case 'consumed':
             if (!stop) finish(null, 'consumed');
             break;
           case 'expired':
-            finish(new Error('该轮任务已结束或正在停止。'));
+            finish(makeError('该轮任务已结束或正在停止。', 'task_control_expired', true));
             break;
           case 'rejected':
-            finish(new Error(`Agent 未接受本次${label}请求，请确认该轮任务仍在执行。`));
+            finish(makeError(`Agent 未接受本次${label}请求，请确认该轮任务仍在执行。`, 'task_control_rejected', true));
             break;
           default:
             break;
@@ -1914,12 +1927,12 @@ export async function wsSendTaskControl({ topic, source_uid: agentUid, run_id: r
       const task = message?.task_status || ctrl?.params?.task_status;
       if (stop && task?.topic_id === topic && task.run_id === runId && Number(task.source_uid) === Number(agentUid)
         && ['completed', 'failed', 'cancelled', 'stale'].includes(task.state)) {
-        if (task.state === 'stale') finish(new Error('任务状态已失效，尚未确认 Agent 已停止。'));
+        if (task.state === 'stale') finish(makeError('任务状态已失效，尚未确认 Agent 已停止。', 'task_control_unconfirmed', false));
         else finish(null, task.state);
       }
     });
     signal?.addEventListener('abort', abort, { once: true });
-    startTimeout(10_000, `尚未收到 Agent 的${label}确认，请检查连接和任务状态。`);
+    startTimeout(10_000, makeError(`尚未收到 Agent 的${label}确认，请检查连接和任务状态。`, 'task_control_unconfirmed', false));
     try {
       if (!sendWS({ pub: {
         id, topic, type: 'stream_delta', content: '',
@@ -1927,9 +1940,9 @@ export async function wsSendTaskControl({ topic, source_uid: agentUid, run_id: r
           stream_id: requestId, run_id: runId, target_bot_uid: agentUid, control: action,
           ...(stop ? {} : { followup_text: text }),
         },
-      } })) finish(new Error(`实时连接已断开，${label}请求未发送。`));
+      } })) finish(makeError(`实时连接已断开，${label}请求未发送。`, 'task_control_not_sent', true));
     } catch {
-      finish(new Error(`${label}请求发送失败，请等待连接恢复后重试。`));
+      finish(makeError(`${label}请求发送失败，请等待连接恢复后重试。`, 'task_control_not_sent', true));
     }
   });
 }
