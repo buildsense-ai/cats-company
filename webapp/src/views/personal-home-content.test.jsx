@@ -11,6 +11,7 @@ vi.mock('../api', () => ({
     getTopicFiles: vi.fn(),
     getCloudArtifacts: vi.fn(),
     listArtifactApps: vi.fn(),
+    listArtifactV2Apps: vi.fn(),
   },
   resolveMediaURL: value => value,
 }));
@@ -108,4 +109,25 @@ test('loads the account once and reads additional files on demand, retaining the
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+test('the pilot repository includes only owned, public V2 releases with a canonical link', async () => {
+  api.getConversations.mockResolvedValue({ conversations: [] });
+  api.getAgents.mockResolvedValue({ agents: [] });
+  api.listArtifactApps.mockResolvedValue({ apps: [] });
+  const release = { id:'art_demo', slug:'demo', url:'https://demo.app.catsco.fun:18443', owner_id:1598,
+    visibility:'public', live_release_id:'live' };
+  api.listArtifactV2Apps.mockResolvedValue({ apps: [release, { ...release, owner_id:1600, id:'other' },
+    { ...release, id:'private', visibility:'private' }, { ...release, id:'missing', live_release_id:null },
+    { ...release, id:'outside', url:'https://outside.test/' }] });
+  function Vault() {
+    const { apps } = usePersonalHomeContent(1598);
+    return <output>{JSON.stringify(apps.items)}</output>;
+  }
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<Vault/>));
+    expect(JSON.parse(host.textContent)).toEqual([expect.objectContaining({ id:'release:art_demo', source:'公开造物' })]);
+  } finally { await act(async () => root.unmount()); }
 });

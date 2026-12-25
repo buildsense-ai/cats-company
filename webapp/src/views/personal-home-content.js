@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, resolveMediaURL } from '../api';
 import { getAuthRevision } from '../auth-session';
+import { reviewPilot } from '../widgets/review-pilot';
+import { parseArtifactV2URL } from '../utils/artifact-v2';
 
 const contentFreshnessMs = 30_000;
 let contentSnapshot = null;
@@ -281,6 +283,28 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
     }
   };
 
+  const listPublicReleases = async () => {
+    if (!reviewPilot(userId) || !api.listArtifactV2Apps) return;
+    const key = 'releases';
+    if (reuse(key, key, registeredByPublisher, previous?.registeredByPublisher)) return;
+    try {
+      const result = await api.listArtifactV2Apps({ ...options, minePublic: true });
+      if (signal.aborted) return;
+      const releases = (result.apps || []).flatMap(app => {
+        if (!app.id || String(app.owner_id) !== uid || app.visibility !== 'public' || !app.live_release_id) return [];
+        const link = parseArtifactV2URL(app.url, result.app_domain);
+        return link && link.slug === app.slug ? [{
+          id: 'release:' + app.id, title: app.title || app.slug, section: 'app', source: '公开造物',
+          url: link.url, updatedAt: app.updated_at || app.created_at,
+        }] : [];
+      });
+      registeredByPublisher.set(key, releases);
+      if (releases.length) onItems(items());
+    } catch (error) {
+      if (error?.status !== 404) reuse(key, key, registeredByPublisher, previous?.registeredByPublisher, error);
+    }
+  };
+
   const listAssistantApps = async () => {
     let agents;
     try {
@@ -311,7 +335,7 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
 
   // One account request covers direct and owned-assistant publications.
   // A friend's publisher-scoped catalogue can contain our own creations.
-  await Promise.all([listRegistered(), listAssistantApps()]);
+  await Promise.all([listRegistered(), listAssistantApps(), listPublicReleases()]);
   // Keep shared catalogue entries out of personal results and exports. Only
   // explicitly starred, still accessible apps can appear in the favorites tab.
   const personal = items();

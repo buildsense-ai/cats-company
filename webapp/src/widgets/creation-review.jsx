@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, RefreshCw, X, Globe, ChevronRight } from 'lucide-react';
+import { getAuthRevision } from '../auth-session';
 import { reviewRequest as request } from '../utils/creation-review';
 import '../css/creation-review.css';
 import ReviewDesk from './review-desk';
@@ -10,15 +11,16 @@ export { ReviewDesk };
 const categories = ['生活','趣味','学习','工作','创意','其他'];
 const labels = {pending:'审核中',approved:'已上架',returned:'已退回',removed:'已下架',replaced:'已更新'};
 
-function Sheet({name,close,children}) {
+function Sheet({name,close,children,busy}) {
   const ref=useRef(null);
+  useEffect(() => { ref.current.scrollTop = 0; }, [name]);
   useEffect(()=>{
     const el=ref.current;
     el.showModal();
     return ()=>el.close();
   },[]);
-  return createPortal(<dialog ref={ref} aria-label={name} className="qp qp-sheet" onCancel={e=>{e.preventDefault();close()}}>
-    <div className="qp-line"><h2>{name}</h2><button type="button" onClick={close} aria-label="关闭"><X size={18}/></button></div>
+  return createPortal(<dialog ref={ref} aria-label={name} className="qp qp-sheet" onCancel={e=>{e.preventDefault();if (!busy) close()}}>
+    <div className="qp-line"><h2>{name}</h2><button disabled={busy} type="button" onClick={close} aria-label="关闭"><X size={18}/></button></div>
     {children}
   </dialog>,document.body);
 }
@@ -40,64 +42,126 @@ function useList(action,trigger=0) {
 }
 
 function PublicLink({url}) {
-  return <a className="qp-link" href={url} target="_blank" rel="noreferrer"><Globe size={14}/>{new URL(url).host}<ArrowUpRight size={15}/></a>;
+  return <a className="qp-link" href={url} target="_blank" rel="noreferrer"><Globe size={14}/>{url.replace(/^https?:\/\//, '').replace(/\/$/, '')}<ArrowUpRight size={15}/></a>;
 }
 
-function Form({work,last,back,done}) {
-  const [busy,setBusy]=useState(false);
-  const [error,fail]=useState('');
-  async function apply(e){
-    e.preventDefault();
-    const form=Object.fromEntries(new FormData(e.currentTarget));
-    setBusy(true);fail('');
-    try {
-      await request('apply',{...form,consent:form.consent==='on',id:work.id,release:work.release});
-      done();
-    } catch(e) {fail(e.message);setBusy(false)}
-  }
-  return <form onSubmit={apply}>
-    <div className="qp-paper"><div className="qp-line"><b className="ed-work-name">{art(work)&&<img alt="" src={art(work).cover}/>}{work.title}</b><button type="button" disabled={busy} onClick={back}>重新选择</button></div>
-      <PublicLink url={work.url}/><small>送审版本 · {work.release.slice(0,12)}</small></div>
-    {last?.note && <p>上次反馈　{last.note}</p>}
+const snapshotLabel = work => work.mode === 'public-html' ? '公开页面代码' : '已发布版本源码';
+
+function SubmissionFields({ work, draft, update, error, note }) {
+  const field = name => ({ value: draft[name], onChange: event => update(name, event.target.value) });
+  return <fieldset className="qp-submission">
+    <legend>{work.title}</legend>
+    <PublicLink url={work.url}/>
+    <small>{snapshotLabel(work)}　·　{work.release.slice(0, 10)}</small>
+    {note && <p>上次反馈　{note}</p>}
     <div className="qp-fields">
-      <label>造物名称<input required maxLength={48} name="title" defaultValue={last?.title||work.title}/></label>
-      <label>分类<select name="category" defaultValue={last?.category}>{categories.map(c=><option key={c}>{c}</option>)}</select></label>
+      <label>造物名称<input required maxLength={48} {...field('title')}/></label>
+      <label>分类<select {...field('category')}>{categories.map(c => <option key={c}>{c}</option>)}</select></label>
     </div>
-    <label>一句话介绍<input name="brief" required maxLength={160} placeholder="它能帮大家做什么？" defaultValue={last?.brief}/></label>
-    <label>使用方法<textarea name="instructions" required rows="3" maxLength={600} placeholder="第一次打开，可以先试试…" defaultValue={last?.instructions}/></label>
-    <label className="qp-consent"><input type="checkbox" name="consent" required/><span>我确认有权分享这件造物，同意将本版完整代码和资料交给审核员。通过后在造物库展示介绍和链接。公开造物的源码也可能经原平台访问。</span></label>
-    {error&&<p role="alert">{error}</p>}
-    <button type="submit" className="qp-main" disabled={busy}>{busy?'正在获取版本代码…':'提交审核'}</button>
-  </form>;
+    <label>一句话介绍<input required maxLength={160} placeholder="它能帮大家做什么？" {...field('brief')}/></label>
+    <label>使用方法<textarea required rows="2" maxLength={600} placeholder="第一次打开，可以先试试…" {...field('instructions')}/></label>
+    {error && <p role="alert">{error}</p>}
+  </fieldset>;
 }
 
-function MyWorks({close}){
-  const {data,error,retry}=useList('mine');
-  const [work,select]=useState(null);
-  const [sent,mark]=useState(false);
-  const last=w=>data.history.find(r=>r.id===w.id);
-  return <Sheet name={sent?'已经送审':work?'填写上架资料':'公开我的造物'} close={close}>
-    {sent&&<p role="status">小巴已把这版代码和介绍送到审核台。通过后，大家就能在造物库看到它。</p>}
-    {!data?<Loading error={error} retry={retry}/>:work?
-      <Form work={work} last={last(work)} back={()=>{select(null);retry()}} done={()=>{select(null);mark(true);retry()}}/>:
+function MyWorks({ close }) {
+  const { data, error, retry } = useList('mine');
+  const [picked, pick] = useState([]);
+  const [drafts, setDrafts] = useState({});
+  const [editing, edit] = useState(false);
+  const [progress, report] = useState('');
+  const [sent, mark] = useState([]);
+  const [errors, fail] = useState({});
+  const [session] = useState(getAuthRevision);
+  const busy = Boolean(progress);
+  const history = data?.history || [];
+  const works = (data?.works || []).filter(w => w.visibility === 'public' && w.release && w.url);
+  const last = w => history.find(r => r.id === w.id);
+  const selected = works.filter(w => picked.includes(w.id));
+  const status = w => {
+    if (sent.includes(w.id) || history.some(r => r.id === w.id && r.state === 'pending')) return '审核中';
+    if (history.some(r => r.id === w.id && r.release === w.release && r.state === 'approved')) return '已上架';
+    return '';
+  };
+  function toggle(work) {
+    const { id } = work;
+    if (picked.includes(id)) return pick(picked.filter(key => key !== id));
+    const prev = last(work);
+    if (!drafts[id]) setDrafts({ ...drafts, [id]: {
+      title: (prev?.title || work.title).slice(0,48), category: prev?.category || categories[0],
+      brief: (prev?.brief || work.description || '').slice(0,160), instructions: prev?.instructions || '',
+    } });
+    pick([...picked, id]);
+  }
+  async function apply(event) {
+    event.preventDefault();
+    if (busy || !selected.length) return;
+    const done = [], failures = {};
+    for (const [index, work] of selected.entries()) {
+      if (session !== getAuthRevision()) {
+        failures[work.id] = '账号已切换，请重新打开。';
+        break;
+      }
+      report('正在送审 ' + (index + 1) + ' / ' + selected.length);
+      try {
+        await request('apply', { ...drafts[work.id], id: work.id, release: work.release, consent: true });
+        done.push(work.id);
+      } catch (e) { failures[work.id] = e.message; }
+    }
+    const remaining = picked.filter(id => !done.includes(id));
+    mark([...sent, ...done]);
+    pick(remaining);
+    report('');
+    fail(failures);
+    if (!remaining.length) { edit(false); retry(); }
+  }
+  return <Sheet name={editing ? '填写上架资料' : '公开我的造物'} close={close} busy={busy}>
+    {!!sent.length && <p role="status">已送审 {sent.length} 件造物，可在审核后台查看。</p>}
+    {!data ? <Loading error={error} retry={retry}/> : editing ?
+      <form onSubmit={apply}>
+        <fieldset className="qp-batch" disabled={busy}>
+          {selected.map(work => <SubmissionFields key={work.id} work={work} draft={drafts[work.id]}
+            note={last(work)?.note} error={errors[work.id]} update={(key, value) =>
+              setDrafts({ ...drafts, [work.id]: { ...drafts[work.id], [key]: value } })}/>)}
+          <label className="qp-consent"><input type="checkbox" required name="consent"/>
+            <span>我有权分享所选造物，同意将对应代码和资料交给审核员。审核通过后在造物库展示介绍和公网链接。
+              {selected.some(w => w.mode === 'public-html') && '旧版应用仅提交公开入口 HTML，不含外链资源和服务端代码。'}
+            </span>
+          </label>
+        </fieldset>
+        {Object.keys(errors).length > 0 && <p role="alert">未送审的造物已保留，请核对后重试。若版本已变化，请返回刷新。</p>}
+        <div className="qp-line qp-submit-bar">
+          <button type="button" disabled={busy} onClick={() => edit(false)}>返回选择</button>
+          <button type="submit" className="qp-main" disabled={busy}>{progress || '提交审核 · ' + selected.length + ' 件'}</button>
+        </div>
+      </form> :
       <>
-        {!sent&&<p>选择一件已经有公网链接的造物。链接可以直接分享，造物库会在审核通过后收录。</p>}
-        {!data.works.length&&<div className="qp-paper">还没有造物。和小巴说「把这个变成造物」，拿到链接后再回来。</div>}
-        {data.works.map(w=>{
-          const r=last(w);
-          const pending=r?.state==='pending';
-          const active=data.history.some(i=>i.id===w.id&&i.release===w.release&&i.state==='approved');
-          const ready=w.visibility==='public'&&w.release;
-          return <div key={w.id} className="qp-paper">
-            <div className="qp-line"><b className="ed-work-name">{art(w)&&<img alt="" src={art(w).cover}/>}{w.title}</b>
-              {pending||!ready||active?<small>{pending?'审核中':!ready?'需先公开部署':'已上架'}</small>:
-              <button type="button" className="qp-main" onClick={()=>{mark(false);select(w)}}>{r?.state==='returned'?'修改重投':'选择这件'}<ChevronRight size={15}/></button>}</div>
-            {ready?<PublicLink url={w.url}/>:<small>请先让小巴生成可公开访问的链接。</small>}
-            {r&&<small>V{r.version} · {labels[r.state]}{r.note?' · '+r.note:''}{r.release!==w.release?' · 线上已有新版':''}</small>}
-          </div>
-        })}
-        <button onClick={retry}><RefreshCw size={14}/>刷新我的造物</button>
-        {data.history.length>0&&<details><summary>投稿记录</summary>{data.history.map(r=><p key={r.seq}>{r.title} · V{r.version} · {labels[r.state]}　{r.note}</p>)}</details>}
+        <p>勾选个人仓库中已有公网链接的造物。提交时会自动读取代码。</p>
+        {data.issues?.map(issue => <p key={issue} role="alert">{issue}</p>)}
+        {!works.length && !data.issues?.length && <div className="qp-paper">还没有可公开的造物。和小巴说「把这个变成造物」，生成公网链接后再刷新。</div>}
+        <div className="qp-vault-list">
+          {works.map(w => {
+            const r = last(w);
+            const state = status(w);
+            return <div key={w.id} className="qp-vault-item">
+              <label>
+                <input type="checkbox" aria-label={w.title} checked={picked.includes(w.id)} disabled={Boolean(state)}
+                  onChange={() => toggle(w)}/>
+                <b>{w.title}</b><small>{state || (r?.state === 'returned' ? '修改重投' : snapshotLabel(w))}</small>
+              </label>
+              <PublicLink url={w.url}/>
+              {r && <small>V{r.version} · {labels[r.state]}{r.note ? ' · ' + r.note : ''}{r.release !== w.release ? ' · 线上已有新版' : ''}</small>}
+            </div>;
+          })}
+        </div>
+        {!!history.length && <details><summary>投稿记录</summary>{history.map(r =>
+          <p key={r.seq}>{r.title} · V{r.version} · {labels[r.state]}　{r.note}</p>)}</details>}
+        <div className="qp-line qp-submit-bar">
+          <button type="button" onClick={() => { pick([]); mark([]); fail({}); retry(); }}><RefreshCw size={14}/>刷新仓库</button>
+          <button type="button" className="qp-main" disabled={!selected.length} onClick={() => edit(true)}>
+            填写资料{selected.length ? ' · ' + selected.length + ' 件' : ''}<ChevronRight size={15}/>
+          </button>
+        </div>
       </>}
   </Sheet>;
 }
@@ -128,7 +192,7 @@ export function Catalogue({children,tide}){
   }
   const works=(data?.items||[]).map(work=>({...work,cover:art(work)?.cover,description:work.brief,community:true}));
   const panel=desk ? <ReviewDesk tide={tide} changed={retry} exit={()=>{show(false);retry()}}/> :
-    !data ? <div className="qp"><Loading error={error} retry={retry}/></div> : null;
+    !data ? <div className="qp"><Loading error={error} retry={retry}/></div> : data.incomplete ? <div className="qp"><p role="status">部分造物暂时无法核对，已隐藏。<button onClick={retry}>重新检查</button></p></div> : null;
   return <>
     {children({works,issue:data?.issue,admin:data?.admin,desk,panel,refresh:retry,
       toggleDesk:()=>show(!desk),select:work=>{fail('');select(work)}})}

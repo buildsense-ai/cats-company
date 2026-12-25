@@ -380,6 +380,25 @@ html[data-theme="tide"] .tide-model .v3-model-menu {
 html[data-theme="tide"] .tide-model .v3-model-menu.custom-open { max-height: 50vh; overflow-y: auto; }
 html[data-theme="tide"] .v3-composer-plus { padding: 0; justify-content: center; width: 34px; }
 html[data-theme="tide"] .v3-composer-row .v3-voice-button { margin-left: auto; }
+html[data-theme="tide"] .tide-device { max-width: min(28vw, 174px); }
+.tide-device > span, .tide-agent-popup button span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tide-device > :is(svg,img), .tide-agent-popup svg { flex: none; }
+html[data-theme="tide"] .tide-agent-popup {
+  position: fixed; z-index: 1600; box-sizing: border-box; width: min(258px, 93vw);
+  padding: 8px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  color: var(--cc-text); background: var(--cc-panel); border: 1px solid var(--cc-border);
+  border-radius: 18px; box-shadow: 0 12px 42px #16263324;
+}
+.tide-agent-popup small { display: block; color: var(--cc-muted); font-size: 12px; padding: 6px 10px; }
+.tide-agent-popup button {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  padding: 10px; border: 0; border-radius: 11px; background: transparent; color: inherit;
+  font-size: 14px; cursor: pointer;
+}
+.tide-agent-popup button span { flex: 1; }
+.tide-agent-popup button[aria-pressed=true] { color: var(--q-ink); background: var(--cc-accent-soft); }
+.tide-agent-popup button:is(:hover,:focus-visible) { background: var(--cc-hover); }
+.tide-agent-popup button.tide-agent-devices { border-top: 1px solid var(--cc-border); border-radius: 0 0 10px 10px; margin-top: 6px; }
 html[data-theme="tide"] .v3-composer-row:not(:has(.v3-voice-button)) .v3-send { margin-left: auto; }
 html[data-theme="tide"] .v3-composer-hint:not([role=alert]):empty { display: none; }
 html[data-theme="tide"][data-tide="sun"] {
@@ -395,7 +414,7 @@ html[data-theme="tide"][data-tide="sun"] {
   :where(html[data-theme="tide"]) .tide-brand { display: none; }
   html[data-theme="tide"] .v3-composer-row:has(.tide-model) { padding: 10px; gap: 4px; }
   :where(html[data-theme="tide"]) .tide-model { max-width: 40%; }
-  html[data-theme="tide"] .tide-device { max-width: 74px; white-space: nowrap; overflow: hidden; }
+  html[data-theme="tide"] .tide-device { max-width: 104px; gap: 3px; padding-inline: 6px; }
   html[data-theme="tide"] .v3-composer-row .v3-composer-input { min-height: 48px; }
   html[data-theme="tide"] .cc-empty-task-heading { margin-bottom: 52px; }
 }

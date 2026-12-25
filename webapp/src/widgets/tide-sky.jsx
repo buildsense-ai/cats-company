@@ -45,6 +45,11 @@ export function TideSky({ scene, onChange }) {
   }, [amount, speed]);
   const [label, Icon] = scenes[scene];
   const request = useRef(0);
+  const galleryScroll = useRef(null);
+  useLayoutEffect(() => {
+    const gallery = controls.current.closest('.tl[data-gallery]');
+    if (gallery && open) galleryScroll.current = gallery.scrollTop;
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const outside = e => { if (!controls.current.contains(e.target)) show(false); };
@@ -85,7 +90,9 @@ export function TideSky({ scene, onChange }) {
   function choose(id) {
     onChange(id);
     show(false);
-    controls.current.firstElementChild.focus();
+    controls.current.firstElementChild.focus({ preventScroll: true });
+    const gallery = controls.current.closest('.tl[data-gallery]');
+    if (gallery && galleryScroll.current != null) gallery.scrollTop = galleryScroll.current;
   }
   function locate() {
     if (!navigator.geolocation) return report('当前设备不支持定位');

@@ -2298,7 +2298,8 @@ function TinodeWebApp({ location }) {
     control: <BotModelSelector currentModelName={currentModelName} agentModelState={displayedAgentModel} activeAgent={displayedActiveAgent} />,
     scene: tide[0],
     device: () => openDesktopModal('computers'),
-    name: displayedActiveAgent?.display_name || displayedActiveAgent?.name,
+    startTask: handleStartAgentTask,
+    name: displayedActiveAgent?.display_name || displayedActiveAgent?.name || displayedActiveAgent?.username,
   } : mobileModelInfo;
   const renderLocalAssistantBar = (conversationActions = null) => (
     <LocalAssistantBar
