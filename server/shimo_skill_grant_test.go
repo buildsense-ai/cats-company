@@ -78,6 +78,13 @@ func TestShimoGrantDiagnosticsAreQuietByDefaultAndClassifyConfiguredFailures(t *
 	}
 
 	output.Reset()
+	if got := hub.buildShimoSkillConnectorMetadata(7, 0, "grp_5", 97); got != nil {
+		t.Fatalf("group template recipient 0 must not get skill metadata, got %#v", got)
+	}
+	if strings.Contains(output.String(), "[shimo_connector]") {
+		t.Fatalf("group template recipient 0 must not log invalid_identity: %q", output.String())
+	}
+	output.Reset()
 	t.Setenv("CATSCO_SHIMO_ACTOR_SECRET", "short")
 	hub.buildShimoSkillConnectorMetadata(7, 43, "p2p_7_43", 92)
 	if !strings.Contains(output.String(), "reason=invalid_secret") {
