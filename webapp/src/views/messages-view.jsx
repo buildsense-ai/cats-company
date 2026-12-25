@@ -1187,6 +1187,7 @@ export default function MessagesView({
   const [messages, setMessages] = useState([]);
   const [messagesTopic, setMessagesTopic] = useState(topic);
   const liveTrimBlockedRef = useRef(false);
+  const olderHistoryPinnedRef = useRef(false);
   useEffect(() => {
     if (
       messages.length <= LIVE_MESSAGES_MAX
@@ -1608,7 +1609,8 @@ export default function MessagesView({
   liveTrimBlockedRef.current = Boolean(
     conversationShareMode
     || highlightedMessageId > 0
-    || (messageLocationRequest?.topicId === topic && Number(messageLocationRequest?.messageId) > 0),
+    || (messageLocationRequest?.topicId === topic && Number(messageLocationRequest?.messageId) > 0)
+    || olderHistoryPinnedRef.current,
   );
   const [conversationShareSelectedKeys, setConversationShareSelectedKeys] = useState([]);
   const [conversationSharePreviewOpen, setConversationSharePreviewOpen] = useState(false);
@@ -3907,6 +3909,7 @@ export default function MessagesView({
     previousScrollRef.current = null;
     pendingOlderHistoryAnchorRef.current = null;
     loadingOlderRef.current = false;
+    olderHistoryPinnedRef.current = false;
     questionIndexRequestRef.current += 1;
     const explicitTarget = messageLocationRequest?.topicId === topic && Number(messageLocationRequest.messageId) > 0;
     const reading = !explicitTarget && readingAnchors.get(cacheKey);
@@ -4732,6 +4735,7 @@ export default function MessagesView({
     }
     setOlderHistoryError('');
     loadingOlderRef.current = false;
+    olderHistoryPinnedRef.current = false;
     setLoadingOlder(false);
     autoHistoryPageCountRef.current = 0;
     setAutoHistoryLimitReached(false);
@@ -4940,6 +4944,7 @@ export default function MessagesView({
     }
     if (!automatic) {
       autoHistoryPageCountRef.current = 0;
+      olderHistoryPinnedRef.current = true;
       setAutoHistoryLimitReached(false);
     }
     const targetTopic = topic;
@@ -6337,6 +6342,45 @@ export default function MessagesView({
     setIsSendingMessage(true);
     changeQueueItem(id, row => ({ ...row, status: 'sending', sentAfter }));
     try {
+      const followupTarget = taskControlTarget && !(Date.parse(taskControlTarget.expires_at) <= Date.now())
+        ? taskControlTarget : null;
+      let followupConsumed = false;
+      if (followupTarget) {
+        try {
+          const result = await wsSendTaskControl(
+            { ...followupTarget, topic },
+            'followup_task',
+            { text: item.text },
+          );
+          followupConsumed = result === 'consumed';
+          if (!followupConsumed) {
+            const error = new Error('尚未确认 Agent 已消费补充，草稿已保留。');
+            error.code = 'task_control_unconfirmed';
+            throw error;
+          }
+        } catch (error) {
+          // A definite refusal/expiry/unsupported Agent did not consume the
+          // text; fall back to the ordinary message path so it is not lost.
+          if (!error?.taskControlFallback) throw error;
+        }
+      }
+      if (followupConsumed) {
+        updateQueue(current => ({
+          ...current,
+          items: current.items.filter(row => row.id !== id),
+        }));
+        if (activeTopicRef.current !== topic || getAuthRevision() !== authRevision) return;
+        const tempId = Date.now();
+        setMessages(current => mergeMessages(current, [{
+          id: tempId, seq_id: tempId, topic_id: topic, from_uid: user.uid, _liveDelivery: true,
+          content: item.text, type: 'text', msg_type: 'text', created_at: new Date().toISOString(),
+        }]));
+        setAttachmentStatus({
+          source: 'queue', tone: 'info', message: '已插入当前任务。', after: followupTarget.run_id,
+        });
+        if (liquidConversation) markConversationActivity(previousTask.source_uid, 'waiting');
+        return;
+      }
       const openRef = gatewaySidebarOpenSampler.current?.();
       const artifactV2ID = !openRef ? artifactV2SidebarSampler.current?.() : null;
       const sendMetadata = openRef
@@ -6361,15 +6405,17 @@ export default function MessagesView({
         }]));
       }
       if (liquidConversation) markConversationActivity(previousTask.source_uid, 'waiting');
-    } catch {
+    } catch (error) {
       changeQueueItem(id, row => ({ ...row, status: 'failed' }));
-      if (stopped && activeTopicRef.current === topic) {
-        setAttachmentStatus(current => current?.source === 'queue' ? null : current);
+      if (activeTopicRef.current === topic) {
+        setAttachmentStatus(current => current?.source === 'queue'
+          ? { ...current, tone: 'error', message: error?.message || '发送失败，请重试。' }
+          : { source: 'queue', tone: 'error', message: error?.message || '发送失败，请重试。' });
       }
     } finally {
       setIsSendingMessage(false);
     }
-  }, [changeQueueItem, liquidConversation, markConversationActivity, queueSendDisabled, queuedTask, readQueue, topic, updateQueue, user.uid]);
+  }, [changeQueueItem, liquidConversation, markConversationActivity, queueSendDisabled, queuedTask, readQueue, taskControlTarget, topic, updateQueue, user.uid]);
 
   useEffect(() => {
     if (composerStatus?.source !== 'queue' || !composerStatus.after) return;
@@ -8611,6 +8657,7 @@ export default function MessagesView({
       setActiveQuestionKey((current) => current === latestQuestionKey ? current : latestQuestionKey);
     }
     if (el.scrollTop <= HISTORY_AUTO_LOAD_THRESHOLD) {
+      if (movedUp) olderHistoryPinnedRef.current = true;
       loadOlderHistory({ automatic: true });
     }
   };

@@ -6039,6 +6039,10 @@ describe('MessagesView composer draft isolation', () => {
     const row = container.querySelector('.v3-composer-queue-row');
     expect(row.textContent).toContain('待发消息');
     const send = deferred();
+    const fallbackError = () => Object.assign(new Error('Agent 未接受本次补充请求'), {
+      code: 'task_control_rejected', taskControlFallback: true,
+    });
+    wsSendTaskControl.mockRejectedValueOnce(fallbackError());
     api.sendMessage.mockImplementationOnce(() => send.promise);
     await act(async () => Simulate.click(row.querySelector('[aria-label="立即发送"]')));
     expect(row.textContent).toContain('发送中…');
@@ -6050,10 +6054,88 @@ describe('MessagesView composer draft isolation', () => {
       send.reject(new Error('network failed'));
       await flushPromises();
     });
+    wsSendTaskControl.mockRejectedValueOnce(fallbackError());
     await act(async () => Simulate.click(row.querySelector('[aria-label="重试发送"]')));
     expect(api.sendMessage.mock.calls[1]).toEqual(api.sendMessage.mock.calls[0]);
     expect(textarea.value).toBe('发送期间写的草稿');
     expect(container.querySelector('.v3-composer-queue')).toBeNull();
+  });
+
+  it('inserts an immediately sent queued message into the active episode via task control', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2, 'active-run');
+    const textarea = container.querySelector('.v3-composer-input');
+    await act(async () => typeDraft(textarea, '用云会不会更快些'));
+    await act(async () => Simulate.click(container.querySelector('.v3-send[aria-label="排队发送"]')));
+    wsSendTaskControl.mockResolvedValueOnce('consumed');
+
+    const row = container.querySelector('.v3-composer-queue-row');
+    await act(async () => {
+      Simulate.click(row.querySelector('[aria-label="立即发送"]'));
+      await flushPromises();
+    });
+
+    expect(wsSendTaskControl).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ topic: 'p2p_1_2', source_uid: 2, run_id: 'active-run' }),
+      'followup_task',
+      { text: '用云会不会更快些' },
+    );
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    expect(container.querySelector('.v3-composer-queue')).toBeNull();
+    expect(container.querySelector('[data-message-content="用云会不会更快些"]')).not.toBeNull();
+    expect(container.textContent).toContain('已插入当前任务。');
+    expect(container.querySelector('button[aria-label="停止当前工作"]')).not.toBeNull();
+  });
+
+  it('falls back to an ordinary message when an immediate follow-up is rejected', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2, 'active-run');
+    const textarea = container.querySelector('.v3-composer-input');
+    await act(async () => typeDraft(textarea, '改走普通消息'));
+    await act(async () => Simulate.click(container.querySelector('.v3-send[aria-label="排队发送"]')));
+    wsSendTaskControl.mockRejectedValueOnce(Object.assign(new Error('Agent 未接受本次补充请求'), {
+      code: 'task_control_rejected', taskControlFallback: true,
+    }));
+    api.sendMessage.mockResolvedValueOnce({ seq_id: 501 });
+
+    const row = container.querySelector('.v3-composer-queue-row');
+    await act(async () => {
+      Simulate.click(row.querySelector('[aria-label="立即发送"]'));
+      await flushPromises();
+    });
+
+    expect(wsSendTaskControl).toHaveBeenCalledWith(
+      expect.objectContaining({ topic: 'p2p_1_2', source_uid: 2, run_id: 'active-run' }),
+      'followup_task',
+      { text: '改走普通消息' },
+    );
+    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      'p2p_1_2',
+      expect.objectContaining({ content: '改走普通消息', client_msg_id: expect.any(String) }),
+    );
+    expect(container.querySelector('.v3-composer-queue')).toBeNull();
+  });
+
+  it('keeps the queued item when follow-up consumption is unconfirmed', async () => {
+    await mountTopic(root, 'p2p_1_2');
+    await publishTaskStatus('p2p_1_2', 2, 'active-run');
+    const textarea = container.querySelector('.v3-composer-input');
+    await act(async () => typeDraft(textarea, '等待确认的补充'));
+    await act(async () => Simulate.click(container.querySelector('.v3-send[aria-label="排队发送"]')));
+    wsSendTaskControl.mockRejectedValueOnce(Object.assign(new Error('尚未确认 Agent 已消费补充，草稿已保留。'), {
+      code: 'task_control_unconfirmed', taskControlFallback: false,
+    }));
+
+    const row = container.querySelector('.v3-composer-queue-row');
+    await act(async () => {
+      Simulate.click(row.querySelector('[aria-label="立即发送"]'));
+      await flushPromises();
+    });
+
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    expect(container.querySelector('.v3-composer-queue')).not.toBeNull();
+    expect(container.querySelector('[aria-label="重试发送"]')).not.toBeNull();
+    expect(container.textContent).toContain('草稿已保留');
   });
 
   it('directly sends to a legacy Agent that only reports working activity', async () => {
@@ -10660,6 +10742,60 @@ describe('MessagesView composer draft isolation', () => {
     });
     expect(api.getMessages).toHaveBeenCalledTimes(14);
     expect(container.textContent).toContain('已暂停自动加载');
+  });
+
+  it('keeps explicitly continued older history instead of trimming it back to the live window', async () => {
+    let nextId = 1500;
+    api.getMessages.mockImplementation(() => {
+      const messages = Array.from({ length: 50 }, () => {
+        const id = nextId--;
+        return {
+          id,
+          seq_id: id,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          type: 'tool_result',
+          content: `working-${id}`,
+          created_at: '2026-07-30T12:00:00Z',
+        };
+      });
+      return Promise.resolve({
+        messages,
+        has_more: true,
+        next_before_id: messages[0].id,
+      });
+    });
+
+    await mountTopic(root, 'p2p_1_2');
+    await act(async () => { await flushPromises(40); });
+    expect(api.getMessages).toHaveBeenCalledTimes(7);
+    expect(Number(container.querySelector('[data-working-only="true"]').dataset.workingCount)).toBe(350);
+
+    const continueButton = Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent.includes('继续加载'));
+    await act(async () => {
+      Simulate.click(continueButton);
+      await flushPromises(60);
+    });
+
+    expect(api.getMessages).toHaveBeenCalledTimes(14);
+    expect(Number(container.querySelector('[data-working-only="true"]').dataset.workingCount)).toBe(700);
+    expect(container.textContent).toContain('已暂停自动加载');
+
+    await act(async () => {
+      wsHandler({
+        data: {
+          topic: 'p2p_1_2',
+          from: 'usr2',
+          seq_id: 2000,
+          type: 'tool_result',
+          content: 'live-working',
+          created_at: '2026-07-30T12:00:00Z',
+        },
+      });
+      await flushPromises(10);
+    });
+    expect(Number(container.querySelector('[data-working-only="true"]').dataset.workingCount)).toBe(701);
   });
 
   it('shows cached history immediately when returning to a topic', async () => {

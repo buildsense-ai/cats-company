@@ -436,6 +436,37 @@ describe('WebSocket connection recovery', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  test('follow-up rejection reports a fallback-safe failure', async () => {
+    const { request, ack, receipt } = startTaskControl('followup_task', { text: '补充' });
+    const failure = expect(request).rejects.toMatchObject({
+      code: 'task_control_rejected', taskControlFallback: true,
+    });
+    ack();
+    receipt('accepted');
+    receipt('rejected');
+    await failure;
+  });
+
+  test('follow-up unsupported Agent is fallback-safe', async () => {
+    const { request, ack } = startTaskControl('followup_task', { text: '补充' });
+    const failure = expect(request).rejects.toMatchObject({
+      code: 'task_control_unsupported', taskControlFallback: true,
+    });
+    ack(501);
+    await failure;
+  });
+
+  test('follow-up consumption timeout is not fallback-safe', async () => {
+    const { request, ack, receipt } = startTaskControl('followup_task', { text: '补充' });
+    const failure = expect(request).rejects.toMatchObject({
+      code: 'task_control_unconfirmed', taskControlFallback: false,
+    });
+    ack();
+    receipt('accepted');
+    await vi.advanceTimersByTimeAsync(300_000);
+    await failure;
+  });
+
   test.each([[403, /无权/], [409, /已结束/], [501, /Agent 版本/], [200, /服务端版本/]])(
     'reports dispatch refusal %d', async (code, expected) => {
       const { request, ack } = startTaskControl();
