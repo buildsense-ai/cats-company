@@ -10744,6 +10744,60 @@ describe('MessagesView composer draft isolation', () => {
     expect(container.textContent).toContain('已暂停自动加载');
   });
 
+  it('keeps explicitly continued older history instead of trimming it back to the live window', async () => {
+    let nextId = 1500;
+    api.getMessages.mockImplementation(() => {
+      const messages = Array.from({ length: 50 }, () => {
+        const id = nextId--;
+        return {
+          id,
+          seq_id: id,
+          topic_id: 'p2p_1_2',
+          from_uid: 2,
+          type: 'tool_result',
+          content: `working-${id}`,
+          created_at: '2026-07-30T12:00:00Z',
+        };
+      });
+      return Promise.resolve({
+        messages,
+        has_more: true,
+        next_before_id: messages[0].id,
+      });
+    });
+
+    await mountTopic(root, 'p2p_1_2');
+    await act(async () => { await flushPromises(40); });
+    expect(api.getMessages).toHaveBeenCalledTimes(7);
+    expect(Number(container.querySelector('[data-working-only="true"]').dataset.workingCount)).toBe(350);
+
+    const continueButton = Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent.includes('继续加载'));
+    await act(async () => {
+      Simulate.click(continueButton);
+      await flushPromises(60);
+    });
+
+    expect(api.getMessages).toHaveBeenCalledTimes(14);
+    expect(Number(container.querySelector('[data-working-only="true"]').dataset.workingCount)).toBe(700);
+    expect(container.textContent).toContain('已暂停自动加载');
+
+    await act(async () => {
+      wsHandler({
+        data: {
+          topic: 'p2p_1_2',
+          from: 'usr2',
+          seq_id: 2000,
+          type: 'tool_result',
+          content: 'live-working',
+          created_at: '2026-07-30T12:00:00Z',
+        },
+      });
+      await flushPromises(10);
+    });
+    expect(Number(container.querySelector('[data-working-only="true"]').dataset.workingCount)).toBe(701);
+  });
+
   it('shows cached history immediately when returning to a topic', async () => {
     const refreshed = deferred();
     api.getMessages

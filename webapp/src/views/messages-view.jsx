@@ -1188,6 +1188,7 @@ export default function MessagesView({
   const [messages, setMessages] = useState([]);
   const [messagesTopic, setMessagesTopic] = useState(topic);
   const liveTrimBlockedRef = useRef(false);
+  const olderHistoryPinnedRef = useRef(false);
   useEffect(() => {
     if (
       messages.length <= LIVE_MESSAGES_MAX
@@ -1609,7 +1610,8 @@ export default function MessagesView({
   liveTrimBlockedRef.current = Boolean(
     conversationShareMode
     || highlightedMessageId > 0
-    || (messageLocationRequest?.topicId === topic && Number(messageLocationRequest?.messageId) > 0),
+    || (messageLocationRequest?.topicId === topic && Number(messageLocationRequest?.messageId) > 0)
+    || olderHistoryPinnedRef.current,
   );
   const [conversationShareSelectedKeys, setConversationShareSelectedKeys] = useState([]);
   const [conversationSharePreviewOpen, setConversationSharePreviewOpen] = useState(false);
@@ -3908,6 +3910,7 @@ export default function MessagesView({
     previousScrollRef.current = null;
     pendingOlderHistoryAnchorRef.current = null;
     loadingOlderRef.current = false;
+    olderHistoryPinnedRef.current = false;
     questionIndexRequestRef.current += 1;
     const explicitTarget = messageLocationRequest?.topicId === topic && Number(messageLocationRequest.messageId) > 0;
     const reading = !explicitTarget && readingAnchors.get(cacheKey);
@@ -4733,6 +4736,7 @@ export default function MessagesView({
     }
     setOlderHistoryError('');
     loadingOlderRef.current = false;
+    olderHistoryPinnedRef.current = false;
     setLoadingOlder(false);
     autoHistoryPageCountRef.current = 0;
     setAutoHistoryLimitReached(false);
@@ -4941,6 +4945,7 @@ export default function MessagesView({
     }
     if (!automatic) {
       autoHistoryPageCountRef.current = 0;
+      olderHistoryPinnedRef.current = true;
       setAutoHistoryLimitReached(false);
     }
     const targetTopic = topic;
@@ -8653,6 +8658,7 @@ export default function MessagesView({
       setActiveQuestionKey((current) => current === latestQuestionKey ? current : latestQuestionKey);
     }
     if (el.scrollTop <= HISTORY_AUTO_LOAD_THRESHOLD) {
+      if (movedUp) olderHistoryPinnedRef.current = true;
       loadOlderHistory({ automatic: true });
     }
   };
