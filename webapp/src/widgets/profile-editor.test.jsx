@@ -446,4 +446,24 @@ describe('ProfileEditor settings', () => {
     await act(async () => Simulate.click(greenLiquid));
     expect(onThemeChange).toHaveBeenCalledWith('liquid-green');
   });
+
+  it('opens the 2026 year review from both mobile home and account settings', async () => {
+    const onClose = vi.fn();
+    const onOpenYearReview = vi.fn();
+    await renderEditor({ onClose, onOpenYearReview });
+
+    const mobileBtn = Array.from(container.querySelectorAll('.oc-profile-mobile-home button'))
+      .find((button) => button.textContent.includes('2026 年度总结'));
+    expect(mobileBtn).toBeTruthy();
+    await act(async () => Simulate.click(mobileBtn));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenYearReview).toHaveBeenCalledTimes(1);
+
+    const desktopBtn = Array.from(container.querySelectorAll('.oc-profile-account-section button'))
+      .find((button) => button.textContent.includes('2026 年度总结'));
+    expect(desktopBtn).toBeTruthy();
+    await act(async () => Simulate.click(desktopBtn));
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onOpenYearReview).toHaveBeenCalledTimes(2);
+  });
 });

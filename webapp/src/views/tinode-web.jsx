@@ -135,7 +135,7 @@ import {
   postAuthenticationPathFromSearch,
 } from '../utils/auth-routes';
 import { COMPUTE_CONFIRM_PATH } from './compute-confirm-retired';
-import { ArrowLeft, ArrowRightLeft, BookOpen, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, UserRound, UserRoundPlus, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRightLeft, BookOpen, CalendarRange, Compass, Frown, KeyRound, Settings2, LogOut, ShieldCheck, UserRound, UserRoundPlus, Users } from 'lucide-react';
 import { AppsGrid, Laptop, MoreHorizontal, Package, Plus, Search, Settings, SidebarClose, SidebarOpen } from '../widgets/desktop-icons';
 import './workspace-styles';
 import CloudArtifactsPreview from '../dev/cloud-artifacts-preview';
@@ -204,6 +204,8 @@ const GroupSettings = lazy(() => import('../widgets/group-settings'));
 const WorkflowRichMediaDemo = lazy(() => import('./workflow-rich-media-demo'));
 const WorkspaceOnboardingCard = lazy(() => import('../widgets/workspace-onboarding-card'));
 const FirstVisitSettings = lazy(() => import('../dev/first-visit-settings'));
+const YearReviewModal = lazy(() => import('./year-review-modal'));
+const YearReviewInvitation = lazy(() => import('../widgets/year-review-invitation'));
 
 export function SecondaryViewLoading({ label, kind }) {
   if (kind) return <LoadingState kind={kind} label={label} className="cc-secondary-view-loading" />;
@@ -384,8 +386,9 @@ export function shouldDeferWorkspaceOnboarding({
   channelDeviceLink = false,
   channelAccountLink = false,
   relayLinkPending = false,
+  yearReviewLinkPending = false,
 } = {}) {
-  return channelDeviceLink || channelAccountLink || relayLinkPending;
+  return channelDeviceLink || channelAccountLink || relayLinkPending || yearReviewLinkPending;
 }
 
 function isInvalidSessionError(error) {
@@ -813,6 +816,8 @@ function TinodeWebApp({ location }) {
   const [showRelayModal, setShowRelayModal] = useState(false);
   const [openRelayPlanChooser, setOpenRelayPlanChooser] = useState(false);
   const [relayLinkHandled, setRelayLinkHandled] = useState(false);
+  const [showYearReviewModal, setShowYearReviewModal] = useState(false);
+  const [yearReviewLinkHandled, setYearReviewLinkHandled] = useState(false);
   const relayAdminRevision = viewerUid && getToken() ? getAuthRevision() : null;
   const [relayAdminAccess, setRelayAdminAccess] = useState(null);
   const relayAdminAllowed = relayAdminRevision !== null
@@ -827,6 +832,7 @@ function TinodeWebApp({ location }) {
     && !downloadLinkPending
     && !showDesktopConnectModal
     && !showRelayModal
+    && !showYearReviewModal
     && !showWorkspaceOnboardingReplay
     && !workspaceOnboardingDismissedInSession
     && (showOnboardingPreview || (shouldShowWorkspaceOnboarding(user)
@@ -834,6 +840,7 @@ function TinodeWebApp({ location }) {
         channelDeviceLink,
         channelAccountLink,
         relayLinkPending: requestedOpen === 'relay' && !relayLinkHandled,
+        yearReviewLinkPending: requestedOpen === 'year-review' && !yearReviewLinkHandled,
       })));
 
   const [guidedDeviceVisit, setGuidedDeviceVisit] = useState(false);
@@ -883,9 +890,22 @@ function TinodeWebApp({ location }) {
     }
   }, [user?.uid, requestedOpen, search, pathname, hash]);
 
+  const closeYearReviewModal = useCallback(() => {
+    setShowYearReviewModal(false);
+    setYearReviewLinkHandled(true);
+    if (requestedOpen === 'year-review') {
+      const params = new URLSearchParams(search);
+      params.delete('open');
+      const query = params.toString();
+      navigateBrowserPath(pathname + (query ? '?' + query : '') + hash, { replace: true });
+    }
+  }, [requestedOpen, search, pathname, hash]);
+
   useEffect(() => {
     setRelayLinkHandled(false);
+    setYearReviewLinkHandled(false);
     if (requestedOpen === 'relay') setShowRelayModal(true);
+    if (requestedOpen === 'year-review') setShowYearReviewModal(true);
     if (requestedOpen === 'download' && downloadLinkPending) openDesktopModal('download');
   }, [downloadLinkPending, openDesktopModal, requestedOpen]);
 
@@ -2504,6 +2524,11 @@ function TinodeWebApp({ location }) {
             <button type="button" role="menuitem" className="v3-popover-item" onClick={() => { setShowProfilePopover(false); setShowRelayModal(true); }}>
               <KeyRound size={16} style={{marginRight: 10}} /> 套餐与权益
             </button>
+            {!isTide && (
+              <button type="button" role="menuitem" className="v3-popover-item" onClick={() => { setShowProfilePopover(false); setShowYearReviewModal(true); }}>
+                <CalendarRange size={16} strokeWidth={1.8} style={{marginRight: 10}} /> 2026 年度总结
+              </button>
+            )}
             <AgentSettingsMenu
               onManage={() => { setShowProfilePopover(false); window.dispatchEvent(new Event('cc:open-agent-manager')); }}
               onAdd={() => { setShowProfilePopover(false); window.dispatchEvent(new Event('cc:open-add-assistant')); }}
@@ -2703,7 +2728,8 @@ function TinodeWebApp({ location }) {
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
                     referrals={referrals}
                     allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
-                      && !showDesktopConnectModal && !showRelayModal && !showProfileEditor && !showAccountSwitcher}
+                      && !showDesktopConnectModal && !showRelayModal && !showYearReviewModal && !showProfileEditor && !showAccountSwitcher}
+                    onOpenYearReview={!isTide ? () => setShowYearReviewModal(true) : undefined}
                     libraryGuideTarget={libraryGuideTarget}
                     personalHomeGuideTarget={personalHomeGuideTarget}
                     deviceGuideTarget={deviceGuideTarget}
@@ -2784,6 +2810,7 @@ function TinodeWebApp({ location }) {
           onClose={() => setShowProfileEditor(false)}
           onSaved={handleUserUpdated}
           onOpenRelay={() => setShowRelayModal(true)}
+          onOpenYearReview={() => setShowYearReviewModal(true)}
           onOpenFeedback={() => setShowFeedbackModal(true)}
           onOpenDownload={() => openDesktopModal('download')}
           onOpenDesktopConnect={() => openDesktopModal('connect')}
@@ -2836,7 +2863,7 @@ function TinodeWebApp({ location }) {
             hasOwnAssistant={draftAgent?.relation === 'owner' || draftAgent?.is_owner}
             onDismiss={dismissAutomaticWorkspaceOnboarding}
             onChoosePlan={() => { setOpenRelayPlanChooser(true); setShowRelayModal(true); }}
-            secondaryModalOpen={showDesktopConnectModal || showRelayModal}
+            secondaryModalOpen={showDesktopConnectModal || showRelayModal || showYearReviewModal}
           />
         </LazyPanel>
       )}
@@ -2851,7 +2878,7 @@ function TinodeWebApp({ location }) {
               setShowWorkspaceOnboardingReplay(false);
             }}
             onChoosePlan={() => { setOpenRelayPlanChooser(true); setShowRelayModal(true); }}
-            secondaryModalOpen={showDesktopConnectModal || showRelayModal}
+            secondaryModalOpen={showDesktopConnectModal || showRelayModal || showYearReviewModal}
           />
         </LazyPanel>
       )}
@@ -2863,6 +2890,19 @@ function TinodeWebApp({ location }) {
           initialPlanSlug={requestedOpen === 'relay' && !relayLinkHandled ? new URLSearchParams(search).get('plan') || '' : ''}
           onClose={closeRelayModal}
         />
+      )}
+
+      {showYearReviewModal && (
+        <LazyPanel label="年度工作总结" onFailure={closeYearReviewModal}>
+          <YearReviewModal
+            returnFocusRef={profileTriggerRef}
+            onClose={closeYearReviewModal}
+            onStartTask={() => {
+              setActiveTopic(null);
+              setActiveView(TABS.CHATS);
+            }}
+          />
+        </LazyPanel>
       )}
 
       {managedGroup?.groupId && (
@@ -3175,6 +3215,7 @@ function NoActiveTask({
   onResolveAgentTopic,
   onAcquireTaskTransition,
   onActivateTopic,
+  onOpenYearReview,
   modelInfo = null,
 }) {
   const referralOpen = useSyncExternalStore(referrals.subscribe, referrals.snapshot);
@@ -3197,6 +3238,11 @@ function NoActiveTask({
           onActivateTopic={onActivateTopic}
           modelInfo={modelInfo}
         />
+        {!tide && (!guideProgress || guideProgress === 'seen' || initialAgent?.first_task_started === true) && onOpenYearReview && user?.uid && user.uid !== 'theme-preview' && (
+          <LazyPanel>
+            <YearReviewInvitation userId={user.uid} onOpen={onOpenYearReview} />
+          </LazyPanel>
+        )}
         {guideProgress &&
           <LazyPanel><FirstVisitSettings key={user.uid} agent={initialAgent} userId={user.uid}
             allowHint={allowFirstVisitHint && !referralOpen} libraryGuideTarget={libraryGuideTarget} deviceGuideTarget={deviceGuideTarget} setGuideEntry={setGuideEntry}

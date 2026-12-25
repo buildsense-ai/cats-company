@@ -18,6 +18,7 @@ import {
   ArrowRightLeft,
   BellRing,
   BookOpen,
+  CalendarRange,
   Compass,
   BrainCircuit,
   Check,
@@ -69,6 +70,7 @@ export default function ProfileEditor({
   returnFocusRef,
   onSaved,
   onOpenRelay,
+  onOpenYearReview,
   onOpenFeedback,
   onOpenDownload,
   onOpenDesktopConnect,
@@ -355,6 +357,13 @@ export default function ProfileEditor({
                     <ChevronRight size={21} aria-hidden="true" />
                   </button>
                 )}
+                {theme !== 'tide' && onOpenYearReview && (
+                  <button type="button" onClick={() => openMobileDestination(onOpenYearReview)}>
+                    <span className="oc-profile-mobile-home-icon" aria-hidden="true"><CalendarRange size={24} /></span>
+                    <span>2026 年度总结</span>
+                    <ChevronRight size={21} aria-hidden="true" />
+                  </button>
+                )}
                 {theme !== 'tide' && (
                 <button type="button" onClick={() => setMobilePane('referrals')}>
                   <span className="oc-profile-mobile-home-icon" aria-hidden="true"><UserRoundPlus size={24} /></span>
@@ -633,6 +642,24 @@ export default function ProfileEditor({
                     <div className="oc-settings-list-text">
                       <div>套餐与权益</div>
                       <div className="oc-settings-secondary">查看当前权益、用量、套餐和订单记录。</div>
+                    </div>
+                    <ChevronRight className="oc-profile-mobile-row-chevron" size={20} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+              {!tide && onOpenYearReview && (
+                <div className="oc-settings-section oc-profile-account-item">
+                  <div className="oc-settings-section-title">年度档案</div>
+                  <button
+                    type="button"
+                    className="oc-settings-list-item oc-settings-list-button"
+                    disabled={saving || uploading}
+                    onClick={() => openMobileDestination(onOpenYearReview)}
+                  >
+                    <span className="oc-profile-mobile-row-icon" aria-hidden="true"><CalendarRange size={22} /></span>
+                    <div className="oc-settings-list-text">
+                      <div>2026 年度总结</div>
+                      <div className="oc-settings-secondary">回顾这一年与 AI 员工的协作、执行与交付记录。</div>
                     </div>
                     <ChevronRight className="oc-profile-mobile-row-chevron" size={20} aria-hidden="true" />
                   </button>
