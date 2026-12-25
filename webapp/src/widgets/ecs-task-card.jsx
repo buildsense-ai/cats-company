@@ -390,6 +390,13 @@ function operationsByOrder(blocks) {
 
 function OperationLog({ records, card }) {
   const [copied, setCopied] = React.useState('');
+  const [showAll, setShowAll] = React.useState(false);
+  const earlierCount = Math.max(0, records.length - 1);
+  const expanded = showAll && earlierCount > 0;
+  const shownRecords = earlierCount > 0 && !expanded ? records.slice(-1) : records;
+  React.useEffect(() => {
+    if (earlierCount === 0) setShowAll(false);
+  }, [earlierCount]);
   if (!records.length) return <div className="cc-ecs-note">运行阶段暂无可核实的工具调用记录。</div>;
   const labelFor = item => item.jobId && card?.jobs?.get(item.jobId)?.label ? card.jobs.get(item.jobId).label : item.label;
   const summary = records.map((item, i) => `${i + 1}. ${runActionLabels[item.action] || item.action} (${item.action}) · ${labelFor(item)}`
@@ -407,7 +414,12 @@ function OperationLog({ records, card }) {
   };
   return <div className="cc-ecs-ops">
     <div className="cc-ecs-note">运行操作记录</div>
-    <ul className="cc-ecs-op-list">{records.map(item => <li key={item.key}>
+    {earlierCount > 0 && <button type="button" className="cc-ecs-ops-toggle" aria-expanded={expanded}
+      onClick={() => setShowAll(current => !current)}>
+      <ChevronRight size={14} aria-hidden="true" />
+      {expanded ? `收起更早的 ${earlierCount} 项` : `展开更早的 ${earlierCount} 项`}
+    </button>}
+    <ul className="cc-ecs-op-list">{shownRecords.map(item => <li key={item.key}>
       <strong>{runActionLabels[item.action] || item.action}</strong>
       <code>{item.action}</code>
       <span>{labelFor(item)}</span>

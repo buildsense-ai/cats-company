@@ -584,9 +584,16 @@ it('switches reached stage tabs between evaluation, confirm, provision, run and 
   act(() => tabs[3].click());
   expect(tabs[3].getAttribute('aria-selected')).toBe('true');
   expect(card.textContent).toContain('运行操作记录');
-  expect(card.textContent).toContain('查询作业状态');
-  expect(card.textContent).toContain('获取软件');
+  expect(card.querySelectorAll('.cc-ecs-op-list li')).toHaveLength(1);
+  expect(card.querySelector('.cc-ecs-op-list li').textContent).toContain('获取软件');
   expect(card.textContent).toContain('software_fetch');
+  const opsToggle = card.querySelector('.cc-ecs-ops-toggle');
+  expect(opsToggle?.getAttribute('aria-expanded')).toBe('false');
+  expect(opsToggle?.textContent).toBe('展开更早的 2 项');
+  await act(async () => opsToggle.click());
+  expect(opsToggle.getAttribute('aria-expanded')).toBe('true');
+  expect(card.querySelectorAll('.cc-ecs-op-list li')).toHaveLength(3);
+  expect(card.textContent).toContain('查询作业状态');
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   try {
@@ -634,9 +641,54 @@ it('does not echo command, base64 or output contents into the run operation log'
   const tabs = card.querySelectorAll('[role=tab]');
   act(() => tabs[3].click());
   expect(card.textContent).toContain('运行操作记录');
+  expect(card.querySelectorAll('.cc-ecs-op-list li')).toHaveLength(1);
+  const opsToggle = card.querySelector('.cc-ecs-ops-toggle');
+  expect(opsToggle?.textContent).toBe('展开更早的 1 项');
+  act(() => opsToggle.click());
+  expect(card.querySelectorAll('.cc-ecs-op-list li')).toHaveLength(2);
   expect(card.textContent).toContain('执行命令');
   expect(card.textContent).toContain('已调用');
   expect(card.innerHTML).not.toMatch(/private|secret|c2VjcmV0|stdout/);
+});
+
+it('shows only the latest run operation until expanded and resets on refreshes', () => {
+  const ready = { ...machine, state: 'ready', ready_at: '2026-02-01T00:00:00Z', due_at: '2026-02-01T00:10:00Z' };
+  const blocks = count => [
+    ...status('s', 'active', order, { machines: [ready] }),
+    ...Array.from({ length: count }, (_, i) => job(`j${i}`, 'running', `run${i + 1}`)).flat(),
+  ];
+  render(blocks(5));
+  act(() => el.querySelectorAll('[role=tab]')[3].click());
+  const rows = () => [...el.querySelectorAll('.cc-ecs-op-list li')];
+  const toggle = () => el.querySelector('.cc-ecs-ops-toggle');
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0].textContent).toContain('run5');
+  expect(toggle()?.textContent).toBe('展开更早的 4 项');
+  act(() => toggle().click());
+  expect(rows()).toHaveLength(5);
+  expect(toggle().getAttribute('aria-expanded')).toBe('true');
+  expect(toggle().textContent).toBe('收起更早的 4 项');
+  act(() => toggle().click());
+  expect(rows()).toHaveLength(1);
+
+  // A refreshed log with one record drops the control and clears expansion.
+  act(() => toggle().click());
+  expect(rows()).toHaveLength(5);
+  render(blocks(1));
+  expect(rows()).toHaveLength(1);
+  expect(toggle()).toBeNull();
+  render(blocks(5));
+  expect(rows()).toHaveLength(1);
+  expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+  expect(rows()[0].textContent).toContain('run5');
+
+  // Records disappearing and returning still start collapsed.
+  act(() => toggle().click());
+  render(status('s', 'active', order, { machines: [ready] }));
+  expect(el.textContent).toContain('运行阶段暂无可核实的工具调用记录');
+  render(blocks(5));
+  expect(rows()).toHaveLength(1);
+  expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
 });
 it('merges confirmed evaluation history into one task panel and keeps stage content separate', () => {
   const ready = { ...machine, state: 'ready', ready_at: '2026-02-01T00:00:00Z', due_at: '2026-02-01T00:10:00Z' };
