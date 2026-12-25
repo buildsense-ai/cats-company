@@ -962,6 +962,82 @@ func TestPushNotificationRelayExpiredCleanupRequiresProviderMarker(t *testing.T)
 	}
 }
 
+func TestPushNotificationSendCleansUnsupportedPushEndpoint(t *testing.T) {
+	const unsupported = "https://jmt17.google.com/fcm/send/unsupported"
+	const healthy = "https://push.example.test/healthy"
+	store := &memoryPushSubscriptionStore{subscriptions: []*types.PushSubscription{
+		{UID: 94, Endpoint: unsupported, P256DH: "p256dh", Auth: "auth"},
+		{UID: 94, Endpoint: healthy, P256DH: "p256dh", Auth: "auth"},
+	}}
+	service := enabledPushService(store)
+	service.send = func(_ context.Context, _ []byte, subscription *webpush.Subscription, _ *webpush.Options) (*http.Response, error) {
+		if subscription.Endpoint == unsupported {
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Body:       io.NopCloser(strings.NewReader(`{"error":"unsupported push endpoint"}`)),
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}
+
+	if err := service.SendToUser(context.Background(), 94, PushNotification{Title: "title"}); err != nil {
+		t.Fatalf("SendToUser returned error: %v", err)
+	}
+	if got := store.deletedScoped; len(got) != 1 || got[0] != "94:"+unsupported {
+		t.Fatalf("deleted scoped endpoints = %#v, want unsupported endpoint only", got)
+	}
+}
+
+func TestPushNotificationRelayUnsupportedEndpointCleanupWithoutMarker(t *testing.T) {
+	const unsupported = "https://jmt17.google.com/fcm/send/relay-unsupported"
+	store := &memoryPushSubscriptionStore{subscriptions: []*types.PushSubscription{{
+		UID: 94, Endpoint: unsupported, P256DH: "p256dh", Auth: "auth",
+	}}}
+	service := NewPushNotificationServiceWithConfig(store, PushNotificationConfig{
+		PublicKey:  "public-key",
+		PrivateKey: "private-key",
+		Subject:    "mailto:push@example.com",
+		RelayURL:   "https://relay.example.test/v1/push/relay",
+		RelayToken: "relay-token",
+	})
+	service.logf = func(string, ...interface{}) {}
+	service.send = func(context.Context, []byte, *webpush.Subscription, *webpush.Options) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Body:       io.NopCloser(strings.NewReader(`{"error":"unsupported push endpoint"}`)),
+		}, nil
+	}
+
+	if err := service.SendToUser(context.Background(), 94, PushNotification{Title: "title"}); err != nil {
+		t.Fatalf("SendToUser returned error: %v", err)
+	}
+	if len(store.deletedScoped) != 1 || store.deletedScoped[0] != "94:"+unsupported {
+		t.Fatalf("deleted scoped endpoints = %#v, want unsupported endpoint", store.deletedScoped)
+	}
+}
+
+func TestPushNotificationKeepsSubscriptionForOtherBadRequest(t *testing.T) {
+	const endpoint = "https://push.example.test/bad-request"
+	store := &memoryPushSubscriptionStore{subscriptions: []*types.PushSubscription{{
+		UID: 94, Endpoint: endpoint, P256DH: "p256dh", Auth: "auth",
+	}}}
+	service := enabledPushService(store)
+	service.send = func(context.Context, []byte, *webpush.Subscription, *webpush.Options) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Body:       io.NopCloser(strings.NewReader(`{"error":"VAPID mismatch"}`)),
+		}, nil
+	}
+
+	err := service.SendToUser(context.Background(), 94, PushNotification{Title: "title"})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Fatalf("SendToUser error = %v, want HTTP 400 provider error", err)
+	}
+	if len(store.deletedScoped) != 0 {
+		t.Fatalf("unexpected deletion for non-endpoint 400: %#v", store.deletedScoped)
+	}
+}
+
 func TestPushNotificationExpiredCleanupDoesNotDeleteUpgradedLegacySubscription(t *testing.T) {
 	const endpoint = "https://push.example.test/legacy-upgraded"
 	store := &memoryPushSubscriptionStore{subscriptions: []*types.PushSubscription{{
