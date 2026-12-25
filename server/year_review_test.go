@@ -166,12 +166,15 @@ func TestYearReviewFullAggregationAndGroupPrivacyIsolation(t *testing.T) {
 		{Type: "tool_use", ID: "t2", Name: "execute_shell", Input: map[string]interface{}{"command": "go test ./...", "target": "home-linux"}},
 		{Type: "tool_use", ID: "t3", Name: "spawn_subagent", Input: map[string]interface{}{"task": "audit schema"}},
 		{Type: "tool_use", ID: "t4", Name: "catslog_knowledge_recall", Input: map[string]interface{}{"query": "migration gate"}},
+		{Type: "text", Text: "已完成跨环境检查并整理结果。"},
 	})
 	rawBlocksOtherMember, _ := json.Marshal([]types.ContentBlock{
 		{Type: "tool_use", ID: "t9", Name: "execute_shell", Input: map[string]interface{}{"command": "rm -rf tmp", "target": "stranger-pc"}},
+		{Type: "text", Text: "已处理其他成员请求。"},
 	})
 	rawBlocksDirectGroupReply, _ := json.Marshal([]types.ContentBlock{
 		{Type: "tool_use", ID: "t10", Name: "write_file", Input: map[string]interface{}{"file_path": "report.md"}},
+		{Type: "text", Text: "报告已写入。"},
 	})
 	rawAnnotatedMeta, _ := json.Marshal(map[string]interface{}{
 		"file_annotations": map[string]interface{}{"version": 1},
@@ -350,6 +353,7 @@ func TestYearReviewEndToEndWithJWTMiddleware(t *testing.T) {
 		{Type: "tool_use", ID: "t4", Name: "spawn_subagent", Input: map[string]interface{}{"task": "核对多端消息归并口径"}},
 		{Type: "tool_use", ID: "t5", Name: "catslog_knowledge_recall", Input: map[string]interface{}{"query": "PostgreSQL 统计查询超时规范"}},
 		{Type: "tool_use", ID: "t6", Name: "browser_control", Input: map[string]interface{}{"action": "screenshot"}},
+		{Type: "text", Text: "已完成本轮任务。"},
 	})
 	annotatedMeta, _ := json.Marshal(map[string]interface{}{
 		"file_annotations": map[string]interface{}{"version": 1},
@@ -496,3 +500,229 @@ func TestYearReviewEndToEndWithJWTMiddleware(t *testing.T) {
 	}
 }
 
+func TestYearReviewExcludesInternalRuntimeRowsFromReplyAndPartnerTurns(t *testing.T) {
+	thinkingBlocks, _ := json.Marshal([]types.ContentBlock{{Type: "thinking", Thinking: "analyzing"}})
+	toolUseBlocks, _ := json.Marshal([]types.ContentBlock{{Type: "tool_use", ID: "t1", Name: "read_file", Input: map[string]interface{}{"file_path": "a.go"}}})
+	toolResultBlocks, _ := json.Marshal([]types.ContentBlock{{Type: "tool_result", ToolUseID: "t1", Content: "package main"}})
+	combinedBlocks, _ := json.Marshal([]types.ContentBlock{
+		{Type: "tool_use", ID: "t2", Name: "execute_shell", Input: map[string]interface{}{"command": "go test ./..."}},
+		{Type: "text", Text: "测试通过，修复已就绪。"},
+	})
+
+	db := &fakeYearReviewStore{
+		users: map[int64]*types.User{
+			7: {ID: 7, Username: "chen", DisplayName: "陈默", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-01-10 09:00:00")},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			7: {
+				PartnerBots: map[int64]store.YearReviewPartnerBot{
+					42: {UID: 42, DisplayName: "主力搭档", Role: "general", IsOwned: true},
+					99: {UID: 99, DisplayName: "噪音机器人", Role: "general", IsOwned: false},
+				},
+				Messages: []store.YearReviewMessageFact{
+					{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "排查问题 1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 10:00:00")},
+					// Three runtime working rows + one AI文本 prefix row + one runtime_plan row for bot 99 (0 visible replies!)
+					{ID: 2, TopicID: "p2p_7_99", IsPrivateTask: true, FromUID: 99, IsBotSender: true, Content: "thinking", MsgType: "text", ContentBlocks: thinkingBlocks, CreatedAt: mustShanghaiTime(t, "2026-11-01 10:00:02")},
+					{ID: 3, TopicID: "p2p_7_99", IsPrivateTask: true, FromUID: 99, IsBotSender: true, Content: "read_file", MsgType: "text", ContentBlocks: toolUseBlocks, CreatedAt: mustShanghaiTime(t, "2026-11-01 10:00:03")},
+					{ID: 4, TopicID: "p2p_7_99", IsPrivateTask: true, FromUID: 99, IsBotSender: true, Content: "result", MsgType: "text", ContentBlocks: toolResultBlocks, CreatedAt: mustShanghaiTime(t, "2026-11-01 10:00:04")},
+					{ID: 5, TopicID: "p2p_7_99", IsPrivateTask: true, FromUID: 99, IsBotSender: true, Content: "AI文本: 内部草稿", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 10:00:05")},
+					{ID: 6, TopicID: "p2p_7_99", IsPrivateTask: true, FromUID: 99, IsBotSender: true, Content: "plan", MsgType: "runtime_plan", CreatedAt: mustShanghaiTime(t, "2026-11-01 10:00:06")},
+					// Two visible answers from bot 42 across Nov 1..3
+					{ID: 7, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "定位到了连接泄漏。", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 10:01:00")},
+					{ID: 8, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "继续修复", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 10:00:00")},
+					{ID: 9, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "测试通过，修复已就绪。", MsgType: "text", ContentBlocks: combinedBlocks, CreatedAt: mustShanghaiTime(t, "2026-11-02 10:02:00")},
+					{ID: 10, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "归档结论", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-03 10:00:00")},
+				},
+			},
+		},
+	}
+	handler := NewYearReviewHandler(db)
+	rec := httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var got types.YearReview
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.PartnerReplies != 2 {
+		t.Fatalf("partner_replies=%d, want 2 visible replies (runtime rows must not inflate reply count)", got.PartnerReplies)
+	}
+	if got.MonthlyTurns[10] != 5 {
+		t.Fatalf("november turns=%d, want 5 (3 user + 2 visible bot replies)", got.MonthlyTurns[10])
+	}
+	if got.TopPartner == nil || got.TopPartner.UID != 42 || got.TopPartner.Turns != 2 {
+		t.Fatalf("top_partner=%+v, want bot 42 with 2 visible turns (noisy runtime bot 99 has 0 visible turns)", got.TopPartner)
+	}
+	if got.Execution.TotalToolCalls != 2 || got.Execution.FileActions != 1 || got.Execution.CommandActions != 1 {
+		t.Fatalf("execution=%+v, want total=2 file=1 cmd=1 (tool blocks on runtime rows still count)", got.Execution)
+	}
+}
+
+func TestYearReviewEvidenceGateRequiresThreeActiveDaysOrTenTurns(t *testing.T) {
+	toolOnlyBlocks, _ := json.Marshal([]types.ContentBlock{{Type: "tool_use", ID: "t1", Name: "read_file"}})
+
+	cases := []struct {
+		name         string
+		projects     int
+		messages     []store.YearReviewMessageFact
+		expectedMode string
+	}{
+		{
+			name:     "one day with three user questions and a project stays starter",
+			projects: 1,
+			messages: []store.YearReviewMessageFact{
+				{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:00:00")},
+				{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 10:00:00")},
+				{ID: 3, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 11:00:00")},
+			},
+			expectedMode: "starter",
+		},
+		{
+			name: "two days with nine visible turns plus internal runtime rows stays starter",
+			messages: []store.YearReviewMessageFact{
+				{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:00:00")},
+				{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:01:00")},
+				{ID: 3, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 10:00:00")},
+				{ID: 4, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 10:01:00")},
+				{ID: 5, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 09:00:00")},
+				{ID: 6, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 09:01:00")},
+				{ID: 7, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q4", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 10:00:00")},
+				{ID: 8, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a4", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 10:01:00")},
+				{ID: 9, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q5", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 11:00:00")},
+				{ID: 10, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "tool", MsgType: "text", ContentBlocks: toolOnlyBlocks, CreatedAt: mustShanghaiTime(t, "2026-11-02 11:01:00")},
+			},
+			expectedMode: "starter",
+		},
+		{
+			name: "two days with ten visible turns unlocks full",
+			messages: []store.YearReviewMessageFact{
+				{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:00:00")},
+				{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:01:00")},
+				{ID: 3, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 10:00:00")},
+				{ID: 4, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 10:01:00")},
+				{ID: 5, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 09:00:00")},
+				{ID: 6, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 09:01:00")},
+				{ID: 7, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q4", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 10:00:00")},
+				{ID: 8, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a4", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 10:01:00")},
+				{ID: 9, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q5", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 11:00:00")},
+				{ID: 10, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a5", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 11:01:00")},
+			},
+			expectedMode: "full",
+		},
+		{
+			name: "three active days with three questions unlocks full",
+			messages: []store.YearReviewMessageFact{
+				{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:00:00")},
+				{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 09:00:00")},
+				{ID: 3, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-03 09:00:00")},
+			},
+			expectedMode: "full",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &fakeYearReviewStore{
+				users: map[int64]*types.User{
+					7: {ID: 7, Username: "u7", DisplayName: "测试用户", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-01-01 09:00:00")},
+				},
+				rawByUser: map[int64]*store.YearReviewRawFacts{
+					7: {
+						ProjectsCount: tc.projects,
+						Messages:      tc.messages,
+					},
+				},
+			}
+			rec := httptest.NewRecorder()
+			NewYearReviewHandler(db).HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			var got types.YearReview
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Mode != tc.expectedMode {
+				t.Fatalf("mode=%q, want %q (active_days=%d user=%d replies=%d)", got.Mode, tc.expectedMode, got.ActiveDays, got.UserMessages, got.PartnerReplies)
+			}
+		})
+	}
+}
+
+func TestYearReviewDoesNotFabricateDeviceCountsOrPromoteZeroExecutionDevices(t *testing.T) {
+	// Case 1: 2 registered devices but 0 tool executions -> must NOT become cross_device_commander with "0 次工具执行".
+	dbZeroExec := &fakeYearReviewStore{
+		users: map[int64]*types.User{
+			7: {ID: 7, Username: "u7", DisplayName: "陈默", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-01-01 09:00:00")},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			7: {
+				AuthorizedDeviceID: []string{"mac-1", "mac-2"},
+				Messages: []store.YearReviewMessageFact{
+					{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:00:00")},
+					{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 09:00:00")},
+					{ID: 3, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-03 09:00:00")},
+				},
+			},
+		},
+	}
+	rec1 := httptest.NewRecorder()
+	NewYearReviewHandler(dbZeroExec).HandleMyYearReview(rec1, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	var got1 types.YearReview
+	if err := json.Unmarshal(rec1.Body.Bytes(), &got1); err != nil {
+		t.Fatal(err)
+	}
+	if got1.Archetype.ID == "cross_device_commander" {
+		t.Fatalf("expected non-cross-device archetype when TotalToolCalls=0, got %s (%s)", got1.Archetype.ID, got1.PartnerNote)
+	}
+
+	// Case 2: 3 remote target calls all on ONE remote computer -> must NEVER fabricate "2 个授权环境".
+	oneRemoteBlocks, _ := json.Marshal([]types.ContentBlock{
+		{Type: "tool_use", ID: "t1", Name: "execute_shell", Input: map[string]interface{}{"target": "single-mac"}},
+		{Type: "tool_use", ID: "t2", Name: "read_file", Input: map[string]interface{}{"target": "single-mac"}},
+		{Type: "tool_use", ID: "t3", Name: "edit_file", Input: map[string]interface{}{"target": "single-mac"}},
+		{Type: "text", Text: "完成。"},
+	})
+	dbOneRemote := &fakeYearReviewStore{
+		users: map[int64]*types.User{
+			7: {ID: 7, Username: "u7", DisplayName: "陈默", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-01-01 09:00:00")},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			7: {
+				Messages: []store.YearReviewMessageFact{
+					{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:00:00")},
+					{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "完成。", MsgType: "text", ContentBlocks: oneRemoteBlocks, CreatedAt: mustShanghaiTime(t, "2026-11-01 09:01:00")},
+					{ID: 3, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 09:00:00")},
+					{ID: 4, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-03 09:00:00")},
+				},
+			},
+		},
+	}
+	rec2 := httptest.NewRecorder()
+	NewYearReviewHandler(dbOneRemote).HandleMyYearReview(rec2, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	var got2 types.YearReview
+	if err := json.Unmarshal(rec2.Body.Bytes(), &got2); err != nil {
+		t.Fatal(err)
+	}
+	if got2.Execution.AuthorizedDevices != 1 {
+		t.Fatalf("authorized_devices=%d, want 1", got2.Execution.AuthorizedDevices)
+	}
+	if got2.PartnerNote != "" && (containsSubstring(got2.PartnerNote, "2 个授权") || containsSubstring(got2.PartnerNote, "跨越 2")) {
+		t.Fatalf("PartnerNote fabricated 2 devices when only 1 exists: %q", got2.PartnerNote)
+	}
+}
+
+func containsSubstring(s, sub string) bool {
+	return len(sub) > 0 && len(s) >= len(sub) && (s == sub || json.Valid([]byte(`""`)) && indexString(s, sub) >= 0)
+}
+
+func indexString(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

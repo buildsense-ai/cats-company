@@ -22,6 +22,7 @@ type YearReviewMessageFact struct {
 	FromUID       int64
 	IsBotSender   bool
 	ReplyTo       int64
+	Content       string
 	MsgType       string
 	ContentBlocks []byte
 	Metadata      []byte

@@ -290,8 +290,12 @@ func buildYearReview(user *types.User, raw *store.YearReviewRawFacts, year int, 
 		}
 		monthIdx := int(localTime.Month()) - 1
 		dayKey := localTime.Format("2006-01-02")
+		blocks := parseYearReviewContentBlocks(m.ContentBlocks)
 
 		if actorSet[m.FromUID] {
+			if !isVisibleYearReviewTurn(m.MsgType, m.Content, blocks) {
+				continue
+			}
 			userMessages++
 			activeDaySet[dayKey] = time.Date(localTime.Year(), localTime.Month(), localTime.Day(), 0, 0, 0, 0, yearReviewCST)
 			monthlyDaySets[monthIdx][dayKey] = true
@@ -329,6 +333,13 @@ func buildYearReview(user *types.User, raw *store.YearReviewRawFacts, year int, 
 			continue
 		}
 
+		// Tool blocks on internal runtime rows still represent work executed for this user,
+		// whereas only user-visible replies count toward reply, monthly, and partner turn metrics.
+		accumulateToolExecutionBlocks(&execStats, deviceSet, blocks)
+		if !isVisibleYearReviewTurn(m.MsgType, m.Content, blocks) {
+			continue
+		}
+
 		partnerReplies++
 		monthlyTurns[monthIdx]++
 		partnerTurns[m.FromUID]++
@@ -342,7 +353,6 @@ func buildYearReview(user *types.User, raw *store.YearReviewRawFacts, year int, 
 		case "image":
 			imagesCount++
 		}
-		accumulateToolExecution(&execStats, deviceSet, m.ContentBlocks)
 	}
 
 	execStats.AuthorizedDevices = len(deviceSet)
@@ -403,7 +413,8 @@ func buildYearReview(user *types.User, raw *store.YearReviewRawFacts, year int, 
 		SkillPublications: raw.SkillPublications,
 	}
 
-	isFull := userMessages >= 3 || deliverables.Total() >= 1 || execStats.TotalToolCalls >= 1 || projectsCount >= 1 || wikiCount >= 1 || evolution.SkillEvolutions >= 1
+	totalTurns := userMessages + partnerReplies
+	isFull := len(activeDaySet) >= 3 || totalTurns >= 10
 	mode := "starter"
 	if isFull {
 		mode = "full"
@@ -535,14 +546,29 @@ func messageHasAnnotations(rawMeta []byte) bool {
 	return hasFile || hasGateway
 }
 
-func accumulateToolExecution(stats *types.YearReviewExecution, deviceSet map[string]bool, rawBlocks []byte) {
+func parseYearReviewContentBlocks(rawBlocks []byte) []types.ContentBlock {
 	if len(rawBlocks) == 0 {
-		return
+		return nil
 	}
 	var blocks []types.ContentBlock
 	if err := json.Unmarshal(rawBlocks, &blocks); err != nil {
-		return
+		return nil
 	}
+	return blocks
+}
+
+func isVisibleYearReviewTurn(msgType, content string, blocks []types.ContentBlock) bool {
+	displayType := strings.TrimSpace(msgType)
+	if displayType == "" {
+		displayType = "text"
+	}
+	if !isDurableAgentContextDisplayType(displayType) {
+		return false
+	}
+	return !isInternalAgentWorkingMessage(displayType, content, blocks)
+}
+
+func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, deviceSet map[string]bool, blocks []types.ContentBlock) {
 	for _, block := range blocks {
 		if block.Type != "tool_use" {
 			continue
@@ -772,14 +798,18 @@ func deriveArchetypeAndNote(
 	}
 
 	switch {
-	case exec.RemoteTargetCalls >= 2 || exec.AuthorizedDevices >= 2:
+	case exec.TotalToolCalls > 0 && (exec.AuthorizedDevices >= 2 || (exec.RemoteTargetCalls >= 2 && exec.AuthorizedDevices >= 1)):
+		envClause := fmt.Sprintf("连接 %d 个授权环境", exec.AuthorizedDevices)
+		if exec.AuthorizedDevices >= 2 {
+			envClause = fmt.Sprintf("跨越 %d 个授权环境", exec.AuthorizedDevices)
+		}
 		return types.YearReviewArchetype{
 				ID:      "cross_device_commander",
 				Title:   "跨端调度指挥官",
 				Summary: "让工作在最合适的授权电脑间无缝流转，不再被单一屏幕束缚。",
 			}, fmt.Sprintf(
-				"这一年你与 %s 并肩工作了 %d 天，跨越 %d 个授权环境完成了 %d 次工具执行。你只管交代目标，剩下的路它替你跑通。",
-				partnerName, activeDays, maxInt(exec.AuthorizedDevices, 2), exec.TotalToolCalls,
+				"这一年你与 %s 并肩工作了 %d 天，%s完成了 %d 次工具执行。你只管交代目标，剩下的路它替你跑通。",
+				partnerName, activeDays, envClause, exec.TotalToolCalls,
 			)
 	case evolution.SkillEvolutions > 0 || evolution.SkillPublications > 0:
 		return types.YearReviewArchetype{
@@ -796,7 +826,7 @@ func deriveArchetypeAndNote(
 				Title:   "实干交付派",
 				Summary: "以最终成品说话，把零散意图一步步推进成可审阅、可流转的文档与产物。",
 			}, fmt.Sprintf(
-				"这一年你们围绕真实成果往返打磨，累计流转与修订了 %d 份文件与批注版本。好作品都是改出来的，%s记得你对细节的要求。",
+				"这一年你们围绕真实成果往返打磨，累计沉淀了 %d 项文件交付、在线最新修订与批注记录。好作品都是改出来的，%s记得你对细节的要求。",
 				deliverables.FilesCount+deliverables.OfficeRevisions+deliverables.AnnotatedReviews, partnerName,
 			)
 	case memory.WikiCount >= 2 || exec.MemoryActions >= 2:
@@ -831,11 +861,4 @@ func deriveArchetypeAndNote(
 				companionDays, activeDays, partnerName, channelSuffix,
 			)
 	}
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

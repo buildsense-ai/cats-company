@@ -16,8 +16,8 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 	defer sqlDB.Close()
 
 	const uid = int64(7)
-	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	end := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	start := time.Date(2025, 12, 31, 16, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)
 	msgTime := time.Date(2026, 6, 15, 8, 30, 0, 0, time.UTC)
 
 	// 1. Channel bindings & WeChat token
@@ -42,44 +42,72 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 			AddRow(int64(55), "共享审稿员", "", "bot", "reviewer").
 			AddRow(int64(12), "同事小王", "", "human", ""))
 
-	// 3. Groups (one agent_task owned by user 7, one standard shared group whose name must NOT leak into PrivateTaskTitles)
-	mock.ExpectQuery(`SELECT DISTINCT g\.id, g\.name, g\.owner_id, COALESCE\(g\.group_kind, 'standard'\), g\.created_at FROM group_members gm`).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "owner_id", "group_kind", "created_at"}).
-			AddRow(int64(100), "自动化巡检脚本修复", int64(7), "agent_task", msgTime).
-			AddRow(int64(200), "公司大群（敏感群名）", int64(12), "standard", msgTime))
+	// 3. Groups:
+	// - grp_100: single-human agent_task owned by user 7 (has_other_human=false) -> private
+	// - grp_150: multi-human agent_task owned by user 7 where another human was invited (has_other_human=true) -> shared!
+	// - grp_200: standard shared group -> shared!
+	mock.ExpectQuery(`SELECT DISTINCT g\.id, g\.name, g\.owner_id, COALESCE\(g\.group_kind, 'standard'\), g\.created_at`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "owner_id", "group_kind", "created_at", "has_other_human"}).
+			AddRow(int64(100), "自动化巡检脚本修复", int64(7), "agent_task", msgTime, false).
+			AddRow(int64(150), "邀请同事参与的协作任务", int64(7), "agent_task", msgTime, true).
+			AddRow(int64(200), "公司大群（敏感群名）", int64(12), "standard", msgTime, true))
 
-	// 4. Custom P2P conversation titles & projects
-	mock.ExpectQuery(`SELECT title FROM conversation_titles WHERE user_id = \$1`).
+	// 4. Custom conversation titles & in-year projects (separate COUNT(*) + highlight LIMIT)
+	mock.ExpectQuery(`SELECT topic_id, title FROM conversation_titles WHERE user_id = \$1`).
 		WithArgs(uid, start, end).
-		WillReturnRows(sqlmock.NewRows([]string{"title"}).AddRow("年度预算核算"))
+		WillReturnRows(sqlmock.NewRows([]string{"topic_id", "title"}).
+			AddRow("p2p_7_42", "年度预算核算").
+			AddRow("grp_200", "被重命名的共享群标题"))
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM projects WHERE owner_uid = \$1`).
+		WithArgs(uid, start, end).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(25))
 	mock.ExpectQuery(`SELECT name FROM projects WHERE owner_uid = \$1`).
-		WithArgs(uid).
+		WithArgs(uid, start, end).
 		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("CatsCo 核心研发"))
 
-	// 5. Durable device selections & bindings
-	mock.ExpectQuery(`SELECT DISTINCT device_id FROM conversation_device_selections WHERE actor_uid = \$1`).
+	// 5. Active device selections & active bindings
+	mock.ExpectQuery(`SELECT DISTINCT cds\.device_id FROM conversation_device_selections cds WHERE cds\.actor_uid = \$1`).
 		WithArgs(uid).
 		WillReturnRows(sqlmock.NewRows([]string{"device_id"}).AddRow("macbook-pro"))
-	mock.ExpectQuery(`SELECT DISTINCT device_id FROM group_device_share_bindings WHERE owner_uid = \$1`).
+	mock.ExpectQuery(`SELECT DISTINCT device_id FROM group_device_share_bindings WHERE owner_uid = \$1 AND active = true`).
 		WithArgs(uid).
 		WillReturnRows(sqlmock.NewRows([]string{"device_id"}).AddRow("linux-workstation"))
 
-	// 6. Indexed messages scan across user's topics only
+	// 6a. Private topics attributed messages scan
 	mock.ExpectQuery(`SELECT m\.id, m\.topic_id, m\.from_uid, \(u\.account_type = 'bot'\) AS is_bot`).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "topic_id", "from_uid", "is_bot", "sender_name", "avatar_url", "bot_role", "is_owned", "reply_to", "msg_type", "content_blocks", "metadata", "created_at",
+			"id", "topic_id", "from_uid", "is_bot", "sender_name", "avatar_url", "bot_role", "is_owned", "reply_to", "content", "msg_type", "content_blocks", "metadata", "created_at",
 		}).
-			AddRow(int64(1), "grp_100", int64(7), false, "陈默", "", "", false, int64(0), "text", nil, nil, msgTime).
-			AddRow(int64(2), "grp_100", int64(42), true, "小八", "/uploads/xiaoba.png", "general", true, int64(0), "text", []byte(`[{"type":"tool_use","name":"read_file"}]`), nil, msgTime).
-			AddRow(int64(3), "grp_200", int64(7), false, "陈默", "", "", false, int64(0), "text", nil, nil, msgTime))
+			AddRow(int64(1), "grp_100", int64(7), false, "陈默", "", "", false, int64(0), "请修复巡检", "text", nil, nil, msgTime).
+			AddRow(int64(2), "grp_100", int64(42), true, "小八", "/uploads/xiaoba.png", "general", true, int64(0), "已完成", "text", []byte(`[{"type":"tool_use","name":"read_file"},{"type":"text","text":"已完成"}]`), nil, msgTime))
 
-	// 7. Deliverables, memory & evolution counts
-	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM file_version_bindings`).
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+	// 6b. Shared topics attributed messages scan (filters by actor & parent.from_uid IN SQL)
+	mock.ExpectQuery(`SELECT m\.id, m\.topic_id, m\.from_uid, \(u\.account_type = 'bot'\) AS is_bot`).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "topic_id", "from_uid", "is_bot", "sender_name", "avatar_url", "bot_role", "is_owned", "reply_to", "content", "msg_type", "content_blocks", "metadata", "created_at",
+		}).
+			AddRow(int64(3), "grp_200", int64(7), false, "陈默", "", "", false, int64(0), "群内提问", "text", nil, nil, msgTime))
+
+	// 7a. Office bindings (private batch + shared user-authored batch)
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM file_version_bindings WHERE topic_id IN`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM file_version_bindings WHERE topic_id IN .* AND updated_by_uid IN`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+
+	// 7b. Artifact tags
 	mock.ExpectQuery(`SELECT COUNT\(DISTINCT artifact_id\) FROM agent_artifact_tags`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
-	mock.ExpectQuery(`SELECT title FROM wiki_catalog`).
-		WillReturnRows(sqlmock.NewRows([]string{"title"}).AddRow("发布前自检清单"))
+
+	// 7c. Wiki memories (owner-only topic_id='' + single-human private topics, uncapped COUNT(*))
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM wiki_catalog WHERE \(bot_uid IN \(\$3\) AND topic_id = ''\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM wiki_catalog WHERE topic_id IN`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(53))
+	mock.ExpectQuery(`SELECT title, created_at, id FROM wiki_catalog WHERE topic_id IN`).
+		WillReturnRows(sqlmock.NewRows([]string{"title", "created_at", "id"}).
+			AddRow("发布前自检清单", "2026-06-15T08:30:00.000000Z", "w1"))
+
+	// 7d. Skill evolutions & publications
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM bot_skill_mutations`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(4))
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM skillhub_publication_entries WHERE actor_uid = \$1`).
@@ -95,12 +123,15 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 	if len(facts.LinkedActorUIDs) != 1 || facts.LinkedActorUIDs[0] != 701 {
 		t.Fatalf("linked actor uids=%v, want [701]", facts.LinkedActorUIDs)
 	}
-	if facts.CollaborativeGroups != 1 {
-		t.Fatalf("collaborative_groups=%d, want 1", facts.CollaborativeGroups)
+	if facts.CollaborativeGroups != 2 {
+		t.Fatalf("collaborative_groups=%d, want 2 (standard group + multi-human agent_task)", facts.CollaborativeGroups)
+	}
+	if facts.PrivateTasksCount != 1 {
+		t.Fatalf("private_tasks_count=%d, want 1", facts.PrivateTasksCount)
 	}
 	for _, title := range facts.PrivateTaskTitles {
-		if title == "公司大群（敏感群名）" {
-			t.Fatalf("shared standard group name leaked into PrivateTaskTitles: %v", facts.PrivateTaskTitles)
+		if title == "公司大群（敏感群名）" || title == "邀请同事参与的协作任务" || title == "被重命名的共享群标题" {
+			t.Fatalf("shared or multi-human group name leaked into PrivateTaskTitles: %v", facts.PrivateTaskTitles)
 		}
 	}
 	if len(facts.PrivateTaskTitles) != 2 || facts.PrivateTaskTitles[0] != "年度预算核算" || facts.PrivateTaskTitles[1] != "自动化巡检脚本修复" {
@@ -109,7 +140,7 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 	if len(facts.Messages) != 3 || !facts.Messages[0].IsPrivateTask || !facts.Messages[1].IsPrivateTask || facts.Messages[2].IsPrivateTask {
 		t.Fatalf("unexpected message IsPrivateTask flags: %+v", facts.Messages)
 	}
-	if facts.OfficeRevisions != 2 || facts.ArtifactTagsCount != 3 || facts.WikiCount != 1 || facts.SkillEvolutions != 4 || facts.SkillPublications != 1 {
+	if facts.ProjectsCount != 25 || facts.OfficeRevisions != 2 || facts.ArtifactTagsCount != 3 || facts.WikiCount != 53 || facts.SkillEvolutions != 4 || facts.SkillPublications != 1 {
 		t.Fatalf("unexpected counts: %+v", facts)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

@@ -2,19 +2,23 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/openchat/openchat/server/store"
+	"github.com/openchat/openchat/server/store/types"
 )
 
 var _ store.YearReviewStore = (*Adapter)(nil)
 
 const (
-	maxYearReviewTopics   = 2000
-	maxYearReviewMessages = 25000
+	yearReviewTopicBatchSize = 500
+	yearReviewMsgPageSize    = 2000
+	yearReviewWikiTimeLayout = "2006-01-02T15:04:05.000000Z"
 )
 
 func yearReviewP2PTopic(a, b int64) string {
@@ -24,9 +28,45 @@ func yearReviewP2PTopic(a, b int64) string {
 	return "p2p_" + strconv.FormatInt(a, 10) + "_" + strconv.FormatInt(b, 10)
 }
 
-// LoadYearReviewFacts loads bounded, indexed annual collaboration facts for one user.
-// Every query scopes by indexed owner/user/topic columns; messages are never scanned
-// by unindexed from_uid across the table.
+type yearReviewWikiTitleRow struct {
+	title     string
+	createdAt string
+	id        string
+}
+
+// compactYearReviewBlocks strips bulky tool_result/thinking text bodies so full-year
+// paged scans stay bounded in memory while keeping block types and tool_use targets intact.
+func compactYearReviewBlocks(raw []byte) []byte {
+	if len(raw) <= 512 {
+		return raw
+	}
+	var blocks []types.ContentBlock
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return nil
+	}
+	slim := make([]types.ContentBlock, 0, len(blocks))
+	for _, b := range blocks {
+		item := types.ContentBlock{
+			Type: b.Type,
+			Name: b.Name,
+		}
+		if b.Type == "tool_use" && len(b.Input) > 0 {
+			if target, ok := b.Input["target"]; ok && target != nil {
+				item.Input = map[string]interface{}{"target": target}
+			}
+		}
+		slim = append(slim, item)
+	}
+	encoded, err := json.Marshal(slim)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
+// LoadYearReviewFacts loads indexed annual collaboration facts for one user across
+// the entire [start, end) window without truncating topics or losing activity to
+// unrelated group chatter.
 func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end time.Time) (*store.YearReviewRawFacts, error) {
 	facts := &store.YearReviewRawFacts{
 		PartnerBots: make(map[int64]store.YearReviewPartnerBot),
@@ -85,22 +125,37 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 		addChannel(wxChannel)
 	}
 
-	// 2. Owned bots & friends -> P2P topics.
+	// 2. Owned bots & accepted friends -> disjoint privateTopics vs sharedTopics (no arbitrary topic cap).
 	privateTopicSet := make(map[string]bool)
-	allTopicSet := make(map[string]bool)
-	var allTopics []string
+	sharedTopicSet := make(map[string]bool)
 	var privateTopics []string
-	addTopic := func(topicID string, isPrivateTask bool) {
-		if topicID == "" || len(allTopics) >= maxYearReviewTopics {
+	var sharedTopics []string
+
+	addTopic := func(topicID string, isSingleHumanPrivate bool) {
+		if topicID == "" {
 			return
 		}
-		if !allTopicSet[topicID] {
-			allTopicSet[topicID] = true
-			allTopics = append(allTopics, topicID)
-		}
-		if isPrivateTask && !privateTopicSet[topicID] {
+		if isSingleHumanPrivate {
+			if sharedTopicSet[topicID] || privateTopicSet[topicID] {
+				return
+			}
 			privateTopicSet[topicID] = true
 			privateTopics = append(privateTopics, topicID)
+			return
+		}
+		if privateTopicSet[topicID] {
+			delete(privateTopicSet, topicID)
+			filtered := privateTopics[:0]
+			for _, t := range privateTopics {
+				if t != topicID {
+					filtered = append(filtered, t)
+				}
+			}
+			privateTopics = filtered
+		}
+		if !sharedTopicSet[topicID] {
+			sharedTopicSet[topicID] = true
+			sharedTopics = append(sharedTopics, topicID)
 		}
 	}
 
@@ -177,40 +232,63 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 	friendRows.Close()
 
 	// 3. Groups where user (or linked channel actor) is a member.
-	actorArgs := make([]interface{}, len(actorList))
-	for i, actor := range actorList {
-		actorArgs[i] = actor
+	// An agent_task is private ONLY when owned by this user AND no other human member is present.
+	groupArgs := make([]interface{}, 0, len(actorList)*2)
+	for _, actor := range actorList {
+		groupArgs = append(groupArgs, actor)
+	}
+	notInStart := len(groupArgs) + 1
+	for _, actor := range actorList {
+		groupArgs = append(groupArgs, actor)
 	}
 	groupQuery := fmt.Sprintf(
-		`SELECT DISTINCT g.id, g.name, g.owner_id, COALESCE(g.group_kind, 'standard'), g.created_at
+		`SELECT DISTINCT g.id, g.name, g.owner_id, COALESCE(g.group_kind, 'standard'), g.created_at,
+		        EXISTS (
+		            SELECT 1
+		            FROM group_members gm2
+		            JOIN users u2 ON u2.id = gm2.user_id
+		            WHERE gm2.group_id = g.id
+		              AND u2.account_type = 'human'
+		              AND gm2.user_id NOT IN (%s)
+		        ) AS has_other_human
 		 FROM group_members gm
 		 JOIN "groups" g ON g.id = gm.group_id
 		 WHERE gm.user_id IN (%s)
-		 ORDER BY g.created_at DESC`,
-		inPlaceholders(1, len(actorArgs)),
+		 ORDER BY g.created_at DESC, g.id DESC`,
+		inPlaceholders(notInStart, len(actorList)),
+		inPlaceholders(1, len(actorList)),
 	)
-	groupRows, err := a.db.QueryContext(ctx, groupQuery, actorArgs...)
+	groupRows, err := a.db.QueryContext(ctx, groupQuery, groupArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("load user groups: %w", err)
 	}
-	var agentTaskTitles []string
+
+	inYearPrivateTaskTopics := make(map[string]bool)
+	var inYearAgentTaskTitles []string
+	olderPrivateTaskTitles := make(map[string]string)
+	var olderPrivateTaskOrder []string
+
 	for groupRows.Next() {
 		var groupID, ownerID int64
 		var name, groupKind string
 		var createdAt time.Time
-		if err := groupRows.Scan(&groupID, &name, &ownerID, &groupKind, &createdAt); err != nil {
+		var hasOtherHuman bool
+		if err := groupRows.Scan(&groupID, &name, &ownerID, &groupKind, &createdAt, &hasOtherHuman); err != nil {
 			groupRows.Close()
 			return nil, fmt.Errorf("scan user group: %w", err)
 		}
 		topicID := "grp_" + strconv.FormatInt(groupID, 10)
-		if groupKind == "agent_task" {
+		trimmedName := strings.TrimSpace(name)
+		if groupKind == "agent_task" && actorSet[ownerID] && !hasOtherHuman {
 			addTopic(topicID, true)
 			if !createdAt.Before(start) && createdAt.Before(end) {
-				facts.PrivateTasksCount++
-			}
-			// Never include titles not owned by this user.
-			if actorSet[ownerID] && strings.TrimSpace(name) != "" && len(agentTaskTitles) < 12 {
-				agentTaskTitles = append(agentTaskTitles, strings.TrimSpace(name))
+				inYearPrivateTaskTopics[topicID] = true
+				if trimmedName != "" && len(inYearAgentTaskTitles) < 12 {
+					inYearAgentTaskTitles = append(inYearAgentTaskTitles, trimmedName)
+				}
+			} else if createdAt.Before(start) && trimmedName != "" {
+				olderPrivateTaskTitles[topicID] = trimmedName
+				olderPrivateTaskOrder = append(olderPrivateTaskOrder, topicID)
 			}
 		} else {
 			addTopic(topicID, false)
@@ -223,23 +301,27 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 	}
 	groupRows.Close()
 
-	// 4. Custom P2P conversation titles & owner projects (strictly user-owned).
+	// 4. Custom conversation titles (excluding shared multi-human topics) & in-year owner projects.
+	var customTitles []string
 	titleRows, err := a.db.QueryContext(
 		ctx,
-		`SELECT title FROM conversation_titles WHERE user_id = $1 AND updated_at >= $2 AND updated_at < $3 ORDER BY updated_at DESC LIMIT 8`,
+		`SELECT topic_id, title FROM conversation_titles WHERE user_id = $1 AND updated_at >= $2 AND updated_at < $3 ORDER BY updated_at DESC LIMIT 16`,
 		uid, start, end,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("load conversation titles: %w", err)
 	}
 	for titleRows.Next() {
-		var title string
-		if err := titleRows.Scan(&title); err != nil {
+		var topicID, title string
+		if err := titleRows.Scan(&topicID, &title); err != nil {
 			titleRows.Close()
 			return nil, fmt.Errorf("scan conversation title: %w", err)
 		}
-		if trimmed := strings.TrimSpace(title); trimmed != "" {
-			facts.PrivateTaskTitles = append(facts.PrivateTaskTitles, trimmed)
+		if sharedTopicSet[strings.TrimSpace(topicID)] {
+			continue
+		}
+		if trimmed := strings.TrimSpace(title); trimmed != "" && len(customTitles) < 8 {
+			customTitles = append(customTitles, trimmed)
 		}
 	}
 	if err := titleRows.Err(); err != nil {
@@ -247,37 +329,72 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 		return nil, fmt.Errorf("iterate conversation titles: %w", err)
 	}
 	titleRows.Close()
-	facts.PrivateTaskTitles = append(facts.PrivateTaskTitles, agentTaskTitles...)
 
-	projectRows, err := a.db.QueryContext(
+	if err := a.db.QueryRowContext(
 		ctx,
-		`SELECT name FROM projects WHERE owner_uid = $1 ORDER BY updated_at DESC, id DESC LIMIT 20`,
-		uid,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("load projects: %w", err)
+		`SELECT COUNT(*) FROM projects
+		 WHERE owner_uid = $1
+		   AND ((created_at >= $2 AND created_at < $3) OR (updated_at >= $2 AND updated_at < $3))`,
+		uid, start, end,
+	).Scan(&facts.ProjectsCount); err != nil {
+		return nil, fmt.Errorf("count projects: %w", err)
 	}
-	for projectRows.Next() {
-		var name string
-		if err := projectRows.Scan(&name); err != nil {
+	if facts.ProjectsCount > 0 {
+		projectRows, projErr := a.db.QueryContext(
+			ctx,
+			`SELECT name FROM projects
+			 WHERE owner_uid = $1
+			   AND ((created_at >= $2 AND created_at < $3) OR (updated_at >= $2 AND updated_at < $3))
+			 ORDER BY updated_at DESC, id DESC
+			 LIMIT 8`,
+			uid, start, end,
+		)
+		if projErr != nil {
+			return nil, fmt.Errorf("load projects: %w", projErr)
+		}
+		for projectRows.Next() {
+			var name string
+			if err := projectRows.Scan(&name); err != nil {
+				projectRows.Close()
+				return nil, fmt.Errorf("scan project: %w", err)
+			}
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				facts.ProjectNames = append(facts.ProjectNames, trimmed)
+			}
+		}
+		if err := projectRows.Err(); err != nil {
 			projectRows.Close()
-			return nil, fmt.Errorf("scan project: %w", err)
+			return nil, fmt.Errorf("iterate projects: %w", err)
 		}
-		facts.ProjectsCount++
-		if trimmed := strings.TrimSpace(name); trimmed != "" && len(facts.ProjectNames) < 8 {
-			facts.ProjectNames = append(facts.ProjectNames, trimmed)
-		}
-	}
-	if err := projectRows.Err(); err != nil {
 		projectRows.Close()
-		return nil, fmt.Errorf("iterate projects: %w", err)
 	}
-	projectRows.Close()
 
-	// 5. Durable authorized devices.
+	// 5. Active authorized devices (excluding revoked bindings and revoked cross-user shares).
+	seenDevices := make(map[string]bool)
 	for _, devQuery := range []string{
-		`SELECT DISTINCT device_id FROM conversation_device_selections WHERE actor_uid = $1 AND device_id <> ''`,
-		`SELECT DISTINCT device_id FROM group_device_share_bindings WHERE owner_uid = $1 AND device_id <> ''`,
+		`SELECT DISTINCT cds.device_id
+		 FROM conversation_device_selections cds
+		 WHERE cds.actor_uid = $1
+		   AND cds.device_id <> ''
+		   AND NOT EXISTS (
+		       SELECT 1
+		       FROM group_device_share_bindings b
+		       WHERE b.owner_uid = COALESCE(NULLIF((to_jsonb(cds)->>'owner_uid')::bigint, 0), cds.actor_uid)
+		         AND b.device_id = cds.device_id
+		         AND b.active = false
+		   )
+		   AND (
+		       COALESCE(NULLIF((to_jsonb(cds)->>'owner_uid')::bigint, 0), cds.actor_uid) = cds.actor_uid
+		       OR EXISTS (
+		           SELECT 1
+		           FROM group_device_shares s
+		           WHERE s.owner_uid = COALESCE(NULLIF((to_jsonb(cds)->>'owner_uid')::bigint, 0), cds.actor_uid)
+		             AND s.grantee_uid = cds.actor_uid
+		             AND s.device_id = cds.device_id
+		             AND s.status = 'active'
+		       )
+		   )`,
+		`SELECT DISTINCT device_id FROM group_device_share_bindings WHERE owner_uid = $1 AND active = true AND device_id <> ''`,
 	} {
 		devRows, devErr := a.db.QueryContext(ctx, devQuery, uid)
 		if devErr != nil {
@@ -289,7 +406,8 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 				devRows.Close()
 				return nil, fmt.Errorf("scan authorized device: %w", err)
 			}
-			if trimmed := strings.TrimSpace(deviceID); trimmed != "" {
+			if trimmed := strings.TrimSpace(deviceID); trimmed != "" && !seenDevices[trimmed] {
+				seenDevices[trimmed] = true
 				facts.AuthorizedDeviceID = append(facts.AuthorizedDeviceID, trimmed)
 			}
 		}
@@ -300,90 +418,210 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 		devRows.Close()
 	}
 
-	// 6. Indexed message scan strictly across user's topics within [start, end).
-	if len(allTopics) > 0 {
-		msgArgs := make([]interface{}, 0, len(allTopics)+3)
-		msgArgs = append(msgArgs, start, end, uid)
-		for _, t := range allTopics {
-			msgArgs = append(msgArgs, t)
-		}
-		msgQuery := fmt.Sprintf(
-			`SELECT m.id, m.topic_id, m.from_uid, (u.account_type = 'bot') AS is_bot,
-			        COALESCE(NULLIF(u.display_name, ''), u.username), COALESCE(u.avatar_url, ''),
-			        COALESCE(bc.role, 'general'), COALESCE(bc.owner_id, 0) = $3,
-			        COALESCE(m.reply_to, 0), m.msg_type, m.content_blocks, m.metadata, m.created_at
-			 FROM messages m
-			 JOIN users u ON u.id = m.from_uid
-			 LEFT JOIN bot_config bc ON bc.user_id = u.id
-			 WHERE m.topic_id IN (%s) AND m.created_at >= $1 AND m.created_at < $2
-			 ORDER BY m.created_at ASC, m.id ASC
-			 LIMIT %d`,
-			inPlaceholders(4, len(allTopics)),
-			maxYearReviewMessages,
-		)
-		msgRows, msgErr := a.db.QueryContext(ctx, msgQuery, msgArgs...)
-		if msgErr != nil {
-			return nil, fmt.Errorf("load year review messages: %w", msgErr)
-		}
-		for msgRows.Next() {
-			var m store.YearReviewMessageFact
-			var senderName, avatarURL, botRole string
-			var isOwned bool
-			if err := msgRows.Scan(
-				&m.ID, &m.TopicID, &m.FromUID, &m.IsBotSender,
-				&senderName, &avatarURL, &botRole, &isOwned,
-				&m.ReplyTo, &m.MsgType, &m.ContentBlocks, &m.Metadata, &m.CreatedAt,
-			); err != nil {
-				msgRows.Close()
-				return nil, fmt.Errorf("scan year review message: %w", err)
-			}
-			m.IsPrivateTask = privateTopicSet[m.TopicID]
-			if m.IsBotSender {
-				if _, exists := facts.PartnerBots[m.FromUID]; !exists {
-					facts.PartnerBots[m.FromUID] = store.YearReviewPartnerBot{
-						UID:         m.FromUID,
-						DisplayName: senderName,
-						AvatarURL:   avatarURL,
-						Role:        botRole,
-						IsOwned:     isOwned,
-					}
-				}
-			}
-			facts.Messages = append(facts.Messages, m)
-		}
-		if err := msgRows.Err(); err != nil {
-			msgRows.Close()
-			return nil, fmt.Errorf("iterate year review messages: %w", err)
-		}
-		msgRows.Close()
+	// 6. Indexed, actor-attributed message scan paged across the full [start, end) year.
+	activePrivateTopics := make(map[string]bool)
+	loadAttributedMessages := func(topics []string, isPrivateBatch bool) error {
+		for offset := 0; offset < len(topics); offset += yearReviewTopicBatchSize {
+			batch := topics[offset:min(len(topics), offset+yearReviewTopicBatchSize)]
+			hasCursor := false
+			var cursorAt time.Time
+			var cursorID int64
 
-		// 7a. Office revisions in user's topics (authored by user or inside user's private task topics).
-		revArgs := make([]interface{}, 0, 2+len(allTopics)+len(actorList)+len(privateTopics))
+			for {
+				args := make([]interface{}, 0, 5+len(batch)+len(actorList)*2)
+				args = append(args, start, end, uid)
+				nextIdx := 4
+
+				topicClause := inPlaceholders(nextIdx, len(batch))
+				for _, t := range batch {
+					args = append(args, t)
+				}
+				nextIdx += len(batch)
+
+				actorClause := inPlaceholders(nextIdx, len(actorList))
+				for _, actor := range actorList {
+					args = append(args, actor)
+				}
+				nextIdx += len(actorList)
+
+				var attrPredicate string
+				if isPrivateBatch {
+					attrPredicate = fmt.Sprintf("(m.from_uid IN (%s) OR u.account_type = 'bot')", actorClause)
+				} else {
+					parentActorClause := inPlaceholders(nextIdx, len(actorList))
+					for _, actor := range actorList {
+						args = append(args, actor)
+					}
+					nextIdx += len(actorList)
+					attrPredicate = fmt.Sprintf(
+						`(m.from_uid IN (%s) OR (u.account_type = 'bot' AND m.reply_to > 0 AND EXISTS (
+							SELECT 1 FROM messages parent
+							WHERE parent.id = m.reply_to
+							  AND parent.topic_id = m.topic_id
+							  AND parent.from_uid IN (%s)
+						)))`,
+						actorClause, parentActorClause,
+					)
+				}
+
+				cursorPredicate := ""
+				if hasCursor {
+					cursorPredicate = fmt.Sprintf(" AND (m.created_at > $%d OR (m.created_at = $%d AND m.id > $%d))", nextIdx, nextIdx, nextIdx+1)
+					args = append(args, cursorAt, cursorID)
+				}
+
+				msgQuery := fmt.Sprintf(
+					`SELECT m.id, m.topic_id, m.from_uid, (u.account_type = 'bot') AS is_bot,
+					        COALESCE(NULLIF(u.display_name, ''), u.username), COALESCE(u.avatar_url, ''),
+					        COALESCE(bc.role, 'general'), COALESCE(bc.owner_id, 0) = $3,
+					        COALESCE(m.reply_to, 0), LEFT(LTRIM(COALESCE(m.content, '')), 32),
+					        m.msg_type, m.content_blocks, m.metadata, m.created_at
+					 FROM messages m
+					 JOIN users u ON u.id = m.from_uid
+					 LEFT JOIN bot_config bc ON bc.user_id = u.id
+					 WHERE m.topic_id IN (%s)
+					   AND m.created_at >= $1 AND m.created_at < $2
+					   AND %s%s
+					 ORDER BY m.created_at ASC, m.id ASC
+					 LIMIT %d`,
+					topicClause,
+					attrPredicate,
+					cursorPredicate,
+					yearReviewMsgPageSize,
+				)
+
+				msgRows, msgErr := a.db.QueryContext(ctx, msgQuery, args...)
+				if msgErr != nil {
+					return fmt.Errorf("load year review messages: %w", msgErr)
+				}
+
+				pageCount := 0
+				for msgRows.Next() {
+					var m store.YearReviewMessageFact
+					var senderName, avatarURL, botRole string
+					var isOwned bool
+					var rawBlocks []byte
+					if err := msgRows.Scan(
+						&m.ID, &m.TopicID, &m.FromUID, &m.IsBotSender,
+						&senderName, &avatarURL, &botRole, &isOwned,
+						&m.ReplyTo, &m.Content, &m.MsgType, &rawBlocks, &m.Metadata, &m.CreatedAt,
+					); err != nil {
+						msgRows.Close()
+						return fmt.Errorf("scan year review message: %w", err)
+					}
+					m.ContentBlocks = compactYearReviewBlocks(rawBlocks)
+					m.IsPrivateTask = isPrivateBatch
+					if isPrivateBatch {
+						activePrivateTopics[m.TopicID] = true
+					}
+					if m.IsBotSender {
+						if _, exists := facts.PartnerBots[m.FromUID]; !exists {
+							facts.PartnerBots[m.FromUID] = store.YearReviewPartnerBot{
+								UID:         m.FromUID,
+								DisplayName: senderName,
+								AvatarURL:   avatarURL,
+								Role:        botRole,
+								IsOwned:     isOwned,
+							}
+						}
+					}
+					facts.Messages = append(facts.Messages, m)
+					cursorAt = m.CreatedAt
+					cursorID = m.ID
+					pageCount++
+				}
+				if err := msgRows.Err(); err != nil {
+					msgRows.Close()
+					return fmt.Errorf("iterate year review messages: %w", err)
+				}
+				msgRows.Close()
+
+				if pageCount < yearReviewMsgPageSize {
+					break
+				}
+				hasCursor = true
+			}
+		}
+		return nil
+	}
+
+	if err := loadAttributedMessages(privateTopics, true); err != nil {
+		return nil, err
+	}
+	if err := loadAttributedMessages(sharedTopics, false); err != nil {
+		return nil, err
+	}
+	if len(privateTopics) > 0 && len(sharedTopics) > 0 && len(facts.Messages) > 1 {
+		sort.Slice(facts.Messages, func(i, j int) bool {
+			if facts.Messages[i].CreatedAt.Equal(facts.Messages[j].CreatedAt) {
+				return facts.Messages[i].ID < facts.Messages[j].ID
+			}
+			return facts.Messages[i].CreatedAt.Before(facts.Messages[j].CreatedAt)
+		})
+	}
+
+	// Finalize in-year private tasks count & titles (created in year OR active in year).
+	for topicID := range activePrivateTopics {
+		if strings.HasPrefix(topicID, "grp_") {
+			inYearPrivateTaskTopics[topicID] = true
+		}
+	}
+	facts.PrivateTasksCount = len(inYearPrivateTaskTopics)
+	facts.PrivateTaskTitles = append(facts.PrivateTaskTitles, customTitles...)
+	facts.PrivateTaskTitles = append(facts.PrivateTaskTitles, inYearAgentTaskTitles...)
+	for _, topicID := range olderPrivateTaskOrder {
+		if len(inYearAgentTaskTitles) >= 12 {
+			break
+		}
+		if activePrivateTopics[topicID] {
+			facts.PrivateTaskTitles = append(facts.PrivateTaskTitles, olderPrivateTaskTitles[topicID])
+			inYearAgentTaskTitles = append(inYearAgentTaskTitles, olderPrivateTaskTitles[topicID])
+		}
+	}
+
+	// 7a. Office latest attachment bindings in [start, end):
+	// all bindings in single-human privateTopics + only user-authored bindings in sharedTopics.
+	for offset := 0; offset < len(privateTopics); offset += yearReviewTopicBatchSize {
+		batch := privateTopics[offset:min(len(privateTopics), offset+yearReviewTopicBatchSize)]
+		revArgs := make([]interface{}, 0, 2+len(batch))
 		revArgs = append(revArgs, start, end)
-		topicStart := 3
-		for _, t := range allTopics {
+		for _, t := range batch {
 			revArgs = append(revArgs, t)
 		}
-		actorStart := topicStart + len(allTopics)
+		revQuery := fmt.Sprintf(
+			`SELECT COUNT(*) FROM file_version_bindings WHERE topic_id IN (%s) AND updated_at >= $1 AND updated_at < $2`,
+			inPlaceholders(3, len(batch)),
+		)
+		var batchCount int
+		if err := a.db.QueryRowContext(ctx, revQuery, revArgs...).Scan(&batchCount); err != nil {
+			return nil, fmt.Errorf("count private office bindings: %w", err)
+		}
+		facts.OfficeRevisions += batchCount
+	}
+	for offset := 0; offset < len(sharedTopics); offset += yearReviewTopicBatchSize {
+		batch := sharedTopics[offset:min(len(sharedTopics), offset+yearReviewTopicBatchSize)]
+		revArgs := make([]interface{}, 0, 2+len(batch)+len(actorList))
+		revArgs = append(revArgs, start, end)
+		for _, t := range batch {
+			revArgs = append(revArgs, t)
+		}
+		actorStart := 3 + len(batch)
 		for _, actor := range actorList {
 			revArgs = append(revArgs, actor)
 		}
-		revFilter := fmt.Sprintf("updated_by_uid IN (%s)", inPlaceholders(actorStart, len(actorList)))
-		if len(privateTopics) > 0 {
-			privStart := actorStart + len(actorList)
-			for _, pt := range privateTopics {
-				revArgs = append(revArgs, pt)
-			}
-			revFilter = fmt.Sprintf("(%s OR topic_id IN (%s))", revFilter, inPlaceholders(privStart, len(privateTopics)))
-		}
 		revQuery := fmt.Sprintf(
-			`SELECT COUNT(*) FROM file_version_bindings WHERE topic_id IN (%s) AND updated_at >= $1 AND updated_at < $2 AND %s`,
-			inPlaceholders(topicStart, len(allTopics)),
-			revFilter,
+			`SELECT COUNT(*) FROM file_version_bindings
+			 WHERE topic_id IN (%s)
+			   AND updated_at >= $1 AND updated_at < $2
+			   AND updated_by_uid IN (%s)`,
+			inPlaceholders(3, len(batch)),
+			inPlaceholders(actorStart, len(actorList)),
 		)
-		if err := a.db.QueryRowContext(ctx, revQuery, revArgs...).Scan(&facts.OfficeRevisions); err != nil {
-			return nil, fmt.Errorf("count office revisions: %w", err)
+		var batchCount int
+		if err := a.db.QueryRowContext(ctx, revQuery, revArgs...).Scan(&batchCount); err != nil {
+			return nil, fmt.Errorf("count shared office bindings: %w", err)
 		}
+		facts.OfficeRevisions += batchCount
 	}
 
 	// 7b. Artifact tags on owned bots.
@@ -402,49 +640,88 @@ func (a *Adapter) LoadYearReviewFacts(ctx context.Context, uid int64, start, end
 		}
 	}
 
-	// 7c. Wiki memories scoped to owned bots or user's private task topics.
-	if len(ownedBotUIDs) > 0 || len(privateTopics) > 0 {
-		wikiArgs := make([]interface{}, 0, 2+len(ownedBotUIDs)+len(privateTopics))
-		wikiArgs = append(wikiArgs, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
-		var clauses []string
-		nextIdx := 3
-		if len(ownedBotUIDs) > 0 {
-			for _, botUID := range ownedBotUIDs {
-				wikiArgs = append(wikiArgs, botUID)
-			}
-			clauses = append(clauses, fmt.Sprintf("bot_uid IN (%s)", inPlaceholders(nextIdx, len(ownedBotUIDs))))
-			nextIdx += len(ownedBotUIDs)
+	// 7c. Wiki memories strictly scoped to owner-only bot memories (topic_id = '')
+	// or single-human private topics (never multi-human tasks or shared groups),
+	// with exact 27-char microsecond boundary strings and uncapped COUNT(*).
+	wikiStart := start.UTC().Format(yearReviewWikiTimeLayout)
+	wikiEnd := end.UTC().Format(yearReviewWikiTimeLayout)
+	var wikiCandidates []yearReviewWikiTitleRow
+
+	collectWiki := func(whereClause string, extraArgs []interface{}) error {
+		args := make([]interface{}, 0, 2+len(extraArgs))
+		args = append(args, wikiStart, wikiEnd)
+		args = append(args, extraArgs...)
+
+		var c int
+		countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM wiki_catalog WHERE %s AND created_at >= $1 AND created_at < $2`, whereClause)
+		if err := a.db.QueryRowContext(ctx, countQuery, args...).Scan(&c); err != nil {
+			return fmt.Errorf("count wiki catalog: %w", err)
 		}
-		if len(privateTopics) > 0 {
-			for _, pt := range privateTopics {
-				wikiArgs = append(wikiArgs, pt)
-			}
-			clauses = append(clauses, fmt.Sprintf("topic_id IN (%s)", inPlaceholders(nextIdx, len(privateTopics))))
+		facts.WikiCount += c
+		if c == 0 {
+			return nil
 		}
-		wikiQuery := fmt.Sprintf(
-			`SELECT title FROM wiki_catalog WHERE (%s) AND created_at >= $1 AND created_at < $2 ORDER BY created_at DESC, id DESC LIMIT 50`,
-			strings.Join(clauses, " OR "),
+		titleQuery := fmt.Sprintf(
+			`SELECT title, created_at, id FROM wiki_catalog WHERE %s AND created_at >= $1 AND created_at < $2 ORDER BY created_at DESC, id DESC LIMIT 6`,
+			whereClause,
 		)
-		wikiRows, wikiErr := a.db.QueryContext(ctx, wikiQuery, wikiArgs...)
-		if wikiErr != nil {
-			return nil, fmt.Errorf("load wiki catalog: %w", wikiErr)
+		rows, err := a.db.QueryContext(ctx, titleQuery, args...)
+		if err != nil {
+			return fmt.Errorf("load wiki catalog titles: %w", err)
 		}
-		for wikiRows.Next() {
-			var title string
-			if err := wikiRows.Scan(&title); err != nil {
-				wikiRows.Close()
-				return nil, fmt.Errorf("scan wiki title: %w", err)
+		for rows.Next() {
+			var row yearReviewWikiTitleRow
+			if err := rows.Scan(&row.title, &row.createdAt, &row.id); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan wiki title: %w", err)
 			}
-			facts.WikiCount++
-			if trimmed := strings.TrimSpace(title); trimmed != "" && len(facts.WikiTitles) < 6 {
-				facts.WikiTitles = append(facts.WikiTitles, trimmed)
+			if trimmed := strings.TrimSpace(row.title); trimmed != "" {
+				row.title = trimmed
+				wikiCandidates = append(wikiCandidates, row)
 			}
 		}
-		if err := wikiRows.Err(); err != nil {
-			wikiRows.Close()
-			return nil, fmt.Errorf("iterate wiki catalog: %w", err)
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("iterate wiki catalog titles: %w", err)
 		}
-		wikiRows.Close()
+		rows.Close()
+		return nil
+	}
+
+	if len(ownedBotUIDs) > 0 {
+		botArgs := make([]interface{}, len(ownedBotUIDs))
+		for i, id := range ownedBotUIDs {
+			botArgs[i] = id
+		}
+		clause := fmt.Sprintf("(bot_uid IN (%s) AND topic_id = '')", inPlaceholders(3, len(ownedBotUIDs)))
+		if err := collectWiki(clause, botArgs); err != nil {
+			return nil, err
+		}
+	}
+	for offset := 0; offset < len(privateTopics); offset += yearReviewTopicBatchSize {
+		batch := privateTopics[offset:min(len(privateTopics), offset+yearReviewTopicBatchSize)]
+		tArgs := make([]interface{}, len(batch))
+		for i, t := range batch {
+			tArgs[i] = t
+		}
+		clause := fmt.Sprintf("topic_id IN (%s)", inPlaceholders(3, len(batch)))
+		if err := collectWiki(clause, tArgs); err != nil {
+			return nil, err
+		}
+	}
+	if len(wikiCandidates) > 0 {
+		sort.Slice(wikiCandidates, func(i, j int) bool {
+			if wikiCandidates[i].createdAt == wikiCandidates[j].createdAt {
+				return wikiCandidates[i].id > wikiCandidates[j].id
+			}
+			return wikiCandidates[i].createdAt > wikiCandidates[j].createdAt
+		})
+		for _, cand := range wikiCandidates {
+			if len(facts.WikiTitles) >= 6 {
+				break
+			}
+			facts.WikiTitles = append(facts.WikiTitles, cand.title)
+		}
 	}
 
 	// 7d. Skill evolutions & SkillHub publications.
