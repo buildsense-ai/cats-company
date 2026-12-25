@@ -79,6 +79,38 @@ class PosterTest(unittest.TestCase):
         self.call('withdraw',dict(rev=3))
         self.assertIsNone(self.call('gallery',uid='')['issue'])
 
+    def test_likes_are_public_by_name_only_and_reversible(self):
+        value=dict(seq=11,enabled=True)
+        with self.assertRaises(Problem):
+            self.call('like',value,uid='')
+        for _ in range(2):
+            stats=self.call('like',value,uid='member')
+            self.assertEqual((stats['likes'],stats['liked']),(1,True))
+        self.assertTrue(self.call('gallery',uid='member')['items'][0]['liked'])
+        self.assertFalse(self.call('gallery',uid='other')['items'][0]['liked'])
+        self.assertEqual(self.call('gallery',uid='')['items'][0]['likes'],1)
+        view=self.call('admirers',dict(seq=11),uid='')
+        self.assertEqual(view,dict(likes=1,liked=False,names=['test'],next=None))
+        self.assertFalse(self.call('like',dict(seq=11,enabled=False),uid='member')['liked'])
+        self.assertEqual(self.call('admirers',dict(seq=11))['names'],[])
+        self.db.execute("UPDATE submissions SET state='removed' WHERE seq=11")
+        self.db.commit()
+        for op in ['admirers','like','open']:
+            with self.assertRaises(Problem):
+                self.call(op,value)
+
+    def test_reference_uses_verified_urls_only(self):
+        self.db.execute("UPDATE submissions SET url='https://example.org/one',title='One' WHERE seq=11")
+        self.db.commit()
+        ref=dict(seq=11,reference=True,repository='https://untrusted.invalid')
+        self.assertEqual(self.call('open',ref),dict(title='One',url='https://example.org/one'))
+        self.db.execute("UPDATE submissions SET id='art_real',commit_id=? WHERE seq=11",('d'*40,))
+        self.db.commit()
+        with patch.object(server,'registry',SimpleNamespace(base='https://example.org'),create=True):
+            self.assertEqual(self.call('open',ref)['repository'],'https://example.org/git/art_real.git')
+            self.assertEqual(self.call('open',ref)['revision'],'d'*40)
+            self.assertEqual(self.call('open',dict(seq=11)),dict(url='https://example.org/one'))
+
     def test_invalid_design_is_not_saved(self):
         with self.assertRaises(Problem):
             self.call('publish',self.issue,uid='artist')

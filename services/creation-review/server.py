@@ -16,10 +16,10 @@ import programme
 import curation
 import sqlite3
 import zipfile
-from artifacts import Registry,Problem,check,read
+from artifacts import Registry,Problem,check,read,is_id
 from vault import Vault
 
-PUBLIC_READ = ('gallery', 'open', 'cover')
+PUBLIC_READ = ('gallery', 'open', 'cover', 'admirers')
 # Per process, not per visitor. Only the finite, pinned opening programme
 # shares successful checks between page listings. Opening always verifies live.
 checks = ThreadPoolExecutor(max_workers=5)
@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS submissions(
  title TEXT, category TEXT, brief TEXT, instructions TEXT, digest TEXT, code BLOB,
  state TEXT NOT NULL DEFAULT 'pending', note TEXT DEFAULT '', submitted TEXT DEFAULT CURRENT_TIMESTAMP,
  reviewer TEXT, decided TEXT);
+CREATE TABLE IF NOT EXISTS work_likes(
+ n INTEGER PRIMARY KEY AUTOINCREMENT, seq INTEGER NOT NULL REFERENCES submissions(seq),
+ uid TEXT NOT NULL, display_name TEXT NOT NULL, UNIQUE(seq,uid));
+CREATE INDEX IF NOT EXISTS work_likes_recent ON work_likes(seq,n DESC);
 CREATE TABLE IF NOT EXISTS submission_covers(
  seq INTEGER PRIMARY KEY REFERENCES submissions(seq), jpeg BLOB NOT NULL, thumb BLOB NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON submissions(id) WHERE state='pending';
@@ -73,6 +77,14 @@ def account(token):
     uid=str(user.get('uid',''))
     check(re.fullmatch('[1-9][0-9]*',uid),'账号未验证',401)
     return uid,user.get('display_name') or '创作者 ' + uid,token
+
+def reactions(db,seq,uid,cursor=None):
+    check(cursor is None or type(cursor)==int and 0<cursor<2**63)
+    total,mine=db.execute('SELECT COUNT(*), MAX(uid=?) FROM work_likes WHERE seq=?',(uid,seq)).fetchone()
+    records=db.execute('SELECT n,display_name FROM work_likes WHERE seq=? AND n<? ORDER BY n DESC LIMIT 25',
+                       (seq,cursor or 2**63-1)).fetchall()
+    return dict(likes=total,liked=bool(mine),names=[r[1] for r in records[:24]],
+                next=records[23][0] if len(records)>24 else None)
 
 def dispatch(db,who,body,op,catalogue=None):
     source = catalogue if catalogue is not None else registry
@@ -133,6 +145,10 @@ def dispatch(db,who,body,op,catalogue=None):
         items=list(filter(None,checks.map(visible,catalog)))
         approved={r['seq'] for r in rows("SELECT seq FROM submissions WHERE state='approved'")}
         items=[r for r in items if r['seq'] in approved]
+        stats={seq:(total,bool(mine)) for seq,total,mine in db.execute(
+            "SELECT seq,COUNT(*),MAX(uid=?) FROM work_likes GROUP BY seq",(uid,))}
+        for item in items:
+            item['likes'],item['liked']=stats.get(item['seq'],(0,False))
         covers.attach(db,items)
         issue=curation.board(db)['live']
         if issue and not set(issue['order']).issubset(r['seq'] for r in items): issue=None
@@ -151,6 +167,29 @@ def dispatch(db,who,body,op,catalogue=None):
         for item in items:
             item.update(slug=curation.slug(item),candidate=item['seq'] in picked,log=logs.get(item['seq'],[]))
         return dict(items=items,uid=uid,board=curation.editor_view(db,curation.board(db)))
+    if op in ('like','admirers'):
+        r=row(body.get('seq'))
+        seq=r['seq']
+        check(r['state']=='approved','该作品已下架',404)
+        if op=='like':
+            enabled=body.get('enabled')
+            check(type(enabled) is bool)
+            if enabled:
+                verify_listing(source,r)
+            db.execute('BEGIN IMMEDIATE')
+            check(row(seq)['state']=='approved','该作品已下架',404)
+            if enabled:
+                name=author.strip()[:64] if isinstance(author,str) else ''
+                if not name or name=='创作者 '+uid:
+                    name='小巴用户'
+                db.execute('INSERT OR IGNORE INTO work_likes(seq,uid,display_name) VALUES(?,?,?)',(seq,uid,name))
+            else:
+                db.execute('DELETE FROM work_likes WHERE seq=? AND uid=?',(seq,uid))
+            return reactions(db,seq,uid)
+        verify_listing(source,r)
+        db.execute('BEGIN')
+        check(row(seq)['state']=='approved','该作品已下架',404)
+        return reactions(db,seq,uid,body.get('cursor'))
     check(op in ('open','approve','return','remove','source','candidate'))
     if op!='open': check(admin,'仅限审核员',403)
     r=row(body.get('seq'))
@@ -162,7 +201,14 @@ def dispatch(db,who,body,op,catalogue=None):
             current=curation.board(db)['live']
             check(current and r['seq'] in current['order'] and current['order']==body['show'],
                   '展览已更新，请重新进入展厅',409)
-        return dict(url=r['url'])
+        result=dict(url=r['url'])
+        if body.get('reference') is True:
+            result['title']=r['title']
+            # Only the registry's public Git remote; never the reviewer-only ZIP.
+            if is_id(r['id']) and registry and re.fullmatch(r'https://[a-zA-Z0-9.-]+(:[0-9]+)?',registry.base):
+                result['repository']=registry.base+'/git/'+r['id']+'.git'
+                result['revision']=r['commit_id']
+        return result
     if op=='candidate':
         enabled=body.get('enabled')
         check(type(enabled)==bool)

@@ -69,6 +69,8 @@ export async function checkTideMotion({page, errors, btn, site}) {
   await page.keyboard.press('Escape');
   await first('.q-model-panel').waitFor({state:'detached'});
   await btn('造物库').click();
+  await btn('常设展').waitFor();
+  assert.equal(await page.getByRole('button',{name:'展厅',exact:true}).count(), 0);
   await checkAnimation(btn('全部造物'), 'q-page-turn');
   await checkAnimation(btn('学习'), 'q-page-turn');
   assert.equal(await page.locator('.qc-piece').count(), 1);
@@ -76,8 +78,18 @@ export async function checkTideMotion({page, errors, btn, site}) {
   assert.equal(await btn('收藏 课堂日历').getAttribute('aria-pressed'), 'true');
   await btn('课堂日历').click();
   const detail = page.getByRole('dialog', {name:'课堂日历'});
+  const like = detail.getByRole('button', {name:'喜欢', exact:true});
+  await like.click();
+  await detail.locator('.qp-names').getByText('夏小雨').waitFor();
+  await detail.getByRole('button', {name:'已喜欢', exact:true}).click();
+  await like.waitFor();
+  assert.equal(await detail.locator('.qp-names').count(), 0);
   await detail.getByRole('button', {name:'关闭'}).click();
   await detail.waitFor({state:'detached'});
+  assert.equal(await btn('收藏 课堂日历').getAttribute('aria-pressed'), 'true');
+  await btn('我也要做').click();
+  await page.waitForFunction(() => [...document.querySelectorAll('textarea')].some(
+    field => field.value.includes('/demo-artifacts/lesson.html') && field.value.endsWith('我的想法是：')));
   await btn('个人仓库').click();
   await checkAnimation(btn('图片'), 'q-page-turn');
   await checkAnimation(btn('文件'), 'q-page-turn');

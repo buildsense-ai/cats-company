@@ -1,3 +1,4 @@
+import { referenceDraft, takeSelection } from '../utils/creation-reference';
 import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
 import { journalKey, useJournal } from '../utils/tide-journal';
 import { Sparkles as TitleSparkle } from 'lucide-react';
@@ -2017,6 +2018,17 @@ function TinodeWebApp({ location }) {
       transition.release();
     }
   }, [feedback, setActiveTopic, setActiveView, syncTaskContextDraft, viewerUid]);
+
+  useEffect(() => {
+    const seq = takeSelection(viewerUid);
+    if (!seq) return;
+    const revision = getAuthRevision();
+    referenceDraft(seq).then(idea => {
+      if (revision === getAuthRevision()) handleNewTask({idea});
+    }).catch(error => {
+      if (revision === getAuthRevision()) feedback.notify({message:error.message});
+    });
+  }, [viewerUid, handleNewTask, feedback]);
 
   const handleStartAgentTask = useCallback((agent, options = {}) => {
     if (!agent?.uid && !agent?.id) return;

@@ -64,6 +64,11 @@ export function installFixture({site, tasks, delay, theme}) {
   const report = '/demo-artifacts/teaching-report.html';
   const model = {kind:'catalog', model_id:'demo'};
   let workbench;
+  const likedWorks = new Set();
+  function workStats(seq) {
+    const liked = likedWorks.has(seq);
+    return {liked, likes:liked ? 1 : 0};
+  }
 
   const nativeFetch = window.fetch.bind(window);
   window.auditCalls = [];
@@ -157,11 +162,23 @@ export function installFixture({site, tasks, delay, theme}) {
         return Response.json({app:workbench});
       case '/api/v1/artifact-v2/apps':
         return Response.json({ apps:[], app_domain:'app.catsco.fun' });
+      case '/qingjian-review/api/like':
+      case '/qingjian-review/api/admirers': {
+        const {seq, enabled} = JSON.parse(options.body);
+        if (p.endsWith('/like')) {
+          if (enabled) likedWorks.add(seq);
+          else likedWorks.delete(seq);
+        }
+        const stats = workStats(seq);
+        return Response.json({...stats, names:stats.liked ? [user.display_name] : [], next:null});
+      }
+      case '/qingjian-review/api/open':
+        return Response.json({url:site + '/demo-artifacts/lesson.html'});
       case '/qingjian-review/api/gallery':
         return Response.json({ uid:String(user.uid), admin:false, items:[
-          {seq:1, id:'app:lesson', slug:'lesson', title:'课堂日历', category:'学习',
+          {seq:1, ...workStats(1), id:'app:lesson', slug:'lesson', title:'课堂日历', category:'学习',
             author:user.display_name, version:1, brief:'课程安排', instructions:'选择一天查看课程'},
-          {seq:2, id:'app:note', slug:'note', title:'随手记', category:'生活',
+          {seq:2, ...workStats(2), id:'app:note', slug:'note', title:'随手记', category:'生活',
             author:user.display_name, version:1, brief:'记下灵感', instructions:'新建笔记'},
         ] });
       case '/api/artifacts/apps':
