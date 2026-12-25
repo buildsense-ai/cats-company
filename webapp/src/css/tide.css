@@ -1504,7 +1504,7 @@ html[data-theme="tide"] .q-greeting-line {display:inline-block}
     animation:q-rise .22s ease-out backwards;
   }
   html[data-theme="tide"] :is(.q-records,.q-dateline>div,.q-month,.cc-personal-library,.cc-skillhub-surface[role=tabpanel],
-    .tl[data-gallery] .tc-plates,.tide-studio .tp-page,[data-tide-pane] .oc-profile-editor-scroll) {
+    .tl[data-gallery] .tc-plates,.tl[data-gallery] .qc-pieces,.tide-studio .tp-page,[data-tide-pane] .oc-profile-editor-scroll) {
     animation:q-page-turn .28s cubic-bezier(.21,.72,.29,1) backwards;
   }
   html[data-theme="tide"] :is(.tide-pref-nav,.q-accounts,.cc-personal-categories,.tide-folders,

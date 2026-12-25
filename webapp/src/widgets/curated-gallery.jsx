@@ -84,7 +84,7 @@ export default function CuratedGallery({ uid, hall, query, works, open, enter, o
   }
   const saved = Array.isArray(data.saved) ? data.saved : [];
   function pieces(rows) {
-    return <div className="qc-pieces">{rows.map(work => {
+    return <div className="qc-pieces" key={hall ? 'hall' : selected}>{rows.map(work => {
       const active = saved.includes(work.id);
       return <Piece key={work.seq} work={work} open={open} saved={active}
         toggle={() => update({saved: active ? saved.filter(id => id !== work.id) : [...saved, work.id]})}/>;

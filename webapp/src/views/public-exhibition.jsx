@@ -3,7 +3,6 @@ import { applyDocumentTheme, THEME_STORAGE_KEY } from '../utils/theme-access';
 import { readStorageValue } from '../utils/storage-access';
 import { useTideScene } from '../utils/tide-scene';
 import TideExhibition from '../widgets/tide-exhibition';
-import '../css/catsco-ui-system.css';
 import '../css/tide.css';
 
 export default function PublicExhibition() {
