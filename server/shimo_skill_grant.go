@@ -33,7 +33,12 @@ func (h *Hub) buildShimoSkillConnectorMetadata(actorUID, recipientUID int64, top
 	if h.db == nil {
 		return logShimoGrantSkip(actorUID, recipientUID, topicID, msgID, "db_nil", "")
 	}
-	if actorUID <= 0 || recipientUID <= 0 {
+	// Group fanout builds a shared template with recipientUID 0 before cloning
+	// per-member deliveries; it is not a real recipient and must stay quiet.
+	if recipientUID == 0 {
+		return nil
+	}
+	if actorUID <= 0 || recipientUID < 0 {
 		return logShimoGrantSkip(actorUID, recipientUID, topicID, msgID, "invalid_identity", "")
 	}
 	if actorUID == recipientUID {
