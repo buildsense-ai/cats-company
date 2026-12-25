@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {ArrowLeft,Bookmark,Check,ChevronLeft,ChevronRight,Download,FileText,Maximize,Minimize,
   Monitor,Smartphone,RotateCw,Undo2,X,ChevronDown,PenLine,History,Archive} from 'lucide-react';
+import {WorkCover} from '../submission-cover';
 import {dateOf,states,art} from './art';
 import {reviewRequest as request} from '../../utils/creation-review';
 
@@ -41,7 +42,7 @@ export function Preview({item}){
   }
   return <section className="ib-stage" ref={panel} data-wide={wide} data-phone={phone} aria-label="作品预览">
     {!srcDoc?<div className="ed-start">
-      {art(item)&&<img src={art(item).cover} alt=""/>}
+      <WorkCover item={item} fallback={art(item)?.cover}/>
       <div><small>送审快照　/　V{item.version}</small>
         {['static','public-html'].includes(item.mode)?<button className="ib-primary" disabled={busy} onClick={load}>{busy?'正在读取…':'预览送审版本'}</button>:
         <a href={item.url} target="_blank" rel="noreferrer">访问线上作品 ↗</a>}
@@ -103,7 +104,7 @@ function Log({entries}){
     {entries.flatMap(r=>[
       ...(r.log.length?r.log:r.decided?[{action:r.state,actor:r.reviewer,at:r.decided,note:r.note}]:[]).map((l,i)=>
         <li key={r.seq+'d'+i}><strong>V{r.version} · {actions[l.action]||states[l.action]}</strong>
-        <small>审核员 {l.actor}{l.actor===r.owner?' · 本人审核':''}　{dateOf(l.at)}</small>{l.note&&<p>{l.note}</p>}</li>),
+        <small>{l.actor==='editorial'?'晴间选送':'审核员 ' + l.actor}{l.actor===r.owner?' · 本人审核':''}　{dateOf(l.at)}</small>{l.note&&<p>{l.note}</p>}</li>),
       <li key={r.seq+'s'}><strong>投稿 · V{r.version}</strong><small>{r.author}　{dateOf(r.submitted)}</small></li>
     ])}
   </ol>;

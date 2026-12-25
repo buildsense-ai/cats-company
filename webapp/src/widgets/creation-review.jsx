@@ -5,6 +5,7 @@ import { getAuthRevision } from '../auth-session';
 import { reviewRequest as request } from '../utils/creation-review';
 import '../css/creation-review.css';
 import ReviewDesk from './review-desk';
+import { CoverInput, WorkCover } from './submission-cover';
 import {art} from './editors/art';
 export { ReviewDesk };
 
@@ -54,6 +55,7 @@ function SubmissionFields({ work, draft, update, error, note }) {
     <PublicLink url={work.url}/>
     <small>{snapshotLabel(work)}　·　{work.release.slice(0, 10)}</small>
     {note && <p>上次反馈　{note}</p>}
+    <CoverInput title={work.title} value={draft.cover} update={update}/>
     <div className="qp-fields">
       <label>造物名称<input required maxLength={48} {...field('title')}/></label>
       <label>分类<select {...field('category')}>{categories.map(c => <option key={c}>{c}</option>)}</select></label>
@@ -73,7 +75,7 @@ function MyWorks({ close }) {
   const [sent, mark] = useState([]);
   const [errors, fail] = useState({});
   const [session] = useState(getAuthRevision);
-  const busy = Boolean(progress);
+  const busy = Boolean(progress) || picked.some(id => drafts[id]?.cover === null);
   const history = data?.history || [];
   const works = (data?.works || []).filter(w => w.visibility === 'public' && w.release && w.url);
   const last = w => history.find(r => r.id === w.id);
@@ -116,15 +118,15 @@ function MyWorks({ close }) {
     if (!remaining.length) { edit(false); retry(); }
   }
   return <Sheet name={editing ? '填写上架资料' : '公开我的造物'} close={close} busy={busy}>
-    {!!sent.length && <p role="status">已送审 {sent.length} 件造物，可在审核后台查看。</p>}
+    {!!sent.length && <p role="status">已送审 {sent.length} 件造物，可在投稿记录查看进度。</p>}
     {!data ? <Loading error={error} retry={retry}/> : editing ?
       <form onSubmit={apply}>
         <fieldset className="qp-batch" disabled={busy}>
           {selected.map(work => <SubmissionFields key={work.id} work={work} draft={drafts[work.id]}
             note={last(work)?.note} error={errors[work.id]} update={(key, value) =>
-              setDrafts({ ...drafts, [work.id]: { ...drafts[work.id], [key]: value } })}/>)}
+              setDrafts(current => ({ ...current, [work.id]: { ...current[work.id], [key]: value } }))}/>)}
           <label className="qp-consent"><input type="checkbox" required name="consent"/>
-            <span>我有权分享所选造物，同意将对应代码和资料交给审核员。审核通过后在造物库展示介绍和公网链接。
+            <span>我有权分享所选造物，同意将对应代码和资料交给审核员。审核通过后在造物库展示封面、介绍和公网链接。
               {selected.some(w => w.mode === 'public-html') && '旧版应用仅提交公开入口 HTML，不含外链资源和服务端代码。'}
             </span>
           </label>
@@ -190,14 +192,14 @@ export function Catalogue({children,tide}){
       if(tab)tab.location.replace(url);else location.assign(url);
     } catch(e){tab?.close();fail(e.message);retry()}
   }
-  const works=(data?.items||[]).map(work=>({...work,cover:art(work)?.cover,description:work.brief,community:true}));
+  const works=data?.items || [];
   const panel=desk ? <ReviewDesk tide={tide} changed={retry} exit={()=>{show(false);retry()}}/> :
     !data ? <div className="qp"><Loading error={error} retry={retry}/></div> : data.incomplete ? <div className="qp"><p role="status">部分造物暂时无法核对，已隐藏。<button onClick={retry}>重新检查</button></p></div> : null;
   return <>
-    {children({works,issue:data?.issue,admin:data?.admin,desk,panel,refresh:retry,
+    {children({works,viewer:data?.uid,ready:!!data,issue:data?.issue,admin:data?.admin,desk,panel,refresh:retry,
       toggleDesk:()=>show(!desk),select:work=>{fail('');select(work)}})}
     {item&&<Sheet name={item.title} close={()=>select(null)}>
-      {item.cover&&<img className="ed-work-art" src={item.cover} alt=""/>}<small>{item.category} · {item.author} · V{item.version}</small>
+      <WorkCover className="ed-work-art" item={item} fallback={art(item)?.cover}/><small>{item.category} · {item.author}{item.author !== '晴间选送' && ' · V' + item.version}</small>
       <p>{item.brief}</p><div className="qp-paper">{item.instructions}</div>
       {message&&<p role="alert">{message}</p>}
       <button className="qp-main" onClick={()=>open(item)}>打开造物<ArrowUpRight size={15}/></button>

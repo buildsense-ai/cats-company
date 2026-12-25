@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, resolveMediaURL } from '../api';
 import { getAuthRevision } from '../auth-session';
-import { reviewPilot } from '../widgets/review-pilot';
+import { canSubmitCreation } from '../widgets/creation-entry';
 import { parseArtifactV2URL } from '../utils/artifact-v2';
 
 const contentFreshnessMs = 30_000;
@@ -284,7 +284,7 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
   };
 
   const listPublicReleases = async () => {
-    if (!reviewPilot(userId) || !api.listArtifactV2Apps) return;
+    if (!canSubmitCreation(userId) || !api.listArtifactV2Apps) return;
     const key = 'releases';
     if (reuse(key, key, registeredByPublisher, previous?.registeredByPublisher)) return;
     try {

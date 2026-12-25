@@ -1,7 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { PilotSubmit, reviewPilot } from './review-pilot';
+import { SubmitCreation, canSubmitCreation } from './creation-entry';
 import { reviewRequest } from '../utils/creation-review';
 import { print } from './editors/again/print';
 
@@ -13,15 +13,16 @@ vi.mock('../auth-session', () => ({
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-test('only the numeric pilot UID opts into the submission UI', async () => {
-  expect(reviewPilot(1598)).toBe(true);
-  expect(reviewPilot('1598')).toBe(true);
+test('every signed-in numeric account can submit, guests cannot', async () => {
+  expect(canSubmitCreation(1598)).toBe(true);
+  expect(canSubmitCreation('1598')).toBe(true);
+  expect(canSubmitCreation(1599)).toBe(true);
   const host = document.createElement('div');
   const root = createRoot(host);
   try {
-    for (const uid of [undefined, 1599, 'usr1598', '01598', { display_name: '1598' }]) {
-      expect(reviewPilot(uid)).toBe(false);
-      await act(async () => root.render(<PilotSubmit uid={uid}/>));
+    for (const uid of [undefined, null, 0, -1, 'usr1598', '01598', { display_name: '1598' }]) {
+      expect(canSubmitCreation(uid)).toBe(false);
+      await act(async () => root.render(<SubmitCreation uid={uid}/>));
       expect(host.textContent).toBe('');
     }
   } finally { await act(async () => root.unmount()); }
@@ -96,4 +97,43 @@ test('batch submission only sends selected releases and retries only the failed 
     HTMLDialogElement.prototype.showModal = open;
     HTMLDialogElement.prototype.close = close;
   }
+});
+
+test('the hall and catalogue only show verified entries, retire incomplete sets and respect submitted covers', async () => {
+  const { default: CuratedGallery } = await import('./curated-gallery');
+  const { art } = await import('./editors/art');
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const rows = ['pun-game','normal-detour','scratch-shop','qmark-sticker','calorie-battle'].map((slug,i) => ({
+    id:'app:' + slug, title:'作品' + i, seq:i+1, slug, author:'展览作者', brief:'test', category:'生活',
+  }));
+  const custom = 'data:image/jpeg;base64,AAAA';
+  rows[0].cover = custom;
+  const open = vi.fn();
+  const render = async (works, hall=true, query='') => act(async () => root.render(
+    <CuratedGallery uid={1601} works={works} hall={hall} open={open} query={query}/>));
+  try {
+    await render(rows);
+    expect(host.querySelector('.qc-poster')).toBeTruthy();
+    expect(host.querySelector('.qc-poster img').src).toBe(custom);
+    expect(host.textContent).toContain('说给你听');
+    await render(rows.slice(1));
+    expect(host.querySelector('.qc-poster')).toBeNull();
+    expect(host.textContent).not.toContain('作品0');
+    await render(rows,false);
+    expect(host.querySelectorAll('.qc-piece')).toHaveLength(5);
+    expect(art(rows[0]).cover).toBe(custom);
+    await render(rows,false,'作品3');
+    await act(async () => host.querySelector('.qc-open').click());
+    expect(open).toHaveBeenCalledWith(rows[3]);
+    expect(host.querySelectorAll('.qc-piece')).toHaveLength(1);
+    await render([]);
+    expect(host.querySelector('.qc-piece')).toBeNull();
+  } finally { await act(async () => root.unmount()); }
+});
+
+test('cover selection rejects unknown formats and large input before decoding', async () => {
+  const { normalizeCover } = await import('./submission-cover');
+  await expect(normalizeCover({type:'image/svg+xml', size: 8})).rejects.toThrow('10 MB');
+  await expect(normalizeCover({type:'image/png', size: 11*1024*1024})).rejects.toThrow('10 MB');
 });

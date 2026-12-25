@@ -33,6 +33,15 @@ def public_page(url):
     return data
 
 
+def snapshot(item, data):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('index.html', data)
+    code = buf.getvalue()
+    return dict(**item, code=code, version=1, commit_id=hashlib.sha256(data).hexdigest(),
+                digest=hashlib.sha256(code).hexdigest())
+
+
 class Vault:
     def __init__(self, platform, registry, uid, token):
         self.platform, self.registry = platform, registry
@@ -155,21 +164,18 @@ class Vault:
         check(item['release'] == version, '造物已更新，请刷新后重选版本', 409)
         data = public_page(item['url'])
         check(self.lookup(key)['release'] == version, '造物已更新，请刷新后重选版本', 409)
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
-            z.writestr('index.html', data)
-        code = buf.getvalue()
-        return dict(**item, code=code, version=1, commit_id=hashlib.sha256(data).hexdigest(),
-                    digest=hashlib.sha256(code).hexdigest())
+        return snapshot(item, data)
 
     def verify(self, item):
         if is_id(item['id']):
             check(self.registry, '新版造物服务尚未配置', 503)
             return self.registry.verify(item)
-        # Legacy personal catalogues are owner-only. Never use another viewer's
-        # identity to assert ownership. The current pilot has just one account.
-        check(item['owner'] == self.uid, '无法核对旧版作品归属', 403)
-        now = self.lookup(item['id'])
-        check(now['url'] == item['url'] and now['release'] == item['release']
-              and hashlib.sha256(public_page(now['url'])).hexdigest() == item['commit_id'],
+        # The owner-only catalogue is checked twice when capturing. Other
+        # viewers and reviewers can only check the stored, canonical public URL
+        # against the approved snapshot, without forwarding any credentials.
+        if item['owner'] == self.uid:
+            now = self.lookup(item['id'])
+            check(now['url'] == item['url'] and now['release'] == item['release'],
+                  '线上版本或权限已变化，需重新提交审核', 409)
+        check(hashlib.sha256(public_page(item['url'])).hexdigest() == item['commit_id'],
               '线上版本或权限已变化，需重新提交审核', 409)

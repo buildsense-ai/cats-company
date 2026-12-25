@@ -2295,7 +2295,9 @@ function TinodeWebApp({ location }) {
   const composerModel = isTide ? {
     ...mobileModelInfo,
     assistantPicture: visuals.images?.assistant,
-    control: <BotModelSelector currentModelName={currentModelName} agentModelState={displayedAgentModel} activeAgent={displayedActiveAgent} />,
+    control: <BotModelSelector tide currentModelName={currentModelName} agentModelState={displayedAgentModel}
+      activeAgent={displayedActiveAgent}
+      onSkills={() => { setRealSpace(true); openLibraryTab('skillhub', displayedActiveAgent); }} />,
     scene: tide[0],
     device: () => openDesktopModal('computers'),
     startTask: handleStartAgentTask,
