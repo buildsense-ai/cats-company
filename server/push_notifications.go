@@ -328,6 +328,22 @@ func (s *PushNotificationService) isAuthoritativePushProviderResponse(response *
 	return response != nil && strings.TrimSpace(response.Header.Get(pushRelayProviderStatusHeader)) == strconv.Itoa(response.StatusCode)
 }
 
+// isUnsupportedPushEndpointResponse recognizes an explicit provider refusal of
+// the subscription endpoint itself. Unlike relay route/auth failures this can
+// never succeed on retry, so retaining the row only repeats the same 400.
+func isUnsupportedPushEndpointResponse(status int, body string) bool {
+	if status != http.StatusBadRequest || strings.TrimSpace(body) == "" {
+		return false
+	}
+	var payload struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(payload.Error), "unsupported push endpoint")
+}
+
 // HandleStatus serves the public GET status endpoint.
 func (s *PushNotificationService) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -783,8 +799,9 @@ func (s *PushNotificationService) sendToUserFiltered(ctx context.Context, uid in
 			deliveryErrors = append(deliveryErrors, deliveryErr)
 			continue
 		}
-		if status == http.StatusNotFound || status == http.StatusGone {
-			if !s.isAuthoritativePushProviderResponse(response) {
+		unsupportedEndpoint := isUnsupportedPushEndpointResponse(status, pushBody)
+		if status == http.StatusNotFound || status == http.StatusGone || unsupportedEndpoint {
+			if status != http.StatusBadRequest && !s.isAuthoritativePushProviderResponse(response) {
 				deliveryErr := fmt.Errorf("relay returned HTTP %d without a provider response marker for %q", status, endpointID)
 				s.logf("web push: %v", deliveryErr)
 				deliveryErrors = append(deliveryErrors, deliveryErr)
