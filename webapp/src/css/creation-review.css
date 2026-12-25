@@ -1,0 +1,74 @@
+.qp {
+  --ink:var(--cc-text,#243f37);
+  --paper:var(--cc-panel,#fffdf7);
+  --tone:var(--q-ink,#326651);
+  --soft:color-mix(in srgb,var(--tone) 9%,var(--paper));
+  --rule:color-mix(in srgb,var(--ink) 14%,transparent);
+  color:var(--ink);font:15px/1.65 system-ui,sans-serif;overflow-wrap:anywhere;
+}
+.qp * {box-sizing:border-box}
+.qp-library {width:min(1060px,94%);margin:30px auto 60px}
+.qp .qp-line,.qp .qp-actions {display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.qp .qp-line {justify-content:space-between}
+.qp h2,.qp h3 {font:600 28px/1.4 "Songti SC",serif;margin:0;color:inherit}
+.qp h3 {font-size:23px;margin-top:16px}
+.qp .qp-paper,.qp-empty {border-radius:19px;padding:20px;border:1px solid var(--rule);background:var(--paper);margin:18px 0;white-space:pre-wrap}
+.qp-empty {text-align:center;padding:64px 16px}
+.qp .qp-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(285px,100%),1fr));gap:15px;margin-top:24px}
+.qp .qp-grid article {margin:0;display:flex;flex-direction:column;align-items:stretch}
+.qp .qp-grid p {flex:1;margin:8px 0 26px}
+.qp .qp-mark {display:grid;place-items:center;width:46px;height:46px;border-radius:45% 50% 50% 35%;background:var(--soft);color:var(--tone)}
+.qp .qp-mark:is([data-kind=趣味],[data-kind=创意]) {background:#fae3bc;color:#974f21}
+.qp .qp-link,.qp.qp button {display:inline-flex;gap:6px;align-items:center;border:none;cursor:pointer;font:500 14px/1.5 system-ui;color:var(--tone);text-decoration:none;transition:background-color .18s,box-shadow .18s}
+.qp .qp-link {margin:6px 0;max-width:100%;overflow-wrap:anywhere}
+.qp .qp-link:hover {text-decoration:underline}
+.qp.qp button {border-radius:30px;padding:10px 15px;background:var(--soft);min-height:40px;justify-content:center}
+.qp.qp button:hover {background:color-mix(in srgb,var(--tone) 17%,var(--paper))}
+.qp.qp button.qp-main {background:var(--tone);color:var(--paper)}
+.qp.qp button.qp-main:hover {background:color-mix(in srgb,var(--tone) 83%,var(--ink))}
+.qp button:disabled {opacity:.6;cursor:wait}
+.qp :focus-visible {outline:2px solid var(--tone);outline-offset:3px}
+.qp.qp-sheet {width:min(560px,94vw);max-height:90dvh;box-sizing:border-box;background:var(--paper);margin:auto;padding:clamp(18px,4vw,30px);border:1px solid var(--rule);border-radius:26px;box-shadow:0 20px 100px #17272130;overflow:auto;overscroll-behavior:contain}
+.qp.qp-sheet::backdrop {background:#14332657;backdrop-filter:blur(5px)}
+.qp small,.qp p {display:block;color:color-mix(in srgb,var(--ink) 80%,var(--paper));white-space:pre-wrap}
+.qp small {font-size:13px}
+.qp b small {display:inline}
+.qp p[role=alert] {color:var(--cc-danger,#ab432a)}
+.qp label,.qp details {display:block;margin:15px 0}
+.qp .qp-consent {display:flex;align-items:flex-start;gap:8px;font-size:13px}
+.qp .qp-consent input {margin:4px 0;accent-color:var(--tone)}
+.qp .qp-fields {display:grid;grid-template-columns:1fr minmax(92px,26%);gap:12px}
+.qp .qp-fields label {margin:0}
+.qp :is(input:not([type=checkbox]),textarea,select) {color:var(--ink);background:var(--paper);padding:10px 12px;width:100%;border:1px solid var(--rule);border-radius:12px;font:inherit;margin-top:5px;resize:vertical}
+.qp summary {cursor:pointer;color:var(--tone)}
+.qp pre {padding:12px;max-height:280px;background:var(--soft);font:13px/1.6 monospace;overflow:auto;white-space:pre}
+@media(min-width:1000px){.tide-vault-title:has(.qp-entry){padding-inline-end:308px}}
+@media(prefers-reduced-motion:reduce){.qp.qp button {transition:none}}
+.qp.qp button:has(>svg:only-child):is([aria-label="关闭"],[aria-label="刷新造物库"]) {width:40px;min-width:40px;padding:0}
+.qp button svg,.qp-link svg {flex-shrink:0}
+@media(max-width:480px){.qp .qp-link {font-size:13px}.qp .qp-fields label {min-width:0}}
+html[data-theme=tide] dialog.qp.qp-sheet :is(input:not([type=checkbox]),textarea,select) {
+  background:color-mix(in srgb,var(--tone) 5%,var(--paper)) !important;
+  border-color:color-mix(in srgb,var(--ink) 23%,transparent) !important;
+  color:var(--ink) !important;
+}
+html[data-theme=tide] dialog.qp.qp-sheet :is(input,textarea)::placeholder {color:var(--cc-muted) !important}
+@media(max-height:800px) and (min-width:590px) {
+  .qp.qp-sheet {padding:20px 24px;max-height:95dvh}
+  .qp.qp-sheet form .qp-paper {padding:12px 16px;margin:10px 0}
+  .qp.qp-sheet form>label {margin:10px 0}
+  .qp.qp-sheet textarea {min-height:72px;height:78px}
+}
+.tc-piece .tc-community-print {
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+  width:100%;height:100%;padding:12px;background:linear-gradient(145deg,#bfd9da,#f6e9c8);
+  color:#2a5247;
+}
+.tc-community-print[data-kind="趣味"],.tc-community-print[data-kind="创意"] {background:linear-gradient(140deg,#f0c1a1,#faebc8)}
+.tc-community-print em {font:500 clamp(17px,7cqw,25px) serif;text-align:center;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.tc-community-print .qp-mark {display:flex}
+@media(max-width:700px){
+  .tl .tc-tools .qp-entry button.qp-main {font-size:12px;min-height:34px;padding:6px 10px}
+  .tl .tc-tools .qp-entry svg {display:none}
+  .tl[data-gallery=true] .tc-tools>input[type=search] {min-width:0}
+}

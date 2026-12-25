@@ -2559,7 +2559,7 @@ function TinodeWebApp({ location }) {
               </Suspense>
             ) : isTide && !TideLab && !realSpace && activeView === 'apps' ? (
               <Suspense fallback={<SecondaryViewLoading label="正在打开展厅" kind="apps" />}>
-                <TideExhibition key={user.uid} tide={tide} onIdea={idea => handleNewTask({idea})}
+                <TideExhibition key={user.uid} uid={user.uid} tide={tide} onIdea={idea => handleNewTask({idea})}
                   onApps={() => setRealSpace(true)}
                   onSkills={() => { setRealSpace(true); openLibraryTab('skillhub'); }}/>
               </Suspense>

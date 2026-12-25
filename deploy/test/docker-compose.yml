@@ -344,6 +344,30 @@ services:
     networks:
       - textnet
 
+  # Same release image as server, with a separate runtime, volume and credentials.
+  creation-review:
+    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-server:${IMAGE_TAG}"
+    command: ["python3", "-B", "/opt/creation-review/server.py", "--data", "/var/lib/qingjian-review"]
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=224m
+    mem_limit: 512m
+    pids_limit: 64
+    environment:
+      CATS_ORIGIN: "http://server:6061"
+      REVIEW_CONTAINER: "1"
+      QINGJIAN_PILOT_UIDS: "${QINGJIAN_PILOT_UIDS-1598}"
+      CATSCO_ARTIFACT_V2_URL: "${CATSCO_ARTIFACT_V2_URL:-}"
+      CATSCO_ARTIFACT_V2_APP_DOMAIN: "${CATSCO_ARTIFACT_V2_APP_DOMAIN:-app.catsco.fun}"
+    volumes:
+      - "${TEST_STACK_ROOT}/data/creation-review:/var/lib/qingjian-review"
+    networks:
+      - textnet
+
   web:
     image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-web:${IMAGE_TAG}"
     restart: unless-stopped

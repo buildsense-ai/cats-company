@@ -1,3 +1,4 @@
+import { PilotSubmit } from '../widgets/review-pilot';
 import { TideBar } from '../widgets/tide-fold';
 import { TideFolders, TideMove } from '../widgets/tide-lazy';
 import { useTideFolders } from '../utils/tide-folders';
@@ -892,7 +893,7 @@ export default function PersonalHome({
                 返回修改建议
               </button>
             </div>}
-            {tide && <div className="tide-vault-title"><h1>个人仓库</h1></div>}
+            {tide && <div className="tide-vault-title"><h1>个人仓库</h1><PilotSubmit uid={user.uid}/></div>}
             <section className="cc-personal-cover" hidden={tide}>
               <div className="cc-personal-cover-heading">
                 <div className={`cc-personal-identity${onOpenProfile && !annotating ? ' is-interactive' : ''}`}>
