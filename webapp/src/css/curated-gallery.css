@@ -12,7 +12,7 @@
   background-image:radial-gradient(#8a501e 0.7px,transparent .85px); background-size:4px 4px; }
 .qc-lead { position:relative; z-index:1; display:flex; flex-direction:column; align-items:flex-start;
   padding:clamp(32px,4.2cqw,58px) 0 clamp(32px,4.2cqw,58px) 5.3cqw; font-size:clamp(14px,1.42cqw,19px); line-height:1.85; }
-.qc-eyebrow { display:flex; align-items:center; gap:9px; font-size:clamp(12px,1.15cqw,16px); font-weight:650; letter-spacing:.1em; }
+.qc-eyebrow { display:flex; align-items:center; gap:9px; font-size:clamp(12px,1.15cqw,16px); font-weight:600; letter-spacing:.1em; }
 .qc-lead strong { font:bold 7.35cqw/1.1 var(--book); margin:2cqw 0 1.5cqw; letter-spacing:-.035em; white-space:nowrap; }
 .qc-lead strong span { color:#b33720; }
 .qc-enter { border-radius:100px; background:#38261d; color:#fff9e9; font-weight:600; display:flex; align-items:center;
