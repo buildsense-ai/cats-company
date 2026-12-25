@@ -172,6 +172,39 @@
   box-sizing: border-box;
 }
 
+.v3-working-process .v3-working-steps-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  margin: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--cc-radius-sm);
+  background: transparent;
+  color: var(--cc-text-secondary);
+  font: 500 12px/1.5 var(--cc-font-sans);
+  cursor: pointer;
+}
+.v3-working-process .v3-working-steps-toggle:hover {
+  background: var(--cc-hover);
+  color: var(--cc-text);
+}
+.v3-working-process .v3-working-steps-toggle:focus-visible {
+  outline: 2px solid var(--cc-focus-ring);
+  outline-offset: 1px;
+}
+.v3-working-process .v3-working-steps-toggle > svg {
+  flex: none;
+  transition: transform 160ms ease;
+}
+.v3-working-process .v3-working-steps-toggle[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .v3-working-process .v3-working-steps-toggle > svg { transition: none; }
+}
+
 .v3-working-process .v3-wpi-tool-header {
   gap: 8px;
   width: 100%;
@@ -352,5 +385,5 @@
 
 @media (pointer: coarse) {
   .cc-chat-activity :is(.v3-working-toggle, .cc-memory-toggle),
-  .v3-working-process .v3-wpi-tool-header.is-toggle { min-height: 44px; }
+  .v3-working-process :is(.v3-wpi-tool-header.is-toggle, .v3-working-steps-toggle) { min-height: 44px; }
 }

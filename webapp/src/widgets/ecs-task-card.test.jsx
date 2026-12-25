@@ -32,6 +32,8 @@ function render(content_blocks, props = {}) {
 }
 function expandTools() {
   act(() => el.querySelector('.v3-working-toggle').click());
+  const olderToggle = el.querySelector('.v3-working-steps-toggle');
+  if (olderToggle) act(() => olderToggle.click());
   act(() => el.querySelectorAll('.v3-wpi-tool-header').forEach(button => button.click()));
 }
 

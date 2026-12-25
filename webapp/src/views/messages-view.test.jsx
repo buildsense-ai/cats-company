@@ -2402,6 +2402,9 @@ describe('MessagesView composer draft isolation', () => {
     await click(toggle);
     expect(container.querySelector('.cc-wiki-injection-summary')?.textContent).toBe('Summary event-2');
     await click(container.querySelector('button[aria-label^="执行详情"]'));
+    const olderToggle = container.querySelector('.v3-working-steps-toggle');
+    expect(olderToggle).not.toBeNull();
+    await click(olderToggle);
     await click(container.querySelectorAll('.cc-wiki-injection-step')[1]);
     expect(container.querySelector('.cc-wiki-injection-summary')?.textContent).toBe('Summary event-1');
   });

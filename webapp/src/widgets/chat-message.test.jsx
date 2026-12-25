@@ -1974,9 +1974,68 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.textContent).not.toContain('0/4');
     await act(async () => Simulate.click(toggle));
     expect(container.querySelector('.v3-working-steps > h4').textContent).toBe('工具调用 · 23 项');
+    const olderToggle = container.querySelector('.v3-working-steps-toggle');
+    expect(olderToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(olderToggle?.textContent).toBe('展开更早的 22 项');
+    expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(1);
+    expect(container.querySelector('.v3-wpi-tool-desc')?.textContent).toBe('22.txt');
+    await act(async () => Simulate.click(olderToggle));
+    expect(olderToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(olderToggle.textContent).toBe('收起更早的 22 项');
     expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(23);
     expect(container.querySelector('.v3-wpi-plan-count').textContent).toBe(checked ? `${checked}/4 已勾选` : '4 项 · 暂无完成记录');
     expect(container.querySelectorAll('.v3-wpi-plan-step.completed')).toHaveLength(checked);
+    await act(async () => Simulate.click(olderToggle));
+    expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(1);
+    await act(async () => Simulate.click(olderToggle));
+    await act(async () => Simulate.click(toggle));
+    expect(container.querySelector('.v3-working-details-inline')).toBeNull();
+    await act(async () => Simulate.click(toggle));
+    expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(1);
+    expect(container.querySelector('.v3-working-steps-toggle')?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps the latest step across refreshes and clears older-step expansion at boundaries', async () => {
+    const message = { id: 24, from_uid: 2, content: '', created_at: '2026-06-09T00:00:00Z' };
+    const steps = (count) => Array.from({ length: count }, (_, i) => [
+      { type: 'tool_use', content: 'read_file', metadata: { id: `read-${i}`, input: { path: `${i}.txt` } } },
+      { type: 'tool_result', content: '资料', metadata: { tool_use_id: `read-${i}` } },
+    ]).flat();
+    const render = (workingMessages) => root.render(<ChatMessage message={message}
+      workingOnly workingMessages={workingMessages} executionState="running"
+      isSelf={false} isGroup={false} senderName="CatsCo" senderIsBot />);
+    await act(async () => render(steps(4)));
+    await act(async () => Simulate.click(container.querySelector('.v3-working-toggle')));
+    const toggle = container.querySelector('.v3-working-steps-toggle');
+    expect(toggle.textContent).toBe('展开更早的 3 项');
+    await act(async () => Simulate.click(toggle));
+    expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(4);
+    expect(container.querySelectorAll('.v3-wpi-tool-desc')[3]?.textContent).toBe('3.txt');
+
+    // A refreshed list with one step drops the older-step control and resets it.
+    await act(async () => render(steps(1)));
+    expect(container.querySelector('.v3-working-steps-toggle')).toBeNull();
+    expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(1);
+    await act(async () => render(steps(4)));
+    expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(1);
+    expect(container.querySelector('.v3-working-steps-toggle')?.getAttribute('aria-expanded')).toBe('false');
+
+    // New steps during a reconnect keep the newest step visible while collapsed.
+    await act(async () => render(steps(5)));
+    expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(1);
+    expect(container.querySelector('.v3-wpi-tool-desc')?.textContent).toBe('4.txt');
+    expect(container.querySelector('.v3-working-steps-toggle')?.textContent).toBe('展开更早的 4 项');
+
+    // Details disappearing and returning must not reopen the old disclosure.
+    await act(async () => render([
+      { type: 'tool_use', content: 'update_plan', metadata: { id: 'plan', input: { steps: [{ step: '继续', status: 'completed' }] } } },
+      { type: 'tool_result', content: '计划已更新', metadata: { tool_use_id: 'plan' } },
+    ]));
+    expect(container.querySelector('.v3-working-details-inline')).toBeNull();
+    await act(async () => render(steps(4)));
+    expect(container.querySelector('.v3-working-details-inline')).toBeNull();
+    await act(async () => Simulate.click(container.querySelector('.v3-working-toggle')));
+    expect(container.querySelectorAll('.v3-wpi-tool-name')).toHaveLength(1);
   });
 
   it('replaces earlier plan snapshots in place and marks the completed working process once', async () => {
@@ -2139,6 +2198,10 @@ describe('ChatMessage rich file rendering', () => {
       expect(disclosure.firstElementChild).toBe(identity);
       expect(details.parentElement).toBe(disclosure);
       expect(details.hasAttribute('popover')).toBe(false);
+      expect(details.querySelectorAll('.v3-wpi-tool-step')).toHaveLength(1);
+      const olderToggle = details.querySelector('.v3-working-steps-toggle');
+      expect(olderToggle?.textContent).toBe('展开更早的 3 项');
+      await act(async () => Simulate.click(olderToggle));
       expect(details.querySelectorAll('.v3-wpi-tool-step')).toHaveLength(4);
       // A flex parent would let a theme's negative order move the list above the avatar.
       expect(getComputedStyle(disclosure).display).toBe('flow-root');
@@ -2290,6 +2353,8 @@ describe('ChatMessage rich file rendering', () => {
       await Promise.resolve();
     });
 
+    const expand = container.querySelector('.v3-working-steps-toggle');
+    if (expand) await act(async () => Simulate.click(expand));
     expect(container.querySelector('.v3-wpi-narrative')?.textContent)
       .toBe('Checking the implementation.');
     expect(container.textContent).not.toContain('AI文本:');
@@ -2316,6 +2381,9 @@ describe('ChatMessage rich file rendering', () => {
     await act(async () => { Simulate.click(container.querySelector('.v3-working-toggle')); });
     const details = container.querySelector('.v3-working-details-inline');
     expect(details.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const expand = container.querySelector('.v3-working-steps-toggle');
+    expect(expand?.textContent).toContain('展开更早的');
+    await act(async () => { Simulate.click(expand); });
     expect(container.querySelector('.v3-wpi-tool-name')?.textContent).toBe('apply_fields');
     expect(container.querySelector('.v3-wpi-narrative.is-thinking')?.textContent).toContain('Internal reasoning');
     expect(container.querySelectorAll('.cc-process-message')).toHaveLength(2);
