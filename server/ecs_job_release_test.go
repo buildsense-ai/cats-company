@@ -240,3 +240,52 @@ func TestECSJobRetryCollection(t *testing.T) {
 		})
 	}
 }
+
+func TestECSJobManifestLimitFailure(t *testing.T) {
+	h, s, a := testJobRental(t)
+	exit := 0
+	d := ecsJobDoc{Key: remoteTestKey, State: "collecting", Exit: &exit, Args: ecsJobArgs{Dirs: []string{"/root/sc/out"}}}
+	s.job = store.ECSJob{RentalID: a.QuoteID, UID: s.rental.UID, ID: a.JobID, NextAt: time.Now().UTC()}
+	s.job.Document, _ = json.Marshal(d)
+	h.commandRunner = func(context.Context, string, string, string, string, rentalCommandOptions) (rentalCommandResult, error) {
+		return rentalCommandResult{ExitCode: 1, Stderr: "job output limit exceeded\n"}, nil
+	}
+	for range 3 {
+		if err := h.stepJob(t.Context(), s, s.job, s.job.NextAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var final ecsJobDoc
+	if err := json.Unmarshal(s.job.Document, &final); err != nil || final.State != "failed" || final.Problem != "artifacts_limit" {
+		t.Fatalf("manifest limit: state=%s problem=%s err=%v", final.State, final.Problem, err)
+	}
+	pending := final.pendingResults()
+	if len(pending.Dirs) != 1 || pending.Dirs[0] != "/root/sc/out" {
+		t.Fatalf("manifest limit lost pending dirs: %+v", pending)
+	}
+	a.Action = "exec_status"
+	res, data, err := h.call(t.Context(), s.rental.UID, 57, a)
+	if err != nil || res == nil || res.IsError {
+		t.Fatalf("manifest limit status: %+v %v", res, err)
+	}
+	view := data.(map[string]any)
+	if view["problem"] != "artifacts_limit" || view["pending_results"] == nil {
+		t.Fatalf("manifest limit status view: %+v", view)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(text, "最多32个普通文件") || !strings.Contains(text, "打包") {
+		t.Fatalf("manifest limit guidance: %s", text)
+	}
+}
+
+func TestECSJobResultsMissingTreatsLimitAsPending(t *testing.T) {
+	results := store.ECSJobResults{Dirs: []string{"/out"}}
+	missing := results.Missing(nil, "artifacts_limit", nil)
+	if !slices.Equal(missing.Dirs, []string{"/out"}) {
+		t.Fatalf("explicit dirs cleared: %+v", missing)
+	}
+	automatic := store.ECSJobResults{}
+	if missing = automatic.Missing(nil, "artifacts_limit", nil); !missing.OutputDir {
+		t.Fatalf("automatic output cleared: %+v", missing)
+	}
+}

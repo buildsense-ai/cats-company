@@ -42,12 +42,12 @@ func (r ECSJobResults) Empty() bool { return !r.OutputDir && len(r.Files)+len(r.
 // (results_pending) must not turn its saved files back into missing ones.
 // Unsaved maps artifact IDs to explicit paths, or "" for automatic output.
 func (r ECSJobResults) Missing(artifacts []ECSJobArtifact, problem string, unsaved map[string]string) ECSJobResults {
-	if problem == "artifacts_incomplete" && len(unsaved) == 0 {
+	if (problem == "artifacts_incomplete" || problem == "artifacts_limit") && len(unsaved) == 0 {
 		// Legacy checkpoints and manifest failures have no file identities.
 		r.OutputDir = r.Empty()
 		return r
 	}
-	if problem != "" && problem != "results_pending" && problem != "artifacts_incomplete" {
+	if problem != "" && problem != "results_pending" && problem != "artifacts_incomplete" && problem != "artifacts_limit" {
 		return r
 	}
 	var missing ECSJobResults

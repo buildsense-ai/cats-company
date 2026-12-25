@@ -43,7 +43,7 @@ func addJobSchema(p map[string]any) {
 	p["job_id"] = map[string]any{"type": "string", "pattern": ecsJobID.String(), "description": "Agent 指定的租单内唯一任务名，重试必须复用。exec_status/exec_logs/collect/list_artifacts/get_artifact 均传 quote_id 和 job_id。"}
 	p["timeout_seconds"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 86400, "description": "同步命令最长120秒。后台默认执行至租期结束前30秒，运行中通过轮询同步租期变化，断联沿用上次期限。显式超时上限不会随续租延长。请另给大文件预留上传时间。"}
 	for _, k := range []string{"result_files", "result_dirs"} {
-		p[k] = map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string", "maxLength": 512}, "description": fmt.Sprintf("托管任务结束时或 collect 追加保存的绝对路径。exec 指定路径即按托管任务执行，须传 job_id。总计最多%d个普通文件，每个%d GiB，共%d GiB。", jobRemoteCountMax, jobRemoteFileMax>>30, jobRemoteTotalMax>>30)}
+		p[k] = map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string", "maxLength": 512}, "description": fmt.Sprintf("托管任务结束时或 collect 追加保存的绝对路径。exec 指定路径即按托管任务执行，须传 job_id。result_dirs 会递归统计目录内所有文件；总计最多%d个普通文件（目录内文件也计入），每个%d GiB，共%d GiB。文件较多时请先在命令中打包成少量文件再归档。", jobRemoteCountMax, jobRemoteFileMax>>30, jobRemoteTotalMax>>30)}
 	}
 	p["wake_on_finish"] = map[string]any{"type": "boolean", "description": "后台 exec 默认 true，collect 沿用原设置。成功时自动发 job_completed；false 关闭成功唤醒，按需查 exec_status。失败或超时始终发 job_failed。"}
 	p["wake_instruction"] = map[string]any{"type": "string", "maxLength": 512, "description": "给原会话的后续处理提示，不含凭证，不代表授权。"}
@@ -118,7 +118,11 @@ func (d ecsJobDoc) guidance(terminal bool) string {
 		return "订单本人已确认放弃该机未归档结果并申请退机。请核对退机状态，已归档文件仍可通过 list_artifacts 和 get_artifact 取回。"
 	}
 	if terminal {
-		return "用 exec_status 核对 exit_code 和 problem。completed 或退出码 0 不等于业务成功，检查 exec_logs 和结果中的内部失败信息。" +
+		limit := ""
+		if d.Problem == "artifacts_limit" {
+			limit = fmt.Sprintf("本次归档目录内文件数超过单次上限（最多%d个普通文件，目录会递归统计）；请先将结果打包成少量文件，再在租期内对原路径 collect。", jobRemoteCountMax)
+		}
+		return "用 exec_status 核对 exit_code 和 problem。completed 或退出码 0 不等于业务成功，检查 exec_logs 和结果中的内部失败信息。" + limit +
 			"用 list_artifacts 核对所需文件。有 pending_results 时暂不能 release，请在租期内按原路径 collect 补收；output_dir=true 时可不传路径重试 $CATS_OUTPUT_DIR。确认已保存后及时 release。" +
 			"已保存不等于已在聊天交付；需要交付时用 get_artifact 取回并发送附件，确认发送成功再告知用户。"
 	}

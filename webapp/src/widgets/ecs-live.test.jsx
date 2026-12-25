@@ -65,7 +65,7 @@ it('shares a single order read across quote, confirm and exec and stops on settl
   expect(el.textContent).toContain('作业失败');
   expect(el.textContent).toContain('退出码 7');
   expect(el.textContent).toContain('已归档 2');
-  expect(el.textContent).toContain('尚有 1 个文件');
+  expect(el.textContent).toContain('归档未完成：1 个文件尚未保存。');
   expect(el.textContent).not.toMatch(/作业运行中|排队|等待开通/);
   await tick(120000);
   expect(request).toHaveBeenCalledTimes(3);

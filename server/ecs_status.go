@@ -110,7 +110,7 @@ func ecsCardJob(j store.ECSJob, d ecsJobDoc) map[string]any {
 		}
 	}
 	switch d.Problem {
-	case "process_lost", "artifacts_incomplete", "remote_unavailable", "launch_unconfirmed", "resource_unavailable", "insufficient_time", "command_unavailable", "results_pending":
+	case "process_lost", "artifacts_incomplete", "artifacts_limit", "remote_unavailable", "launch_unconfirmed", "resource_unavailable", "insufficient_time", "command_unavailable", "results_pending":
 		out["problem"] = d.Problem
 	case "":
 	default:

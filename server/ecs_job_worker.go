@@ -26,6 +26,8 @@ const jobLeaseIOTimeout = 10 * time.Second
 const jobCollectionTimeout = 45 * time.Minute
 const jobManifestTimeout = 10 * time.Minute
 
+var errJobOutputLimit = errors.New("job output limit exceeded")
+
 // Job leases are independent of rental leases: a file transfer never delays billing or reclamation.
 func (h *ECSRentalHandler) runJobWorker(ctx context.Context, s store.ECSJobStore) {
 	ticker := time.NewTicker(3 * time.Second)
@@ -185,6 +187,9 @@ func (h *ECSRentalHandler) prepareJobStep(ctx context.Context, s store.ECSJobSto
 			d.Problem = "remote_unavailable"
 			if d.State == "collecting" {
 				d.Problem = "artifacts_incomplete"
+				if errors.Is(err, errJobOutputLimit) {
+					d.Problem = "artifacts_limit"
+				}
 				if d.Failures >= 3 {
 					d.State = "failed"
 				}
@@ -276,12 +281,18 @@ func (h *ECSRentalHandler) advanceJob(ctx context.Context, d *ecsJobDoc, t jobTa
 			timeout = jobManifestTimeout // the manifest hashes every file
 		}
 		res, err := runner(ctx, t.host, t.password, t.fingerprint, script, rentalCommandOptions{Timeout: timeout, MaxStdout: 64 << 10, MaxStderr: 4096})
-		if err != nil || res.Truncated || res.ExitCode != 0 {
+		if err != nil || res.Truncated {
+			return "", errors.New("remote command unavailable")
+		}
+		if res.ExitCode != 0 {
+			if strings.Contains(res.Stderr, "job output limit exceeded") || strings.Contains(res.Stderr, "job manifest limit exceeded") {
+				return "", errJobOutputLimit
+			}
 			return "", errors.New("remote command unavailable")
 		}
 		return res.Stdout, nil
 	}
-	if d.State == "collecting" && d.Problem == "artifacts_incomplete" && len(d.Unsaved) == 0 && len(d.Args.Files)+len(d.Args.Dirs) == 0 {
+	if d.State == "collecting" && (d.Problem == "artifacts_incomplete" || d.Problem == "artifacts_limit") && len(d.Unsaved) == 0 && len(d.Args.Files)+len(d.Args.Dirs) == 0 {
 		d.Pending.OutputDir = true
 	}
 	d.Problem = ""
