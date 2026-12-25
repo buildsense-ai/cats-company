@@ -162,6 +162,7 @@ it.each([
   ['failed', 'process_lost', '作业失败'],
   ['collecting', 'artifacts_incomplete', '收集结果中'],
   ['failed', 'artifacts_incomplete', '作业失败'],
+  ['failed', 'artifacts_limit', '作业失败'],
   ['running', 'remote_unavailable', '作业状态待核验'],
   ['failed', 'insufficient_time', '作业失败'],
   ['timeout', '', '作业超时'],
@@ -455,7 +456,7 @@ it('keeps localized egress metering notes out of summaries and dedupes them insi
     .not.toMatch(/private|仅用于预占/);
 });
 
-it('reserves warning styling for actionable risks and keeps informational small print neutral', () => {
+it('keeps archive gaps and release blocks as neutral user notes instead of warning text', () => {
   const previewCard = render([use('p', 'preview'), result('p', preview)]);
   const spot = [...previewCard.querySelectorAll('small')].find(el => el.textContent === '含抢占式');
   expect(spot).toBeTruthy();
@@ -463,9 +464,22 @@ it('reserves warning styling for actionable risks and keeps informational small 
   const missingCard = render(job('j', 'completed', 'a', {
     terminal: true, artifacts: [{ path: 'private' }], pending_results: { result_files: ['private'] },
   }));
-  const warning = [...missingCard.querySelectorAll('small')].find(el => el.textContent.includes('归档不完整'));
-  expect(warning).toBeTruthy();
-  expect(warning.classList.contains('cc-ecs-warning')).toBe(true);
+  const note = [...missingCard.querySelectorAll('.cc-ecs-note div')]
+    .find(el => el.textContent === '归档未完成：1 个文件尚未保存。');
+  expect(note).toBeTruthy();
+  expect(missingCard.querySelector('.cc-ecs-warning')).toBeNull();
+  expect(missingCard.textContent).not.toMatch(/补收|退机|核对清单/);
+  render(job('j', 'failed', 'a', { terminal: true, problem: 'artifacts_limit', pending_results: { result_dirs: ['private'] } }));
+  expect(missingCard.textContent).toContain('归档未完成：文件数超过上限，1 个目录尚未保存。');
+  render([...status('s', 'settled', order, { charged_units: 0, released_units: 0 }),
+    ...job('j', 'failed', 'a', { terminal: true, pending_results: { result_dirs: ['private'] } })]);
+  expect(missingCard.textContent).toContain('归档未完成：1 个目录尚未保存；租期已结束。');
+  const blockedCard = render([use('r', 'release', { quote_id: order }), errorResult(blocked),
+    ...job('j', 'completed', 'secret', { machine_index: 1, terminal: true, pending_results: { result_dirs: ['private'] } })]);
+  const blockedNote = [...blockedCard.querySelectorAll('.cc-ecs-note')]
+    .find(el => el.textContent === '此前 2 号机退机未执行，主机当时继续计费。');
+  expect(blockedNote).toBeTruthy();
+  expect(blockedCard.querySelector('.cc-ecs-warning')).toBeNull();
 });
 
 it('keeps pending counts visible next to archived files, even after the owner discards them', () => {
@@ -473,13 +487,12 @@ it('keeps pending counts visible next to archived files, even after the owner di
     pending_results: { result_files: ['private', 'secret'], result_dirs: ['private'] } };
   const card = render(job('j', 'completed', 'a', info));
   expect(card.textContent).toContain('已归档 1 个文件');
-  expect(card.textContent).toContain('2 个文件、1 个目录未归档');
-  expect(card.textContent).toContain('补收');
+  expect(card.textContent).toContain('归档未完成：2 个文件、1 个目录尚未保存。');
+  expect(card.textContent).not.toMatch(/补收|退机|核对清单/);
   expandTools();
   expect(el.textContent).not.toMatch(/private|secret|已交付|归档完整/);
   render(job('j', 'completed', 'a', { ...info, problem: 'artifacts_incomplete', discard_confirmed: true }));
-  expect(card.textContent).toContain('2 个文件、1 个目录未归档');
-  expect(card.textContent).toContain('已确认放弃');
+  expect(card.textContent).toContain('归档未完成：2 个文件、1 个目录已确认放弃。');
   expect(card.textContent).not.toContain('补收');
   expect(card.querySelector('button')).toBeNull();
 });
@@ -489,19 +502,18 @@ it('distinguishes automatic, mixed and discarded gaps without exposing paths', (
   const info = { terminal: true, machine_index: 0, exit_code: 0, artifacts: [{ path: '/secret' }],
     problem: 'results_pending', pending_results: { output_dir: true } };
   const card = render(job('j', 'failed', 'a', info));
-  expect(card.textContent).toContain('补收默认输出');
+  expect(card.textContent).toContain('归档未完成：默认输出尚未保存。');
   expect(card.textContent).toContain('已归档 1 个文件');
-  expect(card.textContent).not.toMatch(/作业完成|已交付|0 个文件/);
+  expect(card.textContent).not.toMatch(/作业完成|已交付|0 个文件|补收|退机/);
   info.pending_results = { output_dir: true, result_files: ['/private'], result_dirs: ['/secret'] };
   render(job('j', 'failed', 'a', info));
-  expect(card.textContent).toContain('1 个文件、1 个目录未归档');
-  expect(card.textContent).toContain('默认输出和指定路径');
+  expect(card.textContent).toContain('归档未完成：默认输出及 1 个文件、1 个目录尚未保存。');
   render(job('j', 'collecting', 'a', { ...info, terminal: false, problem: 'artifacts_incomplete' }));
-  expect(card.textContent).toContain('避免重复收集');
-  expect(card.textContent).not.toContain('补收');
+  expect(card.textContent).toContain('正在保存结果：默认输出及 1 个文件、1 个目录待确认。');
+  expect(card.textContent).not.toMatch(/避免重复|补收|退机/);
   render(job('j', 'failed', 'a', { ...info, discard_confirmed: true }));
   expect(card.textContent).toContain('已确认放弃');
-  expect(card.textContent).not.toContain('补收');
+  expect(card.textContent).not.toMatch(/补收|退机/);
   expandTools();
   expect(el.innerHTML).not.toMatch(/private|secret|results_pending/);
 });
@@ -779,8 +791,7 @@ it('keeps an explicit block through a pending job inspection until the owner dis
   const card = render(blocks);
   expect(card.querySelector('button').textContent).toContain('2 号机');
   render([...blocks, ...job('k', 'completed', 'secret', { ...info, discard_confirmed: true })]);
-  expect(card.textContent).toContain('1 个目录未归档');
-  expect(card.textContent).toContain('已确认放弃');
+  expect(card.textContent).toContain('归档未完成：1 个目录已确认放弃。');
   expect(card.querySelector('button')).toBeNull();
   render([...blocks, ...job('k', 'completed', 'secret', { ...info, pending_results: {} })]);
   expect(card.querySelector('button')).toBeNull();

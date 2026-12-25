@@ -337,7 +337,7 @@ func scanComputeRental(row interface{ Scan(...any) error }, now time.Time) (comp
 				r.Completed++
 			case "failed", "timeout":
 				r.Failed++
-				if j.Problem == "artifacts_incomplete" {
+				if j.Problem == "artifacts_incomplete" || j.Problem == "artifacts_limit" {
 					problems = append(problems, "收集失败")
 				} else {
 					problems = append(problems, "作业失败")
@@ -413,7 +413,7 @@ func (v jobFacts) project() store.ComputeJob {
 		j.State = v.State
 	}
 	switch v.Problem {
-	case "resource_unavailable", "remote_unavailable", "artifacts_incomplete", "insufficient_time", "command_unavailable", "process_lost", "launch_unconfirmed":
+	case "resource_unavailable", "remote_unavailable", "artifacts_incomplete", "artifacts_limit", "insufficient_time", "command_unavailable", "process_lost", "launch_unconfirmed":
 		j.Problem = v.Problem
 	}
 	if v.Exit != "" {

@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronRight, Cpu } from 'lucide-react';
 import { useEcsLive } from './ecs-live';
-import { ecsCards, ecsToolPairs, gpuModel, pendingCounts } from './ecs-compute';
+import { ecsCards, ecsToolPairs, gpuModel, pendingCounts, rentalEnded } from './ecs-compute';
 import DiscardRelease from './ecs-discard-release';
 import './ecs-task-card.css';
 
@@ -243,7 +243,17 @@ function Lease({ machine, number, active }) {
   </div>;
 }
 
-function JobSummary({ job, label, number, showLabel, delivered = false }) {
+function archiveGap(job, missing, discarded, ended) {
+  const counts = [missing.files > 0 && `${missing.files} 个文件`, missing.dirs > 0 && `${missing.dirs} 个目录`]
+    .filter(Boolean).join('、');
+  const gaps = [missing.output && '默认输出', counts].filter(Boolean).join('及 ');
+  if (discarded) return `归档未完成：${gaps}已确认放弃。`;
+  if (job.state === 'collecting') return `正在保存结果：${gaps}待确认。`;
+  const reason = job.problem === 'artifacts_limit' ? '文件数超过上限，' : '';
+  return `归档未完成：${reason}${gaps}尚未保存${ended ? '；租期已结束' : ''}。`;
+}
+
+function JobSummary({ job, label, number, showLabel, delivered = false, ended = false }) {
   const files = job.artifacts;
   const known = Array.isArray(files) && files.length <= 32 && files.every(file => file && typeof file === 'object' && !Array.isArray(file));
   const count = valid(job.artifact_count) ? job.artifact_count : known ? files.length : null;
@@ -252,18 +262,11 @@ function JobSummary({ job, label, number, showLabel, delivered = false }) {
   if (!showLabel && !missing && !(count || (count === 0 && job.terminal === true))) return null;
   return <div className="cc-ecs-note">
     {showLabel && <>作业 {number}{valid(job.machine_index) && job.machine_index < 32 && ` · ${job.machine_index + 1} 号机`} · {label}</>}
-    {missing && <small className="cc-ecs-warning">归档不完整。
-      {missing.output && '默认输出目录尚未确认保存。'}
-      {(missing.files > 0 || missing.dirs > 0) && `尚有 ${missing.files} 个文件、${missing.dirs} 个目录未归档。`}
-      {discarded ? '已确认放弃这些结果。' : job.state === 'collecting' ? '正在保存，请等待回执，避免重复收集。'
-        : missing.output ? (missing.files || missing.dirs
-          ? '请在租期内按原路径补收，并核对默认输出和指定路径的清单。'
-          : '请在租期内补收默认输出并核对清单，再申请退机。')
-          : '请在租期内按原路径补收并核对清单，再申请退机。'}</small>}
+    {missing && <div>{archiveGap(job, missing, discarded, ended)}</div>}
     {count > 0 && <div>{delivered
       ? `已归档 ${count} 个文件，已交付到聊天的产物见上方。`
       : '已归档 ' + count + ' 个文件；如尚未交付，请让助手取回并发送至原会话。'}</div>}
-    {count === 0 && job.terminal === true && <div>回执中暂无已归档文件，请核对输出。</div>}
+    {count === 0 && job.terminal === true && <div>暂无已归档文件。</div>}
   </div>;
 }
 
@@ -293,13 +296,17 @@ function RentalNote({ card, mode = 'full' }) {
 function BlockedNotice({ card }) {
   const index = card.blockedIndex;
   if (index == null || card.current?.blockedIndex != null) return null;
-  return <small className="cc-ecs-warning">此前 {index + 1} 号机退机被拦截，请及时核对计费状态。</small>;
+  const ended = rentalEnded(card.rental?.data);
+  return <div className="cc-ecs-note">{ended
+    ? `此前 ${index + 1} 号机退机未执行，最终费用以结算回执为准。`
+    : `此前 ${index + 1} 号机退机未执行，主机当时继续计费。`}</div>;
 }
 
 function JobNotes({ card, delivered = false }) {
   const { jobs, current } = card;
+  const ended = rentalEnded(card.rental?.data);
   return <>{[...jobs.values()].map((job, i) => <JobSummary key={job.data.job_id} job={job.data} label={job.label}
-    number={i + 1} showLabel={jobs.size > 1 || current !== job} delivered={delivered} />)}</>;
+    number={i + 1} showLabel={jobs.size > 1 || current !== job} delivered={delivered} ended={ended} />)}</>;
 }
 
 function DiscardControl({ card }) {
