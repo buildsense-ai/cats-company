@@ -1,0 +1,498 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/openchat/openchat/server/store"
+	"github.com/openchat/openchat/server/store/types"
+)
+
+type fakeYearReviewStore struct {
+	store.Store
+	users     map[int64]*types.User
+	rawByUser map[int64]*store.YearReviewRawFacts
+	calls     int
+	err       error
+}
+
+func (s *fakeYearReviewStore) GetUser(uid int64) (*types.User, error) {
+	if s.users == nil {
+		return nil, nil
+	}
+	return s.users[uid], nil
+}
+
+func (s *fakeYearReviewStore) LoadYearReviewFacts(_ context.Context, uid int64, start, end time.Time) (*store.YearReviewRawFacts, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	raw := s.rawByUser[uid]
+	if raw == nil {
+		return &store.YearReviewRawFacts{}, nil
+	}
+	_ = start
+	_ = end
+	return raw, nil
+}
+
+func yearReviewReq(method, target string, uid int64) *http.Request {
+	req := httptest.NewRequest(method, target, nil)
+	if uid > 0 {
+		req = req.WithContext(context.WithValue(req.Context(), uidKey, uid))
+	}
+	return req
+}
+
+func mustShanghaiTime(t *testing.T, value string) time.Time {
+	t.Helper()
+	loc := time.FixedZone("CST", 8*3600)
+	parsed, err := time.ParseInLocation("2006-01-02 15:04:05", value, loc)
+	if err != nil {
+		t.Fatalf("parse time %q: %v", value, err)
+	}
+	return parsed.UTC()
+}
+
+func TestYearReviewAuthAndValidationGates(t *testing.T) {
+	db := &fakeYearReviewStore{
+		users: map[int64]*types.User{
+			7:  {ID: 7, Username: "alice", DisplayName: "Alice", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-03-01 10:00:00")},
+			99: {ID: 99, Username: "xiaoba", DisplayName: "小八", AccountType: types.AccountBot, CreatedAt: mustShanghaiTime(t, "2026-03-01 10:00:00")},
+		},
+	}
+	handler := NewYearReviewHandler(db)
+	handler.now = func() time.Time { return mustShanghaiTime(t, "2026-12-24 20:00:00") }
+
+	// Unauthenticated caller must get 401.
+	rec := httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review", 0))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status=%d, want 401", rec.Code)
+	}
+
+	// Non-GET must get 405.
+	rec = httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodPost, "/api/me/year-review", 7))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST status=%d, want 405", rec.Code)
+	}
+
+	// Bot account must get 403 (human-only feature).
+	rec = httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review", 99))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("bot status=%d, want 403", rec.Code)
+	}
+
+	// Out-of-range year must get 400.
+	rec = httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2024", 7))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid year status=%d, want 400", rec.Code)
+	}
+}
+
+func TestYearReviewStarterModeForSparseAccount(t *testing.T) {
+	db := &fakeYearReviewStore{
+		users: map[int64]*types.User{
+			8: {
+				ID:          8,
+				Username:    "newcomer",
+				DisplayName: "林新",
+				AccountType: types.AccountHuman,
+				CreatedAt:   mustShanghaiTime(t, "2026-12-20 09:00:00"),
+			},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			8: {
+				OwnedBots: []store.YearReviewPartnerBot{
+					{UID: 101, DisplayName: "小八", Role: "general", IsOwned: true},
+				},
+				Messages: []store.YearReviewMessageFact{
+					{ID: 1, TopicID: "p2p_8_101", IsPrivateTask: true, FromUID: 8, MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-12-20 09:05:00")},
+				},
+			},
+		},
+	}
+	handler := NewYearReviewHandler(db)
+	handler.now = func() time.Time { return mustShanghaiTime(t, "2026-12-24 18:00:00") }
+
+	rec := httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review", 8))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("starter status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("Cache-Control=%q, want private, no-store", got)
+	}
+
+	var summary types.YearReview
+	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
+		t.Fatalf("unmarshal starter summary: %v", err)
+	}
+	if summary.Mode != "starter" {
+		t.Fatalf("mode=%q, want starter", summary.Mode)
+	}
+	if summary.Year != 2026 {
+		t.Fatalf("year=%d, want 2026", summary.Year)
+	}
+	if summary.CompanionDays != 5 {
+		t.Fatalf("companion_days=%d, want 5", summary.CompanionDays)
+	}
+	if summary.Archetype.ID != "new_partner" {
+		t.Fatalf("archetype.id=%q, want new_partner", summary.Archetype.ID)
+	}
+	if len(summary.Chapters) != 0 {
+		t.Fatalf("starter chapters=%v, want empty", summary.Chapters)
+	}
+	if summary.TopPartner == nil || summary.TopPartner.DisplayName != "小八" {
+		t.Fatalf("starter top_partner=%+v, want 小八", summary.TopPartner)
+	}
+}
+
+func TestYearReviewFullAggregationAndGroupPrivacyIsolation(t *testing.T) {
+	rawBlocksExec, _ := json.Marshal([]types.ContentBlock{
+		{Type: "thinking", Thinking: "checking logs"},
+		{Type: "tool_use", ID: "t1", Name: "read_file", Input: map[string]interface{}{"file_path": "server/app.go", "target": "office-mac"}},
+		{Type: "tool_result", ToolUseID: "t1", Content: "ok"},
+		{Type: "tool_use", ID: "t2", Name: "execute_shell", Input: map[string]interface{}{"command": "go test ./...", "target": "home-linux"}},
+		{Type: "tool_use", ID: "t3", Name: "spawn_subagent", Input: map[string]interface{}{"task": "audit schema"}},
+		{Type: "tool_use", ID: "t4", Name: "catslog_knowledge_recall", Input: map[string]interface{}{"query": "migration gate"}},
+	})
+	rawBlocksOtherMember, _ := json.Marshal([]types.ContentBlock{
+		{Type: "tool_use", ID: "t9", Name: "execute_shell", Input: map[string]interface{}{"command": "rm -rf tmp", "target": "stranger-pc"}},
+	})
+	rawBlocksDirectGroupReply, _ := json.Marshal([]types.ContentBlock{
+		{Type: "tool_use", ID: "t10", Name: "write_file", Input: map[string]interface{}{"file_path": "report.md"}},
+	})
+	rawAnnotatedMeta, _ := json.Marshal(map[string]interface{}{
+		"file_annotations": map[string]interface{}{"version": 1},
+	})
+
+	db := &fakeYearReviewStore{
+		users: map[int64]*types.User{
+			7: {
+				ID:          7,
+				Username:    "chen",
+				DisplayName: "陈默",
+				AvatarURL:   "/uploads/chen.png",
+				AccountType: types.AccountHuman,
+				CreatedAt:   mustShanghaiTime(t, "2026-02-20 10:00:00"),
+			},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			7: {
+				LinkedActorUIDs:    []int64{7001}, // Bound WeChat actor UID
+				ConnectedChannels:  []string{"weixin", "feishu"},
+				AuthorizedDeviceID: []string{"office-mac"},
+				OwnedBots: []store.YearReviewPartnerBot{
+					{UID: 42, DisplayName: "小八", AvatarURL: "/uploads/xiaoba.png", Role: "general", IsOwned: true},
+				},
+				PartnerBots: map[int64]store.YearReviewPartnerBot{
+					42: {UID: 42, DisplayName: "小八", AvatarURL: "/uploads/xiaoba.png", Role: "general", IsOwned: true},
+					55: {UID: 55, DisplayName: "审稿专员", Role: "reviewer", IsOwned: false},
+				},
+				ProjectNames:        []string{"Q4 财报自动化", "跨端构建流水线"},
+				PrivateTaskTitles:   []string{"修复生产迁移锁超时", "整理周会纪要 PPT", "不该暴露的群聊名将被过滤在Store之外"},
+				CollaborativeGroups: 2,
+				OfficeRevisions:     3,
+				ArtifactTagsCount:   4,
+				WikiCount:           5,
+				WikiTitles:          []string{"PostgreSQL 发布门禁规范", "周报排版偏好"},
+				SkillEvolutions:     2,
+				SkillPublications:   1,
+				Messages: []store.YearReviewMessageFact{
+					// Streak of 3 days in March (including late night 23:40 CST and WeChat actor 7001)
+					{ID: 10, TopicID: "grp_1", IsPrivateTask: true, FromUID: 7, MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-03-10 23:40:00")},
+					{ID: 11, TopicID: "grp_1", IsPrivateTask: true, FromUID: 42, IsBotSender: true, MsgType: "text", ContentBlocks: rawBlocksExec, CreatedAt: mustShanghaiTime(t, "2026-03-10 23:41:00")},
+					{ID: 12, TopicID: "grp_1", IsPrivateTask: true, FromUID: 7001, MsgType: "file", Metadata: rawAnnotatedMeta, CreatedAt: mustShanghaiTime(t, "2026-03-11 14:20:00")},
+					{ID: 13, TopicID: "grp_1", IsPrivateTask: true, FromUID: 42, IsBotSender: true, MsgType: "file", CreatedAt: mustShanghaiTime(t, "2026-03-11 14:22:00")},
+					{ID: 14, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, MsgType: "voice", CreatedAt: mustShanghaiTime(t, "2026-03-12 15:10:00")},
+					// Shared multi-person group grp_99:
+					// Message 20 is from stranger UID 88 -> MUST NOT count for user 7!
+					{ID: 20, TopicID: "grp_99", IsPrivateTask: false, FromUID: 88, MsgType: "file", CreatedAt: mustShanghaiTime(t, "2026-07-01 10:00:00")},
+					// Message 21 is bot 55 replying to stranger's message 20 -> MUST NOT count for user 7!
+					{ID: 21, TopicID: "grp_99", IsPrivateTask: false, FromUID: 55, IsBotSender: true, ReplyTo: 20, MsgType: "text", ContentBlocks: rawBlocksOtherMember, CreatedAt: mustShanghaiTime(t, "2026-07-01 10:01:00")},
+					// Message 22 is user 7 speaking in shared group grp_99 -> counts!
+					{ID: 22, TopicID: "grp_99", IsPrivateTask: false, FromUID: 7, MsgType: "image", CreatedAt: mustShanghaiTime(t, "2026-11-05 16:00:00")},
+					// Message 23 is bot 55 directly replying to user 7's message 22 -> counts!
+					{ID: 23, TopicID: "grp_99", IsPrivateTask: false, FromUID: 55, IsBotSender: true, ReplyTo: 22, MsgType: "text", ContentBlocks: rawBlocksDirectGroupReply, CreatedAt: mustShanghaiTime(t, "2026-11-05 16:01:00")},
+				},
+			},
+		},
+	}
+
+	handler := NewYearReviewHandler(db)
+	handler.now = func() time.Time { return mustShanghaiTime(t, "2026-12-24 18:00:00") }
+
+	rec := httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var got types.YearReview
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	if got.Mode != "full" {
+		t.Fatalf("mode=%q, want full", got.Mode)
+	}
+	// User sent messages 10, 12 (via linked WeChat 7001), 14, 22 = 4 messages (stranger 20 excluded!).
+	if got.UserMessages != 4 {
+		t.Fatalf("user_messages=%d, want 4", got.UserMessages)
+	}
+	// Active days: 2026-03-10, 2026-03-11, 2026-03-12, 2026-11-05 = 4 days; longest streak = 3.
+	if got.ActiveDays != 4 || got.LongestStreakDays != 3 {
+		t.Fatalf("active_days=%d longest_streak=%d, want 4 and 3", got.ActiveDays, got.LongestStreakDays)
+	}
+	if got.LateNightDays != 1 {
+		t.Fatalf("late_night_days=%d, want 1", got.LateNightDays)
+	}
+	// Monthly active days: March (index 2) = 3, November (index 10) = 1.
+	if len(got.MonthlyActiveDays) != 12 || got.MonthlyActiveDays[2] != 3 || got.MonthlyActiveDays[10] != 1 {
+		t.Fatalf("monthly_active_days=%v, want Mar=3 Nov=1", got.MonthlyActiveDays)
+	}
+	// Peak window: 3 afternoon messages (14:20, 15:10, 16:00) vs 1 late night (23:40) -> 午后.
+	if got.PeakWindow != "午后 12:00–18:00" {
+		t.Fatalf("peak_window=%q, want 午后 12:00–18:00", got.PeakWindow)
+	}
+	// Tool calls: 4 from msg 11 + 1 from msg 23 = 5 (msg 21 to stranger MUST be excluded!).
+	if got.Execution.TotalToolCalls != 5 {
+		t.Fatalf("total_tool_calls=%d, want 5", got.Execution.TotalToolCalls)
+	}
+	if got.Execution.FileActions != 2 || got.Execution.CommandActions != 1 || got.Execution.DelegationActions != 1 || got.Execution.MemoryActions != 1 {
+		t.Fatalf("execution breakdown=%+v", got.Execution)
+	}
+	// Remote devices: office-mac + home-linux = 2 (stranger-pc from msg 21 MUST be excluded!).
+	if got.Execution.RemoteTargetCalls != 2 || got.Execution.AuthorizedDevices != 2 {
+		t.Fatalf("remote_calls=%d devices=%d, want 2 and 2", got.Execution.RemoteTargetCalls, got.Execution.AuthorizedDevices)
+	}
+	// Deliverables: files from msg 12 (user) + msg 13 (private bot) = 2 (stranger msg 20 excluded!), image msg 22 = 1, voice msg 14 = 1, office_revisions = 3, annotated = 1.
+	if got.Deliverables.FilesCount != 2 || got.Deliverables.ImagesCount != 1 || got.Deliverables.VoiceCount != 1 || got.Deliverables.OfficeRevisions != 3 || got.Deliverables.AnnotatedReviews != 1 {
+		t.Fatalf("deliverables=%+v", got.Deliverables)
+	}
+	// Top partner: 小八 (2 replies in private topics) vs 审稿专员 (1 reply to user 7; reply to stranger excluded).
+	if got.TopPartner == nil || got.TopPartner.UID != 42 || got.TopPartner.Turns != 2 {
+		t.Fatalf("top_partner=%+v, want UID 42 with 2 turns", got.TopPartner)
+	}
+	// Second request hits short TTL cache instead of re-querying store.
+	rec2 := httptest.NewRecorder()
+	handler.HandleMyYearReview(rec2, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	if rec2.Code != http.StatusOK || db.calls != 1 {
+		t.Fatalf("expected cached response with 1 store call, got status=%d calls=%d", rec2.Code, db.calls)
+	}
+}
+
+func TestYearReviewServesPrecomputedSnapshotWithoutDatabaseLoad(t *testing.T) {
+	dir := t.TempDir()
+	yearDir := filepath.Join(dir, "2026")
+	if err := os.MkdirAll(yearDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := types.YearReview{
+		Year:          2026,
+		Mode:          "full",
+		DisplayName:   "快照用户",
+		CompanionDays: 280,
+		ActiveDays:    120,
+		UserMessages:  640,
+		Archetype: types.YearReviewArchetype{
+			ID:      "cross_device_commander",
+			Title:   "跨端调度指挥官",
+			Summary: "多台授权电脑协同运转",
+		},
+	}
+	raw, _ := json.Marshal(snapshot)
+	if err := os.WriteFile(filepath.Join(yearDir, "7.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db := &fakeYearReviewStore{
+		users: map[int64]*types.User{
+			7: {ID: 7, Username: "snap", DisplayName: "快照用户", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-03-20 10:00:00")},
+		},
+	}
+	handler := NewYearReviewHandler(db)
+	handler.SetSnapshotDir(dir)
+
+	rec := httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("snapshot status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if db.calls != 0 {
+		t.Fatalf("expected 0 DB fact loads when snapshot exists, got %d", db.calls)
+	}
+	var got types.YearReview
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ActiveDays != 120 || got.Archetype.ID != "cross_device_commander" {
+		t.Fatalf("unexpected snapshot payload: %+v", got)
+	}
+}
+
+func TestYearReviewEndToEndWithJWTMiddleware(t *testing.T) {
+	rawBlocks, _ := json.Marshal([]types.ContentBlock{
+		{Type: "tool_use", ID: "t1", Name: "read_file", Input: map[string]interface{}{"file_path": "server/year_review.go", "target": "office-mac"}},
+		{Type: "tool_use", ID: "t2", Name: "edit_file", Input: map[string]interface{}{"file_path": "webapp/src/views/year-review-modal.jsx", "target": "office-mac"}},
+		{Type: "tool_use", ID: "t3", Name: "execute_shell", Input: map[string]interface{}{"command": "go test ./server/...", "target": "home-workstation"}},
+		{Type: "tool_use", ID: "t4", Name: "spawn_subagent", Input: map[string]interface{}{"task": "核对多端消息归并口径"}},
+		{Type: "tool_use", ID: "t5", Name: "catslog_knowledge_recall", Input: map[string]interface{}{"query": "PostgreSQL 统计查询超时规范"}},
+		{Type: "tool_use", ID: "t6", Name: "browser_control", Input: map[string]interface{}{"action": "screenshot"}},
+	})
+	annotatedMeta, _ := json.Marshal(map[string]interface{}{
+		"file_annotations": map[string]interface{}{"version": 1},
+	})
+
+	var messages []store.YearReviewMessageFact
+	seq := int64(100)
+	// Realistic 2026 distribution across Feb..Dec for user 7 and partner bot 42.
+	monthDays := map[int]int{2: 3, 3: 7, 4: 6, 5: 9, 6: 8, 7: 11, 8: 10, 9: 9, 10: 12, 11: 15, 12: 11}
+	for month := 2; month <= 12; month++ {
+		days := monthDays[month]
+		for d := 1; d <= days; d++ {
+			seq++
+			hour := 14
+			if d == 1 && month >= 9 {
+				hour = 23 // 4 late-night days
+			}
+			ts := time.Date(2026, time.Month(month), d, hour, 20, 0, 0, yearReviewCST).UTC()
+			msgType := "text"
+			var meta []byte
+			if d == 2 {
+				msgType = "file"
+				meta = annotatedMeta
+			} else if d == 3 && month%2 == 0 {
+				msgType = "image"
+			} else if d == 4 && month >= 8 {
+				msgType = "voice"
+			}
+			messages = append(messages, store.YearReviewMessageFact{
+				ID:            seq,
+				TopicID:       "grp_10",
+				IsPrivateTask: true,
+				FromUID:       7,
+				MsgType:       msgType,
+				Metadata:      meta,
+				CreatedAt:     ts,
+			})
+			seq++
+			var blocks []byte
+			if d <= 3 {
+				blocks = rawBlocks
+			}
+			messages = append(messages, store.YearReviewMessageFact{
+				ID:            seq,
+				TopicID:       "grp_10",
+				IsPrivateTask: true,
+				FromUID:       42,
+				IsBotSender:   true,
+				MsgType:       "text",
+				ContentBlocks: blocks,
+				CreatedAt:     ts.Add(45 * time.Second),
+			})
+		}
+	}
+
+	db := &fakeYearReviewStore{
+		users: map[int64]*types.User{
+			7: {
+				ID:          7,
+				Username:    "chenmo",
+				Email:       "chenmo@example.com",
+				DisplayName: "陈默",
+				AccountType: types.AccountHuman,
+				CreatedAt:   mustShanghaiTime(t, "2026-02-18 09:30:00"),
+			},
+			8: {
+				ID:          8,
+				Username:    "linxin",
+				Email:       "linxin@example.com",
+				DisplayName: "林新",
+				AccountType: types.AccountHuman,
+				CreatedAt:   mustShanghaiTime(t, "2026-12-21 10:00:00"),
+			},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			7: {
+				ConnectedChannels:  []string{"weixin", "feishu"},
+				AuthorizedDeviceID: []string{"office-mac", "home-workstation", "cloud-worker-01"},
+				OwnedBots: []store.YearReviewPartnerBot{
+					{UID: 42, DisplayName: "小八", Role: "general", IsOwned: true},
+				},
+				PartnerBots: map[int64]store.YearReviewPartnerBot{
+					42: {UID: 42, DisplayName: "小八", Role: "general", IsOwned: true},
+				},
+				ProjectsCount:       4,
+				ProjectNames:        []string{"跨设备远程研发工作流", "Q4 经营复盘报告", "PostgreSQL 迁移门禁"},
+				PrivateTasksCount:   46,
+				PrivateTaskTitles:   []string{"整理年度汇报 PPTX 并修订版式", "排查线上连接池慢查询", "自动化回归验证脚本"},
+				CollaborativeGroups: 3,
+				OfficeRevisions:     14,
+				ArtifactTagsCount:   6,
+				WikiCount:           9,
+				WikiTitles:          []string{"数据库发布门禁清单", "周报与汇报排版约定", "多机构建环境目录映射"},
+				SkillEvolutions:     5,
+				SkillPublications:   2,
+				Messages:            messages,
+			},
+			8: {
+				OwnedBots: []store.YearReviewPartnerBot{
+					{UID: 108, DisplayName: "小八", Role: "general", IsOwned: true},
+				},
+			},
+		},
+	}
+
+	handler := NewYearReviewHandler(db)
+	handler.now = func() time.Time { return mustShanghaiTime(t, "2026-12-24 18:00:00") }
+	protected := JWTAuthMiddlewareWithDB(db)(handler.HandleMyYearReview)
+
+	token7, err := GenerateToken(7, "chenmo", "chenmo@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken(7): %v", err)
+	}
+	req7 := httptest.NewRequest(http.MethodGet, "/api/me/year-review?year=2026", nil)
+	req7.Header.Set("Authorization", "Bearer "+token7)
+	rec7 := httptest.NewRecorder()
+	protected(rec7, req7)
+	if rec7.Code != http.StatusOK {
+		t.Fatalf("JWT protected user 7 status=%d body=%s", rec7.Code, rec7.Body.String())
+	}
+
+	token8, err := GenerateToken(8, "linxin", "linxin@example.com")
+	if err != nil {
+		t.Fatalf("GenerateToken(8): %v", err)
+	}
+	req8 := httptest.NewRequest(http.MethodGet, "/api/me/year-review?year=2026", nil)
+	req8.Header.Set("Authorization", "Bearer "+token8)
+	rec8 := httptest.NewRecorder()
+	protected(rec8, req8)
+	if rec8.Code != http.StatusOK {
+		t.Fatalf("JWT protected user 8 status=%d body=%s", rec8.Code, rec8.Body.String())
+	}
+
+	if dumpDir := os.Getenv("YEAR_REVIEW_DUMP_DIR"); dumpDir != "" {
+		if err := os.MkdirAll(dumpDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dumpDir, "full.json"), rec7.Body.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dumpDir, "starter.json"), rec8.Body.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
