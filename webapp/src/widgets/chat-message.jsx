@@ -1190,6 +1190,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
   const liquidConversation = useLiquidConversation();
   const [revealingNarratives, setRevealingNarratives] = useState({});
   const [open, setOpen] = useState(false);
+  const [showAllSteps, setShowAllSteps] = useState(false);
   const triggerRef = useRef(null);
   const detailsRef = useRef(null);
   const stepsID = `working-steps-${useId().replace(/:/g, '')}`;
@@ -1211,6 +1212,19 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
   const detailBlocks = safeBlocks.filter(item => item.type === 'wiki_injection'
     ? Boolean(onWikiInjection)
     : showDetails && item.type !== 'memory_branch' && item !== planItem);
+  const detailEntries = detailBlocks.flatMap((item, index) => {
+    if (item.type === 'wiki_injection') {
+      const batch = injectionsById.get(item.payload?.event_id);
+      return batch && onWikiInjection ? [{ item, index, batch }] : [];
+    }
+    return ['thinking', 'assistant_text', 'subagent_group', 'tool_pair', 'tool_result_orphan'].includes(item.type)
+      ? [{ item, index }] : [];
+  });
+  const earlierStepCount = Math.max(0, detailEntries.length - 1);
+  const expandedSteps = open && showAllSteps && earlierStepCount > 0;
+  const shownDetailEntries = earlierStepCount > 0 && !expandedSteps
+    ? detailEntries.slice(-1)
+    : detailEntries;
   // Only explicit user-facing progress messages become conversation bubbles.
   // Keep reasoning blocks, raw tool outputs and subagent logs in the details.
   const hasCompute = safeBlocks.some(hasEcsCard);
@@ -1221,7 +1235,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
   const progressMessages = computeTurn ? [] : safeBlocks.filter(item => item !== planItem && !(hasCompute && item.ecs)).flatMap((item) => (
     item.type === 'assistant_text' ? [item] : (item.narratives || [])
   )).filter((item) => item.type === 'assistant_text' && item.text?.trim());
-  const hasDetails = detailBlocks.length > 0;
+  const hasDetails = detailEntries.length > 0;
   const complete = executionState ? ['replied', 'completed'].includes(executionState) : completeOverride || isPlanComplete(plan);
   const finished = complete || stopped || ['failed', 'cancelled', 'stale'].includes(executionState);
   const statusLabel = replyPending === 'waiting' ? '正在思考'
@@ -1236,9 +1250,22 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
   const previousComplete = useRef(complete);
   useEffect(() => {
     if (tide && complete && !previousComplete.current && !failedSteps &&
-        !detailsRef.current?.contains(document.activeElement)) setOpen(false);
+        !detailsRef.current?.contains(document.activeElement)) { setOpen(false); setShowAllSteps(false); }
     previousComplete.current = complete;
   }, [tide, complete, failedSteps]);
+  // Data refreshes, reconnects, or task completion can leave the disclosure
+  // closed or with only one step; never carry an expanded list into that state.
+  useEffect(() => {
+    if (!hasDetails) {
+      setOpen(false);
+      setShowAllSteps(false);
+    } else if (!open || earlierStepCount === 0) {
+      setShowAllSteps(false);
+    }
+  }, [earlierStepCount, hasDetails, open]);
+  useEffect(() => {
+    if (!expandedSteps && detailsRef.current) detailsRef.current.scrollTop = 0;
+  }, [expandedSteps]);
   const summary = toolCount ? `${toolCount} 项` : '';
   const branchActive = (memoryBranchActive ?? running) && !finished && !replyStreaming;
   const branchActiveWithSnapshot = branchActive && memoryEvents.some(event => event.status === 'running');
@@ -1312,7 +1339,11 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
 
   const handleDetailsToggle = (event) => {
     event.stopPropagation();
-    setOpen((current) => !current);
+    setOpen(current => !current);
+  };
+
+  const handleStepsToggle = () => {
+    setShowAllSteps(current => !current);
   };
 
   useEffect(() => {
@@ -1346,6 +1377,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
       if (document.activeElement?.closest('.cc-memory-disclosure')) return;
       event.preventDefault();
       setOpen(false);
+      setShowAllSteps(false);
       triggerRef.current?.focus({ preventScroll: true });
     };
 
@@ -1399,10 +1431,20 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
           >
             <div className="v3-working-steps">
               {planContent && summary && <h4 className="v3-wpi-section-title">工具调用 · {summary}</h4>}
-              {detailBlocks.map((item, i) => {
+              {earlierStepCount > 0 && (
+                <button
+                  type="button"
+                  className="v3-working-steps-toggle"
+                  aria-expanded={expandedSteps}
+                  onClick={handleStepsToggle}
+                >
+                  <ChevronRight size={14} aria-hidden="true" />
+                  {expandedSteps ? `收起更早的 ${earlierStepCount} 项` : `展开更早的 ${earlierStepCount} 项`}
+                </button>
+              )}
+              {shownDetailEntries.map(({ item, index: i, batch }) => {
                 if (item.type === 'wiki_injection') {
-                  const batch = injectionsById.get(item.payload?.event_id);
-                  if (!batch || !onWikiInjection) return null;
+                  if (!batch) return null;
                   return <button key={batch.event_id} type="button" className="cc-wiki-injection-step"
                     aria-current={activeInjection === batch.event_id ? 'true' : undefined}
                     onClick={event => onWikiInjection(batch.event_id, event.currentTarget)}>

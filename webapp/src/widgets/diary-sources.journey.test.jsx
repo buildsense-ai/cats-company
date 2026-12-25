@@ -229,6 +229,9 @@ it('D12: tool steps read as actions; raw name and output stay one click deep; fa
     { id: 21, from_uid: 'usr574', type: 'tool_result', content: 'exit 1', metadata: { tool_use_id: 'shell-1', is_error: true } }];
   await render([...workingMessages(searchResult, 'search'), ...failing], { showThinking: true }, false);
   await click(container.querySelector('.v3-working-toggle'));
+  const expand = container.querySelector('.v3-working-steps-toggle');
+  expect(expand.textContent).toBe('展开更早的 1 项');
+  await click(expand);
   const steps = [...container.querySelectorAll('.v3-wpi-tool-header')];
   expect(steps[0].querySelector('.v3-wpi-tool-name').textContent).toBe('搜索日记');
   expect(steps[0].textContent).toContain('部署回滚');
