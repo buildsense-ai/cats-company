@@ -8,7 +8,7 @@ import (
 	"github.com/openchat/openchat/server/store/types"
 )
 
-const defaultGroupAgentTurnTTL = 30 * time.Minute
+const defaultGroupAgentTurnTTL = defaultActiveTaskStatusTTL + 30*time.Minute
 
 type groupAgentTurn struct {
 	initiatorUID int64

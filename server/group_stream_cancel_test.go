@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
@@ -622,5 +623,25 @@ func publishGroupTaskStatus(t *testing.T, hub *Hub, bot *Client, runID, state st
 
 func drainMessages(messages <-chan []byte) {
 	for drainOne(messages) {
+	}
+}
+
+func TestGroupAgentTurnAuthorizationOutlivesThirtyMinutes(t *testing.T) {
+	tracker := newGroupAgentTurnTracker(defaultGroupAgentTurnTTL)
+	if !tracker.begin(80, 42, 7, 401) {
+		t.Fatal("expected turn to start")
+	}
+	tracker.observeTaskStatus(80, 42, "run-a", "running")
+	tracker.mu.Lock()
+	turn := tracker.turns[80][42]
+	turn.updatedAt = time.Now().Add(-31 * time.Minute)
+	tracker.turns[80][42] = turn
+	tracker.mu.Unlock()
+
+	if !tracker.initiatedRunBy(80, 42, 7, "run-a") {
+		t.Fatal("active long-running group task lost its initiator after 30 minutes")
+	}
+	if tracker.initiatedRunBy(80, 42, 8, "run-a") {
+		t.Fatal("another group member must not gain control of the active run")
 	}
 }
