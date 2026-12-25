@@ -47,7 +47,7 @@ it('respects existing opt-outs and syncs only explicit changes from other tabs',
   for (const [name, value, expected] of [['catsco_theme', '1', 'off'], [key, '1', 'on'], [key, '0', 'off']]) {
     await act(async () => {
       if (name === key) localStorage.setItem(name, value);
-      window.dispatchEvent(new StorageEvent('storage', {key: name, newValue: value, storageArea: localStorage}));
+      window.dispatchEvent(new StorageEvent('storage', {key: name, newValue: value}));
     });
     expect(container.textContent).toBe(expected);
   }
@@ -55,12 +55,10 @@ it('respects existing opt-outs and syncs only explicit changes from other tabs',
 
 it('remembers the choice in the session when local storage writes fail', async () => {
   await mount();
-  const original = Storage.prototype.setItem;
-  const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (name, value) {
-    if (this === localStorage) throw new Error('Storage full');
-    return original.call(this, name, value);
-  });
+  const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('Storage full'); });
   await act(async () => container.firstChild.click());
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(sessionStorage.getItem(key)).toBe('0');
   await mount();
   expect(container.textContent).toBe('off');
   spy.mockRestore();
