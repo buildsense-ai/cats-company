@@ -81,6 +81,7 @@ type Hub struct {
 	nativeAgentPush              *agentPushTurnCoordinator
 	agentPush                    *agentPushTurnCoordinator
 	taskGrace                    time.Duration
+	taskStartedAt                time.Time
 	// taskReaperInterval is how often the disconnected-task recovery reaper
 	// scans durable rows. It complements the per-disconnect time.AfterFunc so
 	// a crashed/restarted process or transient DB error cannot permanently
@@ -332,6 +333,7 @@ func newHubWithState(db store.Store, rl *RateLimiter, shared sharedRuntimeState,
 		artifactWebMcp:      newArtifactWebMcpRouter(),
 		agentPush:           newAgentPushTurnCoordinator(),
 		taskGrace:           90 * time.Second,
+		taskStartedAt:       time.Now(),
 		taskReaperInterval:  30 * time.Second,
 		taskStatusDelivery:  make(chan struct{}, 1),
 		botConnectionEpochs: make(map[int64]uint64),

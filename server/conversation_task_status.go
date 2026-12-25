@@ -446,11 +446,16 @@ func (h *Hub) recoverStaleDisconnectedBotTasks(cutoff time.Time) {
 	if h == nil || h.db == nil {
 		return
 	}
+	// After a process restart bots reconnect asynchronously. Do not let the
+	// startup/early reaper sweeps race that reconnect and falsely mark active
+	// runs stale; only reap after the same grace period a disconnect gets.
+	if !h.taskStartedAt.IsZero() && h.taskGrace > 0 && time.Since(h.taskStartedAt) < h.taskGrace {
+		return
+	}
 	recoveryStore, ok := h.db.(store.ConversationTaskStatusRecoveryStore)
 	if !ok {
 		return
 	}
-
 	statuses, err := recoveryStore.ListAllActiveConversationTaskStatusesBefore(cutoff)
 	if err != nil {
 		log.Printf("task status reaper: list failed: %v", err)
