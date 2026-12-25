@@ -2,13 +2,25 @@ import hen from './again/p1-04.webp?inline';
 import shop from './again/shop.png?inline';
 import jump from './again/jump.png?inline';
 
+import question from './collection/qmark-band.jpg';
+import calories from './collection/calorie.jpg';
+import philosophy from './collection/phil-home.jpg';
+import harness from './collection/harness-figure0.jpg';
+import story from './collection/persona.jpg';
+
+const exhibits = new Map([
+  ['qmark-sticker', question], ['calorie-battle', calories], ['phil-skills', philosophy],
+  ['harness-technical-blog', harness], ['persona-test', story],
+]);
 export const designs = [
   {slug:'pun-game',cover:hen,caption:'猜',tone:'#f4e7c9'},
   {slug:'scratch-shop',cover:shop,caption:'刮',tone:'#e4dff0'},
   {slug:'normal-detour',cover:jump,caption:'跳',tone:'#dbece6'},
 ];
 export function art(item) {
-  const slug=item.slug||new URL(item.url).hostname.split('.')[0];
+  if (item.cover) return { cover:item.cover, tone:'var(--cc-panel)' };
+  const slug=item.slug || (item.url && new URL(item.url).hostname.split('.')[0]);
+  if (exhibits.has(slug)) return { cover:exhibits.get(slug), tone:'var(--cc-panel)' };
   return designs.find(d=>d.slug===slug);
 }
 export const states={pending:'待审核',approved:'已上架',returned:'已退回',removed:'已下架',replaced:'已替换'};

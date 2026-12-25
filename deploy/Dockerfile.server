@@ -22,7 +22,7 @@ ARG APK_REPOSITORY=
 RUN if [ -n "${APK_REPOSITORY}" ]; then \
       sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${APK_REPOSITORY}#g" /etc/apk/repositories; \
     fi; \
-    apk add --no-cache ca-certificates curl bash openssh-client jq gcompat nodejs coreutils git python3 \
+    apk add --no-cache ca-certificates curl bash openssh-client jq gcompat nodejs coreutils git python3 py3-pillow \
     && test "$(date -u -d '2026-11-13T21:43:58Z' +%FT%TZ)" = '2026-11-13T21:43:58Z'
 
 # Tianyi Cloud CLI for the cloud virtual employee control plane.
@@ -60,8 +60,8 @@ WORKDIR /app
 COPY --from=builder /app/openchat-server .
 COPY --from=builder /app/tos-fetch /usr/local/bin/tos-fetch
 COPY --from=builder /app/server/tinode.conf .
-COPY services/creation-review/vault.py services/creation-review/artifacts.py services/creation-review/curation.py services/creation-review/server.py services/creation-review/reviewers.json /opt/creation-review/
-RUN python3 -B -c "import sqlite3" && git --version
+COPY services/creation-review/programme.py services/creation-review/covers.py services/creation-review/vault.py services/creation-review/artifacts.py services/creation-review/curation.py services/creation-review/server.py services/creation-review/reviewers.json /opt/creation-review/
+RUN python3 -B -c "import sqlite3, PIL.Image" && git --version
 COPY deploy/prod/ops /opt/catsco/ops
 RUN chmod 0755 /opt/catsco/ops/*.sh /opt/catsco/ops/*.mjs
 EXPOSE 6061 6062

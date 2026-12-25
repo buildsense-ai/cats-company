@@ -1,4 +1,4 @@
-"""Review queue for existing public Artifact releases. No uploads or arbitrary URLs."""
+"""Review queue for existing public Artifact releases. No user-provided code or URLs."""
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -9,13 +9,34 @@ import json
 import os
 from pathlib import Path
 import re
+from threading import Lock, Thread
+from time import monotonic
+import covers
+import programme
 import curation
 import sqlite3
 import zipfile
 from artifacts import Registry,Problem,check,read
 from vault import Vault
 
-pilot=frozenset()  # Must be explicitly populated at startup.
+PUBLIC_READ = ('gallery', 'open', 'cover')
+# Per process, not per visitor. Only the finite, pinned opening programme
+# shares successful checks between page listings. Opening always verifies live.
+checks = ThreadPoolExecutor(max_workers=5)
+editorial_checks = {('app:' + work[0], work[1]): Lock() for work in programme.WORKS}
+verified_until = {}
+
+
+def verify_listing(source, item):
+    key = (item['id'], item['commit_id'])
+    lock = editorial_checks.get(key) if item['owner'] == 'editorial' else None
+    if lock is None:
+        return source.verify(item)
+    with lock:
+        if verified_until.get(key, 0) <= monotonic():
+            source.verify(item)
+            verified_until[key] = monotonic() + 30
+
 BASE='/qingjian-review/'
 SCHEMA=curation.SCHEMA+"""
 PRAGMA journal_mode=WAL;
@@ -25,6 +46,8 @@ CREATE TABLE IF NOT EXISTS submissions(
  title TEXT, category TEXT, brief TEXT, instructions TEXT, digest TEXT, code BLOB,
  state TEXT NOT NULL DEFAULT 'pending', note TEXT DEFAULT '', submitted TEXT DEFAULT CURRENT_TIMESTAMP,
  reviewer TEXT, decided TEXT);
+CREATE TABLE IF NOT EXISTS submission_covers(
+ seq INTEGER PRIMARY KEY REFERENCES submissions(seq), jpeg BLOB NOT NULL, thumb BLOB NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON submissions(id) WHERE state='pending';
 CREATE UNIQUE INDEX IF NOT EXISTS one_visible ON submissions(id) WHERE state='approved';
 """
@@ -49,13 +72,13 @@ def account(token):
     user=result.get('user') or result
     uid=str(user.get('uid',''))
     check(re.fullmatch('[1-9][0-9]*',uid),'账号未验证',401)
-    return uid,user.get('display_name') or user.get('username') or uid,token
+    return uid,user.get('display_name') or '创作者 ' + uid,token
 
 def dispatch(db,who,body,op,catalogue=None):
     source = catalogue if catalogue is not None else registry
     uid,author,token=who
     admin=uid in admins
-    check(uid in pilot,'造物库正在内测，暂未开放',403)
+    check(uid or op in PUBLIC_READ,'请先登录',401)
     def rows(sql,*params):
         return [dict(r) for r in db.execute(sql,params)]
     def row(seq):
@@ -77,6 +100,7 @@ def dispatch(db,who,body,op,catalogue=None):
             check(not db.execute("SELECT 1 FROM submissions WHERE id=? AND (state='pending' OR (state='approved' AND release=?))",
                                  (key,release)).fetchone(),'该造物正在审核或此版本已上架',409)
         available()
+        cover=covers.prepare(body['cover']) if 'cover' in body else None
         snap=source.capture(key,release,uid,token)
         db.execute('BEGIN IMMEDIATE')
         available()
@@ -85,30 +109,41 @@ def dispatch(db,who,body,op,catalogue=None):
         cur=db.execute("""INSERT INTO submissions(id,owner,author,url,release,version,commit_id,mode,title,category,brief,instructions,digest,code)
             VALUES(:id,:owner,:author,:url,:release,:version,:commit_id,:mode,:title,:category,:brief,:instructions,:digest,:code)""",
             {**snap,**form,'author':author})
+        if cover:
+            db.execute('INSERT INTO submission_covers VALUES(?,?,?)',(cur.lastrowid,*cover))
         return dict(seq=cur.lastrowid,state='pending')
+    if op=='cover':
+        item=row(body.get('seq'))
+        check(admin or item['state']=='approved','找不到该封面',404)
+        if not admin: source.verify(item)
+        record=db.execute('SELECT jpeg FROM submission_covers JOIN submissions USING(seq) '
+                          "WHERE seq=? AND (state='approved' OR ?)",(item['seq'],admin)).fetchone()
+        check(record,'找不到该封面',404)
+        return dict(cover=covers.encode(record[0]))
     if op=='gallery':
         catalog=rows("SELECT "+PRIVATE+" FROM submissions WHERE state='approved' ORDER BY decided DESC,seq DESC")
         unavailable=[]
         def visible(r):
             try:
-                source.verify(r)
+                verify_listing(source,r)
                 return dict({k:r[k] for k in PUBLIC.split(',')},slug=curation.slug(r))
             except Problem as e:
                 if e.args[0] not in (403,404,409): unavailable.append(r['seq'])
                 return None
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            items=list(filter(None,pool.map(visible,catalog)))
+        items=list(filter(None,checks.map(visible,catalog)))
         approved={r['seq'] for r in rows("SELECT seq FROM submissions WHERE state='approved'")}
         items=[r for r in items if r['seq'] in approved]
+        covers.attach(db,items)
         issue=curation.board(db)['live']
         if issue and not set(issue['order']).issubset(r['seq'] for r in items): issue=None
-        return dict(items=items,issue=issue,admin=admin,incomplete=bool(unavailable))
+        return dict(items=items,issue=issue,admin=admin,uid=uid,incomplete=bool(unavailable))
     if op in ('draft','publish','withdraw'):
         check(admin,'仅限审核员',403)
         return curation.edit(db,uid,op,body,source.verify,field)
     if op=='queue':
         check(admin,'仅限审核员',403)
         items=rows("SELECT "+PRIVATE+",reviewer FROM submissions ORDER BY (state='pending') DESC,seq DESC")
+        covers.attach(db,items)
         picked={r['seq'] for r in rows("SELECT seq FROM shortlist")}
         logs={}
         for log in rows("SELECT seq,actor,action,note,at FROM review_log ORDER BY n DESC"):
@@ -205,18 +240,23 @@ class Handler(BaseHTTPRequestHandler):
             check(self.path.startswith(BASE+'api/'),'无效请求',403)
             check(self.headers.get_content_type()=='application/json','需要 JSON',415)
             size=int(self.headers.get('Content-Length','0'))
-            check(0<size<=16384,'请求过大',413)
+            op=self.path[len(BASE+'api/'):]
+            check(0<size<=(300*1024 if op=='apply' else 16384),'请求过大',413)
             auth=self.headers.get('Authorization','')
-            check(auth.startswith('Bearer ') and auth[7:],'请先登录',401)
-            token=auth[7:]
-            who=account(token)
-            check(who[0] in pilot,'造物库正在内测，暂未开放',403)
+            if not auth and op in PUBLIC_READ:
+                who=('','','')
+            else:
+                check(auth.startswith('Bearer ') and auth[7:],'请先登录',401)
+                who=account(auth[7:])
             body=json.loads(self.rfile.read(size).decode())
             check(isinstance(body,dict))
+            if size>16384:
+                metadata={k:v for k,v in body.items() if k!='cover'}
+                check(len(json.dumps(metadata,ensure_ascii=False).encode())<=16384,'投稿资料太大',413)
             with closing(sqlite3.connect(args.db,timeout=10)) as db,db:
                 db.row_factory=sqlite3.Row
-                vault=Vault(origin,registry,who[0],token)
-                data=dispatch(db,who,body,self.path[len(BASE+'api/'):],vault)
+                vault=Vault(origin,registry,who[0],who[2])
+                data=dispatch(db,who,body,op,vault)
             self.reply(data)
         except Problem as e:
             self.reply(dict(error=e.args[1]),e.args[0])
@@ -235,7 +275,6 @@ if __name__=='__main__':
     admins=reviewer_ids()
     origin=os.environ['CATS_ORIGIN'].rstrip('/')
     base=os.environ['CATSCO_ARTIFACT_V2_URL'].rstrip('/')
-    pilot={'1598'} & set(os.getenv('QINGJIAN_PILOT_UIDS','1598').split())
     domain=os.environ.get('CATSCO_ARTIFACT_V2_APP_DOMAIN','app.catsco.fun')
     # Keep the rest of the site available if v2 is absent or not configured for TLS.
     if not all(re.fullmatch(r'https://[a-zA-Z0-9.-]+(:[0-9]+)?',item)
@@ -246,5 +285,6 @@ if __name__=='__main__':
     registry=Registry(base,domain,False,platform=origin) if base else None
     with closing(sqlite3.connect(args.db)) as db:
         db.executescript(SCHEMA)
+    Thread(target=programme.install,args=(args.db,),daemon=True).start()
     bind='0.0.0.0' if os.getenv('REVIEW_CONTAINER')=='1' else '127.0.0.1'
     ThreadingHTTPServer((bind,args.port),Handler).serve_forever()

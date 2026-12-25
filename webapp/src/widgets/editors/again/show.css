@@ -211,7 +211,7 @@ details[open] summary:after{content:'−'}
  #stage{border-radius:0;width:100vw;height:100dvh}
  .bar,.hint{padding:0 12px}.bar b{font-size:15px}.bar{height:48px;font-size:12px}
  .bar button{min-width:63px}.hint{font-size:11px;min-height:29px}
- .hint span:nth-child(2){display:none}
+ .hint button{flex:none;text-decoration:underline}
 }
 @media(max-width:372px){
  .mast nav{gap:10px}.passlink svg{display:none}

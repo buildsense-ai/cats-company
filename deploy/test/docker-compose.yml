@@ -360,7 +360,6 @@ services:
     environment:
       CATS_ORIGIN: "http://server:6061"
       REVIEW_CONTAINER: "1"
-      QINGJIAN_PILOT_UIDS: "${QINGJIAN_PILOT_UIDS-1598}"
       CATSCO_ARTIFACT_V2_URL: "${CATSCO_ARTIFACT_V2_URL:-}"
       CATSCO_ARTIFACT_V2_APP_DOMAIN: "${CATSCO_ARTIFACT_V2_APP_DOMAIN:-app.catsco.fun}"
     volumes:

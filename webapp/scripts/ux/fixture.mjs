@@ -72,7 +72,7 @@ export function installFixture({site, tasks, delay, theme}) {
   window.fetch = async (input, options = {}) => {
     const url = new URL(input.url || input, location.href);
     const {pathname:p, searchParams:q} = url;
-    if (url.origin !== site || !(p.startsWith('/api/') || p.startsWith('/local-xiaoba/api/'))) return nativeFetch(input, options);
+    if (url.origin !== site || !(p.startsWith('/api/') || p.startsWith('/local-xiaoba/api/') || p.startsWith('/qingjian-review/api/'))) return nativeFetch(input, options);
     const row = {p:p + url.search, method:options.method || input.method || 'GET', start:Math.round(performance.now())};
     window.auditCalls.push(row);
     if (window.firstRosterGate && (p === '/api/agents' || p === '/api/groups/info')) {
@@ -104,7 +104,9 @@ export function installFixture({site, tasks, delay, theme}) {
       case '/api/agents': return Response.json({agents});
       case '/api/bots': return Response.json({bots:[agent]});
       case '/api/bots/model-config':
-        return Response.json({configured:true, status:'applied', desired:model, applied:model, models:[{id:'demo', label:'体验模型'}]});
+        return Response.json({uid:Number(q.get('uid')), runtime_supported:true, management_enabled:true,
+          configured:true, status:'applied', desired:model, applied:model,
+          models:[{id:'demo', label:'体验模型', reasoning_efforts:['medium','high']}]});
       case '/api/groups': return Response.json({groups});
       case '/api/groups/create': {
         if (!window.firstTurnGate) return nativeFetch(input, options);
@@ -153,6 +155,15 @@ export function installFixture({site, tasks, delay, theme}) {
       case '/api/artifacts/personal-workbench/open':
         workbench ??= {id:crypto.randomUUID().replaceAll('-', ''), revision:1, definition:JSON.parse(options.body).initial};
         return Response.json({app:workbench});
+      case '/api/v1/artifact-v2/apps':
+        return Response.json({ apps:[], app_domain:'app.catsco.fun' });
+      case '/qingjian-review/api/gallery':
+        return Response.json({ uid:String(user.uid), admin:false, items:[
+          {seq:1, id:'app:lesson', slug:'lesson', title:'课堂日历', category:'学习',
+            author:user.display_name, version:1, brief:'课程安排', instructions:'选择一天查看课程'},
+          {seq:2, id:'app:note', slug:'note', title:'随手记', category:'生活',
+            author:user.display_name, version:1, brief:'记下灵感', instructions:'新建笔记'},
+        ] });
       case '/api/artifacts/apps':
         // Fill the first row under the filter with gateway cards. Launches stay local.
         if (q.has('agent')) return Response.json({apps:['教学成果展示','课程日历','教研笔记'].map((title, i) => ({

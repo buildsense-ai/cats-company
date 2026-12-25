@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS issues(
 AGAIN = ['pun-game','scratch-shop','normal-detour']
 
 def slug(r):
+    if r['id'].startswith('app:'):
+        return r['id'][4:]
     return urlsplit(r['url']).hostname.split('.')[0]
 
 def audit(db,seq,uid,op,note=''):

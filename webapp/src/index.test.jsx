@@ -58,6 +58,10 @@ vi.mock('./views/tinode-web', () => ({
   },
 }));
 
+vi.mock('./views/public-exhibition', () => ({
+  default: () => <div data-testid="public-gallery" />,
+}));
+
 vi.mock('./views/auth-gateway', () => ({
   default: () => <div data-testid="auth-gateway" />,
 }));
@@ -192,6 +196,19 @@ test('registers the PWA for a standalone route without requiring authentication'
   });
 
   expect(mocks.registerPwaServiceWorker).toHaveBeenCalledTimes(1);
+});
+
+test('only the public gallery route shows the exhibition without a workspace login', async () => {
+  window.history.replaceState(null, '', '/qingjian/gallery');
+  await act(async () => root.render(<App />));
+  expect(container.querySelector('[data-testid="public-gallery"]')).toBeTruthy();
+  expect(container.querySelector('[data-testid="auth-gateway"]')).toBeFalsy();
+  expect(container.querySelector('[data-testid="tinode-web"]')).toBeFalsy();
+  await act(async () => {
+    window.history.replaceState(null, '', '/qingjian/gallery/admin');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  expect(container.querySelector('[data-testid="auth-gateway"]')).toBeTruthy();
 });
 
 test('loads the knowledge wiki handoff route without a session token or login gate', async () => {

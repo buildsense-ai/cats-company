@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id);
 const works=['谐音梗大挑战','再刮一张','小八大冒险 2.0'];
-const hints=['可选不限时的放松模式','鼠标或手指拖动刮开 · 游戏内使用虚拟币','方向键移动，空格跳跃，R 重来 · 本地版无团队排行榜'];
+const hints=['可选不限时的放松模式','鼠标或手指拖动刮开 · 游戏内使用虚拟币','方向键移动，空格跳跃，R 重来'];
 const samples=[['@p1-01.webp','什么鸡不用翅膀也能上天？','飞机'],['@p1-03.webp','什么鸡最会唱歌？','录音机'],['@p1-04.webp','什么鸡最会拍照？','摄影机']];
 let q=0;
 function puzzle(delta){
@@ -80,6 +80,9 @@ document.querySelectorAll('a[href^="#"]').forEach(a=>a.addEventListener('click',
 }));
 document.querySelectorAll('[data-game]').forEach(b=>b.onclick=()=>play(+b.dataset.game));
 $('closegame').onclick=()=>stage.close();
+$('openwork').onclick=()=>{
+ if(game>=0)window.parent.postMessage({type:'work-details',index:game},'*');
+};
 stage.addEventListener('close',()=>{
  if(document.fullscreenElement===$('stagebody'))document.exitFullscreen().catch(()=>{});
  frame=null;mount.replaceChildren();game=-1;
@@ -109,7 +112,7 @@ function updatePass(){
  for(let y=0;y<=880;y+=40)for(let x=0;x<=1440;x+=1440)circle(x,y,8,ink,1,true);
  c.globalCompositeOperation='source-over';
  text('晴间造物库',78,104,'700 58px SimSun,serif');
- text('PLAY IT AGAIN     /     VOL. 05',1350,100,'bold 40px Consolas,monospace',ink,'right');
+ text('PLAY IT AGAIN',1350,100,'bold 40px Consolas,monospace',ink,'right');
  text(quoteButtons[quote].textContent,80,332,'bold 105px SimSun,serif');
  text('参 观 票 根',1342,318,'bold 32px "Microsoft YaHei",sans-serif',ink,'right');
  line(82,390,1350,390,'#ab9c73',2);

@@ -36,6 +36,7 @@ import './css/catsco-input-states.css';
 
 const importWorkspace = () => import('./views/tinode-web');
 const TinodeWeb = lazy(importWorkspace);
+const PublicExhibition = lazy(() => import('./views/public-exhibition'));
 const PwaController = lazy(() => import('./components/pwa-controller'));
 const preloadWorkspace = () => { void importWorkspace().catch(() => undefined); };
 const requestedThemePreview = import.meta.env.DEV
@@ -235,6 +236,7 @@ export function App() {
   const shouldMountPwaController = auth.loggedIn
     && shouldLoadWorkspace
     && shouldMountPwaForPathname(browserLocation.pathname);
+  const gallery = ['/qingjian/gallery', '/qingjian/gallery/'].includes(browserLocation.pathname);
   const showAuthGateway = !shouldLoadWorkspace || preserveAuthShell;
   const handleWorkspaceReady = useCallback(() => {
     setPreserveAuthShell(false);
@@ -259,8 +261,14 @@ export function App() {
           </PwaLoadErrorBoundary>
         )}
       </div>
-      {showAuthGateway && <AuthGateway transitioning={preserveAuthShell} location={browserLocation} onAuthenticationIntent={preloadWorkspace} />}
-      {shouldLoadWorkspace && (
+      {!gallery && showAuthGateway && <AuthGateway transitioning={preserveAuthShell} location={browserLocation} onAuthenticationIntent={preloadWorkspace} />}
+      {gallery ? (
+        <WorkspaceLoadErrorBoundary>
+          <Suspense fallback={<main role="status">正在打开展厅…</main>}>
+            <PublicExhibition key={auth.revision}/>
+          </Suspense>
+        </WorkspaceLoadErrorBoundary>
+      ) : shouldLoadWorkspace && (
         <WorkspaceLoadErrorBoundary
           preservePreviousScreen={preserveAuthShell}
           onRecoverableError={handleWorkspaceLoadError}

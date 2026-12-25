@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ownedTaskAgent } from '../utils/tide-model-policy';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, Check, ChevronDown, ChevronRight, Loader2, Settings2 } from 'lucide-react';
 
 import { api } from '../api';
@@ -174,14 +176,57 @@ export function describeModelApplyError(rawError) {
   return '机器人应用新模型失败，当前仍使用原模型，请稍后重试。';
 }
 
-export default function BotModelSelector({ currentModelName, agentModelState, activeAgent }) {
+function ModelPanel({ tide, anchor, panel, children }) {
+  useLayoutEffect(() => {
+    if (!tide) return;
+    const popup = panel.current;
+    const viewport = window.visualViewport;
+    function place() {
+      const rect = anchor.current.getBoundingClientRect();
+      const width = viewport?.width || window.innerWidth;
+      const height = viewport?.height || window.innerHeight;
+      const top = viewport?.offsetTop || 0;
+      const left = viewport?.offsetLeft || 0;
+      const above = rect.top - top;
+      const below = top + height - rect.bottom;
+      const space = Math.max(above, below);
+      const overlay = space < Math.min(260, height * .6);
+      const panelWidth = Math.min(352, width - 20);
+      popup.style.width = panelWidth + 'px';
+      popup.style.maxHeight = Math.max(0, Math.min(560, (overlay ? height : space) - 20)) + 'px';
+      popup.style.left = Math.max(left + 10, Math.min(rect.left, left + width - panelWidth - 10)) + 'px';
+      const y = overlay ? top + (height - popup.offsetHeight) / 2
+        : above >= below ? rect.top - popup.offsetHeight - 8 : rect.bottom + 8;
+      popup.style.top = Math.max(top + 8, Math.min(y, top + height - popup.offsetHeight - 8)) + 'px';
+    }
+    place();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
+    observer?.observe(popup);
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    viewport?.addEventListener('resize', place);
+    viewport?.addEventListener('scroll', place);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+      viewport?.removeEventListener('resize', place);
+      viewport?.removeEventListener('scroll', place);
+    };
+  }, [tide, anchor, panel]);
+  if (!tide) return children;
+  return createPortal(<div ref={panel} className="q-model-panel">{children}</div>, document.body);
+}
+
+export default function BotModelSelector({ currentModelName, agentModelState, activeAgent, tide = false, onSkills }) {
+  const panelRef = useRef(null);
   const menuRef = useRef(null);
   const activeBotUIDRef = useRef(0);
   const selectionVersion = useRef(0);
   const reading = useRef(0);
   const saving = useRef(false);
-  const activeBotUID = Number(activeAgent?.uid) || 0;
-  const isModelOwner = activeBotUID > 0 && activeAgent?.isOwner === true;
+  const activeBotUID = Number(activeAgent?.uid || (tide && activeAgent?.id)) || 0;
+  const isModelOwner = activeBotUID > 0 && (tide ? ownedTaskAgent(activeAgent) : activeAgent?.isOwner === true);
   const [modelConfig, setModelConfig] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [expandedModelID, setExpandedModelID] = useState('');
@@ -250,6 +295,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       const target = event.target;
       if (
         !menuRef.current?.contains(target)
+        && !panelRef.current?.contains(target)
         && !(target instanceof Element
           && target.closest('.v3-custom-model-select-options.is-portal'))
       ) {
@@ -257,7 +303,10 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       }
     };
     const closeOnEscape = (event) => {
-      if (event.key === 'Escape') setMenuOpen(false);
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+        if (panelRef.current) menuRef.current?.querySelector('button')?.focus();
+      }
     };
     document.addEventListener('pointerdown', closeOnOutsidePointer);
     document.addEventListener('keydown', closeOnEscape);
@@ -321,9 +370,20 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     [agentModelState, currentModelName],
   );
   const display = useMemo(
-    () => resolveModelHeaderDisplay(modelConfig, fallbackDisplay),
-    [fallbackDisplay, modelConfig],
+    () => resolveModelHeaderDisplay(modelConfig, fallbackDisplay)
+      || (tide && activeBotUID > 0 ? { model: '模型与能力', title: '选择模型与能力' } : null),
+    [fallbackDisplay, modelConfig, activeBotUID, tide],
   );
+  const showControl = canManageModel || (tide && activeBotUID > 0);
+  useLayoutEffect(() => {
+    if (!tide || !menuOpen) return;
+    const node = panelRef.current?.querySelector(expandedModelID
+      ? '.v3-model-reasoning-menu' : '.v3-custom-model-heading, .v3-model-menu-item.selected');
+    if (!expandedModelID && !customEditorOpen) {
+      (node || panelRef.current?.querySelector('button:enabled'))?.focus({ preventScroll: true });
+    }
+    node?.scrollIntoView?.({ block: 'nearest' });
+  }, [tide, menuOpen, expandedModelID, customEditorOpen]);
   if (!display) return null;
 
   const saveSelection = async (payload, key) => {
@@ -372,6 +432,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
 
   const saveCustomModel = (event) => {
     event.preventDefault();
+    if (tide) event.stopPropagation();
     if (!customDraft.api_base.trim() || !customDraft.model.trim()) {
       setError('请完整填写 API Base 和模型名称。');
       return;
@@ -398,7 +459,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     if (transitioning) return;
     const next = !menuOpen;
     setMenuOpen(next);
-    if (next && canManageModel) loadConfig(activeBotUID, true);
+    if (next && isModelOwner) loadConfig(activeBotUID, true);
   };
 
   const displayedSelection = activeCloudSelection(modelConfig);
@@ -444,7 +505,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       <span className="v3-current-model-name">{display.model}</span>
       {headerReasoning && <span className="v3-model-reasoning-strength">{headerReasoning}</span>}
       {headerSource && <span className="v3-model-quota muted">{headerSource}</span>}
-      {canManageModel && (transitioning
+      {showControl && (transitioning
         ? <Loader2 className="v3-model-switch-spinner" size={14} aria-hidden="true" />
         : <ChevronDown className="v3-model-menu-chevron" size={14} aria-hidden="true" />)}
     </>
@@ -452,7 +513,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
 
   return (
     <div ref={menuRef} className="v3-model-menu-anchor">
-      {canManageModel ? (
+      {showControl ? (
         <button
           type="button"
           className="v3-local-assistant-status v3-model-status-button"
@@ -476,10 +537,24 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
         </div>
       )}
 
-      {canManageModel && menuOpen && (
+      {showControl && menuOpen && (
+        <ModelPanel tide={tide} panel={panelRef} anchor={menuRef}>
         <div className={`v3-model-menu ${customEditorOpen ? 'custom-open' : ''}`} role="menu" aria-label="选择运行模型">
+          {tide && !customEditorOpen && <div className="q-model-head">
+            <strong>模型与能力</strong>
+            {onSkills && <button type="button" onClick={() => { setMenuOpen(false); onSkills(); }}>管理技能 ↗</button>}
+          </div>}
           {loading && !modelConfig ? (
             <div className="v3-model-menu-message">正在加载模型...</div>
+          ) : !canManageModel ? (
+            <div className="v3-model-menu-message">
+              {!isModelOwner ? '只有机器人的所有者可以更换模型。'
+                : runtimeUnavailable ? modelConfig.runtime_unavailable_reason || RUNTIME_UNAVAILABLE_REASON
+                  : modelConfig?.management_enabled === false ? '当前账号暂未开放云端模型设置。'
+                    : '暂时无法读取模型配置。'}
+              {isModelOwner && <button type="button" disabled={loading}
+                onClick={() => loadConfig(activeBotUID, true)}>重新读取</button>}
+            </div>
           ) : customEditorOpen ? (
             <form className="v3-custom-model-editor" onSubmit={saveCustomModel}>
               <div className="v3-custom-model-heading">
@@ -489,7 +564,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
                   title="返回模型列表"
                   onClick={() => {
                     setCustomEditorOpen(false);
-                    requestAnimationFrame(() => menuRef.current?.querySelector('.v3-custom-model-entry')?.focus());
+                    requestAnimationFrame(() => (panelRef.current || menuRef.current)?.querySelector('.v3-custom-model-entry')?.focus());
                   }}
                 >
                   <ArrowLeft size={16} aria-hidden="true" />
@@ -578,20 +653,20 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
                   <div
                     key={model.id}
                     className="v3-model-menu-branch"
-                    onMouseEnter={() => hasOptions && setExpandedModelID(model.id)}
-                    onMouseLeave={() => hasOptions && setExpandedModelID((current) => current === model.id ? '' : current)}
+                    onMouseEnter={() => !tide && hasOptions && setExpandedModelID(model.id)}
+                    onMouseLeave={() => !tide && hasOptions && setExpandedModelID((current) => current === model.id ? '' : current)}
                   >
                     <button
                       type="button"
                       className={`v3-model-menu-item ${selected ? 'selected' : ''} ${available ? '' : 'unavailable'}`.trim()}
                       role="menuitem"
-                      aria-haspopup={hasOptions ? 'menu' : undefined}
-                      aria-expanded={hasOptions ? expandedModelID === model.id : undefined}
-                      onFocus={() => hasOptions && setExpandedModelID(model.id)}
+                      aria-haspopup={hasOptions && (!tide || selected) ? 'menu' : undefined}
+                      aria-expanded={hasOptions && (!tide || selected) ? expandedModelID === model.id : undefined}
+                      onFocus={() => !tide && hasOptions && setExpandedModelID(model.id)}
                       onClick={() => {
                         if (!available) return;
                         if (hasOptions && selected) {
-                          setExpandedModelID(model.id);
+                          setExpandedModelID(tide && expandedModelID === model.id ? '' : model.id);
                           return;
                         }
                         saveCatalogSelection(model.id, defaultReasoningEffort);
@@ -606,8 +681,14 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
                             : model.unavailable_reason || '当前套餐暂不可用'}
                         </small>
                       </span>
-                      {hasOptions ? <ChevronRight size={15} /> : selected && <Check size={15} />}
+                      {!tide && hasOptions ? <ChevronRight size={15} /> : selected && <Check size={15} />}
                     </button>
+                    {tide && hasOptions && <button type="button" className="q-model-options"
+                      aria-expanded={expandedModelID === model.id} aria-haspopup="menu" role="menuitem"
+                      aria-label={modelLabel + ' 模型能力'} disabled={transitioning}
+                      onClick={() => setExpandedModelID(expandedModelID === model.id ? '' : model.id)}>
+                      能力 <ChevronDown size={13}/>
+                    </button>}
                     {hasOptions && expandedModelID === model.id && (
                       <div className="v3-model-reasoning-menu" role="menu" aria-label={`${modelLabel} 模型能力`}>
                         {hasReasoning && (
@@ -677,6 +758,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
             </div>
           )}
         </div>
+        </ModelPanel>
       )}
     </div>
   );

@@ -1,4 +1,7 @@
 """Only runs against a private, throwaway, loopback catsco-artifacts server."""
+import io
+import hashlib
+from PIL import Image
 import os
 import json
 import time
@@ -20,7 +23,7 @@ from vault import Vault
 class IdentityTest(unittest.TestCase):
     def test_verified_uid_only(self):
         with patch.object(server.os,'getenv',return_value=None):
-            self.assertEqual(server.reviewer_ids(),{'1598'})
+            self.assertEqual(server.reviewer_ids(),{'1598','85','116','94','236','1043','300','2'})
         with patch.object(server.os,'getenv',return_value=''):
             self.assertFalse(server.reviewer_ids())
         with patch.object(server,'origin','https://account.test',create=True), patch.object(server,'read') as me:
@@ -56,9 +59,6 @@ class ReviewTest(unittest.TestCase):
                 with urlopen(base+'/healthz',timeout=1): break
             except OSError: time.sleep(.08)
         server.registry=Registry(base,f'app.localhost:{port}',True)
-        self.pilot=patch.object(server,'pilot',{'1598','alice','bob','charlie','1599'})
-        self.pilot.start()
-        self.addCleanup(self.pilot.stop)
         server.admins=server.reviewer_ids()
         self.path=self.root/'test.db'
         with sqlite3.connect(self.path) as db: db.executescript(server.SCHEMA)
@@ -91,10 +91,10 @@ class ReviewTest(unittest.TestCase):
         self.denied(403,'alice','approve',seq=seq)
         self.denied(403,'bob','queue')
         self.denied(403,'1599','queue',admin=True,reviewer='1598')
-        with patch.object(server,'pilot',{'1598'}):
-            for op in ['gallery','mine','open','apply','source','approve','queue','candidate','draft','publish','withdraw','remove']:
-                self.denied(403,'alice',op,seq=seq,reviewer='1598')
-            self.assertEqual(self.call('1598','queue')['uid'],'1598')
+        for op in ['source','approve','queue','candidate','draft','publish','withdraw','remove']:
+            self.denied(403,'alice',op,seq=seq,reviewer='1598')
+        for reviewer in server.reviewer_ids():
+            self.assertEqual(self.call(reviewer,'queue')['uid'],reviewer)
         self.denied(403,'charlie','source',seq=seq)
         self.denied(404,'charlie','open',seq=seq)
         form['release']=self.deploy('second')
@@ -219,16 +219,22 @@ class PilotHTTPTest(unittest.TestCase):
         conn=sqlite3.connect(db)
         conn.executescript(server.SCHEMA)
         conn.close()
-        config=patch.multiple(server,create=True,pilot={'1598'},admins={'1598'},args=SimpleNamespace(db=db),
+        config=patch.multiple(server,create=True,admins={'1598'},args=SimpleNamespace(db=db),
                               origin=account,registry=Registry(base,'app.localhost',True,platform=account))
         config.start()
         self.addCleanup(config.stop)
         endpoint=serve_local(self,server.Handler)+'/qingjian-review/api/'
         def post(action,token='test-session',**payload):
             req=Request(endpoint+action,data=json.dumps(payload).encode(),headers={
-                'Content-Type':'application/json','Authorization':'Bearer '+token})
+                'Content-Type':'application/json',**({'Authorization':'Bearer '+token} if token else {})})
             with urlopen(req,timeout=20) as response: return json.load(response)
-        for op in ('mine','queue','apply','approve','gallery'):
+        self.assertFalse(post('gallery',token='other-session')['admin'])
+        self.assertFalse(post('gallery',token='')['admin'])
+        for op in ['mine','apply','queue','approve','source','candidate','remove','publish']:
+            with self.assertRaises(HTTPError) as error: post(op,token='')
+            error.exception.close()
+            self.assertEqual(error.exception.code,401)
+        for op in ('queue','approve','source','publish'):
             with self.assertRaises(HTTPError) as error: post(op,token='other-session')
             error.exception.close()
             self.assertEqual(error.exception.code,403)
@@ -239,7 +245,7 @@ class PilotHTTPTest(unittest.TestCase):
         self.assertEqual(post('source',seq=seq,file='main.js')['text'],'console.log(1598)')
         post('approve',seq=seq,candidate=True)
         self.assertEqual(post('queue')['items'][0]['reviewer'],'1598')
-        self.assertEqual(post('gallery')['items'][0]['id'],key)
+        self.assertEqual(post('gallery',token='')['items'][0]['id'],key)
         self.assertEqual(post('open',seq=seq)['url'],result['works'][0]['url'])
 
 
@@ -248,9 +254,6 @@ class VaultTest(unittest.TestCase):
         self.platform='https://account.test'
         self.registry=Registry('https://api.test:18443','app.test',False,platform=self.platform)
         server.admins={'1598'}
-        self.pilot=patch.object(server,'pilot',{'1598'})
-        self.pilot.start()
-        self.addCleanup(self.pilot.stop)
         self.db=sqlite3.connect(':memory:')
         self.addCleanup(self.db.close)
         self.db.row_factory=sqlite3.Row
@@ -279,6 +282,60 @@ class VaultTest(unittest.TestCase):
     def call(self,action,**body):
         with self.db:
             return server.dispatch(self.db,('1598','A','session'),body,action,self.vault)
+
+    @patch('vault.public_page',return_value=b'<html>one</html>')
+    def test_cover_and_cross_account_legacy_review(self,page):
+        work=self.call('mine')['works'][0]
+        def other(uid,op,**body):
+            with self.db:
+                return server.dispatch(self.db,(uid,'B',''),body,op,Vault(self.platform,None,uid,''))
+        form=dict(id=work['id'],release=work['release'],title='Example',category='趣味',
+                  brief='example',instructions='open',consent=True)
+        def jpeg(size):
+            f=io.BytesIO()
+            Image.new('RGB',size).save(f,'JPEG')
+            return server.covers.encode(f.getvalue())
+        for value in ['https://example.com/',server.covers.encode(b'hello'),jpeg((1,1)),
+                      server.covers.encode(bytes(server.covers.LIMIT+1))]:
+            with self.assertRaises(Problem):
+                self.call('apply',cover=value,**form)
+        page.assert_not_called()
+        server.admins=server.reviewer_ids()-{'1598'}
+        seq=self.call('apply',cover=jpeg((960,540)),**form)['seq']
+        self.assertFalse(other('','gallery')['items'])
+        with self.assertRaises(Problem): other('','cover',seq=seq)
+        with self.assertRaises(Problem): self.call('approve',seq=seq)
+        thumb=other('85','queue')['items'][0]['cover']
+        self.assertTrue(thumb.startswith(server.covers.PREFIX))
+        other('85','approve',seq=seq,candidate=True)
+        self.assertEqual(other('','gallery')['items'][0]['cover'],thumb)
+        self.assertTrue(other('','cover',seq=seq)['cover'].startswith(server.covers.PREFIX))
+        self.assertEqual(other('1600','open',seq=seq)['url'],work['url'])
+        other('94','publish',rev=0,title='精选',subtitle='本期',order=[seq])
+        page.return_value=b'<html>changed</html>'
+        with self.assertRaises(Problem): other('','open',seq=seq)
+        self.assertIsNone(other('','gallery')['issue'])
+        other('116','remove',seq=seq,note='撤下')
+        page.return_value=b'<html>one</html>'
+        with self.assertRaises(Problem): other('','cover',seq=seq)
+
+    @patch('programme.public_page',return_value=b'<html>published</html>')
+    def test_opening_selection_is_pinned_and_never_resurrects(self,page):
+        release=hashlib.sha256(page.return_value).hexdigest()
+        rows=[('first',release,'第一件','趣味','短句','介绍'),('second','changed','第二件','学习','短句','介绍')]
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as root, patch.object(server.programme,'WORKS',rows):
+            path=Path(root)/'db'
+            db=sqlite3.connect(path)
+            try:
+                db.executescript(server.SCHEMA)
+                server.programme.install(path)
+                self.assertEqual(db.execute("SELECT id,state FROM submissions").fetchall(),[('app:first','approved')])
+                db.execute("UPDATE submissions SET state='removed'")
+                db.commit()
+                server.programme.install(path)
+                self.assertEqual(db.execute('SELECT state FROM submissions').fetchall(),[('removed',)])
+            finally:
+                db.close()
 
     def test_signed_catalogue_only_shows_owned_live_public_releases(self):
         self.vault.registry=self.registry
