@@ -656,3 +656,33 @@ func TestConversationTaskReaperRetriesAfterListError(t *testing.T) {
 		t.Fatalf("reaped status = %+v", db.upserts[0])
 	}
 }
+
+func TestConversationTaskReaperWaitsForStartupGraceBeforeMarkingStale(t *testing.T) {
+	now := time.Now()
+	candidate := &types.ConversationTaskStatus{
+		TopicID:   "p2p_7_42",
+		RunID:     "run-inflight",
+		State:     "running",
+		SourceUID: 42,
+		UpdatedAt: now.Add(-10 * time.Minute),
+	}
+	db := &taskRecoveryTestStore{active: []*types.ConversationTaskStatus{candidate}, current: candidate}
+	hub := newTaskRecoveryTestHub(db)
+	hub.taskGrace = 90 * time.Second
+	hub.taskStartedAt = now
+
+	// Right after a process restart the bot has not reconnected yet. The
+	// startup/early reaper sweeps must not mark its still-running task stale.
+	hub.recoverStaleDisconnectedBotTasks(now)
+	if len(db.upserts) != 0 {
+		t.Fatalf("reaper marked a task stale inside startup grace: %+v", db.upserts)
+	}
+
+	// Once the grace window has elapsed with the bot still offline, recovery
+	// resumes normally.
+	hub.taskStartedAt = now.Add(-hub.taskGrace - time.Second)
+	hub.recoverStaleDisconnectedBotTasks(now)
+	if len(db.upserts) != 1 || db.upserts[0].State != "stale" || db.upserts[0].RunID != "run-inflight" {
+		t.Fatalf("reaper after startup grace = %+v, want one stale run-inflight", db.upserts)
+	}
+}

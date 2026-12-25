@@ -1223,7 +1223,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
   )).filter((item) => item.type === 'assistant_text' && item.text?.trim());
   const hasDetails = detailBlocks.length > 0;
   const complete = executionState ? ['replied', 'completed'].includes(executionState) : completeOverride || isPlanComplete(plan);
-  const finished = complete || stopped || ['failed', 'cancelled'].includes(executionState);
+  const finished = complete || stopped || ['failed', 'cancelled', 'stale'].includes(executionState);
   const statusLabel = replyPending === 'waiting' ? '正在思考'
     : EXECUTION_LABELS[replyPending || executionState] || (stopped ? '已停止' : complete ? '已完成' : '正在执行');
   const running = !replyPending && !reserveReplyStatus
@@ -1440,7 +1440,7 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
               <TextContent content={item.text} softStream={liquidConversation && item.streaming && !finished}
                 replyArrival={liquidConversation ? item.arrival : undefined}
                 onRevealChange={active => setRevealingNarratives(previous => previous[index] === active ? previous : { ...previous, [index]: active })}
-                immediateReveal={!liquidConversation || stopped || ['failed', 'cancelled'].includes(executionState)} />
+                immediateReveal={!liquidConversation || stopped || ['failed', 'cancelled', 'stale'].includes(executionState)} />
             </LiquidReplySurface>
           ))}
         </div>
@@ -1559,7 +1559,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
   const [replyRevealing, setReplyRevealing] = useState(false);
   const animateReply = liquidConversation || (tide && senderIsBot);
   const softStream = animateReply && !isSelf && Boolean(message._streaming) && !message._stopped
-    && !['completed', 'replied', 'cancelled', 'failed'].includes(executionState);
+    && !['completed', 'replied', 'cancelled', 'failed', 'stale'].includes(executionState);
   const previewMessageFile = useCallback((payload, attachmentType = payload?.type, startAnnotation = false) => {
     onPreviewFileCallback?.(messagePreviewPayload(message, payload, annotationTopicId, attachmentType, startAnnotation));
   }, [annotationTopicId, message, onPreviewFileCallback]);
@@ -1826,7 +1826,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
       artifactV2={artifactV2}
       softStream={softStream}
       replyArrival={liquidConversation && !isSelf ? message._replyArrival : undefined}
-      immediateReveal={!animateReply || isSelf || message._stopped || ['failed', 'cancelled'].includes(executionState)}
+      immediateReveal={!animateReply || isSelf || message._stopped || ['failed', 'cancelled', 'stale'].includes(executionState)}
       onRevealChange={setReplyRevealing}
     />
   ));

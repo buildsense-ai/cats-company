@@ -2355,6 +2355,24 @@ describe('ChatMessage rich file rendering', () => {
     },
   );
 
+  it('stops running decoration when a task becomes stale', async () => {
+    const message = { id: 36, content: '', content_blocks: [
+      { type: 'text', presentation_role: 'process', text: '公司已填好，手机号留空。' },
+      { type: 'tool_use', id: 'plan-1', name: 'update_plan', input: { plan: [{ step: '填表', status: 'completed' }] } },
+      { type: 'tool_result', tool_use_id: 'plan-1', content: 'done' },
+    ] };
+    const render = executionState => root.render(<ChatMessage message={message} workingOnly executionState={executionState}
+      isSelf={false} senderIsBot senderName="CatsCo" />);
+    await act(async () => render('running'));
+    expect(container.querySelectorAll('.cc-agent-reply-dots > span')).toHaveLength(5);
+    expect(container.querySelector('.v3-working-process').classList.contains('is-running')).toBe(true);
+    await act(async () => render('stale'));
+    expect(container.querySelector('.cc-agent-reply-dots')).toBeNull();
+    expect(container.querySelector('.v3-working-process').classList.contains('is-finished')).toBe(true);
+    expect(container.querySelector('.v3-working-process').classList.contains('is-running')).toBe(false);
+    expect(container.querySelector('.v3-working-label').textContent).toBe('任务已自动中止');
+  });
+
   it('shows thinking under the assistant name, then keeps one liquid surface for the reply', async () => {
     const advance = controlReplyFrames();
     document.documentElement.dataset.theme = 'liquid';
