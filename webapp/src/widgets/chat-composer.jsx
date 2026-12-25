@@ -1,7 +1,8 @@
 import { TideBar } from './tide-fold';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Cat, Paperclip, ChevronDown, LoaderCircle, Smartphone, Upload } from 'lucide-react';
+import { Paperclip, ChevronDown, LoaderCircle, Smartphone, Upload } from 'lucide-react';
+import TideAgentPicker from './tide-agent-picker';
 import { ArrowUp, AssistantBadge, FileText, Mic, Plus, Stop, X } from './desktop-icons';
 
 import { createStreamingSTTSession, isStreamingSTTSupported } from '../stt-client';
@@ -148,6 +149,7 @@ export default function ChatComposer({
   agentOpen = false,
   agentDisabled = false,
   agentPickerVisible = true,
+  tideAgents,
   onAgentToggle,
   agentMenu,
   onSend,
@@ -864,9 +866,7 @@ export default function ChatComposer({
         <div className={`v3-composer-row${stop ? ' has-stop' : (hasComposerContent ? ' has-content' : ' is-empty')}${sendLabel ? ' has-labeled-send' : ''}`}>
           {modelInfo?.control && <>
             <div className="tide-model">{modelInfo.control}</div>
-            <button className="tide-device" type="button" onClick={modelInfo.device} title="设备管理">
-              {modelInfo.assistantPicture ? <img width="19" height="19" className="q-agent-icon" src={modelInfo.assistantPicture} alt=""/> : <Cat size={16}/>}{modelInfo.name || '设备'}
-            </button>
+            <TideAgentPicker model={modelInfo} {...tideAgents} disabled={agentDisabled || disabled}/>
           </>}
           {attachmentPickerVisible && <div ref={attachmentPickerRef} className="v3-attachment-picker">
             <button

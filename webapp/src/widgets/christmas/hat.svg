@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 34">
+  <defs>
+    <linearGradient id="wool" x1=".5" y1="0" x2=".7" y2="1">
+      <stop stop-color="#fffdf4"/><stop offset=".67" stop-color="#f1f7ff"/><stop offset="1" stop-color="#acc9dc"/>
+    </linearGradient>
+    <linearGradient id="felt" x1="0" y1=".5" x2=".92" y2=".12">
+      <stop stop-color="#8c1f36"/><stop offset=".51" stop-color="#df3f36"/><stop offset="1" stop-color="#ff7450"/>
+    </linearGradient>
+  </defs>
+  <path d="M5 25Q5 9 16 5Q24 3 28 2Q35-1 37 13L39 18L16 24Q15 14 18 12Q11 15 10 25Z" fill="url(#felt)"/>
+  <path d="M16 20Q16 13 22 10Q19 13 19 17Q26 12 29 13L23 18Z" fill="#b32735"/>
+  <path d="M18 6Q29 2 30 3" stroke="#ff956c" stroke-width="1.2" fill="none" stroke-linecap="round"/>
+  <path d="M13 20Q14 16 19 16Q21 13 26 13Q29 10 33 11Q41 9 42 15Q44 19 38 20Q29 20 21 25Q16 28 13 24Z" fill="url(#wool)" stroke="#c8ddeb" stroke-width=".7"/>
+  <circle cx="7" cy="26" r="5.5" fill="url(#wool)" stroke="#c8ddeb" stroke-width=".7"/>
+</svg>

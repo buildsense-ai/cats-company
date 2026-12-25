@@ -144,6 +144,29 @@ describe('EmptyTaskComposer', () => {
     expect(container.querySelector('.v3-composer-agent-error')).toBeNull();
   });
 
+  it('switches the Qingjian task recipient without losing the draft or device action', async () => {
+    const device = vi.fn();
+    const onSelectedAgentChange = vi.fn();
+    const { onResolveAgentTopic } = await mountComposer({
+      tide: true, modelInfo: { control: <span>模型</span>, device }, onSelectedAgentChange,
+    });
+    const input = container.querySelector('textarea');
+    await typeInto(input, '用刚才的想法做个小游戏');
+    const trigger = container.querySelector('.tide-device');
+    await act(async () => trigger.click());
+    const options = document.querySelectorAll('.tide-agent-popup [aria-pressed]');
+    expect(options).toHaveLength(2);
+    await act(async () => options[1].click());
+    expect(onSelectedAgentChange).toHaveBeenLastCalledWith(agents[1]);
+    expect(trigger.textContent).toContain(agents[1].display_name);
+    expect(input.value).toBe('用刚才的想法做个小游戏');
+    await act(async () => trigger.click());
+    await act(async () => document.querySelector('.tide-agent-devices').click());
+    expect(device).toHaveBeenCalledOnce();
+    await pressEnter(input);
+    expect(onResolveAgentTopic).toHaveBeenCalledWith(agents[1], { text: '用刚才的想法做个小游戏', attachments: [] });
+  });
+
   it('shows the add-assistant entry after a successful empty roster', async () => {
     api.getAgents.mockResolvedValueOnce({ agents: [] });
     const openAddAssistant = vi.fn();

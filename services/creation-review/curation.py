@@ -52,7 +52,7 @@ def edit(db,uid,op,body,verify,field):
               '请选择不重复的参展作品，最多 12 件')
         rows=[]
         for n in order:
-            r=db.execute("""SELECT submissions.id,owner,release,url FROM submissions JOIN shortlist USING(seq)
+            r=db.execute("""SELECT submissions.id,owner,release,url,commit_id FROM submissions JOIN shortlist USING(seq)
                          WHERE seq=? AND state='approved'""",(n,)).fetchone()
             check(r,'请先将已上架的作品加入策展候选',409)
             rows.append(r)

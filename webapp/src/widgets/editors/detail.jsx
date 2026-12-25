@@ -43,9 +43,9 @@ export function Preview({item}){
     {!srcDoc?<div className="ed-start">
       {art(item)&&<img src={art(item).cover} alt=""/>}
       <div><small>送审快照　/　V{item.version}</small>
-        {item.mode==='static'?<button className="ib-primary" disabled={busy} onClick={load}>{busy?'正在读取…':'预览送审版本'}</button>:
+        {['static','public-html'].includes(item.mode)?<button className="ib-primary" disabled={busy} onClick={load}>{busy?'正在读取…':'预览送审版本'}</button>:
         <a href={item.url} target="_blank" rel="noreferrer">访问线上作品 ↗</a>}
-        <small>{problem||'仅运行独立单页，其他资源请对照代码包查看。'}</small>
+        <small>{problem||(item.mode==='public-html'?'旧版应用仅保存公开入口 HTML，不含服务端代码和外链资源。':'仅运行独立单页，其他资源请对照代码包查看。')}</small>
       </div></div>:<><div className="ib-frame">
       <iframe title={title+' · 送审预览'} key={serial} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={srcDoc}/>
     </div>
@@ -92,7 +92,7 @@ function Code({item}){
       </select></label>
       <button disabled={busy} onClick={download}><Download size={15}/>下载代码包</button>
     </div>
-    <small>提交 {item.commit_id.slice(0,10)}　·　SHA-256 {item.digest.slice(0,16)}　{result?.truncated?'仅显示前 256 KiB':''}</small>
+    <small>{item.mode==='public-html'?'入口 HTML':'提交'} {item.commit_id.slice(0,10)}　·　SHA-256 {item.digest.slice(0,16)}　{result?.truncated?'仅显示前 256 KiB':''}</small>
     {error?<p role="alert">{error}</p>:<pre tabIndex={0}>{result?.text||'正在读取…'}</pre>}
   </div>;
 }

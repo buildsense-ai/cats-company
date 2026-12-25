@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 import zipfile
 
 class Problem(Exception):
@@ -31,6 +32,7 @@ def read(url, token=''):
         with urllib.request.build_opener(FixedOrigin).open(req, timeout=10) as response:
             return json.loads(response.read(8*1024*1024))
     except urllib.error.HTTPError as e:
+        e.close()
         raise Problem(e.code if e.code in (401,403,404) else 502, '请检查登录状态和造物访问权限')
     except (ValueError,OSError):
         raise Problem(502,'暂时无法读取造物或账号服务，请稍后再试')
@@ -39,20 +41,41 @@ def is_id(value):
     return isinstance(value,str) and re.fullmatch(r'art_[a-zA-Z0-9_-]{1,100}',value)
 
 class Registry:
-    def __init__(self,base,domain,demo):
+    def __init__(self,base,domain,demo,platform=None):
+        self.platform=platform
         self.base, self.domain, self.demo = base,domain,demo
 
     def normalize(self,art):
         slug=art.get('slug','')
         check(is_id(art.get('id')) and re.fullmatch('[a-z0-9][a-z0-9-]{0,62}',slug),'造物标识异常',502)
-        url=('http://' if self.demo else 'https://') + slug + '.' + self.domain
-        check(art.get('url','').rstrip('/')==url,'造物域名与服务配置不一致',502)
+        url=('http://' if self.demo else 'https://') + slug + '.' + self.domain.lower()
+        # The platform's app_domain omits the control plane's public port.
+        raw=(art.get('url') or '').rstrip('/')
+        port=urlsplit(self.base).port
+        if ':' not in self.domain and any(raw==f'{url}:{p}' for p in (port,18443) if p):
+            url=raw
+        check(raw==url,'造物域名与服务配置不一致',502)
         return dict(id=art['id'], title=art.get('title') or slug,url=url,release=art.get('live_release_id'),
                     owner=str(art['owner_id']),visibility=art.get('visibility'),mode=art.get('mode'))
 
-    def mine(self,uid,token):
-        res=read(self.base+'/v1/apps?mine=true',token)
-        return [self.normalize(a) for a in res['artifacts'] if str(a['owner_id'])==uid]
+    def mine(self,uid,token,issues=None):
+        if self.platform:
+            # Same signed identity translation as the conversation / repository.
+            apps=read(self.platform+'/api/v1/artifact-v2/apps?mine=true&visibility=public',token)['apps']
+        else:
+            apps=read(self.base+'/v1/apps?mine=true',token)['artifacts']
+        result=[]
+        for a in apps or []:
+            if (not isinstance(a,dict) or str(a.get('owner_id'))!=uid or
+                    a.get('visibility')!='public' or not a.get('live_release_id')):
+                continue
+            try:
+                item=self.normalize(a)
+                result.append(dict(item,description=a.get('description') or ''))
+            except (Problem,ValueError,TypeError):
+                if issues is not None:
+                    issues.append('部分造物的公网链接与当前服务不匹配，已跳过。')
+        return result
 
     def current(self,key):
         check(is_id(key))

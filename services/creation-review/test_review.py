@@ -7,9 +7,15 @@ import socket
 import sqlite3
 import subprocess
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import urlopen, Request
+from urllib.error import HTTPError
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+from vault import Vault
 
 class IdentityTest(unittest.TestCase):
     def test_verified_uid_only(self):
@@ -143,5 +149,178 @@ class ReviewTest(unittest.TestCase):
         self.assertFalse(self.call('1598','queue')['items'][0]['candidate'])
         self.denied(404,'charlie','open',seq=seq)
         self.assertEqual(len(self.call('1598','queue')['items'][0]['log']),2)
+
+def serve_local(test, handler):
+    httpd=ThreadingHTTPServer(('127.0.0.1',0),handler)
+    thread=Thread(target=httpd.serve_forever,daemon=True)
+    test.addCleanup(httpd.server_close)
+    test.addCleanup(thread.join)
+    test.addCleanup(httpd.shutdown)
+    thread.start()
+    return 'http://127.0.0.1:'+str(httpd.server_port)
+
+
+class PilotHTTPTest(unittest.TestCase):
+    def test_pilot_with_real_release_and_workbench_adapter(self):
+        if not all(os.getenv(key) for key in ('ART_SERVER','ART_CLI')):
+            self.skipTest('Set ART_SERVER and ART_CLI for a real local git release')
+        root=tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(root.cleanup)
+        folder=Path(root.name)
+        with socket.socket() as s:
+            s.bind(('127.0.0.1',0))
+            port=s.getsockname()[1]
+        base=f'http://127.0.0.1:{port}'
+
+        class LocalAccount(BaseHTTPRequestHandler):
+            def log_message(self,*args): pass
+            def reply(self,data):
+                self.send_response(200)
+                self.send_header('Content-Type','application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode())
+
+            def do_POST(self):
+                accepted=self.headers.get('Authorization')=='Bearer test-session'
+                self.reply(dict(authenticated=accepted,user_id='1598' if accepted else ''))
+
+            def do_GET(self):
+                auth=self.headers.get('Authorization')
+                if self.path=='/api/me':
+                    return self.reply(dict(uid=1598 if auth=='Bearer test-session' else 1600))
+                if self.path=='/api/v1/artifact-v2/apps?mine=true&visibility=public':
+                    req=Request(base+'/v1/apps?mine=true&visibility=public',headers={'Authorization':auth})
+                    with urlopen(req,timeout=5) as response:
+                        return self.reply(dict(apps=json.load(response)['artifacts']))
+                self.reply(dict(agents=[],apps=[]))
+
+        account=serve_local(self,LocalAccount)
+        proc=subprocess.Popen([os.environ['ART_SERVER'],'--addr',f'127.0.0.1:{port}',
+            '--app-domain','app.localhost','--scheme','http','--runtime','none','--data-dir',folder/'data',
+            '--auth-mode','http','--auth-url',account+'/verify','--handoff-secret',os.urandom(32).hex()],
+            stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.terminate)
+        for _ in range(70):
+            try:
+                with urlopen(base+'/healthz',timeout=1): break
+            except OSError: time.sleep(.08)
+        def cli(*args):
+            env=dict(os.environ,ARTIFACT_SERVER_URL=base,ARTIFACT_TOKEN='test-session')
+            return json.loads(subprocess.check_output([os.environ['ART_CLI'],*args,'--json'],env=env))
+        key=cli('create','pilot','--visibility','public')['id']
+        src=folder/'code'
+        src.mkdir()
+        (src/'artifact.json').write_text('{"name":"pilot"}')
+        (src/'index.html').write_text('<h1>testing</h1>')
+        (src/'main.js').write_text('console.log(1598)')
+        version=cli('deploy',key,src)['release']['id']
+        db=folder/'db'
+        conn=sqlite3.connect(db)
+        conn.executescript(server.SCHEMA)
+        conn.close()
+        config=patch.multiple(server,create=True,pilot={'1598'},admins={'1598'},args=SimpleNamespace(db=db),
+                              origin=account,registry=Registry(base,'app.localhost',True,platform=account))
+        config.start()
+        self.addCleanup(config.stop)
+        endpoint=serve_local(self,server.Handler)+'/qingjian-review/api/'
+        def post(action,token='test-session',**payload):
+            req=Request(endpoint+action,data=json.dumps(payload).encode(),headers={
+                'Content-Type':'application/json','Authorization':'Bearer '+token})
+            with urlopen(req,timeout=20) as response: return json.load(response)
+        for op in ('mine','queue','apply','approve','gallery'):
+            with self.assertRaises(HTTPError) as error: post(op,token='other-session')
+            error.exception.close()
+            self.assertEqual(error.exception.code,403)
+        result=post('mine')
+        self.assertEqual(result['issues'],[])
+        self.assertEqual([(r['id'],r['release']) for r in result['works']],[(key,version)])
+        seq=post('apply',id=key,release=version,title='pilot',category='生活',brief='demo',instructions='open',consent=True)['seq']
+        self.assertEqual(post('source',seq=seq,file='main.js')['text'],'console.log(1598)')
+        post('approve',seq=seq,candidate=True)
+        self.assertEqual(post('queue')['items'][0]['reviewer'],'1598')
+        self.assertEqual(post('gallery')['items'][0]['id'],key)
+        self.assertEqual(post('open',seq=seq)['url'],result['works'][0]['url'])
+
+
+class VaultTest(unittest.TestCase):
+    def setUp(self):
+        self.platform='https://account.test'
+        self.registry=Registry('https://api.test:18443','app.test',False,platform=self.platform)
+        server.admins={'1598'}
+        self.pilot=patch.object(server,'pilot',{'1598'})
+        self.pilot.start()
+        self.addCleanup(self.pilot.stop)
+        self.db=sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.row_factory=sqlite3.Row
+        self.db.executescript(server.SCHEMA)
+        self.app=dict(id='note',title='Note',creator_uid=1598,url='https://artifact.catsco.cn/note/',
+                      updated_at='2026-12-01',visibility='public')
+        self.upload=dict(id='play',uploader_uid=1598,kind='html',title='Play',
+                         url='https://agent-20.artifacts.catsco.fun:19991/artifacts/by-agent/20/play/latest/')
+        self.data={
+            '/api/artifacts/apps':{'apps':[self.app,dict(self.app,creator_uid=4,id='shared',url='https://artifact.catsco.cn/shared/'),
+                dict(self.app,id='secret',url='https://artifact.catsco.cn/secret/',visibility='private'),
+                dict(self.app,id='outside',url='https://outside.test/outside/')]},
+            '/api/agents':{'agents':[dict(uid=20,relation='owner')]},
+            '/api/agents/20/artifacts?status=active':{'artifacts':[self.upload,dict(self.upload,uploader_uid=6),
+                dict(self.upload,url='https://outside.test/page/')]},
+        }
+        def mock_read(url,token):
+            self.assertTrue(url.startswith(self.platform+'/api/'))
+            self.assertEqual(token,'session')
+            return self.data[url[len(self.platform):]]
+        self.read=patch('vault.read',side_effect=mock_read)
+        self.read.start()
+        self.addCleanup(self.read.stop)
+        self.vault=Vault(self.platform,None,'1598','session')
+
+    def call(self,action,**body):
+        with self.db:
+            return server.dispatch(self.db,('1598','A','session'),body,action,self.vault)
+
+    def test_signed_catalogue_only_shows_owned_live_public_releases(self):
+        self.vault.registry=self.registry
+        app=dict(id='art_demo',slug='demo',owner_id='1598',visibility='public',
+                 url='https://demo.app.test:18443/',live_release_id='v1')
+        with patch('artifacts.read',return_value=dict(apps=[app,dict(app,owner_id=9),
+                 dict(app,visibility='private'),dict(app,live_release_id=None),
+                 dict(app,url='https://demo.app.test.outside.test')])) as fetch:
+            result=self.call('mine')
+            fetch.assert_called_once_with(self.platform+'/api/v1/artifact-v2/apps?mine=true&visibility=public','session')
+        self.assertEqual([w['id'] for w in result['works']],['art_demo','app:note','upload:20:play'])
+        self.assertEqual(len(result['issues']),1)
+        self.assertEqual(result['works'][0]['url'],'https://demo.app.test:18443')
+
+    def test_partial_failure_does_not_hide_workbench(self):
+        self.vault.registry=self.registry
+        with patch('artifacts.read',side_effect=Problem(502,'offline')):
+            result=self.call('mine')
+            self.assertTrue(result['issues'])
+            self.assertEqual(len(result['works']),2)
+        for key in ['app:shared','app:secret','app:outside']:
+            with self.assertRaises(Problem):
+                self.vault.capture(key,'forged','1598','session')
+
+    @patch('vault.public_page',return_value=b'<html>one</html>')
+    def test_local_self_review_with_both_workbench_sources(self,page):
+        for work in self.call('mine')['works']:
+            seq=self.call('apply',id=work['id'],release=work['release'],url='https://ignored.test/',
+                          title=work['title'],category='趣味',brief='short',instructions='play',consent=True)['seq']
+            page.assert_called_with(work['url'])
+            self.assertEqual(self.call('source',seq=seq,file='index.html')['text'],'<html>one</html>')
+            self.call('approve',seq=seq,candidate=True)
+            self.assertEqual(self.call('open',seq=seq)['url'],work['url'])
+        self.assertEqual(len(self.call('gallery')['items']),2)
+        self.call('publish',rev=0,title='展览',subtitle='导语',order=[1,2])
+        self.app['visibility']='private'
+        self.assertIsNone(self.call('gallery')['issue'])
+        self.assertEqual(len(self.call('gallery')['items']),1)
+        page.return_value=b'<html>new version</html>'
+        self.assertEqual(self.call('gallery')['items'],[])
+        with self.assertRaises(Problem): self.call('open',seq=2)
+        with self.assertRaises(Problem): self.call('publish',rev=1,title='A',subtitle='B',order=[2])
+
 
 if __name__=='__main__':unittest.main()
