@@ -1,5 +1,8 @@
 """Curated front page. A selection references approved snapshots, never URLs."""
 import json
+import copy
+import re
+import covers
 from urllib.parse import urlsplit
 from artifacts import check
 
@@ -8,6 +11,8 @@ CREATE TABLE IF NOT EXISTS shortlist(seq INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS review_log(
  n INTEGER PRIMARY KEY, seq INTEGER NOT NULL, actor TEXT NOT NULL,
  action TEXT NOT NULL, note TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS issue_images(
+ digest TEXT PRIMARY KEY,format TEXT NOT NULL,data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS issues(
  rev INTEGER PRIMARY KEY, draft TEXT, live TEXT, actor TEXT NOT NULL,
  action TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -40,7 +45,78 @@ def retire(db,seq,uid):
         if live and seq in live['order']: live=None
         if draft:
             draft=dict(draft,order=[x for x in draft['order'] if x!=seq])
+            draft.get('design',{}).get('notes',{}).pop(str(seq),None)
         store(db,uid,'retire',draft,live)
+
+# Poster layout is a closed data format. No external URLs, markup or CSS.
+def number(lo, hi):
+    return lambda v: type(v) in (int, float) and lo <= v <= hi
+
+def text(limit):
+    return lambda v: isinstance(v, str) and len(v) <= limit
+
+def color(v):
+    return isinstance(v, str) and re.fullmatch('#[a-fA-F0-9]{6}', v)
+
+def picture(v):
+    return (type(v) is int and 0 < v < 2**53) or v in ('hen','shop','jump','plane','singer')
+
+def obj(fields):
+    return lambda data: isinstance(data, dict) and all(
+        k in fields and fields[k](v) for k, v in data.items())
+
+PERCENT = number(0,100)
+POINT = obj(dict(x=PERCENT,y=PERCENT,ax=number(0,1),ay=number(0,1)))
+POSITIONS = obj({k:POINT for k in ('tagline','title','intro','button','photo')})
+IMAGE = dict(photo=picture,upload=text(400000),x=PERCENT,y=PERCENT,zoom=number(100,240))
+BACKGROUND = obj(dict(**IMAGE,kind=lambda v:v in ('paper','solid','gradient','image'),
+    end=color,angle=number(0,360),veil=PERCENT,tint=color,shade=lambda v:type(v) is bool,
+    height=number(85,175),round=number(0,90)))
+DESIGN = obj(dict(**IMAGE,tagline=text(10),prefix=text(12),button=text(10),
+    size=number(55,150),font=lambda v:type(v) is int and 0<=v<=3,
+    paper=color,ink=color,fit=lambda v:v in ('card','hidden'),
+    frame=lambda v:type(v) is bool,decorate=lambda v:type(v) is bool,
+    photoScale=number(40,165),angle=number(-35,35),bg=BACKGROUND,
+    colors=obj({k:color for k in ('tagline','title','intro','button','buttonText')}),
+    scales=obj({k:number(65,160) for k in ('tagline','intro','button')}),
+    positions=obj(dict(phone=POSITIONS,desktop=POSITIONS)),
+    notes=lambda d:isinstance(d,dict) and all(text(120)(v) for v in d.values())))
+
+def check_size(body,op):
+    meta=dict(body)
+    if op=='apply':
+        meta.pop('cover',None)
+    if op in ('publish','draft') and isinstance(meta.get('design'),dict):
+        design=meta['design']=dict(meta['design'])
+        design.pop('upload',None)
+        if isinstance(design.get('bg'),dict):
+            design['bg']={k:v for k,v in design['bg'].items() if k!='upload'}
+    check(len(json.dumps(meta,ensure_ascii=False,separators=(',',':')).encode())<=16384,'资料太大',413)
+
+def store_design(db,data,order):
+    check(DESIGN(data),'请检查展览样式')
+    check(set(data.get('notes',{})).issubset(map(str,order)),'短评作品已移出展览')
+    result=copy.deepcopy(data)
+    for layer in (result,result.get('bg',{})):
+        if layer.get('upload'):
+            layer['upload']=covers.store_poster(db,layer['upload'])
+    return result
+
+def render_images(db,issue,public=False):
+    if not issue or 'design' not in issue:
+        return issue
+    view=copy.deepcopy(issue)
+    design=view['design']
+    bg=design.get('bg',{})
+    for layer,visible in [(design,design.get('fit')!='hidden'),(bg,bg.get('kind')=='image')]:
+        if public and not visible:
+            layer.pop('upload',None)
+        elif layer.get('upload'):
+            layer['upload']=covers.poster_url(db,layer['upload'])
+    return view
+
+def editor_view(db,state):
+    return dict(rev=state['rev'],draft=render_images(db,state['draft']),live=render_images(db,state['live']))
 
 def edit(db,uid,op,body,verify,field):
     rev=body.get('rev')
@@ -72,4 +148,7 @@ def edit(db,uid,op,body,verify,field):
         check(live,'本期已撤展',409)
         return store(db,uid,op,state['draft'],None)
     issue,_=validate()
+    if 'design' in body:
+        issue['template']='canvas'
+        issue['design']=store_design(db,body['design'],issue['order'])
     return store(db,uid,op,issue,issue if op=='publish' else live)

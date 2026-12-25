@@ -38,6 +38,61 @@ class IdentityTest(unittest.TestCase):
 import server
 from artifacts import Problem,Registry
 
+class PosterTest(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.row_factory=sqlite3.Row
+        self.db.executescript(server.SCHEMA)
+        self.db.execute("INSERT INTO submissions(seq,id,state,owner) VALUES(11,'app:poster','approved','artist')")
+        self.db.execute('INSERT INTO shortlist VALUES(11)')
+        self.db.commit()
+        reviewers=patch.object(server,'admins',{'1598'},create=True)
+        reviewers.start()
+        self.addCleanup(reviewers.stop)
+        stream=io.BytesIO()
+        Image.new('RGB',(1250,730),'#f3c088').save(stream,format='JPEG')
+        self.image=server.covers.encode(stream.getvalue())
+        self.issue=dict(title='展览',subtitle='导语',order=[11],rev=0,design=dict(
+            notes={'11':'本期推荐'},photo='hen',fit='hidden',upload=self.image,
+            bg=dict(kind='image',upload=self.image,round=18),
+            positions=dict(phone=dict(title=dict(x=50,ax=.5)),desktop=dict(title=dict(x=10,y=20)))))
+
+    def call(self,op,body=None,uid='1598'):
+        with self.db:
+            return server.dispatch(self.db,(uid,'test',''),body or {},op,SimpleNamespace(verify=lambda r:None))
+
+    def test_roundtrip_and_private_layers(self):
+        state=self.call('draft',self.issue)
+        self.assertIsNone(self.call('gallery',uid='')['issue'])
+        self.assertEqual(state['draft']['design']['positions'],self.issue['design']['positions'])
+        with self.assertRaises(Problem):
+            self.call('publish',self.issue)
+        self.call('publish',dict(state['draft'],rev=1))
+        public=self.call('gallery',uid='')['issue']['design']
+        self.assertNotIn('upload',public)
+        self.assertTrue(public['bg']['upload'].startswith(server.covers.PREFIX))
+        self.assertEqual(public['notes'],{'11':'本期推荐'})
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM issue_images').fetchone()[0],1)
+        self.call('draft',dict(self.issue,rev=2,title='未公开'))
+        self.assertEqual(self.call('gallery',uid='')['issue']['title'],'展览')
+        self.call('withdraw',dict(rev=3))
+        self.assertIsNone(self.call('gallery',uid='')['issue'])
+
+    def test_invalid_design_is_not_saved(self):
+        with self.assertRaises(Problem):
+            self.call('publish',self.issue,uid='artist')
+        for design in [dict(bg=dict(upload='https://invalid.test/')),dict(upload=server.covers.encode(b'bad')),
+                       dict(positions=dict(phone=dict(title=dict(x=101)))),dict(font=4),dict(paper='url(x)'),
+                       dict(notes={'12':'未选中'}),dict(html='invalid')]:
+            with self.subTest(design=design),self.assertRaises(Problem):
+                self.call('draft',dict(self.issue,design=design))
+        self.assertEqual(self.call('queue')['board']['rev'],0)
+        server.curation.check_size(dict(design=dict(upload='x'*18000)),'draft')
+        with self.assertRaises(Problem):
+            server.curation.check_size(dict(design=dict(notes={'11':'x'*18000})),'draft')
+
+
 class ReviewTest(unittest.TestCase):
     def setUp(self):
         if not all(os.getenv(key) for key in ('ART_SERVER','ART_CLI')):
