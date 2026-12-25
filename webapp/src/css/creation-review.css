@@ -72,3 +72,22 @@ html[data-theme=tide] dialog.qp.qp-sheet :is(input,textarea)::placeholder {color
   .tl .tc-tools .qp-entry svg {display:none}
   .tl[data-gallery=true] .tc-tools>input[type=search] {min-width:0}
 }
+
+.qp-sheet .qp-vault-list { border-block:1px solid var(--rule); }
+.qp-sheet .qp-vault-item { padding:14px 0; }
+.qp-sheet .qp-vault-item + .qp-vault-item { border-top:1px solid var(--rule); }
+.qp-sheet .qp-vault-item label { display:flex; align-items:center; gap:12px; margin:0; cursor:pointer; }
+.qp-sheet .qp-vault-item label b { flex:1; min-width:0; font-weight:600; }
+.qp-sheet .qp-vault-item label small { color:var(--tone); }
+.qp-sheet .qp-vault-item label:has(:disabled) { cursor:default; opacity:.75; }
+.qp-sheet .qp-vault-item input, .qp-sheet .qp-consent input { flex:none; width:18px; height:18px; margin:0; accent-color:var(--tone); }
+.qp-sheet .qp-vault-item > :is(a,small) { margin:6px 0 0 30px; max-width:calc(100% - 30px); font-size:13px; }
+.qp-sheet .qp-vault-item:has(input:checked) { color:var(--tone); }
+.qp-sheet .qp-vault-item:has(input:checked) b { text-decoration:underline; text-decoration-color:var(--rule); text-underline-offset:4px; }
+.qp-sheet .qp-batch,.qp-sheet .qp-submission { min-width:0; border:0; padding:0; margin:0; }
+.qp-sheet .qp-submission { margin-top:24px; border-bottom:1px solid var(--rule); }
+.qp-sheet .qp-submission legend { font-size:17px; font-weight:600; padding:0; }
+.qp-sheet .qp-submission .qp-fields { margin-top:14px; }
+.qp-sheet .qp-submit-bar { position:sticky; bottom:-1px; margin-top:10px; padding:12px 0; background:var(--paper); box-shadow:0 18px var(--paper); }
+.qp-sheet .qp-submit-bar button:disabled { cursor:default; }
+@media(max-width:420px) { .qp.qp-sheet .qp-submit-bar button { padding-inline:10px; font-size:13px; } }

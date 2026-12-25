@@ -138,3 +138,42 @@
   .tc nav { gap:4px; }
   .tc nav button { padding:5px 8px; }
 }
+
+/* The gallery uses the same sky, horizon and ink as the writing desk.
+   Artwork and interactive exhibits retain their original colours. */
+html[data-theme=tide] .tl[data-gallery=true] {
+  --gallery-sky: var(--q-wash, var(--sky));
+  --gallery-light: color-mix(in srgb, var(--gallery-sky) 58%, var(--cc-panel));
+  --gallery-dusk: color-mix(in srgb, var(--horizon) 72%, var(--cc-main-bg));
+  --cc-accent: var(--q-ink);
+  --cc-accent-soft: color-mix(in srgb, var(--gallery-sky) 48%, var(--cc-panel));
+  --cc-border: color-mix(in srgb, var(--cc-text) 14%, transparent);
+  --cc-muted: color-mix(in srgb, var(--cc-text) 78%, var(--cc-main-bg));
+  background: radial-gradient(ellipse at 95% 0%, var(--gallery-dusk), transparent 67%),
+    linear-gradient(164deg, var(--gallery-light), color-mix(in srgb, var(--gallery-sky) 21%, var(--cc-main-bg)) 69%, var(--gallery-dusk));
+}
+html[data-theme=tide] .tl[data-gallery=true] > header {
+  background: color-mix(in srgb, var(--gallery-light) 80%, transparent);
+  border-color: var(--cc-border);
+}
+html[data-theme=tide] .tl[data-gallery=true] .tc-tools input[type=search] {
+  background: color-mix(in srgb, var(--cc-panel) 79%, transparent);
+  border-color: var(--cc-border);
+}
+.tl[data-gallery=true] :is(.tc-logo, .tc h2, .ed-public h1, .tc-intro h1, .tc-tools .tide-controls > button) { color:var(--cc-accent); }
+.tl[data-gallery=true] > header nav button[aria-pressed=true] { color:var(--cc-accent); }
+.tl[data-gallery=true] .tc-hero > div button, .tl[data-gallery=true] .tc-hero > div button:hover {
+  background: var(--cc-panel); color:var(--cc-accent);
+}
+.tl[data-gallery=true] .tc-hero { box-shadow:0 12px 32px color-mix(in srgb, var(--q-ink) 12%, transparent); }
+.tl[data-gallery=true] .tc-piece .tc-community-print {
+  background:linear-gradient(145deg, var(--gallery-light), var(--gallery-dusk));
+  color:var(--cc-text);
+}
+.tl[data-gallery=true] .tc-piece .tc-community-print:is([data-kind="趣味"],[data-kind="创意"]) {
+  background:linear-gradient(145deg, var(--gallery-dusk), var(--cc-panel));
+}
+html[data-theme=tide][data-tide=quiet] .tl[data-gallery=true] { background:var(--cc-main-bg); }
+@media (max-width:760px) {
+  html[data-theme=tide] .tl[data-gallery=true] > header { padding-inline:14px; }
+}

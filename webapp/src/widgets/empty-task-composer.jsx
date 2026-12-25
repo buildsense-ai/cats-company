@@ -1277,6 +1277,7 @@ export default function EmptyTaskComposer({
         agentName={selectedAgentName}
         agentDisabled={isSubmitting}
         agentPickerVisible={false}
+        tideAgents={tide ? { agents, selected: selectedAgent, loading: agentsLoading, choose: selectAgent } : undefined}
         onSend={handleSend}
         sendDisabled={
           Boolean(firstTurn)

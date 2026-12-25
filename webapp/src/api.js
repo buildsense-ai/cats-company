@@ -1304,7 +1304,7 @@ export const api = {
     }
   },
   listArtifactV2Apps: async (options = {}) => (
-    request('GET', '/api/v1/artifact-v2/apps', undefined, {
+    request('GET', options.minePublic ? '/api/v1/artifact-v2/apps?mine=true&visibility=public' : '/api/v1/artifact-v2/apps', undefined, {
       signal: options.signal,
       timeoutMs: 8000,
     })

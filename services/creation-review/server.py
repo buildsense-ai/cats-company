@@ -13,6 +13,7 @@ import curation
 import sqlite3
 import zipfile
 from artifacts import Registry,Problem,check,read
+from vault import Vault
 
 pilot=frozenset()  # Must be explicitly populated at startup.
 BASE='/qingjian-review/'
@@ -50,7 +51,8 @@ def account(token):
     check(re.fullmatch('[1-9][0-9]*',uid),'账号未验证',401)
     return uid,user.get('display_name') or user.get('username') or uid,token
 
-def dispatch(db,who,body,op):
+def dispatch(db,who,body,op,catalogue=None):
+    source = catalogue if catalogue is not None else registry
     uid,author,token=who
     admin=uid in admins
     check(uid in pilot,'造物库正在内测，暂未开放',403)
@@ -62,7 +64,8 @@ def dispatch(db,who,body,op):
         check(results,'找不到该投稿',404)
         return results[0]
     if op=='mine':
-        return dict(works=registry.mine(uid,token),admin=admin,uid=uid,
+        works=source.mine(uid,token)
+        return dict(works=works,issues=list(dict.fromkeys(getattr(source,'issues',[]))),admin=admin,uid=uid,
                     history=rows('SELECT '+PRIVATE+' FROM submissions WHERE owner=? ORDER BY seq DESC',uid))
     if op=='apply':
         check(body.get('consent') is True,'请确认将当前版本代码交给审核员查看')
@@ -74,32 +77,35 @@ def dispatch(db,who,body,op):
             check(not db.execute("SELECT 1 FROM submissions WHERE id=? AND (state='pending' OR (state='approved' AND release=?))",
                                  (key,release)).fetchone(),'该造物正在审核或此版本已上架',409)
         available()
-        snap=registry.capture(key,release,uid,token)
+        snap=source.capture(key,release,uid,token)
         db.execute('BEGIN IMMEDIATE')
         available()
+        if snap['mode']=='public-html':
+            snap['version']=db.execute("SELECT COALESCE(MAX(version),0)+1 FROM submissions WHERE id=?",(key,)).fetchone()[0]
         cur=db.execute("""INSERT INTO submissions(id,owner,author,url,release,version,commit_id,mode,title,category,brief,instructions,digest,code)
             VALUES(:id,:owner,:author,:url,:release,:version,:commit_id,:mode,:title,:category,:brief,:instructions,:digest,:code)""",
             {**snap,**form,'author':author})
         return dict(seq=cur.lastrowid,state='pending')
     if op=='gallery':
         catalog=rows("SELECT "+PRIVATE+" FROM submissions WHERE state='approved' ORDER BY decided DESC,seq DESC")
+        unavailable=[]
         def visible(r):
             try:
-                registry.verify(r)
+                source.verify(r)
                 return dict({k:r[k] for k in PUBLIC.split(',')},slug=curation.slug(r))
             except Problem as e:
-                if e.args[0] in (403,404,409): return None
-                raise
+                if e.args[0] not in (403,404,409): unavailable.append(r['seq'])
+                return None
         with ThreadPoolExecutor(max_workers=5) as pool:
             items=list(filter(None,pool.map(visible,catalog)))
         approved={r['seq'] for r in rows("SELECT seq FROM submissions WHERE state='approved'")}
         items=[r for r in items if r['seq'] in approved]
         issue=curation.board(db)['live']
         if issue and not set(issue['order']).issubset(r['seq'] for r in items): issue=None
-        return dict(items=items,issue=issue,admin=admin)
+        return dict(items=items,issue=issue,admin=admin,incomplete=bool(unavailable))
     if op in ('draft','publish','withdraw'):
         check(admin,'仅限审核员',403)
-        return curation.edit(db,uid,op,body,registry.verify,field)
+        return curation.edit(db,uid,op,body,source.verify,field)
     if op=='queue':
         check(admin,'仅限审核员',403)
         items=rows("SELECT "+PRIVATE+",reviewer FROM submissions ORDER BY (state='pending') DESC,seq DESC")
@@ -115,7 +121,7 @@ def dispatch(db,who,body,op):
     r=row(body.get('seq'))
     if op=='open':
         check(r['state']=='approved','该作品尚未上架或已下架',404)
-        registry.verify(r)
+        source.verify(r)
         check(row(r['seq'])['state']=='approved','作品已下架',404)
         if 'show' in body:
             current=curation.board(db)['live']
@@ -158,7 +164,7 @@ def dispatch(db,who,body,op):
     check(r['state']==expected,'此记录已处理',409)
     note=field(body,'note',500) if op!='approve' or body.get('note') else ''
     if op=='approve':
-        registry.verify(r)
+        source.verify(r)
     db.execute('BEGIN IMMEDIATE')
     if op=='approve':
         for old in rows("SELECT seq FROM submissions WHERE id=? AND state='approved'",r['id']):
@@ -205,12 +211,12 @@ class Handler(BaseHTTPRequestHandler):
             token=auth[7:]
             who=account(token)
             check(who[0] in pilot,'造物库正在内测，暂未开放',403)
-            check(registry is not None,'本环境未配置造物服务，请联系管理员',503)
             body=json.loads(self.rfile.read(size).decode())
             check(isinstance(body,dict))
             with closing(sqlite3.connect(args.db,timeout=10)) as db,db:
                 db.row_factory=sqlite3.Row
-                data=dispatch(db,who,body,self.path[len(BASE+'api/'):])
+                vault=Vault(origin,registry,who[0],token)
+                data=dispatch(db,who,body,self.path[len(BASE+'api/'):],vault)
             self.reply(data)
         except Problem as e:
             self.reply(dict(error=e.args[1]),e.args[0])
@@ -237,7 +243,7 @@ if __name__=='__main__':
         base=''
     if origin!='http://server:6061' and not re.fullmatch(r'https://[a-zA-Z0-9.-]+(:[0-9]+)?',origin):
         parser.error('Invalid account origin')
-    registry=Registry(base,domain,False) if base else None
+    registry=Registry(base,domain,False,platform=origin) if base else None
     with closing(sqlite3.connect(args.db)) as db:
         db.executescript(SCHEMA)
     bind='0.0.0.0' if os.getenv('REVIEW_CONTAINER')=='1' else '127.0.0.1'

@@ -9876,6 +9876,7 @@ export default function MessagesView({
             )}
           </>
         )}
+        tideAgents={tide ? { agents: availableAgents, selected: selectedAgent, choose: modelInfo?.startTask, newTask: true } : undefined}
         modelInfo={modelInfo}
       />
       {phoneUploadDialogOpen && (
