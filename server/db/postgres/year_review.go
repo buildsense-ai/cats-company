@@ -14,8 +14,7 @@ import (
 var _ store.YearReviewStore = (*Adapter)(nil)
 
 const (
-	yearReviewTopicBatchSize = 500
-	yearReviewMsgPageSize    = 2000
+	yearReviewTopicBatchSize = 200
 	yearReviewWikiTimeLayout = "2006-01-02T15:04:05.000000Z"
 )
 
@@ -65,8 +64,8 @@ func (a *Adapter) LoadYearReviewFacts(
 
 	// 1. Linked external channel identities & channels.
 	for _, query := range []string{
-		`SELECT COALESCE(actor_uid, 0), channel FROM channel_agent_bindings WHERE canonical_uid = $1 AND status = 'active'`,
-		`SELECT COALESCE(actor_uid, 0), channel FROM channel_group_bindings WHERE canonical_uid = $1 AND status = 'active'`,
+		`SELECT COALESCE(actor_uid, 0), COALESCE(channel, '') FROM channel_agent_bindings WHERE canonical_uid = $1 AND status = 'active'`,
+		`SELECT COALESCE(actor_uid, 0), COALESCE(channel, '') FROM channel_group_bindings WHERE canonical_uid = $1 AND status = 'active'`,
 	} {
 		rows, err := a.db.QueryContext(ctx, query, uid)
 		if err != nil {
@@ -205,97 +204,49 @@ func (a *Adapter) LoadYearReviewFacts(
 	friendRows.Close()
 
 	// 3. Groups where user (or linked channel actor) is a member.
-	// An agent_task is private ONLY when owned by this user AND has neither current
-	// nor historical participation by another human (checked via indexed topic_id probes).
+	// Load user's groups via idx_gm_user first, then classify owned agent_task groups
+	// with indexed set queries (avoiding correlated subplans that seq-scan group_members).
+	type candidateAgentTask struct {
+		groupID   int64
+		topicID   string
+		name      string
+		createdAt time.Time
+	}
+
 	groupArgs := make([]interface{}, len(actorList))
 	for i, actor := range actorList {
 		groupArgs[i] = actor
 	}
-	actorsSQL := inPlaceholders(1, len(actorList))
 	groupQuery := fmt.Sprintf(
-		`SELECT DISTINCT g.id, g.name, g.owner_id, COALESCE(g.group_kind, 'standard'), g.created_at,
-		        CASE
-		            WHEN COALESCE(g.group_kind, 'standard') = 'agent_task' AND g.owner_id IN (%s) THEN (
-		                EXISTS (
-		                    SELECT 1
-		                    FROM group_members gm2
-		                    JOIN users u2 ON u2.id = gm2.user_id
-		                    WHERE gm2.group_id = g.id
-		                      AND u2.account_type = 'human'
-		                      AND gm2.user_id NOT IN (%s)
-		                )
-		                OR EXISTS (
-		                    SELECT 1
-		                    FROM messages m2
-		                    JOIN users u2 ON u2.id = m2.from_uid
-		                    WHERE m2.topic_id = ('grp_' || g.id::text)
-		                      AND u2.account_type = 'human'
-		                      AND m2.from_uid NOT IN (%s)
-		                )
-		                OR EXISTS (
-		                    SELECT 1
-		                    FROM file_version_bindings fvb2
-		                    JOIN users u2 ON u2.id = fvb2.updated_by_uid
-		                    WHERE fvb2.topic_id = ('grp_' || g.id::text)
-		                      AND u2.account_type = 'human'
-		                      AND fvb2.updated_by_uid NOT IN (%s)
-		                )
-		                OR EXISTS (
-		                    SELECT 1
-		                    FROM group_invite_requests gir2
-		                    JOIN users u2 ON u2.id = gir2.invitee_id
-		                    WHERE gir2.group_id = g.id
-		                      AND gir2.status = 'approved'
-		                      AND u2.account_type = 'human'
-		                      AND gir2.invitee_id NOT IN (%s)
-		                )
-		                OR EXISTS (
-		                    SELECT 1
-		                    FROM group_device_shares gds2
-		                    WHERE gds2.topic_id = ('grp_' || g.id::text)
-		                      AND (gds2.grantee_uid NOT IN (%s) OR gds2.owner_uid NOT IN (%s))
-		                )
-		            )
-		            ELSE true
-		        END AS has_other_human
+		`SELECT DISTINCT g.id, COALESCE(g.name, ''), g.owner_id, COALESCE(g.group_kind, 'standard'), g.created_at
 		 FROM group_members gm
 		 JOIN "groups" g ON g.id = gm.group_id
 		 WHERE gm.user_id IN (%s)
 		 ORDER BY g.created_at DESC, g.id DESC`,
-		actorsSQL, actorsSQL, actorsSQL, actorsSQL, actorsSQL, actorsSQL, actorsSQL, actorsSQL,
+		inPlaceholders(1, len(actorList)),
 	)
 	groupRows, err := a.db.QueryContext(ctx, groupQuery, groupArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("load user groups: %w", err)
 	}
 
-	inYearPrivateTaskTopics := make(map[string]bool)
-	var inYearAgentTaskTitles []string
-	olderPrivateTaskTitles := make(map[string]string)
-	var olderPrivateTaskOrder []string
-
+	var candidateTasks []candidateAgentTask
 	for groupRows.Next() {
 		var groupID, ownerID int64
 		var name, groupKind string
 		var createdAt time.Time
-		var hasOtherHuman bool
-		if err := groupRows.Scan(&groupID, &name, &ownerID, &groupKind, &createdAt, &hasOtherHuman); err != nil {
+		if err := groupRows.Scan(&groupID, &name, &ownerID, &groupKind, &createdAt); err != nil {
 			groupRows.Close()
 			return nil, fmt.Errorf("scan user group: %w", err)
 		}
 		topicID := "grp_" + strconv.FormatInt(groupID, 10)
-		trimmedName := strings.TrimSpace(name)
-		if groupKind == "agent_task" && actorSet[ownerID] && !hasOtherHuman {
-			addTopic(topicID, true)
-			if !createdAt.Before(start) && createdAt.Before(end) {
-				inYearPrivateTaskTopics[topicID] = true
-				if trimmedName != "" && len(inYearAgentTaskTitles) < 12 {
-					inYearAgentTaskTitles = append(inYearAgentTaskTitles, trimmedName)
-				}
-			} else if createdAt.Before(start) && trimmedName != "" {
-				olderPrivateTaskTitles[topicID] = trimmedName
-				olderPrivateTaskOrder = append(olderPrivateTaskOrder, topicID)
-			}
+		if groupKind == "agent_task" && actorSet[ownerID] {
+			candidateTasks = append(candidateTasks, candidateAgentTask{
+				groupID:   groupID,
+				topicID:   topicID,
+				name:      strings.TrimSpace(name),
+				createdAt: createdAt,
+			})
 		} else {
 			addTopic(topicID, false)
 			facts.CollaborativeGroups++
@@ -306,6 +257,219 @@ func (a *Adapter) LoadYearReviewFacts(
 		return nil, fmt.Errorf("iterate user groups: %w", err)
 	}
 	groupRows.Close()
+
+	multiHumanGroupIDs := make(map[int64]bool)
+	multiHumanTopics := make(map[string]bool)
+
+	if len(candidateTasks) > 0 {
+		// Any message authored by this user's actors or known bots is already non-other-human,
+		// so excluding them upfront avoids probing users_pkey on actor/bot message rows.
+		nonOtherHumanSet := make(map[int64]bool, len(actorList)+len(facts.PartnerBots))
+		var nonOtherHumanUIDs []int64
+		for _, actor := range actorList {
+			if !nonOtherHumanSet[actor] {
+				nonOtherHumanSet[actor] = true
+				nonOtherHumanUIDs = append(nonOtherHumanUIDs, actor)
+			}
+		}
+		for botUID := range facts.PartnerBots {
+			if !nonOtherHumanSet[botUID] {
+				nonOtherHumanSet[botUID] = true
+				nonOtherHumanUIDs = append(nonOtherHumanUIDs, botUID)
+			}
+		}
+		sort.Slice(nonOtherHumanUIDs, func(i, j int) bool { return nonOtherHumanUIDs[i] < nonOtherHumanUIDs[j] })
+
+		for offset := 0; offset < len(candidateTasks); offset += yearReviewTopicBatchSize {
+			batch := candidateTasks[offset:min(len(candidateTasks), offset+yearReviewTopicBatchSize)]
+			groupIDClause := inPlaceholders(1, len(batch))
+			actorClause := inPlaceholders(1+len(batch), len(actorList))
+
+			idAndActorArgs := make([]interface{}, 0, len(batch)+len(actorList))
+			topicAndActorArgs := make([]interface{}, 0, len(batch)+len(actorList))
+			for _, t := range batch {
+				idAndActorArgs = append(idAndActorArgs, t.groupID)
+				topicAndActorArgs = append(topicAndActorArgs, t.topicID)
+			}
+			for _, actor := range actorList {
+				idAndActorArgs = append(idAndActorArgs, actor)
+				topicAndActorArgs = append(topicAndActorArgs, actor)
+			}
+
+			// 3b-1 & 3b-2: Current other human members or approved human invitees.
+			for _, q := range []string{
+				fmt.Sprintf(
+					`SELECT DISTINCT gm.group_id
+					 FROM group_members gm
+					 JOIN users u ON u.id = gm.user_id
+					 WHERE gm.group_id IN (%s)
+					   AND u.account_type = 'human'
+					   AND gm.user_id NOT IN (%s)`,
+					groupIDClause, actorClause,
+				),
+				fmt.Sprintf(
+					`SELECT DISTINCT gir.group_id
+					 FROM group_invite_requests gir
+					 JOIN users u ON u.id = gir.invitee_id
+					 WHERE gir.group_id IN (%s)
+					   AND gir.status = 'approved'
+					   AND u.account_type = 'human'
+					   AND gir.invitee_id NOT IN (%s)`,
+					groupIDClause, actorClause,
+				),
+			} {
+				rows, qErr := a.db.QueryContext(ctx, q, idAndActorArgs...)
+				if qErr != nil {
+					return nil, fmt.Errorf("check multi-human task membership: %w", qErr)
+				}
+				for rows.Next() {
+					var gid int64
+					if err := rows.Scan(&gid); err != nil {
+						rows.Close()
+						return nil, fmt.Errorf("scan multi-human task group_id: %w", err)
+					}
+					multiHumanGroupIDs[gid] = true
+				}
+				if err := rows.Err(); err != nil {
+					rows.Close()
+					return nil, fmt.Errorf("iterate multi-human task membership: %w", err)
+				}
+				rows.Close()
+			}
+
+			// 3b-3: Historical other human Office bindings.
+			fvbQuery := fmt.Sprintf(
+				`SELECT DISTINCT fvb.topic_id
+				 FROM file_version_bindings fvb
+				 JOIN users u ON u.id = fvb.updated_by_uid
+				 WHERE fvb.topic_id IN (%s)
+				   AND u.account_type = 'human'
+				   AND fvb.updated_by_uid NOT IN (%s)`,
+				groupIDClause, actorClause,
+			)
+			fvbRows, fvbErr := a.db.QueryContext(ctx, fvbQuery, topicAndActorArgs...)
+			if fvbErr != nil {
+				return nil, fmt.Errorf("check multi-human task office bindings: %w", fvbErr)
+			}
+			for fvbRows.Next() {
+				var tid string
+				if err := fvbRows.Scan(&tid); err != nil {
+					fvbRows.Close()
+					return nil, fmt.Errorf("scan multi-human office topic: %w", err)
+				}
+				multiHumanTopics[tid] = true
+			}
+			if err := fvbRows.Err(); err != nil {
+				fvbRows.Close()
+				return nil, fmt.Errorf("iterate multi-human office bindings: %w", err)
+			}
+			fvbRows.Close()
+
+			// 3b-4: Cross-user device shares in task topics.
+			gdsArgs := make([]interface{}, 0, len(batch)+len(actorList)*2)
+			for _, t := range batch {
+				gdsArgs = append(gdsArgs, t.topicID)
+			}
+			for _, actor := range actorList {
+				gdsArgs = append(gdsArgs, actor)
+			}
+			ownerActorClause := inPlaceholders(1+len(batch)+len(actorList), len(actorList))
+			for _, actor := range actorList {
+				gdsArgs = append(gdsArgs, actor)
+			}
+			gdsQuery := fmt.Sprintf(
+				`SELECT DISTINCT gds.topic_id
+				 FROM group_device_shares gds
+				 WHERE gds.topic_id IN (%s)
+				   AND (gds.grantee_uid NOT IN (%s) OR gds.owner_uid NOT IN (%s))`,
+				groupIDClause, actorClause, ownerActorClause,
+			)
+			gdsRows, gdsErr := a.db.QueryContext(ctx, gdsQuery, gdsArgs...)
+			if gdsErr != nil {
+				return nil, fmt.Errorf("check multi-human task device shares: %w", gdsErr)
+			}
+			for gdsRows.Next() {
+				var tid string
+				if err := gdsRows.Scan(&tid); err != nil {
+					gdsRows.Close()
+					return nil, fmt.Errorf("scan multi-human device share topic: %w", err)
+				}
+				multiHumanTopics[tid] = true
+			}
+			if err := gdsRows.Err(); err != nil {
+				gdsRows.Close()
+				return nil, fmt.Errorf("iterate multi-human device shares: %w", err)
+			}
+			gdsRows.Close()
+
+			// 3b-5: Historical messages from another human (skipping tasks already marked multi-human).
+			var uncheckedTopics []string
+			for _, t := range batch {
+				if !multiHumanGroupIDs[t.groupID] && !multiHumanTopics[t.topicID] {
+					uncheckedTopics = append(uncheckedTopics, t.topicID)
+				}
+			}
+			if len(uncheckedTopics) > 0 {
+				msgCheckArgs := make([]interface{}, 0, len(uncheckedTopics)+len(nonOtherHumanUIDs))
+				for _, tid := range uncheckedTopics {
+					msgCheckArgs = append(msgCheckArgs, tid)
+				}
+				for _, excludedUID := range nonOtherHumanUIDs {
+					msgCheckArgs = append(msgCheckArgs, excludedUID)
+				}
+				msgCheckQuery := fmt.Sprintf(
+					`SELECT DISTINCT m.topic_id
+					 FROM messages m
+					 JOIN users u ON u.id = m.from_uid
+					 WHERE m.topic_id IN (%s)
+					   AND m.from_uid NOT IN (%s)
+					   AND u.account_type = 'human'`,
+					inPlaceholders(1, len(uncheckedTopics)),
+					inPlaceholders(1+len(uncheckedTopics), len(nonOtherHumanUIDs)),
+				)
+				mCheckRows, mCheckErr := a.db.QueryContext(ctx, msgCheckQuery, msgCheckArgs...)
+				if mCheckErr != nil {
+					return nil, fmt.Errorf("check multi-human task messages: %w", mCheckErr)
+				}
+				for mCheckRows.Next() {
+					var tid string
+					if err := mCheckRows.Scan(&tid); err != nil {
+						mCheckRows.Close()
+						return nil, fmt.Errorf("scan multi-human message topic: %w", err)
+					}
+					multiHumanTopics[tid] = true
+				}
+				if err := mCheckRows.Err(); err != nil {
+					mCheckRows.Close()
+					return nil, fmt.Errorf("iterate multi-human task messages: %w", err)
+				}
+				mCheckRows.Close()
+			}
+		}
+	}
+
+	inYearPrivateTaskTopics := make(map[string]bool)
+	var inYearAgentTaskTitles []string
+	olderPrivateTaskTitles := make(map[string]string)
+	var olderPrivateTaskOrder []string
+
+	for _, t := range candidateTasks {
+		if multiHumanGroupIDs[t.groupID] || multiHumanTopics[t.topicID] {
+			addTopic(t.topicID, false)
+			facts.CollaborativeGroups++
+			continue
+		}
+		addTopic(t.topicID, true)
+		if !t.createdAt.Before(start) && t.createdAt.Before(end) {
+			inYearPrivateTaskTopics[t.topicID] = true
+			if t.name != "" && len(inYearAgentTaskTitles) < 12 {
+				inYearAgentTaskTitles = append(inYearAgentTaskTitles, t.name)
+			}
+		} else if t.createdAt.Before(start) && t.name != "" {
+			olderPrivateTaskTitles[t.topicID] = t.name
+			olderPrivateTaskOrder = append(olderPrivateTaskOrder, t.topicID)
+		}
+	}
 
 	// 4. Custom conversation titles (excluding shared multi-human topics) & in-year owner projects.
 	var customTitles []string
@@ -385,16 +549,16 @@ func (a *Adapter) LoadYearReviewFacts(
 		   AND NOT EXISTS (
 		       SELECT 1
 		       FROM group_device_share_bindings b
-		       WHERE b.owner_uid = COALESCE(NULLIF((to_jsonb(cds)->>'owner_uid')::bigint, 0), cds.actor_uid)
+		       WHERE b.owner_uid = COALESCE(NULLIF(cds.owner_uid, 0), cds.actor_uid)
 		         AND b.device_id = cds.device_id
 		         AND b.active = false
 		   )
 		   AND (
-		       COALESCE(NULLIF((to_jsonb(cds)->>'owner_uid')::bigint, 0), cds.actor_uid) = cds.actor_uid
+		       COALESCE(NULLIF(cds.owner_uid, 0), cds.actor_uid) = cds.actor_uid
 		       OR EXISTS (
 		           SELECT 1
 		           FROM group_device_shares s
-		           WHERE s.owner_uid = COALESCE(NULLIF((to_jsonb(cds)->>'owner_uid')::bigint, 0), cds.actor_uid)
+		           WHERE s.owner_uid = COALESCE(NULLIF(cds.owner_uid, 0), cds.actor_uid)
 		             AND s.grantee_uid = cds.actor_uid
 		             AND s.device_id = cds.device_id
 		             AND s.status = 'active'
@@ -424,146 +588,131 @@ func (a *Adapter) LoadYearReviewFacts(
 		devRows.Close()
 	}
 
-	// 6. Indexed, actor-attributed message scan paged across the full [start, end) year.
+	// 6. Indexed, single-pass linear streaming message scan per topic batch across [start, end).
+	// Streaming directly over rows.Next() without ORDER BY / LIMIT re-paging visits each
+	// matching heap tuple once (O(N)) while keeping Go memory strictly O(1).
 	activePrivateTopics := make(map[string]bool)
 	loadAttributedMessages := func(topics []string, isPrivateBatch bool) error {
 		for offset := 0; offset < len(topics); offset += yearReviewTopicBatchSize {
 			batch := topics[offset:min(len(topics), offset+yearReviewTopicBatchSize)]
-			hasCursor := false
-			var cursorAt time.Time
-			var cursorID int64
+			args := make([]interface{}, 0, 3+len(batch)+len(actorList)*2)
+			args = append(args, start, end, uid)
+			nextIdx := 4
 
-			for {
-				args := make([]interface{}, 0, 5+len(batch)+len(actorList)*2)
-				args = append(args, start, end, uid)
-				nextIdx := 4
+			topicClause := inPlaceholders(nextIdx, len(batch))
+			for _, t := range batch {
+				args = append(args, t)
+			}
+			nextIdx += len(batch)
 
-				topicClause := inPlaceholders(nextIdx, len(batch))
-				for _, t := range batch {
-					args = append(args, t)
-				}
-				nextIdx += len(batch)
+			actorClause := inPlaceholders(nextIdx, len(actorList))
+			for _, actor := range actorList {
+				args = append(args, actor)
+			}
+			nextIdx += len(actorList)
 
-				actorClause := inPlaceholders(nextIdx, len(actorList))
+			var attrPredicate string
+			if isPrivateBatch {
+				attrPredicate = fmt.Sprintf("(m.from_uid IN (%s) OR u.account_type = 'bot')", actorClause)
+			} else {
+				parentActorClause := inPlaceholders(nextIdx, len(actorList))
 				for _, actor := range actorList {
 					args = append(args, actor)
 				}
-				nextIdx += len(actorList)
-
-				var attrPredicate string
-				if isPrivateBatch {
-					attrPredicate = fmt.Sprintf("(m.from_uid IN (%s) OR u.account_type = 'bot')", actorClause)
-				} else {
-					parentActorClause := inPlaceholders(nextIdx, len(actorList))
-					for _, actor := range actorList {
-						args = append(args, actor)
-					}
-					nextIdx += len(actorList)
-					attrPredicate = fmt.Sprintf(
-						`(m.from_uid IN (%s) OR (u.account_type = 'bot' AND m.reply_to > 0 AND EXISTS (
-							SELECT 1 FROM messages parent
-							WHERE parent.id = m.reply_to
-							  AND parent.topic_id = m.topic_id
-							  AND parent.from_uid IN (%s)
-						)))`,
-						actorClause, parentActorClause,
-					)
-				}
-
-				cursorPredicate := ""
-				if hasCursor {
-					cursorPredicate = fmt.Sprintf(" AND (m.created_at > $%d OR (m.created_at = $%d AND m.id > $%d))", nextIdx, nextIdx, nextIdx+1)
-					args = append(args, cursorAt, cursorID)
-				}
-
-				msgQuery := fmt.Sprintf(
-					`SELECT m.id, m.topic_id, m.from_uid, (u.account_type = 'bot') AS is_bot,
-					        COALESCE(NULLIF(u.display_name, ''), u.username), COALESCE(u.avatar_url, ''),
-					        COALESCE(bc.role, 'general'), COALESCE(bc.owner_id, 0) = $3,
-					        COALESCE(m.reply_to, 0), LEFT(LTRIM(COALESCE(m.content, '')), 32),
-					        m.msg_type,
-					        CASE
-					            WHEN m.content_blocks IS NULL OR jsonb_typeof(m.content_blocks) <> 'array' THEN NULL
-					            ELSE (
-					                SELECT jsonb_agg(
-					                    CASE
-					                        WHEN elem->>'type' = 'tool_use' AND jsonb_typeof(elem->'input') = 'object' AND (elem->'input') ? 'target'
-					                        THEN jsonb_build_object('type', elem->'type', 'name', elem->'name', 'input', jsonb_build_object('target', elem->'input'->'target'))
-					                        ELSE jsonb_build_object('type', elem->'type', 'name', elem->'name')
-					                    END
-					                )
-					                FROM jsonb_array_elements(m.content_blocks) AS elem
-					            )
-					        END AS content_blocks,
-					        ((COALESCE(m.metadata, '{}'::jsonb) ? 'file_annotations') OR (COALESCE(m.metadata, '{}'::jsonb) ? 'gateway_annotations')) AS has_annotations,
-					        m.created_at
-					 FROM messages m
-					 JOIN users u ON u.id = m.from_uid
-					 LEFT JOIN bot_config bc ON bc.user_id = u.id
-					 WHERE m.topic_id IN (%s)
-					   AND m.created_at >= $1 AND m.created_at < $2
-					   AND %s%s
-					 ORDER BY m.created_at ASC, m.id ASC
-					 LIMIT %d`,
-					topicClause,
-					attrPredicate,
-					cursorPredicate,
-					yearReviewMsgPageSize,
+				attrPredicate = fmt.Sprintf(
+					`(m.from_uid IN (%s) OR (u.account_type = 'bot' AND m.reply_to > 0 AND EXISTS (
+						SELECT 1 FROM messages parent
+						WHERE parent.id = m.reply_to
+						  AND parent.topic_id = m.topic_id
+						  AND parent.from_uid IN (%s)
+					)))`,
+					actorClause, parentActorClause,
 				)
+			}
 
-				msgRows, msgErr := a.db.QueryContext(ctx, msgQuery, args...)
-				if msgErr != nil {
-					return fmt.Errorf("load year review messages: %w", msgErr)
+			msgQuery := fmt.Sprintf(
+				`SELECT m.id, m.topic_id, m.from_uid, (u.account_type = 'bot') AS is_bot,
+				        COALESCE(NULLIF(u.display_name, ''), u.username), COALESCE(u.avatar_url, ''),
+				        COALESCE(bc.role, 'general'), COALESCE(bc.owner_id, 0) = $3,
+				        COALESCE(m.reply_to, 0), LEFT(LTRIM(COALESCE(m.content, '')), 32),
+				        COALESCE(m.msg_type, 'text'),
+				        CASE
+				            WHEN m.content_blocks IS NULL OR jsonb_typeof(m.content_blocks) <> 'array' THEN NULL
+				            ELSE (
+				                SELECT jsonb_agg(
+				                    CASE
+				                        WHEN jsonb_typeof(elem) = 'object'
+				                         AND elem->>'type' = 'tool_use'
+				                         AND jsonb_typeof(elem->'input') = 'object'
+				                         AND jsonb_exists(elem->'input', 'target')
+				                        THEN jsonb_build_object('type', elem->'type', 'name', elem->'name', 'input', jsonb_build_object('target', elem->'input'->'target'))
+				                        WHEN jsonb_typeof(elem) = 'object'
+				                        THEN jsonb_build_object('type', elem->'type', 'name', elem->'name')
+				                        ELSE jsonb_build_object('type', NULL, 'name', NULL)
+				                    END
+				                )
+				                FROM jsonb_array_elements(m.content_blocks) AS elem
+				            )
+				        END AS content_blocks,
+				        CASE
+				            WHEN m.metadata IS NOT NULL AND jsonb_typeof(m.metadata) = 'object'
+				            THEN jsonb_exists_any(m.metadata, ARRAY['file_annotations', 'gateway_annotations'])
+				            ELSE false
+				        END AS has_annotations,
+				        m.created_at
+				 FROM messages m
+				 JOIN users u ON u.id = m.from_uid
+				 LEFT JOIN bot_config bc ON bc.user_id = u.id
+				 WHERE m.topic_id IN (%s)
+				   AND m.created_at >= $1 AND m.created_at < $2
+				   AND %s`,
+				topicClause,
+				attrPredicate,
+			)
+
+			msgRows, msgErr := a.db.QueryContext(ctx, msgQuery, args...)
+			if msgErr != nil {
+				return fmt.Errorf("load year review messages: %w", msgErr)
+			}
+
+			for msgRows.Next() {
+				var m store.YearReviewMessageFact
+				var senderName, avatarURL, botRole string
+				var isOwned bool
+				if err := msgRows.Scan(
+					&m.ID, &m.TopicID, &m.FromUID, &m.IsBotSender,
+					&senderName, &avatarURL, &botRole, &isOwned,
+					&m.ReplyTo, &m.Content, &m.MsgType, &m.ContentBlocks, &m.HasAnnotations, &m.CreatedAt,
+				); err != nil {
+					msgRows.Close()
+					return fmt.Errorf("scan year review message: %w", err)
 				}
-
-				pageCount := 0
-				for msgRows.Next() {
-					var m store.YearReviewMessageFact
-					var senderName, avatarURL, botRole string
-					var isOwned bool
-					if err := msgRows.Scan(
-						&m.ID, &m.TopicID, &m.FromUID, &m.IsBotSender,
-						&senderName, &avatarURL, &botRole, &isOwned,
-						&m.ReplyTo, &m.Content, &m.MsgType, &m.ContentBlocks, &m.HasAnnotations, &m.CreatedAt,
-					); err != nil {
-						msgRows.Close()
-						return fmt.Errorf("scan year review message: %w", err)
-					}
-					m.IsActorSender = actorSet[m.FromUID]
-					m.IsPrivateTask = isPrivateBatch
-					m.DirectReplyToActor = !isPrivateBatch && m.IsBotSender
-					if isPrivateBatch {
-						activePrivateTopics[m.TopicID] = true
-					}
-					if m.IsBotSender {
-						if _, exists := facts.PartnerBots[m.FromUID]; !exists {
-							facts.PartnerBots[m.FromUID] = store.YearReviewPartnerBot{
-								UID:         m.FromUID,
-								DisplayName: senderName,
-								AvatarURL:   avatarURL,
-								Role:        botRole,
-								IsOwned:     isOwned,
-							}
+				m.IsActorSender = actorSet[m.FromUID]
+				m.IsPrivateTask = isPrivateBatch
+				m.DirectReplyToActor = !isPrivateBatch && m.IsBotSender
+				if isPrivateBatch {
+					activePrivateTopics[m.TopicID] = true
+				}
+				if m.IsBotSender {
+					if _, exists := facts.PartnerBots[m.FromUID]; !exists {
+						facts.PartnerBots[m.FromUID] = store.YearReviewPartnerBot{
+							UID:         m.FromUID,
+							DisplayName: senderName,
+							AvatarURL:   avatarURL,
+							Role:        botRole,
+							IsOwned:     isOwned,
 						}
 					}
-					if visit != nil {
-						visit(m)
-					}
-					cursorAt = m.CreatedAt
-					cursorID = m.ID
-					pageCount++
 				}
-				if err := msgRows.Err(); err != nil {
-					msgRows.Close()
-					return fmt.Errorf("iterate year review messages: %w", err)
+				if visit != nil {
+					visit(m)
 				}
-				msgRows.Close()
-
-				if pageCount < yearReviewMsgPageSize {
-					break
-				}
-				hasCursor = true
 			}
+			if err := msgRows.Err(); err != nil {
+				msgRows.Close()
+				return fmt.Errorf("iterate year review messages: %w", err)
+			}
+			msgRows.Close()
 		}
 		return nil
 	}

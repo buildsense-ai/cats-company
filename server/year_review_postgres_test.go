@@ -93,9 +93,13 @@ func TestYearReviewPostgresContract(t *testing.T) {
 			(8, 'invitee', '林新', 'human', '', '2025-06-01T00:00:00Z'),
 			(9, 'xiaoba', '小八', 'bot', '', '2025-06-01T00:00:00Z'),
 			(10, 'only2027', '未来用户', 'human', '', '2026-12-01T00:00:00Z'),
-			(11, 'silent_invitee', '静默受邀人', 'human', '', '2025-06-01T00:00:00Z');
+			(11, 'silent_invitee', '静默受邀人', 'human', '', '2025-06-01T00:00:00Z'),
+			(701, 'wx_actor_701', '陈默微信', 'human', '', '2026-01-05T00:00:00Z'),
+			(702, 'fs_actor_702', '陈默飞书', 'human', '', '2026-01-05T00:00:00Z');
 		INSERT INTO bot_config(user_id, owner_id, role) VALUES (9, 7, 'general');
-		INSERT INTO topics(id, type) VALUES ('p2p_7_9', 'p2p');
+		INSERT INTO topics(id, type) VALUES ('p2p_7_9', 'p2p'), ('p2p_701_9', 'p2p');
+		INSERT INTO channel_agent_bindings(channel, channel_user_id, actor_uid, canonical_uid, owner_uid, agent_uid, status) VALUES
+			('weixin', 'wx_u7', 701, 7, 7, 9, 'active');
 	`)
 
 	// 1. Item 5: Three messages on a single day must NOT unlock full mode.
@@ -139,10 +143,28 @@ func TestYearReviewPostgresContract(t *testing.T) {
 	// AND streamed page-by-page with zero rows retained in facts.Messages.
 	rUser8FullYear := fetchReview(8)
 	if rUser8FullYear.UserMessages != 25500 {
-		t.Fatalf("keyset pagination truncated user 8's 25500 messages: got %d, want 25500", rUser8FullYear.UserMessages)
+		t.Fatalf("pagination truncated user 8's 25500 messages: got %d, want 25500", rUser8FullYear.UserMessages)
+	}
+
+	readStatCounter := func(table, expr string) int64 {
+		t.Helper()
+		_, _ = db.Exec(`SELECT pg_stat_force_next_flush()`)
+		var val int64
+		q := fmt.Sprintf(`SELECT COALESCE(%s, 0) FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2`, expr)
+		if err := db.QueryRow(q, schemaName, table).Scan(&val); err != nil {
+			t.Fatalf("query pg_stat_user_tables(%s, %s): %v", table, expr, err)
+		}
+		return val
+	}
+
+	msgReadsBefore := readStatCounter("messages", "seq_tup_read + idx_tup_fetch")
+
+	probeAdapter := new(postgres.Adapter)
+	if err := probeAdapter.Open(scopedDSN); err != nil {
+		t.Fatalf("probeAdapter.Open: %v", err)
 	}
 	streamedCount := 0
-	rawFacts8, err := adapter.LoadYearReviewFacts(
+	rawFacts8, err := probeAdapter.LoadYearReviewFacts(
 		context.Background(),
 		8,
 		time.Date(2026, time.January, 1, 0, 0, 0, 0, yearReviewCST).UTC(),
@@ -154,21 +176,48 @@ func TestYearReviewPostgresContract(t *testing.T) {
 			}
 		},
 	)
+	_ = probeAdapter.Close() // Closing flushes backend stats to pg_stat_user_tables deterministically.
 	if err != nil {
 		t.Fatalf("LoadYearReviewFacts(8): %v", err)
 	}
 	if len(rawFacts8.Messages) != 0 || streamedCount != 25500 {
 		t.Fatalf("expected O(1) streaming with 0 retained rows and 25500 streamed rows, got retained=%d streamed=%d", len(rawFacts8.Messages), streamedCount)
 	}
+	msgReadsDelta := readStatCounter("messages", "seq_tup_read + idx_tup_fetch") - msgReadsBefore
+	if msgReadsDelta > 40000 {
+		t.Fatalf("non-linear message tuple scan detected for 25500 rows: read %d tuples (want <= 40000 linear scan, not O(P^2) re-paging)", msgReadsDelta)
+	}
 
-	// 3. Item 4: Internal runtime rows (thinking / tool_use / tool_result) must not count as replies.
+	// 3. Item 4: Internal runtime rows (thinking / tool_use / tool_result) must not count as replies,
+	// and malformed/scalar/null JSONB shapes in content_blocks or metadata must never fail with 500.
 	execSQL(`
-		INSERT INTO messages(topic_id, from_uid, content, content_blocks, created_at) VALUES
-			('p2p_7_9', 9, 'thinking', '[{"type":"thinking","thinking":"processing"}]', '2026-11-04T02:00:00Z'),
-			('p2p_7_9', 9, 'read_file', '[{"type":"tool_use","name":"read_file","id":"t1"}]', '2026-11-04T02:00:01Z'),
-			('p2p_7_9', 9, 'result', '[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]', '2026-11-04T02:00:02Z'),
-			('p2p_7_9', 9, 'final visible answer', NULL, '2026-11-04T02:00:03Z');
+		INSERT INTO channel_group_bindings(channel, channel_user_id, actor_uid, canonical_uid, group_id, topic_id, status) VALUES
+			('feishu', 'fs_u7', 702, 7, 1, 'grp_1', 'active');
+		INSERT INTO messages(topic_id, from_uid, content, content_blocks, metadata, created_at) VALUES
+			('p2p_7_9', 9, 'thinking', '[{"type":"thinking","thinking":"processing"}]', 'null'::jsonb, '2026-11-04T02:00:00Z'),
+			('p2p_7_9', 9, 'read_file', '[{"type":"tool_use","name":"read_file","id":"t1","input":"non_object_input"}]', '[]'::jsonb, '2026-11-04T02:00:01Z'),
+			('p2p_7_9', 9, 'result', '[{"type":"tool_result","tool_use_id":"t1","content":"ok"}, null, "scalar_elem"]', '"scalar_meta"'::jsonb, '2026-11-04T02:00:02Z'),
+			('p2p_7_9', 9, 'final visible answer', '{}'::jsonb, NULL, '2026-11-04T02:00:03Z');
 	`)
+	gmSeqBeforeOwner := readStatCounter("group_members", "seq_scan")
+	ownerProbe := new(postgres.Adapter)
+	if err := ownerProbe.Open(scopedDSN); err != nil {
+		t.Fatalf("ownerProbe.Open: %v", err)
+	}
+	_, err = ownerProbe.LoadYearReviewFacts(
+		context.Background(),
+		7,
+		time.Date(2026, time.January, 1, 0, 0, 0, 0, yearReviewCST).UTC(),
+		time.Date(2027, time.January, 1, 0, 0, 0, 0, yearReviewCST).UTC(),
+		nil,
+	)
+	_ = ownerProbe.Close()
+	if err != nil {
+		t.Fatalf("ownerProbe.LoadYearReviewFacts(7): %v", err)
+	}
+	if gotSeq := readStatCounter("group_members", "seq_scan") - gmSeqBeforeOwner; gotSeq != 0 {
+		t.Fatalf("expected 0 sequential scans on group_members for agent_task owner, got %d", gotSeq)
+	}
 	rRuntime := fetchReview(7)
 	if rRuntime.PartnerReplies != 1 || rRuntime.Execution.TotalToolCalls != 1 {
 		t.Fatalf("runtime rows: replies=%d tools=%d, want 1 visible reply and 1 tool call",
