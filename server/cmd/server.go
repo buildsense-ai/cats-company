@@ -1111,8 +1111,10 @@ func main() {
 	mux.HandleFunc("/api/users/search", authWithDB(friendHandler.HandleSearchUsers))
 
 	// User profile (require auth — JWT or API Key)
+	yearReviewHandler := server.NewYearReviewHandlerFromEnv(db)
 	mux.HandleFunc("/api/me", authWithDB(userHandler.HandleMe))
 	mux.HandleFunc("/api/me/update", jwtAuthWithDB(userHandler.HandleUpdateMe))
+	mux.HandleFunc("/api/me/year-review", jwtAuthWithDB(yearReviewHandler.HandleMyYearReview))
 
 	// Messages (require auth — JWT or API Key for bot access)
 	mux.HandleFunc("/api/messages/send", authWithDB(msgHandler.HandleSendMessage))

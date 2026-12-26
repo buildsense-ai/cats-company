@@ -532,6 +532,12 @@ async function uploadRawFile(path, file, { authToken = '' } = {}) {
 export const api = {
   ...authApi,
   getMe: options => request('GET', '/api/me', undefined, options),
+  getYearReview: (year = 2026, { signal } = {}) => request(
+    'GET',
+    `/api/me/year-review?year=${encodeURIComponent(year)}`,
+    undefined,
+    { signal },
+  ),
   getUserReferrals: ({ signal } = {}) => request('GET', '/api/user-referrals', undefined, { signal, timeoutMs: 15_000 }),
   createUserReferralCode: () => request('POST', '/api/user-referrals/codes', undefined, { timeoutMs: 20_000 }),
   getWikiMemoryAvailability: ({ signal } = {}) => request('GET', '/api/memories/availability', undefined, { signal }),
