@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ const (
 	defaultYearReviewYear    = 2026
 	minYearReviewYear        = 2026
 	maxYearReviewYear        = 2035
-	defaultYearReviewTimeout = 10 * time.Second
+	defaultYearReviewTimeout = 30 * time.Second
 	defaultYearReviewTTL     = 5 * time.Minute
 	maxYearReviewHighlights  = 5
 )
@@ -38,6 +39,12 @@ type yearReviewCacheEntry struct {
 	expiresAt time.Time
 }
 
+type yearReviewFlight struct {
+	done    chan struct{}
+	summary types.YearReview
+	err     error
+}
+
 // YearReviewHandler serves authenticated human users their annual work summary.
 type YearReviewHandler struct {
 	db          store.Store
@@ -48,6 +55,9 @@ type YearReviewHandler struct {
 
 	cacheMu sync.RWMutex
 	cache   map[yearReviewCacheKey]yearReviewCacheEntry
+
+	flightMu sync.Mutex
+	flights  map[yearReviewCacheKey]*yearReviewFlight
 }
 
 // NewYearReviewHandler creates a YearReviewHandler backed by db.
@@ -58,6 +68,7 @@ func NewYearReviewHandler(db store.Store) *YearReviewHandler {
 		cacheTTL: defaultYearReviewTTL,
 		now:      time.Now,
 		cache:    make(map[yearReviewCacheKey]yearReviewCacheEntry),
+		flights:  make(map[yearReviewCacheKey]*yearReviewFlight),
 	}
 }
 
@@ -113,7 +124,12 @@ func (h *YearReviewHandler) HandleMyYearReview(w http.ResponseWriter, r *http.Re
 	}
 
 	user, err := h.db.GetUser(uid)
-	if err != nil || user == nil {
+	if err != nil {
+		log.Printf("year review: GetUser failed uid=%d year=%d: %v", uid, year, err)
+		writeYearReviewJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load user"})
+		return
+	}
+	if user == nil {
 		writeYearReviewJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
 		return
 	}
@@ -144,22 +160,81 @@ func (h *YearReviewHandler) HandleMyYearReview(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	start := time.Date(year, time.January, 1, 0, 0, 0, 0, yearReviewCST).UTC()
-	end := time.Date(year+1, time.January, 1, 0, 0, 0, 0, yearReviewCST).UTC()
-
-	ctx, cancel := context.WithTimeout(r.Context(), h.timeout)
-	defer cancel()
-
-	acc := newYearReviewAccumulator(user.ID, year)
-	facts, err := reviewStore.LoadYearReviewFacts(ctx, uid, start, end, acc.VisitStreamedMessage)
+	summary, err := h.loadOrCoalesce(r.Context(), reviewStore, user, year, now)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		writeYearReviewJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load year review"})
 		return
 	}
-
-	summary := acc.Finalize(user, facts, now)
-	h.putCached(key, summary, now)
 	writeYearReviewJSON(w, http.StatusOK, summary)
+}
+
+func (h *YearReviewHandler) loadOrCoalesce(
+	reqCtx context.Context,
+	reviewStore store.YearReviewStore,
+	user *types.User,
+	year int,
+	now time.Time,
+) (types.YearReview, error) {
+	key := yearReviewCacheKey{uid: user.ID, year: year}
+	if cached, ok := h.getCached(key, now); ok {
+		return cached, nil
+	}
+
+	h.flightMu.Lock()
+	if cached, ok := h.getCached(key, now); ok {
+		h.flightMu.Unlock()
+		return cached, nil
+	}
+	if existing, ok := h.flights[key]; ok {
+		h.flightMu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.summary, existing.err
+		case <-reqCtx.Done():
+			return types.YearReview{}, reqCtx.Err()
+		}
+	}
+	flight := &yearReviewFlight{done: make(chan struct{})}
+	h.flights[key] = flight
+	h.flightMu.Unlock()
+
+	go func() {
+		loadStart := time.Now()
+		start := time.Date(year, time.January, 1, 0, 0, 0, 0, yearReviewCST).UTC()
+		end := time.Date(year+1, time.January, 1, 0, 0, 0, 0, yearReviewCST).UTC()
+
+		ctx, cancel := context.WithTimeout(context.Background(), h.timeout)
+		defer cancel()
+
+		acc := newYearReviewAccumulator(user.ID, year)
+		facts, err := reviewStore.LoadYearReviewFacts(ctx, user.ID, start, end, acc.VisitStreamedMessage)
+		if err != nil {
+			log.Printf(
+				"year review: LoadYearReviewFacts failed uid=%d year=%d elapsed=%s: %v",
+				user.ID, year, time.Since(loadStart).Round(time.Millisecond), err,
+			)
+			flight.err = err
+		} else {
+			summary := acc.Finalize(user, facts, now)
+			h.putCached(key, summary, now)
+			flight.summary = summary
+		}
+
+		h.flightMu.Lock()
+		delete(h.flights, key)
+		close(flight.done)
+		h.flightMu.Unlock()
+	}()
+
+	select {
+	case <-flight.done:
+		return flight.summary, flight.err
+	case <-reqCtx.Done():
+		return types.YearReview{}, reqCtx.Err()
+	}
 }
 
 func (h *YearReviewHandler) readSnapshot(uid int64, year int) (types.YearReview, bool) {

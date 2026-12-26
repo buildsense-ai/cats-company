@@ -1,12 +1,17 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +24,9 @@ type fakeYearReviewStore struct {
 	users          map[int64]*types.User
 	rawByUser      map[int64]*store.YearReviewRawFacts
 	streamMessages bool
+	delay          time.Duration
 	calls          int
+	atomicCalls    atomic.Int32
 	err            error
 }
 
@@ -31,12 +38,20 @@ func (s *fakeYearReviewStore) GetUser(uid int64) (*types.User, error) {
 }
 
 func (s *fakeYearReviewStore) LoadYearReviewFacts(
-	_ context.Context,
+	ctx context.Context,
 	uid int64,
 	start, end time.Time,
 	visit store.YearReviewMessageVisitor,
 ) (*store.YearReviewRawFacts, error) {
-	s.calls++
+	s.atomicCalls.Add(1)
+	s.calls = int(s.atomicCalls.Load())
+	if s.delay > 0 {
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -788,6 +803,74 @@ func TestYearReviewDoesNotFabricateDeviceCountsOrPromoteZeroExecutionDevices(t *
 	}
 	if got3.Archetype.ID == "cross_device_commander" {
 		t.Fatalf("revoked historical targets promoted archetype to cross_device_commander: %+v", got3.Archetype)
+	}
+}
+
+func TestYearReviewCoalescesConcurrentColdRequestsAndLogsStoreErrors(t *testing.T) {
+	db := &fakeYearReviewStore{
+		delay: 40 * time.Millisecond,
+		users: map[int64]*types.User{
+			7: {ID: 7, Username: "u7", DisplayName: "陈默", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-01-01 09:00:00")},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			7: {
+				Messages: []store.YearReviewMessageFact{
+					{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-01 09:00:00")},
+					{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-02 09:00:00")},
+					{ID: 3, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-03 09:00:00")},
+				},
+			},
+		},
+	}
+
+	handler := NewYearReviewHandler(db)
+	if handler.timeout < 30*time.Second {
+		t.Fatalf("default timeout=%s, want >= 30s for cold production database scans", handler.timeout)
+	}
+
+	const concurrency = 8
+	var wg sync.WaitGroup
+	codes := make([]int, concurrency)
+	wg.Add(concurrency)
+	for i := 0; i < concurrency; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+			codes[idx] = rec.Code
+		}(i)
+	}
+	wg.Wait()
+
+	for i, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("caller %d status=%d, want 200", i, code)
+		}
+	}
+	if gotCalls := db.atomicCalls.Load(); gotCalls != 1 {
+		t.Fatalf("concurrent cold requests triggered %d DB loads, want 1 coalesced load", gotCalls)
+	}
+
+	// Verify 500 store failures emit server-side diagnostics rather than failing silently.
+	errDB := &fakeYearReviewStore{
+		err: errors.New("pq: canceling statement due to conflict with recovery"),
+		users: map[int64]*types.User{
+			7: {ID: 7, Username: "u7", DisplayName: "陈默", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-01-01 09:00:00")},
+		},
+	}
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origOut)
+
+	errRec := httptest.NewRecorder()
+	NewYearReviewHandler(errDB).HandleMyYearReview(errRec, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	if errRec.Code != http.StatusInternalServerError {
+		t.Fatalf("error status=%d, want 500", errRec.Code)
+	}
+	logged := logBuf.String()
+	if !containsSubstring(logged, "uid=7") || !containsSubstring(logged, "canceling statement") {
+		t.Fatalf("expected 500 failure to log uid and underlying DB error, got log=%q", logged)
 	}
 }
 

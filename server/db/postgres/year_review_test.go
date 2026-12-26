@@ -22,10 +22,10 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 	msgTime := time.Date(2026, 6, 15, 8, 30, 0, 0, time.UTC)
 
 	// 1. Channel bindings & WeChat token
-	mock.ExpectQuery(`SELECT COALESCE\(actor_uid, 0\), channel FROM channel_agent_bindings WHERE canonical_uid = \$1 AND status = 'active'`).
+	mock.ExpectQuery(`SELECT COALESCE\(actor_uid, 0\), COALESCE\(channel, ''\) FROM channel_agent_bindings WHERE canonical_uid = \$1 AND status = 'active'`).
 		WithArgs(uid).
 		WillReturnRows(sqlmock.NewRows([]string{"actor_uid", "channel"}).AddRow(int64(701), "weixin"))
-	mock.ExpectQuery(`SELECT COALESCE\(actor_uid, 0\), channel FROM channel_group_bindings WHERE canonical_uid = \$1 AND status = 'active'`).
+	mock.ExpectQuery(`SELECT COALESCE\(actor_uid, 0\), COALESCE\(channel, ''\) FROM channel_group_bindings WHERE canonical_uid = \$1 AND status = 'active'`).
 		WithArgs(uid).
 		WillReturnRows(sqlmock.NewRows([]string{"actor_uid", "channel"}))
 	mock.ExpectQuery(`SELECT 'weixin' FROM weixin_clawbot_tokens WHERE owner_uid = \$1 AND status = 'active' LIMIT 1`).
@@ -44,14 +44,24 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 			AddRow(int64(12), "同事小王", "", "human", ""))
 
 	// 3. Groups:
-	// - grp_100: single-human agent_task owned by user 7 (has_other_human=false) -> private
-	// - grp_150: multi-human agent_task owned by user 7 where another human was invited (has_other_human=true) -> shared!
+	// - grp_100: single-human agent_task owned by user 7 -> private
+	// - grp_150: multi-human agent_task owned by user 7 where another human was invited -> shared!
 	// - grp_200: standard shared group -> shared!
-	mock.ExpectQuery(`SELECT DISTINCT g\.id, g\.name, g\.owner_id, COALESCE\(g\.group_kind, 'standard'\), g\.created_at`).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "owner_id", "group_kind", "created_at", "has_other_human"}).
-			AddRow(int64(100), "自动化巡检脚本修复", int64(7), "agent_task", msgTime, false).
-			AddRow(int64(150), "邀请同事参与的协作任务", int64(7), "agent_task", msgTime, true).
-			AddRow(int64(200), "公司大群（敏感群名）", int64(12), "standard", msgTime, true))
+	mock.ExpectQuery(`SELECT DISTINCT g\.id, COALESCE\(g\.name, ''\), g\.owner_id, COALESCE\(g\.group_kind, 'standard'\), g\.created_at`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "owner_id", "group_kind", "created_at"}).
+			AddRow(int64(100), "自动化巡检脚本修复", int64(7), "agent_task", msgTime).
+			AddRow(int64(150), "邀请同事参与的协作任务", int64(7), "agent_task", msgTime).
+			AddRow(int64(200), "公司大群（敏感群名）", int64(12), "standard", msgTime))
+	mock.ExpectQuery(`SELECT DISTINCT gm\.group_id FROM group_members gm`).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id"}).AddRow(int64(150)))
+	mock.ExpectQuery(`SELECT DISTINCT gir\.group_id FROM group_invite_requests gir`).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id"}))
+	mock.ExpectQuery(`SELECT DISTINCT fvb\.topic_id FROM file_version_bindings fvb`).
+		WillReturnRows(sqlmock.NewRows([]string{"topic_id"}))
+	mock.ExpectQuery(`SELECT DISTINCT gds\.topic_id FROM group_device_shares gds`).
+		WillReturnRows(sqlmock.NewRows([]string{"topic_id"}))
+	mock.ExpectQuery(`SELECT DISTINCT m\.topic_id FROM messages m`).
+		WillReturnRows(sqlmock.NewRows([]string{"topic_id"}))
 
 	// 4. Custom conversation titles & in-year projects (separate COUNT(*) + highlight LIMIT)
 	mock.ExpectQuery(`SELECT topic_id, title FROM conversation_titles WHERE user_id = \$1`).
