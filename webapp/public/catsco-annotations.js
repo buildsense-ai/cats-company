@@ -1624,6 +1624,8 @@
 
     function handleMode(mode) {
       document.documentElement.classList.toggle('catsco-annotation-select-surface', mode === 'select');
+      if (mode === 'select') document.addEventListener('wheel', onSelectWheel, { capture: true, passive: false });
+      else document.removeEventListener('wheel', onSelectWheel, true);
       if (state.mode !== mode) { clearSelection(); invalidateScreenshot(); }
       state.mode = mode;
       if (mode === 'select') preloadRenderer();
@@ -1670,10 +1672,9 @@
       }
     }
 
-    // A child's selector does not identify anything in the outer document.
-    // Return only the visible rectangle in the parent's coordinates, clipping
-    // at every frame edge. Match the depth limit used by screenshotPlan.
-    function embeddedBounds(frame, x, y, depth) {
+    // Selection and scrolling must hit the same child, including scaled and
+    // padded frames. Match the depth limit used by screenshotPlan.
+    function embeddedHit(frame, x, y, depth) {
       if (depth >= 3 || isSensitiveSubtreeRoot(frame)) return null;
       var doc;
       try { doc = frame.contentDocument; } catch (error) { return null; }
@@ -1682,7 +1683,60 @@
       if (x < left || y < top || x >= left + width || y >= top + height) return null;
       var env = screenshotEnvironment(doc.defaultView);
       var cx = (x - left) * env.width / width, cy = (y - top) * env.height / height;
-      var hit = doc.elementFromPoint(cx, cy);
+      return { hit: doc.elementFromPoint(cx, cy), doc, env, cx, cy, left, top, width, height };
+    }
+
+    // The click shield on iframes also intercepts native wheel scrolling.
+    // Move only the scroll container, never dispatch input to app controls.
+    // At an edge, let the next ancestor (ultimately the browser) take over.
+    function scrollEmbedded(frame, x, y, depth, horizontal, delta, unit) {
+      var point = embeddedHit(frame, x, y, depth);
+      if (!point) return false;
+      var { hit, doc, cx, cy } = point;
+      if (hit?.tagName === 'IFRAME' && scrollEmbedded(hit, cx, cy, depth + 1, horizontal, delta, unit)) return true;
+      var root = doc.scrollingElement;
+      var offset = horizontal ? 'scrollLeft' : 'scrollTop';
+      for (var node = hit || root; node; node = node.parentElement) {
+        var size = horizontal ? node.clientWidth : node.clientHeight;
+        var extent = horizontal ? node.scrollWidth : node.scrollHeight;
+        if (!size || extent <= size) continue;
+        var style = doc.defaultView.getComputedStyle(node);
+        var overflow = horizontal ? style.overflowX : style.overflowY;
+        if (overflow === 'hidden' || overflow === 'clip') continue;
+        if (node !== root && !['auto', 'scroll', 'overlay'].includes(overflow)) continue;
+        var step = unit === 2 ? size : unit === 1 ? parseFloat(style.lineHeight) || 16 : 1;
+        var before = node[offset];
+        node.scrollBy({ [horizontal ? 'left' : 'top']: delta * step, behavior: 'instant' });
+        if (node[offset] !== before) {
+          cancelGesture();
+          if (state.selectionRect) onCaptureEnvironmentChanged();
+          else state.overlay?.setHighlight(null);
+          return true;
+        }
+        var chain = horizontal ? style.overscrollBehaviorX : style.overscrollBehaviorY;
+        if (chain === 'contain' || chain === 'none') return true;
+      }
+      return false;
+    }
+
+    function onSelectWheel(event) {
+      if (state.mode !== 'select' || event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+      var frame = frameAtPoint(event.clientX, event.clientY);
+      if (!frame) return;
+      var horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+      var delta = horizontal ? event.deltaX : event.deltaY;
+      if (delta && scrollEmbedded(frame, event.clientX, event.clientY, 0, horizontal || event.shiftKey, delta, event.deltaMode)) {
+        consumeGestureEvent(event);
+      }
+    }
+
+    // A child's selector does not identify anything in the outer document.
+    // Return only the visible rectangle in the parent's coordinates, clipping
+    // at every frame edge.
+    function embeddedBounds(frame, x, y, depth) {
+      var point = embeddedHit(frame, x, y, depth);
+      if (!point) return null;
+      var { hit, env, cx, cy, left, top, width, height } = point;
       // A date picker often has separate text and SVG children. Match the
       // whole interactive control, without promoting sensitive descendants.
       if (isSensitiveSubtreeRoot(hit)) return null;
@@ -2229,6 +2283,7 @@
         state.disposed = true;
         state.mode = 'off';
         document.documentElement.classList.remove('catsco-annotation-select-surface');
+        document.removeEventListener('wheel', onSelectWheel, true);
         teardownOverlay();
         clearSelection();
         clearReplies();

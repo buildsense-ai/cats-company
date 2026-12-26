@@ -43,6 +43,7 @@ function RequestAnnotation({ title, onSubmit, onClose, busy, note, setNote, erro
 
 const deniedStates = { denied: '申请未通过', revoked: '批注授权已撤销' };
 const selectionHint = '点击元素或拖框选择，Esc 退出';
+const MAX_REVIEW_DRAFTS = 20;
 const canReview = state => state === 'owner' || state === 'approved';
 const gatewayPlatformByOrigin = {
   'https://artifact.catsco.cc': 'https://app.catsco.cc',
@@ -410,7 +411,12 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
   }
 
   async function start() {
-    if (mode) { stop(); setNotice(null); return; }
+    if (mode) {
+      stop();
+      setNotice(null);
+      if (drafts.length) focusComposer();
+      return;
+    }
     if (connectingRef.current || sendLock.current || captureRef.current || !approved) return;
     if (artifactOpenBindingUsable(binding.current?.openBinding) && host.current?.readyCapabilities().length) {
       wantsMode.current = true;
@@ -520,7 +526,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
 
   function stageDraft(item, body, screenshots) {
     if (item !== captureRef.current || item.invalidated) throw Error('批注位置已变化，请重新框选。');
-    if (!item.draftId && drafts.length >= 20) throw Error('一次最多添加 20 条批注，请先发送或删除部分批注。');
+    if (!item.draftId && drafts.length >= MAX_REVIEW_DRAFTS) throw Error(`一次最多添加 ${MAX_REVIEW_DRAFTS} 条批注，请先发送或删除部分批注。`);
     if (item.draftId) {
       setDrafts(current => current.map(draft => draft.id === item.draftId ? { ...draft, body, capture: screenshots,
         thumbnail: screenshots?.screenshots.find(image => image.role === 'crop')?.data_url } : draft));
@@ -535,8 +541,15 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
         thumbnail: screenshots?.screenshots.find(image => image.role === 'crop')?.data_url }]);
       session.comment = '';
     }
-    stop();
     setSendError('');
+    // Clear the completed highlight, but keep the current app and selection
+    // session alive so the next comment can be made further down the page.
+    if (!item.draftId && drafts.length + 1 < MAX_REVIEW_DRAFTS && mode && host.current?.setMode('select')) {
+      captureRef.current = null;
+      setCapture(null);
+      return;
+    }
+    stop();
     focusComposer();
   }
 
@@ -597,6 +610,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
   }
 
   const editingDraft = drafts.find(draft => draft.id === capture?.draftId);
+  const reviewLabel = mode && !capture && drafts.length ? `查看批注（${drafts.length}）` : '';
   const replyStatus = latestReply > (seenReply ?? latestReply)
     ? '有新回复' : pendingReply > latestReply ? '等待助手回复' : '';
 
@@ -608,9 +622,9 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
         {access === 'owner' && <button type="button" className="oc-btn oc-btn-default" onClick={() => setManageOpen(true)}>批注权限</button>}
         {approved && (
           <button type="button" className={`file-annotation-mode${mode ? ' is-active' : ''}`}
-            aria-label="批注应用" aria-pressed={mode} aria-busy={connecting} disabled={connecting || sending || Boolean(editingDraft) || !url}
-            title={mode ? '退出批注（Esc）' : selectionHint} onClick={start}>
-            <Pencil size={16} aria-hidden="true" /><span>{connecting ? '正在连接…' : mode ? '退出批注' : '批注'}</span>
+            aria-label={reviewLabel || '批注应用'} aria-pressed={mode} aria-busy={connecting} disabled={connecting || sending || Boolean(editingDraft) || !url}
+            title={reviewLabel ? '结束选取，查看待发送的批注（Esc）' : mode ? '退出批注（Esc）' : selectionHint} onClick={start}>
+            <Pencil size={16} aria-hidden="true" /><span>{connecting ? '正在连接…' : reviewLabel || (mode ? '退出批注' : '批注')}</span>
           </button>
         )}
         {access === 'none' && <button type="button" className="oc-btn oc-btn-default" onClick={() => setRequestOpen(true)}>{requestBusy ? '申请提交中…' : '申请批注'}</button>}

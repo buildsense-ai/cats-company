@@ -9744,8 +9744,8 @@ export default function MessagesView({
                 {fileDrafts.sending ? fileDrafts.progress : fileDrafts.retryPrefix
                   ? '上次发送结果未确认。请先重试，新增批注会保留。'
                   : fileDrafts.entries.length > 1
-                  ? `${fileDrafts.entries.length} 条批注将合并为一条消息发送，可在下方补充共同要求。`
-                  : '本次仅发送批注，可在下方补充共同要求。'}
+                  ? `${fileDrafts.entries.length} 条批注将合并为一条消息发送。`
+                  : '本次仅发送批注。'}
                 {(input || replyTo || pendingAttachments.length > 0) && '原聊天草稿已保留。'}
               </div>
             </>}
