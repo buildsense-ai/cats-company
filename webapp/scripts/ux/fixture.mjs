@@ -172,10 +172,13 @@ export function installFixture({site, tasks, delay, theme}) {
         const stats = workStats(seq);
         return Response.json({...stats, names:stats.liked ? [user.display_name] : [], next:null});
       }
-      case '/qingjian-review/api/open':
-        return Response.json({url:site + '/demo-artifacts/lesson.html'});
+      case '/qingjian-review/api/open': {
+        const {seq, reference} = JSON.parse(options.body);
+        return Response.json({url:site + '/demo-artifacts/lesson.html',
+          ...(seq === 1 && reference ? {repository:site + '/git/lesson.git', revision:'abc1234'} : {})});
+      }
       case '/qingjian-review/api/gallery':
-        return Response.json({ uid:String(user.uid), admin:false, items:[
+        return Response.json({ uid:options.headers?.Authorization ? String(user.uid) : '', admin:false, items:[
           {seq:1, ...workStats(1), id:'app:lesson', slug:'lesson', title:'课堂日历', category:'学习',
             author:user.display_name, version:1, brief:'课程安排', instructions:'选择一天查看课程'},
           {seq:2, ...workStats(2), id:'app:note', slug:'note', title:'随手记', category:'生活',

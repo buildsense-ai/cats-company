@@ -3,6 +3,44 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { openBrowser } from './browser.mjs';
 
+export async function checkGalleryHandoff({page, errors, btn, site}) {
+  // Serve the production entry point at the standalone gallery's public URL.
+  await page.route(site + '/qingjian/gallery', route => route.continue({url:site + '/'}));
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('fixtureLoggedIn')) {
+      sessionStorage.removeItem('oc_user');
+      sessionStorage.removeItem('oc_token');
+    }
+  });
+  await page.goto(site + '/qingjian/gallery');
+  await page.getByRole('link', {name:/登录投稿/}).waitFor();
+  await btn('全部造物').click();
+  await btn('课堂日历').click();
+  await page.getByRole('dialog', {name:'课堂日历'}).getByRole('button', {name:'我也要做'}).click();
+  await page.waitForURL(url => url.pathname === '/login');
+  assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('qingjian.creation-reference'))?.seq), 1);
+  // Resume with the fixture account in the same tab, without submitting credentials.
+  await page.evaluate(() => sessionStorage.setItem('fixtureLoggedIn', '1'));
+  await page.goto(site + '/');
+
+  const selector = '.cc-empty-task textarea.v3-composer-input';
+  const field = page.locator(selector);
+  await page.waitForFunction(sel => document.querySelector(sel)?.value.endsWith('我的想法是：'), selector);
+  const draft = await field.inputValue();
+  assert.ok(draft.includes(site + '/demo-artifacts/lesson.html'));
+  assert.ok(draft.includes(site + '/git/lesson.git') && draft.includes('abc1234'));
+  assert.ok(draft.endsWith('我的想法是：'));
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('qingjian.creation-reference')), null);
+  assert.equal(await page.evaluate(() => window.auditCalls.some(call => call.p === '/api/messages/send')), false);
+  // A transient match before the old composer unmounts must not count as success.
+  await page.reload();
+  await field.waitFor();
+  assert.equal(await field.inputValue(), draft);
+  assert.equal(await page.evaluate(() => window.auditCalls.some(call => call.p === '/qingjian-review/api/open')), false);
+  assert.deepEqual(errors, []);
+  console.log('Standalone gallery draft survives login and reload');
+}
+
 export async function checkTideMotion({page, errors, btn, site}) {
   page.setDefaultTimeout(4000);
   await page.goto(site);

@@ -2000,7 +2000,11 @@ function TinodeWebApp({ location }) {
         invalidateComposerDraftRevision(store, NEW_TASK_DRAFT_KEY);
       }
 
-      if (destination.idea) writeComposerInputDraft(store, NEW_TASK_DRAFT_KEY, destination.idea);
+      if (destination.idea) {
+        // A standalone gallery handoff can land on an already mounted composer.
+        // Sync its textarea before changing the key: cleanup saves the DOM value.
+        flushSync(() => writeComposerInputDraft(store, NEW_TASK_DRAFT_KEY, destination.idea));
+      }
       const agent = destination.agent || null;
       const agentUid = agent?.uid || agent?.id || 'new-task';
       const projectId = Math.max(0, Number(destination.projectId) || 0);
