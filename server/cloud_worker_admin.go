@@ -204,11 +204,13 @@ func (h *CloudWorkerHandler) CloudWorkerAdminOverview(now time.Time) (*cloudWork
 				providerStatus = "unverified"
 			}
 		} else if statusLoaded {
-			providerStatus = "missing"
 			if info, found := infos[record.TenantName]; found {
 				providerStatus = strings.TrimSpace(info.Status)
 				if providerStatus == "" {
 					providerStatus = "unknown"
+				}
+				if strings.EqualFold(providerStatus, "missing") && isDeletedLifecycle(record.LifecycleState) {
+					providerStatus = "released"
 				}
 				appVersion = info.AppVersion
 				imageID = info.ImageID
@@ -219,6 +221,14 @@ func (h *CloudWorkerHandler) CloudWorkerAdminOverview(now time.Time) (*cloudWork
 				if info.PublicIP != "" {
 					record.PublicIP = info.PublicIP
 				}
+			} else if isDeletedLifecycle(record.LifecycleState) {
+				// A deleted (or delete_running) lifecycle is expected to be absent
+				// from the provider snapshot. Counting it as "missing" makes the
+				// dashboard warn about historical archived rows forever and hides
+				// real active workers that disappeared from the provider.
+				providerStatus = "released"
+			} else {
+				providerStatus = "missing"
 			}
 		}
 		// A worker that an active action is still provisioning is not missing.
