@@ -4,6 +4,7 @@ import {
   MoonStar, X, MapPin, Snowflake, Sun, Sunset, Waves,
 } from 'lucide-react';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
+import RelayAdminButton from './relay-admin-button';
 
 const scenes = {
   sun: ['晴天', Sun],
@@ -26,7 +27,7 @@ const savedNumber = (key, min, max, fallback) => {
   return value >= min && value <= max ? value : fallback;
 };
 
-export function TideSky({ scene, onChange }) {
+export function TideSky({ scene, onChange, onOpenRelayAdmin }) {
   const host = useRef(null);
   const controls = useRef(null);
   const previous = useRef(scene);
@@ -125,6 +126,10 @@ export function TideSky({ scene, onChange }) {
       <button type="button" aria-label="天气场景" aria-expanded={open} onClick={() => { report(''); show(!open); }}>
         <Icon size={16}/>{label}<ChevronDown size={13}/>
       </button>
+      {onOpenRelayAdmin && <RelayAdminButton className="q-usage" onClick={() => {
+        show(false);
+        onOpenRelayAdmin();
+      }} />}
       {open && <section className="tide-picker" aria-label="工作室天气">
         <header>工作室天气<button aria-label="关闭天气设置" onClick={() => show(false)}><X size={16}/></button></header>
         <div>{ids.map(id => {

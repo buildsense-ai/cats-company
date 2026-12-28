@@ -45,6 +45,7 @@ import RelayAccessModal from '../widgets/plans/catsco-plans-modal';
 import CloudArtifactsPanel from '../widgets/cloud-artifacts-panel';
 import StandaloneCloudArtifactsPanel from '../widgets/standalone-cloud-artifacts-panel';
 import ArtifactQuickPicker from '../widgets/artifact-quick-picker';
+import RelayAdminButton from '../widgets/relay-admin-button';
 import EditableConversationTitle from '../widgets/editable-conversation-title';
 import IdentityOnboarding from '../components/identity-onboarding';
 import LiquidFlowBackground, {
@@ -2339,6 +2340,7 @@ function TinodeWebApp({ location }) {
     startTask: handleStartAgentTask,
     name: displayedActiveAgent?.display_name || displayedActiveAgent?.name || displayedActiveAgent?.username,
   } : mobileModelInfo;
+  const openRelayAdmin = () => setRelayAdminPath((path) => path ?? '/local/usage-admin');
   const renderLocalAssistantBar = (conversationActions = null) => (
     <LocalAssistantBar
       tide={isTide}
@@ -2367,7 +2369,7 @@ function TinodeWebApp({ location }) {
         } : undefined}
       onRenameTitle={activeTopic ? handleRenameActiveTopic : undefined}
       relayAdminAllowed={relayAdminAllowed}
-      onOpenRelayAdmin={() => setRelayAdminPath((path) => path ?? '/local/usage-admin')}
+      onOpenRelayAdmin={openRelayAdmin}
       onOpenServiceAgents={!isTide && serviceAgentsAllowed ? () => setServiceAgentsOpen(true) : undefined}
       conversationActions={conversationActions}
     />
@@ -2743,6 +2745,7 @@ function TinodeWebApp({ location }) {
                       if (task && index.uid === viewerUid) index.selectConversation(task);
                     }}
                     tide={theme === 'tide' && !showOnboardingPreview ? tide : null}
+                    onOpenRelayAdmin={relayAdminAllowed ? openRelayAdmin : undefined}
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
                     referrals={referrals}
                     allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
@@ -3055,10 +3058,13 @@ export function LocalAssistantBar({ tide = false, summaryState, onSummarize, age
         <EditableConversationTitle inline title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />
         {journey.forward}
       </div> : <EditableConversationTitle title={title} editable={Boolean(onRenameTitle)} onSave={onRenameTitle} />}
-      {tide && conversationActions}
-      {onSummarize && <button type="button" className="q-summarize" data-state={summaryState}
-        aria-label="根据对话生成任务名" title={summaryState === 'busy' ? '正在总结…' : '根据对话生成任务名'}
-        disabled={summaryState === 'busy'} onClick={onSummarize}><TitleSparkle size={15}/></button>}
+      {tide && <div className="q-task-actions">
+        {conversationActions}
+        {onSummarize && <button type="button" className="q-summarize" data-state={summaryState}
+          aria-label="根据对话生成任务名" title={summaryState === 'busy' ? '正在总结…' : '根据对话生成任务名'}
+          disabled={summaryState === 'busy'} onClick={onSummarize}><TitleSparkle size={15}/></button>}
+        {relayAdminAllowed && <RelayAdminButton className="q-usage" onClick={onOpenRelayAdmin} />}
+      </div>}
       {!tide && mobileModelInfo && (
         <div
           className="v3-mobile-model-info"
@@ -3069,7 +3075,7 @@ export function LocalAssistantBar({ tide = false, summaryState, onSummarize, age
           {mobileModelInfo.quota && <span className={`v3-mobile-model-quota${mobileModelInfo.tone ? ` ${mobileModelInfo.tone}` : ''}`}>{mobileModelInfo.quota}</span>}
         </div>
       )}
-      <div className="v3-shell-actions" hidden={tide}>
+      {!tide && <div className="v3-shell-actions">
         {onManageGroup && (
           <button type="button" className="v3-action-btn v3-shell-action-desktop cc-collaboration-trigger"
             aria-label="协作管理" title="协作管理" aria-haspopup="dialog" onClick={onManageGroup}>
@@ -3082,17 +3088,13 @@ export function LocalAssistantBar({ tide = false, summaryState, onSummarize, age
             <DeviceIcon size={16} aria-hidden="true" />
           </button>
         )}
-        {!tide && conversationActions}
+        {conversationActions}
         {onOpenServiceAgents && (
           <button type="button" className="v3-action-btn v3-shell-action-desktop" onClick={onOpenServiceAgents} aria-label="Agent 工具" title="Agent 工具（定制 Agent 工具集）">
             <Package size={17} />
           </button>
         )}
-        {relayAdminAllowed && (
-          <button type="button" className="v3-action-btn v3-shell-action-desktop" onClick={onOpenRelayAdmin} aria-label="模型用量" title="模型用量管理">
-            <Settings2 size={17} />
-          </button>
-        )}
+        {relayAdminAllowed && <RelayAdminButton className="v3-action-btn v3-shell-action-desktop" onClick={onOpenRelayAdmin} />}
         <ArtifactQuickPicker
           className="v3-action-btn v3-cloud-action v3-shell-action-desktop"
           agentUid={activeAgent?.uid || activeAgent?.id}
@@ -3146,7 +3148,7 @@ export function LocalAssistantBar({ tide = false, summaryState, onSummarize, age
             </div>
           )}
         </div>
-      </div>
+      </div>}
     </header>
   );
 }
@@ -3219,6 +3221,7 @@ function ReferralDialogHost({ state, returnFocusRef }) {
 function NoActiveTask({
   completedTasks, openTask,
   tide,
+  onOpenRelayAdmin,
   user,
   allowFirstVisitHint,
   referrals,
@@ -3240,7 +3243,7 @@ function NoActiveTask({
   const guideProgress = !tide && readStorageValue(firstVisitTourStorageKey(user.uid));
   return (
     <main className="cc-empty-task">
-      {tide && <TideSky scene={tide[0]} onChange={tide[1]} />}
+      {tide && <TideSky scene={tide[0]} onChange={tide[1]} onOpenRelayAdmin={onOpenRelayAdmin} />}
       <div className="cc-empty-task-inner">
         <EmptyTaskComposer
           tide={Boolean(tide)}

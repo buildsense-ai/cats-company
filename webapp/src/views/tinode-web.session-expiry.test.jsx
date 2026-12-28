@@ -60,7 +60,7 @@ vi.mock('../utils/theme-access', () => ({
   THEME_STORAGE_KEY: 'theme',
   isLiquidTheme: () => false,
   isLiquidThemeUnlocked: () => false,
-  normalizeTheme: () => 'light',
+  normalizeTheme: (theme) => theme === 'tide' ? 'tide' : 'light',
   saveLiquidThemeUnlock: () => true,
   applyDocumentTheme: vi.fn(),
   verifyLiquidThemePassword: vi.fn(),
@@ -292,6 +292,43 @@ test('clears a missing-profile session when the account no longer exists', async
   await vi.waitFor(() => {
     expect(mocks.setToken).toHaveBeenCalledWith(null);
   });
+});
+
+test.each(['allowed', 'denied', 'failed'])('gates the Tide home usage panel on %s Relay access', async (result) => {
+  localStorage.setItem('theme', 'tide');
+  localStorage.setItem('catsco_tide_scene', 'quiet');
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  mocks.getRelayAdminAccess.mockImplementation(async () => {
+    await pending;
+    if (result === 'failed') throw new Error('offline');
+    return { allowed: result === 'allowed' };
+  });
+  const button = () => container.querySelector('.tide-controls button[aria-label="模型用量"]');
+  const panel = () => container.querySelector('iframe[title="模型用量管理"]');
+  await act(async () => {
+    root.render(<TinodeWeb location={{ pathname: '/', search: '', hash: '' }} />);
+    await import('../widgets/tide-entry');
+  });
+  await vi.waitFor(() => expect(container.querySelector('.tide-controls')).toBeTruthy());
+  expect(button()).toBeNull();
+  await act(async () => finish());
+  expect(panel()).toBeNull();
+  if (result !== 'allowed') {
+    expect(button()).toBeNull();
+    return;
+  }
+  await act(async () => container.querySelector('[aria-label="天气场景"]').click());
+  expect(container.querySelector('.tide-picker')).toBeTruthy();
+  await act(async () => {
+    button().click();
+    await import('./relay-admin-panel');
+  });
+  expect(container.querySelector('.tide-picker')).toBeNull();
+  await vi.waitFor(() => expect(panel()?.getAttribute('src')).toBe('/api/admin/relay/local/usage-admin'));
+  await act(async () => container.querySelector('button[aria-label="关闭模型用量管理"]').click());
+  expect(panel()).toBeNull();
+  expect(mocks.getRelayAdminAccess).toHaveBeenCalledTimes(1);
 });
 
 test('waits for Relay access, switches reports, and preserves manual opening after dismissal', async () => {
