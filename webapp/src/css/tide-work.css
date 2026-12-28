@@ -10,7 +10,6 @@ html[data-theme=tide] {
   --qw-ease:cubic-bezier(.22,.76,.32,1);
 }
 html[data-theme=tide] .v3-chat-column .v3-local-assistant-bar:has(.qw-open) {
-  padding-inline: min(24%,128px);
   background:color-mix(in srgb,var(--qw-paper) 74%,transparent);
   border-bottom:1px solid var(--qw-line);
 }
@@ -19,8 +18,7 @@ html[data-theme=tide] :is(.qw-open,.qw-drawer button) {
   color:var(--cc-text-secondary);cursor:pointer;font:inherit;border-radius:10px;padding:8px;
 }
 html[data-theme=tide] .v3-local-assistant-bar .qw-open {
-  position:absolute;z-index:3;right:56px;top:50%;transform:translateY(-50%);font-size:13px;
-  gap:6px;padding:7px 11px;color:var(--qw-ink);background:var(--qw-tint);border-radius:18px;
+  font-size:13px;gap:6px;padding:7px 11px;color:var(--qw-ink);background:var(--qw-tint);border-radius:18px;
 }
 html[data-theme=tide] :is(.qw-open,.qw-drawer button):focus-visible {outline:2px solid var(--qw-ink);outline-offset:2px}
 html[data-theme=tide] .v3-message.is-agent .v3-message-text :is(p,li) {line-height:1.84;overflow-wrap:anywhere}
@@ -105,10 +103,9 @@ html[data-theme=tide] .qw-list i {
 html[data-theme=tide] .qw-list [data-kind=媒体] {color:color-mix(in srgb,#ab7035 65%,var(--cc-text))}
 html[data-theme=tide] .qw-list [data-kind=造物] {color:color-mix(in srgb,#597eb2 65%,var(--cc-text))}
 html[data-theme=tide] .qw-empty {display:grid;justify-items:center;gap:14px;color:var(--cc-text-secondary);padding:12vh 0}
-@media(max-width:820px) {
+@container catsco-chat-column (max-width:820px) {
   html[data-theme=tide] .qw-open span {display:none}
-  html[data-theme=tide] .v3-local-assistant-bar:has(.qw-open) .q-summarize {z-index:3;right:12px}
-  html[data-theme=tide] .v3-local-assistant-bar .qw-open {right:56px;padding:8px}
+  html[data-theme=tide] .v3-local-assistant-bar .qw-open {padding:8px}
 }
 @media(prefers-reduced-motion:no-preference) {
   html[data-theme=tide] .qw-drawer[open] {animation:qw-slide .3s var(--qw-ease)}

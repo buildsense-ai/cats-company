@@ -517,6 +517,22 @@ describe('LocalAssistantBar model selector', () => {
     expect(container.querySelector('button[aria-label="模型用量"]')).toBeNull();
   });
 
+  it('keeps the authorized Tide usage button outside hidden actions and removes it on loss of access', async () => {
+    const onOpenRelayAdmin = vi.fn();
+    const props = { tide: true, onOpenRelayAdmin, onSummarize: vi.fn(),
+      conversationActions: <button type="button">成果</button> };
+    const buttons = () => container.querySelectorAll('button[aria-label="模型用量"]');
+    await renderBar({ ...props, relayAdminAllowed: true });
+    expect(buttons()).toHaveLength(1);
+    expect(buttons()[0].closest('[hidden]')).toBeNull();
+    await act(async () => buttons()[0].click());
+    expect(onOpenRelayAdmin).toHaveBeenCalledTimes(1);
+    await renderBar({ ...props, relayAdminAllowed: false });
+    expect(buttons()).toHaveLength(0);
+    expect(container.textContent).toContain('成果');
+    expect(container.querySelector('.q-summarize')).toBeTruthy();
+  });
+
   // Agent 工具内测门（2026-10-16）：入口仅在父级授予回调时渲染（白名单 uid 才拿到回调）。
   it('renders the service-agents entry only when the parent grants access', async () => {
     await renderBar({});

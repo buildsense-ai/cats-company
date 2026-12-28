@@ -584,6 +584,7 @@ html[data-theme="tide"] .v3-app[data-tide-space] .v3-sidebar { width:var(--rail)
 :where(html[data-theme="tide"]) .tide-sky .land { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
 :where(html[data-theme="tide"]) .tide-controls { z-index:8; }
 :where(html[data-theme="tide"]) .tide-controls > button { padding:0 13px; border:1px solid color-mix(in srgb,var(--cc-border) 50%,transparent); backdrop-filter:blur(14px); }
+:where(html[data-theme="tide"]) .tide-controls > .q-usage { padding:0; aspect-ratio:1; }
 :where(html[data-theme="tide"]) .tide-controls svg { color:var(--cc-accent); }
 :where(html[data-theme="tide"]) .tide-picker, :where(html[data-theme="tide"]) .tide-letter { width:min(364px,calc(100vw - 28px)); max-height:calc(100dvh - 88px); overflow:auto; color:var(--cc-text); background:color-mix(in srgb,var(--cc-panel) 94%,transparent); border:1px solid var(--cc-border); border-radius:23px; box-shadow:0 18px 62px #1d30471f; padding:22px; backdrop-filter:blur(26px); font-size:14px; }
 :where(html[data-theme="tide"]) .tide-picker { position:absolute; right:0; top:calc(100% + 10px); text-align:left; }
@@ -962,10 +963,26 @@ html[data-theme="tide"] .v3-chat-list > :is(.cc-project-contents,.cc-project-rev
 html[data-theme="tide"] .v3-chat-list > .cc-top-level-section { flex:none; }
 html[data-theme="tide"] .cc-project-row[data-tide-drop] { outline:1px dashed var(--cc-border); outline-offset:-2px; }
 html[data-theme="tide"] .cc-project-row[data-tide-drop=active] { background:var(--cc-accent-soft); outline-color:var(--cc-accent); }
-html[data-theme="tide"] .v3-local-assistant-bar { display:flex; justify-content:center; padding:0 70px; }
-html[data-theme="tide"] .v3-local-assistant-bar .v3-shell-actions[hidden] {display:none}
+html[data-theme="tide"] .v3-local-assistant-bar {
+  display:grid; grid-template-columns:minmax(40px,1fr) minmax(0,auto) minmax(max-content,1fr);
+  align-items:center; gap:6px; padding-inline:12px;
+}
 html[data-theme="tide"] .v3-local-assistant-bar :is(.v3-shell-title,.v3-shell-title-input) {
+  grid-column:2; grid-row:1; min-width:0; display:block;
   position:static; transform:none; margin:0 auto; max-width:100%; text-align:center; font-weight:500; font-size:15px;
+}
+/* The mobile title's absolute hit area would otherwise cover every action. */
+html[data-theme="tide"] .v3-local-assistant-bar .v3-shell-title-button::before { content:none; }
+html[data-theme="tide"] .q-task-actions {
+  grid-column:3; grid-row:1; justify-self:end; display:flex; gap:6px; align-items:center;
+}
+/* Account for the Tide rail and variable sidebar when sharing space with the report. */
+@media (min-width:769px) {
+  html[data-theme="tide"] .v3-relay-admin-panel { max-width:calc(100% - 400px); }
+  @container catsco-main (max-width:760px) {
+    html[data-theme="tide"] .v3-relay-admin-panel { position:absolute; inset:0; width:100%; max-width:none; z-index:90; }
+    html[data-theme="tide"] .v3-relay-admin-resize-handle { display:none; }
+  }
 }
 :where(html[data-theme="tide"]) .tide-greeting .q-days { display:inline-flex; align-items:center; gap:12px; padding:6px 12px; margin-top:12px;
   font-size:13px; border-radius:18px; color:var(--cc-text-secondary); transition:background .25s; }
@@ -1135,10 +1152,11 @@ html[data-theme="tide"] :is(.tide-greeting h1 button,.tj-cover h1,.tj-cover b,.t
   font-family:var(--q-serif);
 }
 html[data-theme="tide"] .v3-local-assistant-bar {position:relative}
-:where(html[data-theme="tide"]) .q-summarize {
-  position:absolute;right:18px;top:50%;transform:translateY(-50%);display:grid;place-items:center;
+:where(html[data-theme="tide"]) .q-task-actions :is(.q-summarize,.q-usage) {
+  display:grid;place-items:center;
   width:32px;height:32px;border:0;background:transparent;color:var(--cc-muted);border-radius:50%;cursor:pointer;
 }
+:where(html[data-theme="tide"]) .q-task-actions .q-usage:is(:hover,:focus-visible) {color:var(--cc-accent);background:var(--cc-accent-soft)}
 :where(html[data-theme="tide"]) .q-summarize:is(:hover,:focus-visible,[data-state=failed]) {color:#985925;background:#c5854221}
 :where(html[data-theme="tide"]) .q-summarize:disabled {cursor:progress}
 @media(prefers-reduced-motion:no-preference){
