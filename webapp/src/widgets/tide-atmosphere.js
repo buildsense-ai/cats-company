@@ -15,6 +15,11 @@ export function mountSky(app, host, box, scene, {
     atlas = [],
     deg = Math.PI / 180
   } = atlasData || {};
+  const shell = app.closest('.v3-app');
+  function setObserving(active) {
+    app.classList.toggle('observing', active);
+    shell?.toggleAttribute('data-tide-observing', active);
+  }
   const $ = q => q === '.composer' ? box : host.querySelector(q);
   const reduce = paused ? {
     matches: true,
@@ -845,7 +850,7 @@ export function mountSky(app, host, box, scene, {
       map.canvas.style.opacity = fullSky && linesOn ? '1' : '0';
     }
     function update() {
-      app.classList.toggle('observing', fullSky);
+      setObserving(fullSky);
       if (fullSky) el.focus();
       toggle.textContent = fullSky ? '返回工作室' : '观星';
       setLines();
@@ -1554,7 +1559,7 @@ export function mountSky(app, host, box, scene, {
     stopFX();
     gpuCanvas.onwebglcontextlost = null;
     gl?.getExtension('WEBGL_lose_context')?.loseContext();
-    app.classList.remove('observing');
+    setObserving(false);
     box.querySelectorAll(':scope > :is(.lip,.inside,.nursery,.mistpane,.rainglass,.caps,.refraction)').forEach(el => el.remove());
     host.replaceChildren();
   }
