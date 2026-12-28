@@ -4,6 +4,7 @@ import { journalKey, useJournal } from '../utils/tide-journal';
 import { Sparkles as TitleSparkle } from 'lucide-react';
 import React, { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import { RecoverableChunkErrorBoundary } from '../components/chunk-error-boundary';
+import { useChristmasPreference } from '../widgets/christmas/preference';
 import { describeResourceLoadError } from '../utils/request-error';
 import { createComposerQueueStore } from '../widgets/composer-queue';
 import { clearOfficeVersionsForUser } from '../office/version-binding';
@@ -232,6 +233,7 @@ const requestedThemePreview = import.meta.env.DEV
   ? new URLSearchParams(window.location.search).get('theme_preview')
   : '';
 const TideRooms = lazy(() => import('../widgets/tide-rooms'));
+const ChristmasScene = lazy(() => import('../widgets/christmas/scene'));
 const TideExhibition = lazy(() => import('../widgets/tide-exhibition'));
 const TideLab = import.meta.env.VITE_QINGJIAN_DEMO === '1' ? lazy(() => import('../dev/tide-lab')) : null;
 const DEV_THEME_PREVIEW = ['light', 'dark', 'liquid', 'liquid-green', 'tide'].includes(requestedThemePreview)
@@ -537,6 +539,9 @@ function TinodeWebApp({ location }) {
   ));
   const tide = useTideScene(theme === 'tide');
   const isTide = theme === 'tide';
+  const [christmas, changeChristmas] = useChristmasPreference();
+  const [snowPaused, setSnowPaused] = useState(false);
+  const [lightsOn, setLightsOn] = useState(true);
   const visuals = useJournal(isTide ? journalKey(user) : null);
   const [activeView, changeView] = useState(() => {
     if (isTablePreview(location)) return 'table-preview';
@@ -2373,9 +2378,20 @@ function TinodeWebApp({ location }) {
     />
   );
   const localAssistantBar = renderLocalAssistantBar();
+  const winter = christmas && !isTide && !isMobileSidebar;
+  const ambience = winter && activeView === 'chats' && (
+    <RecoverableChunkErrorBoundary>
+      <Suspense fallback={null}>
+        <ChristmasScene key={visibleTopicId} home={!activeTopic || showOnboardingPreview} lit={lightsOn} setLit={setLightsOn}
+          referrals={referrals} blocked={searchOpen || showProfileEditor || showAccountSwitcher || showDesktopConnectModal}
+          paused={snowPaused} pause={setSnowPaused} onChristmasChange={changeChristmas} />
+      </Suspense>
+    </RecoverableChunkErrorBoundary>
+  );
   return (
     <div
       ref={appShellRef}
+      data-christmas={winter || undefined}
       data-tide-space={isTide && activeView !== 'chats' ? activeView : undefined}
       className={`v3-app${isSidebarResizing ? ' sidebar-resizing' : ''}${mobileSidebarOpen ? ' mobile-sidebar-open' : ''}`}
       data-sidebar-motion={sidebarMotion}
@@ -2707,6 +2723,7 @@ function TinodeWebApp({ location }) {
               </section>
             ) : !showOnboardingPreview && activeTopic ? (
               <MessagesView tide={isTide}
+                ambience={ambience}
                 key={composerDraftOwner || 'anonymous'}
                 topBar={localAssistantBar}
                 renderTopBar={renderLocalAssistantBar}
@@ -2736,6 +2753,7 @@ function TinodeWebApp({ location }) {
                 <div className="v3-chat-column">
                   {!isTide && localAssistantBar}
                   <NoActiveTask
+                    ambience={ambience}
                     completedTasks={completedTasks}
                     openTask={id => {
                       const index = shortcutsRef.current;
@@ -2823,6 +2841,8 @@ function TinodeWebApp({ location }) {
           user={user}
           theme={theme}
           onThemeChange={selectTheme}
+          christmas={christmas}
+          onChristmasChange={isMobileSidebar || isTide ? undefined : changeChristmas}
           liquidThemeAccess={liquidThemeAccess}
           onUnlockLiquidTheme={unlockLiquidTheme}
           onClose={() => setShowProfileEditor(false)}
@@ -3217,6 +3237,7 @@ function ReferralDialogHost({ state, returnFocusRef }) {
 }
 
 function NoActiveTask({
+  ambience,
   completedTasks, openTask,
   tide,
   user,
@@ -3240,6 +3261,7 @@ function NoActiveTask({
   const guideProgress = !tide && readStorageValue(firstVisitTourStorageKey(user.uid));
   return (
     <main className="cc-empty-task">
+      {ambience}
       {tide && <TideSky scene={tide[0]} onChange={tide[1]} />}
       <div className="cc-empty-task-inner">
         <EmptyTaskComposer

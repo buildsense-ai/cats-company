@@ -312,6 +312,20 @@ function setCachedUser(createdAt) {
   sessionStorage.setItem('oc_user', JSON.stringify(profile));
 }
 
+test('the Christmas close button opts out across workspace remounts, including old preview links', async () => {
+  await act(async () => renderWorkspace());
+  const close = () => container.querySelector('[aria-label="关闭圣诞模式"]');
+  await vi.waitFor(() => expect(close()).not.toBeNull());
+  expect(localStorage.getItem('catsco_christmas')).toBeNull();
+  await act(async () => close().click());
+  expect(localStorage.getItem('catsco_christmas')).toBe('0');
+  expect(container.querySelector('.cc-winter')).toBeNull();
+  await act(async () => root.render(null));
+  await act(async () => renderWorkspace({ pathname: '/', search: '?christmas=1', hash: '' }));
+  expect(container.querySelector('.v3-app').hasAttribute('data-christmas')).toBe(false);
+  expect(close()).toBeNull();
+});
+
 test.each([
   ['agent_task', 2, '电脑', 'computers'],
   ['agent_task', 3, '设备与授权', 'group-devices'],

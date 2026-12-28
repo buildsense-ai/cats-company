@@ -1085,6 +1085,7 @@ const TideResults = React.lazy(() => import('../widgets/tide-results'));
 export default function MessagesView({
   tide = false,
   topBar = null,
+  ambience = null,
   renderTopBar,
   wikiMemoryEnabled = false,
   topic,
@@ -9144,6 +9145,7 @@ export default function MessagesView({
             left: `${previewDockPoint.left}px`, right: 'auto', top: `${previewDockPoint.top}px`, bottom: 'auto', transform: 'none',
           }),
         } : undefined}>
+          {!previewExpanded && historyLoaded && !openingAtBottom && ambience}
           {renderTopBar ? renderTopBar(tide ? (
             !conversationShareMode && !openingAtBottom && historyLoaded && <React.Suspense fallback={null}>
               <TideResults key={topic} groups={groupedMessages} uid={user.uid} topic={topic}
