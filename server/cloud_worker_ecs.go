@@ -89,9 +89,17 @@ func (h *CloudWorkerHandler) processECS(db ecsStore, l CloudWorkerLifecycle, sou
 	}
 	out.ExpiresAt = &p.Expires
 	if l.PackageExpiresAt.IsZero() {
+		// A package-less machine that the provider already renews and that is not
+		// near expiry is the expected steady state for manual/internal machines.
+		// Keep the renewal warning in the stored ECS state, but report no
+		// background action so the hourly checker does not repeat the same
+		// "review" log line forever.
 		switch {
 		case s.Pending != nil || s.Target != nil:
 			out.Message = "平台无到期日，存在未决订单或套餐目标，请复核"
+		case *p.Auto && p.Expires.After(now.Add(7*24*time.Hour)):
+			out.Status = types.CloudWorkerRenewUnchanged
+			out.Message = "仅核验云端，厂商自动续费已开启"
 		case *p.Auto || !p.Expires.After(now.Add(7*24*time.Hour)):
 			out.Message = "厂商自动续费已开启或云端期限不足，请人工复核"
 		default:
