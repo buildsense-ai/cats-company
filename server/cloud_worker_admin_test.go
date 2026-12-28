@@ -139,9 +139,51 @@ func TestCloudWorkerAdminOverviewIgnoresDeletedPackedTenants(t *testing.T) {
 		if drift := overview.Workers[0].DeploymentDrift; drift != "" {
 			t.Fatalf("attempt %d: deleted tenant flagged as drift: %q", attempt, drift)
 		}
+		if overview.Workers[0].ProviderStatus != "released" {
+			t.Fatalf("deleted tenant provider status=%q want released", overview.Workers[0].ProviderStatus)
+		}
+		if overview.StatusCounts["missing"] != 0 || overview.StatusCounts["released"] != 1 {
+			t.Fatalf("deleted tenant status counts=%v want missing=0 released=1", overview.StatusCounts)
+		}
 	}
 	if got := h.packedMissingStreak["bot-gone"]; got != 0 {
 		t.Fatalf("deleted tenant kept a streak: %d", got)
+	}
+}
+
+func TestCloudWorkerAdminOverviewFlagsOnlyLiveMissingWorkers(t *testing.T) {
+	h, store := newCloudWorkerTestHandler("")
+	store.adminRecords = []types.CloudWorkerAdminRecord{
+		{WorkerUID: 71, OwnerUID: 7, Username: "bot-active", TenantName: "bot-active", LifecycleState: "active"},
+		{WorkerUID: 72, OwnerUID: 7, Username: "bot-pending", TenantName: "bot-pending", LifecycleState: "delete_pending"},
+		{WorkerUID: 73, OwnerUID: 7, Username: "bot-failed", TenantName: "bot-failed", LifecycleState: "delete_failed"},
+		{WorkerUID: 74, OwnerUID: 7, Username: "bot-running-del", TenantName: "bot-running-del", LifecycleState: "delete_running"},
+		{WorkerUID: 75, OwnerUID: 7, Username: "bot-deleted", TenantName: "bot-deleted", LifecycleState: "deleted"},
+	}
+	h.statusLoaded = true
+	h.statusUpdatedAt = time.Now()
+	h.statusSnapshot = map[string]cloudInstanceInfo{
+		"bot-active":      {Status: "missing"},
+		"bot-pending":     {Status: "missing"},
+		"bot-failed":      {Status: "missing"},
+		"bot-running-del": {Status: "missing"},
+		"bot-deleted":     {Status: "missing"},
+	}
+	overview, err := h.CloudWorkerAdminOverview(time.Now())
+	if err != nil {
+		t.Fatalf("overview: %v", err)
+	}
+	got := map[int64]string{}
+	for _, item := range overview.Workers {
+		got[item.UID] = item.ProviderStatus
+	}
+	for uid, want := range map[int64]string{71: "missing", 72: "missing", 73: "missing", 74: "released", 75: "released"} {
+		if got[uid] != want {
+			t.Fatalf("uid %d provider_status=%q want %q", uid, got[uid], want)
+		}
+	}
+	if overview.StatusCounts["missing"] != 3 || overview.StatusCounts["released"] != 2 {
+		t.Fatalf("status counts=%v want missing=3 released=2", overview.StatusCounts)
 	}
 }
 
