@@ -88,3 +88,32 @@ echo "$PROBE"
 		t.Fatalf("calls=%q err=%v claims=%d failures=%d", got, err, f.claims, f.failures)
 	}
 }
+
+func TestCloudWorkerECSManualAutoRenewSteadyState(t *testing.T) {
+	d := t.TempDir()
+	script := filepath.Join(d, "probe.sh")
+	body := "#!/bin/sh\necho \"$PROBE\"\n"
+	if runtime.GOOS == "windows" {
+		script += ".cmd"
+		body = "@echo off\r\necho %PROBE%\r\n"
+	}
+	if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := newCloudWorkerTestHandlerCfg(CloudWorkerConfig{RenewScript: script})
+	f := &openECSFake{ecsFake: &ecsFake{lifecycleSweepStub: &lifecycleSweepStub{}, state: types.ECSRenewal{Policy: "monthly"}}}
+	h.credits = f
+	l := CloudWorkerLifecycle{ID: 23, WorkerUID: 1611, OwnerUID: 1598, TenantName: "bot-manual", BillingMode: "month", State: "active"}
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	t.Setenv("PROBE", `{"expires_at":"2027-02-01T00:00:00Z","auto_renew":true,"instance_id":"i-manual"}`)
+	if out := h.processECS(f, l, "monthly", now); out.Status != types.CloudWorkerRenewUnchanged {
+		t.Fatalf("far manual auto-renew should be steady state: %+v", out)
+	}
+	if f.claims != 0 {
+		t.Fatalf("manual auto-renew claimed a renewal: %d", f.claims)
+	}
+	t.Setenv("PROBE", `{"expires_at":"2027-01-05T00:00:00Z","auto_renew":true,"instance_id":"i-manual"}`)
+	if out := h.processECS(f, l, "monthly", now); out.Status != "review" {
+		t.Fatalf("near-expiry auto-renew must stay review: %+v", out)
+	}
+}
