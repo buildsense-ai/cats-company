@@ -1,3 +1,4 @@
+import { referenceDraft, takeSelection } from '../utils/creation-reference';
 import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
 import { journalKey, useJournal } from '../utils/tide-journal';
 import { Sparkles as TitleSparkle } from 'lucide-react';
@@ -2019,7 +2020,11 @@ function TinodeWebApp({ location }) {
         invalidateComposerDraftRevision(store, NEW_TASK_DRAFT_KEY);
       }
 
-      if (destination.idea) writeComposerInputDraft(store, NEW_TASK_DRAFT_KEY, destination.idea);
+      if (destination.idea) {
+        // A standalone gallery handoff can land on an already mounted composer.
+        // Sync its textarea before changing the key: cleanup saves the DOM value.
+        flushSync(() => writeComposerInputDraft(store, NEW_TASK_DRAFT_KEY, destination.idea));
+      }
       const agent = destination.agent || null;
       const agentUid = agent?.uid || agent?.id || 'new-task';
       const projectId = Math.max(0, Number(destination.projectId) || 0);
@@ -2037,6 +2042,17 @@ function TinodeWebApp({ location }) {
       transition.release();
     }
   }, [feedback, setActiveTopic, setActiveView, syncTaskContextDraft, viewerUid]);
+
+  useEffect(() => {
+    const seq = takeSelection(viewerUid);
+    if (!seq) return;
+    const revision = getAuthRevision();
+    referenceDraft(seq).then(idea => {
+      if (revision === getAuthRevision()) handleNewTask({idea});
+    }).catch(error => {
+      if (revision === getAuthRevision()) feedback.notify({message:error.message});
+    });
+  }, [viewerUid, handleNewTask, feedback]);
 
   const handleStartAgentTask = useCallback((agent, options = {}) => {
     if (!agent?.uid && !agent?.id) return;

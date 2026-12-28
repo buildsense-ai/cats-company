@@ -2,6 +2,13 @@ import React,{useRef} from 'react';
 import {CanvasScope,Thumb,number} from './collection';
 import {Poster,toShow} from './poster';
 
+export function CollectionPoster({issue,entries,enter}){
+  const control=useRef(null);
+  return <CanvasScope entries={entries} live>
+    <div className="preview"><Poster show={toShow(issue)} preview control={control} enter={enter}/></div>
+  </CanvasScope>;
+}
+
 export default function Show({issue,entries,rows,open,preview}){
   const list=useRef(null);
   const control=useRef(null);

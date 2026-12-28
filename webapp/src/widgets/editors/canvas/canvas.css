@@ -301,7 +301,7 @@ aside nav button{font-size:14px;gap:6px}
 .settings .wallpaper{margin-top:12px}
 @media(pointer:coarse){.can-pan{touch-action:pan-y pinch-zoom}}
 
-:host(.canvas-live){background:var(--base);min-height:100%}
+:host(.canvas-live){background:transparent}
 :host(.canvas-live) main{padding-block-start:clamp(15px,3vw,38px)}
 .conflict{padding:10px 4%;background:#fff3d1;color:#643917}
 .author{display:block;color:var(--moss);font-size:13px;margin-block:4px}

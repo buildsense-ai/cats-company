@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
-import { ArrowRight, ArrowUpRight, Bookmark, NotebookPen, X, Ticket } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { ArrowRight, ArrowUpRight, Bookmark, NotebookPen, X, Ticket, Heart } from 'lucide-react';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
 import { art, designs } from './editors/art';
 import '../dev/exhibits/gallery.css';
 import '../css/curated-gallery.css';
+
+const CollectionPoster = React.lazy(() => import('./editors/canvas/show').then(m=>({default:m.CollectionPoster})));
 
 const shows = [
   { name: '说给你听', label: '双人日常', slugs: ['qmark-sticker', 'calorie-battle'],
@@ -35,17 +37,26 @@ function readNotes(key) {
   try { return JSON.parse(readStorageValue(key)) || {}; } catch { return {}; }
 }
 
-function Piece({ work, open, saved, toggle }) {
+function Piece({ work, open, saved, toggle, remix, preparing, note }) {
   const picture = art(work);
   return <article className="qc-piece">
     <button className="qc-open" onClick={() => open(work)} aria-label={work.title}>
       <span className="qc-print" data-work={work.cover ? 'custom' : work.slug} style={{backgroundColor: picture?.tone}}>
         {picture ? <img src={picture.cover} loading="lazy" alt=""/> : <strong>{work.title.slice(0, 12)}</strong>}
       </span>
-      <span className="qc-caption">{work.category}　/　{work.author}</span>
+      <span className="qc-caption">{work.category}　/　{work.author==='晴间选送'?work.author:'作者 · '+work.author}</span>
       <b>{work.title} <ArrowUpRight size={17}/></b>
-      <span className="qc-description">{work.brief}</span>
+      <span className="qc-description">{note||work.brief}</span>
     </button>
+    <div className="qc-actions">
+      <button type="button" onClick={()=>open(work)} title="查看喜欢的人和作品详情">
+        <Heart size={15} fill={work.liked?'currentColor':'none'} aria-hidden="true"/>
+        <span>{work.likes||0} 人喜欢</span><span className="qc-detail">更多信息</span>
+      </button>
+      <button type="button" className="qc-make" disabled={!!preparing} onClick={()=>remix(work)}>
+        {preparing===work.seq?'正在准备…':'我也要做'}<ArrowUpRight size={14}/>
+      </button>
+    </div>
     <button type="button" className="qc-save" onClick={toggle} aria-label={'收藏 ' + work.title} aria-pressed={saved}>
       <Bookmark size={16} fill={saved ? 'currentColor' : 'none'}/>
     </button>
@@ -73,7 +84,8 @@ export function gameWorks(works) {
   return designs.map(({slug}) => works.find(work => work.id === 'app:' + slug)).filter(Boolean);
 }
 
-export default function CuratedGallery({ uid, hall, query, works, open, enter, onIdea, all }) {
+export default function CuratedGallery({ uid, hall, query, works, open, enter, onIdea, all, issue, remix, preparing }) {
+  const feature = useRef(null);
   const [category, filter] = useState('全部');
   const key = 'qingjian.gallery.v1.' + uid;
   const [data, setData] = useState(() => readNotes(key));
@@ -84,18 +96,22 @@ export default function CuratedGallery({ uid, hall, query, works, open, enter, o
   }
   const saved = Array.isArray(data.saved) ? data.saved : [];
   function pieces(rows) {
-    return <div className="qc-pieces" key={hall ? 'hall' : selected}>{rows.map(work => {
+    return <div className="qc-pieces" key={hall ? 'collection' : selected}>{rows.map(work => {
       const active = saved.includes(work.id);
-      return <Piece key={work.seq} work={work} open={open} saved={active}
+      return <Piece key={work.seq} work={work} open={open} saved={active} remix={remix} preparing={preparing}
+        note={hall&&issue?.order.includes(work.seq)?issue.design?.notes?.[work.seq]:null}
         toggle={() => update({saved: active ? saved.filter(id => id !== work.id) : [...saved, work.id]})}/>;
     })}</div>;
   }
   const games = gameWorks(works);
+  const published = issue?.order.map(seq=>works.find(item=>item.seq===seq)).filter(Boolean) || [];
+  const custom = published.length>0 && (issue.design || issue.template!=='again' || games.length!==3);
+  const lead = custom ? published : games.length===3 ? games : [];
+  const assigned = new Set(lead);
   const programme = shows.map(show => ({
     ...show, entries: show.slugs.map(slug => works.find(w => w.id === 'app:' + slug)).filter(Boolean),
-  })).filter(show => show.entries.length === show.slugs.length);
-  const assigned = new Set(programme.flatMap(show => show.entries));
-  if (games.length === 3) games.forEach(work => assigned.add(work));
+  })).filter(show => show.entries.length===show.slugs.length && !show.entries.some(w=>assigned.has(w)));
+  programme.forEach(show=>show.entries.forEach(w=>assigned.add(w)));
   const recent = works.filter(work => !assigned.has(work));
   const search = query.trim().toLowerCase();
   const options = ['全部', '收藏', ...new Set(works.map(w => w.category))];
@@ -105,7 +121,17 @@ export default function CuratedGallery({ uid, hall, query, works, open, enter, o
   if (!works.length) return <div className="qp-empty">目前没有可浏览的造物。</div>;
   return <div className="qc">
     {hall && !search ? <>
-      {games.length === 3 && <Poster entries={games} enter={enter}/>}
+      {custom ? issue.design ?
+        <React.Suspense fallback={<p>正在打开展览…</p>}>
+          <CollectionPoster issue={issue} entries={works}
+            enter={()=>feature.current?.scrollIntoView({behavior:'smooth',block:'start'})}/>
+        </React.Suspense> :
+        <div className="qc-wall"><h2>{issue.title}</h2><p>{issue.subtitle}</p></div> :
+        games.length===3&&<Poster entries={games} enter={enter}/>}
+      {!!lead.length&&<section className="qc-new qc-feature" ref={feature}>
+        <div><h2>参展作品</h2><small>{lead.length} 件</small></div>
+        {pieces(lead)}
+      </section>}
       {!!recent.length && <section className="qc-new">
         <div><h2>新上架</h2><button onClick={all}>全部造物 <ArrowRight size={16}/></button></div>
         {pieces(recent.slice(0, 3))}

@@ -14,30 +14,28 @@ function GameShow({ works, open }) {
 }
 
 export default function ReviewExhibition({ uid, tide, onIdea, onApps, onSkills, standalone = false }) {
-  const [view, setView] = useState('hall');
+  const [view, setView] = useState('collection');
   const [query, search] = useState('');
   const page = useRef(null);
-  function renderGallery({ works, viewer, ready, issue, select, admin, desk, toggleDesk, panel, refresh }) {
+  function renderGallery({ works, viewer, ready, issue, select, admin, desk, toggleDesk, panel, refresh, remix, preparing }) {
     if (desk) return panel;
     const account = standalone ? viewer : uid;
     const catalogue = view === 'all' || !!query.trim();
     const games = gameWorks(works);
     const special = view === 'games' && games.length === 3;
-    const feature = !catalogue && (view === 'hall' && issue || special);
+    const feature = !catalogue && special;
     function go(next) {
       search('');
       setView(next);
       if (page.current) page.current.scrollTop = 0;
-      if (next === 'hall' || next === 'all') refresh();
+      if (next !== 'games') refresh();
     }
     return <main ref={page} className="tl" data-gallery="true" aria-label="造物库">
       <header>
         <nav>
           <strong className="tc-logo">造物库</strong>
-          <button aria-pressed={!catalogue && view === 'hall'} onClick={() => go('hall')}>展厅</button>
-          {issue && <button aria-pressed={!catalogue && view === 'collection'} onClick={() => go('collection')}>常设展</button>}
+          <button aria-pressed={!catalogue} onClick={() => go('collection')}>{feature?'返回常设展':'常设展'}</button>
           <button aria-pressed={catalogue} onClick={() => go('all')}>全部造物</button>
-          {special && !catalogue && <button onClick={() => go(issue ? 'collection' : 'hall')}>返回展厅</button>}
           {standalone && ready && <a className="qc-home" href="/">{account ? '回到工作台' : '登录投稿'} ↗</a>}
           {onSkills && <button onClick={onSkills}>技能库</button>}
           {onApps && <button onClick={onApps}>我的应用 ↗</button>}
@@ -52,12 +50,11 @@ export default function ReviewExhibition({ uid, tide, onIdea, onApps, onSkills, 
       </header>
       <div className="tl-content" data-feature={feature ? true : undefined}>
         {panel}
-        {feature && special ? <GameShow works={works} open={select}/> :
-          feature ? <Edition issue={issue} entries={works} open={select}/> :
-          ready && <CuratedGallery uid={account} hall={!catalogue} query={query} works={works} open={select}
+        {feature ? <GameShow works={works} open={select}/> :
+          ready && <CuratedGallery uid={account} issue={issue} remix={remix} preparing={preparing} hall={!catalogue} query={query} works={works} open={select}
             enter={() => go('games')} onIdea={onIdea} all={() => go('all')}/>}
       </div>
     </main>;
   }
-  return <Catalogue tide={tide}>{renderGallery}</Catalogue>;
+  return <Catalogue tide={tide} onIdea={onIdea}>{renderGallery}</Catalogue>;
 }
