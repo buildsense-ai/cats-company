@@ -51,9 +51,9 @@ class Vault:
     def fetch(self, path):
         return read(self.platform + path, self.token)
 
-    def registered(self, publisher=''):
-        suffix = '?publisher=' + publisher if publisher else ''
-        for app in self.fetch('/api/artifacts/apps' + suffix).get('apps') or []:
+    def registered(self):
+        # The unscoped catalogue is already restricted to the signed-in owner.
+        for app in self.fetch('/api/artifacts/apps').get('apps') or []:
             creator = str(app.get('creator_uid') or '')
             mine = (creator == self.uid if creator not in ('', '0')
                     else app.get('can_manage') is True or str(app.get('agent')) == self.uid)
@@ -67,6 +67,26 @@ class Vault:
                         re.fullmatch(r'https://artifact\.catsco\.(?:cc|cn)/' + re.escape(key) + '/?', u)), None)
             if url:
                 yield self.entry('app:' + key, app, url)
+
+    def owned_agents(self):
+        roster = self.fetch('/api/agents?relation=owner')
+        check(isinstance(roster, dict) and isinstance(roster.get('agents'), list),
+              '暂时无法读取我的机器人，请刷新重试。', 502)
+        seen = set()
+        for row in roster['agents']:
+            # A server being upgraded may still return the full roster.
+            if not isinstance(row, dict):
+                continue
+            relation = row.get('relation')
+            owned = row.get('is_owner', relation == 'owner')
+            if owned is not True or relation not in (None, 'owner'):
+                continue
+            if str(row.get('owner_id', self.uid)) != self.uid:
+                continue
+            agent = str(row.get('uid') or row.get('id') or '')
+            if agent != self.uid and agent not in seen and re.fullmatch('[1-9][0-9]{0,18}', agent):
+                seen.add(agent)
+                yield agent
 
     def uploads(self, agent):
         result = self.fetch('/api/agents/' + agent + '/artifacts?status=active')
@@ -103,20 +123,14 @@ class Vault:
                 self.issues.append(kind + '暂时无法读取，请刷新重试。')
                 return []
 
-        def from_agent(a):
-            agent = str(a.get('uid') or a.get('id') or '')
-            if not re.fullmatch('[1-9][0-9]{0,18}', agent) or agent == self.uid:
-                return []
-            rows = collect('部分机器人仓库', lambda: self.uploads(agent))
-            if not (a.get('relation') == 'owner' or a.get('is_owner') is True):
-                rows += collect('部分机器人应用', lambda: self.registered(agent))
-            return rows
+        def from_agent(agent):
+            return collect('部分机器人仓库', lambda: self.uploads(agent))
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             registered = pool.submit(collect, '我的应用', self.registered)
-            agents = collect('机器人列表', lambda: self.fetch('/api/agents')['agents'])
-            others = list(pool.map(from_agent, agents))
-            return registered.result() + [item for group in others for item in group]
+            agents = collect('我的机器人列表', self.owned_agents)
+            uploads = pool.map(from_agent, agents)
+            return registered.result() + [item for group in uploads for item in group]
 
     def mine(self, uid, token):
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -143,15 +157,11 @@ class Vault:
         if key.startswith('upload:'):
             check(re.fullmatch('upload:[1-9][0-9]{0,18}:[a-zA-Z0-9_-]{1,72}', key))
             _, agent, _ = key.split(':', 2)
+            check(agent in self.owned_agents(), '只能提交当前账号名下机器人的造物', 403)
             rows = self.uploads(agent)
         else:
             check(key.startswith('app:'))
-            # A creation can be attributed to this user on another assistant.
             rows = self.registered()
-            found = next((a for a in rows if a['id'] == key), None)
-            if found:
-                return found
-            rows = self.legacy()
         item = next((a for a in rows if a['id'] == key), None)
         check(item, '该造物不在你的个人仓库中，或已取消公开', 403)
         return item

@@ -131,7 +131,8 @@ type openAgentRequest struct {
 	AgentUID int64 `json:"agent_uid"`
 }
 
-// HandleListAgents handles GET /api/agents.
+// HandleListAgents handles GET /api/agents. With relation=owner, callers
+// need only their own bots, without friend or picker metadata lookups.
 func (h *AgentHandler) HandleListAgents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -144,7 +145,13 @@ func (h *AgentHandler) HandleListAgents(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	agents, err := h.visibleAgents(uid)
+	var agents []AgentSummary
+	var err error
+	if r.URL.Query().Get("relation") == "owner" {
+		agents, err = h.ownedAgents(uid)
+	} else {
+		agents, err = h.visibleAgents(uid)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to list agents"})
 		return
@@ -634,21 +641,30 @@ func (h *AgentHandler) storeAgentQuota(key string, response agentQuotaResponse) 
 	h.quotaCache[key] = agentQuotaCacheEntry{response: response, expiresAt: time.Now().Add(agentQuotaCacheTTL)}
 }
 
-func (h *AgentHandler) visibleAgents(uid int64) ([]AgentSummary, error) {
-	seen := make(map[int64]struct{})
-	agents := make([]AgentSummary, 0)
-
+func (h *AgentHandler) ownedAgents(uid int64) ([]AgentSummary, error) {
 	ownedBots, err := h.db.ListBotsByOwner(uid)
 	if err != nil {
 		return nil, err
 	}
+	agents := make([]AgentSummary, 0, len(ownedBots))
 	for _, bot := range ownedBots {
 		agent, ok := h.agentFromBotMap(uid, bot, "owner")
 		if !ok {
 			continue
 		}
-		seen[agent.UID] = struct{}{}
 		agents = append(agents, agent)
+	}
+	return agents, nil
+}
+
+func (h *AgentHandler) visibleAgents(uid int64) ([]AgentSummary, error) {
+	agents, err := h.ownedAgents(uid)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[int64]struct{}, len(agents))
+	for _, agent := range agents {
+		seen[agent.UID] = struct{}{}
 	}
 
 	friends, err := h.db.GetFriends(uid)

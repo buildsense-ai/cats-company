@@ -80,6 +80,7 @@ type agentTestStore struct {
 	store.Store
 	ownerBots      []map[string]interface{}
 	friends        []*types.User
+	friendsErr     error
 	users          map[int64]*types.User
 	owners         map[int64]int64
 	friendPairs    map[string]bool
@@ -98,7 +99,7 @@ func (s *agentTestStore) ListBotsByOwner(ownerID int64) ([]map[string]interface{
 }
 
 func (s *agentTestStore) GetFriends(uid int64) ([]*types.User, error) {
-	return s.friends, nil
+	return s.friends, s.friendsErr
 }
 
 func (s *agentTestStore) GetUserGroups(uid int64) ([]*types.Group, error) {
@@ -243,6 +244,31 @@ type agentSelectionTestStore struct {
 
 func (s *agentSelectionTestStore) ListAgentSelectionMetadata(viewerUID int64) (map[int64]store.AgentSelectionMetadata, error) {
 	return s.metadata, s.metadataErr
+}
+
+func TestHandleListAgentsOwnerDoesNotReadFriendsOrPickerMetadata(t *testing.T) {
+	db := &agentSelectionTestStore{
+		agentTestStore: &agentTestStore{
+			ownerBots:  []map[string]interface{}{{"id": int64(42)}, {"id": int64(45)}},
+			friendsErr: errors.New("friend list unavailable"),
+		},
+		metadataErr: errors.New("picker metadata unavailable"),
+	}
+	handler := NewAgentHandler(db, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/agents?relation=owner", nil)
+	req = req.WithContext(context.WithValue(req.Context(), uidKey, int64(7)))
+	rec := httptest.NewRecorder()
+	handler.HandleListAgents(rec, req)
+	var body struct {
+		Agents []AgentSummary `json:"agents"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("decode response: %v; status=%d body=%s", err, rec.Code, rec.Body.String())
+	}
+	if len(body.Agents) != 2 || body.Agents[0].UID != 42 || body.Agents[1].UID != 45 ||
+		body.Agents[0].Relation != "owner" || body.Agents[1].Relation != "owner" {
+		t.Fatalf("unexpected owned agents: %+v", body.Agents)
+	}
 }
 
 func TestHandleListAgentsIncludesViewerSelectionMetadata(t *testing.T) {

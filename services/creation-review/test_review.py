@@ -353,7 +353,7 @@ class VaultTest(unittest.TestCase):
             '/api/artifacts/apps':{'apps':[self.app,dict(self.app,creator_uid=4,id='shared',url='https://artifact.catsco.cn/shared/'),
                 dict(self.app,id='secret',url='https://artifact.catsco.cn/secret/',visibility='private'),
                 dict(self.app,id='outside',url='https://outside.test/outside/')]},
-            '/api/agents':{'agents':[dict(uid=20,relation='owner')]},
+            '/api/agents?relation=owner':{'agents':[dict(uid=20,relation='owner')]},
             '/api/agents/20/artifacts?status=active':{'artifacts':[self.upload,dict(self.upload,uploader_uid=6),
                 dict(self.upload,url='https://outside.test/page/')]},
         }
@@ -362,13 +362,60 @@ class VaultTest(unittest.TestCase):
             self.assertEqual(token,'session')
             return self.data[url[len(self.platform):]]
         self.read=patch('vault.read',side_effect=mock_read)
-        self.read.start()
+        self.fetch=self.read.start()
         self.addCleanup(self.read.stop)
         self.vault=Vault(self.platform,None,'1598','session')
 
     def call(self,action,**body):
         with self.db:
             return server.dispatch(self.db,('1598','A','session'),body,action,self.vault)
+
+    def paths(self):
+        return [call.args[0][len(self.platform):] for call in self.fetch.call_args_list]
+
+    def test_mine_never_queries_other_robots_even_with_a_mixed_roster(self):
+        # Older servers may ignore the owner filter and return the full roster.
+        self.data['/api/agents?relation=owner']['agents'] += [
+            dict(uid=21,relation='friend'), dict(uid=22), dict(uid=23,relation='shared'),
+            dict(uid=24,relation='friend',is_owner=True), dict(id=25,is_owner=True),
+            dict(uid=26,relation='owner',owner_id=7), dict(uid=27,relation='owner',is_owner=False),
+            dict(uid=20,relation='owner'), dict(uid=1598,relation='owner'),
+        ]
+        self.data['/api/agents/25/artifacts?status=active']={'artifacts':[]}
+        self.vault.registry=self.registry
+        with patch('artifacts.read',return_value=dict(apps=[])):
+            result=self.call('mine')
+        self.assertEqual([w['id'] for w in result['works']],['app:note','upload:20:play'])
+        self.assertEqual(result['issues'],[])
+        self.assertCountEqual(self.paths(),['/api/artifacts/apps','/api/agents?relation=owner',
+            '/api/agents/20/artifacts?status=active','/api/agents/25/artifacts?status=active'])
+
+    def test_unavailable_owned_robot_keeps_other_works_and_warns(self):
+        self.data['/api/agents?relation=owner']['agents'].append(dict(uid=25,relation='owner'))
+        self.vault.registry=self.registry
+        with patch('artifacts.read',return_value=dict(apps=[])):
+            result=self.call('mine')
+        self.assertEqual([w['id'] for w in result['works']],['app:note','upload:20:play'])
+        self.assertEqual(result['issues'],['部分机器人仓库暂时无法读取，请刷新重试。'])
+
+    @patch('vault.public_page')
+    def test_submit_rechecks_robot_ownership_before_reading_a_prior_selection(self,page):
+        work=next(w for w in self.call('mine')['works'] if w['id']=='upload:20:play')
+        self.data['/api/agents?relation=owner']['agents']=[dict(uid=20,relation='friend')]
+        self.fetch.reset_mock()
+        with self.assertRaises(Problem) as err:
+            self.call('apply',id=work['id'],release=work['release'],title='Play',category='趣味',
+                      brief='short',instructions='play',consent=True)
+        self.assertEqual(err.exception.args[0],403)
+        self.assertEqual(self.paths(),['/api/agents?relation=owner'])
+        page.assert_not_called()
+        self.assertEqual(self.db.execute('SELECT count(*) FROM submissions').fetchone()[0],0)
+
+    def test_missing_app_does_not_fall_back_to_scanning_robots(self):
+        with self.assertRaises(Problem) as err:
+            self.vault.lookup('app:missing')
+        self.assertEqual(err.exception.args[0],403)
+        self.assertEqual(self.paths(),['/api/artifacts/apps'])
 
     @patch('vault.public_page',return_value=b'<html>one</html>')
     def test_cover_and_cross_account_legacy_review(self,page):
