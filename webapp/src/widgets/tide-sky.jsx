@@ -47,6 +47,11 @@ export function TideSky({ scene, onChange }) {
   const request = useRef(0);
   const galleryScroll = useRef(null);
   useLayoutEffect(() => {
+    const shell = host.current.closest('.v3-app');
+    shell?.setAttribute('data-tide-sky', '');
+    return () => shell?.removeAttribute('data-tide-sky');
+  }, []);
+  useLayoutEffect(() => {
     const gallery = controls.current.closest('.tl[data-gallery]');
     if (gallery && open) galleryScroll.current = gallery.scrollTop;
   }, [open]);

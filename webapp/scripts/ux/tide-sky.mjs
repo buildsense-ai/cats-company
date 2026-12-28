@@ -8,6 +8,7 @@ try {
   await p.addInitScript(()=>localStorage.setItem('catsco_tide_scene','night'));
   await p.goto(lab.site);
   await l('#expandSky').click();
+  await l('.v3-sidebar').waitFor({state:'hidden'});
   const open = l('.sky-index-open');
   const search = l('.sky-index input');
   async function visit(id) {
@@ -64,6 +65,7 @@ try {
   console.log('32 drag steps',Date.now()-start);
   await p.mouse.up();
   await l('#expandSky').click();
+  await l('.v3-sidebar').waitFor({state:'visible'});
   await l('.tide-organize').click();
   await l('.tide-review').waitFor();
   await shot('review');

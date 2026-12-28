@@ -604,7 +604,9 @@ html[data-theme="tide"] .cc-empty-task .v3-composer-box { position:relative; ove
 :where(html[data-theme="tide"]) .cc-empty-task .v3-composer-row { position:relative; z-index:2; }
 html[data-theme="tide"] .cc-empty-task .cc-empty-task-inner { position:relative; z-index:1; }
 html[data-theme="tide"] .cc-empty-task.observing { position:fixed; inset:0; z-index:500; }
-html[data-theme="tide"] .v3-app:has(.observing) :is(.v3-sidebar,.tide-brand,.tide-controls,.v3-mobile-sidebar-toggle) { visibility:hidden; }
+/* Keep weather state explicit. A :has() on the app shell makes typing in
+   either composer invalidate the entire task list in Chromium. */
+html[data-theme="tide"] .v3-app[data-tide-observing] :is(.v3-sidebar,.tide-brand,.tide-controls,.v3-mobile-sidebar-toggle) { visibility:hidden; }
 :where(html[data-theme="tide"]) .tide-sky[data-paused=true] *, :where(html[data-theme="tide"]) .cc-empty-task:has([data-paused=true]) .v3-composer-box :is(.inside canvas,.sprig svg,.mistpane,.rainglass i) { animation-play-state:paused!important; }
 @media(prefers-reduced-motion:reduce) {
   :where(html[data-theme="tide"]) .tide-sky *, :where(html[data-theme="tide"]) .cc-empty-task .v3-composer-box :is(.inside canvas,.sprig svg,.mistpane,.rainglass i) { animation:none!important; }
@@ -682,8 +684,8 @@ html[data-theme="tide"] .cc-personal-items.is-search-results li.has-actions > .c
 html[data-theme="tide"] .cc-personal-result-details { margin-left:10px; }
 :where(html[data-theme="tide"]) .tide-vault-title small { margin-left:0; }
 @media(max-width:768px) {
-  html[data-theme="tide"] .v3-app:has(.tide-sky) { overflow:clip; }
-  html[data-theme="tide"] .v3-main:has(.tide-sky) { overflow:clip; }
+  html[data-theme="tide"] .v3-app[data-tide-sky],
+  html[data-theme="tide"] .v3-app[data-tide-sky] .v3-main { overflow:clip; }
 }
 
 /* Personal menu and account surfaces */

@@ -3,6 +3,56 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { openBrowser } from './browser.mjs';
 
+// Exercise real editing, including the intermediate text Chromium inserts for an IME.
+// Count large style updates instead of depending on the speed of the CI machine.
+export async function checkTideTyping({page, site}) {
+  await page.goto(site);
+  await page.locator('.tide-sky').waitFor({state:'attached'});
+  const task = page.locator('.cc-history-item').filter({hasText:'下季度提案'}).first();
+  await task.waitFor();
+  const sidebarSize = await page.locator('.v3-sidebar *').count();
+  assert.ok(sidebarSize > 500, 'Expected a populated recent task list');
+  const client = await page.context().newCDPSession(page);
+  const input = page.locator('textarea.v3-composer-input').first();
+  const updates = [];
+  client.on('Tracing.dataCollected', ({value}) => {
+    for (const event of value) {
+      if (event.name === 'UpdateLayoutTree' && Number.isFinite(event.args?.elementCount)) {
+        updates.push(event.args.elementCount);
+      }
+    }
+  });
+  async function type(label) {
+    await input.fill('想做');
+    await input.press('End');
+    updates.length = 0;
+    await client.send('Tracing.start', {categories:'devtools.timeline'});
+    try {
+      await page.keyboard.type('abc');
+      for (const text of ['x', 'xi', 'xia', 'xiab', 'xiaba']) {
+        await client.send('Input.imeSetComposition', {text, selectionStart:text.length, selectionEnd:text.length});
+      }
+      await client.send('Input.insertText', {text:'小巴'});
+    } finally {
+      const done = new Promise(resolve => client.once('Tracing.tracingComplete', resolve));
+      await client.send('Tracing.end');
+      await done;
+    }
+    assert.equal(await input.inputValue(), '想做abc小巴');
+    assert.ok(updates.length, label + ': missing style measurements');
+    const largeUpdates = updates.filter(size => size >= sidebarSize).length;
+    assert.ok(largeUpdates < 3, label + ': repeated page-wide style recalculation while typing');
+  }
+  try {
+    await type('新建任务');
+    await task.click();
+    await page.locator('.v3-timeline table').first().waitFor();
+    await type('已有对话');
+  } finally {
+    await client.detach();
+  }
+}
+
 export async function checkGalleryHandoff({page, errors, btn, site}) {
   // Serve the production entry point at the standalone gallery's public URL.
   await page.route(site + '/qingjian/gallery', route => route.continue({url:site + '/'}));
