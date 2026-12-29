@@ -103,7 +103,8 @@ function resolveModelHeaderDisplay(config, fallbackDisplay) {
   }
 
   const modelID = selection.model_id || '';
-  const model = formatModelDisplayName(config?.models?.find((entry) => entry.id === modelID)?.label
+  const catalogModels = [...(config?.models || []), ...(config?.bot_models || [])];
+  const model = formatModelDisplayName(catalogModels.find((entry) => entry.id === modelID)?.label
     || modelID || fallbackDisplay?.model) || '未知模型';
   const reasoningEffort = reasoningEffortLabel(selection.reasoning_effort);
   return {
@@ -422,6 +423,17 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
   const desiredKind = modelConfig?.desired?.kind || (modelConfig?.configured ? 'catalog' : 'local');
   const desiredModelID = modelConfig?.desired?.model_id || 'local';
   const desiredModel = modelConfig?.models?.find((model) => model.id === desiredModelID);
+  const allCatalogModels = [...(modelConfig?.models || []), ...(modelConfig?.bot_models || [])];
+  const botCatalogModels = isConversationMode ? (modelConfig?.bot_models || []) : [];
+  const legacyBotModels = botCatalogModels.filter((model) => model.billing_mode !== 'credits');
+  const botDesired = isConversationMode ? (modelConfig?.bot_desired || null) : null;
+  const botDefaultModel = botCatalogModels.find((model) => model.id === botDesired?.model_id);
+  const botDefaultKind = botDesired?.kind || (modelConfig?.configured ? 'catalog' : 'local');
+  const botDefaultName = botDesired?.kind === 'custom'
+    ? (formatModelDisplayName(modelConfig?.custom?.model) || '自定义模型')
+    : botDesired?.kind === 'local'
+      ? '设备本地配置'
+      : formatModelDisplayName(botDefaultModel?.label || botDesired?.model_id || '');
   const conversationOverrideActive = isConversationMode && isConversationOverrideActive(modelConfig);
   const modelApplyError = modelConfig?.status === 'failed'
     ? describeModelApplyError(modelConfig.last_error)
@@ -507,6 +519,65 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
 
   const saveInheritSelection = () => saveSelection({ kind: 'inherit' }, 'inherit');
 
+  const saveBotDefaultSelection = async (payload, key) => {
+    if (!canManageModel || transitioning || !key || saving.current) return;
+    const version = ++selectionVersion.current;
+    saving.current = true;
+    setLoading(false);
+    setUsageState('idle');
+    const uid = activeBotUID;
+    const topic = activeTopicIdRef.current;
+    setError('');
+    setSavingKey(key);
+    try {
+      await api.updateBotModelConfig(uid, payload);
+      if (activeBotUIDRef.current !== uid || activeTopicIdRef.current !== topic) return;
+      let config;
+      if (configScopeRef.current === 'conversation' && topic) {
+        config = conversationOverrideActive
+          ? await api.updateConversationModelConfig(uid, topic, { kind: 'inherit' })
+          : await api.getConversationModelConfig(uid, topic);
+      } else {
+        config = await api.getBotModelConfig(uid, { includeUsage: false });
+      }
+      if (activeBotUIDRef.current !== uid || activeTopicIdRef.current !== topic) return;
+      if (version !== selectionVersion.current) {
+        if (!saving.current) void loadConfig(uid, false);
+        return;
+      }
+      setModelConfig(config);
+      setMenuOpen(false);
+      setExpandedModelID('');
+      setCustomEditorOpen(false);
+      setCustomDraft((current) => ({ ...current, api_key: '' }));
+    } catch (requestError) {
+      if (activeBotUIDRef.current === uid && activeTopicIdRef.current === topic
+        && selectionVersion.current === version) {
+        setError(describeModelConfigRequestError(requestError));
+        saving.current = false;
+        setSavingKey('');
+        void loadConfig(uid, false);
+      }
+    } finally {
+      if (activeBotUIDRef.current === uid && activeTopicIdRef.current === topic
+        && selectionVersion.current === version) {
+        saving.current = false;
+        setSavingKey('');
+      }
+    }
+  };
+
+  const saveBotDefaultCatalog = (modelID, reasoningEffort = '') => saveBotDefaultSelection({
+    kind: 'catalog',
+    model_id: modelID,
+    reasoning_effort: reasoningEffort,
+  }, `default:${modelID}:${reasoningEffort}`);
+
+  const saveBotDefaultLocal = () => saveBotDefaultSelection({
+    kind: 'local',
+    model_id: 'local',
+  }, 'default:local');
+
   const openCustomEditor = () => {
     setExpandedModelID('');
     setCustomDraft(customDraftFromConfig(modelConfig));
@@ -535,7 +606,9 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     if (Number.isFinite(contextWindow) && contextWindow > 0) {
       custom.context_window_tokens = contextWindow;
     }
-    saveSelection({ kind: 'custom', model_id: 'custom', custom }, `custom:${custom.model}`);
+    const payload = { kind: 'custom', model_id: 'custom', custom };
+    if (isConversationMode) saveBotDefaultSelection(payload, `custom:${custom.model}`);
+    else saveSelection(payload, `custom:${custom.model}`);
   };
 
   const openMenu = () => {
@@ -549,9 +622,106 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     });
   };
 
+  const renderModelBranch = (model, {
+    keyPrefix,
+    selected,
+    selectedReasoningEffort = '',
+    onSelect,
+    quotaError = modelConfig?.quota_error,
+  }) => {
+    const efforts = model.reasoning_efforts || [];
+    const available = model.available !== false;
+    const hasReasoning = available && efforts.length > 0;
+    const hasVision = available && model.vision === true;
+    const hasOptions = hasReasoning || hasVision;
+    const modelLabel = formatModelDisplayName(model.label || model.id);
+    const defaultReasoningEffort = model.default_reasoning_effort || efforts[0] || '';
+    const branchID = `${keyPrefix}:${model.id}`;
+    return (
+      <div
+        key={branchID}
+        className="v3-model-menu-branch"
+        onMouseEnter={() => !tide && hasOptions && setExpandedModelID(branchID)}
+        onMouseLeave={() => !tide && hasOptions && setExpandedModelID((current) => current === branchID ? '' : current)}
+      >
+        <button
+          type="button"
+          className={`v3-model-menu-item ${selected ? 'selected' : ''} ${available ? '' : 'unavailable'}`.trim()}
+          role="menuitem"
+          aria-haspopup={hasOptions && (!tide || selected) ? 'menu' : undefined}
+          aria-expanded={hasOptions && (!tide || selected) ? expandedModelID === branchID : undefined}
+          onFocus={() => !tide && hasOptions && setExpandedModelID(branchID)}
+          onClick={() => {
+            if (!available) return;
+            if (hasOptions && selected) {
+              setExpandedModelID(tide && expandedModelID === branchID ? '' : branchID);
+              return;
+            }
+            onSelect(model.id, defaultReasoningEffort);
+          }}
+          disabled={transitioning || !available}
+        >
+          <span>
+            <strong>{modelLabel}</strong>
+            <small className={`v3-model-menu-quota ${available ? modelQuotaTone(model.quota) : 'muted'}`.trim()}>
+              {available
+                ? modelQuotaLabel(model.quota, quotaError ? 'error' : usageState, model.billing_mode)
+                : model.unavailable_reason || '当前套餐暂不可用'}
+            </small>
+          </span>
+          {!tide && hasOptions ? <ChevronRight size={15} /> : selected && <Check size={15} />}
+        </button>
+        {tide && hasOptions && <button type="button" className="q-model-options"
+          aria-expanded={expandedModelID === branchID} aria-haspopup="menu" role="menuitem"
+          aria-label={modelLabel + ' 模型能力'} disabled={transitioning}
+          onClick={() => setExpandedModelID(expandedModelID === branchID ? '' : branchID)}>
+          能力 <ChevronDown size={13}/>
+        </button>}
+        {hasOptions && expandedModelID === branchID && (
+          <div className="v3-model-reasoning-menu" role="menu" aria-label={`${modelLabel} 模型能力`}>
+            {hasReasoning && (
+              <>
+                <div className="v3-model-reasoning-title">推理强度</div>
+                {efforts.map((effort) => {
+                  const effortSelected = selected && selectedReasoningEffort === effort;
+                  return (
+                    <button
+                      type="button"
+                      key={effort}
+                      className={`v3-model-reasoning-item ${effortSelected ? 'selected' : ''}`}
+                      role="menuitem"
+                      onClick={() => onSelect(model.id, effort)}
+                      disabled={transitioning}
+                    >
+                      <span>{reasoningEffortLabel(effort)}</span>
+                      {effortSelected && <Check size={14} />}
+                    </button>
+                  );
+                })}
+              </>
+            )}
+            {hasVision && (
+              <>
+                <div className="v3-model-reasoning-title">视觉</div>
+                <div
+                  className="v3-model-reasoning-item is-readonly"
+                  role="note"
+                  aria-label={`${modelLabel} 视觉理解`}
+                >
+                  <span>视觉理解 · 图片输入自动启用</span>
+                  <Check size={14} aria-hidden="true" />
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const displayedSelection = activeCloudSelection(modelConfig);
   const displayedCatalogModel = displayedSelection?.kind === 'catalog'
-    ? modelConfig?.models?.find((model) => model.id === displayedSelection.model_id)
+    ? allCatalogModels.find((model) => model.id === displayedSelection.model_id)
     : null;
   const cloudSelectionActive = displayedSelection && displayedSelection.kind !== 'local';
   const headerSource = display.meta === '自备模型'
@@ -741,7 +911,9 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
                 >
                   <span>
                     <strong>跟随机器人默认模型</strong>
-                    <small>{conversationOverrideActive ? '切回该员工的默认模型' : '当前会话未单独指定模型'}</small>
+                    <small>{conversationOverrideActive
+                      ? `切回该员工的默认模型${botDefaultName ? `（${botDefaultName}）` : ''}`
+                      : `当前会话未单独指定模型${botDefaultName ? ` · 默认：${botDefaultName}` : ''}`}</small>
                   </span>
                   {!conversationOverrideActive && <Check size={15} aria-hidden="true" />}
                 </button>
@@ -758,99 +930,57 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
                   {desiredKind === 'local' && <Check size={15} aria-hidden="true" />}
                 </button>
               )}
-              {(modelConfig?.models || []).map((model) => {
-                const efforts = model.reasoning_efforts || [];
-                const available = model.available !== false;
-                const hasReasoning = available && efforts.length > 0;
-                const hasVision = available && model.vision === true;
-                const hasOptions = hasReasoning || hasVision;
-                const selected = isConversationMode
+              {(modelConfig?.models || []).map((model) => renderModelBranch(model, {
+                keyPrefix: 'conversation',
+                selected: isConversationMode
                   ? conversationOverrideActive && desiredKind === 'catalog' && desiredModelID === model.id
-                  : desiredKind === 'catalog' && desiredModelID === model.id;
-                const modelLabel = formatModelDisplayName(model.label || model.id);
-                const defaultReasoningEffort = model.default_reasoning_effort || efforts[0] || '';
-
-                return (
-                  <div
-                    key={model.id}
-                    className="v3-model-menu-branch"
-                    onMouseEnter={() => !tide && hasOptions && setExpandedModelID(model.id)}
-                    onMouseLeave={() => !tide && hasOptions && setExpandedModelID((current) => current === model.id ? '' : current)}
-                  >
-                    <button
-                      type="button"
-                      className={`v3-model-menu-item ${selected ? 'selected' : ''} ${available ? '' : 'unavailable'}`.trim()}
-                      role="menuitem"
-                      aria-haspopup={hasOptions && (!tide || selected) ? 'menu' : undefined}
-                      aria-expanded={hasOptions && (!tide || selected) ? expandedModelID === model.id : undefined}
-                      onFocus={() => !tide && hasOptions && setExpandedModelID(model.id)}
-                      onClick={() => {
-                        if (!available) return;
-                        if (hasOptions && selected) {
-                          setExpandedModelID(tide && expandedModelID === model.id ? '' : model.id);
-                          return;
-                        }
-                        saveCatalogSelection(model.id, defaultReasoningEffort);
-                      }}
-                      disabled={transitioning || !available}
-                    >
-                      <span>
-                        <strong>{modelLabel}</strong>
-                        <small className={`v3-model-menu-quota ${available ? modelQuotaTone(model.quota) : 'muted'}`.trim()}>
-                          {available
-                            ? modelQuotaLabel(model.quota, modelConfig?.quota_error ? 'error' : usageState, model.billing_mode)
-                            : model.unavailable_reason || '当前套餐暂不可用'}
-                        </small>
-                      </span>
-                      {!tide && hasOptions ? <ChevronRight size={15} /> : selected && <Check size={15} />}
-                    </button>
-                    {tide && hasOptions && <button type="button" className="q-model-options"
-                      aria-expanded={expandedModelID === model.id} aria-haspopup="menu" role="menuitem"
-                      aria-label={modelLabel + ' 模型能力'} disabled={transitioning}
-                      onClick={() => setExpandedModelID(expandedModelID === model.id ? '' : model.id)}>
-                      能力 <ChevronDown size={13}/>
-                    </button>}
-                    {hasOptions && expandedModelID === model.id && (
-                      <div className="v3-model-reasoning-menu" role="menu" aria-label={`${modelLabel} 模型能力`}>
-                        {hasReasoning && (
-                          <>
-                            <div className="v3-model-reasoning-title">推理强度</div>
-                            {efforts.map((effort) => {
-                              const effortSelected = selected && modelConfig?.desired?.reasoning_effort === effort;
-                              return (
-                                <button
-                                  type="button"
-                                  key={effort}
-                                  className={`v3-model-reasoning-item ${effortSelected ? 'selected' : ''}`}
-                                  role="menuitem"
-                                  onClick={() => saveCatalogSelection(model.id, effort)}
-                                  disabled={transitioning}
-                                >
-                                  <span>{reasoningEffortLabel(effort)}</span>
-                                  {effortSelected && <Check size={14} />}
-                                </button>
-                              );
-                            })}
-                          </>
-                        )}
-                        {hasVision && (
-                          <>
-                            <div className="v3-model-reasoning-title">视觉</div>
-                            <div
-                              className="v3-model-reasoning-item is-readonly"
-                              role="note"
-                              aria-label={`${modelLabel} 视觉理解`}
-                            >
-                              <span>视觉理解 · 图片输入自动启用</span>
-                              <Check size={14} aria-hidden="true" />
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
+                  : desiredKind === 'catalog' && desiredModelID === model.id,
+                selectedReasoningEffort: modelConfig?.desired?.reasoning_effort || '',
+                onSelect: saveCatalogSelection,
+              }))}
+              {isConversationMode && (
+                <>
+                  <div className="v3-model-section-title">员工默认 · 旧套餐与其他</div>
+                  <div className="v3-model-scope-note" role="note">
+                    以下选项会更新该员工的默认模型，并让当前会话跟随默认；旧套餐模型继续使用旧套餐额度。
                   </div>
-                );
-              })}
+                  {legacyBotModels.map((model) => renderModelBranch(model, {
+                    keyPrefix: 'default',
+                    selected: !conversationOverrideActive && botDefaultKind === 'catalog' && botDesired?.model_id === model.id,
+                    selectedReasoningEffort: botDesired?.reasoning_effort || '',
+                    onSelect: saveBotDefaultCatalog,
+                  }))}
+                  <button
+                    type="button"
+                    className={`v3-model-menu-item ${!conversationOverrideActive && botDefaultKind === 'local' ? 'selected' : ''}`}
+                    role="menuitem"
+                    onClick={saveBotDefaultLocal}
+                    disabled={transitioning}
+                  >
+                    <span><strong>设备本地配置</strong><small>设为员工默认 · 当前会话将跟随默认</small></span>
+                    {!conversationOverrideActive && botDefaultKind === 'local' && <Check size={15} aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`v3-model-menu-item v3-custom-model-entry ${!conversationOverrideActive && botDefaultKind === 'custom' ? 'selected' : ''}`}
+                    role="menuitem"
+                    onClick={openCustomEditor}
+                    disabled={transitioning || modelConfig?.custom_supported === false}
+                  >
+                    <span>
+                      <strong>自定义模型</strong>
+                      <small>{modelConfig?.custom_unavailable_reason
+                        ? modelConfig.custom_unavailable_reason
+                        : modelConfig?.custom_supported === false
+                          ? '云端自定义模型暂不可用'
+                        : modelConfig?.custom?.api_key_configured
+                          ? `${modelConfig.custom.model} · 凭证 ${modelConfig.custom.api_key_hint}${customContextWindow ? ` · 上下文 ${customContextWindow}` : ''}`
+                          : '设为员工默认 · 配置自己的 API 地址、模型和密钥'}</small>
+                    </span>
+                    <Settings2 size={15} />
+                  </button>
+                </>
+              )}
               {!isConversationMode && (
                 <button
                   type="button"

@@ -337,7 +337,11 @@ func (h *ConversationModelHandler) buildResponse(
 			}
 		}
 	} else {
-		response = h.config.ownerConfigResponse(ctx, ownerUID, botUID, config, false)
+		response = h.config.ownerConfigResponse(ctx, ownerUID, botUID, config, true)
+		// Preserve the full bot-level catalog (legacy + credit) before the
+		// conversation branch replaces models/desired with its override.
+		response["bot_models"] = response["models"]
+		response["bot_desired"] = response["desired"]
 	}
 
 	credit, creditErr := h.config.creditPermission(ctx, ownerUID)
