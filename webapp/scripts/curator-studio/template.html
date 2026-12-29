@@ -1,0 +1,26 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>晴间 · 小巴策展</title>
+<style>
+body{margin:0;color:#334937;font:13px system-ui;background:#edf3e8}
+header{padding:0 4.5vw;display:flex;align-items:center;gap:12px;height:42px}
+header a{font-size:12px;text-decoration:none;color:#335b42;border-bottom:1px solid #87a38f}header span{font-size:12px;color:#687669}
+#model-label{margin-left:auto;color:#3a5f48;display:flex;gap:7px;align-items:center;font-size:12px}
+#model-label:before{content:'';width:7px;height:7px;border-radius:50%;background:#b18a4f}
+#model-label[data-state=ready]:before{background:#459062}
+#model-label[data-state=rejected]:before{background:#b45a44}
+button{color:inherit;cursor:pointer;font:inherit;background:none;border:none}
+#root{height:calc(100dvh - 42px);display:flex;flex-direction:column}
+dialog{width:min(350px,76vw);border:0;border-radius:20px;padding:25px;background:#fffefa;color:#324e38;box-shadow:0 12px 42px #13251536}
+dialog::backdrop{background:#1b332555;backdrop-filter:blur(4px)}
+dialog h2{font:600 22px/1.4 serif;margin:0 0 12px}
+dialog p{line-height:1.7}
+dialog .close{position:absolute;top:17px;right:18px;font-size:22px}
+input{box-sizing:border-box;width:100%;padding:12px;border:1px solid #b4c8b4;border-radius:9px;margin:10px 0 14px}
+dialog footer{display:flex;justify-content:space-between;align-items:center}
+dialog button[type=submit]{border-radius:22px;background:#365940;color:white;padding:10px 16px}
+@media(max-width:600px){header{padding:0 9px;gap:9px}header span,#study{display:none}header b{font-size:12px}#model-label{font-size:11px}}
+</style><body><header><b>晴间　/　小巴策展</b><span>本机画布 · 样例作品</span><a href="/?studio=draft" target="_blank" rel="noopener">空白画布 ↗</a><a id="study" target="_blank" rel="noopener" href="/?studio=react">今日色签 ↗</a><button id="model-label">连接模型</button></header><div id="root"></div>
+<dialog id="connect"><button class="close" aria-label="关闭">×</button><h2>连接 AnyRouter</h2><output></output>
+<p>模型 gpt-6.1-sol<br>发送时会将策展对话、画布参数和候选作品的文字交给 AnyRouter，按用量消耗额度。自由策展会带上该展览的页面代码和选中内容。上传的图片不随请求发送。</p>
+<p>如需更换密钥，在这里输入。密钥仅保留在本机服务内存中，服务停止后清除。</p>
+<form autocomplete="off"><input aria-label="AnyRouter 密钥" type="password" autocomplete="off" placeholder="输入新的 AnyRouter 密钥" required><footer><button type="button" class="forget">清除当前密钥</button><button type="submit">使用此密钥</button></footer></form></dialog>
+<script>/*ENTRY*/</script></body></html>

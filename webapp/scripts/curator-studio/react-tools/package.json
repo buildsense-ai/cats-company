@@ -1,0 +1,20 @@
+{
+  "name": "qingjian-react-tools",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "esbuild-wasm": "0.25.12",
+    "framer-motion": "12.23.24",
+    "lucide-react": "0.577.0",
+    "motion": "12.23.24",
+    "motion-dom": "12.23.23",
+    "motion-utils": "12.23.6",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "tailwind-merge": "3.4.0",
+    "tailwindcss": "4.1.17"
+  }
+}

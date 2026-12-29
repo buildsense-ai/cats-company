@@ -7,6 +7,9 @@
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource-variable/noto-sans-sc": "^5.3.0",
+    "animejs": "3.2.2",
+    "canvas-confetti": "1.9.3",
+    "embla-carousel": "8.6.0",
     "jszip": "^3.10.1",
     "lucide-react": "^0.577.0",
     "marked": "^17.0.4",
@@ -16,7 +19,9 @@
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "read-excel-file": "^9.2.0",
-    "three": "0.176.0"
+    "roughjs": "4.6.6",
+    "three": "0.176.0",
+    "vanilla-tilt": "1.8.1"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.0.3",
