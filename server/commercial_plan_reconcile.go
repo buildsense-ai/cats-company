@@ -35,7 +35,7 @@ func (c *CommercialModelCatalog) startPlanReconcile(ctx context.Context, retryIn
 func (c *CommercialModelCatalog) reconcilePlans(ctx context.Context, reconcile func(context.Context, []string, []string, bool) error) bool {
 	attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	models, internal, known, source, err := c.catalog(attempt, true)
+	models, internal, known, _, _, source, err := c.catalog(attempt, true)
 	if err != nil {
 		log.Printf("commercial plan model reconcile deferred: relay catalog unavailable: %v", err)
 		return false

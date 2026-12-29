@@ -202,6 +202,7 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		migrateBotConfigAddRole,
 		migrateBotConfigAddDescription,
 		migrateBotConfigAddArtifactUploadPolicy,
+		migrateBotConfigAddConversationModels,
 		migrateBotConfigAddSkillMutationMode,
 		migrateChannelAgentEntriesAddAppID,
 		migrateChannelAgentEntriesAddAccessMode,
@@ -996,6 +997,7 @@ CREATE TABLE IF NOT EXISTS bot_config (
     role VARCHAR(32) NOT NULL DEFAULT 'general',
     description TEXT NOT NULL DEFAULT '',
     artifact_upload_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    conversation_models JSONB NOT NULL DEFAULT '{}'::jsonb,
     skill_mutation_mode VARCHAR(16) NOT NULL DEFAULT 'owner_only'
         CONSTRAINT bot_config_skill_mutation_mode_check CHECK (skill_mutation_mode IN ('owner_only','shared_live')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2044,6 +2046,7 @@ const migrateBotConfigAddCloudOfficialBodyID = `ALTER TABLE bot_config ADD COLUM
 const migrateBotConfigAddRole = `ALTER TABLE bot_config ADD COLUMN IF NOT EXISTS role VARCHAR(32) NOT NULL DEFAULT 'general';`
 const migrateBotConfigAddDescription = `ALTER TABLE bot_config ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';`
 const migrateBotConfigAddArtifactUploadPolicy = `ALTER TABLE bot_config ADD COLUMN IF NOT EXISTS artifact_upload_enabled BOOLEAN NOT NULL DEFAULT TRUE;`
+const migrateBotConfigAddConversationModels = `ALTER TABLE bot_config ADD COLUMN IF NOT EXISTS conversation_models JSONB NOT NULL DEFAULT '{}'::jsonb;`
 const migrateBotConfigAddSkillMutationMode = `
 ALTER TABLE bot_config
     ADD COLUMN IF NOT EXISTS skill_mutation_mode VARCHAR(16) NOT NULL DEFAULT 'owner_only';

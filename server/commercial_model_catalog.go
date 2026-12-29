@@ -42,6 +42,8 @@ type CommercialModelCatalog struct {
 	models            []string
 	internalOnly      []string
 	internalOnlyKnown bool
+	creditModels      []string
+	creditModelsKnown bool
 	fetchedAt         time.Time
 	source            string
 	inflight          *catalogFetch
@@ -54,6 +56,8 @@ type catalogFetch struct {
 	models            []string
 	internalOnly      []string
 	internalOnlyKnown bool
+	creditModels      []string
+	creditModelsKnown bool
 	source            string
 	err               error
 }
@@ -112,6 +116,7 @@ type catalogPayload struct {
 	Models       []string  `json:"models"`
 	Count        int       `json:"count"`
 	InternalOnly *[]string `json:"internal_only"`
+	CreditModels *[]string `json:"credit_models"`
 	Source       string    `json:"source"`
 }
 
@@ -121,6 +126,9 @@ type catalogSnapshot struct {
 	// before the split has no field, which must not be read as an assertion that
 	// the relay had no internal-only models.
 	InternalOnly *[]string `json:"internal_only,omitempty"`
+	// CreditModels lists the sellable models whose credit pricing is approved.
+	// Absent on snapshots from relays predating model-credit pricing.
+	CreditModels *[]string `json:"credit_models,omitempty"`
 	FetchedAt    time.Time `json:"fetched_at"`
 }
 
@@ -158,12 +166,32 @@ func (c *CommercialModelCatalog) RestrictedLegacyModelEnabled(ctx context.Contex
 // must treat that as "unknown", not "none": the model may be one the relay
 // routes but does not sell, and removing it would strip an internal package.
 func (c *CommercialModelCatalog) Catalog(ctx context.Context) (models, internalOnly []string, internalOnlyKnown bool, source string, err error) {
-	return c.catalog(ctx, false)
-}
-
-func (c *CommercialModelCatalog) catalog(ctx context.Context, requireClassification bool) (models, internalOnly []string, internalOnlyKnown bool, source string, err error) {
 	if c == nil {
 		return nil, nil, false, "", fmt.Errorf("commercial model catalog is not configured")
+	}
+	models, internalOnly, internalOnlyKnown, _, _, source, err = c.catalog(ctx, false)
+	return models, internalOnly, internalOnlyKnown, source, err
+}
+
+// CreditModels returns the sellable models whose credit pricing catalog entry
+// is approved. known=false means the relay predates the field (or the snapshot
+// is old); callers must fall back to their legacy allowlist rather than
+// treating the list as empty.
+func (c *CommercialModelCatalog) CreditModels(ctx context.Context) (creditModels []string, known bool, err error) {
+	if c == nil {
+		return nil, false, fmt.Errorf("commercial model catalog is not configured")
+	}
+	if _, _, _, _, err = c.Catalog(ctx); err != nil {
+		return nil, false, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return copyCatalogModels(c.creditModels), c.creditModelsKnown, nil
+}
+
+func (c *CommercialModelCatalog) catalog(ctx context.Context, requireClassification bool) (models, internalOnly []string, internalOnlyKnown bool, creditModels []string, creditModelsKnown bool, source string, err error) {
+	if c == nil {
+		return nil, nil, false, nil, false, "", fmt.Errorf("commercial model catalog is not configured")
 	}
 	now := c.now()
 
@@ -174,9 +202,11 @@ func (c *CommercialModelCatalog) catalog(ctx context.Context, requireClassificat
 		if c.source == "snapshot" {
 			source = "snapshot"
 		}
-		internalOnly, known := copyCatalogModels(c.internalOnly), c.internalOnlyKnown
+		internalOnly := copyCatalogModels(c.internalOnly)
+		creditModels := copyCatalogModels(c.creditModels)
+		known, creditKnown := c.internalOnlyKnown, c.creditModelsKnown
 		c.mu.Unlock()
-		return models, internalOnly, known, source, nil
+		return models, internalOnly, known, creditModels, creditKnown, source, nil
 	}
 	// Single flight: the first caller refreshes, the rest wait on the same
 	// result instead of piling onto the relay.
@@ -185,25 +215,28 @@ func (c *CommercialModelCatalog) catalog(ctx context.Context, requireClassificat
 		select {
 		case <-flight.done:
 		case <-ctx.Done():
-			return nil, nil, false, "", ctx.Err()
+			return nil, nil, false, nil, false, "", ctx.Err()
 		}
 		if flight.err != nil {
-			return nil, nil, false, "", flight.err
+			return nil, nil, false, nil, false, "", flight.err
 		}
-		return copyCatalogModels(flight.models), copyCatalogModels(flight.internalOnly), flight.internalOnlyKnown, flight.source, nil
+		return copyCatalogModels(flight.models), copyCatalogModels(flight.internalOnly), flight.internalOnlyKnown, copyCatalogModels(flight.creditModels), flight.creditModelsKnown, flight.source, nil
 	}
 	flight := &catalogFetch{done: make(chan struct{})}
 	c.inflight = flight
 	c.mu.Unlock()
 
-	models, internalOnly, known, source, err := c.refresh(ctx)
+	models, internalOnly, known, creditModels, creditKnown, source, err := c.refresh(ctx)
 
 	c.mu.Lock()
-	flight.models, flight.internalOnly, flight.internalOnlyKnown, flight.source, flight.err = models, internalOnly, known, source, err
+	flight.models, flight.internalOnly, flight.internalOnlyKnown = models, internalOnly, known
+	flight.creditModels, flight.creditModelsKnown, flight.source, flight.err = creditModels, creditKnown, source, err
 	if err == nil {
 		c.models = copyCatalogModels(models)
 		c.internalOnly = copyCatalogModels(internalOnly)
 		c.internalOnlyKnown = known
+		c.creditModels = copyCatalogModels(creditModels)
+		c.creditModelsKnown = creditKnown
 		c.fetchedAt = c.now()
 		c.source = source
 	}
@@ -212,15 +245,15 @@ func (c *CommercialModelCatalog) catalog(ctx context.Context, requireClassificat
 	close(flight.done)
 
 	if err != nil {
-		return nil, nil, false, "", err
+		return nil, nil, false, nil, false, "", err
 	}
-	return copyCatalogModels(models), copyCatalogModels(internalOnly), known, source, nil
+	return copyCatalogModels(models), copyCatalogModels(internalOnly), known, copyCatalogModels(creditModels), creditKnown, source, nil
 }
 
 // refresh walks the live -> snapshot ladder. A relay failure is not fatal while
 // a usable snapshot exists, because refusing to save a plan is worse than
 // saving it against a slightly older model list.
-func (c *CommercialModelCatalog) refresh(ctx context.Context) ([]string, []string, bool, string, error) {
+func (c *CommercialModelCatalog) refresh(ctx context.Context) ([]string, []string, bool, []string, bool, string, error) {
 	liveCtx, cancel := context.WithTimeout(ctx, commercialModelCatalogTimeout)
 	defer cancel()
 
@@ -242,17 +275,22 @@ func (c *CommercialModelCatalog) refresh(ctx context.Context) ([]string, []strin
 				internalOnly = normalizeCatalogModels(*payload.InternalOnly)
 			}
 			known := payload.InternalOnly != nil
-			c.writeSnapshot(models, internalOnly, known)
-			return models, internalOnly, known, "live", nil
+			creditModels := []string(nil)
+			if payload.CreditModels != nil {
+				creditModels = normalizeCatalogModels(*payload.CreditModels)
+			}
+			creditKnown := payload.CreditModels != nil
+			c.writeSnapshot(models, internalOnly, known, creditModels, creditKnown)
+			return models, internalOnly, known, creditModels, creditKnown, "live", nil
 		}
 	}
 
 	snapshot, snapErr := c.readSnapshot()
 	if snapErr != nil {
-		return nil, nil, false, "", fmt.Errorf("relay model catalog unavailable: %w", err)
+		return nil, nil, false, nil, false, "", fmt.Errorf("relay model catalog unavailable: %w", err)
 	}
 	if age := c.now().Sub(snapshot.FetchedAt); age > c.snapshotTTL {
-		return nil, nil, false, "", fmt.Errorf(
+		return nil, nil, false, nil, false, "", fmt.Errorf(
 			"relay model catalog unavailable and the cached copy is %s old: %w",
 			age.Round(time.Minute), err,
 		)
@@ -263,7 +301,11 @@ func (c *CommercialModelCatalog) refresh(ctx context.Context) ([]string, []strin
 	if snapshot.InternalOnly != nil {
 		internalOnly = normalizeCatalogModels(*snapshot.InternalOnly)
 	}
-	return snapshot.Models, internalOnly, snapshot.InternalOnly != nil, "snapshot", nil
+	creditModels := []string(nil)
+	if snapshot.CreditModels != nil {
+		creditModels = normalizeCatalogModels(*snapshot.CreditModels)
+	}
+	return snapshot.Models, internalOnly, snapshot.InternalOnly != nil, creditModels, snapshot.CreditModels != nil, "snapshot", nil
 }
 
 // writeSnapshot persists the last good catalog. A write failure is logged by
@@ -272,7 +314,7 @@ func (c *CommercialModelCatalog) refresh(ctx context.Context) ([]string, []strin
 //
 // Persist both lists so fallback readers can distinguish a known classification
 // from an older snapshot that lacks the internal-only split.
-func (c *CommercialModelCatalog) writeSnapshot(models, internalOnly []string, internalOnlyKnown bool) {
+func (c *CommercialModelCatalog) writeSnapshot(models, internalOnly []string, internalOnlyKnown bool, creditModels []string, creditModelsKnown bool) {
 	if c.snapshotPath == "" {
 		return
 	}
@@ -285,6 +327,13 @@ func (c *CommercialModelCatalog) writeSnapshot(models, internalOnly []string, in
 			list = []string{}
 		}
 		snapshot.InternalOnly = &list
+	}
+	if creditModelsKnown {
+		list := creditModels
+		if list == nil {
+			list = []string{}
+		}
+		snapshot.CreditModels = &list
 	}
 	data, err := json.Marshal(snapshot)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,8 +16,10 @@ import (
 )
 
 type botModelConfigTestStore struct {
-	owners map[int64]int64
-	models map[int64]*types.BotModelConfig
+	owners   map[int64]int64
+	models   map[int64]*types.BotModelConfig
+	bindings map[string]*types.ConversationModelBinding
+	groups   map[int64][]*types.GroupMember
 }
 
 func (s *botModelConfigTestStore) GetBotOwner(botUID int64) (int64, error) {
@@ -73,6 +76,56 @@ func (s *botModelConfigTestStore) AckBotModelConfig(botUID, revision int64, kind
 	}
 	s.models[botUID] = config
 	return config, nil
+}
+
+func conversationBindingTestKey(botUID int64, topicID string) string {
+	return strconv.FormatInt(botUID, 10) + ":" + topicID
+}
+
+func (s *botModelConfigTestStore) GetConversationModelBinding(botUID int64, topicID string) (*types.ConversationModelBinding, error) {
+	if s.bindings == nil {
+		return nil, nil
+	}
+	binding := s.bindings[conversationBindingTestKey(botUID, topicID)]
+	if binding == nil {
+		return nil, nil
+	}
+	copy := *binding
+	return &copy, nil
+}
+
+func (s *botModelConfigTestStore) SaveConversationModelBinding(botUID int64, topicID, kind, modelID, reasoningEffort string, updatedBy int64) (*types.ConversationModelBinding, error) {
+	if s.bindings == nil {
+		s.bindings = map[string]*types.ConversationModelBinding{}
+	}
+	key := conversationBindingTestKey(botUID, topicID)
+	previous := s.bindings[key]
+	revision := int64(1)
+	if previous != nil {
+		revision = previous.Revision + 1
+	}
+	binding := &types.ConversationModelBinding{
+		Kind:            kind,
+		ModelID:         modelID,
+		ReasoningEffort: reasoningEffort,
+		Revision:        revision,
+		UpdatedBy:       updatedBy,
+		UpdatedAt:       "2026-12-29T00:00:00Z",
+	}
+	s.bindings[key] = binding
+	copy := *binding
+	return &copy, nil
+}
+
+func (s *botModelConfigTestStore) DeleteConversationModelBinding(botUID int64, topicID string) error {
+	if s.bindings != nil {
+		delete(s.bindings, conversationBindingTestKey(botUID, topicID))
+	}
+	return nil
+}
+
+func (s *botModelConfigTestStore) GetGroupMembers(groupID int64) ([]*types.GroupMember, error) {
+	return s.groups[groupID], nil
 }
 
 func enableBotModelEncryption(t *testing.T) {

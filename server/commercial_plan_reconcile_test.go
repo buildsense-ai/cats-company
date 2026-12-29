@@ -26,7 +26,7 @@ func TestCommercialPlanReconcileWaitsForRelayClassification(t *testing.T) {
 	}))
 	defer relay.Close()
 	catalog := newTestCatalog(t, relay)
-	catalog.writeSnapshot([]string{"gpt-6.1-sol"}, []string{"gpt-6.2-sol"}, true)
+	catalog.writeSnapshot([]string{"gpt-6.1-sol"}, []string{"gpt-6.2-sol"}, true, nil, false)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if _, source, err := catalog.Models(ctx); err != nil || source != "snapshot" {
