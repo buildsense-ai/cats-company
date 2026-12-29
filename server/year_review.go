@@ -261,6 +261,9 @@ func (h *YearReviewHandler) readSnapshot(uid int64, year int) (types.YearReview,
 	if snap.MonthlyTurns == nil {
 		snap.MonthlyTurns = make([]int, 12)
 	}
+	if snap.DailyTurns == nil {
+		snap.DailyTurns = make([]int, daysInYearReviewYear(year))
+	}
 	if snap.Chapters == nil {
 		snap.Chapters = []string{}
 	}
@@ -299,15 +302,80 @@ func (h *YearReviewHandler) putCached(key yearReviewCacheKey, summary types.Year
 	h.cacheMu.Unlock()
 }
 
+const maxTrackedPrivateTopics = 2048
+
+type yearDayBitset [6]uint64
+
+func (b *yearDayBitset) set(dayIdx int) {
+	if dayIdx < 0 || dayIdx >= 366 {
+		return
+	}
+	b[dayIdx/64] |= 1 << (uint(dayIdx) % 64)
+}
+
+func (b *yearDayBitset) merge(other yearDayBitset) {
+	for i := range b {
+		b[i] |= other[i]
+	}
+}
+
+func (b yearDayBitset) days(limit int) []int {
+	var out []int
+	for wordIdx, word := range b {
+		if word == 0 {
+			continue
+		}
+		base := wordIdx * 64
+		for bit := 0; bit < 64; bit++ {
+			d := base + bit
+			if d >= limit {
+				return out
+			}
+			if word&(1<<uint(bit)) != 0 {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+type privateTopicActivity struct {
+	days     yearDayBitset
+	monthly  [12]int
+	count    int
+	firstDay int
+	lastDay  int
+}
+
+func daysInYearReviewYear(year int) int {
+	return time.Date(year, time.December, 31, 0, 0, 0, 0, yearReviewCST).YearDay()
+}
+
+func formatDayOfYearISO(year, dayIdx int) string {
+	t := time.Date(year, time.January, 1+dayIdx, 0, 0, 0, 0, yearReviewCST)
+	return t.Format("2006-01-02")
+}
+
+func formatDayOfYearMMDD(year, dayIdx int) string {
+	t := time.Date(year, time.January, 1+dayIdx, 0, 0, 0, 0, yearReviewCST)
+	return t.Format("01/02")
+}
+
 type yearReviewAccumulator struct {
 	uid                   int64
 	year                  int
+	numDays               int
 	activeDaySet          map[string]time.Time
 	lateNightDaySet       map[string]bool
 	monthlyDaySets        []map[string]bool
 	monthlyTurns          []int
+	actorDailyTurns       []int
+	botDailyTurns         []int
 	windowCounts          []int
 	partnerTurns          map[int64]int
+	partnerMonthly        map[int64]*[12]int
+	toolMonthly           [6][12]int
+	privateTopicTopics    map[string]*privateTopicActivity
 	privateTaskTopicsSeen map[string]bool
 	userMessages          int
 	partnerReplies        int
@@ -323,16 +391,48 @@ func newYearReviewAccumulator(uid int64, year int) *yearReviewAccumulator {
 	for i := range monthlyDaySets {
 		monthlyDaySets[i] = make(map[string]bool)
 	}
+	numDays := daysInYearReviewYear(year)
 	return &yearReviewAccumulator{
 		uid:                   uid,
 		year:                  year,
+		numDays:               numDays,
 		activeDaySet:          make(map[string]time.Time),
 		lateNightDaySet:       make(map[string]bool),
 		monthlyDaySets:        monthlyDaySets,
 		monthlyTurns:          make([]int, 12),
+		actorDailyTurns:       make([]int, numDays),
+		botDailyTurns:         make([]int, numDays),
 		windowCounts:          make([]int, 5), // 0:清晨 05-09, 1:上午 09-12, 2:午后 12-18, 3:夜晚 18-23, 4:深夜 23-05
 		partnerTurns:          make(map[int64]int),
+		partnerMonthly:        make(map[int64]*[12]int),
+		privateTopicTopics:    make(map[string]*privateTopicActivity),
 		privateTaskTopicsSeen: make(map[string]bool),
+	}
+}
+
+func (a *yearReviewAccumulator) recordPrivateTopicTurn(topicID string, monthIdx, dayIdx int) {
+	if topicID == "" || monthIdx < 0 || monthIdx >= 12 || dayIdx < 0 || dayIdx >= a.numDays {
+		return
+	}
+	stat, exists := a.privateTopicTopics[topicID]
+	if !exists {
+		if len(a.privateTopicTopics) >= maxTrackedPrivateTopics {
+			return
+		}
+		stat = &privateTopicActivity{
+			firstDay: dayIdx,
+			lastDay:  dayIdx,
+		}
+		a.privateTopicTopics[topicID] = stat
+	}
+	stat.days.set(dayIdx)
+	stat.monthly[monthIdx]++
+	stat.count++
+	if dayIdx < stat.firstDay {
+		stat.firstDay = dayIdx
+	}
+	if dayIdx > stat.lastDay {
+		stat.lastDay = dayIdx
 	}
 }
 
@@ -350,6 +450,7 @@ func (a *yearReviewAccumulator) ingestMessage(
 		return
 	}
 	monthIdx := int(localTime.Month()) - 1
+	dayIdx := localTime.YearDay() - 1
 	dayKey := localTime.Format("2006-01-02")
 	blocks := parseYearReviewContentBlocks(m.ContentBlocks)
 
@@ -362,8 +463,12 @@ func (a *yearReviewAccumulator) ingestMessage(
 		a.activeDaySet[dayKey] = time.Date(localTime.Year(), localTime.Month(), localTime.Day(), 0, 0, 0, 0, yearReviewCST)
 		a.monthlyDaySets[monthIdx][dayKey] = true
 		a.monthlyTurns[monthIdx]++
+		if dayIdx >= 0 && dayIdx < a.numDays {
+			a.actorDailyTurns[dayIdx]++
+		}
 		if m.IsPrivateTask && m.TopicID != "" {
 			a.privateTaskTopicsSeen[m.TopicID] = true
+			a.recordPrivateTopicTurn(m.TopicID, monthIdx, dayIdx)
 		}
 
 		hour := localTime.Hour()
@@ -398,16 +503,26 @@ func (a *yearReviewAccumulator) ingestMessage(
 	// Tool blocks on internal runtime rows still represent work executed for this user,
 	// whereas only user-visible replies count toward reply, monthly, and partner turn metrics.
 	// Historical remote target calls are counted without overriding current active device authorizations.
-	accumulateToolExecutionBlocks(&a.execStats, blocks)
+	accumulateToolExecutionBlocks(&a.execStats, &a.toolMonthly, monthIdx, blocks)
 	if !isVisibleYearReviewTurn(m.MsgType, m.Content, blocks) {
 		return
 	}
 
 	a.partnerReplies++
 	a.monthlyTurns[monthIdx]++
+	if dayIdx >= 0 && dayIdx < a.numDays {
+		a.botDailyTurns[dayIdx]++
+	}
 	a.partnerTurns[m.FromUID]++
+	pm, ok := a.partnerMonthly[m.FromUID]
+	if !ok {
+		pm = &[12]int{}
+		a.partnerMonthly[m.FromUID] = pm
+	}
+	pm[monthIdx]++
 	if m.IsPrivateTask && m.TopicID != "" {
 		a.privateTaskTopicsSeen[m.TopicID] = true
+		a.recordPrivateTopicTurn(m.TopicID, monthIdx, dayIdx)
 	}
 
 	switch m.MsgType {
@@ -473,7 +588,23 @@ func (a *yearReviewAccumulator) Finalize(user *types.User, raw *store.YearReview
 		}
 	}
 
-	longestStreak := computeLongestStreak(a.activeDaySet)
+	longestStreak, firstActiveDate, lastActiveDate, streakStartDate, streakEndDate := computeLongestStreakBounds(a.activeDaySet)
+	dailyTurns := make([]int, a.numDays)
+	for d := 0; d < a.numDays; d++ {
+		if a.actorDailyTurns[d] > 0 {
+			dailyTurns[d] = a.actorDailyTurns[d] + a.botDailyTurns[d]
+		}
+	}
+	partnerSeries := buildPartnerSeries(a.partnerTurns, a.partnerMonthly, raw.OwnedBots, raw.PartnerBots)
+	toolSeries := buildToolSeries(&a.toolMonthly)
+	projectSeries, revisit, journey, crossMonthLinks := buildPrivateStoryEvidence(
+		a.year,
+		a.numDays,
+		a.privateTopicTopics,
+		raw.PrivateTopicTitles,
+		raw.PrivateTopicProjects,
+	)
+
 	peakWindow := selectPeakWindow(a.windowCounts, a.userMessages)
 	topPartner := selectTopPartner(a.partnerTurns, raw.OwnedBots, raw.PartnerBots)
 
@@ -546,8 +677,19 @@ func (a *yearReviewAccumulator) Finalize(user *types.User, raw *store.YearReview
 		BusiestMonth:        busiestMonth,
 		MonthlyActiveDays:   monthlyActiveDays,
 		MonthlyTurns:        a.monthlyTurns,
+		DailyTurns:          dailyTurns,
+		FirstActiveDate:     firstActiveDate,
+		LastActiveDate:      lastActiveDate,
+		StreakStartDate:     streakStartDate,
+		StreakEndDate:       streakEndDate,
 		ConnectedChannels:   channels,
 		TopPartner:          topPartner,
+		PartnerSeries:       partnerSeries,
+		ToolSeries:          toolSeries,
+		ProjectSeries:       projectSeries,
+		Revisit:             revisit,
+		Journey:             journey,
+		CrossMonthLinks:     crossMonthLinks,
 		Archetype:           archetype,
 		PartnerNote:         partnerNote,
 		Chapters:            chapters,
@@ -576,9 +718,9 @@ func computeCompanionDays(joinedCST time.Time, year int, nowCST time.Time) int {
 	return days
 }
 
-func computeLongestStreak(daySet map[string]time.Time) int {
+func computeLongestStreakBounds(daySet map[string]time.Time) (int, string, string, string, string) {
 	if len(daySet) == 0 {
-		return 0
+		return 0, "", "", "", ""
 	}
 	days := make([]time.Time, 0, len(daySet))
 	for _, t := range daySet {
@@ -587,19 +729,29 @@ func computeLongestStreak(daySet map[string]time.Time) int {
 	sort.Slice(days, func(i, j int) bool { return days[i].Before(days[j]) })
 
 	best := 1
+	bestStart := days[0]
+	bestEnd := days[0]
 	current := 1
+	currStart := days[0]
 	for i := 1; i < len(days); i++ {
 		diff := int(days[i].Sub(days[i-1]) / (24 * time.Hour))
 		if diff == 1 {
 			current++
 			if current > best {
 				best = current
+				bestStart = currStart
+				bestEnd = days[i]
 			}
 		} else if diff > 1 {
 			current = 1
+			currStart = days[i]
 		}
 	}
-	return best
+	return best,
+		days[0].Format("2006-01-02"),
+		days[len(days)-1].Format("2006-01-02"),
+		bestStart.Format("2006-01-02"),
+		bestEnd.Format("2006-01-02")
 }
 
 func timeWindowIndex(hour int) int {
@@ -672,7 +824,8 @@ func isVisibleYearReviewTurn(msgType, content string, blocks []types.ContentBloc
 	return !isInternalAgentWorkingMessage(displayType, content, blocks)
 }
 
-func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, blocks []types.ContentBlock) {
+func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, monthly *[6][12]int, monthIdx int, blocks []types.ContentBlock) {
+	inMonth := monthly != nil && monthIdx >= 0 && monthIdx < 12
 	for _, block := range blocks {
 		if block.Type != "tool_use" {
 			continue
@@ -684,22 +837,432 @@ func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, blocks []ty
 			name == "glob" || name == "grep" || name == "resolve_common_directory" ||
 			name == "send_file" || name == "import_file" || strings.Contains(name, "file"):
 			stats.FileActions++
+			if inMonth {
+				monthly[0][monthIdx]++
+			}
 		case name == "execute_shell" || strings.Contains(name, "shell") || strings.Contains(name, "bash"):
 			stats.CommandActions++
+			if inMonth {
+				monthly[1][monthIdx]++
+			}
 		case name == "spawn_subagent" || strings.Contains(name, "subagent") || strings.Contains(name, "branch"):
 			stats.DelegationActions++
+			if inMonth {
+				monthly[2][monthIdx]++
+			}
 		case strings.Contains(name, "catslog") || strings.Contains(name, "knowledge") || strings.Contains(name, "memory") || strings.Contains(name, "wiki"):
 			stats.MemoryActions++
+			if inMonth {
+				monthly[3][monthIdx]++
+			}
 		case strings.Contains(name, "browser") || strings.Contains(name, "desktop"):
 			stats.SurfaceActions++
+			if inMonth {
+				monthly[4][monthIdx]++
+			}
 		default:
 			stats.OtherActions++
+			if inMonth {
+				monthly[5][monthIdx]++
+			}
 		}
 
 		if target := extractToolRemoteTarget(block.Input); target != "" {
 			stats.RemoteTargetCalls++
 		}
 	}
+}
+
+func countNonZeroMonths(m [12]int) int {
+	n := 0
+	for _, v := range m {
+		if v > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func buildPartnerSeries(
+	partnerTurns map[int64]int,
+	partnerMonthly map[int64]*[12]int,
+	ownedBots []store.YearReviewPartnerBot,
+	knownBots map[int64]store.YearReviewPartnerBot,
+) []types.YearReviewSeries {
+	if len(partnerTurns) == 0 {
+		return nil
+	}
+	ownedByUID := make(map[int64]store.YearReviewPartnerBot, len(ownedBots))
+	for _, b := range ownedBots {
+		ownedByUID[b.UID] = b
+	}
+	type row struct {
+		uid    int64
+		series types.YearReviewSeries
+	}
+	var rows []row
+	for uid, count := range partnerTurns {
+		if count <= 0 {
+			continue
+		}
+		info, ok := knownBots[uid]
+		if !ok {
+			info = ownedByUID[uid]
+		}
+		_, isOwned := ownedByUID[uid]
+		if info.IsOwned {
+			isOwned = true
+		}
+		name := strings.TrimSpace(info.DisplayName)
+		if name == "" {
+			name = "AI 员工"
+		}
+		var mArr [12]int
+		if pm := partnerMonthly[uid]; pm != nil {
+			mArr = *pm
+		}
+		monthlySlice := make([]int, 12)
+		copy(monthlySlice, mArr[:])
+		rows = append(rows, row{
+			uid: uid,
+			series: types.YearReviewSeries{
+				Key:       strconv.FormatInt(uid, 10),
+				Label:     name,
+				Role:      strings.TrimSpace(info.Role),
+				AvatarURL: strings.TrimSpace(info.AvatarURL),
+				IsOwned:   isOwned,
+				Count:     count,
+				Months:    countNonZeroMonths(mArr),
+				Monthly:   monthlySlice,
+			},
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].series.Count != rows[j].series.Count {
+			return rows[i].series.Count > rows[j].series.Count
+		}
+		if rows[i].series.IsOwned != rows[j].series.IsOwned {
+			return rows[i].series.IsOwned
+		}
+		return rows[i].uid < rows[j].uid
+	})
+	if len(rows) <= 7 {
+		out := make([]types.YearReviewSeries, len(rows))
+		for i, r := range rows {
+			out[i] = r.series
+		}
+		return out
+	}
+	out := make([]types.YearReviewSeries, 0, 7)
+	for i := 0; i < 6; i++ {
+		out = append(out, rows[i].series)
+	}
+	var restMonthly [12]int
+	restCount := 0
+	for i := 6; i < len(rows); i++ {
+		restCount += rows[i].series.Count
+		for m := 0; m < 12; m++ {
+			restMonthly[m] += rows[i].series.Monthly[m]
+		}
+	}
+	restSlice := make([]int, 12)
+	copy(restSlice, restMonthly[:])
+	out = append(out, types.YearReviewSeries{
+		Key:     "other_partners",
+		Label:   "其余搭档",
+		Count:   restCount,
+		Months:  countNonZeroMonths(restMonthly),
+		Monthly: restSlice,
+	})
+	return out
+}
+
+func buildToolSeries(toolMonthly *[6][12]int) []types.YearReviewSeries {
+	if toolMonthly == nil {
+		return nil
+	}
+	meta := [6]struct {
+		key   string
+		label string
+	}{
+		{key: "files", label: "文件读写与整理"},
+		{key: "commands", label: "命令运行与验证"},
+		{key: "delegation", label: "并行子任务协同"},
+		{key: "memory", label: "长期记忆与知识回溯"},
+		{key: "surface", label: "浏览器与桌面操作"},
+		{key: "other", label: "其他工具调用"},
+	}
+	var out []types.YearReviewSeries
+	for i, def := range meta {
+		sum := 0
+		for _, v := range toolMonthly[i] {
+			sum += v
+		}
+		if sum <= 0 {
+			continue
+		}
+		monthlySlice := make([]int, 12)
+		copy(monthlySlice, toolMonthly[i][:])
+		out = append(out, types.YearReviewSeries{
+			Key:     def.key,
+			Label:   def.label,
+			Count:   sum,
+			Months:  countNonZeroMonths(toolMonthly[i]),
+			Monthly: monthlySlice,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Count > out[j].Count
+	})
+	return out
+}
+
+func buildPrivateStoryEvidence(
+	year int,
+	numDays int,
+	privateTopics map[string]*privateTopicActivity,
+	topicTitles map[string]string,
+	topicProjects map[string]string,
+) ([]types.YearReviewSeries, *types.YearReviewRevisit, []types.YearReviewJourneyStop, int) {
+	if len(privateTopics) == 0 {
+		return nil, nil, nil, 0
+	}
+
+	type themeGroup struct {
+		label     string
+		days      yearDayBitset
+		monthly   [12]int
+		count     int
+		dayTitles map[int]string
+	}
+
+	projectGroups := make(map[string]*themeGroup)
+	var standaloneGroups []*themeGroup
+	var topicIDs []string
+	for tid := range privateTopics {
+		topicIDs = append(topicIDs, tid)
+	}
+	sort.Strings(topicIDs)
+
+	type milestoneCandidate struct {
+		day     int
+		month   int
+		count   int
+		title   string
+		project string
+	}
+	var milestones []milestoneCandidate
+
+	for _, tid := range topicIDs {
+		stat := privateTopics[tid]
+		if stat == nil || stat.count <= 0 {
+			continue
+		}
+		title := strings.TrimSpace(topicTitles[tid])
+		project := strings.TrimSpace(topicProjects[tid])
+
+		if project != "" {
+			grp, exists := projectGroups[project]
+			if !exists {
+				grp = &themeGroup{
+					label:     project,
+					dayTitles: make(map[int]string),
+				}
+				projectGroups[project] = grp
+			}
+			grp.days.merge(stat.days)
+			for m := 0; m < 12; m++ {
+				grp.monthly[m] += stat.monthly[m]
+			}
+			grp.count += stat.count
+			if title != "" {
+				for _, d := range stat.days.days(numDays) {
+					if grp.dayTitles[d] == "" {
+						grp.dayTitles[d] = title
+					}
+				}
+			}
+		} else if title != "" {
+			standaloneGroups = append(standaloneGroups, &themeGroup{
+				label:   title,
+				days:    stat.days,
+				monthly: stat.monthly,
+				count:   stat.count,
+			})
+		}
+
+		displayTitle := title
+		if displayTitle == "" {
+			displayTitle = project
+		}
+		if displayTitle != "" {
+			firstMonth := int(time.Date(year, time.January, 1+stat.firstDay, 0, 0, 0, 0, yearReviewCST).Month()) - 1
+			milestones = append(milestones, milestoneCandidate{
+				day:     stat.firstDay,
+				month:   firstMonth,
+				count:   stat.count,
+				title:   displayTitle,
+				project: project,
+			})
+		}
+	}
+
+	var groups []*themeGroup
+	if len(projectGroups) > 0 {
+		for _, grp := range projectGroups {
+			groups = append(groups, grp)
+		}
+	} else {
+		groups = standaloneGroups
+	}
+
+	sort.Slice(groups, func(i, j int) bool {
+		mi := countNonZeroMonths(groups[i].monthly)
+		mj := countNonZeroMonths(groups[j].monthly)
+		if mi != mj {
+			return mi > mj
+		}
+		if groups[i].count != groups[j].count {
+			return groups[i].count > groups[j].count
+		}
+		return groups[i].label < groups[j].label
+	})
+
+	crossMonthLinks := 0
+	for _, grp := range projectGroups {
+		if countNonZeroMonths(grp.monthly) >= 2 {
+			crossMonthLinks++
+		}
+	}
+	for _, grp := range standaloneGroups {
+		if countNonZeroMonths(grp.monthly) >= 2 {
+			crossMonthLinks++
+		}
+	}
+
+	var projectSeries []types.YearReviewSeries
+	for _, grp := range groups {
+		if len(projectSeries) >= 5 {
+			break
+		}
+		months := countNonZeroMonths(grp.monthly)
+		if months == 0 {
+			continue
+		}
+		mSlice := make([]int, 12)
+		copy(mSlice, grp.monthly[:])
+		projectSeries = append(projectSeries, types.YearReviewSeries{
+			Label:   grp.label,
+			Count:   grp.count,
+			Months:  months,
+			Monthly: mSlice,
+		})
+	}
+
+	// Best multi-week revisit across recurring project groups or standalone titled tasks.
+	var allRevisitPools []*themeGroup
+	allRevisitPools = append(allRevisitPools, groups...)
+	if len(projectGroups) > 0 && len(standaloneGroups) > 0 {
+		allRevisitPools = append(allRevisitPools, standaloneGroups...)
+	}
+	var bestRevisit *types.YearReviewRevisit
+	for _, grp := range allRevisitPools {
+		activeDays := grp.days.days(numDays)
+		if len(activeDays) < 2 {
+			continue
+		}
+		bestGap := 0
+		bestIdx := 0
+		for i := 0; i < len(activeDays)-1; i++ {
+			gap := activeDays[i+1] - activeDays[i]
+			if gap > bestGap {
+				bestGap = gap
+				bestIdx = i
+			}
+		}
+		if bestGap < 14 {
+			continue
+		}
+		if bestRevisit == nil || bestGap > bestRevisit.GapDays {
+			d0 := activeDays[bestIdx]
+			d1 := activeDays[bestIdx+1]
+			beforeTitle := ""
+			afterTitle := ""
+			if grp.dayTitles != nil {
+				beforeTitle = grp.dayTitles[d0]
+				afterTitle = grp.dayTitles[d1]
+			}
+			bestRevisit = &types.YearReviewRevisit{
+				Label:       grp.label,
+				GapDays:     bestGap,
+				StartDay:    d0,
+				EndDay:      d1,
+				StartDate:   formatDayOfYearISO(year, d0),
+				EndDate:     formatDayOfYearISO(year, d1),
+				BeforeTitle: beforeTitle,
+				AfterTitle:  afterTitle,
+				ActiveDays:  activeDays,
+			}
+		}
+	}
+
+	// Chronological cross-month journey stops (up to 5 milestones across distinct months when possible).
+	var journey []types.YearReviewJourneyStop
+	if len(milestones) >= 2 {
+		sort.Slice(milestones, func(i, j int) bool {
+			if milestones[i].day != milestones[j].day {
+				return milestones[i].day < milestones[j].day
+			}
+			if milestones[i].count != milestones[j].count {
+				return milestones[i].count > milestones[j].count
+			}
+			return milestones[i].title < milestones[j].title
+		})
+
+		byMonth := make(map[int]milestoneCandidate)
+		var monthsOrder []int
+		for _, cand := range milestones {
+			existing, seen := byMonth[cand.month]
+			if !seen {
+				byMonth[cand.month] = cand
+				monthsOrder = append(monthsOrder, cand.month)
+			} else if cand.count > existing.count {
+				byMonth[cand.month] = cand
+			}
+		}
+
+		if len(monthsOrder) >= 2 {
+			selectedMonths := monthsOrder
+			if len(selectedMonths) > 5 {
+				picked := []int{
+					selectedMonths[0],
+					selectedMonths[len(selectedMonths)/4],
+					selectedMonths[len(selectedMonths)/2],
+					selectedMonths[(len(selectedMonths)*3)/4],
+					selectedMonths[len(selectedMonths)-1],
+				}
+				seenM := make(map[int]bool)
+				selectedMonths = selectedMonths[:0]
+				for _, m := range picked {
+					if !seenM[m] {
+						seenM[m] = true
+						selectedMonths = append(selectedMonths, m)
+					}
+				}
+			}
+			for _, m := range selectedMonths {
+				cand := byMonth[m]
+				journey = append(journey, types.YearReviewJourneyStop{
+					Date:    formatDayOfYearMMDD(year, cand.day),
+					Day:     cand.day,
+					Title:   cand.title,
+					Project: cand.project,
+				})
+			}
+		}
+	}
+
+	return projectSeries, bestRevisit, journey, crossMonthLinks
 }
 
 func extractToolRemoteTarget(input map[string]interface{}) string {

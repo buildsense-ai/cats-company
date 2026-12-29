@@ -886,3 +886,148 @@ func indexString(s, sub string) int {
 	}
 	return -1
 }
+
+func TestYearReviewLetterDailyRhythmSeriesRevisitAndPrivacy(t *testing.T) {
+	fileAndShellBlocks, _ := json.Marshal([]types.ContentBlock{
+		{Type: "tool_use", ID: "t1", Name: "read_file", Input: map[string]interface{}{"file_path": "a.go"}},
+		{Type: "tool_use", ID: "t2", Name: "execute_shell", Input: map[string]interface{}{"command": "go test ./..."}},
+		{Type: "text", Text: "首轮方案已就绪。"},
+	})
+	subagentAndMemBlocks, _ := json.Marshal([]types.ContentBlock{
+		{Type: "tool_use", ID: "t3", Name: "spawn_subagent", Input: map[string]interface{}{"task": "review"}},
+		{Type: "tool_use", ID: "t4", Name: "catslog_recall", Input: map[string]interface{}{"query": "roadmap"}},
+		{Type: "text", Text: "复盘已完成。"},
+	})
+
+	db := &fakeYearReviewStore{
+		streamMessages: true,
+		users: map[int64]*types.User{
+			7: {
+				ID:          7,
+				Username:    "chen",
+				DisplayName: "陈默",
+				AccountType: types.AccountHuman,
+				CreatedAt:   mustShanghaiTime(t, "2026-02-01 09:00:00"),
+			},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			7: {
+				OwnedBots: []store.YearReviewPartnerBot{
+					{UID: 42, DisplayName: "小八", Role: "general", IsOwned: true},
+					{UID: 43, DisplayName: "文书搭档", Role: "writer", IsOwned: true},
+				},
+				PartnerBots: map[int64]store.YearReviewPartnerBot{
+					42: {UID: 42, DisplayName: "小八", Role: "general", IsOwned: true},
+					43: {UID: 43, DisplayName: "文书搭档", Role: "writer", IsOwned: true},
+				},
+				ProjectsCount: 2,
+				ProjectNames:  []string{"秋季产品焕新", "年度架构演进"},
+				PrivateTopicTitles: map[string]string{
+					"grp_101": "起草架构基线与接口契约",
+					"grp_102": "压测网关与多端同步回归",
+					"grp_201": "整理秋季发布会视觉稿",
+					"grp_202": "核对秋季发布会落地页终稿",
+					"grp_999": "多人共享群绝不可泄露标题",
+				},
+				PrivateTopicProjects: map[string]string{
+					"grp_101": "年度架构演进",
+					"grp_102": "年度架构演进",
+					"grp_201": "秋季产品焕新",
+					"grp_202": "秋季产品焕新",
+					"grp_999": "共享机密项目",
+				},
+				Messages: []store.YearReviewMessageFact{
+					// Feb 10 (day index 40): Project "年度架构演进", task grp_101 with 小八 (42)
+					{ID: 1, TopicID: "grp_101", IsPrivateTask: true, FromUID: 7, Content: "开始起草", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-02-10 10:00:00")},
+					{ID: 2, TopicID: "grp_101", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "首轮方案已就绪。", MsgType: "text", ContentBlocks: fileAndShellBlocks, CreatedAt: mustShanghaiTime(t, "2026-02-10 10:02:00")},
+					// May 20 (day index 139, gap = 99 days on "年度架构演进"): task grp_102 with 小八 (42)
+					{ID: 3, TopicID: "grp_102", IsPrivateTask: true, FromUID: 7, Content: "继续压测", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-05-20 14:00:00")},
+					{ID: 4, TopicID: "grp_102", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "复盘已完成。", MsgType: "text", ContentBlocks: subagentAndMemBlocks, CreatedAt: mustShanghaiTime(t, "2026-05-20 14:05:00")},
+					// Sep 05 (day index 247): Project "秋季产品焕新", task grp_201 with 文书搭档 (43)
+					{ID: 5, TopicID: "grp_201", IsPrivateTask: true, FromUID: 7, Content: "整理视觉稿", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-09-05 16:00:00")},
+					{ID: 6, TopicID: "grp_201", IsPrivateTask: true, FromUID: 43, IsBotSender: true, Content: "视觉清单整理完毕。", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-09-05 16:03:00")},
+					// Nov 15..Nov 18 (4-day streak, day indices 318..321): Project "秋季产品焕新", task grp_202
+					{ID: 7, TopicID: "grp_202", IsPrivateTask: true, FromUID: 7, Content: "d1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-15 11:00:00")},
+					{ID: 8, TopicID: "grp_202", IsPrivateTask: true, FromUID: 43, IsBotSender: true, Content: "r1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-15 11:02:00")},
+					{ID: 9, TopicID: "grp_202", IsPrivateTask: true, FromUID: 7, Content: "d2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-16 11:00:00")},
+					{ID: 10, TopicID: "grp_202", IsPrivateTask: true, FromUID: 7, Content: "d3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-17 11:00:00")},
+					{ID: 11, TopicID: "grp_202", IsPrivateTask: true, FromUID: 7, Content: "d4", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-18 11:00:00")},
+					// Shared non-private topic grp_999 (IsPrivateTask: false) must NEVER enter ProjectSeries / Revisit / Journey
+					{ID: 12, TopicID: "grp_999", IsPrivateTask: false, FromUID: 7, Content: "群内提问", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-18 15:00:00")},
+					{ID: 13, TopicID: "grp_999", IsPrivateTask: false, FromUID: 42, IsBotSender: true, ReplyTo: 12, Content: "群内直回", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-11-18 15:01:00")},
+				},
+			},
+		},
+	}
+
+	handler := NewYearReviewHandler(db)
+	handler.now = func() time.Time { return mustShanghaiTime(t, "2026-12-28 20:00:00") }
+
+	rec := httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var got types.YearReview
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	if len(got.DailyTurns) != 365 {
+		t.Fatalf("len(daily_turns)=%d, want 365", len(got.DailyTurns))
+	}
+	nonZeroDays := 0
+	for _, v := range got.DailyTurns {
+		if v > 0 {
+			nonZeroDays++
+		}
+	}
+	if nonZeroDays != got.ActiveDays || got.ActiveDays != 7 {
+		t.Fatalf("nonZero(daily_turns)=%d active_days=%d, want 7", nonZeroDays, got.ActiveDays)
+	}
+	if got.DailyTurns[40] != 2 || got.DailyTurns[139] != 2 || got.DailyTurns[321] != 3 {
+		t.Fatalf("unexpected daily_turns samples: feb10=%d may20=%d nov18=%d", got.DailyTurns[40], got.DailyTurns[139], got.DailyTurns[321])
+	}
+	if got.FirstActiveDate != "2026-02-10" || got.LastActiveDate != "2026-11-18" {
+		t.Fatalf("first=%q last=%q, want 2026-02-10 and 2026-11-18", got.FirstActiveDate, got.LastActiveDate)
+	}
+	if got.LongestStreakDays != 4 || got.StreakStartDate != "2026-11-15" || got.StreakEndDate != "2026-11-18" {
+		t.Fatalf("streak=%d (%q..%q), want 4 (2026-11-15..2026-11-18)", got.LongestStreakDays, got.StreakStartDate, got.StreakEndDate)
+	}
+
+	if len(got.PartnerSeries) != 2 || got.PartnerSeries[0].Label != "小八" || got.PartnerSeries[0].Count != 3 || len(got.PartnerSeries[0].Monthly) != 12 {
+		t.Fatalf("unexpected partner_series=%+v", got.PartnerSeries)
+	}
+	if len(got.ToolSeries) != 4 {
+		t.Fatalf("len(tool_series)=%d, want 4 active tool categories: %+v", len(got.ToolSeries), got.ToolSeries)
+	}
+
+	if len(got.ProjectSeries) != 2 {
+		t.Fatalf("len(project_series)=%d, want 2 private projects (shared excluded): %+v", len(got.ProjectSeries), got.ProjectSeries)
+	}
+	for _, ps := range got.ProjectSeries {
+		if ps.Label == "共享机密项目" {
+			t.Fatalf("shared project leaked into project_series: %+v", ps)
+		}
+	}
+
+	if got.Revisit == nil {
+		t.Fatalf("expected revisit evidence, got nil")
+	}
+	if got.Revisit.Label != "年度架构演进" || got.Revisit.GapDays != 99 || got.Revisit.StartDate != "2026-02-10" || got.Revisit.EndDate != "2026-05-20" {
+		t.Fatalf("unexpected revisit=%+v", got.Revisit)
+	}
+	if got.Revisit.BeforeTitle != "起草架构基线与接口契约" || got.Revisit.AfterTitle != "压测网关与多端同步回归" {
+		t.Fatalf("unexpected revisit titles=%+v", got.Revisit)
+	}
+
+	if got.CrossMonthLinks != 2 || len(got.Journey) < 3 {
+		t.Fatalf("cross_month_links=%d journey=%+v, want 2 and >=3 stops", got.CrossMonthLinks, got.Journey)
+	}
+	for _, stop := range got.Journey {
+		if containsSubstring(stop.Title, "多人共享群") || containsSubstring(stop.Project, "共享机密") {
+			t.Fatalf("shared topic leaked into journey: %+v", stop)
+		}
+	}
+}

@@ -45,11 +45,13 @@ type YearReviewRawFacts struct {
 	AuthorizedDeviceID  []string
 	OwnedBots           []YearReviewPartnerBot
 	PartnerBots         map[int64]YearReviewPartnerBot
-	ProjectsCount       int
-	ProjectNames        []string
-	PrivateTasksCount   int
-	PrivateTaskTitles   []string
-	CollaborativeGroups int
+	ProjectsCount        int
+	ProjectNames         []string
+	PrivateTasksCount    int
+	PrivateTaskTitles    []string
+	PrivateTopicTitles   map[string]string
+	PrivateTopicProjects map[string]string
+	CollaborativeGroups  int
 	OfficeRevisions     int
 	ArtifactTagsCount   int
 	WikiCount           int
