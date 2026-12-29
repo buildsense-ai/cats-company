@@ -98,6 +98,19 @@ def dispatch(db,who,body,op,catalogue=None):
         results=rows('SELECT '+PRIVATE+' FROM submissions WHERE seq=?',seq)
         check(results,'找不到该投稿',404)
         return results[0]
+    if op=='vault-covers':
+        # A vault page only needs its own thumbnails. No upstream catalogue,
+        # source download, public visibility check or full-size image fetch.
+        ids=body.get('ids')
+        check(isinstance(ids,list) and 0<len(ids)<=36 and
+              all(isinstance(key,str) and 0<len(key)<=104 for key in ids))
+        marks=','.join('?' for _ in ids)
+        found=rows(f"""SELECT s.id,s.category,c.thumb FROM submissions s
+            LEFT JOIN submission_covers c ON c.seq=s.seq
+            WHERE s.seq IN (SELECT MAX(seq) FROM submissions
+                WHERE owner=? AND id IN ({marks}) GROUP BY id)""",uid,*ids)
+        return dict(uid=uid,covers={r['id']:covers.encode(r['thumb']) for r in found if r['thumb']},
+                    categories={r['id']:r['category'] for r in found if r['category']})
     if op=='mine':
         works=source.mine(uid,token)
         return dict(works=works,issues=list(dict.fromkeys(getattr(source,'issues',[]))),admin=admin,uid=uid,

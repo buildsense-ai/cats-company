@@ -710,6 +710,35 @@ html[data-theme="tide"] .cc-personal-items li .cc-personal-item-copy { padding-i
 :where(html[data-theme="tide"]) .tide-move { position:absolute; right:72px; top:50%; transform:translateY(-50%); display:flex; padding:6px; color:var(--cc-muted); }
 :where(html[data-theme="tide"]) .tide-move select { position:absolute; inset:0; opacity:0; width:100%; cursor:pointer; }
 :where(html[data-theme="tide"]) .tide-move:focus-within { outline:2px solid var(--cc-accent); }
+html[data-theme="tide"] .tide-folders .tide-auto-file { color:var(--cc-accent); background:var(--cc-accent-soft); }
+html[data-theme="tide"] .tide-folders .tide-auto-file + button { margin-left:0; }
+.tide-folders aside { display:flex; align-items:center; color:var(--cc-muted); gap:8px; font-size:13px; }
+.tide-folders aside button { color:var(--cc-accent); }
+.tide-batch-move { max-width:150px; color:var(--cc-text); background:var(--cc-panel); border:1px solid var(--cc-border); border-radius:12px; padding:7px 10px; }
+html[data-theme="tide"] .cc-personal-select-items { display:inline-flex; align-items:center; gap:6px; width:auto; padding:0 12px; font-size:14px; }
+.tide-vault-cover svg { display:block; }
+html[data-theme="tide"] .is-list .tide-vault-cover { width:80px; height:45px; }
+html[data-theme="tide"] .cc-personal-items.is-grid { gap:16px; grid-template-columns:repeat(auto-fill,minmax(min(100%,234px),1fr)); }
+html[data-theme="tide"] .cc-personal-items.is-grid li { background:var(--cc-panel); border:1px solid var(--cc-border); border-radius:18px; }
+html[data-theme="tide"] .cc-personal-items.is-grid .cc-personal-card-open { padding:8px; gap:10px 0; }
+html[data-theme="tide"] .cc-personal-items.is-grid .tide-vault-cover { border-radius:12px; }
+html[data-theme="tide"] .cc-personal-items.is-grid li .cc-personal-item-copy { padding:0 34px 3px 6px; }
+html[data-theme="tide"] .cc-personal-items.is-grid li:has(.tide-move) .cc-personal-item-copy { padding-right:72px; }
+html[data-theme="tide"] .cc-personal-items.is-grid .tide-move { top:auto; bottom:10px; right:46px; transform:none; }
+html[data-theme="tide"] .cc-personal-items li:not(.has-actions) .cc-personal-item-copy { padding-right:4px; }
+html[data-theme="tide"] .cc-personal-items.is-grid .cc-personal-checkbox { margin-right:6px; }
+html[data-theme="tide"] .cc-personal-items.is-grid .is-selected { border-color:var(--cc-accent); }
+@media(max-width:580px) {
+  html[data-theme="tide"] .tide-folders header { gap:5px; }
+  html[data-theme="tide"] .tide-folders header button { gap:3px; font-size:13px; padding:7px; }
+  html[data-theme="tide"] .tide-folders header small { order:3; flex-basis:100%; }
+  html[data-theme="tide"] .cc-personal-items.is-grid { grid-template-columns:repeat(2,minmax(0,1fr));gap:8px; }
+  html[data-theme="tide"] .cc-personal-items.is-grid .cc-personal-card-open { gap:6px 0; padding:6px; }
+  html[data-theme="tide"] .cc-personal-items.is-grid li.has-actions .cc-personal-item-copy { padding:0 2px 34px; }
+  html[data-theme="tide"] .cc-personal-items.is-grid li .cc-personal-item-actions { bottom:0; right:4px; }
+  html[data-theme="tide"] .cc-personal-items.is-grid .tide-move { bottom:4px; right:48px; }
+  html[data-theme="tide"] .is-list .tide-vault-cover { width:56px; height:38px; }
+}
 @media(min-width:1000px) {
   html[data-theme="tide"] .cc-personal-discovery .cc-personal-searchbox { position:absolute; top:8px; right:0; width:290px; }
   html[data-theme="tide"] .cc-personal-preview { position:relative; }

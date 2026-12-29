@@ -172,6 +172,7 @@ export function installFixture({site, tasks, delay, theme}) {
         return Response.json({app:workbench});
       case '/api/v1/artifact-v2/apps':
         return Response.json({ apps:[], app_domain:'app.catsco.fun' });
+      case '/qingjian-review/api/vault-covers': return Response.json({uid:user.uid,covers:{}});
       case '/qingjian-review/api/like':
       case '/qingjian-review/api/admirers': {
         const {seq, enabled} = JSON.parse(options.body);

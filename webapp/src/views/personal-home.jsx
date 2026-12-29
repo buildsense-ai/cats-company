@@ -2,6 +2,7 @@ import { SubmitCreation } from '../widgets/creation-entry';
 import { TideBar } from '../widgets/tide-fold';
 import { TideFolders, TideMove } from '../widgets/tide-lazy';
 import { useTideFolders } from '../utils/tide-folders';
+import TideVaultCover, { useVaultCovers } from '../widgets/tide-vault-cover';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { rememberApp } from '../utils/recent-apps';
@@ -41,12 +42,27 @@ const layouts = [{ id: 'grid', label: '卡片', Icon: LayoutGrid }, { id: 'list'
 const recentCategory = { id: 'recent', label: '最近', empty: '最近的图片、文件和应用会出现在这里。', Icon: Clock3 };
 const allSearchCategory = { id: 'recent', label: '全部', Icon: Search };
 const favoritesCategory = { id: 'favorites', label: '收藏', empty: '点击图片、文件或应用上的星标，即可在这里查看。', Icon: Star };
-const favoriteApp = item => ({ id: item.appId || item.favoriteId });
+const favoriteApp = item => ({ id: item.appId || item.favoriteId || item.id });
 const newestFirst = (a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
   || (b.messageId || 0) - (a.messageId || 0);
 const pageSize = 12;
 const loadMoreDistance = 120;
 const favoriteLimit = 1024;
+function vaultIssue(apps, failed, files) {
+  const sources = new Set();
+  if (files) sources.add('图片和文件');
+  if (apps) {
+    for (const key of failed || []) {
+      if (key === 'timeout') sources.add('部分造物');
+      else if (key === 'releases') sources.add('公开造物');
+      else if (key === 'roster') sources.add('我的机器人列表');
+      else if (key.startsWith('uploads:')) sources.add('机器人上传记录');
+      else sources.add('我的应用');
+    }
+    if (!failed?.size) sources.add('部分造物');
+  }
+  return [...sources].join('、') + (apps && failed?.has('timeout') ? '读取超时。' : '暂时无法读取。');
+}
 const agentId = agent => String(agent?.uid || agent?.id || '');
 const agentName = agent => agent.display_name || agent.username || '未命名助手';
 const isOwnedAgent = agent => agent.relation === 'owner' || agent.is_owner === true;
@@ -153,7 +169,7 @@ export default function PersonalHome({
   const chatRegionRef = useRef(null);
   const annotationTriggerRef = useRef(null);
   const annotationButtonRef = useRef(null);
-  const { files, apps, agents, agentError, refresh, retry, more } = usePersonalHomeContent(user.uid);
+  const { files, apps, agents, agentError, refresh, retry, more } = usePersonalHomeContent(user.uid, tide);
   const { favoriteKeys, toggleFavorite } = useAppFavorites(user.uid);
   const appFavorites = useMemo(() => new Set(favoriteKeys), [favoriteKeys]);
   const items = useMemo(() => [...files.items, ...apps.items].sort(newestFirst), [files.items, apps.items]);
@@ -250,6 +266,8 @@ export default function PersonalHome({
     results = [...byTitle, ...bySource];
   }
   const resultItems = results.slice(0, maxVisible);
+  const vaultInfo = useVaultCovers(user.uid, tide ? resultItems : []);
+  const withCollection = item => item.section === 'app' ? { ...item, collection: vaultInfo(item)?.category } : item;
   const nextVisible = Math.min(results.length, maxVisible + pageSize);
   const needsFavorites = hasMedia && category.id === 'favorites';
   const loadingFavorites = needsFavorites && settingsLoading;
@@ -264,10 +282,13 @@ export default function PersonalHome({
     || category.id === 'favorites' || (Boolean(resultReturnRef.current) && !results.some(item => item.id === resultReturnRef.current.id)));
   const loading = loadingFavorites || (readFiles && files.loading) || (readApps && apps.loading) || scanFiles;
   useEffect(() => {
-    if (scanFiles && !files.loading && !apps.loading) more();
-  }, [scanFiles, files.loading, apps.loading, files.pending]);
+    if (scanFiles && !files.loading) more();
+  }, [scanFiles, files.loading, files.pending]);
   const incomplete = (readFiles && files.incomplete) || (readApps && apps.incomplete);
   const selecting = selected !== null;
+  const selection = selecting ? results.filter(item => selected.includes(item.id)).map(withCollection) : [];
+  const mediaOnly = selection.every(item => item.section !== 'app');
+  const canLoadMore = hasMoreFiles && !files.incomplete && !files.loading && !loadingFavorites;
   const BatchBar = tide ? TideBar : React.Fragment;
   const editItems = useMemo(() => {
     const recent = items.slice(0, 50);
@@ -287,10 +308,10 @@ export default function PersonalHome({
   useEffect(() => {
     const root = homeRef.current;
     const marker = moreResultsRef.current;
-    if (!root || !marker || (nextVisible <= maxVisible && (!hasMoreFiles || incomplete || loading || resultItems.length < maxVisible))) return;
+    if (!root || !marker || (nextVisible <= maxVisible && (!canLoadMore || resultItems.length < maxVisible))) return;
     const append = () => {
       if (nextVisible > maxVisible) setMaxVisible(current => Math.max(current, nextVisible));
-      else if (!loading && hasMoreFiles) more();
+      else if (canLoadMore) more();
     };
     if (typeof IntersectionObserver !== 'function') {
       const check = () => {
@@ -315,7 +336,7 @@ export default function PersonalHome({
       active = false;
       observer.disconnect();
     };
-  }, [category.id, exportPreview, filePreview, launch, maxVisible, nextVisible, query, hasMoreFiles, incomplete, loading, files.pending]);
+  }, [category.id, exportPreview, filePreview, launch, maxVisible, nextVisible, query, canLoadMore, files.pending]);
 
   useEffect(() => {
     if (!selecting || savingFavorites) return;
@@ -759,9 +780,9 @@ export default function PersonalHome({
     if (gallery && galleryIndex < 0 && !loading) setGallery(null);
   }, [gallery, galleryIndex, loading]);
 
-  const gridLayout = !tide && !searching && home.layout === 'grid';
+  const gridLayout = tide ? category.id === 'app' && !searching : !searching && home.layout === 'grid';
 
-  const mixedGrid = gridLayout && ['recent', 'favorites'].includes(category.id) && resultItems.some(item => item.section !== 'app');
+  const mixedGrid = gridLayout && (tide || (['recent', 'favorites'].includes(category.id) && resultItems.some(item => item.section !== 'app')));
   function renderItem(item) {
     const Icon = sections.find(section => section.id === item.section)?.Icon || FileText;
     const media = item.section === 'image' || item.section === 'file';
@@ -778,16 +799,19 @@ export default function PersonalHome({
     const label = `打开 ${item.title}`;
     const cardClass = 'cc-personal-card-open';
     const content = <>
+      {tide && item.section === 'app' ? <TideVaultCover item={item} cover={vaultInfo(item)?.cover}/> :
       <PersonalHomeFileThumbnail key={JSON.stringify([thumbnail, descriptor?.key, item.updatedAt, gridLayout])} Icon={Icon}
         thumbnail={thumbnail} descriptor={descriptor} showFilePreview={item.section === 'file' && gridLayout}
-        cacheKey={descriptor && JSON.stringify([user.uid, descriptor.key, item.updatedAt])} />
+        cacheKey={descriptor && JSON.stringify([user.uid, descriptor.key, item.updatedAt])} />}
       <span className="cc-personal-item-copy">
         <strong title={item.title}>{item.title}</strong>
-        {(tide || searching || (!media && !mixedGrid)) && <small title={item.source}>{item.source}</small>}
+        {(tide || searching || (!media && !mixedGrid)) && <small title={item.source}>
+          {tide && !media ? vaultInfo(item)?.category || (item.source === '我的应用' ? '我的造物' : item.source) : item.source}
+        </small>}
       </span>
     </>;
     let card = <div className={cardClass}>{content}</div>;
-    if (selecting && media) {
+    if (selecting && (tide || media)) {
       card = <button type="button" className={cardClass} aria-label={`选择 ${item.title}`} aria-pressed={checked}
         disabled={savingFavorites} onClick={() => toggleSelected(item.id)}>{content}
         <span className="cc-personal-checkbox" aria-hidden="true">{checked && <Check size={13} />}</span>
@@ -815,7 +839,7 @@ export default function PersonalHome({
       {card}
       {openingApp === item.id && <small role="status" className="cc-personal-app-status">正在打开…</small>}
       {launchFailure === item.id && <div role="alert" className="cc-personal-app-status">暂时无法打开。<button type="button" onClick={() => openApp(item)}>重试</button></div>}
-      {tide && <TideMove item={item} state={archive} selected={selected} onMoved={moved}/>}
+      {tide && showActions && <TideMove item={item} state={archive} onMoved={moved}/>}
       {searching && <div className="cc-personal-result-details">
         {!isNaN(date) && <time dateTime={item.updatedAt}>{resultDate.format(date)}</time>}
       </div>}
@@ -942,7 +966,8 @@ export default function PersonalHome({
                 {annotationAnchor('助手入口')}
               </div>}
             </section>
-            {tide && <TideFolders state={archive} items={displayed.filter(includeItem)} selected={selected} onMoved={moved}/>}
+            {tide && <TideFolders state={archive} items={[...displayed.filter(includeItem), ...(apps.shared || []).filter(isFavorite)]} selected={selected}
+              candidates={editing || loading ? [] : results.filter(item => !item.shared).map(withCollection)} onMoved={moved}/>}
             {visibleSections.length > 0 && <div className="cc-personal-discovery">
               <div className="cc-personal-categories" role="group" aria-label={searching ? '搜索范围' : '内容分类'}>
                 {categories.map(({ id, label, Icon }) => <button type="button" key={id}
@@ -959,10 +984,10 @@ export default function PersonalHome({
                 {query && <button type="button" className="cc-personal-icon-btn" aria-label="清除搜索"
                   onClick={() => { changeQuery(''); searchRef.current?.focus(); }}><X size={15} aria-hidden="true" /></button>}
               </div>
-              {!readOnly && !editing && !selecting && resultItems.some(item => item.section === 'image' || item.section === 'file')
+              {!editing && !selecting && (tide ? resultItems.length > 0 : !readOnly && resultItems.some(item => item.section === 'image' || item.section === 'file'))
                 && <button type="button" className="cc-personal-icon-btn cc-personal-select-items"
-                  title="多选" aria-label="多选图片和文件" disabled={savingFavorites} onClick={() => setSelected([])}>
-                  <ListChecks size={17} aria-hidden="true" />
+                  title="多选" aria-label={tide ? '多选' : '多选图片和文件'} disabled={savingFavorites} onClick={() => setSelected([])}>
+                  <ListChecks size={17} aria-hidden="true" />{tide && '多选'}
                 </button>}
               {annotationAnchor('分类与搜索')}
             </div>}
@@ -978,10 +1003,22 @@ export default function PersonalHome({
                 <span role="status">已选 {selected.length} 项</span>
                 <div className="cc-personal-controls">
                   <button ref={batchCancelRef} type="button" className="oc-btn oc-btn-default" disabled={savingFavorites} onClick={endSelection}>退出多选</button>
-                  <button type="button" className="oc-btn oc-btn-primary" disabled={savingFavorites || !selected.length}
+                  {tide && archive.folders.length > 0 && <select className="tide-batch-move" aria-label="移动所选项目" value=""
+                    disabled={savingFavorites || !selected.length || selection.length !== selected.length}
+                    onChange={e => { if (archive.move(selected, Number(e.target.value))) endSelection(); }}>
+                    <option disabled value="">移动到…</option>
+                    <option value={-1}>未归档</option>
+                    {archive.folders.map((f,i) => <option key={i} value={i}>{f.name}</option>)}
+                  </select>}
+                  {tide && <button type="button" className="oc-btn oc-btn-primary"
+                    disabled={savingFavorites || !selection.length || selection.length !== selected.length}
+                    onClick={() => { if (archive.group(selection)) { resetResults(); categoryButtonRef.current?.focus({preventScroll:true}); } }}>
+                    归为文件夹
+                  </button>}
+                  {!readOnly && mediaOnly && <button type="button" className={tide ? 'oc-btn oc-btn-default' : 'oc-btn oc-btn-primary'} disabled={savingFavorites || !selected.length}
                     onClick={() => saveFavorites(selected, category.id === 'favorites')}>
                     {savingFavorites ? '正在更新…' : category.id === 'favorites' ? '取消收藏' : '收藏所选'}
-                  </button>
+                  </button>}
                 </div>
               </div>}</BatchBar>
               {missingFavorites && <div className="cc-personal-results-note" role="status">
@@ -989,7 +1026,8 @@ export default function PersonalHome({
                 <button type="button" className="oc-btn oc-btn-default" onClick={onRetrySettings}>重试</button>
               </div>}
               {!loading && incomplete && <div className="cc-personal-results-note" role="status">
-                <span>{resultItems.length ? '部分内容未能刷新，结果可能不完整。' : '暂时无法读取内容。'}</span>
+                <span>{tide ? vaultIssue(readApps && apps.incomplete, apps.failed, readFiles && files.incomplete)
+                  : resultItems.length ? '部分内容未能刷新，结果可能不完整。' : '暂时无法读取内容。'}</span>
                 <button type="button" className="oc-btn oc-btn-default" onClick={retry}>重试</button>
               </div>}
               {resultItems.length > 0 && <ul data-mixed={mixedGrid || undefined} className={`cc-personal-items is-${gridLayout ? 'grid' : 'list'}${searching ? ' is-search-results' : ''}`}>
@@ -1002,7 +1040,7 @@ export default function PersonalHome({
               </div>}
               {!resultItems.length && loading && <LoadingState compact kind="tasks"
                 label={loadingFavorites ? '正在读取收藏' : searching ? '正在查找成果' : '正在读取内容'} />}
-              {hasMoreFiles && !loading && !incomplete && resultItems.length < maxVisible &&
+              {canLoadMore && resultItems.length < maxVisible &&
                 <button type="button" className="oc-btn oc-btn-default" onClick={more}>加载更多</button>}
               {(nextVisible > maxVisible || hasMoreFiles) && <div ref={moreResultsRef} className="cc-personal-result-sentinel" aria-hidden="true" />}
               {!resultItems.length && annotationAnchor(`${category.label}的内容区`)}

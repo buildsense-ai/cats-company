@@ -62,6 +62,20 @@ class PosterTest(unittest.TestCase):
         with self.db:
             return server.dispatch(self.db,(uid,'test',''),body or {},op,SimpleNamespace(verify=lambda r:None))
 
+    def test_vault_covers_are_private_bounded_and_do_not_load_the_registry(self):
+        for seq,uid in [(21,'1598'),(22,'1598'),(23,'85')]:
+            self.db.execute("INSERT INTO submissions(seq,id,state,owner) VALUES(?,'app:one','returned',?)",(seq,uid))
+            self.db.execute('INSERT INTO submission_covers VALUES(?,?,?)',(seq,b'full',bytes([seq])))
+        body=dict(ids=['app:one','app:missing'])
+        self.db.execute("UPDATE submissions SET category='生活' WHERE seq=22")
+        self.assertEqual(self.call('vault-covers',body)['categories'],{'app:one':'生活'})
+        self.assertEqual(self.call('vault-covers',body,'85')['categories'],{})
+        self.assertEqual(self.call('vault-covers',body)['covers'],{'app:one':server.covers.encode(bytes([22]))})
+        self.assertEqual(self.call('vault-covers',body,'85')['covers'],{'app:one':server.covers.encode(bytes([23]))})
+        self.assertEqual(self.call('vault-covers',dict(body,owner='1598'),'94')['covers'],{})
+        with self.assertRaises(Problem): self.call('vault-covers',body,'')
+        with self.assertRaises(Problem): self.call('vault-covers',dict(ids=['app:one']*37))
+
     def test_roundtrip_and_private_layers(self):
         state=self.call('draft',self.issue)
         self.assertIsNone(self.call('gallery',uid='')['issue'])
