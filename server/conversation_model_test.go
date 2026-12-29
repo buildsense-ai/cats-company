@@ -711,3 +711,57 @@ func TestConversationModelOldRuntimeFallsBackToBotAndRejectsSwitch(t *testing.T)
 		t.Fatalf("inherit did not clear binding: %#v", db.bindings)
 	}
 }
+
+func TestConversationModelResponseKeepsBotCatalogForMixedPlans(t *testing.T) {
+	quota := &creditAwareQuotaStore{
+		summary: &types.CommercialSummary{TotalsByModel: map[string]float64{
+			"MiniMax-M3":  500,
+			"gpt-6.1-sol": 1000,
+		}},
+		enabled:   true,
+		tier:      store.ModelCreditTaskPlanTierMin,
+		allowance: 4_000 * store.ModelCreditUnitsPerCredit,
+	}
+	_, _, conversation := newCreditConversationHarness(t, []string{"deepseek-flash", "gpt-6.2-sol"}, quota)
+	rec := httptest.NewRecorder()
+	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodGet, "p2p_7_43", "", 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mixed GET status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := decodeConversationResponse(t, rec)
+	botModelsRaw, ok := body["bot_models"].([]interface{})
+	if !ok || len(botModelsRaw) == 0 {
+		t.Fatalf("bot_models missing: %#v", body)
+	}
+	byID := map[string]map[string]interface{}{}
+	for _, raw := range botModelsRaw {
+		item, ok := raw.(map[string]interface{})
+		if !ok {
+			t.Fatalf("invalid bot_models item: %#v", raw)
+		}
+		byID[item["id"].(string)] = item
+	}
+	for _, legacyID := range []string{"minimax-m3", "gpt-6.1-sol"} {
+		item, ok := byID[legacyID]
+		if !ok {
+			t.Fatalf("legacy model %s missing from bot_models: %#v", legacyID, byID)
+		}
+		if item["billing_mode"] != "legacy" || item["available"] != true {
+			t.Fatalf("legacy model %s item=%#v", legacyID, item)
+		}
+	}
+	conversationModels, ok := body["models"].([]interface{})
+	if !ok || len(conversationModels) != 2 {
+		t.Fatalf("conversation models=%#v", body["models"])
+	}
+	for _, raw := range conversationModels {
+		item := raw.(map[string]interface{})
+		if item["billing_mode"] != "credits" {
+			t.Fatalf("conversation model %s not credits: %#v", item["id"], item)
+		}
+	}
+	botDesired, ok := body["bot_desired"].(map[string]interface{})
+	if !ok || botDesired["model_id"] != deepSeekPublicModelID {
+		t.Fatalf("bot_desired=%#v", body["bot_desired"])
+	}
+}

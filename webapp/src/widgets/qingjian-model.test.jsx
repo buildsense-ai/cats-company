@@ -108,7 +108,7 @@ test('switching assistants closes the previous menu and cannot write to a shared
   expect(api.updateBotModelConfig).not.toHaveBeenCalled();
 });
 
-test('switches only the current conversation and replaces bot-wide options', async () => {
+test('switches only the current conversation and keeps bot-level options in a separate section', async () => {
   const updated = {
     ...conversationConfig,
     source: 'conversation',
@@ -126,8 +126,9 @@ test('switches only the current conversation and replaces bot-wide options', asy
   const menuText = document.querySelector(menu).textContent;
   expect(menuText).toContain('仅作用于当前会话');
   expect(menuText).toContain('跟随机器人默认模型');
-  expect(menuText).not.toContain('设备本地配置');
-  expect(menuText).not.toContain('自定义模型');
+  expect(menuText).toContain('员工默认 · 旧套餐与其他');
+  expect(menuText).toContain('设备本地配置');
+  expect(menuText).toContain('自定义模型');
 
   const gpt = [...document.querySelectorAll('.q-model-panel .v3-model-menu-item')]
     .find((item) => item.textContent.includes('GPT-6.2 Sol'));
@@ -192,4 +193,82 @@ test('an old XiaoBa runtime falls back to the bot default menu with an upgrade h
     reasoning_effort: '',
   });
   expect(api.updateConversationModelConfig).not.toHaveBeenCalled();
+});
+
+const mixedConversationConfig = {
+  ...conversationConfig,
+  configured: true,
+  bot_desired: { kind: 'catalog', model_id: 'deepseek-flash', reasoning_effort: 'max', revision: 99 },
+  bot_models: [
+    {
+      id: 'minimax-m3', label: 'MiniMax M3', billing_mode: 'legacy', available: true,
+      quota: { quota_configured: true, remaining_percent: 75, status: 'normal' },
+      reasoning_efforts: ['medium', 'high'], default_reasoning_effort: 'high',
+    },
+    {
+      id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', billing_mode: 'legacy', available: true,
+      quota: { quota_configured: true, remaining_percent: 75, status: 'normal' },
+      reasoning_efforts: ['medium', 'high'], default_reasoning_effort: 'medium',
+    },
+    {
+      id: 'deepseek-flash', label: 'DeepSeek Flash', billing_mode: 'legacy', available: true,
+      quota: { quota_configured: true, remaining_percent: 75, status: 'normal' },
+      reasoning_efforts: ['medium', 'high'], default_reasoning_effort: 'high',
+    },
+    {
+      id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', billing_mode: 'legacy', available: true,
+      quota: { quota_configured: true, remaining_percent: 75, status: 'normal' },
+      reasoning_efforts: ['medium', 'high'], default_reasoning_effort: 'medium',
+    },
+  ],
+};
+
+test('mixed legacy and credit account keeps legacy models visible and sets them as bot default', async () => {
+  api.getConversationModelConfig.mockResolvedValue(mixedConversationConfig);
+  await renderConversation();
+  await click(trigger);
+  const menuText = document.querySelector(menu).textContent;
+  expect(menuText).toContain('员工默认 · 旧套餐与其他');
+  expect(menuText).toContain('MiniMax M3');
+  expect(menuText).toContain('剩余 75%');
+  expect(menuText).toContain('GPT-6.1 Sol');
+  expect(menuText).toContain('设备本地配置');
+  expect(menuText).toContain('自定义模型');
+
+  const legacy = [...document.querySelectorAll('.q-model-panel .v3-model-menu-item')]
+    .find((item) => item.textContent.includes('MiniMax M3'));
+  expect(legacy).toBeTruthy();
+  await act(async () => legacy.click());
+  expect(api.updateBotModelConfig).toHaveBeenCalledWith(43, {
+    kind: 'catalog',
+    model_id: 'minimax-m3',
+    reasoning_effort: 'high',
+  });
+  expect(api.getConversationModelConfig).toHaveBeenCalledTimes(3);
+  expect(api.updateConversationModelConfig).not.toHaveBeenCalled();
+});
+
+test('choosing a legacy model while a conversation override is active returns the conversation to inherit', async () => {
+  const overridden = {
+    ...mixedConversationConfig,
+    source: 'conversation',
+    conversation_override: true,
+    conversation_revision: 1,
+    desired: { kind: 'catalog', model_id: 'gpt-6.2-sol', reasoning_effort: 'medium', revision: 1 },
+    applied: { kind: 'catalog', model_id: 'gpt-6.2-sol', reasoning_effort: 'medium', revision: 1 },
+  };
+  api.getConversationModelConfig.mockResolvedValue(overridden);
+  api.updateConversationModelConfig.mockResolvedValue(mixedConversationConfig);
+  await renderConversation();
+  await click(trigger);
+  const legacy = [...document.querySelectorAll('.q-model-panel .v3-model-menu-item')]
+    .find((item) => item.textContent.includes('MiniMax M3'));
+  expect(legacy).toBeTruthy();
+  await act(async () => legacy.click());
+  expect(api.updateBotModelConfig).toHaveBeenCalledWith(43, {
+    kind: 'catalog',
+    model_id: 'minimax-m3',
+    reasoning_effort: 'high',
+  });
+  expect(api.updateConversationModelConfig).toHaveBeenCalledWith(43, 'p2p_7_43', { kind: 'inherit' });
 });
