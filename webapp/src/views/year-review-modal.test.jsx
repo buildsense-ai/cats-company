@@ -11,7 +11,11 @@ vi.mock('../api', () => ({
 import { api } from '../api';
 import YearReviewModal from './year-review-modal';
 import YearReviewInvitation from '../widgets/year-review-invitation';
-import { buildShareSummaryText, drawYearReviewPosterOnCanvas } from '../utils/year-review';
+import {
+  buildShareSummaryText,
+  drawYearReviewPosterOnCanvas,
+  resolveYearReviewPosterPalette,
+} from '../utils/year-review';
 import { shouldDeferWorkspaceOnboarding } from './tinode-web';
 
 const fullFixture = {
@@ -770,5 +774,46 @@ describe('YearReviewModal', () => {
     expect(dialog.getAttribute('data-active-act')).toBe('archive');
     expect(document.activeElement).toBe(copyBtn);
     expectActiveInsideDialog();
+  });
+
+  it('adapts poster palette and typography across light, dark, liquid, liquid-green, and tide themes', () => {
+    const rootEl = document.createElement('html');
+
+    rootEl.setAttribute('data-theme', 'light');
+    const lightPalette = resolveYearReviewPosterPalette(rootEl);
+    expect(lightPalette.isDark).toBe(false);
+    expect(lightPalette.useSerifDisplay).toBe(false);
+    expect(lightPalette.accent.toLowerCase()).toBe('#29bc95');
+
+    rootEl.setAttribute('data-theme', 'dark');
+    const darkPalette = resolveYearReviewPosterPalette(rootEl);
+    expect(darkPalette.isDark).toBe(true);
+    expect(darkPalette.useSerifDisplay).toBe(false);
+    expect(darkPalette.surface).not.toBe(lightPalette.surface);
+
+    rootEl.setAttribute('data-theme', 'liquid');
+    rootEl.removeAttribute('data-liquid-variant');
+    const liquidPalette = resolveYearReviewPosterPalette(rootEl);
+    expect(liquidPalette.isDark).toBe(false);
+    expect(liquidPalette.accent.toLowerCase()).toBe('#5662d9');
+    expect(liquidPalette.secondaryAccent.toLowerCase()).toBe('#7548cf');
+
+    rootEl.setAttribute('data-theme', 'liquid');
+    rootEl.setAttribute('data-liquid-variant', 'green');
+    const liquidGreenPalette = resolveYearReviewPosterPalette(rootEl);
+    expect(liquidGreenPalette.isDark).toBe(true);
+    expect(liquidGreenPalette.accent.toLowerCase()).toBe('#29bc95');
+
+    rootEl.removeAttribute('data-liquid-variant');
+    rootEl.setAttribute('data-theme', 'tide');
+    rootEl.setAttribute('data-tide', 'sun');
+    const tideDayPalette = resolveYearReviewPosterPalette(rootEl);
+    expect(tideDayPalette.isDark).toBe(false);
+    expect(tideDayPalette.useSerifDisplay).toBe(true);
+
+    rootEl.setAttribute('data-tide', 'night');
+    const tideNightPalette = resolveYearReviewPosterPalette(rootEl);
+    expect(tideNightPalette.isDark).toBe(true);
+    expect(tideNightPalette.useSerifDisplay).toBe(true);
   });
 });

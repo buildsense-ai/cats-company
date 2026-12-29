@@ -154,7 +154,7 @@ function SymbiosisAstrolabe({ review }) {
             cy="120"
             r="84"
             pathLength="100"
-            className="cc-yr-orbit-arc is-malachite"
+            className="cc-yr-orbit-arc is-primary"
             transform="rotate(-90 120 120)"
             style={{ '--arc-fill': activePct }}
           />
@@ -163,12 +163,12 @@ function SymbiosisAstrolabe({ review }) {
             cy="120"
             r="64"
             pathLength="100"
-            className="cc-yr-orbit-arc is-cinnabar"
+            className="cc-yr-orbit-arc is-secondary"
             transform="rotate(-54 120 120)"
             style={{ '--arc-fill': streakPct }}
           />
 
-          <circle cx={satX} cy={satY} r="4.2" className="cc-yr-orbit-node is-malachite" />
+          <circle cx={satX} cy={satY} r="4.2" className="cc-yr-orbit-node" />
           <circle cx={satX} cy={satY} r="8.5" className="cc-yr-orbit-halo" />
         </svg>
 
@@ -336,15 +336,30 @@ function PosterPreviewCanvas({ review, active }) {
   const canvasRef = useRef(null);
   const frameRef = useRef(null);
   const [hasActivated, setHasActivated] = useState(Boolean(active));
+  const [themeRevision, setThemeRevision] = useState(0);
 
   useEffect(() => {
     if (active) setHasActivated(true);
   }, [active]);
 
   useEffect(() => {
+    if (!hasActivated || typeof MutationObserver === 'undefined' || typeof document === 'undefined') {
+      return undefined;
+    }
+    const observer = new MutationObserver(() => {
+      setThemeRevision((n) => n + 1);
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-liquid-variant', 'data-tide'],
+    });
+    return () => observer.disconnect();
+  }, [hasActivated]);
+
+  useEffect(() => {
     if (!hasActivated || !canvasRef.current || !review) return;
     drawYearReviewPosterOnCanvas(canvasRef.current, review, { scale: 2 });
-  }, [hasActivated, review]);
+  }, [hasActivated, review, themeRevision]);
 
   const handlePointerMove = useCallback((event) => {
     if (!frameRef.current || !prefersMotion()) return;
@@ -609,9 +624,9 @@ export default function YearReviewModal({
               <p className="cc-yr-subtitle">
                 {review
                   ? (review.joinedAt
-                    ? `自 ${review.joinedAt} 起的工作台协作年鉴 · ${review.displayName}`
-                    : `CatsCo 年度协作年鉴 · ${review.displayName}`)
-                  : '正在装帧本年度工作台协作记录'}
+                    ? `自 ${review.joinedAt} 起的工作台协作档案 · ${review.displayName}`
+                    : `CatsCo 年度协作档案 · ${review.displayName}`)
+                  : '正在整理本年度工作台协作记录'}
               </p>
             </div>
 
@@ -694,7 +709,7 @@ export default function YearReviewModal({
           {loading && (
             <div className="cc-yr-state-box" role="status" aria-live="polite">
               <span className="cc-yr-loading-dial" aria-hidden="true" />
-              <span>正在装帧 {year} 年度的协作与交付年鉴…</span>
+              <span>正在汇总 {year} 年度的协作与交付记录…</span>
             </div>
           )}
 
@@ -736,9 +751,12 @@ export default function YearReviewModal({
                           <div className="cc-yr-cover-narrative">
                             <div className="cc-yr-title-seal-row" data-yr-reveal="1">
                               <h3 className="cc-yr-archetype-title">{review.archetype.title}</h3>
-                              <span className="cc-yr-cinnabar-seal" aria-hidden="true">
-                                <span>{sealChars[0]}</span>
-                                <span>{sealChars[1]}</span>
+                              <span className="cc-yr-archetype-crest" aria-hidden="true">
+                                <svg viewBox="0 0 14 14" className="cc-yr-crest-icon">
+                                  <circle cx="7" cy="7" r="5.5" />
+                                  <circle cx="7" cy="7" r="2" className="is-fill" />
+                                </svg>
+                                <span>{sealChars[0]} · {sealChars[1]}</span>
                               </span>
                             </div>
 
@@ -868,7 +886,7 @@ export default function YearReviewModal({
                       >
                         <div className="cc-yr-section-head" data-yr-reveal="1">
                           <h3 id="cc-yr-rhythm-heading" className="cc-yr-section-title">
-                            十二月协作节律年谱
+                            全年十二月协作节律
                           </h3>
                           {review.busiestMonth > 0 && (
                             <span className="cc-yr-section-meta">
@@ -1327,20 +1345,20 @@ export default function YearReviewModal({
 
                           <div className="cc-yr-colophon-copy" data-yr-reveal="2">
                             <h3 id="cc-yr-colophon-heading" className="cc-yr-section-title">
-                              典藏分享印张与版记
+                              分享长图预览与摘要
                             </h3>
                             <p className="cc-yr-colophon-desc">
-                              左侧印张已按 2× 高清出版级版式即时排版，默认剥离全部私密项目名、任务标题与知识条目名称，可直接对外分享。
+                              左侧分享长图已随当前界面主题生成 2× 高清版式，默认剥离全部私密项目名、任务标题与知识条目名称，可直接对外分享。
                             </p>
 
                             <ul className="cc-yr-ledger-list cc-yr-colophon-meta">
                               <li className="cc-yr-ledger-row">
-                                <span className="cc-yr-ledger-key">年鉴卷次</span>
+                                <span className="cc-yr-ledger-key">统计年度</span>
                                 <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                <span className="cc-yr-ledger-val">EDITION {review.year}</span>
+                                <span className="cc-yr-ledger-val">{review.year}</span>
                               </li>
                               <li className="cc-yr-ledger-row">
-                                <span className="cc-yr-ledger-key">年度协作人格</span>
+                                <span className="cc-yr-ledger-key">年度协作角色</span>
                                 <span className="cc-yr-ledger-leader" aria-hidden="true" />
                                 <span className="cc-yr-ledger-val">{review.archetype.title}</span>
                               </li>
@@ -1352,7 +1370,7 @@ export default function YearReviewModal({
                                 </span>
                               </li>
                               <li className="cc-yr-ledger-row">
-                                <span className="cc-yr-ledger-key">分享隐私封缄</span>
+                                <span className="cc-yr-ledger-key">分享隐私保护</span>
                                 <span className="cc-yr-ledger-leader" aria-hidden="true" />
                                 <span className="cc-yr-ledger-val">
                                   {redactedCount > 0 ? `已隔离 ${redactedCount} 项私密标题` : '零私密标题外露'}
@@ -1361,12 +1379,11 @@ export default function YearReviewModal({
                             </ul>
 
                             <div className="cc-yr-colophon-stamp-note">
-                              <span className="cc-yr-cinnabar-seal is-small" aria-hidden="true">
-                                <span>{sealChars[0]}</span>
-                                <span>{sealChars[1]}</span>
+                              <span className="cc-yr-archetype-crest" aria-hidden="true">
+                                <span>{sealChars[0]} · {sealChars[1]}</span>
                               </span>
                               <span>
-                                点击下方「保存分享长图」即可导出 1440×2000 PNG 典藏印张，或复制纯文本分享摘要。
+                                点击下方「保存分享长图」即可导出 1440×2000 PNG 高清图片，或复制纯文本分享摘要。
                               </span>
                             </div>
                           </div>
@@ -1453,7 +1470,7 @@ export default function YearReviewModal({
                     onClick={handleExportPoster}
                   >
                     <Download size={15} strokeWidth={1.75} aria-hidden="true" />
-                    <span>{exporting ? '正在印制长图…' : '保存分享长图'}</span>
+                    <span>{exporting ? '正在生成长图…' : '保存分享长图'}</span>
                   </button>
                 </>
               )}

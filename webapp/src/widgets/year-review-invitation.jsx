@@ -37,9 +37,9 @@ export default function YearReviewInvitation({
           </svg>
         </span>
         <div className="cc-yr-empty-banner-copy">
-          <strong className="cc-yr-empty-banner-title">{year} 年度协作年鉴已装帧就绪</strong>
+          <strong className="cc-yr-empty-banner-title">{year} 年度工作总结已就绪</strong>
           <span className="cc-yr-empty-banner-desc">
-            翻阅这一年你与 AI 员工的协作节律、跨端执行与馆藏交付。
+            查看这一年你与 AI 员工的协作节律、跨端执行与交付记录。
           </span>
         </div>
       </div>
@@ -50,7 +50,7 @@ export default function YearReviewInvitation({
           data-action="open-year-review"
           onClick={onOpen}
         >
-          <span>展卷翻阅</span>
+          <span>查看总结</span>
           <ArrowUpRight size={14} strokeWidth={1.8} aria-hidden="true" />
         </button>
         <button

@@ -252,8 +252,147 @@ export function buildShareSummaryText(review) {
   return lines.join('\n');
 }
 
-export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2 } = {}) {
+export function resolveYearReviewPosterPalette(rootEl) {
+  const el = rootEl || (typeof document !== 'undefined' ? document.documentElement : null);
+  const theme = el?.getAttribute?.('data-theme') || 'light';
+  const liquidVariant = el?.getAttribute?.('data-liquid-variant') || '';
+  const tideMode = el?.getAttribute?.('data-tide') || '';
+
+  if (theme === 'dark') {
+    return {
+      themeId: 'dark',
+      isDark: true,
+      useSerifDisplay: false,
+      surface: '#232325',
+      surfaceGlow: 'rgba(41, 188, 149, 0.12)',
+      surfaceInset: '#2A2A2D',
+      ink: '#ECECEC',
+      inkSecondary: '#B8B8BC',
+      inkMuted: '#9A9AA0',
+      border: '#3A3A3E',
+      borderSubtle: '#2F2F33',
+      accent: '#29bc95',
+      accentText: '#7BE0C1',
+      accentSoft: 'rgba(41, 188, 149, 0.15)',
+      secondaryAccent: '#52A896',
+      barMuted: '#323236',
+      barActive: '#218C70',
+    };
+  }
+
+  if (theme === 'liquid' && liquidVariant === 'green') {
+    return {
+      themeId: 'liquid-green',
+      isDark: true,
+      useSerifDisplay: false,
+      surface: '#1A1C1D',
+      surfaceGlow: 'rgba(41, 188, 149, 0.15)',
+      surfaceInset: '#222626',
+      ink: '#F2F5F3',
+      inkSecondary: '#C7D1CD',
+      inkMuted: '#A0B2AA',
+      border: 'rgba(198, 240, 228, 0.22)',
+      borderSubtle: 'rgba(184, 229, 216, 0.12)',
+      accent: '#29bc95',
+      accentText: '#7BE0C1',
+      accentSoft: 'rgba(41, 188, 149, 0.15)',
+      secondaryAccent: '#5ECFB1',
+      barMuted: '#27302E',
+      barActive: '#208A6E',
+    };
+  }
+
+  if (theme === 'liquid') {
+    return {
+      themeId: 'liquid',
+      isDark: false,
+      useSerifDisplay: false,
+      surface: '#F7F9FE',
+      surfaceGlow: 'rgba(86, 98, 217, 0.11)',
+      surfaceInset: '#FFFFFF',
+      ink: '#111827',
+      inkSecondary: '#36425B',
+      inkMuted: '#4F5D75',
+      border: 'rgba(86, 98, 217, 0.22)',
+      borderSubtle: 'rgba(73, 86, 168, 0.12)',
+      accent: '#5662d9',
+      accentText: '#4652C5',
+      accentSoft: 'rgba(86, 98, 217, 0.12)',
+      secondaryAccent: '#7548cf',
+      barMuted: '#E2E7FA',
+      barActive: '#8D96EA',
+    };
+  }
+
+  if (theme === 'tide') {
+    if (tideMode === 'night') {
+      return {
+        themeId: 'tide-night',
+        isDark: true,
+        useSerifDisplay: true,
+        surface: '#15273B',
+        surfaceGlow: 'rgba(171, 217, 229, 0.13)',
+        surfaceInset: '#1B3045',
+        ink: '#F6F4EA',
+        inkSecondary: '#D8E2EC',
+        inkMuted: '#B0C1CF',
+        border: '#38526B',
+        borderSubtle: '#2B4257',
+        accent: '#abd9e5',
+        accentText: '#ABD9E5',
+        accentSoft: 'rgba(171, 217, 229, 0.15)',
+        secondaryAccent: '#76AFC2',
+        barMuted: '#253D52',
+        barActive: '#5B8FA3',
+      };
+    }
+    const isCoolWeather = tideMode === 'rain' || tideMode === 'shower' || tideMode === 'snow';
+    const tideAccent = tideMode === 'dusk' ? '#914f37' : (isCoolWeather ? '#365f76' : '#795732');
+    return {
+      themeId: 'tide',
+      isDark: false,
+      useSerifDisplay: true,
+      surface: '#FAF8F2',
+      surfaceGlow: isCoolWeather ? 'rgba(169, 197, 211, 0.26)' : 'rgba(246, 234, 213, 0.55)',
+      surfaceInset: '#FFFDF8',
+      ink: '#39352E',
+      inkSecondary: '#534E45',
+      inkMuted: '#70685C',
+      border: '#D9D1C2',
+      borderSubtle: '#E6E0D4',
+      accent: tideAccent,
+      accentText: tideAccent,
+      accentSoft: isCoolWeather ? 'rgba(54, 95, 118, 0.12)' : 'rgba(121, 87, 50, 0.12)',
+      secondaryAccent: isCoolWeather ? '#648CA3' : '#A67C52',
+      barMuted: '#E6E0D3',
+      barActive: isCoolWeather ? '#7B9EB2' : '#B59878',
+    };
+  }
+
+  return {
+    themeId: 'light',
+    isDark: false,
+    useSerifDisplay: false,
+    surface: '#FFFFFF',
+    surfaceGlow: 'rgba(41, 188, 149, 0.10)',
+    surfaceInset: '#F7F7F8',
+    ink: '#1F1F1F',
+    inkSecondary: '#454549',
+    inkMuted: '#747479',
+    border: '#DEDEE2',
+    borderSubtle: '#ECECEF',
+    accent: '#29bc95',
+    accentText: '#147C65',
+    accentSoft: 'rgba(41, 188, 149, 0.13)',
+    secondaryAccent: '#147C65',
+    barMuted: '#ECECEF',
+    barActive: '#7FD8BF',
+  };
+}
+
+export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl } = {}) {
   const r = review?.chapters instanceof Set ? review : normalizeYearReview(review);
+  const p = resolveYearReviewPosterPalette(rootEl);
   const width = 720;
   const height = 1000;
   canvas.width = width * scale;
@@ -265,68 +404,67 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2 } = {})
   ctx.scale(scale, scale);
 
   const fontSerif = 'Georgia, "Songti SC", "STSong", "Noto Serif SC", SimSun, serif';
-  const fontSans = '"Inter", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
-  const fontMono = '"JetBrains Mono", "SFMono-Regular", Menlo, monospace';
+  const fontSans = '"Inter Variable", "Noto Sans SC Variable", "Inter", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
+  const fontMono = '"JetBrains Mono Variable", "JetBrains Mono", "SFMono-Regular", Menlo, monospace';
+  const fontDisplay = p.useSerifDisplay ? fontSerif : fontSans;
 
-  // 1. Warm museum cotton rag stock with subtle vignette illumination
-  const bgGrad = ctx.createRadialGradient(140, 110, 40, width * 0.5, height * 0.48, 760);
-  bgGrad.addColorStop(0, '#FCF9F2');
-  bgGrad.addColorStop(0.58, '#F6F0E4');
-  bgGrad.addColorStop(1, '#EBE2D0');
-  ctx.fillStyle = bgGrad;
+  // 1. Theme-matched surface & soft ambient illumination
+  ctx.fillStyle = p.surface;
   ctx.fillRect(0, 0, width, height);
 
-  // Fine archival double frame & printers' corner registration marks
-  ctx.strokeStyle = '#CFC3AC';
+  const glowGrad = ctx.createRadialGradient(width - 130, 110, 20, width - 130, 110, 440);
+  glowGrad.addColorStop(0, p.surfaceGlow);
+  glowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = glowGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.strokeStyle = p.border;
   ctx.lineWidth = 1;
-  ctx.strokeRect(28, 28, width - 56, height - 56);
-  ctx.strokeStyle = '#E1D8C7';
-  ctx.strokeRect(34, 34, width - 68, height - 68);
-  drawCornerMarks(ctx, 22, 22, width - 44, height - 44, 8, '#9B7438');
+  roundRect(ctx, 26, 26, width - 52, height - 52, 18);
+  ctx.stroke();
 
-  // 2. Top Studio Monograph Colophon
-  ctx.fillStyle = '#12614C';
-  ctx.fillRect(58, 60, 26, 2.5);
-  ctx.fillStyle = '#17211C';
-  ctx.font = `600 15px ${fontSerif}`;
-  ctx.fillText(`CATSCO STUDIO MONOGRAPH · ${r.year} 年度典藏工作年鉴`, 58, 86);
+  // 2. Top CatsCo Annual Header
+  ctx.fillStyle = p.accent;
+  roundRect(ctx, 58, 60, 24, 3, 1.5);
+  ctx.fill();
 
-  ctx.fillStyle = '#55615B';
+  ctx.fillStyle = p.ink;
+  ctx.font = `600 14.5px ${fontDisplay}`;
+  ctx.fillText(`CatsCo · ${r.year} 年度工作总结`, 58, 86);
+
+  ctx.fillStyle = p.inkMuted;
   ctx.font = `400 12.5px ${fontSans}`;
   const partnerName = r.topPartner?.displayName || 'AI 员工';
-  ctx.fillText(`${r.displayName} × ${partnerName} · 脱敏典藏分享印张`, 58, 108);
+  ctx.fillText(`${r.displayName} × ${partnerName} · 脱敏分享视图`, 58, 108);
 
-  // Decorative miniature orbital astrolabe medallion top-right
-  drawPosterAstrolabe(ctx, width - 118, 134, r);
+  // Theme-matched geometric orbital medallion top-right
+  drawPosterAstrolabe(ctx, width - 114, 132, r, p);
 
-  // 3. Archetype Serif Display Title + Carved Cinnabar Studio Seal
-  ctx.fillStyle = '#17211C';
-  ctx.font = `700 42px ${fontSerif}`;
-  ctx.fillText(r.archetype.title, 58, 174);
+  // 3. Archetype Display Title + Theme-Tinted Motto Pill
+  ctx.fillStyle = p.ink;
+  ctx.font = `700 40px ${fontDisplay}`;
+  ctx.fillText(r.archetype.title, 58, 172);
 
   const titleW = ctx.measureText(r.archetype.title).width;
-  drawCinnabarSeal(ctx, Math.min(width - 216, 58 + titleW + 18), 136, archetypeSealChars(r.archetype.id), fontSerif);
+  const motto = archetypeSealChars(r.archetype.id).join(' · ');
+  drawArchetypePill(ctx, Math.min(width - 224, 58 + titleW + 16), 143, motto, p, fontSans);
 
-  // Ruled dedication quote block
-  const quoteTop = 210;
-  ctx.fillStyle = 'rgba(255, 252, 244, 0.72)';
-  roundRect(ctx, 58, quoteTop, width - 116, 92, 10);
+  // Inset partner note box
+  const quoteTop = 208;
+  ctx.fillStyle = p.surfaceInset;
+  roundRect(ctx, 58, quoteTop, width - 116, 92, 12);
   ctx.fill();
-  ctx.strokeStyle = '#DDD3C0';
+  ctx.strokeStyle = p.borderSubtle;
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  ctx.fillStyle = '#B23E2A';
-  ctx.font = `700 26px ${fontSerif}`;
-  ctx.fillText('“', 72, quoteTop + 32);
+  ctx.fillStyle = p.inkSecondary;
+  ctx.font = `400 14px ${p.useSerifDisplay ? fontSerif : fontSans}`;
+  drawWrappedText(ctx, r.partnerNote || r.archetype.summary, 78, quoteTop + 31, width - 156, 23, 3);
 
-  ctx.fillStyle = '#2B3630';
-  ctx.font = `400 14.5px ${fontSerif}`;
-  drawWrappedText(ctx, r.partnerNote || r.archetype.summary, 98, quoteTop + 31, width - 176, 24, 3);
+  drawRule(ctx, 58, 326, width - 58, p.borderSubtle);
 
-  drawRule(ctx, 58, 326, width - 58, '#D7CCB8');
-
-  // 4. Four Oversized Architectural Tabular Figures
+  // 4. Four Tabular Telemetry Figures
   const deliverableTotal = r.deliverables.filesCount + r.deliverables.officeRevisions + r.deliverables.annotatedReviews;
   const stats = [
     { value: `${r.companionDays}`, unit: '天', label: '相识同行' },
@@ -341,32 +479,32 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2 } = {})
       ctx.beginPath();
       ctx.moveTo(x - 12, 344);
       ctx.lineTo(x - 12, 412);
-      ctx.strokeStyle = '#E0D6C4';
+      ctx.strokeStyle = p.borderSubtle;
       ctx.lineWidth = 1;
       ctx.stroke();
     }
-    ctx.fillStyle = idx === 1 ? '#12614C' : '#17211C';
-    ctx.font = `700 32px ${fontMono}`;
+    ctx.fillStyle = idx === 1 ? p.accentText : p.ink;
+    ctx.font = `700 31px ${fontMono}`;
     ctx.fillText(stat.value, x, 376);
     const numW = ctx.measureText(stat.value).width;
-    ctx.fillStyle = '#55615B';
+    ctx.fillStyle = p.inkMuted;
     ctx.font = `500 12.5px ${fontSans}`;
     ctx.fillText(stat.unit, x + numW + 4, 375);
-    ctx.fillStyle = '#4B5751';
+    ctx.fillStyle = p.inkSecondary;
     ctx.font = `400 12px ${fontSans}`;
     ctx.fillText(stat.label, x, 402);
   });
 
-  drawRule(ctx, 58, 432, width - 58, '#D7CCB8');
+  drawRule(ctx, 58, 432, width - 58, p.borderSubtle);
 
-  // 5. Twelve-Month Horizon Wave & Architectural Monolith Chart
-  ctx.fillStyle = '#17211C';
-  ctx.font = `600 15.5px ${fontSerif}`;
-  ctx.fillText('十二月协作节律年谱', 58, 464);
+  // 5. Twelve-Month Horizon Wave & Bar Chart
+  ctx.fillStyle = p.ink;
+  ctx.font = `600 15px ${fontDisplay}`;
+  ctx.fillText('全年十二月协作节律', 58, 464);
 
   if (r.busiestMonth > 0) {
     const peakLabel = `${r.busiestMonth} 月达全年峰值${r.peakWindow ? ` · ${r.peakWindow}` : ''}`;
-    ctx.fillStyle = '#55615B';
+    ctx.fillStyle = p.inkMuted;
     ctx.font = `400 12px ${fontSans}`;
     ctx.fillText(peakLabel, width - 58 - ctx.measureText(peakLabel).width, 463);
   }
@@ -376,13 +514,11 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2 } = {})
   const chartW = width - 116;
   const chartH = 124;
 
-  // Fine horizontal guide hairlines
   [0.25, 0.5, 0.75, 1].forEach((ratio) => {
     const gy = chartTop + Math.round(chartH * ratio);
-    drawDashedRule(ctx, chartX, gy, chartX + chartW, '#E3DAC8');
+    drawRule(ctx, chartX, gy, chartX + chartW, p.borderSubtle);
   });
 
-  // Smooth horizon curve behind monoliths
   const maxMonth = Math.max(1, ...r.monthlyActiveDays);
   const barGap = 14;
   const barWidth = (chartW - barGap * 11) / 12;
@@ -399,15 +535,17 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2 } = {})
     const midX = (pts[i].x + pts[i + 1].x) / 2;
     ctx.bezierCurveTo(midX, pts[i].y, midX, pts[i + 1].y, pts[i + 1].x, pts[i + 1].y);
   }
-  ctx.strokeStyle = 'rgba(18, 97, 76, 0.35)';
+  ctx.strokeStyle = p.accent;
+  ctx.globalAlpha = 0.55;
   ctx.lineWidth = 1.6;
   ctx.stroke();
   ctx.lineTo(pts[pts.length - 1].x, chartTop + chartH);
   ctx.lineTo(pts[0].x, chartTop + chartH);
   ctx.closePath();
   const waveGrad = ctx.createLinearGradient(0, chartTop, 0, chartTop + chartH);
-  waveGrad.addColorStop(0, 'rgba(18, 97, 76, 0.16)');
-  waveGrad.addColorStop(1, 'rgba(18, 97, 76, 0.01)');
+  waveGrad.addColorStop(0, p.accentSoft);
+  waveGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.globalAlpha = 1;
   ctx.fillStyle = waveGrad;
   ctx.fill();
   ctx.restore();
@@ -415,30 +553,30 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2 } = {})
   pts.forEach((pt, index) => {
     const isPeak = pt.days > 0 && index + 1 === r.busiestMonth;
     ctx.fillStyle = pt.days > 0
-      ? (isPeak ? '#12614C' : '#6FA896')
-      : '#E2D9C7';
-    roundRect(ctx, pt.bx, chartTop + chartH - pt.bh, barWidth, pt.bh, 3);
+      ? (isPeak ? p.accent : p.barActive)
+      : p.barMuted;
+    roundRect(ctx, pt.bx, chartTop + chartH - pt.bh, barWidth, pt.bh, 4);
     ctx.fill();
 
     if (isPeak) {
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y - 7, 3.2, 0, Math.PI * 2);
-      ctx.fillStyle = '#B23E2A';
+      ctx.arc(pt.x, pt.y - 7, 3, 0, Math.PI * 2);
+      ctx.fillStyle = p.accentText;
       ctx.fill();
     }
 
-    ctx.fillStyle = isPeak ? '#17211C' : '#5A6660';
+    ctx.fillStyle = isPeak ? p.ink : p.inkMuted;
     ctx.font = `${isPeak ? '600' : '400'} 11px ${fontMono}`;
     const label = `${index + 1}月`;
     ctx.fillText(label, pt.x - ctx.measureText(label).width / 2, chartTop + chartH + 20);
   });
 
-  drawRule(ctx, 58, 654, width - 58, '#D7CCB8');
+  drawRule(ctx, 58, 654, width - 58, p.borderSubtle);
 
-  // 6. Catalog Raisonné Dotted-Leader Index (Execution & Archive Summary)
-  ctx.fillStyle = '#17211C';
-  ctx.font = `600 15.5px ${fontSerif}`;
-  ctx.fillText(`馆藏协作目录 · 主力搭档「${partnerName}」`, 58, 688);
+  // 6. Clean Hairline Execution & Deliverables Ledger
+  ctx.fillStyle = p.ink;
+  ctx.font = `600 15px ${fontDisplay}`;
+  ctx.fillText(`协作与交付概览 · 主力搭档「${partnerName}」`, 58, 688);
 
   const catalogRows = [];
   buildExecutionBreakdown(r.execution).slice(0, 3).forEach((item) => {
@@ -467,30 +605,27 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2 } = {})
 
   catalogRows.slice(0, 5).forEach((row, index) => {
     const y = 726 + index * 34;
-    ctx.fillStyle = '#2B3630';
+    if (index > 0) {
+      drawRule(ctx, 58, y - 21, width - 58, p.borderSubtle);
+    }
+    ctx.fillStyle = p.inkSecondary;
     ctx.font = `400 13.5px ${fontSans}`;
     ctx.fillText(row.label, 58, y);
-    const leftEnd = 58 + ctx.measureText(row.label).width + 12;
 
-    ctx.fillStyle = '#17211C';
+    ctx.fillStyle = p.ink;
     ctx.font = `600 13.5px ${fontMono}`;
     const valW = ctx.measureText(row.value).width;
-    const rightStart = width - 58 - valW;
-    ctx.fillText(row.value, rightStart, y);
-
-    if (rightStart - 12 > leftEnd) {
-      drawDashedRule(ctx, leftEnd, y - 4, rightStart - 12, '#CFC4B0');
-    }
+    ctx.fillText(row.value, width - 58 - valW, y);
   });
 
-  // 7. Archival Colophon Footer
-  drawRule(ctx, 58, height - 88, width - 58, '#D7CCB8');
-  ctx.fillStyle = '#4B5751';
-  ctx.font = `500 12px ${fontSerif}`;
+  // 7. Footer
+  drawRule(ctx, 58, height - 88, width - 58, p.borderSubtle);
+  ctx.fillStyle = p.inkMuted;
+  ctx.font = `500 12px ${fontSans}`;
   ctx.fillText('CatsCo · 让同一个 AI 员工跨越你授权的每台电脑完成真实工作', 58, height - 58);
 
-  const editionCode = `EDITION ${r.year} · PRIVACY SEALED`;
-  ctx.fillStyle = '#7A6646';
+  const editionCode = `${r.year} SUMMARY · PRIVACY SAFE`;
+  ctx.fillStyle = p.accentText;
   ctx.font = `500 10.5px ${fontMono}`;
   ctx.fillText(editionCode, width - 58 - ctx.measureText(editionCode).width, height - 58);
 
@@ -512,102 +647,67 @@ export function renderYearReviewPosterBlob(review) {
   });
 }
 
-function drawCornerMarks(ctx, x, y, w, h, len, color) {
+function drawPosterAstrolabe(ctx, cx, cy, r, p) {
   ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.2;
-  const corners = [
-    [x, y + len, x, y, x + len, y],
-    [x + w - len, y, x + w, y, x + w, y + len],
-    [x, y + h - len, x, y + h, x + len, y + h],
-    [x + w - len, y + h, x + w, y + h, x + w, y + h - len],
-  ];
-  corners.forEach(([x1, y1, cx, cy, x2, y2]) => {
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(cx, cy);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-  });
-  ctx.restore();
-}
-
-function drawPosterAstrolabe(ctx, cx, cy, r) {
-  ctx.save();
-  ctx.strokeStyle = 'rgba(155, 116, 56, 0.32)';
+  ctx.strokeStyle = p.border;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(cx, cy, 44, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 42, 0, Math.PI * 2);
   ctx.stroke();
 
   ctx.beginPath();
   ctx.setLineDash([2, 3]);
-  ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 31, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
 
   const activeRatio = Math.min(1, Math.max(0.14, r.activeDays / Math.max(1, Math.min(365, r.companionDays))));
   ctx.beginPath();
-  ctx.strokeStyle = '#12614C';
+  ctx.strokeStyle = p.accent;
   ctx.lineWidth = 2.6;
-  ctx.arc(cx, cy, 44, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * activeRatio);
+  ctx.lineCap = 'round';
+  ctx.arc(cx, cy, 42, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * activeRatio);
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.strokeStyle = '#B23E2A';
+  ctx.strokeStyle = p.secondaryAccent;
   ctx.lineWidth = 2;
   const streakRatio = Math.min(0.6, Math.max(0.08, r.longestStreakDays / 60));
-  ctx.arc(cx, cy, 34, -Math.PI / 3, -Math.PI / 3 + Math.PI * 2 * streakRatio);
+  ctx.arc(cx, cy, 31, -Math.PI / 3, -Math.PI / 3 + Math.PI * 2 * streakRatio);
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.fillStyle = '#12614C';
+  ctx.fillStyle = p.accent;
   ctx.arc(cx, cy, 4, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
 
-function drawCinnabarSeal(ctx, x, y, [topTwo, bottomTwo], fontSerif) {
+function drawArchetypePill(ctx, x, y, text, p, fontSans) {
   ctx.save();
-  ctx.translate(x + 24, y + 24);
-  ctx.rotate(-0.1);
-  ctx.strokeStyle = '#B23E2A';
-  ctx.lineWidth = 1.8;
-  roundRect(ctx, -22, -22, 44, 44, 4);
-  ctx.stroke();
-  ctx.lineWidth = 0.8;
-  roundRect(ctx, -18.5, -18.5, 37, 37, 2);
-  ctx.stroke();
-  ctx.fillStyle = 'rgba(178, 62, 42, 0.08)';
+  ctx.font = `600 12px ${fontSans}`;
+  const padX = 11;
+  const pillH = 26;
+  const pillW = ctx.measureText(text).width + padX * 2;
+  ctx.fillStyle = p.accentSoft;
+  roundRect(ctx, x, y, pillW, pillH, 13);
   ctx.fill();
+  ctx.strokeStyle = p.border;
+  ctx.lineWidth = 1;
+  ctx.stroke();
 
-  ctx.fillStyle = '#B23E2A';
-  ctx.font = `700 13px ${fontSerif}`;
-  ctx.textAlign = 'center';
-  ctx.fillText(topTwo, 0, -3);
-  ctx.fillText(bottomTwo, 0, 13);
+  ctx.fillStyle = p.accentText;
+  ctx.fillText(text, x + padX, y + 17);
   ctx.restore();
 }
 
-function drawRule(ctx, x1, y, x2, color = '#D7CCB8') {
+function drawRule(ctx, x1, y, x2, color) {
   ctx.beginPath();
   ctx.moveTo(x1, y);
   ctx.lineTo(x2, y);
   ctx.strokeStyle = color;
   ctx.lineWidth = 1;
   ctx.stroke();
-}
-
-function drawDashedRule(ctx, x1, y, x2, color = '#D7CCB8') {
-  ctx.save();
-  ctx.beginPath();
-  ctx.setLineDash([2, 4]);
-  ctx.moveTo(x1, y);
-  ctx.lineTo(x2, y);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.restore();
 }
 
 function roundRect(ctx, x, y, w, h, r) {
