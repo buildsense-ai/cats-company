@@ -111,6 +111,18 @@ class PosterTest(unittest.TestCase):
             self.assertEqual(self.call('open',ref)['revision'],'d'*40)
             self.assertEqual(self.call('open',dict(seq=11)),dict(url='https://example.org/one'))
 
+    def test_exhibit_is_checked_and_shared_only_on_publish(self):
+        exhibit=dict(layout='zine',material='grain',motion='rise',accent='#ca4829',
+                     story='下班以后',closing='下次见',chapters={'11':'第一站'},features={'11':True})
+        for bad in [dict(layout='custom'),dict(style='url(x)'),dict(features={'11':1}),
+                    dict(chapters={'22':'未入选'}),dict(story='长'*241),dict(accent='red')]:
+            with self.assertRaises(Problem):
+                self.call('draft',dict(self.issue,design=dict(exhibit=bad)))
+        draft=self.call('draft',dict(self.issue,design=dict(exhibit=exhibit)))
+        self.assertIsNone(self.call('gallery',uid='')['issue'])
+        self.call('publish',dict(draft['draft'],rev=draft['rev']))
+        self.assertEqual(self.call('gallery',uid='')['issue']['design']['exhibit'],exhibit)
+
     def test_invalid_design_is_not_saved(self):
         with self.assertRaises(Problem):
             self.call('publish',self.issue,uid='artist')

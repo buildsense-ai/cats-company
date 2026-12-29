@@ -2,6 +2,7 @@ import React,{useState,useRef} from 'react';
 import {ArrowRight,Asterisk,ImagePlus} from 'lucide-react';
 import {useCanvas} from './layers';
 import {useCollection} from './collection';
+import {Mark} from './exhibition-view';
 
 export const fonts=[['宋体','"Noto Serif SC","Songti SC",STSong,SimSun,serif'],['黑体','"Microsoft Yahei","PingFang SC",sans-serif'],['楷体','KaiTi,STKaiti,"Kaiti SC",serif'],['圆体','"YouYuan","Yuanti SC","Hiragino Maru Gothic ProN",sans-serif']];
 export const papers=['#f8e3ac','#f0cebd','#cfdfc7','#ccdeec','#e5d6ec','#f7f1df'];
@@ -33,10 +34,10 @@ export function useBackgroundDrop(loadFile) {
   };
   return {over,handlers};
 }
-export function Poster({show:s,preview,tab,toTab,edit,enter,focus,layer,setLayer,control,report,crop,phone,loadFile}){
+export function Poster({show:s,preview,tab,toTab,edit,enter,focus,layer,setLayer,control,report,crop,phone,loadFile,scope}){
   const {picture}=useCollection();
   const drop=useBackgroundDrop(loadFile);
-  const {root,bind,lines}=useCanvas({s,edit,preview,tab,layer,setLayer,toTab,control,report,focus,crop,phone});
+  const {root,bind,lines}=useCanvas({s,edit,preview,tab,layer,setLayer,toTab,control,report,focus,crop,phone,scope});
   const source=s.upload||picture(s.photo)?.src;
   const drag=useRef(null);
   const b=background(s);
@@ -95,6 +96,7 @@ export function Poster({show:s,preview,tab,toTab,edit,enter,focus,layer,setLayer
       </div>
       {s.frame!==false&&s.decorate!==false&&<div className="tape"/>}
     </div>}
+    <Mark layout={s.exhibit?.layout}/>
     {lines}
     {!preview&&drop.over&&<div className="drop-background"><span><ImagePlus size={19}/>松开图片，设为展览背景</span></div>}
   </section></div>;

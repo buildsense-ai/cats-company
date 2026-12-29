@@ -1,8 +1,13 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {ArrowDown,ArrowUp,ArrowLeft,CheckCheck,ChevronDown,Eye,Image,Type,LayoutGrid,Undo2,Redo2,Save,Plus,GripVertical,ArrowLeftRight,X,Monitor,Smartphone,Palette,Ellipsis} from 'lucide-react';
-import {CanvasScope,Thumb,number,useCollection} from './collection';
+import {ArrowDown,ArrowUp,ArrowLeft,CheckCheck,ChevronDown,Eye,Image,Type,LayoutGrid,Undo2,Redo2,Save,Plus,GripVertical,ArrowLeftRight,X,Monitor,Smartphone,Palette,PanelsTopLeft} from 'lucide-react';
+import {CanvasScope,Thumb,useCollection} from './collection';
 import {Poster,background,toShow} from './poster';
 import {Modal,TextFields,PhotoFields,BackgroundFields,Library} from './inspector';
+import {ChatButton,CuratorChat,useCuratorChat} from './curator-chat';
+import {Venue,Exhibition} from './exhibition-view';
+import {ChapterFields,ExhibitFields} from './exhibition-fields';
+import {selectedExhibit,focusNames} from './exhibition';
+import {PanelRightClose,PanelRightOpen} from 'lucide-react';
 
 const initial={title:'再来一次',subtitle:'说好只玩一局，怎么又按了重来？',order:[]};
 
@@ -29,7 +34,8 @@ export function Curator(props){
   return <CanvasScope entries={entries}><Editor {...props}/></CanvasScope>;
 }
 
-function Editor({board,run,busy,details,buffer,update}){
+function Editor({board,run,busy,details,buffer,update,studio}){
+  const [free,switchStudio]=useState(studio?.initial||null);
   const {data,lookup}=useCollection();
   const draft=board.draft||board.live||initial;
   const model=buffer?.show||toShow(draft);
@@ -40,13 +46,16 @@ function Editor({board,run,busy,details,buffer,update}){
   const {title,intro,order:chosen,...design}=s;
   const issue={title,subtitle:intro,order:chosen,design};
   design.notes=Object.fromEntries(order.filter(seq=>s.notes[seq]).map(seq=>[seq,s.notes[seq]]));
+  if(s.exhibit)design.exhibit=selectedExhibit(s.exhibit,order);
   const ready=title.trim()&&intro.trim()&&order.length>0&&!stale;
   const published=board.live?.design&&!buffer&&JSON.stringify(board.live)===JSON.stringify(draft);
   const dirty=!!buffer;
   const set=value=>update({show:value,rev:buffer?.rev??board.rev});
   const [layer,setLayer]=useState('title'),[stat,report]=useState({}),[crop,setCrop]=useState(false);
   const control=useRef(null),imageTarget=useRef(false);
-  const [tab,setTab]=useState(3), [preview,showPage]=useState(false), [phone,small]=useState(false);
+  const [tab,setTab]=useState(4), [preview,showPage]=useState(false), [phone,small]=useState(false);
+  const [targetPart,aim]=useState(null);
+  const [wide,expand]=useState(false);
   const [modal,open]=useState(null),[selected,select]=useState(0),[text,tell]=useState('');
   const [undo,past]=useState([]),[redo,future]=useState([]);
   const [dropTarget,target]=useState(null);
@@ -54,9 +63,40 @@ function Editor({board,run,busy,details,buffer,update}){
   const last=useRef({}),timer=useRef(),file=useRef(),pane=useRef(),list=useRef(),drag=useRef(null);
   const id=selected&&s.order.includes(selected)?selected:s.order[0];
   const notify=msg=>{clearTimeout(timer.current);tell(msg);timer.current=setTimeout(()=>tell(''),2900)};
-  function edit(patch,k){
+  function edit(patch,k,replace=false){
     if(!k||last.current.key!==k||(!k.startsWith('drag:')&&Date.now()-last.current.time>750))past([...undo.slice(-29),s]);
-    future([]);last.current={time:Date.now(),key:k};set({...s,...patch});
+    future([]);last.current={time:Date.now(),key:k};set(replace?patch:{...s,...patch});
+  }
+  const manual=useRef(5);
+  const talking=tab===4;
+  const focus=manual.current===2?{work:id}:manual.current===1?{layer}:manual.current===5?undefined:{layer:manual.current===0?'photo':'bg'};
+  const scope=targetPart?.work&&!order.includes(targetPart.work)?null:targetPart;
+  const chat=useCuratorChat({s,candidates:data,board,buffer,edit,pane,focus:scope||focus,scope,
+    enabled:!free&&talking&&!busy&&!fileBusy&&!preview&&!modal&&!stale});
+  function selectLayer(key){
+    expand(false);
+    if(talking)aim({layer:key});
+    setLayer(key);
+  }
+  function direct(n,scroll){
+    expand(false);
+    if(!talking)return toTab(n,scroll);
+    if(n===0||n===3)aim({layer:n===0?'photo':'bg'});
+  }
+  function manualPart(part){
+    if(part.work)return chooseWork(part.work);
+    const k=part.layer;
+    if(k==='photo'||k==='bg')return toTab(k==='photo'?0:3);
+    if(k==='story'||k==='closing'){
+      toTab(5);
+      requestAnimationFrame(()=>pane.current?.getRootNode().getElementById('field-'+k)?.focus({preventScroll:true}));
+    }else focusField(k);
+  }
+  function toggleChat(){
+    expand(false);
+    if(wide&&talking&&window.innerWidth>=900)return;
+    if(!talking)manual.current=tab;
+    toTab(talking?manual.current:4,false);
   }
   function rewind(forward=false){
     const stack=forward?redo:undo;
@@ -79,10 +119,12 @@ function Editor({board,run,busy,details,buffer,update}){
     }
   }
   function reset(){
-    update(null);past([]);future([]);last.current={};open(null);select(0);setTab(3);
+    chat.clear();aim(null);update(null);past([]);future([]);last.current={};open(null);select(0);setTab(4);
   }
   useEffect(()=>()=>clearTimeout(timer.current),[]);
   function toTab(n,scroll=true){
+    expand(false);
+    aim(null);
     if(tab!==n&&pane.current)pane.current.scrollTop=0;
     if(tab!==n&&n===0)setCrop(false);
     setTab(n);
@@ -128,7 +170,7 @@ function Editor({board,run,busy,details,buffer,update}){
   function togglePreview(flag){showPage(flag);list.current?.getRootNode().host.scrollTo({top:0});}
   useEffect(()=>{
     const handler=e=>{
-      if(modal||busy||fileBusy)return;
+      if(free||modal||busy||fileBusy)return;
       if(e.key==='Escape'&&preview){togglePreview(false);return}
       if(!(e.ctrlKey||e.metaKey))return;
       if(e.key.toLowerCase()==='s'){e.preventDefault();if(!preview)save()}
@@ -147,6 +189,7 @@ function Editor({board,run,busy,details,buffer,update}){
     <button aria-label="电脑预览" title="电脑预览" aria-pressed={!phone} onClick={()=>small(false)}><Monitor size={16}/></button>
     <button aria-label="手机预览" title="手机预览" aria-pressed={phone} onClick={()=>small(true)}><Smartphone size={16}/></button>
   </div>;
+  if(free&&studio)return studio.render(free,s,()=>switchStudio(null));
   return <div inert={busy||fileBusy?'':undefined} className={preview?'preview':''}>
     <header className="bar"><div className="barinner"><div className="brand">
       <b>{preview?'观众预览':'展厅策划'}</b>
@@ -156,34 +199,37 @@ function Editor({board,run,busy,details,buffer,update}){
       <button className="icon" aria-label="撤销" title="撤销" disabled={!undo.length} onClick={()=>rewind()}><Undo2/></button>
       <button className="icon" aria-label="重做" title="重做" disabled={!redo.length} onClick={()=>rewind(true)}><Redo2/></button>
       <i className="divide"/>
+      <button className="icon panel-toggle" aria-label={wide?'展开侧栏':'收起侧栏'} title={wide?'展开侧栏':'收起侧栏'} aria-expanded={!wide} onClick={()=>expand(!wide)}>
+        {wide?<PanelRightOpen/>:<PanelRightClose/>}
+      </button>
       <button className="ghost" onClick={()=>togglePreview(true)}><Eye size={17}/>预览</button>
       <button className="ghost save" disabled={!dirty||stale} onClick={()=>save()}><Save size={16}/>保存草稿</button>
-      <button className="solid" disabled={!ready||published} onClick={()=>open('publish')}>{published?'已发布':board.live?'更新展览':'发布展览'}</button>
+      {!studio?.local&&<button className="solid" disabled={!ready||published} onClick={()=>open('publish')}>{published?'已发布':board.live?'更新展览':'发布展览'}</button>}
     </div>}</div></header>
     {stale&&<p role="alert" className="conflict">服务器上的策展内容已经更新。<button className="link" onClick={()=>open('discard')}>重新载入</button></p>}
-    <main>
+    <main className={[(talking&&!preview?'with-chat':''),wide&&!preview?'wide':''].join(' ')}>
       <div className="stage">
         {!preview&&<div className="stagehead line"><button className="name" onClick={()=>open('shows')} title="切换展览">
-          <span>{s.title||'未命名展览'}</span><ChevronDown size={19}/></button>{sizeButtons}</div>}
-        <div className={phone?'paper phone':'paper'}>
-          <Poster {...{layer,setLayer,control,report,crop,phone,loadFile}} show={s} preview={preview} tab={tab} toTab={toTab} edit={edit} focus={focusField}
+          <span>{s.title||'未命名展览'}</span><ChevronDown size={19}/></button>
+          <ChatButton open={talking&&!wide} toggle={toggleChat}/>{studio&&<button className="open-studio" onClick={()=>switchStudio('draft')}>自由策展<ArrowUp size={14}/></button>}{sizeButtons}</div>}
+        <Venue show={s} phone={phone}>
+          <Poster {...{layer,control,report,crop,phone,loadFile}} setLayer={selectLayer} show={s} preview={preview} tab={tab} toTab={direct} edit={edit} focus={talking?selectLayer:focusField} scope={talking?scope:null}
             enter={()=>preview?list.current.scrollIntoView({behavior:'smooth',block:'start'}):togglePreview(true)}/>
-          <div className="line work-top" ref={list}><h2>参展作品 <small>{number(s.order.length)}</small></h2>
-            {!preview&&<button className="add" disabled={full} onClick={()=>open('add')}><Plus size={17}/>添加作品</button>}</div>
-          <div className="cards">{s.order.map((seq,i)=><article key={seq} className={(dropTarget===i?'over ':'')+(tab===2&&id===seq&&!preview?'marked':'')} {...dragging(i)}>
-            <button className="card-open" onClick={()=>preview?open('info'+seq):chooseWork(seq)}>
-              <Thumb id={seq}/><b>{lookup[seq].title}</b>
-              <span className="author">{lookup[seq].author}</span><span className="note">{s.notes[seq]||lookup[seq].brief}</span>
-            </button>
-            {!preview&&<button className="dots" aria-label={'编辑'+lookup[seq].title} onClick={()=>chooseWork(seq)}><Ellipsis size={17}/></button>}
-          </article>)}</div>
-          {!s.order.length&&<button className="empty" disabled={preview||!data.length} onClick={()=>open('add')}>{preview?'尚未选入作品':!data.length?'请先在投稿审核中加入策展候选':'从策展候选选择第一件作品'}</button>}
-        </div>
+          <Exhibition show={s} rows={order.map(key=>lookup[key])} list={list}
+            open={({seq})=>{expand(false);if(preview)open('info'+seq);else if(talking)aim({work:seq});else chooseWork(seq)}}
+            tools={preview?null:{count:data.length,full,add:()=>open('add'),drag:dragging,drop:dropTarget,
+              picked:talking?scope?.work:tab===2?id:null,manual:chooseWork,
+              copy:key=>{expand(false);if(talking)aim({layer:key});else manualPart({layer:key})}}}/>
+        </Venue>
       </div>
       {!preview&&<aside ref={pane}>
-        <nav>{[[Palette,'背景',3],[Image,'配图',0],[Type,'文字',1],[LayoutGrid,'作品',2]].map(([Icon,name,i])=><button key={i} aria-pressed={tab===i} onClick={()=>toTab(i,false)}><Icon size={17}/>{name}</button>)}</nav>
+        {talking?<CuratorChat local={studio?.local} chat={chat} show={s} count={data.length} close={toggleChat} undo={()=>rewind()} lastKey={last.current.key} disabled={stale}
+          scopeName={scope?.work?lookup[scope.work].title:focusNames[scope?.layer]} unselect={()=>aim(null)} tune={()=>manualPart(scope)}
+          restore={state=>{if(state.order.some(key=>!lookup[key]))return notify('部分作品已移出候选，无法恢复这一版');aim(null);edit(state,null,true);notify('已恢复到画布，可撤销')}}/>:<>
+        <nav>{[[PanelsTopLeft,'展厅',5],[Palette,'背景',3],[Image,'配图',0],[Type,'文字',1],[LayoutGrid,'作品',2]].map(([Icon,name,i])=><button key={i} aria-pressed={tab===i} onClick={()=>toTab(i,false)}><Icon size={17}/>{name}</button>)}</nav>
+        <button className="resume-chat" onClick={toggleChat}><ArrowLeft size={14}/>回到策展对话</button>
         <div className="settings" key={tab}>
-          {tab===3?<BackgroundFields {...{s,edit,open,loadFile}} upload={uploadBackground}/>:tab===0?<PhotoFields {...controls} {...{open,upload,loadFile,pick}}/>:tab===1?<TextFields {...controls}/>:<>
+          {tab===5?<ExhibitFields s={s} edit={edit}/>:tab===3?<BackgroundFields {...{s,edit,open,loadFile}} upload={uploadBackground}/>:tab===0?<PhotoFields {...controls} {...{open,upload,loadFile,pick}}/>:tab===1?<TextFields {...controls}/>:<>
           <div className="line"><h3>参观顺序</h3><button className="link" disabled={full} onClick={()=>open('add')}><Plus size={15}/>添加作品</button></div>
           <div className="roster">{s.order.map((seq,i)=><div className={'row '+(id===seq?'active ':'')+(dropTarget===i?'over':'')} key={seq} {...dragging(i)}>
             <button className="pick" onClick={()=>select(seq)}><GripVertical size={16}/><Thumb id={seq}/><span>{lookup[seq].title}</span></button>
@@ -195,11 +241,13 @@ function Editor({board,run,busy,details,buffer,update}){
               <button className="link" onClick={()=>reorder(s.order.indexOf(id),s.order.indexOf(id)+1)} disabled={id===s.order.at(-1)}><ArrowDown size={15}/>下移</button></div>
             <hr/><h3>{lookup[id].title}</h3>
             <label className="field">策展短评<textarea value={s.notes[id]||''} rows={3} maxLength={120} placeholder={lookup[id].brief} onChange={e=>edit({notes:{...s.notes,[id]:e.target.value}},'note'+id)}/></label>
+            <ChapterFields {...{s,id,edit}}/>
             <button className="link" onClick={()=>details(lookup[id])}>查看作品详情</button>
             <button className="link" disabled={!lookup[id].cover} onClick={()=>{pick(id);setTab(0)}}><Image size={15}/>用这件作品作封面</button></>}
           <p className="hint">可选入最多 12 件作品。请先将已上架的作品加入策展候选。</p>
           </>}
         </div>
+        </>}
       </aside>}
     </main>
     <input type="file" hidden ref={file} accept="image/jpeg,image/webp,image/png" onChange={e=>{loadFile(e.target.files[0],imageTarget.current);e.target.value=''}}/>
@@ -207,7 +255,7 @@ function Editor({board,run,busy,details,buffer,update}){
       <p>{board.live?'展出中 · '+board.live.title:'当前没有发布中的专题展'}</p>
       {dirty&&<button className="exhibit" onClick={()=>open('discard')}>放弃本次修改</button>}
       {board.live&&!dirty&&<button className="exhibit" onClick={()=>open('withdraw')}>撤展</button>}
-      <button className="exhibit" onClick={()=>{edit(toShow({title:'新展览',subtitle:'',order:[]}));open(null);setTab(3)}}><Plus size={16}/>新建展览</button>
+      <button className="exhibit" onClick={()=>{chat.clear();aim(null);edit(toShow({title:'新展览',subtitle:'',order:[]}));open(null);setTab(4)}}><Plus size={16}/>新建展览</button>
       <p className="hint">展厅保留一份共享草稿。新建后保存将替换原草稿，发布前不会影响当前展览。</p>
     </Modal>}
     {['publish','withdraw','discard'].includes(modal)&&<Modal title={{publish:'发布《'+title+'》？',withdraw:'撤下当前展览？',discard:'放弃本次修改？'}[modal]} close={()=>open(null)}>
