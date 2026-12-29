@@ -39,6 +39,24 @@ function prefersMotion() {
   return window.matchMedia('(prefers-reduced-motion: no-preference)').matches;
 }
 
+function isElementVisibleInContainer(container, element) {
+  if (!container || !element) return false;
+  const containerRect = container.getBoundingClientRect();
+  if (containerRect.width <= 0 || containerRect.height <= 0) {
+    return true;
+  }
+  const elementRect = element.getBoundingClientRect();
+  if (elementRect.width <= 0 || elementRect.height <= 0) {
+    return false;
+  }
+  return (
+    elementRect.top >= containerRect.top - 1
+    && elementRect.bottom <= containerRect.bottom + 1
+    && elementRect.left >= containerRect.left - 1
+    && elementRect.right <= containerRect.right + 1
+  );
+}
+
 function AnimatedNumber({ value, active = true }) {
   const target = Math.max(0, Number(value) || 0);
   const [display, setDisplay] = useState(target);
@@ -435,9 +453,14 @@ export default function YearReviewModal({
     const active = document.activeElement;
     const prior = lastFocusedInDialogRef.current;
     const activeInsideDialog = Boolean(active && active !== document.body && dialog.contains(active));
+    const activeScrolledOut = activeInsideDialog && (
+      !isElementVisibleInContainer(dialog, active)
+      || Boolean(incomingSpread?.contains(active) && !isElementVisibleInContainer(incomingSpread, active))
+    );
     const activeHiddenOrDisabled = !activeInsideDialog
       || Boolean(active.closest('[inert], [aria-hidden="true"]'))
-      || active.matches(':disabled');
+      || active.matches(':disabled')
+      || activeScrolledOut;
     const rovingChapterTab = activeInsideDialog
       && active.matches('[data-yr-tab]')
       && active.getAttribute('data-yr-tab') !== currentActId;
@@ -449,6 +472,7 @@ export default function YearReviewModal({
         || incomingSpread?.querySelector('h3')
         || dialog.querySelector('#year-review-dialog-title')
         || dialog;
+      nextFocusTarget?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
       nextFocusTarget?.focus({ preventScroll: true });
     }
   }, [currentActId]);

@@ -651,4 +651,124 @@ describe('YearReviewModal', () => {
     expect(channelExecText).not.toContain('单机');
     expect(channelExecText).not.toContain('累计 0 次动手执行');
   });
+
+  it('relocates focus to the incoming chapter tab when scroll reset pushes focused footer controls below the dialog viewport while preserving visible desktop footer focus', async () => {
+    api.getYearReview.mockResolvedValueOnce(fullFixture);
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const dialog = container.querySelector('.cc-yr-dialog');
+    const prevBtn = container.querySelector('button[data-action="prev-year-review-act"]');
+    const nextBtn = container.querySelector('button[data-action="next-year-review-act"]');
+    const copyBtn = container.querySelector('button[data-action="copy-share-summary"]');
+    const exportBtn = container.querySelector('button[data-action="export-share-poster"]');
+    const footerControls = [prevBtn, nextBtn, copyBtn, exportBtn];
+
+    // Simulate 568x320 short landscape geometry where dialog is 300px tall (top=10..bottom=310)
+    // and footer sits at y=782 - dialog.scrollTop (visible at scrollTop=516, off-screen at scrollTop=0).
+    let mode = 'short';
+    vi.spyOn(dialog, 'getBoundingClientRect').mockImplementation(() => (
+      mode === 'short'
+        ? { top: 10, bottom: 310, left: 8, right: 560, width: 552, height: 300 }
+        : { top: 56, bottom: 792, left: 210, right: 1090, width: 880, height: 736 }
+    ));
+    footerControls.forEach((btn) => {
+      vi.spyOn(btn, 'getBoundingClientRect').mockImplementation(() => (
+        mode === 'short'
+          ? {
+              top: 782 - dialog.scrollTop,
+              bottom: 816 - dialog.scrollTop,
+              left: 180,
+              right: 280,
+              width: 100,
+              height: 34,
+            }
+          : { top: 742, bottom: 776, left: 320, right: 420, width: 100, height: 34 }
+      ));
+    });
+    Array.from(container.querySelectorAll('[data-yr-tab]')).forEach((tab) => {
+      vi.spyOn(tab, 'getBoundingClientRect').mockImplementation(() => ({
+        top: (mode === 'short' ? 22 : 78) - dialog.scrollTop,
+        bottom: (mode === 'short' ? 50 : 110) - dialog.scrollTop,
+        left: 260,
+        right: 312,
+        width: 52,
+        height: 28,
+      }));
+    });
+
+    const expectActiveInsideDialog = () => {
+      const dRect = dialog.getBoundingClientRect();
+      const aRect = document.activeElement.getBoundingClientRect();
+      expect(aRect.top).toBeGreaterThanOrEqual(dRect.top - 1);
+      expect(aRect.bottom).toBeLessThanOrEqual(dRect.bottom + 1);
+      expect(aRect.left).toBeGreaterThanOrEqual(dRect.left - 1);
+      expect(aRect.right).toBeLessThanOrEqual(dRect.right + 1);
+    };
+
+    // 1. Short screen forward: scroll to footer on Cover, focus Next, trigger turn -> Rhythm.
+    dialog.scrollTop = 516;
+    nextBtn.focus();
+    await act(async () => nextBtn.click());
+    expect(dialog.scrollTop).toBe(0);
+    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="rhythm"]'));
+    expectActiveInsideDialog();
+
+    // 2. Short screen backward: scroll to footer on Colophon, focus Prev, trigger turn -> Archive.
+    await act(async () => container.querySelector('button[data-yr-tab="colophon"]').click());
+    dialog.scrollTop = 516;
+    prevBtn.focus();
+    await act(async () => prevBtn.click());
+    expect(dialog.scrollTop).toBe(0);
+    expect(dialog.getAttribute('data-active-act')).toBe('archive');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="archive"]'));
+    expectActiveInsideDialog();
+
+    // 3. Short screen footer share buttons with ArrowLeft / ArrowRight in both directions.
+    dialog.scrollTop = 516;
+    copyBtn.focus();
+    await act(async () => {
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+      );
+    });
+    expect(dialog.scrollTop).toBe(0);
+    expect(dialog.getAttribute('data-active-act')).toBe('execution');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="execution"]'));
+    expectActiveInsideDialog();
+
+    dialog.scrollTop = 516;
+    exportBtn.focus();
+    await act(async () => {
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    expect(dialog.scrollTop).toBe(0);
+    expect(dialog.getAttribute('data-active-act')).toBe('archive');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="archive"]'));
+    expectActiveInsideDialog();
+
+    // 4. Normal desktop viewport: footer controls remain inside dialog viewport and keep focus.
+    mode = 'desktop';
+    prevBtn.focus();
+    await act(async () => prevBtn.click());
+    expect(dialog.getAttribute('data-active-act')).toBe('execution');
+    expect(document.activeElement).toBe(prevBtn);
+    expectActiveInsideDialog();
+
+    copyBtn.focus();
+    await act(async () => {
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    expect(dialog.getAttribute('data-active-act')).toBe('archive');
+    expect(document.activeElement).toBe(copyBtn);
+    expectActiveInsideDialog();
+  });
 });
