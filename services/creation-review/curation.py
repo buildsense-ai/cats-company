@@ -46,6 +46,9 @@ def retire(db,seq,uid):
         if draft:
             draft=dict(draft,order=[x for x in draft['order'] if x!=seq])
             draft.get('design',{}).get('notes',{}).pop(str(seq),None)
+            exhibition=draft.get('design',{}).get('exhibit',{})
+            for key in ('chapters','features'):
+                exhibition.get(key,{}).pop(str(seq),None)
         store(db,uid,'retire',draft,live)
 
 # Poster layout is a closed data format. No external URLs, markup or CSS.
@@ -72,7 +75,13 @@ IMAGE = dict(photo=picture,upload=text(400000),x=PERCENT,y=PERCENT,zoom=number(1
 BACKGROUND = obj(dict(**IMAGE,kind=lambda v:v in ('paper','solid','gradient','image'),
     end=color,angle=number(0,360),veil=PERCENT,tint=color,shade=lambda v:type(v) is bool,
     height=number(85,175),round=number(0,90)))
-DESIGN = obj(dict(**IMAGE,tagline=text(10),prefix=text(12),button=text(10),
+EXHIBIT = obj(dict(layout=lambda v:v in ('grid','gallery','archive','zine'),
+    material=lambda v:v in ('plain','grain','ruled','glow'),
+    motion=lambda v:v in ('still','rise','drift'),accent=color,
+    story=text(240),closing=text(100),
+    chapters=lambda d:isinstance(d,dict) and all(text(24)(v) for v in d.values()),
+    features=lambda d:isinstance(d,dict) and all(type(v) is bool for v in d.values())))
+DESIGN = obj(dict(**IMAGE,exhibit=EXHIBIT,tagline=text(10),prefix=text(12),button=text(10),
     size=number(55,150),font=lambda v:type(v) is int and 0<=v<=3,
     paper=color,ink=color,fit=lambda v:v in ('card','hidden'),
     frame=lambda v:type(v) is bool,decorate=lambda v:type(v) is bool,
@@ -96,6 +105,8 @@ def check_size(body,op):
 def store_design(db,data,order):
     check(DESIGN(data),'请检查展览样式')
     check(set(data.get('notes',{})).issubset(map(str,order)),'短评作品已移出展览')
+    for key in ('chapters','features'):
+        check(set(data.get('exhibit',{}).get(key,{})).issubset(map(str,order)),'请检查章节与重点作品')
     result=copy.deepcopy(data)
     for layer in (result,result.get('bg',{})):
         if layer.get('upload'):

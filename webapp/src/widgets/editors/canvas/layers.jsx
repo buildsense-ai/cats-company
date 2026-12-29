@@ -35,7 +35,7 @@ function axisDelta(axis,rect,delta,canvas,siblings,snap){
 
 // Text keeps its natural wrapping. Lay out translated layers after measuring the
 // actual font, card size and crop, never writing size-dependent pixels to drafts.
-export function useCanvas({s,edit,preview,tab,layer,setLayer,toTab,control,report,focus,crop,phone}){
+export function useCanvas({s,edit,preview,tab,layer,setLayer,toTab,control,report,focus,crop,phone,scope}){
   const root=useRef(null),layout=useRef(null),drag=useRef(null),skipClick=useRef(false);
   const [guides,setGuides]=useState({});
   const selected=tab===0?'photo':layer;
@@ -128,7 +128,7 @@ export function useCanvas({s,edit,preview,tab,layer,setLayer,toTab,control,repor
     const active=photo?'photo':tab===1&&layer==='all'?'all':key;
     const attr={'data-layer':key};
     if(preview)return attr;
-    return {...attr,'data-picked':(photo?tab===0&&!crop:tab===1&&layer===active)||undefined,
+    return {...attr,'data-picked':(tab===4?scope?.layer===key:photo?tab===0&&!crop:tab===1&&layer===active)||undefined,
       onPointerDown:e=>{
         if(e.button!==0||drag.current)return;
         skipClick.current=false;

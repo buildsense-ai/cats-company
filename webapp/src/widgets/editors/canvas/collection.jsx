@@ -4,6 +4,7 @@ import {art,designs} from '../art';
 import plane from '../again/p1-01.webp';
 import singer from '../again/p1-03.webp';
 import styles from './canvas.css?inline';
+import venueStyles from './exhibition.css?inline';
 
 const library=createContext(null);
 export const useCollection=()=>useContext(library);
@@ -27,7 +28,7 @@ export function CanvasScope({entries,children,live=false}){
     return {data,lookup,items,pictures,picture:id=>index.get(id)||presets[0]};
   },[entries]);
   return <div className={live?'canvas-live':'canvas-admin'} ref={host}>
-    {root&&createPortal(<library.Provider value={value}><style>{styles}</style>{children}</library.Provider>,root)}
+    {root&&createPortal(<library.Provider value={value}><style>{styles}{venueStyles}</style>{children}</library.Provider>,root)}
   </div>;
 }
 export function Thumb({id}){
