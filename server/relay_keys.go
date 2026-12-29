@@ -581,7 +581,14 @@ func fetchRelayUsageForUID(ctx context.Context, admin *RelayAdminClient, uid int
 		return nil, nil
 	}
 	var out commercialRelayUsageResponse
-	err := admin.Do(ctx, http.MethodGet, fmt.Sprintf("/internal/usage/users?search=%d&limit=1&include_governance=1", uid), nil, &out)
+	// 模型选择器的「额度同步中」和 /api/agents/quota 都只要 limits：这条内部读
+	// 接口默认会顺带扫 logs.db 算逐用户用量与汇总（最贵两段，尾延迟到过 700ms）。
+	// 显式跳过它们：调用方只解析 users[].limits，不消费 usage / summary。
+	path := fmt.Sprintf(
+		"/internal/usage/users?search=%d&limit=1&include_governance=1&include_summary=0&include_usage=0",
+		uid,
+	)
+	err := admin.Do(ctx, http.MethodGet, path, nil, &out)
 	if err != nil {
 		return nil, err
 	}

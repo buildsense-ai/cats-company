@@ -242,7 +242,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
   const canManageModel = isModelOwner && Number(modelConfig?.uid) === activeBotUID
     && modelConfig?.management_enabled !== false && modelConfig?.runtime_supported === true;
 
-  const loadConfig = async (uid, includeUsage, action = '加载') => {
+  const loadConfig = async (uid, includeUsage, action = '加载', { silent = false } = {}) => {
     if (saving.current) return null;
     const version = selectionVersion.current;
     const id = ++reading.current;
@@ -250,7 +250,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       && version === selectionVersion.current && id === reading.current;
     try {
       if (!modelConfig) setLoading(true);
-      if (includeUsage) setUsageState('loading');
+      if (includeUsage && !silent) setUsageState('loading');
       const config = await api.getBotModelConfig(uid, { includeUsage });
       if (!current()) return null;
       setModelConfig(config);
@@ -259,7 +259,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       return config;
     } catch (requestError) {
       if (current()) {
-        if (includeUsage) setUsageState('error');
+        if (includeUsage && !silent) setUsageState('error');
         setError(describeModelConfigRequestError(requestError, action));
       }
       return null;
@@ -285,7 +285,10 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       setLoading(false);
       return undefined;
     }
-    loadConfig(activeBotUID, false);
+    // 页面刚打开就把「配置 + 额度」一起读回来（后端这条读接口现在只取 limits，
+    // 不再扫 logs.db 算用量，实测十几毫秒）；否则菜单首次打开要单独发一次带
+    // include_usage 的请求，期间所有旧额度模型都显示「额度同步中」。
+    loadConfig(activeBotUID, true);
     return undefined;
   }, [activeBotUID, isModelOwner]);
 
@@ -459,7 +462,8 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     if (transitioning) return;
     const next = !menuOpen;
     setMenuOpen(next);
-    if (next && isModelOwner) loadConfig(activeBotUID, true);
+    // 已经持有额度时不切回「额度同步中」：静默刷新，旧数值留到新响应返回。
+    if (next && isModelOwner) loadConfig(activeBotUID, true, '加载', { silent: usageState === 'loaded' });
   };
 
   const displayedSelection = activeCloudSelection(modelConfig);

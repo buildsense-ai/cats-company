@@ -166,7 +166,9 @@ func (s *CommercialRelaySyncer) queueConfiguredRelayUsers(ctx context.Context) (
 	missing := map[int64]struct{}{}
 	for offset := 0; ; offset += pageSize {
 		var page commercialRelayUsageResponse
-		path := fmt.Sprintf("/internal/usage/users?offset=%d&limit=%d&include_governance=1", offset, pageSize)
+		// 两个后台同步都只消费 uid/configured（结构体里没有 usage 与 summary 字段），
+		// 显式跳过最贵的两段：逐用户用量扫 logs.db、以及每页再跑一次全局汇总。
+		path := fmt.Sprintf("/internal/usage/users?offset=%d&limit=%d&include_governance=1&include_summary=0&include_usage=0", offset, pageSize)
 		if err := s.relayAdmin.Do(ctx, http.MethodGet, path, nil, &page); err != nil {
 			return nil, fmt.Errorf("offset %d: %w", offset, err)
 		}
@@ -237,7 +239,7 @@ func (s *CommercialRelaySyncer) syncRelayIdentitiesOnce(ctx context.Context) err
 	updated := 0
 	for offset := 0; ; offset += pageSize {
 		var page commercialRelayUsageResponse
-		path := fmt.Sprintf("/internal/usage/users?offset=%d&limit=%d&include_summary=0", offset, pageSize)
+		path := fmt.Sprintf("/internal/usage/users?offset=%d&limit=%d&include_summary=0&include_usage=0", offset, pageSize)
 		if err := s.relayAdmin.Do(ctx, http.MethodGet, path, nil, &page); err != nil {
 			return fmt.Errorf("offset %d: %w", offset, err)
 		}
