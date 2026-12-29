@@ -5,6 +5,7 @@ import { TideSky } from '../widgets/tide-sky';
 import { TideStudio } from '../widgets/tide-objects';
 import TideHome from '../widgets/tide-home';
 import LabSkills from './tide-skills';
+import { TideCat } from '../widgets/tide-cat';
 import React, { useState } from 'react';
 import { ArrowLeft, ArrowUpRight, ImagePlus, Sparkles } from 'lucide-react';
 import { Artwork, RunningWork } from './tide-art';
@@ -118,7 +119,7 @@ export default function TideLab({ view, homeProps, onHome }) {
   }
   return <main className="tl" data-gallery="true" aria-label="本地造物库">
     <header>
-      <nav><strong className="tc-logo">造物库</strong>{view === 'tide-studio' && <button onClick={() => { if (!dirty || window.confirm('放弃未保存的修改？')) { setRole('author'); setForm(record.form); setNote(''); open(null); setTab('创作空间'); } }}>创作空间</button>}{tabs.map(name => <button key={name} aria-pressed={name === tab && !work}
+      <nav><strong className="tc-logo"><TideCat size={30}/>造物库</strong>{view === 'tide-studio' && <button onClick={() => { if (!dirty || window.confirm('放弃未保存的修改？')) { setRole('author'); setForm(record.form); setNote(''); open(null); setTab('创作空间'); } }}>创作空间</button>}{tabs.map(name => <button key={name} aria-pressed={name === tab && !work}
         onClick={() => {
           if (dirty && name !== tab && !window.confirm('放弃未保存的修改？')) return;
           if (name !== tab) { setForm(record.form); setNote(''); }
