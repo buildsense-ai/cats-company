@@ -61,6 +61,7 @@ html[data-theme="tide"][data-tide="night"] .cc-yr-overlay.is-redacted {
   --yr-accent-text: var(--cc-accent-text, var(--cc-accent));
   --yr-accent-soft: var(--cc-accent-soft);
   --yr-secondary-accent: color-mix(in srgb, var(--cc-accent) 56%, var(--cc-text-secondary));
+  --yr-focus-ring: var(--cc-focus-ring, var(--cc-text-secondary));
   --yr-action-bg: var(--cc-action-bg);
   --yr-on-action: var(--cc-on-action, #ffffff);
   --yr-font-display: var(--cc-font-sans);
@@ -167,6 +168,7 @@ html[data-theme="tide"] .cc-yr-dialog {
 }
 
 .cc-yr-header-titles {
+  flex: 1 1 0;
   min-width: 0;
 }
 
@@ -195,11 +197,15 @@ html body .cc-yr-dialog:is(:focus, :focus-visible) {
   line-height: 1.45;
   color: var(--yr-ink-tertiary);
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cc-yr-chapter-nav {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 2px;
   padding: 3px;
   border-radius: var(--cc-radius-md, 8px);
@@ -218,6 +224,7 @@ html body .cc-yr-dialog:is(:focus, :focus-visible) {
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     color 160ms var(--yr-ease-quart),
@@ -327,9 +334,9 @@ html body .cc-yr-dialog:is(:focus, :focus-visible) {
   transition: transform 500ms var(--yr-ease-expo);
 }
 
-/* Focus rings themed from active palette */
+/* Focus rings use --cc-focus-ring (>= 3:1 WCAG 1.4.11 across light & dark surfaces) */
 html body .cc-yr-overlay .cc-yr-dialog button:focus-visible:not([data-cc-pointer-focus='true']):not([data-cc-focus-group='true']) {
-  outline: 2px solid var(--yr-accent) !important;
+  outline: 2px solid var(--yr-focus-ring) !important;
   outline-offset: 2px !important;
   box-shadow: none !important;
 }
@@ -378,7 +385,7 @@ html body .cc-yr-overlay .cc-yr-dialog :is(.cc-yr-chapter-tab, .cc-yr-privacy-bt
 }
 
 .cc-yr-spread:focus-visible {
-  outline: 2px solid var(--yr-accent);
+  outline: 2px solid var(--yr-focus-ring);
   outline-offset: -3px;
 }
 
@@ -581,7 +588,7 @@ html body .cc-yr-overlay .cc-yr-dialog :is(.cc-yr-chapter-tab, .cc-yr-privacy-bt
 }
 
 .cc-yr-partner-turns {
-  color: var(--yr-ink-tertiary);
+  color: var(--yr-ink-secondary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -849,6 +856,7 @@ html body .cc-yr-overlay .cc-yr-dialog :is(.cc-yr-chapter-tab, .cc-yr-privacy-bt
 
 .cc-yr-horizon-canvas {
   position: relative;
+  isolation: isolate;
   height: 182px;
   display: flex;
   align-items: flex-end;
@@ -856,6 +864,7 @@ html body .cc-yr-overlay .cc-yr-dialog :is(.cc-yr-chapter-tab, .cc-yr-privacy-bt
 
 .cc-yr-horizon-svg {
   position: absolute;
+  z-index: 1;
   left: 0;
   right: 0;
   top: 6px;
@@ -908,7 +917,6 @@ html body .cc-yr-overlay .cc-yr-dialog :is(.cc-yr-chapter-tab, .cc-yr-privacy-bt
 
 .cc-yr-month-chart {
   position: relative;
-  z-index: 1;
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 8px;
@@ -935,12 +943,22 @@ html body .cc-yr-overlay .cc-yr-dialog :is(.cc-yr-chapter-tab, .cc-yr-privacy-bt
   transition: background-color 150ms var(--yr-ease-quart);
 }
 
-.cc-yr-month-col:hover,
+.cc-yr-month-col:hover:not(.is-selected) {
+  background: color-mix(in srgb, var(--yr-ink) 5%, transparent);
+}
+
 .cc-yr-month-col.is-selected {
-  background: var(--cc-hover);
+  background: color-mix(in srgb, var(--yr-accent) 10%, transparent);
+}
+
+.cc-yr-month-col:focus-visible {
+  position: relative;
+  z-index: 3;
 }
 
 .cc-yr-month-track {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -983,9 +1001,11 @@ html body .cc-yr-overlay .cc-yr-dialog :is(.cc-yr-chapter-tab, .cc-yr-privacy-bt
 }
 
 .cc-yr-month-label {
+  position: relative;
+  z-index: 2;
   font-family: var(--cc-font-mono);
   font-size: 11px;
-  color: var(--yr-ink-tertiary);
+  color: var(--yr-ink-secondary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1169,7 +1189,7 @@ html body .cc-yr-overlay .cc-yr-dialog :is(.cc-yr-chapter-tab, .cc-yr-privacy-bt
 .cc-yr-topology-unit {
   margin-top: 3px;
   font-size: 11px;
-  color: var(--yr-ink-tertiary);
+  color: var(--yr-ink-secondary);
 }
 
 .cc-yr-topology-caption {
@@ -1271,6 +1291,11 @@ html body .cc-yr-overlay .cc-yr-dialog :is(.cc-yr-chapter-tab, .cc-yr-privacy-bt
   color: var(--yr-ink);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
 }
 
 .cc-yr-tag-group {

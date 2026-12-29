@@ -253,7 +253,9 @@ export function buildShareSummaryText(review) {
 }
 
 export function resolveYearReviewPosterPalette(rootEl) {
-  const el = rootEl || (typeof document !== 'undefined' ? document.documentElement : null);
+  const el = rootEl === undefined
+    ? (typeof document !== 'undefined' ? document.documentElement : null)
+    : rootEl;
   const theme = el?.getAttribute?.('data-theme') || 'light';
   const liquidVariant = el?.getAttribute?.('data-liquid-variant') || '';
   const tideMode = el?.getAttribute?.('data-tide') || '';
@@ -347,7 +349,14 @@ export function resolveYearReviewPosterPalette(rootEl) {
       };
     }
     const isCoolWeather = tideMode === 'rain' || tideMode === 'shower' || tideMode === 'snow';
-    const tideAccent = tideMode === 'dusk' ? '#914f37' : (isCoolWeather ? '#365f76' : '#795732');
+    const tideAccent = tideMode === 'sun'
+      ? '#885b19'
+      : (tideMode === 'dusk' ? '#914f37' : (isCoolWeather ? '#365f76' : '#795732'));
+    const tideAccentSoft = tideMode === 'sun'
+      ? 'rgba(136, 91, 25, 0.14)'
+      : (tideMode === 'dusk'
+        ? 'rgba(145, 79, 55, 0.13)'
+        : (isCoolWeather ? 'rgba(54, 95, 118, 0.12)' : 'rgba(121, 87, 50, 0.12)'));
     return {
       themeId: 'tide',
       isDark: false,
@@ -362,7 +371,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
       borderSubtle: '#E6E0D4',
       accent: tideAccent,
       accentText: tideAccent,
-      accentSoft: isCoolWeather ? 'rgba(54, 95, 118, 0.12)' : 'rgba(121, 87, 50, 0.12)',
+      accentSoft: tideAccentSoft,
       secondaryAccent: isCoolWeather ? '#648CA3' : '#A67C52',
       barMuted: '#E6E0D3',
       barActive: isCoolWeather ? '#7B9EB2' : '#B59878',
@@ -432,13 +441,19 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   ctx.font = `600 14.5px ${fontDisplay}`;
   ctx.fillText(`CatsCo · ${r.year} 年度工作总结`, 58, 86);
 
+  const astrolabeCenterX = width - 114;
+  const astrolabeOuterR = 42;
+  const maxBylineRight = astrolabeCenterX - astrolabeOuterR - 18; // 546px, leaving >=18px clear before x=564 ring
+  const maxBylineWidth = maxBylineRight - 58;
+
   ctx.fillStyle = p.inkMuted;
   ctx.font = `400 12.5px ${fontSans}`;
   const partnerName = r.topPartner?.displayName || 'AI 员工';
-  ctx.fillText(`${r.displayName} × ${partnerName} · 脱敏分享视图`, 58, 108);
+  const bylineText = formatPosterAttributionLine(ctx, r.displayName, partnerName, maxBylineWidth);
+  ctx.fillText(bylineText, 58, 108);
 
   // Theme-matched geometric orbital medallion top-right
-  drawPosterAstrolabe(ctx, width - 114, 132, r, p);
+  drawPosterAstrolabe(ctx, astrolabeCenterX, 132, r, p);
 
   // 3. Archetype Display Title + Theme-Tinted Motto Pill
   ctx.fillStyle = p.ink;
@@ -565,7 +580,7 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
       ctx.fill();
     }
 
-    ctx.fillStyle = isPeak ? p.ink : p.inkMuted;
+    ctx.fillStyle = isPeak ? p.ink : p.inkSecondary;
     ctx.font = `${isPeak ? '600' : '400'} 11px ${fontMono}`;
     const label = `${index + 1}月`;
     ctx.fillText(label, pt.x - ctx.measureText(label).width / 2, chartTop + chartH + 20);
@@ -576,7 +591,8 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   // 6. Clean Hairline Execution & Deliverables Ledger
   ctx.fillStyle = p.ink;
   ctx.font = `600 15px ${fontDisplay}`;
-  ctx.fillText(`协作与交付概览 · 主力搭档「${partnerName}」`, 58, 688);
+  const safeSectionPartner = truncateCanvasText(ctx, partnerName, 340);
+  ctx.fillText(`协作与交付概览 · 主力搭档「${safeSectionPartner}」`, 58, 688);
 
   const catalogRows = [];
   buildExecutionBreakdown(r.execution).slice(0, 3).forEach((item) => {
@@ -708,6 +724,55 @@ function drawRule(ctx, x1, y, x2, color) {
   ctx.strokeStyle = color;
   ctx.lineWidth = 1;
   ctx.stroke();
+}
+
+function truncateCanvasText(ctx, text, maxWidth) {
+  const normalized = String(text || '').trim();
+  if (!normalized) return '';
+  if (ctx.measureText(normalized).width <= maxWidth) return normalized;
+
+  const ellipsis = '…';
+  const glyphs = Array.from(normalized);
+  let fitted = '';
+  for (let i = 0; i < glyphs.length; i += 1) {
+    const candidate = fitted + glyphs[i];
+    if (ctx.measureText(candidate + ellipsis).width > maxWidth) {
+      break;
+    }
+    fitted = candidate;
+  }
+  return fitted ? `${fitted}${ellipsis}` : ellipsis;
+}
+
+function formatPosterAttributionLine(ctx, displayName, partnerName, maxWidth) {
+  const rawUser = String(displayName || '').trim() || 'CatsCo 用户';
+  const rawPartner = String(partnerName || '').trim() || 'AI 员工';
+  const sep = ' × ';
+  const suffix = ' · 脱敏分享视图';
+  const full = `${rawUser}${sep}${rawPartner}${suffix}`;
+  if (ctx.measureText(full).width <= maxWidth) {
+    return full;
+  }
+
+  const fixedWidth = ctx.measureText(sep + suffix).width;
+  const namesBudget = Math.max(64, maxWidth - fixedWidth);
+  const halfBudget = namesBudget / 2;
+  const userWidth = ctx.measureText(rawUser).width;
+  const partnerWidth = ctx.measureText(rawPartner).width;
+
+  let userBudget = halfBudget;
+  let partnerBudget = namesBudget - halfBudget;
+  if (userWidth <= halfBudget) {
+    userBudget = userWidth;
+    partnerBudget = namesBudget - userWidth;
+  } else if (partnerWidth <= halfBudget) {
+    partnerBudget = partnerWidth;
+    userBudget = namesBudget - partnerWidth;
+  }
+
+  const fitUser = truncateCanvasText(ctx, rawUser, userBudget);
+  const fitPartner = truncateCanvasText(ctx, rawPartner, partnerBudget);
+  return `${fitUser}${sep}${fitPartner}${suffix}`;
 }
 
 function roundRect(ctx, x, y, w, h, r) {

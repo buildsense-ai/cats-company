@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -810,10 +812,203 @@ describe('YearReviewModal', () => {
     const tideDayPalette = resolveYearReviewPosterPalette(rootEl);
     expect(tideDayPalette.isDark).toBe(false);
     expect(tideDayPalette.useSerifDisplay).toBe(true);
+    expect(tideDayPalette.accent.toLowerCase()).toBe('#885b19');
+
+    rootEl.setAttribute('data-tide', 'fog');
+    expect(resolveYearReviewPosterPalette(rootEl).accent.toLowerCase()).toBe('#795732');
+
+    rootEl.setAttribute('data-tide', 'dusk');
+    expect(resolveYearReviewPosterPalette(rootEl).accent.toLowerCase()).toBe('#914f37');
+
+    rootEl.setAttribute('data-tide', 'rain');
+    expect(resolveYearReviewPosterPalette(rootEl).accent.toLowerCase()).toBe('#365f76');
 
     rootEl.setAttribute('data-tide', 'night');
     const tideNightPalette = resolveYearReviewPosterPalette(rootEl);
     expect(tideNightPalette.isDark).toBe(true);
     expect(tideNightPalette.useSerifDisplay).toBe(true);
+    expect(tideNightPalette.accent.toLowerCase()).toBe('#abd9e5');
+
+    // No-DOM fallback returns light palette safely.
+    const fallbackPalette = resolveYearReviewPosterPalette(null);
+    expect(fallbackPalette.themeId).toBe('light');
+    expect(fallbackPalette.accent.toLowerCase()).toBe('#29bc95');
+  });
+
+  it('rerenders the colophon preview canvas with matching #885b19 accent when switching dynamically to tide sun', async () => {
+    const strokeColors = [];
+    const gradientStub = { addColorStop: () => {} };
+    const ctxStub = {
+      save: () => {},
+      restore: () => {},
+      scale: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arc: () => {},
+      arcTo: () => {},
+      bezierCurveTo: () => {},
+      fill: () => {},
+      stroke: function stroke() {
+        strokeColors.push(String(this.strokeStyle || '').toLowerCase());
+      },
+      fillRect: () => {},
+      setLineDash: () => {},
+      createRadialGradient: () => gradientStub,
+      createLinearGradient: () => gradientStub,
+      measureText: (text) => ({ width: String(text || '').length * 10 }),
+      fillText: () => {},
+    };
+    HTMLCanvasElement.prototype.getContext.mockImplementation(() => ctxStub);
+
+    await act(async () => {
+      document.documentElement.setAttribute('data-theme', 'light');
+      document.documentElement.removeAttribute('data-tide');
+      await Promise.resolve();
+    });
+    api.getYearReview.mockResolvedValueOnce(fullFixture);
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    await act(async () => {
+      container.querySelector('button[data-yr-tab="colophon"]').click();
+    });
+    await flush();
+    expect(strokeColors).toContain('#29bc95');
+
+    strokeColors.length = 0;
+    await act(async () => {
+      document.documentElement.setAttribute('data-theme', 'tide');
+      document.documentElement.setAttribute('data-tide', 'sun');
+      await Promise.resolve();
+    });
+    await flush();
+    expect(strokeColors).toContain('#885b19');
+
+    await act(async () => {
+      document.documentElement.setAttribute('data-theme', 'light');
+      document.documentElement.removeAttribute('data-tide');
+      await Promise.resolve();
+    });
+  });
+
+  it('truncates long user and partner names on the poster canvas before the top-right astrolabe while preserving the full redacted label', () => {
+    const drawnCalls = [];
+    const gradientStub = { addColorStop: () => {} };
+    const measureRealistic = (text) => {
+      let width = 0;
+      for (const ch of Array.from(String(text || ''))) {
+        width += ch.charCodeAt(0) > 255 ? 12.5 : 6.8;
+      }
+      return { width };
+    };
+    const ctxStub = {
+      save: () => {},
+      restore: () => {},
+      scale: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arc: () => {},
+      arcTo: () => {},
+      bezierCurveTo: () => {},
+      fill: () => {},
+      stroke: () => {},
+      fillRect: () => {},
+      setLineDash: () => {},
+      createRadialGradient: () => gradientStub,
+      createLinearGradient: () => gradientStub,
+      measureText: measureRealistic,
+      fillText: (text, x, y) => {
+        drawnCalls.push({ text: String(text), x, y, width: measureRealistic(text).width });
+      },
+    };
+    const canvas = { width: 0, height: 0, getContext: () => ctxStub };
+
+    const longNamesFixture = {
+      ...fullFixture,
+      display_name: '华东区域客户支持中心项目交付负责人',
+      top_partner: {
+        ...fullFixture.top_partner,
+        display_name: '华东区域销售与客户关系管理智能协作助理',
+      },
+    };
+
+    const ok = drawYearReviewPosterOnCanvas(canvas, longNamesFixture, { scale: 2 });
+    expect(ok).toBe(true);
+
+    const byline = drawnCalls.find((c) => c.y === 108);
+    expect(byline).toBeTruthy();
+    expect(byline.text.endsWith(' · 脱敏分享视图')).toBe(true);
+    expect(byline.text).toContain(' × ');
+    expect(byline.text).toContain('…');
+    // Right astrolabe circle starts at x = 606 - 42 = 564 (and baseline y=108 arc is at x = 571.53).
+    expect(byline.x + byline.width).toBeLessThanOrEqual(550);
+  });
+
+  it('meets WCAG AA focus-ring (>=3:1) and unselected month label (>=4.5:1) contrast and keeps month highlights translucent beneath the horizon SVG', () => {
+    const yrCss = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
+    const sysCss = readFileSync(resolve(process.cwd(), 'src/css/catsco-ui-system.css'), 'utf8');
+
+    const parseHex = (hex) => {
+      const clean = hex.trim().replace('#', '');
+      return [0, 2, 4].map((i) => parseInt(clean.slice(i, i + 2), 16));
+    };
+    const luminanceRgb = ([r, g, b]) => {
+      const lin = [r, g, b].map((c) => {
+        const s = c / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return lin[0] * 0.2126 + lin[1] * 0.7152 + lin[2] * 0.0722;
+    };
+    const contrastRgb = (fg, bg) => {
+      const [hi, lo] = [luminanceRgb(fg), luminanceRgb(bg)].sort((a, b) => b - a);
+      return (hi + 0.05) / (lo + 0.05);
+    };
+    const blendRgba = (fgRgb, alpha, bgRgb) => fgRgb.map((c, idx) => (
+      Math.round(c * alpha + bgRgb[idx] * (1 - alpha))
+    ));
+
+    // Focus rules must use --yr-focus-ring (mapped from --cc-focus-ring), never --yr-accent (#29bc95).
+    expect(yrCss).toMatch(/--yr-focus-ring:\s*var\(--cc-focus-ring/);
+    const btnFocusBlock = yrCss.match(/\.cc-yr-dialog button:focus-visible[^{]*\{([^}]+)\}/)?.[1] || '';
+    expect(btnFocusBlock).toContain('var(--yr-focus-ring)');
+    expect(btnFocusBlock).not.toContain('var(--yr-accent)');
+    const spreadFocusBlock = yrCss.match(/\.cc-yr-spread:focus-visible\s*\{([^}]+)\}/)?.[1] || '';
+    expect(spreadFocusBlock).toContain('var(--yr-focus-ring)');
+
+    // Verify light theme actual composited contrast ratios from catsco-ui-system.css tokens.
+    const rootTokens = Object.fromEntries(
+      [...sysCss.match(/:root\s*\{([^}]+)\}/)[1].matchAll(/(--cc-[\w-]+):\s*([^;]+);/g)]
+        .map((m) => [m[1], m[2].trim()]),
+    );
+    const lightFocusRgb = parseHex(rootTokens['--cc-focus-ring']); // #656a73
+    const lightPanelRgb = parseHex(rootTokens['--cc-panel']); // #ffffff
+    const lightControlRgb = parseHex(rootTokens['--cc-control-surface']); // #f2f2f4
+    const lightInsetRgb = parseHex(rootTokens['--cc-panel-raised']); // #f7f7f8
+    const lightSecondaryRgb = parseHex(rootTokens['--cc-text-secondary']); // #454549
+    const lightAccentRgb = parseHex(rootTokens['--cc-accent']); // #29bc95
+
+    expect(contrastRgb(lightFocusRgb, lightPanelRgb)).toBeGreaterThanOrEqual(3);
+    expect(contrastRgb(lightFocusRgb, lightControlRgb)).toBeGreaterThanOrEqual(3);
+
+    // Month label must use --yr-ink-secondary (#454549 in light) and exceed 4.5:1 on both inset and selected wash.
+    const monthLabelBlock = yrCss.match(/\.cc-yr-month-label\s*\{([^}]+)\}/)?.[1] || '';
+    expect(monthLabelBlock).toContain('var(--yr-ink-secondary)');
+    expect(contrastRgb(lightSecondaryRgb, lightInsetRgb)).toBeGreaterThanOrEqual(4.5);
+    const selectedMonthBg = blendRgba(lightAccentRgb, 0.1, lightInsetRgb);
+    expect(contrastRgb(lightSecondaryRgb, selectedMonthBg)).toBeGreaterThanOrEqual(4.5);
+
+    // Selected / hovered month column must not use opaque --cc-hover, and horizon SVG must layer above column background.
+    const selectedColBlock = yrCss.match(/\.cc-yr-month-col\.is-selected\s*\{([^}]+)\}/)?.[1] || '';
+    expect(selectedColBlock).not.toContain('var(--cc-hover)');
+    expect(selectedColBlock).toContain('transparent');
+    const horizonSvgBlock = yrCss.match(/\.cc-yr-horizon-svg\s*\{([^}]+)\}/)?.[1] || '';
+    expect(horizonSvgBlock).toMatch(/z-index:\s*1/);
   });
 });
