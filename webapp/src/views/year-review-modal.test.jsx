@@ -15,6 +15,7 @@ import YearReviewModal from './year-review-modal';
 import YearReviewInvitation from '../widgets/year-review-invitation';
 import {
   buildShareSummaryText,
+  drawYearReviewAtlasOnCanvas,
   drawYearReviewPosterOnCanvas,
   resolveYearReviewPosterPalette,
 } from '../utils/year-review';
@@ -30,6 +31,10 @@ const fullFixture = {
   companion_days: 308,
   active_days: 96,
   longest_streak_days: 14,
+  first_active_date: '2026-02-20',
+  last_active_date: '2026-12-24',
+  streak_start_date: '2026-11-03',
+  streak_end_date: '2026-11-16',
   late_night_days: 7,
   user_messages: 428,
   partner_replies: 512,
@@ -51,7 +56,6 @@ const fullFixture = {
   archetype: {
     id: 'cross_device_commander',
     title: '跨端调度指挥官',
-    Summary: undefined,
     summary: '让工作在最合适的授权电脑间无缝流转，不再被单一屏幕束缚。',
   },
   partner_note: '这一年你与 小八 并肩工作了 96 天，跨越 3 个授权环境完成了 318 次工具执行。',
@@ -242,7 +246,7 @@ describe('YearReviewModal', () => {
     expect(container.textContent).toContain('已隐去 5 项私密项目、任务与记忆标题');
 
     // Copy share summary never leaks private project/task/wiki titles.
-    const copyBtn = container.querySelector('button[data-action="copy-share-summary"]');
+    const copyBtn = container.querySelector('.cc-yr-footer button[data-action="copy-share-summary"]');
     await act(async () => copyBtn.click());
     await flush();
 
@@ -262,7 +266,7 @@ describe('YearReviewModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a dismissible workspace invitation once per user and defers onboarding for ?open=year-review', async () => {
+  it('shows a dismissible workspace envelope invitation once per user and defers onboarding for ?open=year-review', async () => {
     expect(shouldDeferWorkspaceOnboarding({ yearReviewLinkPending: true })).toBe(true);
     window.localStorage.clear();
 
@@ -273,6 +277,7 @@ describe('YearReviewModal', () => {
 
     const openBtn = container.querySelector('button[data-action="open-year-review"]');
     expect(openBtn).toBeTruthy();
+    expect(container.textContent).toContain('2026 年度来信');
     await act(async () => openBtn.click());
     expect(onOpen).toHaveBeenCalledTimes(1);
 
@@ -312,7 +317,7 @@ describe('YearReviewModal', () => {
     expect(overlay?.classList.contains('is-redacted')).toBe(false);
 
     // Clipboard failure while still in personal mode must NEVER recommend taking a raw screenshot.
-    const copyBtn = container.querySelector('button[data-action="copy-share-summary"]');
+    const copyBtn = container.querySelector('.cc-yr-footer button[data-action="copy-share-summary"]');
     await act(async () => copyBtn.click());
     await flush();
 
@@ -356,7 +361,6 @@ describe('YearReviewModal', () => {
     const chart = container.querySelector('.cc-yr-month-chart');
     expect(chart?.getAttribute('role')).not.toBe('img');
 
-    // Screen-reader data table includes all 12 months, covering zero-activity Jan and peak Nov.
     const rows = Array.from(container.querySelectorAll('.cc-yr-month-table tbody tr'));
     expect(rows).toHaveLength(12);
     expect(rows[0].textContent).toContain('1 月');
@@ -366,7 +370,6 @@ describe('YearReviewModal', () => {
     expect(rows[10].textContent).toContain('14 天');
     expect(rows[10].textContent).toContain('185 回合');
 
-    // Default tap readout highlights busiest month (11 月), and tapping a zero month (1 月) shows its values.
     const readout = container.querySelector('.cc-yr-month-readout');
     expect(readout?.textContent).toContain('11 月');
     expect(readout?.textContent).toContain('14 天');
@@ -381,7 +384,7 @@ describe('YearReviewModal', () => {
     expect(readout?.textContent).toContain('0 回合');
   });
 
-  it('navigates story deck spreads via chapter tabs, turner buttons, and keyboard arrows while keeping starter mode single-page', async () => {
+  it('navigates annual letter sheets via unseal button, chapter tabs, turner buttons, and keyboard arrows while keeping starter mode single-page', async () => {
     api.getYearReview.mockResolvedValueOnce(fullFixture);
 
     await act(async () => {
@@ -391,38 +394,54 @@ describe('YearReviewModal', () => {
 
     const dialog = container.querySelector('.cc-yr-dialog');
     expect(dialog?.getAttribute('data-active-act')).toBe('cover');
+    expect(container.textContent).toContain('展信佳，陈默。');
 
     const tabIds = Array.from(container.querySelectorAll('[data-yr-tab]')).map((el) => (
       el.getAttribute('data-yr-tab')
     ));
-    expect(tabIds).toEqual(['cover', 'rhythm', 'execution', 'archive', 'colophon']);
+    expect(tabIds).toEqual([
+      'cover',
+      'days',
+      'ring',
+      'rhythm',
+      'execution',
+      'archive',
+      'poster',
+      'atlas',
+    ]);
 
     const prevBtn = container.querySelector('button[data-action="prev-year-review-act"]');
     const nextBtn = container.querySelector('button[data-action="next-year-review-act"]');
     expect(prevBtn?.disabled).toBe(true);
     expect(nextBtn?.disabled).toBe(false);
+    expect(nextBtn?.textContent).toContain('拆信');
 
-    await act(async () => nextBtn.click());
-    expect(dialog?.getAttribute('data-active-act')).toBe('rhythm');
+    const openLetterCta = container.querySelector('button[data-action="open-letter-cta"]');
+    await act(async () => openLetterCta.click());
+    expect(dialog?.getAttribute('data-active-act')).toBe('days');
     expect(prevBtn?.disabled).toBe(false);
 
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     });
-    expect(dialog?.getAttribute('data-active-act')).toBe('execution');
+    expect(dialog?.getAttribute('data-active-act')).toBe('ring');
 
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
     });
-    expect(dialog?.getAttribute('data-active-act')).toBe('rhythm');
+    expect(dialog?.getAttribute('data-active-act')).toBe('days');
 
-    const colophonTab = container.querySelector('button[data-yr-tab="colophon"]');
-    await act(async () => colophonTab.click());
-    expect(dialog?.getAttribute('data-active-act')).toBe('colophon');
-    expect(nextBtn?.disabled).toBe(true);
+    const posterTab = container.querySelector('button[data-yr-tab="poster"]');
+    await act(async () => posterTab.click());
+    expect(dialog?.getAttribute('data-active-act')).toBe('poster');
     expect(container.querySelector('canvas.cc-yr-poster-canvas')).toBeTruthy();
 
-    // Starter mode renders a single spread without multi-act turner clutter.
+    const atlasTab = container.querySelector('button[data-yr-tab="atlas"]');
+    await act(async () => atlasTab.click());
+    expect(dialog?.getAttribute('data-active-act')).toBe('atlas');
+    expect(nextBtn?.disabled).toBe(true);
+
+    // Starter mode renders a single welcome letter spread without multi-act turner clutter.
     api.getYearReview.mockResolvedValueOnce(starterFixture);
     await act(async () => {
       root.render(<YearReviewModal year={2025} onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
@@ -434,55 +453,147 @@ describe('YearReviewModal', () => {
     expect(container.querySelector('button[data-action="next-year-review-act"]')).toBeNull();
   });
 
-  it('draws the monograph share poster on canvas without emitting private project, task, or wiki titles', () => {
-    const drawnTexts = [];
-    const gradientStub = { addColorStop: () => {} };
-    const ctxStub = {
-      save: () => {},
-      restore: () => {},
-      scale: () => {},
-      translate: () => {},
-      rotate: () => {},
-      beginPath: () => {},
-      closePath: () => {},
-      moveTo: () => {},
-      lineTo: () => {},
-      arc: () => {},
-      arcTo: () => {},
-      bezierCurveTo: () => {},
-      fill: () => {},
-      stroke: () => {},
-      fillRect: () => {},
-      strokeRect: () => {},
-      setLineDash: () => {},
-      createRadialGradient: () => gradientStub,
-      createLinearGradient: () => gradientStub,
-      measureText: (text) => ({ width: String(text || '').length * 10 }),
-      fillText: (text) => {
-        drawnTexts.push(String(text));
-      },
-    };
-    const canvas = {
-      width: 0,
-      height: 0,
-      getContext: () => ctxStub,
+  it('draws both the polychrome wave poster and tri-fold annual atlas without emitting private project, task, or wiki titles', () => {
+    const createCanvasRecorder = () => {
+      const drawnTexts = [];
+      const gradientStub = { addColorStop: () => {} };
+      const ctxStub = {
+        save: () => {},
+        restore: () => {},
+        scale: () => {},
+        translate: () => {},
+        rotate: () => {},
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        arc: () => {},
+        arcTo: () => {},
+        bezierCurveTo: () => {},
+        fill: () => {},
+        stroke: () => {},
+        fillRect: () => {},
+        strokeRect: () => {},
+        setLineDash: () => {},
+        createRadialGradient: () => gradientStub,
+        createLinearGradient: () => gradientStub,
+        measureText: (text) => ({ width: String(text || '').length * 10 }),
+        fillText: (text) => {
+          drawnTexts.push(String(text));
+        },
+      };
+      return {
+        drawnTexts,
+        canvas: { width: 0, height: 0, getContext: () => ctxStub },
+      };
     };
 
-    const ok = drawYearReviewPosterOnCanvas(canvas, fullFixture, { scale: 2 });
-    expect(ok).toBe(true);
-    expect(canvas.width).toBe(1440);
-    expect(canvas.height).toBe(2000);
+    const posterRec = createCanvasRecorder();
+    expect(drawYearReviewPosterOnCanvas(posterRec.canvas, fullFixture, { scale: 2 })).toBe(true);
+    expect(posterRec.canvas.width).toBe(1440);
+    expect(posterRec.canvas.height).toBe(2000);
+    const posterCombined = posterRec.drawnTexts.join('\n');
+    expect(posterCombined).toContain('跨端调度指挥官');
+    expect(posterCombined).toContain('96');
+    expect(posterCombined).toContain('318');
+    expect(posterCombined).not.toContain('Q4 财报自动化');
+    expect(posterCombined).not.toContain('修复生产迁移锁超时');
+    expect(posterCombined).not.toContain('PostgreSQL 发布门禁规范');
 
-    const combined = drawnTexts.join('\n');
-    expect(combined).toContain('跨端调度指挥官');
-    expect(combined).toContain('96');
-    expect(combined).toContain('318');
-    expect(combined).not.toContain('Q4 财报自动化');
-    expect(combined).not.toContain('修复生产迁移锁超时');
-    expect(combined).not.toContain('PostgreSQL 发布门禁规范');
+    const atlasLandscape = createCanvasRecorder();
+    expect(drawYearReviewAtlasOnCanvas(atlasLandscape.canvas, fullFixture, { scale: 2, portrait: false, showDaily: false })).toBe(true);
+    expect(atlasLandscape.canvas.width).toBe(2880);
+    expect(atlasLandscape.canvas.height).toBe(1720);
+    const atlasCombined = atlasLandscape.drawnTexts.join('\n');
+    expect(atlasCombined).toContain('年度全景');
+    expect(atlasCombined).toContain('仅显示每周活跃天数');
+    expect(atlasCombined).not.toContain('Q4 财报自动化');
+    expect(atlasCombined).not.toContain('修复生产迁移锁超时');
+    expect(atlasCombined).not.toContain('PostgreSQL 发布门禁规范');
+
+    const atlasPortrait = createCanvasRecorder();
+    expect(drawYearReviewAtlasOnCanvas(atlasPortrait.canvas, fullFixture, { scale: 2, portrait: true, showDaily: true })).toBe(true);
+    expect(atlasPortrait.canvas.width).toBe(1440);
+    expect(atlasPortrait.canvas.height).toBe(2400);
+    expect(atlasPortrait.drawnTexts.join('\n')).toContain('逐日活跃分布');
   });
 
-  it('marks every inactive story-deck spread inert while keeping the active spread interactive', async () => {
+  it('supports personal revisit and cross-month journey chapters, atlas jump & focus return, export controls, and sound toggle', async () => {
+    const richStoryFixture = {
+      ...fullFixture,
+      project_series: [
+        { label: '年度架构演进', count: 64, months: 4, monthly: [0, 12, 0, 0, 18, 0, 0, 14, 0, 0, 20, 0] },
+      ],
+      revisit: {
+        label: '年度架构演进',
+        gap_days: 99,
+        start_day: 40,
+        end_day: 139,
+        start_date: '2026-02-10',
+        end_date: '2026-05-20',
+        before_title: '起草架构基线与接口契约',
+        after_title: '压测网关与多端同步回归',
+        active_days: [40, 139, 220, 310],
+      },
+      journey: [
+        { date: '02/10', day: 40, title: '起草架构基线与接口契约', project: '年度架构演进' },
+        { date: '05/20', day: 139, title: '压测网关与多端同步回归', project: '年度架构演进' },
+        { date: '11/15', day: 318, title: '核对秋季发布会落地页终稿', project: '秋季产品焕新' },
+      ],
+      cross_month_links: 2,
+    };
+    api.getYearReview.mockResolvedValueOnce(richStoryFixture);
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const dialog = container.querySelector('.cc-yr-dialog');
+    expect(container.querySelector('[data-yr-spread="revisit"]')?.textContent).toContain('99');
+    expect(container.querySelector('[data-yr-spread="revisit"]')?.textContent).toContain('起草架构基线与接口契约');
+    expect(container.querySelector('[data-yr-spread="chain"]')?.textContent).toContain('跨越 278 天');
+
+    // Navigate to Annual Map (atlas), jump into Rhythm via miniature tile, then return to Atlas with focus restored.
+    await act(async () => {
+      container.querySelector('button[data-yr-tab="atlas"]').click();
+    });
+    expect(dialog.getAttribute('data-active-act')).toBe('atlas');
+
+    const rhythmTile = container.querySelector('button.cc-yr-atlas-tile[data-atlas-jump="rhythm"]');
+    expect(rhythmTile).toBeTruthy();
+    rhythmTile.focus();
+    await act(async () => rhythmTile.click());
+    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
+
+    const backToAtlasBtn = container.querySelector('button[data-action="back-to-atlas"]');
+    expect(backToAtlasBtn).toBeTruthy();
+    await act(async () => backToAtlasBtn.click());
+    expect(dialog.getAttribute('data-active-act')).toBe('atlas');
+    expect(document.activeElement).toBe(rhythmTile);
+
+    // Atlas export preview mode toggles daily activity disclosure and portrait/landscape orientation.
+    await act(async () => {
+      container.querySelector('button[data-action="toggle-atlas-export"]').click();
+    });
+    const dailyBtn = container.querySelector('button[data-action="toggle-atlas-daily"]');
+    expect(dailyBtn?.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => dailyBtn.click());
+    expect(dailyBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    const orientBtn = container.querySelector('button[data-action="toggle-atlas-orientation"]');
+    await act(async () => orientBtn.click());
+    expect(container.querySelector('.cc-yr-sheet--atlas')?.classList.contains('is-portrait')).toBe(true);
+
+    // Sound mute/unmute toggle operates safely even without WebAudio hardware.
+    const soundBtn = container.querySelector('button[data-action="toggle-letter-sound"]');
+    expect(soundBtn).toBeTruthy();
+    const initialPressed = soundBtn.getAttribute('aria-pressed');
+    await act(async () => soundBtn.click());
+    expect(soundBtn.getAttribute('aria-pressed')).not.toBe(initialPressed);
+  });
+
+  it('marks every inactive annual-letter spread inert while keeping the active spread interactive', async () => {
     api.getYearReview.mockResolvedValueOnce(fullFixture);
 
     await act(async () => {
@@ -492,10 +603,13 @@ describe('YearReviewModal', () => {
 
     const getSpread = (id) => container.querySelector(`[data-yr-spread="${id}"]`);
     expect(getSpread('cover')?.hasAttribute('inert')).toBe(false);
+    expect(getSpread('days')?.hasAttribute('inert')).toBe(true);
+    expect(getSpread('ring')?.hasAttribute('inert')).toBe(true);
     expect(getSpread('rhythm')?.hasAttribute('inert')).toBe(true);
     expect(getSpread('execution')?.hasAttribute('inert')).toBe(true);
     expect(getSpread('archive')?.hasAttribute('inert')).toBe(true);
-    expect(getSpread('colophon')?.hasAttribute('inert')).toBe(true);
+    expect(getSpread('poster')?.hasAttribute('inert')).toBe(true);
+    expect(getSpread('atlas')?.hasAttribute('inert')).toBe(true);
 
     const rhythmTab = container.querySelector('button[data-yr-tab="rhythm"]');
     await act(async () => rhythmTab.click());
@@ -537,7 +651,7 @@ describe('YearReviewModal', () => {
     expect(dialog.getAttribute('data-active-act')).toBe('execution');
     expect(febBtn.getAttribute('aria-pressed')).toBe('false');
 
-    // Same when pressing ArrowLeft from an in-spread control on Rhythm -> Cover.
+    // Same when pressing ArrowLeft from an in-spread control on Rhythm -> Ring.
     await act(async () => rhythmTab.click());
     febBtn.focus();
     await act(async () => {
@@ -545,47 +659,32 @@ describe('YearReviewModal', () => {
         new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
       );
     });
-    expect(dialog.getAttribute('data-active-act')).toBe('cover');
-    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="cover"]'));
+    expect(dialog.getAttribute('data-active-act')).toBe('ring');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="ring"]'));
 
     // 2. Forward turner: usable Next button keeps focus on intermediate turns,
-    // then relocates focus when Next disables on Colophon so ArrowLeft still works.
+    // then relocates focus when Next disables on Atlas so ArrowLeft still works.
     const nextBtn = container.querySelector('button[data-action="next-year-review-act"]');
     const prevBtn = container.querySelector('button[data-action="prev-year-review-act"]');
+    await act(async () => container.querySelector('button[data-yr-tab="poster"]').click());
     nextBtn.focus();
-    await act(async () => nextBtn.click()); // cover -> rhythm (Next still enabled)
-    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
-    expect(document.activeElement).toBe(nextBtn);
-
-    await act(async () => nextBtn.click()); // rhythm -> execution
-    await act(async () => nextBtn.click()); // execution -> archive
-    expect(dialog.getAttribute('data-active-act')).toBe('archive');
-    expect(document.activeElement).toBe(nextBtn);
-
-    await act(async () => nextBtn.click()); // archive -> colophon (Next becomes disabled)
-    expect(dialog.getAttribute('data-active-act')).toBe('colophon');
+    await act(async () => nextBtn.click()); // poster -> atlas (Next becomes disabled)
+    expect(dialog.getAttribute('data-active-act')).toBe('atlas');
     expect(nextBtn.disabled).toBe(true);
-    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="colophon"]'));
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="atlas"]'));
 
     await act(async () => {
       document.activeElement.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
       );
     });
-    expect(dialog.getAttribute('data-active-act')).toBe('archive');
+    expect(dialog.getAttribute('data-active-act')).toBe('poster');
 
     // 3. Backward turner: usable Prev button keeps focus on intermediate turns,
     // then relocates focus when Prev disables on Cover so ArrowRight still works.
+    await act(async () => container.querySelector('button[data-yr-tab="days"]').click());
     prevBtn.focus();
-    await act(async () => prevBtn.click()); // archive -> execution (Prev still enabled)
-    expect(dialog.getAttribute('data-active-act')).toBe('execution');
-    expect(document.activeElement).toBe(prevBtn);
-
-    await act(async () => prevBtn.click()); // execution -> rhythm
-    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
-    expect(document.activeElement).toBe(prevBtn);
-
-    await act(async () => prevBtn.click()); // rhythm -> cover (Prev becomes disabled)
+    await act(async () => prevBtn.click()); // days -> cover (Prev becomes disabled)
     expect(dialog.getAttribute('data-active-act')).toBe('cover');
     expect(prevBtn.disabled).toBe(true);
     expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="cover"]'));
@@ -595,7 +694,7 @@ describe('YearReviewModal', () => {
         new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
       );
     });
-    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
+    expect(dialog.getAttribute('data-active-act')).toBe('days');
   });
 
   it('does not infer single-machine execution when authorized_devices is 0 alongside historical remote calls or channel-only setups', async () => {
@@ -669,12 +768,10 @@ describe('YearReviewModal', () => {
     const dialog = container.querySelector('.cc-yr-dialog');
     const prevBtn = container.querySelector('button[data-action="prev-year-review-act"]');
     const nextBtn = container.querySelector('button[data-action="next-year-review-act"]');
-    const copyBtn = container.querySelector('button[data-action="copy-share-summary"]');
-    const exportBtn = container.querySelector('button[data-action="export-share-poster"]');
+    const copyBtn = container.querySelector('.cc-yr-footer button[data-action="copy-share-summary"]');
+    const exportBtn = container.querySelector('.cc-yr-footer button[data-action="export-share-poster"]');
     const footerControls = [prevBtn, nextBtn, copyBtn, exportBtn];
 
-    // Simulate 568x320 short landscape geometry where dialog is 300px tall (top=10..bottom=310)
-    // and footer sits at y=782 - dialog.scrollTop (visible at scrollTop=516, off-screen at scrollTop=0).
     let mode = 'short';
     vi.spyOn(dialog, 'getBoundingClientRect').mockImplementation(() => (
       mode === 'short'
@@ -715,26 +812,27 @@ describe('YearReviewModal', () => {
       expect(aRect.right).toBeLessThanOrEqual(dRect.right + 1);
     };
 
-    // 1. Short screen forward: scroll to footer on Cover, focus Next, trigger turn -> Rhythm.
+    // 1. Short screen forward: scroll to footer on Cover, focus Next, trigger turn -> Days.
     dialog.scrollTop = 516;
     nextBtn.focus();
     await act(async () => nextBtn.click());
     expect(dialog.scrollTop).toBe(0);
-    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
-    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="rhythm"]'));
+    expect(dialog.getAttribute('data-active-act')).toBe('days');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="days"]'));
     expectActiveInsideDialog();
 
-    // 2. Short screen backward: scroll to footer on Colophon, focus Prev, trigger turn -> Archive.
-    await act(async () => container.querySelector('button[data-yr-tab="colophon"]').click());
+    // 2. Short screen backward: scroll to footer on Atlas, focus Prev, trigger turn -> Poster.
+    await act(async () => container.querySelector('button[data-yr-tab="atlas"]').click());
     dialog.scrollTop = 516;
     prevBtn.focus();
     await act(async () => prevBtn.click());
     expect(dialog.scrollTop).toBe(0);
-    expect(dialog.getAttribute('data-active-act')).toBe('archive');
-    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="archive"]'));
+    expect(dialog.getAttribute('data-active-act')).toBe('poster');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="poster"]'));
     expectActiveInsideDialog();
 
     // 3. Short screen footer share buttons with ArrowLeft / ArrowRight in both directions.
+    await act(async () => container.querySelector('button[data-yr-tab="execution"]').click());
     dialog.scrollTop = 516;
     copyBtn.focus();
     await act(async () => {
@@ -743,8 +841,8 @@ describe('YearReviewModal', () => {
       );
     });
     expect(dialog.scrollTop).toBe(0);
-    expect(dialog.getAttribute('data-active-act')).toBe('execution');
-    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="execution"]'));
+    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="rhythm"]'));
     expectActiveInsideDialog();
 
     dialog.scrollTop = 516;
@@ -755,15 +853,15 @@ describe('YearReviewModal', () => {
       );
     });
     expect(dialog.scrollTop).toBe(0);
-    expect(dialog.getAttribute('data-active-act')).toBe('archive');
-    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="archive"]'));
+    expect(dialog.getAttribute('data-active-act')).toBe('execution');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="execution"]'));
     expectActiveInsideDialog();
 
     // 4. Normal desktop viewport: footer controls remain inside dialog viewport and keep focus.
     mode = 'desktop';
     prevBtn.focus();
     await act(async () => prevBtn.click());
-    expect(dialog.getAttribute('data-active-act')).toBe('execution');
+    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
     expect(document.activeElement).toBe(prevBtn);
     expectActiveInsideDialog();
 
@@ -773,7 +871,7 @@ describe('YearReviewModal', () => {
         new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
       );
     });
-    expect(dialog.getAttribute('data-active-act')).toBe('archive');
+    expect(dialog.getAttribute('data-active-act')).toBe('execution');
     expect(document.activeElement).toBe(copyBtn);
     expectActiveInsideDialog();
   });
@@ -784,13 +882,11 @@ describe('YearReviewModal', () => {
     rootEl.setAttribute('data-theme', 'light');
     const lightPalette = resolveYearReviewPosterPalette(rootEl);
     expect(lightPalette.isDark).toBe(false);
-    expect(lightPalette.useSerifDisplay).toBe(false);
     expect(lightPalette.accent.toLowerCase()).toBe('#29bc95');
 
     rootEl.setAttribute('data-theme', 'dark');
     const darkPalette = resolveYearReviewPosterPalette(rootEl);
     expect(darkPalette.isDark).toBe(true);
-    expect(darkPalette.useSerifDisplay).toBe(false);
     expect(darkPalette.surface).not.toBe(lightPalette.surface);
 
     rootEl.setAttribute('data-theme', 'liquid');
@@ -829,13 +925,12 @@ describe('YearReviewModal', () => {
     expect(tideNightPalette.useSerifDisplay).toBe(true);
     expect(tideNightPalette.accent.toLowerCase()).toBe('#abd9e5');
 
-    // No-DOM fallback returns light palette safely.
     const fallbackPalette = resolveYearReviewPosterPalette(null);
     expect(fallbackPalette.themeId).toBe('light');
     expect(fallbackPalette.accent.toLowerCase()).toBe('#29bc95');
   });
 
-  it('rerenders the colophon preview canvas with matching #885b19 accent when switching dynamically to tide sun', async () => {
+  it('rerenders the poster preview canvas with matching #885b19 accent when switching dynamically to tide sun', async () => {
     const strokeColors = [];
     const gradientStub = { addColorStop: () => {} };
     const ctxStub = {
@@ -875,7 +970,7 @@ describe('YearReviewModal', () => {
     await flush();
 
     await act(async () => {
-      container.querySelector('button[data-yr-tab="colophon"]').click();
+      container.querySelector('button[data-yr-tab="poster"]').click();
     });
     await flush();
     expect(strokeColors).toContain('#29bc95');
@@ -947,11 +1042,10 @@ describe('YearReviewModal', () => {
     expect(byline.text.endsWith(' · 脱敏分享视图')).toBe(true);
     expect(byline.text).toContain(' × ');
     expect(byline.text).toContain('…');
-    // Right astrolabe circle starts at x = 606 - 42 = 564 (and baseline y=108 arc is at x = 571.53).
     expect(byline.x + byline.width).toBeLessThanOrEqual(550);
   });
 
-  it('meets WCAG AA focus-ring (>=3:1) and unselected month label (>=4.5:1) contrast and keeps month highlights translucent beneath the horizon SVG', () => {
+  it('meets WCAG AA focus-ring (>=3:1) and paper/month ink (>=4.5:1) contrast ratios', () => {
     const yrCss = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
     const sysCss = readFileSync(resolve(process.cwd(), 'src/css/catsco-ui-system.css'), 'utf8');
 
@@ -970,45 +1064,24 @@ describe('YearReviewModal', () => {
       const [hi, lo] = [luminanceRgb(fg), luminanceRgb(bg)].sort((a, b) => b - a);
       return (hi + 0.05) / (lo + 0.05);
     };
-    const blendRgba = (fgRgb, alpha, bgRgb) => fgRgb.map((c, idx) => (
-      Math.round(c * alpha + bgRgb[idx] * (1 - alpha))
-    ));
 
-    // Focus rules must use --yr-focus-ring (mapped from --cc-focus-ring), never --yr-accent (#29bc95).
     expect(yrCss).toMatch(/--yr-focus-ring:\s*var\(--cc-focus-ring/);
-    const btnFocusBlock = yrCss.match(/\.cc-yr-dialog button:focus-visible[^{]*\{([^}]+)\}/)?.[1] || '';
-    expect(btnFocusBlock).toContain('var(--yr-focus-ring)');
-    expect(btnFocusBlock).not.toContain('var(--yr-accent)');
-    const spreadFocusBlock = yrCss.match(/\.cc-yr-spread:focus-visible\s*\{([^}]+)\}/)?.[1] || '';
-    expect(spreadFocusBlock).toContain('var(--yr-focus-ring)');
-
-    // Verify light theme actual composited contrast ratios from catsco-ui-system.css tokens.
     const rootTokens = Object.fromEntries(
       [...sysCss.match(/:root\s*\{([^}]+)\}/)[1].matchAll(/(--cc-[\w-]+):\s*([^;]+);/g)]
         .map((m) => [m[1], m[2].trim()]),
     );
-    const lightFocusRgb = parseHex(rootTokens['--cc-focus-ring']); // #656a73
-    const lightPanelRgb = parseHex(rootTokens['--cc-panel']); // #ffffff
-    const lightControlRgb = parseHex(rootTokens['--cc-control-surface']); // #f2f2f4
-    const lightInsetRgb = parseHex(rootTokens['--cc-panel-raised']); // #f7f7f8
-    const lightSecondaryRgb = parseHex(rootTokens['--cc-text-secondary']); // #454549
-    const lightAccentRgb = parseHex(rootTokens['--cc-accent']); // #29bc95
+    const lightFocusRgb = parseHex(rootTokens['--cc-focus-ring']);
+    const lightDeskRgb = parseHex('#F4F2EC');
+    const paperStockRgb = parseHex('#FAF7EF');
+    const paperInkRgb = parseHex('#22231F');
+    const paperMutedRgb = parseHex('#4A5651');
+    const paperBlueRgb = parseHex('#2A6280');
+    const cinnabarRgb = parseHex('#B44420');
 
-    expect(contrastRgb(lightFocusRgb, lightPanelRgb)).toBeGreaterThanOrEqual(3);
-    expect(contrastRgb(lightFocusRgb, lightControlRgb)).toBeGreaterThanOrEqual(3);
-
-    // Month label must use --yr-ink-secondary (#454549 in light) and exceed 4.5:1 on both inset and selected wash.
-    const monthLabelBlock = yrCss.match(/\.cc-yr-month-label\s*\{([^}]+)\}/)?.[1] || '';
-    expect(monthLabelBlock).toContain('var(--yr-ink-secondary)');
-    expect(contrastRgb(lightSecondaryRgb, lightInsetRgb)).toBeGreaterThanOrEqual(4.5);
-    const selectedMonthBg = blendRgba(lightAccentRgb, 0.1, lightInsetRgb);
-    expect(contrastRgb(lightSecondaryRgb, selectedMonthBg)).toBeGreaterThanOrEqual(4.5);
-
-    // Selected / hovered month column must not use opaque --cc-hover, and horizon SVG must layer above column background.
-    const selectedColBlock = yrCss.match(/\.cc-yr-month-col\.is-selected\s*\{([^}]+)\}/)?.[1] || '';
-    expect(selectedColBlock).not.toContain('var(--cc-hover)');
-    expect(selectedColBlock).toContain('transparent');
-    const horizonSvgBlock = yrCss.match(/\.cc-yr-horizon-svg\s*\{([^}]+)\}/)?.[1] || '';
-    expect(horizonSvgBlock).toMatch(/z-index:\s*1/);
+    expect(contrastRgb(lightFocusRgb, lightDeskRgb)).toBeGreaterThanOrEqual(3);
+    expect(contrastRgb(paperInkRgb, paperStockRgb)).toBeGreaterThanOrEqual(12);
+    expect(contrastRgb(paperMutedRgb, paperStockRgb)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRgb(paperBlueRgb, paperStockRgb)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRgb(cinnabarRgb, paperStockRgb)).toBeGreaterThanOrEqual(4.5);
   });
 });

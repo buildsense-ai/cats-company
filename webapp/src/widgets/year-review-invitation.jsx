@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUpRight, X } from 'lucide-react';
+import { MailOpen, X } from 'lucide-react';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
 import { DEFAULT_YEAR_REVIEW_YEAR, yearReviewBannerStorageKey } from '../utils/year-review';
 import '../css/year-review.css';
@@ -26,20 +26,25 @@ export default function YearReviewInvitation({
   };
 
   return (
-    <aside className="cc-yr-empty-banner" aria-label={`${year} 年度工作总结`}>
+    <aside className="cc-yr-empty-banner" aria-label={`${year} 年度来信`}>
       <div className="cc-yr-empty-banner-main">
-        <span className="cc-yr-empty-banner-emblem" aria-hidden="true">
-          <svg viewBox="0 0 32 32" className="cc-yr-empty-banner-svg">
-            <circle cx="16" cy="16" r="13" className="is-ring" />
-            <circle cx="16" cy="16" r="9" className="is-dashed" />
-            <path d="M 16 3 A 13 13 0 0 1 28.2 20.5" className="is-arc" />
-            <circle cx="16" cy="16" r="2.2" className="is-core" />
+        <span className="cc-yr-mini-envelope" aria-hidden="true">
+          <svg viewBox="0 0 56 44" className="cc-yr-mini-envelope-svg">
+            <rect x="4" y="10" width="48" height="30" rx="3.5" className="is-back" />
+            <g className="cc-yr-mini-slip">
+              <rect x="10" y="5" width="36" height="24" rx="2" className="is-paper" />
+              <line x1="16" y1="12" x2="34" y2="12" className="is-ink-line" />
+              <line x1="16" y1="17" x2="40" y2="17" className="is-ink-faint" />
+            </g>
+            <path d="M4 13 L28 28 L52 13 L52 37.5 A2.5 2.5 0 0 1 49.5 40 L6.5 40 A2.5 2.5 0 0 1 4 37.5 Z" className="is-pocket" />
+            <path d="M4 11.5 L28 26 L52 11.5" className="is-fold" />
+            <circle cx="28" cy="25.5" r="4.2" className="is-wax" />
           </svg>
         </span>
         <div className="cc-yr-empty-banner-copy">
-          <strong className="cc-yr-empty-banner-title">{year} 年度工作总结已就绪</strong>
+          <strong className="cc-yr-empty-banner-title">{year} 年度来信已送达</strong>
           <span className="cc-yr-empty-banner-desc">
-            查看这一年你与 AI 员工的协作节律、跨端执行与交付记录。
+            一封写满全年协作印记、逐月回望与年度全景版画的来信，等你拆阅。
           </span>
         </div>
       </div>
@@ -50,14 +55,14 @@ export default function YearReviewInvitation({
           data-action="open-year-review"
           onClick={onOpen}
         >
-          <span>查看总结</span>
-          <ArrowUpRight size={14} strokeWidth={1.8} aria-hidden="true" />
+          <MailOpen size={14} strokeWidth={1.8} aria-hidden="true" />
+          <span>拆阅来信</span>
         </button>
         <button
           type="button"
           className="cc-yr-empty-banner-dismiss"
           data-action="dismiss-year-review-banner"
-          aria-label="忽略年度工作总结提示"
+          aria-label="忽略年度来信提示"
           onClick={handleDismiss}
         >
           <X size={15} strokeWidth={1.75} aria-hidden="true" />
