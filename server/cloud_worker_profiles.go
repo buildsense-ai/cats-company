@@ -259,8 +259,53 @@ func deploymentEnvironment(base []string, deployment types.CloudWorkerDeployment
 	return env, nil
 }
 
-// Query every persisted deployment independently. A failed resource pool must
-// never make its workers appear deleted, or erase another pool's fresh status.
+// cloudStatusProbeKeys lists the deployment environment that the provider
+// status script actually consumes. Billing/cycle/flavor/network/backend/URL
+// fields do not change status.sh output, yet persisted snapshots differ on
+// them (renewals bump the cycle count, older snapshots predate the backend
+// selector). Grouping by the full deployment JSON re-ran the same complete
+// ECS + packed scan once per snapshot on every refresh.
+var cloudStatusProbeKeys = []string{
+	"CTYUN_WORKER_REGION_ID",
+	"CTYUN_WORKER_PROJECT_ID",
+	"CTYUN_IMAGE_PROJECT_ID",
+	"CTYUN_WORKER_EXT_IP",
+	"CTYUN_WORKER_STATE_ROOT",
+	"CTYUN_JUMP_IP",
+	"CTYUN_JUMP_PORT",
+	"CTYUN_JUMP_USER",
+	"CTYUN_JUMP_KEY",
+	"CATSCO_WORKER_STATUS_BUDGET_SECONDS",
+}
+
+// cloudStatusProbeKey resolves a deployment exactly like runDeploymentScript
+// does, then keeps only the fields the status script reads. If status.sh
+// starts consuming another deployment field, add it to cloudStatusProbeKeys.
+func cloudStatusProbeKey(deployment types.CloudWorkerDeployment) (string, error) {
+	env, err := deploymentEnvironment(os.Environ(), deployment)
+	if err != nil {
+		return "", err
+	}
+	values := make(map[string]string, len(env))
+	for _, pair := range env {
+		if key, value, ok := strings.Cut(pair, "="); ok {
+			values[key] = value
+		}
+	}
+	var key strings.Builder
+	for _, name := range cloudStatusProbeKeys {
+		key.WriteString(name)
+		key.WriteByte('=')
+		key.WriteString(values[name])
+		key.WriteByte(0)
+	}
+	return key.String(), nil
+}
+
+// Query every distinct status environment independently. A failed resource pool
+// must never make its workers appear deleted, or erase another pool's fresh
+// status; deployments that would run the status script with the same provider
+// inputs share one probe.
 func (h *CloudWorkerHandler) collectDeploymentStatus() (map[string]cloudInstanceInfo, error) {
 	legacy, err := h.deploymentForProfile(types.CloudWorkerPrivateNAT)
 	if err != nil {
@@ -282,8 +327,13 @@ func (h *CloudWorkerHandler) collectDeploymentStatus() (map[string]cloudInstance
 		if deployment.Profile == "" {
 			deployment = legacy
 		}
-		encoded, _ := json.Marshal(deployment)
-		key := string(encoded)
+		key, keyErr := cloudStatusProbeKey(deployment)
+		if keyErr != nil {
+			// Keep an invalid snapshot isolated in its own pool; the script
+			// runner rejects it, so only those tenants become unavailable.
+			raw, _ := json.Marshal(deployment)
+			key = "\x00invalid\x00" + string(raw)
+		}
 		if groups[key] == nil {
 			groups[key] = &group{deployment: deployment}
 		}
@@ -291,9 +341,13 @@ func (h *CloudWorkerHandler) collectDeploymentStatus() (map[string]cloudInstance
 			groups[key].tenants = append(groups[key].tenants, tenant)
 		}
 	}
-	add("", legacy)
-	for tenant, deployment := range deployments {
-		add(tenant, deployment)
+	if len(deployments) == 0 {
+		// No persisted inventory: one legacy probe returns every tenant row.
+		add("", legacy)
+	} else {
+		for tenant, deployment := range deployments {
+			add(tenant, deployment)
+		}
 	}
 	type result struct {
 		group *group

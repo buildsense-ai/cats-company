@@ -844,6 +844,32 @@ func TestCloudWorkerHandleListDoesNotTrustExpiredSnapshot(t *testing.T) {
 	}
 }
 
+func TestCloudWorkerHandleListKeepsSnapshotTrustedAcrossSlowRefresh(t *testing.T) {
+	cfg := workerScriptCfg(t, "7=5", map[string]string{"status": writeWorkerOpScript(t, "status-tsv")})
+	h, ts := newCloudWorkerTestHandlerCfg(cfg)
+	ts.ownerBots = []map[string]interface{}{
+		{"id": int64(1), "username": "bot-a", "display_name": "A", "tenant_name": "bot-bot-a"},
+	}
+	// Simulate the moment a refresh takes longer than one TTL + probe timeout:
+	// the previous completed snapshot is still within the trust window and must
+	// stay available instead of flipping every worker to unavailable.
+	h.statusScript = ""
+	h.statusLoaded = true
+	h.statusUpdatedAt = time.Now().Add(-(cloudWorkerStatusSnapshotTTL + cloudWorkerStatusProbeTimeout + time.Second))
+	h.statusSnapshot = map[string]cloudInstanceInfo{"bot-bot-a": {Status: "running"}}
+
+	req := cloudWorkerRequest(7, http.MethodGet, "/api/cloud-workers", nil)
+	rec := httptest.NewRecorder()
+	h.HandleList(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	worker := decodeCloudWorkerList(t, rec)["workers"].([]interface{})[0].(map[string]interface{})
+	if worker["cloud_status"] != "running" {
+		t.Fatalf("cloud_status=%v want running for snapshot inside trust window", worker["cloud_status"])
+	}
+}
+
 func TestCloudWorkerHandleListStatusScriptFailureFallsBack(t *testing.T) {
 	// 状态脚本失败时列表仍返回，并明确标记 unavailable（不伪装成加载中）。
 	cfg := workerScriptCfg(t, "7=5", map[string]string{"status": writeWorkerOpScript(t, "fail")})
