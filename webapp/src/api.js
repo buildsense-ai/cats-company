@@ -1012,7 +1012,7 @@ export const api = {
     {timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone, topics, confirmed:true, model, retryOf}, {timeoutMs:30000}),
   previewBotPrompt: (uid, prompt, question, signal, options = {}) => request('POST',
     `/api/bots/definition/prompt-preview?uid=${encodeURIComponent(uid)}${options.curation ? '&purpose=curation' : ''}`,
-    { prompt, question }, { signal }),
+    { prompt, question, ...(options.curation && options.searchQuery ? { search_query: options.searchQuery } : {}) }, { signal }),
   updateBotDefinitionPrompt: (uid, revision, prompt) => request(
     'PATCH',
     `/api/bots/definition/prompt?uid=${encodeURIComponent(uid)}`,

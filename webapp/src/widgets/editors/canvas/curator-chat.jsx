@@ -1,7 +1,7 @@
 import React,{useLayoutEffect,useRef,useState} from 'react';
-import {Send,Square,Undo2,Check,RotateCcw,X,ArrowUpRight,ChevronDown,ChevronUp,ArrowRight,SlidersHorizontal} from 'lucide-react';
+import {Globe,Send,Square,Undo2,Check,RotateCcw,X,ArrowUpRight,ChevronDown,ChevronUp,ArrowRight,SlidersHorizontal} from 'lucide-react';
 import {api,getAuthRevision} from '../../../api';
-import {askCurator,references} from './curation-chat';
+import {askCurator,references,suggestedQuery,wantsSearch} from './curation-chat';
 import {background} from './poster';
 import {layouts} from './exhibition';
 import {Mark} from './exhibition-view';
@@ -37,7 +37,7 @@ export function useCuratorChat({s,candidates,enabled,board,buffer,edit,pane,focu
   },[board,buffer,enabled,scope?.layer,scope?.work]);
   useLayoutEffect(()=>()=>{const task=request.current;request.current=null;task?.controller.abort();clearTimeout(task?.timer)},[]);
   function clear(){stop();write([]);type('')}
-  async function send(value=text,direction){
+  async function send(value=text,direction,searchQuery=''){
     const note=value.trim();
     if(!note||!enabled||request.current)return;
     const task={controller:new AbortController(),text:note,key:'curate:'+(++seq.current),direction};
@@ -52,32 +52,34 @@ export function useCuratorChat({s,candidates,enabled,board,buffer,edit,pane,focu
       return true;
     };
     if(!check())return;
-    waiting(direction?'exhibit':'chat');type('');
+    waiting(searchQuery?'search':direction?'exhibit':'chat');type('');
     write(old=>[...old.slice(-28),{role:'user',text:note}]);
     task.timer=setTimeout(()=>stop('这次等得有点久，画布未改动。请稍后再试。'),65000);
     try{
       const plan=await askCurator({
         getAgents:(...args)=>check()?api.getAgents(...args):Promise.reject(Error('账号已切换')),
-        previewBotPrompt:(...args)=>check()?api.previewBotPrompt(...args,{curation:true}):Promise.reject(Error('账号已切换')),
+        previewBotPrompt:(uid,prompt,question,signal,options)=>check()
+          ?api.previewBotPrompt(uid,prompt,question,signal,{curation:true,...options})
+          :Promise.reject(Error('账号已切换')),
       },s,candidates,device,thread,note,task.controller.signal,{
         frame:true,decorate:true,prefix:'晴间特展',photoScale:100,angle:7,...s,bg:background(s),focus,scope,direction,
-      });
+      },searchQuery);
       if(!check())return;
       if(plan.next)edit(plan.next,task.key);
-      write(old=>[...old,{role:'assistant',text:plan.reply,refs:plan.refs,changes:plan.changes,key:task.key,
+      write(old=>[...old,{role:'assistant',text:plan.reply,refs:plan.refs,sources:plan.sources,changes:plan.changes,key:task.key,
         directions:plan.directions,version:plan.next,
         works:plan.changes.some(k=>['短评','参展作品','章节','前言','结语','展厅版式','重点作品'].includes(k))}]);
     }catch(error){
       if(!check())return;
       const reason=error.message||'暂时没能和小巴连上。';
-      write(old=>[...old,{role:'assistant',text:reason,error:true}]);
+      write(old=>[...old,{role:'assistant',text:reason,error:true,sources:error.sources}]);
       type(direction?'':note);
     }finally{
       if(request.current===task){request.current=null;waiting(false)}
       clearTimeout(task.timer);
     }
   }
-  return {thread,text,type,pending:!!pending,generating:pending==='exhibit',stop,clear,send};
+  return {thread,text,type,pending:!!pending,searching:pending==='search',generating:pending==='exhibit',stop,clear,send};
 }
 
 function Direction({item,index,choose,disabled}){
@@ -94,6 +96,17 @@ export function CuratorChat({local,chat,show,count,close,undo,lastKey,disabled,s
   const {thread,text,type,pending,stop,clear,send}=chat;
   const log=useRef(null),input=useRef(null);
   const [folded,fold]=useState(false);
+  const [override,setOverride]=useState(null),[customQuery,setQuery]=useState(null);
+  const online=!local&&(override??wantsSearch(text));
+  const query=online?(customQuery??suggestedQuery(text)).trim():'';
+  const ready=!!text.trim()&&!pending&&!disabled&&(!online||!!query);
+  function resetSearch(){setOverride(null);setQuery(null)}
+  function submit(){
+    if(ready)send(text,undefined,query);
+  }
+  useLayoutEffect(()=>{
+    if(!pending&&!text)resetSearch();
+  },[pending,text]);
   useLayoutEffect(()=>{if(scopeName)fold(false)},[scopeName]);
   useLayoutEffect(()=>{
     const el=log.current;
@@ -135,6 +148,12 @@ export function CuratorChat({local,chat,show,count,close,undo,lastKey,disabled,s
         {msg.directions&&<div className="directions">{msg.directions.map((d,n)=>
           <Direction key={d.layout} index={n} item={d} disabled={pending||disabled||!!scopeName||!!text.trim()}
             choose={()=>send('按《'+d.title+'》的'+layouts[d.layout]+'方向，直接生成整场展览。',d)}/>)}</div>}
+        {!!msg.sources?.length&&<div className="art-refs web-results">
+          <span><Globe size={13}/>联网找到 {msg.sources.length} 条来源</span>
+          {msg.sources.map(s=><a key={s.n} href={s.url} title={s.title} target="_blank" rel="noopener noreferrer">
+            <b>{s.n}</b><span>{s.title}<small>{s.host}</small></span><ArrowUpRight size={14}/>
+          </a>)}
+        </div>}
         {!!msg.refs?.length&&<div className="art-refs">{msg.refs.map(id=>
           <a key={id} href={references[id].url} target="_blank" rel="noopener noreferrer">{references[id].name}<ArrowUpRight size={13}/></a>)}</div>}
         {!!msg.changes?.length&&<div className="changes">
@@ -144,21 +163,29 @@ export function CuratorChat({local,chat,show,count,close,undo,lastKey,disabled,s
             <button onClick={undo} disabled={pending}><Undo2 size={14}/>撤销</button></div>}
         </div>}
       </div>)}
-      {pending&&<p className="working">{chat.generating?'正在选作品、写前言、布置展厅':'正在看这期展览'}<span> · · ·</span></p>}
+      {pending&&<p className="working">{chat.searching?'正在联网查找并整理参考':chat.generating?'正在选作品、写前言、布置展厅':'正在看这期展览'}<span> · · ·</span></p>}
     </div>
     <div className="talk-bottom">
       {scopeName&&<div className="target-chip">
         <span>只改 · {scopeName}</span><button onClick={tune} aria-label="手动微调"><SlidersHorizontal size={13}/>微调</button>
         <button aria-label="取消局部选择" title="回到整展" onClick={unselect}><X size={15}/></button>
       </div>}
-      <form onSubmit={e=>{e.preventDefault();send()}}>
+      <form onSubmit={e=>{e.preventDefault();submit()}}>
         <textarea ref={input} disabled={pending||disabled} value={text} rows={2} maxLength={640}
           aria-label="对小巴说" placeholder={disabled?'重新载入后再聊':scopeName?'想怎么改这一处？':'说说你想怎么改…'} onChange={e=>type(e.target.value)}
-          onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();send()}}}/>
+          onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();submit()}}}/>
         {pending?<button key="stop" type="button" aria-label="停止生成" title="停止生成" onClick={()=>stop()}><Square size={12} fill="currentColor"/></button>:
-          <button key="send" type="submit" aria-label="发送给小巴" title="发送给小巴" disabled={!text.trim()||disabled}><Send size={16}/></button>}
+          <button key="send" type="submit" aria-label="发送给小巴" title="发送给小巴" disabled={!ready}><Send size={16}/></button>}
       </form>
-      <small>{local?'通过 AnyRouter 生成 · 仅修改本机画布':'使用账号模型额度 · 只改画布，发布由你确认'}</small>
+      {local?<small>通过 AnyRouter 生成 · 仅修改本机画布</small>:<div className="web-search-row">
+        <button type="button" aria-pressed={chat.searching||online} disabled={pending||disabled}
+          title="联网搜索只发送旁边的搜索词，使用账号额度" onClick={()=>{setOverride(!online);setQuery(null)}}>
+          <Globe size={14}/>联网搜索
+        </button>
+        {online&&!pending?<input aria-label="联网搜索词" placeholder="填写搜索词" maxLength={128}
+          title="仅将这些词发送给搜索服务，可修改" value={customQuery??suggestedQuery(text)} onChange={e=>setQuery(e.target.value)}/>:
+          <small>使用账号额度 · 发布由你确认</small>}
+      </div>}
     </div>
   </section>;
 }

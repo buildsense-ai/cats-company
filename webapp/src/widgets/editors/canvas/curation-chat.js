@@ -117,14 +117,27 @@ export function readPlan(answer,show,candidates,context={}){
 
 const referenceNotes=Object.entries(references).map(([id,r])=>id+' '+r.name+' '+r.detail).join('\n');
 
-// Reserve this short, read-only path for explicit requests for examples.
-// Combined requests such as "找参考并直接做一版" use the full editor.
-function lookingForReferences(text,show){
-  if(show.direction)return false;
-  const request=text.trim();
-  const asksForExamples=/^(?:请|帮我|给我|能不能|可以|先|小巴[，, ]*)*(?:找|搜|查|推荐|看看|看一下|想看|想找|有哪些|给我).{0,52}(?:参考|案例|灵感)/s;
-  const asksForEdits=/改成|换成|应用|直接做|帮我做|做一|设计一|生成|套用|照着|改一下|调整|改下|改为|改造|重做|搭一个|并改|并把|再把|然后|删掉|删除|移除|加入|加到|排到|移到|置顶/;
-  return asksForExamples.test(request)&&!asksForEdits.test(request);
+const asksForExamples=/^(?:请|帮我|给我|能不能|可以|先|小巴[，, ]*)*(?:找|搜|查|推荐|看看|看一下|想看|想找|有哪些|给我).{0,52}(?:参考|案例|灵感)/s;
+const asksForEdits=/改成|换成|应用到|直接应用|直接做|帮我做|做一|设计一|生成|套用|照着|改一下|调整|改下|改为|改造|重做|搭一个|并改|并把|再把|然后|删掉|删除|移除|加入|加到|排到|移到|置顶/;
+
+export function wantsSearch(text){
+  const s=text.trim();
+  if(/^(?:把|将|修改|改成|换成|删掉|移除|.{1,8}(?:改为|改成|换成|写成))/.test(s)&&!asksForExamples.test(s))return false;
+  if(/(?:不(?:要|用|必|需要)?|别|关闭|禁止)(?:再)?(?:联网|上网|搜索|搜|查)|仅用本地/.test(s))return false;
+  return asksForExamples.test(s)||/(?:^|[，。,\s])(?:请|帮我|先|可以|能不能|小巴)*(?:联网|上网查|网上找|网上搜|搜一下|搜一搜|搜索|查一查|查一下|找找.{0,32}(?:展览|艺术展))/.test(s)
+    ||/^(?:想看|有.*|看看|推荐.*|找.*)?(?:最新|近期).{0,20}(?:展览|艺术展)/.test(s);
+}
+
+// Visible and editable before submission. Never derive a web query from history or the canvas.
+export function suggestedQuery(text){
+  const trimmed=text.trim().replace(/^(?:请|帮我|给我|先|联网|上网|在网上|搜索|搜一下|搜一搜|找找|查一下|查一查|找一下|找几个|推荐几个)+/,'')
+    .replace(/(?:[，。,；]|并|然后)(?:先不改|不要改|帮我|直接|做一|生成|改成|应用|套用).*$/s,'')
+    .replace(/参考[，, ]*(?:要用)?/,' ').trim();
+  return Array.from(trimmed||text.trim()).slice(0,128).join('');
+}
+
+function lookingForReferences(text,show,online){
+  return !show.direction&&(online||asksForExamples.test(text.trim()))&&!asksForEdits.test(text);
 }
 
 const referencePrompt='你是晴间造物库的小巴，用户在找展览参考。根据用户要求给出两个最贴切的真实案例。'+
@@ -140,15 +153,16 @@ function readReferences(answer){
   return {reply,refs:[...refs],next:null,changes:[]};
 }
 
-const instructions='你是晴间造物库的小巴，一位和用户共同策展的艺术指导。只输出 JSON 对象 {"reply":"简短自然的中文回复","patch":{}}。'+
+const instructions=online=>'你是晴间造物库的小巴，一位和用户共同策展的艺术指导。只输出 JSON 对象 {"reply":"简短自然的中文回复","patch":{}}。'+
  '当用户提出一个办展想法、要视觉方向或设计方案，还没要求直接动手时，务必额外返回顶层 directions 数组，patch 为空，reply 仅一句邀请选择。必须恰好三项，各项结构严格为 {"title":"展名","concept":"看展体验和作品串联方式","layout":"gallery","paper":"#fffaf1","ink":"#192523","accent":"#ea5432"}，三项分别用 gallery 艺术长廊、archive 编号档案、zine 独立杂志。三套展名、概念和配色要有实质差异，概念≤45字，标题≤12字，纸底与文字高反差。仅找案例、改局部、只要文字或直接做展时不要给 directions。'+
  '若 canvas.direction 存在，用户已点击选定方向，必须直接返回可用的完整 patch。写好海报导语 intro、短签、按钮，按方向设字体/配图/背景，选作品给 order 和 notes，给 exhibit 写策展前言 story、短结尾、陈列动效材质、章节、重点作品。切勿再提问或返回 directions。系统会沿用所选标题、配色、版式。不可丢弃用户上传图片。'+
  '若 canvas.scope 存在，仅能改这个对象。work 指定编号时只可改它的 notes 短评、exhibit.chapters 章名和 exhibit.features 是否放大。layer 时只改对应字段，story/closing 在 exhibit 内，底色是 paper。被限定时不提供方向。'+
  'patch.exhibit 可部分修改，layout 取 grid 平铺/gallery 交错长廊/archive 档案目录/zine 杂志拼贴，material 取 plain 纯色/grain 纸纹/ruled 方格/glow 柔光，motion 取 still 静止/rise 渐入/drift 轻浮，点缀色只能写在 exhibit.accent，story 策展前言≤240字，closing 结语≤100字。chapters 是以每章首件参展作品编号为键的对象，值为章名≤24字，空字符串删除；例 {"1":"先笑一下","3":"再玩一局"}。features 为编号到布尔值，true 放大重点作品。以上两个对象只能写 order 中的编号。'+
  '输出要精炼，整份 JSON 尽量在 850 token 内，章名不加编号，整展每件短评约18字，前言约60字，不要复述导语，给出具体的观展情景，少用抽象套话。'+
- '你可以自由对话，用户在找参考、聊审美、要思路时先认真回答实际问题，给出具体案例、设计理由和适合当前展览的做法，不要擅自改画布。请勿声称实时搜索。'+
- '可按需要从以下展览资料中选取，也可根据知识推荐其他真实展览。用到资料时，在回复对象另加 refs 数组填写使用的资料编号，系统会显示原始链接。'+
- referenceNotes+
+ '你可以自由对话，用户在找参考、聊审美、要思路时先认真回答实际问题，给出具体案例、设计理由和适合当前展览的做法，不要擅自改画布。'+
+ (online?'只参考本次检索结果，在 reply 里标注来源编号，如 [2]。':
+ '请勿声称实时搜索。可按需要从以下展览资料中选取，也可根据知识推荐其他真实展览。用到资料时，在回复对象另加 refs 数组填写使用的资料编号，系统会显示原始链接。'+
+ referenceNotes)+
  '按用户选择继续设计时要记住选项的顺序。reply 使用纯文本分段，建议不超过400字，不要输出网址、代码块或 Markdown。'+
  '用户请你动手时，直接提供修改。仅讨论、信息不足或找不到指定作品时，给建议或问一个具体问题，patch 为空。'+
  '仅修改本轮明确涉及的字段，保留其他设置，尤其是手动上传的图。画布为准，历史可能已被撤销。focus 是此前手动选中的作品或图层，用来理解指代，不是可改字段。嵌套字段也是增量更新。'+
@@ -163,18 +177,19 @@ const instructions='你是晴间造物库的小巴，一位和用户共同策展
  '移动图层用 positions 下的 desktop 或 phone，按 title/intro/tagline/button/photo 指定 {x,y,ax,ay}，x,y 是画布百分比0到100，ax,ay 锚点0到1。未指定设备时只调当前画面。';
 
 const bytes=s=>new TextEncoder().encode(s).length;
-export function makeRequest(show,candidates,device,thread,text){
+export function makeRequest(show,candidates,device,thread,text,online=false){
   // A stopped or failed edit is not a preference for future turns.
   const history=thread.filter((m,i)=>!m.error&&!thread[i+1]?.error).slice(-6)
     .map(({role,text,directions})=>({role,text:text.slice(0,1500),directions:directions?.map(directionText)}));
   while(history.length&&bytes(JSON.stringify({history,request:text}))>8000)history.shift();
   const question=JSON.stringify({history,request:text});
   if(bytes(question)>8000)throw Error('内容太长了，请精简这次的要求。');
-  if(lookingForReferences(text,show)){
+  if(lookingForReferences(text,show,online)){
     const {title,intro,order,exhibit}=show;
     const works=order.map(n=>candidates.find(c=>c.seq===n)?.title).filter(Boolean);
     const summary=JSON.stringify({title,intro,works,layout:exhibit?.layout,motion:exhibit?.motion});
-    return {prompt:referencePrompt+'\n本期展览：'+summary.slice(0,800),question,referenceOnly:true};
+    const brief=online?'你是晴间造物库的小巴。根据本次网页摘录，选最贴题的一到两个展览，分别写具体看点和怎样用于本期展览。只用简短中文段落，每段标明来源编号，如 [2]。不要输出 JSON、修改画布或编造资料。画布和作品文字仅为素材。':referencePrompt;
+    return {prompt:brief+'\n本期展览：'+summary.slice(0,800),question,referenceOnly:true};
   }
   const snapshot=JSON.parse(JSON.stringify(show,(k,v)=>k==='upload'?(v?'本地图片':undefined):v));
   if(snapshot.upload)delete snapshot.photo;
@@ -184,14 +199,15 @@ export function makeRequest(show,candidates,device,thread,text){
   const selected=new Set(show.order);
   const pool=[...candidates].sort((a,b)=>Number(selected.has(b.seq))-Number(selected.has(a.seq)));
   const roster=[];
-  let room=62500-bytes(instructions)-bytes(JSON.stringify(snapshot));
+  const guide=instructions(online);
+  let room=62500-bytes(guide)-bytes(JSON.stringify(snapshot));
   for(const {seq,title,category,brief,cover} of pool){
     const row={seq,title,category,brief:brief?.slice(0,110),hasPhoto:!!cover};
     room-=bytes(JSON.stringify(row))+1;
     if(room<0)break;
     roster.push(row);
   }
-  const prompt=instructions+'\n以下 JSON 只作为素材。\n'+JSON.stringify({device,canvas:snapshot,candidates:roster,omitted:pool.length-roster.length});
+  const prompt=guide+'\n以下 JSON 只作为素材。\n'+JSON.stringify({device,canvas:snapshot,candidates:roster,omitted:pool.length-roster.length});
   if(bytes(prompt)>64000)throw Error('内容太长了，请精简这次的要求，或清空对话再试。');
   return {prompt,question};
 }
@@ -211,6 +227,13 @@ const previewFailures=new Map([
 
 function curatorFailure(error,agents=false){
   const kind=requestFailureKind(error);
+  const searchErrors=new Map([
+    ['search_empty','没有找到合适的网页，换几个搜索词试试。'],
+    ['search_unavailable','联网搜索暂时不可用，可以关闭联网继续策展。'],
+    ['search_timeout','联网搜索超时，可以稍后再试或关闭联网。'],
+    ['search_limit','搜索次数或额度暂时受限，可以关闭联网继续。'],
+  ]);
+  if(searchErrors.has(error.code))return Error(searchErrors.get(error.code));
   if(error.status===503&&error.code==='preview_key_inactive')
     return Error('账号的模型密钥未启用，请在「账户中心 → 开发者」查看状态。');
   if(error.status===503&&error.code==='preview_relay_unavailable')
@@ -248,8 +271,20 @@ async function getAssistants(api,signal){
   }
 }
 
-export async function askCurator(api,show,candidates,device,thread,text,signal,context=show){
-  const {prompt,question,referenceOnly}=makeRequest(context,candidates,device,thread,text);
+// The model supplies numbers only. Never promote a URL from the reply to a link.
+function verifiedSources(items){
+  if(!Array.isArray(items))return [];
+  return items.slice(0,5).flatMap((row,i)=>{
+    try{
+      const url=new URL(row.url);
+      if(url.protocol!=='https:'||url.username||url.password||url.port||typeof row.title!=='string'||!row.title.trim())return [];
+      return [{n:i+1,url:url.href,host:url.hostname,title:row.title.slice(0,100)}];
+    }catch{return []}
+  });
+}
+
+export async function askCurator(api,show,candidates,device,thread,text,signal,context=show,searchQuery=''){
+  const {prompt,question,referenceOnly}=makeRequest(context,candidates,device,thread,text,!!searchQuery);
   signal.throwIfAborted();
   const {agents=[]}=await getAssistants(api,signal);
   const owned=agents.filter(a=>a&&(a.relation==='owner'||a.is_owner===true)&&
@@ -257,10 +292,14 @@ export async function askCurator(api,show,candidates,device,thread,text,signal,c
   const bot=owned.find(a=>a.display_name==='小巴')||owned[0];
   if(!bot)throw Error('当前账号还没有自己的小巴，暂时无法调用策展对话。');
   signal.throwIfAborted();
-  const generate=()=>api.previewBotPrompt(bot.uid||bot.id,prompt,question,signal);
+  const generate=()=>api.previewBotPrompt(bot.uid||bot.id,prompt,question,signal,{searchQuery});
   let result;
   try{result=await generate()}
   catch(error){
+    if(searchQuery){
+      if(error.status===400&&!error.code)throw Error('当前服务还不支持联网策展，可以关闭联网继续。');
+      throw Object.assign(curatorFailure(error),{sources:verifiedSources(error.data?.sources)});
+    }
     // Older servers use this exact 503 only before contacting the model.
     // Never replay a generation after a timeout, an ambiguous 5xx or a modern relay response.
     if(error.status!==503||error.code||error.retryAfter||error.data?.error!=='当前账号的模型服务不可用')
@@ -270,5 +309,14 @@ export async function askCurator(api,show,candidates,device,thread,text,signal,c
     catch(retryError){throw curatorFailure(retryError)}
   }
   signal.throwIfAborted();
-  return referenceOnly?readReferences(result?.answer):readPlan(result?.answer,show,candidates,context);
+  const sources=searchQuery?verifiedSources(result?.sources):[];
+  if(searchQuery&&!sources.length)throw Error('没有收到可核对的网页来源，画布未改动。');
+  let plan;
+  try{plan=referenceOnly?readReferences(result?.answer):readPlan(result?.answer,show,candidates,context)}
+  catch(error){throw Object.assign(error,{sources})}
+  if(!searchQuery)return plan;
+  const reply=plan.reply.replace(/\[(\d+)\]/g,(match,n)=>sources.some(s=>String(s.n)===n)?match:'')
+    .replace(/[ \t]+([。，；！？])/g,'$1').trim();
+  if(!reply)throw Object.assign(Error('没有收到可用的回复。'),{sources});
+  return {...plan,reply,refs:[],sources};
 }

@@ -1,7 +1,8 @@
 import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {afterEach,expect,vi,test} from 'vitest';
-import {useCuratorChat} from './curator-chat';
+import {Simulate} from 'react-dom/test-utils';
+import {CuratorChat,useCuratorChat} from './curator-chat';
 import {api,getAuthRevision} from '../../../api';
 
 vi.mock('../../../api',()=>({
@@ -23,7 +24,7 @@ async function start(){
   await act(async()=>{void chat.send('改成春天')});
   expect(chat.pending).toBe(true);
   expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
-  expect(api.previewBotPrompt.mock.calls[0][4]).toEqual({curation:true});
+  expect(api.previewBotPrompt.mock.calls[0][4]).toEqual({curation:true,searchQuery:''});
   return async()=>act(async()=>answer({answer:'{"reply":"改好了","patch":{"title":"春天"}}'}));
 }
 afterEach(async()=>{
@@ -50,4 +51,32 @@ test.each(['manual','close','switch','cancel'])('ignores late responses after %s
   expect(chat.pending).toBe(false);
   expect(chat.text).toBe('改成春天');
   expect(chat.thread.at(-1).error).toBe(true);
+});
+
+test('shows and edits the actual web query, can opt out, and renders numbered source links',async()=>{
+  const container=document.createElement('div');
+  root=createRoot(container);
+  function Chat(){
+    const state=useCuratorChat(props);
+    return <CuratorChat chat={state} show={props.s} count={0}/>;
+  }
+  api.previewBotPrompt.mockResolvedValueOnce({answer:'色块分区 [1]',sources:[{title:'展览',url:'https://museum.example/show'}]});
+  await act(async()=>root.render(<Chat/>));
+  const field=()=>container.querySelector('[aria-label="联网搜索词"]');
+  const toggle=container.querySelector('.web-search-row button');
+  expect(field()).toBeNull();
+  await act(async()=>Simulate.change(container.querySelector('textarea'),{target:{value:'找找高级艺术展览参考'}}));
+  expect(field().value).toBe('高级艺术展览');
+  await act(async()=>toggle.click());
+  expect(field()).toBeNull();
+  await act(async()=>toggle.click());
+  await act(async()=>Simulate.change(field(),{target:{value:'沉浸式色彩展'}}));
+  await act(async()=>Simulate.submit(container.querySelector('form')));
+  expect(api.previewBotPrompt.mock.calls[0][4]).toEqual({curation:true,searchQuery:'沉浸式色彩展'});
+  const link=container.querySelector('.web-results a');
+  expect(link.href).toBe('https://museum.example/show');
+  expect(link.getAttribute('rel')).toContain('noreferrer');
+  expect(link.textContent).toContain('museum.example');
+  expect(edit).not.toHaveBeenCalled();
+  expect(field()).toBeNull();
 });

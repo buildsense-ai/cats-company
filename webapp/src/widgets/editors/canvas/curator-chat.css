@@ -59,6 +59,19 @@
 .talk-bottom form button{position:absolute;right:9px;bottom:9px;border-radius:50%;width:35px;height:35px;background:var(--moss);color:white}
 .talk-bottom form button:hover:not(:disabled){background:#244232;color:white}
 .talk-bottom small{display:block;text-align:center;font-size:11px;margin-top:9px}
+.talk .web-search-row{display:flex;align-items:center;gap:8px;margin-top:7px;min-width:0}
+.talk .web-search-row button{display:flex;align-items:center;gap:5px;flex:none;padding:6px 9px;border-radius:16px;background:#f2f4eb;font-size:12px;color:#465b4b}
+.talk .web-search-row button[aria-pressed=true]{color:#245338;background:#deedd6;box-shadow:inset 0 0 0 1px #b7d3ae}
+.talk .web-search-row button:hover:not(:disabled){background:#e4eddd}
+.talk .web-search-row input{min-width:0;flex:1;width:0;font:inherit;font-size:12px;padding:6px 8px;border-radius:8px;border:1px solid #d4dfcf;background:#fff;color:#304433}
+.talk .web-search-row input:focus-visible{outline:2px solid #49703a88}
+.talk .web-search-row small{margin:0 0 0 auto;line-height:1.4;text-align:right}
+.talk .web-results>span{display:flex;align-items:center;gap:5px;font-size:12px;color:#526654}
+.talk .web-results a>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.talk .web-results a>b{font:italic 17px Georgia,serif}
+.talk .web-results a>span small{display:block;color:#637261;font-size:11px;text-overflow:ellipsis;overflow:hidden}
+.talk .web-results{min-width:0}
+.talk .turn:has(.web-results){width:100%;min-width:0}
 @media(max-width:899px){
   .commands .panel-toggle{display:none}
   .with-chat aside{bottom:0;top:auto;z-index:3;box-shadow:0 -6px 28px #2b492415;overflow:hidden;flex-shrink:0}
