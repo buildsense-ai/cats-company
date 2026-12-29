@@ -1197,14 +1197,18 @@ func (p botModelCreditPermission) coversModel(modelID string) bool {
 		return false
 	}
 	target := normalizeRelayModelName(resolveLegacyCatalogModelID(modelID))
-	return target != "" && target == normalizeRelayModelName(deepSeekPublicModelID)
+	if target == "" {
+		return false
+	}
+	return target == normalizeRelayModelName(deepSeekPublicModelID) ||
+		target == normalizeRelayModelName(types.GPT62Sol)
 }
 
-// modelAllowed 报告 credit 用户能不能选这个目录模型。模型范围复用现有套餐定义：
-// credit 计费目前只开通了 DeepSeek Flash（docs/credit-plan-rules-20261109.md
-// P0-1.5，V1/V2/V3 三档范围相同；botmgr 给 credit 新机器指定初始模型时用的也是
-// 这一条），所以这里不另造价格表或模型表。tier 只做可信性校验 —— 档位不可信
-// 时 Relay 无法计价，保存一个选不动的模型等于骗用户。
+// modelAllowed 报告 credit 用户能不能选这个目录模型。静态范围只覆盖已批准
+// credit 计价的 DeepSeek Flash 与 GPT-6.2 Sol；动态 credit 目录（Relay
+// credit_models）仍由 creditModelCatalogItems 按实时目录判定。legacy 同模型
+// 额度优先于 credit 的分支在 catalogForMixedPermission/relayBillingModeFor 里。
+// tier 只做可信性校验 —— 档位不可信时 Relay 无法计价，保存一个选不动的模型等于骗用户。
 func (p botModelCreditPermission) modelAllowed(modelID string) bool {
 	return p.spendable() && p.coversModel(modelID)
 }

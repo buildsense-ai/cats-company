@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
 )
 
@@ -51,6 +52,36 @@ func TestGPT62LegacyQuotaRequiresOwnActivePackage(t *testing.T) {
 				t.Fatalf("unexpected quota %v", amount)
 			}
 		})
+	}
+}
+
+func TestGPT62CreditBillingDisplayAndLegacyPrecedence(t *testing.T) {
+	now := time.Now()
+	quota := &creditAwareQuotaStore{
+		enabled:   true,
+		tier:      1,
+		allowance: 4_000 * store.ModelCreditUnitsPerCredit,
+		summary:   &types.CommercialSummary{TotalsByModel: map[string]float64{}},
+	}
+	if got := relayBillingModeFor(context.Background(), quota, 7, types.GPT62Sol); got != relayBillingCredits {
+		t.Fatalf("credit-only GPT-6.2 billing mode=%v, want credits", got)
+	}
+	// Zero allowance still displays credits: the plan scope owns the lane and
+	// the credit panel shows insufficient balance rather than legacy quota.
+	quota.allowance = 0
+	if got := relayBillingModeFor(context.Background(), quota, 7, types.GPT62Sol); got != relayBillingCredits {
+		t.Fatalf("zero-balance credit GPT-6.2 billing mode=%v, want credits", got)
+	}
+	// An active legacy GPT-6.2 package keeps its legacy quota lane even when
+	// credit is also enabled.
+	quota.summary = gpt62TestSummary("catsco-pro", now)
+	if got := relayBillingModeFor(context.Background(), quota, 7, types.GPT62Sol); got != relayBillingLegacy {
+		t.Fatalf("legacy GPT-6.2 billing mode=%v, want legacy", got)
+	}
+	// A plain advanced GPT model outside the approved credit catalog stays legacy.
+	quota.summary = &types.CommercialSummary{TotalsByModel: map[string]float64{}}
+	if got := relayBillingModeFor(context.Background(), quota, 7, "gpt-6.1-sol"); got != relayBillingLegacy {
+		t.Fatalf("gpt-6.1 billing mode=%v, want legacy", got)
 	}
 }
 
