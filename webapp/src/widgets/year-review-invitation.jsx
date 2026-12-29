@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarRange, X } from 'lucide-react';
+import { ArrowUpRight, X } from 'lucide-react';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
 import { DEFAULT_YEAR_REVIEW_YEAR, yearReviewBannerStorageKey } from '../utils/year-review';
 import '../css/year-review.css';
@@ -28,10 +28,20 @@ export default function YearReviewInvitation({
   return (
     <aside className="cc-yr-empty-banner" aria-label={`${year} 年度工作总结`}>
       <div className="cc-yr-empty-banner-main">
-        <span className="cc-yr-empty-banner-icon" aria-hidden="true">
-          <CalendarRange size={15} strokeWidth={1.8} />
+        <span className="cc-yr-empty-banner-emblem" aria-hidden="true">
+          <svg viewBox="0 0 32 32" className="cc-yr-empty-banner-svg">
+            <circle cx="16" cy="16" r="13" className="is-ring" />
+            <circle cx="16" cy="16" r="9" className="is-dashed" />
+            <path d="M 16 3 A 13 13 0 0 1 28.2 20.5" className="is-arc" />
+            <circle cx="16" cy="16" r="2.2" className="is-core" />
+          </svg>
         </span>
-        <span>{year} 年度工作总结已就绪，查看这一年你与 AI 员工的协作与交付档案。</span>
+        <div className="cc-yr-empty-banner-copy">
+          <strong className="cc-yr-empty-banner-title">{year} 年度工作总结已就绪</strong>
+          <span className="cc-yr-empty-banner-desc">
+            查看这一年你与 AI 员工的协作节律、跨端执行与交付记录。
+          </span>
+        </div>
       </div>
       <div className="cc-yr-empty-banner-actions">
         <button
@@ -40,7 +50,8 @@ export default function YearReviewInvitation({
           data-action="open-year-review"
           onClick={onOpen}
         >
-          查看总结
+          <span>查看总结</span>
+          <ArrowUpRight size={14} strokeWidth={1.8} aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -49,7 +60,7 @@ export default function YearReviewInvitation({
           aria-label="忽略年度工作总结提示"
           onClick={handleDismiss}
         >
-          <X size={15} strokeWidth={1.8} aria-hidden="true" />
+          <X size={15} strokeWidth={1.75} aria-hidden="true" />
         </button>
       </div>
     </aside>
