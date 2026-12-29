@@ -1701,6 +1701,8 @@ func TestBotModelCreditPermissionModelAllowed(t *testing.T) {
 		{"gift only grants nothing", botModelCreditPermission{known: true, enabled: true, tier: 0, allowance: 0}, deepSeekPublicModelID, false},
 		{"expired plan grants nothing", botModelCreditPermission{known: true, enabled: true, tier: 0, allowance: 0}, deepSeekPublicModelID, false},
 		{"trusted tier still denies advanced models", botModelCreditPermission{known: true, enabled: true, tier: 3, allowance: 1}, "gpt-6.1-sol", false},
+		{"gpt62 is credit priced for paid plans", botModelCreditPermission{known: true, enabled: true, tier: 1, allowance: 4_000}, types.GPT62Sol, true},
+		{"gpt62 credit requires spendable allowance", botModelCreditPermission{known: true, enabled: true, tier: 1, allowance: 0}, types.GPT62Sol, false},
 		{"untrusted tier fails closed", botModelCreditPermission{known: true, enabled: true, tier: 0, allowance: 1}, deepSeekPublicModelID, false},
 		{"legacy credit alias resolves", botModelCreditPermission{known: true, enabled: true, tier: 1, allowance: 1}, "deepseek-v4-flash", true},
 	}
