@@ -112,6 +112,16 @@ export function installFixture({site, tasks, delay, theme}) {
         return Response.json({uid:Number(q.get('uid')), runtime_supported:true, management_enabled:true,
           configured:true, status:'applied', desired:model, applied:model,
           models:[{id:'demo', label:'体验模型', reasoning_efforts:['medium','high']}]});
+      case '/api/conversations/model':
+        // UX fixtures model the legacy plan path: the product falls back to
+        // the bot-level model-config endpoint above without sending errors.
+        return Response.json({uid:Number(q.get('uid')), topic_id:q.get('topic_id') || '',
+          runtime_supported:true, management_enabled:true, configured:true, status:'applied',
+          source:'bot', conversation_override:false, conversation_revision:0,
+          session_model_switching_enabled:false, runtime_version:'1.8.5',
+          runtime_conversation_model_supported:true, runtime_conversation_model_min_version:'1.8.5',
+          desired:model, applied:model,
+          models:[{id:'demo', label:'体验模型', reasoning_efforts:['medium','high']}]});
       case '/api/groups': return Response.json({groups});
       case '/api/groups/create': {
         if (!window.firstTurnGate) return nativeFetch(input, options);
