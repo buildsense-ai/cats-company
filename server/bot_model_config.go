@@ -324,7 +324,7 @@ func (h *BotModelConfigHandler) HandleOwnerConfig(w http.ResponseWriter, r *http
 			}
 			config, err = h.saveDesiredCustomModel(botUID, custom, customCiphertext)
 		} else {
-			model, reasoning, ok := normalizeBotModelSelection(req.ModelID, req.ReasoningEffort)
+			model, reasoning, ok := h.normalizeModelSelection(r.Context(), req.ModelID, req.ReasoningEffort)
 			if !ok {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported model or reasoning effort"})
 				return
@@ -602,7 +602,7 @@ func (h *BotModelConfigHandler) HandleRuntimeAck(w http.ResponseWriter, r *http.
 		}
 	}
 	if !localHandoff && kind == botModelKindCatalog {
-		model, normalizedReasoning, ok := normalizeBotModelSelection(modelID, reasoning)
+		model, normalizedReasoning, ok := h.normalizeModelSelection(r.Context(), modelID, reasoning)
 		if !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported model or reasoning effort"})
 			return
@@ -669,6 +669,17 @@ func botModelConfigWithDefaults(config *types.BotModelConfig) *types.BotModelCon
 	}
 	model, reasoning, ok := normalizeBotModelSelection(copy.ModelID, copy.ReasoningEffort)
 	if !ok {
+		// Dynamic Responses models approved by the relay catalog are not in the
+		// static table; preserve the saved catalog selection instead of resetting
+		// it to the legacy default.
+		if _, staticKnown := findBotModelCatalogItem(copy.ModelID); !staticKnown && strings.TrimSpace(copy.ModelID) != "" {
+			copy.Kind = botModelKindCatalog
+			copy.ReasoningEffort = strings.ToLower(strings.TrimSpace(copy.ReasoningEffort))
+			if copy.ReasoningEffort == "default" {
+				copy.ReasoningEffort = ""
+			}
+			return &copy
+		}
 		copy.ModelID = defaultBotModelID
 		copy.ReasoningEffort = ""
 		return &copy
@@ -679,37 +690,147 @@ func botModelConfigWithDefaults(config *types.BotModelConfig) *types.BotModelCon
 	return &copy
 }
 
-func normalizeBotModelSelection(modelID, reasoning string) (botModelCatalogItem, string, bool) {
-	model, ok := findBotModelCatalogItem(modelID)
-	if !ok {
-		return botModelCatalogItem{}, "", false
-	}
+func normalizeCatalogItemSelection(model botModelCatalogItem, reasoning string) (string, bool) {
 	value := strings.ToLower(strings.TrimSpace(reasoning))
 	if len(model.ReasoningEfforts) == 0 {
 		if value != "" && value != "default" {
-			return botModelCatalogItem{}, "", false
+			return "", false
 		}
-		return model, "", true
+		return "", true
 	}
 	if value == "" || value == "default" {
 		value = model.DefaultReasoningEffort
 	}
 	for _, option := range model.ReasoningEfforts {
 		if option == value {
-			return model, value, true
+			return value, true
 		}
+	}
+	return "", false
+}
+
+func normalizeModelSelectionFromItems(items []botModelCatalogItem, modelID, reasoning string) (botModelCatalogItem, string, bool) {
+	resolved := strings.TrimSpace(resolveLegacyCatalogModelID(modelID))
+	for _, model := range items {
+		if !strings.EqualFold(model.ID, resolved) {
+			continue
+		}
+		value, ok := normalizeCatalogItemSelection(model, reasoning)
+		if !ok {
+			return botModelCatalogItem{}, "", false
+		}
+		return model, value, true
 	}
 	return botModelCatalogItem{}, "", false
 }
 
-func findBotModelCatalogItem(modelID string) (botModelCatalogItem, bool) {
+func findCatalogItemIn(items []botModelCatalogItem, modelID string) (botModelCatalogItem, bool) {
 	resolved := strings.TrimSpace(resolveLegacyCatalogModelID(modelID))
-	for _, model := range botModelCatalog {
+	for _, model := range items {
 		if strings.EqualFold(model.ID, resolved) {
 			return model, true
 		}
 	}
 	return botModelCatalogItem{}, false
+}
+
+func findBotModelCatalogItem(modelID string) (botModelCatalogItem, bool) {
+	return findCatalogItemIn(botModelCatalog, modelID)
+}
+
+func normalizeBotModelSelection(modelID, reasoning string) (botModelCatalogItem, string, bool) {
+	model, ok := findBotModelCatalogItem(modelID)
+	if !ok {
+		return botModelCatalogItem{}, "", false
+	}
+	value, ok := normalizeCatalogItemSelection(model, reasoning)
+	if !ok {
+		return botModelCatalogItem{}, "", false
+	}
+	return model, value, true
+}
+
+func (h *BotModelConfigHandler) normalizeModelSelection(ctx context.Context, modelID, reasoning string) (botModelCatalogItem, string, bool) {
+	if model, effort, ok := normalizeBotModelSelection(modelID, reasoning); ok {
+		return model, effort, true
+	}
+	return normalizeModelSelectionFromItems(h.creditModelCatalogItems(ctx), modelID, reasoning)
+}
+
+// creditModelNames returns the approved Responses credit catalog advertised by
+// relay-admin. When the relay predates credit_models (or the catalog cannot be
+// read), keep the legacy credit allowlist so older relays keep working.
+func (h *BotModelConfigHandler) creditModelNames(ctx context.Context) []string {
+	fallback := []string{deepSeekPublicModelID}
+	if h == nil || h.commercialCatalog == nil {
+		return fallback
+	}
+	names, known, err := h.commercialCatalog.CreditModels(ctx)
+	if err != nil || !known {
+		return fallback
+	}
+	return normalizeCatalogModels(names)
+}
+
+func isResponsesCatalogItem(item botModelCatalogItem) bool {
+	return strings.EqualFold(strings.TrimSpace(item.Provider), "openai") ||
+		strings.Contains(strings.ToLower(item.Protocol), "responses")
+}
+
+const dynamicResponsesContextWindowTokens int64 = 128000
+
+var dynamicResponsesReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh"}
+
+func dynamicResponsesCatalogItem(modelID string) botModelCatalogItem {
+	id := strings.TrimSpace(resolveLegacyCatalogModelID(modelID))
+	return botModelCatalogItem{
+		ID:                  id,
+		Label:               id,
+		Description:         "OpenAI Responses 模型",
+		Provider:            "openai",
+		Protocol:            "OpenAI Responses",
+		ContextWindowTokens: dynamicResponsesContextWindowTokens,
+		ReasoningEfforts:    append([]string(nil), dynamicResponsesReasoningEfforts...),
+		RuntimeModel:        id,
+	}
+}
+
+// creditModelCatalogItems builds the Responses-only catalog for credit
+// billing. MiniMax/GLM stay on the legacy Anthropic path and are never exposed
+// here even if an old relay lists them.
+func (h *BotModelConfigHandler) creditModelCatalogItems(ctx context.Context) []botModelCatalogItem {
+	names := h.creditModelNames(ctx)
+	items := make([]botModelCatalogItem, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		resolved := strings.TrimSpace(resolveLegacyCatalogModelID(name))
+		if resolved == "" {
+			continue
+		}
+		key := strings.ToLower(resolved)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		var item botModelCatalogItem
+		if static, ok := findBotModelCatalogItem(resolved); ok {
+			if !isResponsesCatalogItem(static) {
+				continue
+			}
+			item = static
+		} else {
+			item = dynamicResponsesCatalogItem(resolved)
+		}
+		item.Available = true
+		item.UnavailableReason = ""
+		item.BillingMode = botModelBillingModeCredits
+		// Conversation/session model switching is Responses-only. Keep the
+		// descriptor on the OpenAI Responses lane even if a DeepSeek bot is
+		// assigned to the legacy Anthropic lane for bot-level selection.
+		item.Runtime = catalogRuntimeDescriptor(item)
+		items = append(items, item)
+		seen[key] = struct{}{}
+	}
+	return items
 }
 
 // catalogContextWindowTokens returns the standard context window for a catalog
@@ -788,19 +909,23 @@ func desiredModelConfigResponse(botUID int64, kind, modelID, reasoning string, c
 		"revision": config.Revision, "updated_at": config.UpdatedAt,
 	}
 	if kind == botModelKindCatalog {
+		static, staticOK := findBotModelCatalogItem(modelID)
 		if tokens, ok := catalogContextWindowTokens(modelID); ok {
 			desired["context_window_tokens"] = tokens
+		} else if !staticOK {
+			desired["context_window_tokens"] = dynamicResponsesContextWindowTokens
 		}
 		// Keep the legacy model-config contract compatible with dynamically
 		// registered Relay models. XiaoBa versions which do not have the newer
 		// BotDefinition endpoint use this descriptor to materialize the local
 		// runtime without a hard-coded model profile.
-		for _, item := range botModelCatalog {
-			if strings.EqualFold(item.ID, strings.TrimSpace(modelID)) {
-				if runtime := catalogRuntimeDescriptorForBot(botUID, item.ID); runtime != nil {
-					desired["runtime"] = runtime
-				}
-				break
+		if staticOK {
+			if runtime := catalogRuntimeDescriptorForBot(botUID, static.ID); runtime != nil {
+				desired["runtime"] = runtime
+			}
+		} else {
+			if runtime := catalogRuntimeDescriptor(dynamicResponsesCatalogItem(modelID)); runtime != nil {
+				desired["runtime"] = runtime
 			}
 		}
 	}
@@ -871,6 +996,26 @@ func (h *BotModelConfigHandler) runtimeConfigResponse(botUID int64, config *type
 	return response, nil
 }
 
+// runtimeDescriptorForCatalogModel resolves a static catalog model or a
+// dynamically approved Responses credit model for server-side consumers such as
+// the annual report. Unknown models stay unresolved so callers fail closed.
+func (h *BotModelConfigHandler) runtimeDescriptorForCatalogModel(
+	ctx context.Context,
+	botUID int64,
+	modelID string,
+) *botModelRuntimeDescriptor {
+	if descriptor := catalogRuntimeDescriptorForBot(botUID, modelID); descriptor != nil {
+		return descriptor
+	}
+	if h == nil {
+		return nil
+	}
+	if _, ok := findCatalogItemIn(h.creditModelCatalogItems(ctx), modelID); ok {
+		return catalogRuntimeDescriptor(dynamicResponsesCatalogItem(modelID))
+	}
+	return nil
+}
+
 // Without a bot context the catalog keeps the default protocol lane;
 // bot-scoped responses apply the per-bot DeepSeek Flash lane.
 func (h *BotModelConfigHandler) catalogWithUsage(ctx context.Context, ownerUID int64, includeUsage bool) ([]botModelCatalogItem, string) {
@@ -912,7 +1057,8 @@ func (h *BotModelConfigHandler) catalogWithUsageForCurrent(
 		if summaryErr != nil {
 			return catalogWithUnavailableCurrent(catalog, currentModelID, "套餐额度暂时无法确认"), "套餐共享额度暂时无法同步"
 		}
-		catalog = catalogForMixedPermission(catalog, credit, commercialSummary, currentModelID)
+		creditItems := h.creditModelCatalogItems(ctx)
+		catalog = catalogForMixedPermission(catalog, creditItems, credit, commercialSummary, currentModelID)
 		if len(legacyModelsForSummary(commercialSummary)) == 0 && !credit.spendable() {
 			return catalogWithUnavailableCurrent(catalog, currentModelID, botModelCreditNoPermissionReason), "当前账户暂无模型额度"
 		}
@@ -931,6 +1077,10 @@ func (h *BotModelConfigHandler) catalogWithUsageForCurrent(
 	visible := catalog[:0]
 	loadedSummary := creditUser || h.commercialQuotaEnforced(ownerUID)
 	for _, item := range catalog {
+		if item.BillingMode == botModelBillingModeCredits {
+			visible = append(visible, item)
+			continue
+		}
 		if model := types.RestrictedLegacyModel(item.ID); model != "" {
 			if !loadedSummary {
 				commercialSummary, _ = readLegacyModelSummary(h.commercialStore, ownerUID)
@@ -1079,17 +1229,42 @@ func (h *BotModelConfigHandler) creditPermission(ctx context.Context, uid int64)
 
 // catalogForMixedPermission keeps current valid legacy grants alongside credit
 // pricing. A model in both sets always uses the existing legacy quota lane.
-func catalogForMixedPermission(catalog []botModelCatalogItem, credit botModelCreditPermission, summary *types.CommercialSummary, currentModelID string) []botModelCatalogItem {
+func catalogForMixedPermission(catalog, creditItems []botModelCatalogItem, credit botModelCreditPermission, summary *types.CommercialSummary, currentModelID string) []botModelCatalogItem {
 	current := normalizeRelayModelName(resolveLegacyCatalogModelID(currentModelID))
-	filtered := make([]botModelCatalogItem, 0, len(catalog))
+	creditByID := make(map[string]botModelCatalogItem, len(creditItems))
+	for _, item := range creditItems {
+		creditByID[strings.ToLower(item.ID)] = item
+	}
+	merged := make([]botModelCatalogItem, 0, len(catalog)+len(creditItems))
+	seen := make(map[string]struct{}, len(catalog)+len(creditItems))
 	for _, item := range catalog {
+		key := strings.ToLower(item.ID)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, item)
+	}
+	for _, item := range creditItems {
+		key := strings.ToLower(item.ID)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, item)
+	}
+	filtered := make([]botModelCatalogItem, 0, len(merged))
+	for _, item := range merged {
+		item.Available = true
+		item.UnavailableReason = ""
 		switch {
 		case legacyQuotaModelAllowed(summary, item.ID):
 			item.BillingMode = "legacy"
+		case credit.spendable() && creditByID[strings.ToLower(item.ID)].ID != "":
+			item.BillingMode = botModelBillingModeCredits
+			item.Runtime = catalogRuntimeDescriptor(creditByID[strings.ToLower(item.ID)])
 		case types.RestrictedLegacyModel(item.ID) != "":
 			continue
-		case credit.modelAllowed(item.ID):
-			item.BillingMode = botModelBillingModeCredits
 		case current != "" && normalizeRelayModelName(item.ID) == current:
 			item.BillingMode = "legacy"
 			item.Available = false
@@ -1108,6 +1283,15 @@ func (h *BotModelConfigHandler) catalogModelAllowed(ctx context.Context, ownerUI
 		if h == nil || ownerUID <= 0 {
 			return false, nil
 		}
+		credit, creditErr := h.creditPermission(ctx, ownerUID)
+		if creditErr != nil {
+			return false, creditErr
+		}
+		if credit.known && credit.enabled && credit.spendable() {
+			if _, ok := findCatalogItemIn(h.creditModelCatalogItems(ctx), modelID); ok {
+				return true, nil
+			}
+		}
 		summary, err := readLegacyModelSummary(h.commercialStore, ownerUID)
 		if err != nil || restrictedLegacyQuota(summary, model, time.Now()) <= 0 {
 			return false, err
@@ -1118,12 +1302,24 @@ func (h *BotModelConfigHandler) catalogModelAllowed(ctx context.Context, ownerUI
 	if creditErr != nil {
 		return false, creditErr
 	}
+	if !(credit.known && credit.enabled) {
+		if _, staticOK := findBotModelCatalogItem(modelID); !staticOK {
+			return false, nil
+		}
+	}
 	if credit.known && credit.enabled {
 		summary, err := readLegacyModelSummary(h.commercialStore, ownerUID)
 		if err != nil {
 			return false, err
 		}
-		return legacyQuotaModelAllowed(summary, modelID) || credit.modelAllowed(modelID), nil
+		if legacyQuotaModelAllowed(summary, modelID) {
+			return true, nil
+		}
+		if !credit.spendable() {
+			return false, nil
+		}
+		_, ok := findCatalogItemIn(h.creditModelCatalogItems(ctx), modelID)
+		return ok, nil
 	}
 	if !h.commercialQuotaEnforced(ownerUID) {
 		return true, nil

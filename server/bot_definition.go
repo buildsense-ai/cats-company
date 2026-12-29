@@ -607,7 +607,11 @@ func (h *BotDefinitionHandler) definitionResponse(
 		} else if tokens, ok := catalogContextWindowTokens(model.ModelID); ok {
 			modelResponse["contextWindowTokens"] = tokens
 		}
-		if descriptor := catalogRuntimeDescriptorForBot(botUID, model.ModelID); descriptor != nil {
+		descriptor := catalogRuntimeDescriptorForBot(botUID, model.ModelID)
+		if descriptor == nil && strings.TrimSpace(model.ModelID) != "" {
+			descriptor = catalogRuntimeDescriptor(dynamicResponsesCatalogItem(model.ModelID))
+		}
+		if descriptor != nil {
 			modelResponse["catalogRuntime"] = descriptor
 		}
 	}

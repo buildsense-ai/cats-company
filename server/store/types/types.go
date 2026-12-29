@@ -944,6 +944,19 @@ type BotModelConfig struct {
 	LastError           string `json:"last_error,omitempty"`
 }
 
+// ConversationModelBinding is one conversation-scoped model override. Absence
+// of a binding means the conversation inherits the bot-level model selection.
+// Revision starts at 1 and increases on every saved change so runtimes can
+// apply a new model at the next episode boundary without restarting the bot.
+type ConversationModelBinding struct {
+	Kind            string `json:"kind"`
+	ModelID         string `json:"model_id"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	Revision        int64  `json:"revision"`
+	UpdatedBy       int64  `json:"updated_by,omitempty"`
+	UpdatedAt       string `json:"updated_at,omitempty"`
+}
+
 const BotDefinitionSchema = "xiaoba.bot-definition.v1"
 
 // BotDefinitionModel is the portable model selection stored in the canonical

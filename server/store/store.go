@@ -459,6 +459,14 @@ type BotModelConfigStore interface {
 	AckBotModelConfig(botUID, revision int64, kind, modelID, reasoningEffort, applyError string) (*types.BotModelConfig, error)
 }
 
+// ConversationModelStore is optional. It persists per-(bot, topic) model
+// overrides. Older stores keep working by inheriting the bot-level model.
+type ConversationModelStore interface {
+	GetConversationModelBinding(botUID int64, topicID string) (*types.ConversationModelBinding, error)
+	SaveConversationModelBinding(botUID int64, topicID, kind, modelID, reasoningEffort string, updatedBy int64) (*types.ConversationModelBinding, error)
+	DeleteConversationModelBinding(botUID int64, topicID string) error
+}
+
 type BotDefinitionStore interface {
 	GetBotDefinition(botUID int64) (*types.BotDefinitionRecord, error)
 	CreateBotDefinitionIfAbsent(botUID int64, definition types.BotDefinition) (*types.BotDefinitionRecord, error)

@@ -510,7 +510,9 @@ func main() {
 		}
 	}()
 	botModelStore, _ := db.(store.BotModelConfigStore)
+	conversationModelStore, _ := db.(store.ConversationModelStore)
 	botModelConfigHandler := server.NewBotModelConfigHandler(db, botModelStore)
+	conversationModelHandler := server.NewConversationModelHandler(db, botModelStore, conversationModelStore, botModelConfigHandler)
 	artifactRuntimeConfigHandler := server.NewArtifactRuntimeConfigHandlerFromEnv()
 	botDefinitionStore, _ := db.(store.BotDefinitionStore)
 	botDefinitionHandler := server.NewBotDefinitionHandler(db, botDefinitionStore, botModelStore, botModelConfigHandler)
@@ -1523,6 +1525,8 @@ func main() {
 	mux.HandleFunc("/api/bots/model-config", ownerAuthWithDB(botModelConfigHandler.HandleOwnerConfig))
 	mux.HandleFunc("/api/bot/model-config", botAPIKeyAuthWithDB(botModelConfigHandler.HandleRuntimeConfig))
 	mux.HandleFunc("/api/bot/model-config/ack", botAPIKeyAuthWithDB(botModelConfigHandler.HandleRuntimeAck))
+	mux.HandleFunc("/api/conversations/model", ownerAuthWithDB(conversationModelHandler.HandleOwner))
+	mux.HandleFunc("/api/bot/conversation-model", botAPIKeyAuthWithDB(conversationModelHandler.HandleRuntime))
 	// Ops-only: bump a bot's desired model-config revision so its device
 	// re-applies and picks up server-side catalog descriptor changes (for
 	// example the DeepSeek Flash protocol lane). See bot_model_config.go.

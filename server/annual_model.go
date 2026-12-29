@@ -71,7 +71,7 @@ func (h *BotModelConfigHandler) annualWriter(ctx context.Context, owner, bot int
 		}, nil
 	}
 	if botModelConfigIsConfigured(cfg) && (cfg.Kind == "" || cfg.Kind == botModelKindCatalog) {
-		return h.annualRelayWriter(owner, catalogRuntimeDescriptorForBot(bot, cfg.ModelID), annualModelInfo{Kind: botModelKindCatalog, Revision: cfg.Revision})
+		return h.annualRelayWriter(owner, h.runtimeDescriptorForCatalogModel(ctx, bot, cfg.ModelID), annualModelInfo{Kind: botModelKindCatalog, Revision: cfg.Revision})
 	}
 	// Match the task composer for device-managed assistants. Only use an
 	// applied relay identity after checking ownership above. A local custom
@@ -79,7 +79,7 @@ func (h *BotModelConfigHandler) annualWriter(ctx context.Context, owner, bot int
 	if active != nil {
 		status, ok := active(bot, owner)
 		if ok && status.Source == "relay" {
-			runtime := catalogRuntimeDescriptorForBot(bot, status.Model)
+			runtime := h.runtimeDescriptorForCatalogModel(ctx, bot, status.Model)
 			if runtime != nil {
 				allowed, e := h.catalogModelAllowed(ctx, owner, runtime.CatalogModelID)
 				if e != nil {
