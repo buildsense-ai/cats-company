@@ -2256,8 +2256,10 @@ describe('ChatListView sidebar sections', () => {
       task_status: { topic_id: 'p2p_7_42', source_uid: 42, run_id: 'step-run', state: 'completed', updated_at: '2026-07-20T04:00:00Z' },
     };
     api.getConversations.mockResolvedValue({ conversations: [task] });
-    await mount({ compact });
+    const report = vi.fn();
+    await mount({ compact, onCompletedCount: report });
     if (compact) await act(async () => Simulate.click(container.querySelector('[aria-label="历史任务"]')));
+    expect(report).toHaveBeenLastCalledWith([expect.objectContaining({ id: task.id })], []);
     expect(document.querySelector('[aria-label="任务已完成"]')).toBeTruthy();
     await act(async () => wsHandler({ data: {
       topic: task.id, from: 'usr42', seq: 11, type: 'tool_use',
@@ -2265,6 +2267,7 @@ describe('ChatListView sidebar sections', () => {
     } }));
     const spinner = document.querySelector('[aria-label="任务进行中"] svg');
     expect(spinner).toBeTruthy();
+    expect(report).toHaveBeenLastCalledWith([], [expect.any(Number)]);
     expect(document.querySelector('[aria-label="任务已完成"]')).toBeNull();
     await act(async () => wsHandler({ data: {
       topic: task.id, from: 'usr42', seq: 12, type: 'tool_result', content: 'step result',
@@ -2280,6 +2283,7 @@ describe('ChatListView sidebar sections', () => {
       ...task.task_status, run_id: 'continuing-run', updated_at: '2026-07-20T04:00:03Z',
     } }));
     expect(document.querySelector('[aria-label="任务进行中"]')).toBeNull();
+    expect(report).toHaveBeenLastCalledWith([expect.objectContaining({ id: task.id })], []);
     expect(document.querySelector('[aria-label="任务已完成"]')).toBeTruthy();
   });
 

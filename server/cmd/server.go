@@ -1145,6 +1145,7 @@ func main() {
 		pushTestUserLimit,
 	))
 	mux.HandleFunc("/api/conversations", authWithDB(conversationHandler.Handle))
+	mux.HandleFunc("/api/conversations/task-counts", jwtAuthWithDB(conversationHandler.HandleTaskCounts))
 	mux.HandleFunc("/api/conversations/fork", server.JWTAuthMiddlewareWithDB(db)(conversationHandler.HandleFork))
 	mux.HandleFunc("/api/bot/session-forks", server.BotAPIKeyMiddlewareWithDB(db)(conversationHandler.HandleBotFork))
 	mux.HandleFunc("/api/bot/session-forks/complete", server.BotAPIKeyMiddlewareWithDB(db)(conversationHandler.HandleForkComplete))

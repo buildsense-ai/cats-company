@@ -743,6 +743,7 @@ export const api = {
       undefined,
       { timeoutMs: 10_000, ...options },
     ),
+  getTaskCounts: (excluded, options) => request('POST', '/api/conversations/task-counts', { excluded }, options),
   getConversations: (options) => request('GET', '/api/conversations', undefined, options),
   forkConversation: (payload, options = {}) => request('POST', '/api/conversations/fork', payload, options),
   getConversationFork: ({ requestId, topicId }, options = {}) => request(

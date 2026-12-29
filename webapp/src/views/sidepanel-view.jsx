@@ -1,4 +1,5 @@
 import './tide-review.css';
+import { hiddenHistoryStorageKey, loadHiddenHistoryIds, loadRemovedTasks, taskTrashKey } from '../utils/task-visibility';
 import { TideFold } from '../widgets/tide-fold';
 import { useTaskPointer } from '../utils/tide-task-pointer';
 import { readJournal, saveJournal, useJournal } from '../utils/tide-journal';
@@ -37,7 +38,6 @@ const SIDEBAR_AUTO_COLLAPSE_DELAY_MS = 420;
 const SIDEBAR_TOP_REVEAL_THRESHOLD = 8;
 const PINNED_GROUPS_STORAGE_PREFIX = 'cc_pinned_groups_v1';
 const PINNED_HISTORY_STORAGE_PREFIX = 'cc_pinned_history_v1';
-const HIDDEN_HISTORY_STORAGE_PREFIX = 'cc_hidden_history_v1';
 const TASK_STATUS_DISMISSED_STORAGE_PREFIX = 'cc_task_status_dismissed_v1';
 // Match the runtime receipt's maximum active lease; silence never implies success.
 const LIVE_TASK_PROGRESS_TTL_MS = 6 * 60 * 60 * 1000;
@@ -79,10 +79,6 @@ function pinnedGroupsStorageKey(uid) {
 
 function pinnedHistoryStorageKey(uid) {
   return `${PINNED_HISTORY_STORAGE_PREFIX}:${uid || 'guest'}`;
-}
-
-function hiddenHistoryStorageKey(uid) {
-  return `${HIDDEN_HISTORY_STORAGE_PREFIX}:${uid || 'guest'}`;
 }
 
 function taskStatusDismissedStorageKey(uid) {
@@ -160,18 +156,6 @@ function savePinnedHistoryIds(uid, next) {
     writeStorageValue(pinnedHistoryStorageKey(uid), JSON.stringify([...next]));
   } catch (error) {
     console.warn('Failed to save pinned history:', error);
-  }
-}
-
-function loadHiddenHistoryIds(uid) {
-  try {
-    const raw = readStorageValue(hiddenHistoryStorageKey(uid));
-    const parsed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.map((value) => String(value || '').trim()).filter(Boolean));
-  } catch (error) {
-    console.warn('Failed to restore hidden history:', error);
-    return new Set();
   }
 }
 
@@ -383,14 +367,8 @@ function AccountChatList({
   const agentPendingRequests = receivedRequests.filter(request => !operations.get(reviewKey(request.agent_uid, request))?.reviewed);
   const [pinnedGroupIds, setPinnedGroupIds] = useState(() => loadPinnedGroupIds(user?.uid));
   const [pinnedHistoryIds, setPinnedHistoryIds] = useState(() => loadPinnedHistoryIds(user?.uid));
-  const trashKey = 'qingjian.trash.v1.' + user?.uid;
-  const [removedTasks, setRemovedTasks] = useState(() => {
-    try {
-      const ids = JSON.parse(readStorageValue(trashKey) || '[]');
-      if (Array.isArray(ids)) return new Set(ids.map(String));
-    } catch { /* Ignore invalid local history. */ }
-    return new Set();
-  });
+  const trashKey = taskTrashKey(user?.uid);
+  const [removedTasks, setRemovedTasks] = useState(() => loadRemovedTasks(user?.uid));
   const updateTrash = (tasks, remove) => {
     const next = new Set(removedTasks);
     for (const {id} of tasks) {
@@ -1712,18 +1690,20 @@ function AccountChatList({
     ...visibleRecentChats.filter((chat) => !chat.isGroup && isHistoryTask(chat)),
     ...mergedGroups.filter(chat => isHistoryTask(chat) && (!tide || !removedTasks.has(String(chat.id)))),
   ]), [visibleRecentChats, mergedGroups, tide, removedTasks]);
-  useEffect(() => {
-    if (onCompletedCount && conversationsLoaded && !conversationsError) {
-      const tasks = selectableTaskChats.filter(chat => chat.taskStatus?.state === 'completed')
-        .map(chat => ({ id: chat.id, name: chat.name, at: taskStatusUpdatedMs(chat.taskStatus) }));
-      onCompletedCount(tasks);
-    }
-  }, [selectableTaskChats, conversationsLoaded, conversationsError, onCompletedCount]);
-  const compactChats = selectableTaskChats.slice(0, 12);
   const taskActivity = useMemo(() => selectableTaskChats.flatMap(chat => {
     const status = resolvedSidebarTaskStatus(chat);
     return status ? [{ chat, status, expires: taskStatusExpiresMs(status) }] : [];
   }), [selectableTaskChats]);
+  useEffect(() => {
+    if (onCompletedCount && conversationsLoaded && !conversationsError) {
+      // A new live run can supersede a completed receipt before the next sync.
+      const tasks = taskActivity.filter(item => item.status.state === 'completed')
+        .map(({ chat, status }) => ({ id: chat.id, name: chat.name, at: taskStatusUpdatedMs(status) }));
+      const running = taskActivity.filter(item => item.status.state === 'running').map(item => item.expires);
+      onCompletedCount(tasks, running);
+    }
+  }, [taskActivity, conversationsLoaded, conversationsError, onCompletedCount]);
+  const compactChats = selectableTaskChats.slice(0, 12);
   const { sortedConversationChats, availableProjectTasks } = useMemo(() => {
     const available = selectableTaskChats.filter(chat => !projectIdFor(chat));
     const matches = lowerSearch
