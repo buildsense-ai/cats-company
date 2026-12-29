@@ -475,4 +475,180 @@ describe('YearReviewModal', () => {
     expect(combined).not.toContain('修复生产迁移锁超时');
     expect(combined).not.toContain('PostgreSQL 发布门禁规范');
   });
+
+  it('marks every inactive story-deck spread inert while keeping the active spread interactive', async () => {
+    api.getYearReview.mockResolvedValueOnce(fullFixture);
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const getSpread = (id) => container.querySelector(`[data-yr-spread="${id}"]`);
+    expect(getSpread('cover')?.hasAttribute('inert')).toBe(false);
+    expect(getSpread('rhythm')?.hasAttribute('inert')).toBe(true);
+    expect(getSpread('execution')?.hasAttribute('inert')).toBe(true);
+    expect(getSpread('archive')?.hasAttribute('inert')).toBe(true);
+    expect(getSpread('colophon')?.hasAttribute('inert')).toBe(true);
+
+    const rhythmTab = container.querySelector('button[data-yr-tab="rhythm"]');
+    await act(async () => rhythmTab.click());
+
+    expect(getSpread('cover')?.hasAttribute('inert')).toBe(true);
+    expect(getSpread('rhythm')?.hasAttribute('inert')).toBe(false);
+    expect(getSpread('execution')?.hasAttribute('inert')).toBe(true);
+  });
+
+  it('moves focus out of hidden or newly disabled controls on chapter turns in both directions while keeping usable controls focused', async () => {
+    api.getYearReview.mockResolvedValueOnce(fullFixture);
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const dialog = container.querySelector('.cc-yr-dialog');
+    const rhythmTab = container.querySelector('button[data-yr-tab="rhythm"]');
+    await act(async () => rhythmTab.click());
+    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
+
+    // 1. Focus inside outgoing spread (February button) -> ArrowRight moves to execution
+    // and relocates focus so pressing Enter cannot trigger hidden February.
+    const febBtn = container.querySelector('button.cc-yr-month-col[data-month="2"]');
+    febBtn.focus();
+    expect(document.activeElement).toBe(febBtn);
+
+    await act(async () => {
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    expect(dialog.getAttribute('data-active-act')).toBe('execution');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="execution"]'));
+    expect(document.activeElement.closest('[inert]')).toBeNull();
+
+    await act(async () => document.activeElement.click());
+    expect(dialog.getAttribute('data-active-act')).toBe('execution');
+    expect(febBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Same when pressing ArrowLeft from an in-spread control on Rhythm -> Cover.
+    await act(async () => rhythmTab.click());
+    febBtn.focus();
+    await act(async () => {
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+      );
+    });
+    expect(dialog.getAttribute('data-active-act')).toBe('cover');
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="cover"]'));
+
+    // 2. Forward turner: usable Next button keeps focus on intermediate turns,
+    // then relocates focus when Next disables on Colophon so ArrowLeft still works.
+    const nextBtn = container.querySelector('button[data-action="next-year-review-act"]');
+    const prevBtn = container.querySelector('button[data-action="prev-year-review-act"]');
+    nextBtn.focus();
+    await act(async () => nextBtn.click()); // cover -> rhythm (Next still enabled)
+    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
+    expect(document.activeElement).toBe(nextBtn);
+
+    await act(async () => nextBtn.click()); // rhythm -> execution
+    await act(async () => nextBtn.click()); // execution -> archive
+    expect(dialog.getAttribute('data-active-act')).toBe('archive');
+    expect(document.activeElement).toBe(nextBtn);
+
+    await act(async () => nextBtn.click()); // archive -> colophon (Next becomes disabled)
+    expect(dialog.getAttribute('data-active-act')).toBe('colophon');
+    expect(nextBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="colophon"]'));
+
+    await act(async () => {
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+      );
+    });
+    expect(dialog.getAttribute('data-active-act')).toBe('archive');
+
+    // 3. Backward turner: usable Prev button keeps focus on intermediate turns,
+    // then relocates focus when Prev disables on Cover so ArrowRight still works.
+    prevBtn.focus();
+    await act(async () => prevBtn.click()); // archive -> execution (Prev still enabled)
+    expect(dialog.getAttribute('data-active-act')).toBe('execution');
+    expect(document.activeElement).toBe(prevBtn);
+
+    await act(async () => prevBtn.click()); // execution -> rhythm
+    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
+    expect(document.activeElement).toBe(prevBtn);
+
+    await act(async () => prevBtn.click()); // rhythm -> cover (Prev becomes disabled)
+    expect(dialog.getAttribute('data-active-act')).toBe('cover');
+    expect(prevBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(container.querySelector('button[data-yr-tab="cover"]'));
+
+    await act(async () => {
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    expect(dialog.getAttribute('data-active-act')).toBe('rhythm');
+  });
+
+  it('does not infer single-machine execution when authorized_devices is 0 alongside historical remote calls or channel-only setups', async () => {
+    const revokedDevicesFixture = {
+      ...fullFixture,
+      chapters: ['rhythm', 'execution'],
+      connected_channels: [],
+      execution: {
+        ...fullFixture.execution,
+        total_tool_calls: 2,
+        file_actions: 2,
+        command_actions: 0,
+        delegation_actions: 0,
+        memory_actions: 0,
+        surface_actions: 0,
+        other_actions: 0,
+        remote_target_calls: 2,
+        authorized_devices: 0,
+      },
+    };
+    api.getYearReview.mockResolvedValueOnce(revokedDevicesFixture);
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const execSection = container.querySelector('[data-chapter="execution"]');
+    expect(execSection?.textContent).toContain('当前无有效授权环境');
+    expect(execSection?.textContent).toContain('跨端调度 2 次');
+    expect(execSection?.textContent).not.toContain('单机');
+
+    // Channel-only setup with zero tool executions and zero authorized devices.
+    const channelOnlyFixture = {
+      ...fullFixture,
+      chapters: ['rhythm', 'execution'],
+      connected_channels: ['微信'],
+      execution: {
+        total_tool_calls: 0,
+        file_actions: 0,
+        command_actions: 0,
+        delegation_actions: 0,
+        memory_actions: 0,
+        surface_actions: 0,
+        other_actions: 0,
+        remote_target_calls: 0,
+        authorized_devices: 0,
+      },
+    };
+    api.getYearReview.mockResolvedValueOnce(channelOnlyFixture);
+    await act(async () => {
+      root.render(<YearReviewModal year={2025} onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const channelExecText = container.querySelector('[data-chapter="execution"]')?.textContent || '';
+    expect(channelExecText).toContain('微信');
+    expect(channelExecText).toContain('当前无有效授权环境');
+    expect(channelExecText).not.toContain('单机');
+    expect(channelExecText).not.toContain('累计 0 次动手执行');
+  });
 });

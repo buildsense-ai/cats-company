@@ -446,6 +446,8 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2 } = {})
   });
   if (r.execution.authorizedDevices > 0) {
     catalogRows.push({ label: '跨授权电脑环境协同调度', value: `${r.execution.authorizedDevices} 台 / ${r.execution.remoteTargetCalls} 次` });
+  } else if (r.execution.remoteTargetCalls > 0) {
+    catalogRows.push({ label: '历史跨电脑远程调度', value: `${r.execution.remoteTargetCalls} 次` });
   }
   if (r.deliverables.officeRevisions > 0) {
     catalogRows.push({ label: '本年最后在线修订的 Office 附件', value: `${r.deliverables.officeRevisions} 份` });

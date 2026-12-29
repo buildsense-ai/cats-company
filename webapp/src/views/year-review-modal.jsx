@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookMarked,
@@ -244,7 +244,8 @@ function MonthlyHorizonSvg({ monthlyActiveDays, busiestMonth, activeMonth }) {
   );
 }
 
-function ExecutionTopologyPlate({ execution, executionItems, active }) {
+function ExecutionTopologyPlate({ execution, executionItems, connectedChannels = [], active }) {
+  const hasToolCalls = execution.totalToolCalls > 0;
   const total = Math.max(1, execution.totalToolCalls || 1);
   const rings = executionItems.slice(0, 4).map((item, idx) => ({
     ...item,
@@ -252,6 +253,12 @@ function ExecutionTopologyPlate({ execution, executionItems, active }) {
     pct: Math.min(94, Math.max(10, Math.round((item.count / total) * 100))),
     rotate: -90 + idx * 18,
   }));
+  const centerValue = hasToolCalls
+    ? execution.totalToolCalls
+    : (connectedChannels.length > 0 ? connectedChannels.length : execution.authorizedDevices);
+  const centerLabel = hasToolCalls
+    ? '授权执行总计'
+    : (connectedChannels.length > 0 ? '随身入口已连通' : '有效授权环境');
 
   return (
     <div className="cc-yr-topology-plate">
@@ -259,7 +266,7 @@ function ExecutionTopologyPlate({ execution, executionItems, active }) {
         <svg className="cc-yr-topology-svg" viewBox="0 0 212 212" aria-hidden="true">
           <line x1="106" y1="10" x2="106" y2="202" className="cc-yr-topology-axis" />
           <line x1="10" y1="106" x2="202" y2="106" className="cc-yr-topology-axis" />
-          {rings.map((ring) => (
+          {hasToolCalls ? rings.map((ring) => (
             <g key={ring.id}>
               <circle cx="106" cy="106" r={ring.radius} className="cc-yr-topology-track" />
               <circle
@@ -272,13 +279,15 @@ function ExecutionTopologyPlate({ execution, executionItems, active }) {
                 style={{ '--arc-fill': ring.pct }}
               />
             </g>
-          ))}
+          )) : (
+            <circle cx="106" cy="106" r="76" className="cc-yr-topology-standby" />
+          )}
         </svg>
         <div className="cc-yr-topology-center">
           <span className="cc-yr-topology-total">
-            <AnimatedNumber value={execution.totalToolCalls} active={active} />
+            <AnimatedNumber value={centerValue} active={active} />
           </span>
-          <span className="cc-yr-topology-unit">授权执行总计</span>
+          <span className="cc-yr-topology-unit">{centerLabel}</span>
         </div>
       </div>
 
@@ -286,12 +295,18 @@ function ExecutionTopologyPlate({ execution, executionItems, active }) {
         <span>
           {execution.authorizedDevices > 0
             ? `${execution.authorizedDevices} 台有效授权环境`
-            : '单机工作台直连执行'}
+            : '当前无有效授权环境'}
         </span>
         {execution.remoteTargetCalls > 0 && (
           <>
             <span aria-hidden="true">·</span>
             <span>跨端调度 {execution.remoteTargetCalls} 次</span>
+          </>
+        )}
+        {!hasToolCalls && execution.remoteTargetCalls === 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span>本年度暂无工具调用</span>
           </>
         )}
       </div>
@@ -355,6 +370,8 @@ export default function YearReviewModal({
 }) {
   const dialogRef = useRef(null);
   const touchStartRef = useRef(null);
+  const prevActIdRef = useRef(null);
+  const lastFocusedInDialogRef = useRef(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [rawReview, setRawReview] = useState(null);
@@ -392,6 +409,49 @@ export default function YearReviewModal({
   const acts = useMemo(() => buildYearReviewActs(review), [review]);
   const safeActIndex = Math.min(activeActIndex, Math.max(0, acts.length - 1));
   const activeAct = acts[safeActIndex] || acts[0];
+  const currentActId = !loading && !error && review ? activeAct?.id : null;
+
+  useLayoutEffect(() => {
+    if (!currentActId) {
+      prevActIdRef.current = null;
+      return;
+    }
+    const prevActId = prevActIdRef.current;
+    prevActIdRef.current = currentActId;
+    if (!prevActId || prevActId === currentActId) {
+      return;
+    }
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    if (dialog.scrollTop > 0) {
+      dialog.scrollTop = 0;
+    }
+    const incomingSpread = dialog.querySelector(`[data-yr-spread="${currentActId}"]`);
+    if (incomingSpread && incomingSpread.scrollTop > 0) {
+      incomingSpread.scrollTop = 0;
+    }
+
+    const active = document.activeElement;
+    const prior = lastFocusedInDialogRef.current;
+    const activeInsideDialog = Boolean(active && active !== document.body && dialog.contains(active));
+    const activeHiddenOrDisabled = !activeInsideDialog
+      || Boolean(active.closest('[inert], [aria-hidden="true"]'))
+      || active.matches(':disabled');
+    const rovingChapterTab = activeInsideDialog
+      && active.matches('[data-yr-tab]')
+      && active.getAttribute('data-yr-tab') !== currentActId;
+    const dialogOwnedFocusBeforeTurn = activeInsideDialog
+      || Boolean(prior && dialog.contains(prior));
+
+    if (dialogOwnedFocusBeforeTurn && (activeHiddenOrDisabled || rovingChapterTab)) {
+      const nextFocusTarget = dialog.querySelector(`button[data-yr-tab="${currentActId}"]`)
+        || incomingSpread?.querySelector('h3')
+        || dialog.querySelector('#year-review-dialog-title')
+        || dialog;
+      nextFocusTarget?.focus({ preventScroll: true });
+    }
+  }, [currentActId]);
 
   const executionItems = useMemo(
     () => (review ? buildExecutionBreakdown(review.execution) : []),
@@ -510,6 +570,9 @@ export default function YearReviewModal({
         aria-modal="true"
         aria-labelledby="year-review-dialog-title"
         data-active-act={!loading && !error && review ? activeAct.id : undefined}
+        onFocusCapture={(event) => {
+          lastFocusedInDialogRef.current = event.target;
+        }}
         onKeyDown={handleDialogKeyDown}
         onClick={(event) => event.stopPropagation()}
       >
@@ -633,7 +696,7 @@ export default function YearReviewModal({
             >
               {acts.map((actItem, actIdx) => {
                 const isSpreadActive = actIdx === safeActIndex;
-                const spreadTabIndex = isSpreadActive ? 0 : -1;
+                const spreadInert = isSpreadActive ? undefined : '';
 
                 if (actItem.id === 'cover') {
                   return (
@@ -641,6 +704,7 @@ export default function YearReviewModal({
                       key="cover"
                       className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
                       data-yr-spread="cover"
+                      inert={spreadInert}
                       aria-hidden={!isSpreadActive || undefined}
                     >
                       <div className="cc-yr-lead">
@@ -770,6 +834,7 @@ export default function YearReviewModal({
                       key="rhythm"
                       className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
                       data-yr-spread="rhythm"
+                      inert={spreadInert}
                       aria-hidden={!isSpreadActive || undefined}
                     >
                       <section
@@ -812,7 +877,6 @@ export default function YearReviewModal({
                                   <button
                                     key={monthNum}
                                     type="button"
-                                    tabIndex={spreadTabIndex}
                                     className={`cc-yr-month-col${isSelected ? ' is-selected' : ''}`}
                                     data-month={monthNum}
                                     aria-pressed={isSelected}
@@ -892,11 +956,19 @@ export default function YearReviewModal({
                 }
 
                 if (actItem.id === 'execution') {
+                  const execMetaLabel = review.execution.authorizedDevices > 0
+                    ? `覆盖 ${review.execution.authorizedDevices} 个授权电脑环境`
+                    : (review.execution.totalToolCalls > 0
+                      ? `累计 ${review.execution.totalToolCalls} 次动手执行`
+                      : (review.connectedChannels.length > 0
+                        ? `已打通 ${review.connectedChannels.length} 个外部随身入口`
+                        : '当前无有效授权环境'));
                   return (
                     <div
                       key="execution"
                       className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
                       data-yr-spread="execution"
+                      inert={spreadInert}
                       aria-hidden={!isSpreadActive || undefined}
                     >
                       <section
@@ -908,11 +980,7 @@ export default function YearReviewModal({
                           <h3 id="cc-yr-exec-heading" className="cc-yr-section-title">
                             授权执行印记
                           </h3>
-                          <span className="cc-yr-section-meta">
-                            {review.execution.authorizedDevices > 0
-                              ? `覆盖 ${review.execution.authorizedDevices} 个授权电脑环境`
-                              : `累计 ${review.execution.totalToolCalls} 次动手执行`}
-                          </span>
+                          <span className="cc-yr-section-meta">{execMetaLabel}</span>
                         </div>
 
                         <div className="cc-yr-exec-grid">
@@ -920,6 +988,7 @@ export default function YearReviewModal({
                             <ExecutionTopologyPlate
                               execution={review.execution}
                               executionItems={executionItems}
+                              connectedChannels={review.connectedChannels}
                               active={isSpreadActive}
                             />
                           </div>
@@ -950,6 +1019,15 @@ export default function YearReviewModal({
                                   <span className="cc-yr-ledger-val">{item.count} 次</span>
                                 </li>
                               ))}
+                              {review.execution.totalToolCalls === 0 && (
+                                <li className="cc-yr-ledger-row">
+                                  <span className="cc-yr-ledger-key">
+                                    <span>工具执行记录</span>
+                                  </span>
+                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
+                                  <span className="cc-yr-ledger-val">本年暂无调用</span>
+                                </li>
+                              )}
                               {review.execution.remoteTargetCalls > 0 && (
                                 <li className="cc-yr-ledger-row">
                                   <span className="cc-yr-ledger-key">
@@ -987,6 +1065,7 @@ export default function YearReviewModal({
                       key="archive"
                       className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
                       data-yr-spread="archive"
+                      inert={spreadInert}
                       aria-hidden={!isSpreadActive || undefined}
                     >
                       <div className="cc-yr-archive-stack">
@@ -1210,6 +1289,7 @@ export default function YearReviewModal({
                       key="colophon"
                       className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
                       data-yr-spread="colophon"
+                      inert={spreadInert}
                       aria-hidden={!isSpreadActive || undefined}
                     >
                       <section

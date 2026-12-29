@@ -341,6 +341,16 @@ html body .cc-yr-overlay .cc-yr-dialog button:focus-visible:not([data-cc-pointer
   scrollbar-color: var(--yr-rule-strong) transparent;
 }
 
+.cc-yr-spread[inert] {
+  overflow-y: hidden;
+  pointer-events: none;
+}
+
+.cc-yr-spread:focus-visible {
+  outline: 2px solid var(--yr-accent);
+  outline-offset: -3px;
+}
+
 .cc-yr-spread::-webkit-scrollbar {
   width: 6px;
 }
@@ -1087,6 +1097,14 @@ html body .cc-yr-overlay .cc-yr-dialog button:focus-visible:not([data-cc-pointer
   opacity: 0.55;
 }
 
+.cc-yr-topology-standby {
+  fill: none;
+  stroke: var(--yr-brass);
+  stroke-width: 2;
+  stroke-dasharray: 3 4;
+  opacity: 0.72;
+}
+
 .cc-yr-topology-arc {
   fill: none;
   stroke-width: 4.5;
@@ -1807,6 +1825,150 @@ html[data-theme="tide"][data-tide="night"] .cc-yr-empty-banner-open {
 
   .cc-yr-empty-banner-desc {
     white-space: normal;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Short-Height & Landscape Viewports (e.g. 568x320, 667x375, 200% zoom)
+   Let the entire folio scroll vertically with compact chrome so chapter
+   headings, body copy, and footer controls remain readable and reachable.
+   -------------------------------------------------------------------------- */
+
+@media (max-height: 560px) {
+  .cc-yr-overlay {
+    padding: 6px 8px;
+    align-items: center;
+  }
+
+  .cc-yr-dialog,
+  .cc-yr-dialog.is-full-deck {
+    display: block;
+    width: min(880px, 100%);
+    height: auto;
+    max-height: 94dvh;
+    border-radius: 12px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: var(--yr-rule-strong) transparent;
+  }
+
+  .cc-yr-header-top {
+    position: relative;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 10px 46px 8px 16px;
+  }
+
+  .cc-yr-header-titles {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    width: auto;
+    flex: 1 1 200px;
+    padding-right: 0;
+  }
+
+  .cc-yr-title {
+    font-size: 16px;
+  }
+
+  .cc-yr-subtitle {
+    margin: 0;
+    font-size: 11.5px;
+  }
+
+  .cc-yr-close-btn {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    width: 30px;
+    height: 30px;
+  }
+
+  .cc-yr-chapter-nav {
+    order: 2;
+    width: auto;
+    flex: 1 1 auto;
+    padding: 2px;
+  }
+
+  .cc-yr-chapter-tab {
+    flex: 1 1 auto;
+    height: 28px;
+    padding: 0 9px;
+    font-size: 12.5px;
+  }
+
+  .cc-yr-header-controls {
+    order: 3;
+    width: auto;
+  }
+
+  .cc-yr-privacy-switch {
+    width: auto;
+    padding: 2px;
+  }
+
+  .cc-yr-privacy-btn {
+    flex: 0 0 auto;
+    min-height: 28px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+
+  .cc-yr-stage-viewport {
+    display: block;
+    height: auto;
+    overflow-x: hidden;
+    overflow-y: visible;
+  }
+
+  .cc-yr-stage-track {
+    align-items: flex-start;
+    height: auto;
+  }
+
+  .cc-yr-spread {
+    height: auto;
+    overflow: visible;
+    padding: 14px 18px 16px;
+  }
+
+  .cc-yr-spread[inert] {
+    height: 0 !important;
+    min-height: 0 !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    overflow: hidden !important;
+  }
+
+  .cc-yr-lead,
+  .cc-yr-spread-section {
+    min-height: 0;
+    gap: 14px;
+  }
+
+  .cc-yr-archetype-title {
+    font-size: 24px;
+  }
+
+  .cc-yr-correspondence {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .cc-yr-footer {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .cc-yr-turner,
+  .cc-yr-footer-actions {
+    width: auto;
   }
 }
 
