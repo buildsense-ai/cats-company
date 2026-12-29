@@ -16,10 +16,11 @@ import (
 )
 
 type botModelConfigTestStore struct {
-	owners   map[int64]int64
-	models   map[int64]*types.BotModelConfig
-	bindings map[string]*types.ConversationModelBinding
-	groups   map[int64][]*types.GroupMember
+	owners                map[int64]int64
+	models                map[int64]*types.BotModelConfig
+	bindings              map[string]*types.ConversationModelBinding
+	groups                map[int64][]*types.GroupMember
+	defaultRuntimeVersion string
 }
 
 func (s *botModelConfigTestStore) GetBotOwner(botUID int64) (int64, error) {
@@ -28,6 +29,15 @@ func (s *botModelConfigTestStore) GetBotOwner(botUID int64) (int64, error) {
 		return 0, store.ErrStaleBotModelRevision
 	}
 	return owner, nil
+}
+
+func (s *botModelConfigTestStore) GetBotDefinition(botUID int64) (*types.BotDefinitionRecord, error) {
+	return &types.BotDefinitionRecord{
+		Exists: true,
+		DefaultPrompt: &types.BotDefaultPromptSnapshot{
+			XiaoBaVersion: s.defaultRuntimeVersion,
+		},
+	}, nil
 }
 
 func (s *botModelConfigTestStore) GetBotModelConfig(botUID int64) (*types.BotModelConfig, error) {

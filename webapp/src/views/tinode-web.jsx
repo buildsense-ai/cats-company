@@ -2341,6 +2341,7 @@ function TinodeWebApp({ location }) {
     assistantPicture: visuals.images?.assistant,
     control: <BotModelSelector tide currentModelName={currentModelName} agentModelState={displayedAgentModel}
       activeAgent={displayedActiveAgent}
+      topicId={activeTopicId}
       onSkills={() => { setRealSpace(true); openLibraryTab('skillhub', displayedActiveAgent); }} />,
     scene: tide[0],
     device: () => openDesktopModal('computers'),
@@ -3060,6 +3061,7 @@ export function LocalAssistantBar({ tide = false, summaryState, onSummarize, age
           currentModelName={currentModelName}
           agentModelState={agentModelState}
           activeAgent={activeAgent}
+          topicId={topicId}
         />
       </div>}
       {!tide && journey ? <div className="v3-shell-title cc-task-journey" role="group" aria-label="任务历史导航">

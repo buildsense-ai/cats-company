@@ -983,6 +983,15 @@ export const api = {
   getBotModelConfig: (uid, { includeUsage = false } = {}) =>
     request('GET', `/api/bots/model-config?uid=${uid}${includeUsage ? '&include_usage=1' : ''}`),
   updateBotModelConfig: (uid, modelConfig) => request('PATCH', `/api/bots/model-config?uid=${uid}`, modelConfig),
+  getConversationModelConfig: (uid, topicId) => request(
+    'GET',
+    `/api/conversations/model?uid=${encodeURIComponent(uid)}&topic_id=${encodeURIComponent(topicId)}`,
+  ),
+  updateConversationModelConfig: (uid, topicId, modelConfig) => request(
+    'PATCH',
+    `/api/conversations/model?uid=${encodeURIComponent(uid)}&topic_id=${encodeURIComponent(topicId)}`,
+    modelConfig,
+  ),
   getSkillSummarySetting: (uid) => request('GET', `/api/bots/skill-summaries?uid=${encodeURIComponent(uid)}`),
   setSkillSummarySetting: (uid, enabled, revision) => request(
     'PUT', `/api/bots/skill-summaries?uid=${encodeURIComponent(uid)}`, { enabled, revision },
