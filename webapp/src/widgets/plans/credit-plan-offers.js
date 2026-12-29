@@ -7,8 +7,8 @@ export const creditPlanOffers = [
 ];
 
 const details = [
-  { code: 'V1', focus: '基础模型体验', details: ['仅支持 DeepSeek Flash', '适合轻量调用与基础体验'], examples: ['短文阅读与重点摘要', '邮件回复与日常文案起草', '基础表格整理与格式转换', '简单问答与资料归纳'] },
-  { code: 'V2', focus: '日常使用', details: ['仅支持 DeepSeek Flash', '月额度为入门版的 4 倍'], examples: ['多份资料对比与综合归纳', '数据分析与图表解读', '代码编写、解释与问题排查', '项目方案与报告撰写'] },
+  { code: 'V1', focus: '基础模型体验', details: ['支持 DeepSeek Flash、GPT-6.2 Sol', '适合轻量调用与基础体验'], examples: ['短文阅读与重点摘要', '邮件回复与日常文案起草', '基础表格整理与格式转换', '简单问答与资料归纳'] },
+  { code: 'V2', focus: '日常使用', details: ['支持 DeepSeek Flash、GPT-6.2 Sol', '月额度为入门版的 4 倍'], examples: ['多份资料对比与综合归纳', '数据分析与图表解读', '代码编写、解释与问题排查', '项目方案与报告撰写'] },
   { code: 'V3', focus: '高频使用', details: ['支持全部已开通套餐计费的模型', '月额度为入门版的 10 倍'], examples: ['更频繁的长文与资料分析', '复杂代码与方案多轮迭代', '研究、写作任务持续推进', '多项工作交替处理与复盘'] },
 ];
 export const creditPlanPresentation = Object.fromEntries(creditPlanOffers.map((offer, index) => {
