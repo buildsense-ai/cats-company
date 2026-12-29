@@ -79,6 +79,7 @@ export default function ProfileEditor({
   onOpenAgentManager,
   onAddAssistant,
   onSwitchAccount,
+  accountPicker,
   onLogout,
 }) {
   const fileInputRef = useRef(null);
@@ -319,6 +320,8 @@ export default function ProfileEditor({
           })}</nav>}
         <div className="oc-profile-editor-scroll" key={tide ? pane : 'default'}>
           {tide && pane === 'devices' && <TideDevices user={user} edit={() => setPane('profile')}
+            accountPicker={accountPicker && { ...accountPicker, disabled: saving || uploading || pictureBusy || dirty,
+              close: closeEditor, dirty }}
             connect={() => openMobileDestination(onOpenDesktopConnect)}
             upgrade={() => openMobileDestination(() => window.dispatchEvent(new CustomEvent('cc:open-cloud-worker-manager', { detail: {showAll:true} })))}/>}
           {tide && pane === 'support' && <div className="tide-support">
@@ -721,7 +724,7 @@ export default function ProfileEditor({
         </div>
         <div className="oc-settings-actions oc-profile-editor-actions">
           {tide && pane === 'account' && <div className="tide-settings-links">
-            {onSwitchAccount && <button type="button" onClick={() => openMobileDestination(onSwitchAccount)}>切换账号</button>}
+            {onSwitchAccount && <button type="button" onClick={() => accountPicker ? setPane('devices') : openMobileDestination(onSwitchAccount)}>切换账号</button>}
             <button type="button" onClick={() => openMobileDestination(onLogout)}>退出登录</button>
           </div>}
           <button className="oc-btn oc-btn-default" onClick={closeEditor} disabled={saving || uploading}>关闭</button>

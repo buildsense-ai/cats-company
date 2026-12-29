@@ -8,6 +8,7 @@ import { RotateCw, ArrowUpRight, ChevronRight, Plus, ShieldCheck, FolderOpen, St
 import { api } from '../api';
 import { deviceStatusLabel, deviceRuntimeRole } from './catsco-desktop-shared';
 import Avatar from './avatar';
+import { AccountTaskCounts, TideQuickAccounts } from './tide-quick-accounts';
 
 export function Coast({ className }) {
   return <svg className={className} aria-hidden="true" viewBox="0 0 560 260" fill="none" preserveAspectRatio="xMaxYMid slice">
@@ -123,7 +124,7 @@ export function AndroidPass() {
   </a>;
 }
 
-export function TideDevices({user, sample, edit, connect, upgrade}) {
+export function TideDevices({user, sample, edit, connect, upgrade, accountPicker}) {
   const visuals = useJournal(journalKey(user));
   const {names} = useDeviceAliases(user.uid,!sample);
   const [devices, set] = useState(null);
@@ -141,9 +142,12 @@ export function TideDevices({user, sample, edit, connect, upgrade}) {
   return <div className="tide-hardware">
     <div className="tide-id" data-custom={!!visuals.images?.identity || undefined} style={pictureStyle(visuals,"identity")}>
       <Avatar name={user.display_name || user.username} src={user.avatar_url} size={60} identityFallback/>
-      <div><strong>{user.display_name || user.username}</strong><small>UID　{user.uid}</small></div>
+      <div><strong>{user.display_name || user.username}</strong><small>UID　{user.uid}</small>
+        {accountPicker && <AccountTaskCounts key={user.uid} account={user} owner={user.uid} activity={accountPicker.activity}/>}
+      </div>
       <button onClick={edit}>编辑资料 <ArrowUpRight size={14}/></button>
     </div>
+    {accountPicker && <TideQuickAccounts key={user.uid} {...accountPicker}/>}
     <header><strong>我的设备</strong>{sample && <small>本地示例</small>}
       {!sample && <button onClick={connect}><Plus size={15}/> 连接与管理</button>}</header>
     {error ? <button onClick={() => { fail(false); retry(attempt+1); }}>未能读取设备，重新加载</button>

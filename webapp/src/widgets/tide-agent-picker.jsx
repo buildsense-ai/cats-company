@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Cat, Check, ChevronDown, Monitor, Plus } from 'lucide-react';
 import { taskAgentName } from '../utils/empty-task-greeting';
 import { TideCat } from './tide-cat';
+import { TideQuickAccounts } from './tide-quick-accounts';
 
 const key = agent => String(agent?.uid || agent?.id || '');
 
@@ -57,19 +58,22 @@ export default function TideAgentPicker({ model, agents = [], selected, loading,
       onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } }}>
       <small>{newTask ? '切换机器人将开启新任务' : '选择任务机器人'}</small>
       {loading && !agents.length && <small role="status">正在读取机器人…</small>}
-      {agents.map(agent => {
-        const active = key(selected) === key(agent);
-        return <button key={key(agent)} type="button" disabled={disabled || !choose}
-          aria-pressed={active} onClick={() => { close(); if (!active) choose(agent); }}>
-          <Cat size={16}/><span>{taskAgentName(agent)}</span>{active && <Check size={16}/>}
-        </button>;
-      })}
+      <div className="tide-agent-choices">
+        {agents.map(agent => {
+          const active = key(selected) === key(agent);
+          return <button key={key(agent)} type="button" disabled={disabled || !choose}
+            aria-pressed={active} onClick={() => { close(); if (!active) choose(agent); }}>
+            <Cat size={16}/><span>{taskAgentName(agent)}</span>{active && <Check size={16}/>}
+          </button>;
+        })}
+      </div>
       {!agents.length && !loading && <button type="button" onClick={() => {
         close(); window.dispatchEvent(new Event('cc:open-add-assistant'));
       }}><Plus size={16}/>添加助手</button>}
       <button type="button" className="tide-agent-devices" onClick={() => { close(); model.device(); }}>
         <Monitor size={16}/>设备管理
       </button>
+      {model.accountPicker && <TideQuickAccounts key={model.accountPicker.user.uid} {...model.accountPicker} compact close={close}/>}
     </div>, document.body)}
   </>;
 }

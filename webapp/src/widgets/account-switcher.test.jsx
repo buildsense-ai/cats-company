@@ -6,10 +6,12 @@ import { consumeAccountSwitch, otherAccounts, prepareAccountSwitch } from '../ut
 import { readStoredUserProfile, writeStoredUserProfile } from '../utils/user-profile';
 import { api } from '../api';
 import AccountSwitcher from './account-switcher';
+import TideAgentPicker from './tide-agent-picker';
+import { TideQuickAccounts } from './tide-quick-accounts';
 
 vi.mock('../api', async () => ({
   ...await import('../auth-session'),
-  api: { getMe: vi.fn() },
+  api: { getMe: vi.fn(), getTaskCounts: vi.fn() },
   resolveMediaURL: url => url,
 }));
 
@@ -44,6 +46,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   container.remove();
   setToken(null);
   sessionStorage.clear();
@@ -121,4 +124,79 @@ test('logout during verification invalidates the pending response', async () => 
   expect(beforeSwitch).not.toHaveBeenCalled();
   expect(navigate).not.toHaveBeenCalled();
   expect(getToken()).toBeNull();
+});
+
+const onLogin = vi.fn();
+const onManage = vi.fn();
+const quick = () => ({ user: two, beforeSwitch, onLogin, onManage, close,
+  activity: { uid: two.uid, tasks: [{ id: 'grp_2' }], running: [Date.now() + 500, 0] } });
+const row = () => document.querySelector('button.tide-quick-row');
+
+test('the agent menu reads only saved account totals while open, keeps local filters separate and expires live counts', async () => {
+  vi.useFakeTimers();
+  localStorage.setItem('cc_hidden_history_v1:1', '["p2p_1_7","grp_4"]');
+  localStorage.setItem('qingjian.trash.v1.1', '["grp_1"]');
+  localStorage.setItem('qingjian.trash.v1.2', '["grp_2"]');
+  api.getTaskCounts.mockResolvedValue({ uid: 1, running: 0, completed: 12 });
+  await act(async () => root.render(<TideAgentPicker model={{ accountPicker: quick() }}/>));
+  expect(api.getTaskCounts).not.toHaveBeenCalled();
+  const trigger = container.querySelector('.tide-device');
+  await act(async () => trigger.click());
+  expect(api.getTaskCounts).toHaveBeenCalledExactlyOnceWith(['grp_1', 'p2p_1_7'], expect.objectContaining({
+    authToken: one.token, signal: expect.any(AbortSignal),
+  }));
+  const current = document.querySelector('.tide-quick-row[aria-current]');
+  expect(current.textContent).toContain('执行中 2已完成 1');
+  expect(row().textContent).toContain('执行中 0已完成 12');
+  await act(async () => vi.advanceTimersByTimeAsync(600));
+  expect(current.textContent).toContain('执行中 1已完成 1');
+  await act(async () => trigger.click());
+  expect(api.getTaskCounts.mock.calls[0][1].signal.aborted).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(31000));
+  expect(api.getTaskCounts).toHaveBeenCalledOnce();
+});
+
+test('selecting a saved row goes directly through draft cleanup and a single validated handoff', async () => {
+  const never = new Promise(() => {});
+  const go = vi.fn(() => ({ committed: never, finished: never }));
+  vi.stubGlobal('navigation', { navigate: go });
+  api.getTaskCounts.mockRejectedValue({ status: 503 });
+  api.getMe.mockResolvedValue(one);
+  await act(async () => root.render(<TideQuickAccounts {...quick()}/>));
+  expect(row().textContent).toContain('任务数暂不可用');
+  await act(async () => { row().click(); row().click(); });
+  expect(api.getMe).toHaveBeenCalledExactlyOnceWith({ authToken: one.token, signal: expect.any(AbortSignal) });
+  expect(beforeSwitch).toHaveBeenCalledOnce();
+  expect(go).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^\/\?switch_account=/), { history: 'replace' });
+  expect(onManage).not.toHaveBeenCalled();
+  expect(onLogin).not.toHaveBeenCalled();
+  expect(container.querySelector('[role=dialog]')).toBeNull();
+  expect(getToken()).toBe(two.token);
+});
+
+test('expired saved accounts open only their own sign-in form and never replace the active account', async () => {
+  api.getTaskCounts.mockRejectedValue({ status: 401 });
+  api.getMe.mockRejectedValue({ status: 401 });
+  await act(async () => root.render(<TideQuickAccounts {...quick()}/>));
+  expect(row().textContent).toContain('需重新登录');
+  expect(onLogin).not.toHaveBeenCalled();
+  await act(async () => row().click());
+  expect(close).toHaveBeenCalledOnce();
+  expect(onLogin).toHaveBeenCalledWith(expect.objectContaining({ uid: 1 }));
+  await act(async () => root.render(<AccountSwitcher user={two} initialLogin={onLogin.mock.calls[0][0]}
+    onClose={close} beforeSwitch={beforeSwitch}/>));
+  expect(container.querySelector('[name=username]').value).toBe('first');
+  expect(container.querySelector('h3').textContent).toBe('重新登录');
+  expect(beforeSwitch).not.toHaveBeenCalled();
+  expect(getToken()).toBe(two.token);
+});
+
+test('a mismatched summary is never displayed and a dirty profile blocks switching', async () => {
+  api.getTaskCounts.mockResolvedValue({ uid: 77, running: 2, completed: 88 });
+  await act(async () => root.render(<TideQuickAccounts {...quick()} disabled dirty/>));
+  expect(row().textContent).toContain('任务数暂不可用');
+  expect(row().textContent).not.toContain('88');
+  expect(row().disabled).toBe(true);
+  expect(container.textContent).toContain('请先保存');
+  expect(api.getMe).not.toHaveBeenCalled();
 });

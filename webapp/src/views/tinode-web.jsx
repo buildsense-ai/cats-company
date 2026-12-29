@@ -784,10 +784,11 @@ function TinodeWebApp({ location }) {
   const [profileStart, startProfile] = useState('appearance');
   const [lastCount, setLastCount] = useState(null);
   const completedTasks = lastCount && lastCount.uid === viewerUid ? lastCount.tasks : null;
-  const reportCompleted = useCallback(tasks => {
+  const reportCompleted = useCallback((tasks, running = []) => {
     setLastCount(old => old && old.uid === viewerUid && old.tasks.length === tasks.length &&
+      old.running.length === running.length && running.every((expiry, i) => Object.is(expiry, old.running[i])) &&
       tasks.every(({ id, name, at }, i) => id === old.tasks[i].id && name === old.tasks[i].name &&
-        Object.is(at, old.tasks[i].at)) ? old : { uid: viewerUid, tasks });
+        Object.is(at, old.tasks[i].at)) ? old : { uid: viewerUid, tasks, running });
   }, [viewerUid]);
   const [entry, setEntry] = useState(null);
   const [realSpace, setRealSpace] = useState(false);
@@ -1788,7 +1789,7 @@ function TinodeWebApp({ location }) {
 
   const openAccountSwitcher = () => {
     setShowProfilePopover(false);
-    setShowAccountSwitcher(true);
+    setShowAccountSwitcher({});
   };
 
   const beforeAccountSwitch = async ({ token, revision }, signal) => {
@@ -2329,8 +2330,14 @@ function TinodeWebApp({ location }) {
     setManagedGroup(group);
     setMobileSidebarOpen(false);
   };
+  const accountPicker = isTide ? {
+    user, beforeSwitch: beforeAccountSwitch, onManage: openAccountSwitcher,
+    onLogin: initialLogin => setShowAccountSwitcher({ initialLogin }),
+    activity: lastCount?.uid === viewerUid ? lastCount : null,
+  } : undefined;
   const composerModel = isTide ? {
     ...mobileModelInfo,
+    accountPicker,
     assistantPicture: visuals.images?.assistant,
     control: <BotModelSelector tide currentModelName={currentModelName} agentModelState={displayedAgentModel}
       activeAgent={displayedActiveAgent}
@@ -2840,6 +2847,7 @@ function TinodeWebApp({ location }) {
           onOpenAgentManager={() => window.dispatchEvent(new Event('cc:open-agent-manager'))}
           onAddAssistant={() => window.dispatchEvent(new Event('cc:open-add-assistant'))}
           onSwitchAccount={openAccountSwitcher}
+          accountPicker={accountPicker}
           onLogout={handleLogout}
         />
       )}
@@ -2850,6 +2858,7 @@ function TinodeWebApp({ location }) {
           profileTriggerRef.current?.focus({ preventScroll: true });
         }}>
           <AccountSwitcher key={user.uid} user={user} returnFocusRef={profileTriggerRef}
+            initialLogin={showAccountSwitcher.initialLogin}
             onClose={() => setShowAccountSwitcher(false)} beforeSwitch={beforeAccountSwitch} />
         </LazyPanel>
       )}

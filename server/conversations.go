@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/openchat/openchat/server/store"
@@ -62,6 +63,96 @@ func (h *ConversationHandler) HandleList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{"conversations": conversations})
+}
+
+// HandleTaskCounts returns only totals for the authenticated account. Local
+// history filters may subtract topics, but cannot grant access to any topic.
+func (h *ConversationHandler) HandleTaskCounts(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	uid := UIDFromContext(r.Context())
+	if uid <= 0 {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		return
+	}
+	var filter struct {
+		Excluded []string `json:"excluded"`
+	}
+	if decodeStrictJSON(w, r, 256<<10, &filter) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid history filter"})
+		return
+	}
+	running, completed, err := h.taskCounts(uid, filter.Excluded)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "task counts unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"uid": uid, "running": running, "completed": completed})
+}
+
+func (h *ConversationHandler) taskCounts(uid int64, excluded []string) (int, int, error) {
+	statusStore, ok := h.db.(store.ConversationTaskStatusStore)
+	if !ok {
+		return 0, 0, errors.New("task statuses unavailable")
+	}
+	friends, err := h.db.GetFriends(uid)
+	if err != nil {
+		return 0, 0, err
+	}
+	bots, err := h.db.ListBotsByOwner(uid)
+	if err != nil {
+		return 0, 0, err
+	}
+	groups, err := h.db.GetUserGroups(uid)
+	if err != nil {
+		return 0, 0, err
+	}
+	// As in the sidebar, count one current status per group or bot chat.
+	topics := make(map[string]struct{})
+	for _, friend := range friends {
+		if friend.BotDisclose || friend.AccountType == types.AccountBot {
+			topics[p2pTopicID(uid, friend.ID)] = struct{}{}
+		}
+	}
+	for _, bot := range ownerBotUsersFromMaps(bots) {
+		topics[p2pTopicID(uid, bot.ID)] = struct{}{}
+	}
+	for _, group := range groups {
+		topics["grp_"+formatInt64(group.ID)] = struct{}{}
+	}
+	for _, id := range excluded {
+		delete(topics, id)
+	}
+	ids := make([]string, 0, len(topics))
+	for id := range topics {
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return 0, 0, nil
+	}
+	statuses, err := statusStore.GetConversationTaskStatuses(ids)
+	if err != nil {
+		return 0, 0, err
+	}
+	running, completed := 0, 0
+	now := time.Now()
+	for _, id := range ids {
+		status := statuses[id]
+		if status == nil || (status.ExpiresAt != nil && !status.ExpiresAt.After(now)) {
+			continue
+		}
+		switch status.State {
+		case "running":
+			running++
+		case "completed":
+			completed++
+		}
+	}
+	return running, completed, nil
 }
 
 func (h *ConversationHandler) listConversations(ctx context.Context, uid int64, surface bool) ([]*types.ConversationSummary, error) {

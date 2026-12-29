@@ -783,6 +783,61 @@ func TestConversationsMarkGroupsContainingBots(t *testing.T) {
 	}
 }
 
+func TestAccountTaskCounts(t *testing.T) {
+	past := time.Now().Add(-time.Minute)
+	db := &conversationTestStore{
+		friends:   []*types.User{{ID: 11}, {ID: 12, AccountType: types.AccountBot}},
+		ownerBots: []map[string]interface{}{{"id": int64(12)}, {"id": int64(13)}},
+		groups:    []*types.Group{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}, {ID: 5}, {ID: 6}},
+		taskStatuses: map[string]*types.ConversationTaskStatus{
+			"p2p_7_11": {State: "completed"}, // ordinary friend
+			"p2p_7_12": {State: "running", Summary: "private"},
+			"p2p_7_13": {State: "completed"},
+			"grp_1":    {State: "completed"},
+			"grp_2":    {State: "running"},
+			"grp_3":    {State: "waiting"},
+			"grp_4":    {State: "failed"},
+			"grp_5":    {State: "running", ExpiresAt: &past},
+			"grp_6":    {State: "cancelled"},
+			"grp_99":   {State: "running"}, // not a member
+		},
+	}
+	request := func(handler *ConversationHandler, uid int64, method, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/conversations/task-counts?uid=99", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		handler.HandleTaskCounts(rec, req.WithContext(context.WithValue(req.Context(), uidKey, uid)))
+		return rec
+	}
+	h := NewConversationHandler(db, nil)
+	rec := request(h, 7, http.MethodPost, `{"excluded":["grp_2","grp_99"]}`)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"completed":2,"running":1,"uid":7}` ||
+		rec.Header().Get("Cache-Control") != "no-store" || db.requestedIDs != nil {
+		t.Fatalf("expected only scoped totals without loading messages, got %d %s", rec.Code, rec.Body)
+	}
+	for _, tc := range []struct {
+		uid          int64
+		method, body string
+		code         int
+	}{
+		{0, http.MethodPost, "{}", http.StatusUnauthorized},
+		{7, http.MethodPost, `{"uid":99}`, http.StatusBadRequest},
+		{7, http.MethodGet, "", http.StatusMethodNotAllowed},
+	} {
+		if rec := request(h, tc.uid, tc.method, tc.body); rec.Code != tc.code {
+			t.Errorf("expected %d, got %d", tc.code, rec.Code)
+		}
+	}
+	if rec := request(NewConversationHandler(failingTaskCountStore{db}, nil), 7, http.MethodPost, "{}"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatal("failed reads must not appear as zero tasks")
+	}
+}
+
+type failingTaskCountStore struct{ *conversationTestStore }
+
+func (failingTaskCountStore) GetConversationTaskStatuses([]string) (map[string]*types.ConversationTaskStatus, error) {
+	return nil, errors.New("offline")
+}
+
 func TestConversationsIncludeTaskStatus(t *testing.T) {
 	updatedAt := time.Date(2026, 7, 8, 10, 30, 0, 0, time.UTC)
 	store := &conversationTestStore{
