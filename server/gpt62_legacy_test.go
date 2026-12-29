@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -209,6 +210,150 @@ func TestGPT62RelayScopeUsesExplicitQuotaAndClearsAfterRemoval(t *testing.T) {
 	scopes = commercialRelayModelScopes(denied, user, managed)
 	if len(scopes) != 1 || len(scopes[0].AllowedModels) != 0 || len(scopes[0].ManagedModels) != 1 {
 		t.Fatalf("did not remove GPT-6.2 access: %+v", scopes)
+	}
+}
+
+func TestCreditUserRelayScopeAllowsApprovedCreditModels(t *testing.T) {
+	gptFamily := []string{"gpt-6-sol", "gpt-6.1-sol", types.GPT62Sol, "gpt-image-2"}
+	user := &commercialRelayUsageUser{Configured: true, Limits: commercialRelayLimits{ModelScopes: []commercialRelayModelScope{
+		{ManagedModels: []string{deepSeekPublicModelID}, AllowedModels: []string{deepSeekPublicModelID}},
+		{ManagedModels: gptFamily, AllowedModels: []string{"gpt-image-2"}},
+	}}}
+	summary := &types.CommercialSummary{UID: 1766, TotalsByModel: map[string]float64{
+		deepSeekPublicModelID: 100, "glm-5.3-flash": 100, "gpt-image-2": 100,
+	}}
+	allowedFor := func(scopes []commercialRelayModelScope) []string {
+		for _, scope := range scopes {
+			if commercialRelayModelSetKey(scope.ManagedModels) == commercialRelayModelSetKey(gptFamily) {
+				return scope.AllowedModels
+			}
+		}
+		return nil
+	}
+
+	withCredit := allowedFor(commercialRelayModelScopes(summary, user, nil, deepSeekPublicModelID, types.GPT62Sol))
+	if commercialRelayModelSetKey(withCredit) != commercialRelayModelSetKey([]string{"gpt-image-2", types.GPT62Sol}) {
+		t.Fatalf("credit-approved GPT-6.2 missing from scope: %v", withCredit)
+	}
+	legacyOnly := allowedFor(commercialRelayModelScopes(summary, user, nil))
+	if commercialRelayModelSetKey(legacyOnly) != commercialRelayModelSetKey([]string{"gpt-image-2"}) {
+		t.Fatalf("credit-only model leaked without credit permission: %v", legacyOnly)
+	}
+}
+
+func TestCreditRelayScopeModelsRequiresSpendableCredit(t *testing.T) {
+	quota := &creditAwareQuotaStore{
+		enabled:   true,
+		tier:      store.ModelCreditTaskPlanTierMin,
+		allowance: 4_000 * store.ModelCreditUnitsPerCredit,
+	}
+	models, err := creditRelayScopeModels(context.Background(), quota, 1766, nil)
+	if err != nil || commercialRelayModelSetKey(models) != commercialRelayModelSetKey([]string{deepSeekPublicModelID, types.GPT62Sol}) {
+		t.Fatalf("spendable credit scope models=%v err=%v", models, err)
+	}
+
+	creditModels := []string{"deepseek-flash", "gpt-6.2-sol", "gpt-6.3-dynamic"}
+	catalog := newTestCatalog(t, catalogServerWithCreditModels(t, creditModels, &creditModels))
+	models, err = creditRelayScopeModels(context.Background(), quota, 1766, catalog)
+	if err != nil || commercialRelayModelSetKey(models) != commercialRelayModelSetKey(creditModels) {
+		t.Fatalf("live catalog credit scope models=%v err=%v", models, err)
+	}
+
+	quota.allowance = 0
+	if models, err = creditRelayScopeModels(context.Background(), quota, 1766, catalog); err != nil || len(models) != 0 {
+		t.Fatalf("zero allowance scope models=%v err=%v", models, err)
+	}
+	quota.allowance = 4_000 * store.ModelCreditUnitsPerCredit
+	quota.enabled = false
+	if models, err = creditRelayScopeModels(context.Background(), quota, 1766, catalog); err != nil || len(models) != 0 {
+		t.Fatalf("legacy account scope models=%v err=%v", models, err)
+	}
+	if models, err = creditRelayScopeModels(context.Background(), struct{}{}, 1766, catalog); err != nil || len(models) != 0 {
+		t.Fatalf("store without eligibility scope models=%v err=%v", models, err)
+	}
+	quota.enabled = true
+	quota.eligErr = errors.New("eligibility down")
+	if _, err = creditRelayScopeModels(context.Background(), quota, 1766, catalog); err == nil {
+		t.Fatal("eligibility failure must not silently drop credit model scopes")
+	}
+}
+
+type creditScopeRelaySyncStore struct {
+	*commercialRelaySyncTestStore
+	enabled   bool
+	tier      int
+	allowance int64
+}
+
+func (s *creditScopeRelaySyncStore) GetModelCreditEligibility(context.Context, int64) (bool, int, int64, error) {
+	return s.enabled, s.tier, s.allowance, nil
+}
+
+func TestCommercialRelaySyncAddsCreditModelScopeForSpendableCredit(t *testing.T) {
+	creditModels := []string{"deepseek-flash", "gpt-6.2-sol"}
+	catalog := newTestCatalog(t, catalogServerWithCreditModels(t, creditModels, &creditModels))
+	gptFamily := []string{"gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-image-2"}
+	store := &creditScopeRelaySyncStore{
+		commercialRelaySyncTestStore: &commercialRelaySyncTestStore{summary: &types.CommercialSummary{
+			UID: 1766, TotalsByModel: map[string]float64{"gpt-image-2": 100},
+		}},
+		enabled:   true,
+		tier:      store.ModelCreditTaskPlanTierMin,
+		allowance: 4_000 * store.ModelCreditUnitsPerCredit,
+	}
+	existing := []commercialRelayModelScope{
+		{ManagedModels: []string{deepSeekPublicModelID}, AllowedModels: []string{deepSeekPublicModelID}},
+		{ManagedModels: gptFamily, AllowedModels: []string{"gpt-image-2"}},
+	}
+	available := []commercialRelayModelLimit{
+		{Provider: "gpt-upstream", Model: types.GPT62Sol, AllowedModels: gptFamily},
+	}
+	var posted struct {
+		Scopes []commercialRelayModelScope `json:"model_scopes"`
+	}
+	applied := false
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			scopes := existing
+			if applied {
+				scopes = posted.Scopes
+			}
+			_ = json.NewEncoder(w).Encode(commercialRelayUsageUser{
+				Configured: true,
+				Key:        &commercialRelayKeySummary{State: "active"},
+				Limits: commercialRelayLimits{
+					ModelLimits: available, AvailableModelLimits: available, ModelScopes: scopes,
+				},
+			})
+		case http.MethodPost:
+			if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
+				t.Fatal(err)
+			}
+			applied = true
+			_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer relay.Close()
+
+	syncer := NewCommercialRelaySyncer(
+		store,
+		&RelayAdminClient{baseURL: relay.URL, token: "test-token", client: relay.Client()},
+		CommercialRelaySyncerOptions{ModelCatalog: catalog},
+	)
+	if _, err := syncer.SyncUID(context.Background(), 1766); err != nil {
+		t.Fatal(err)
+	}
+	var gptAllowed []string
+	for _, scope := range posted.Scopes {
+		if commercialRelayModelSetKey(scope.ManagedModels) == commercialRelayModelSetKey(gptFamily) {
+			gptAllowed = scope.AllowedModels
+		}
+	}
+	if commercialRelayModelSetKey(gptAllowed) != commercialRelayModelSetKey([]string{"gpt-image-2", types.GPT62Sol}) {
+		t.Fatalf("synced scopes did not enable credit GPT-6.2: posted=%+v", posted.Scopes)
 	}
 }
 
