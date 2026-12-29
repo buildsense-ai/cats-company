@@ -11,7 +11,7 @@ vi.mock('../api', () => ({
 import { api } from '../api';
 import YearReviewModal from './year-review-modal';
 import YearReviewInvitation from '../widgets/year-review-invitation';
-import { buildShareSummaryText } from '../utils/year-review';
+import { buildShareSummaryText, drawYearReviewPosterOnCanvas } from '../utils/year-review';
 import { shouldDeferWorkspaceOnboarding } from './tinode-web';
 
 const fullFixture = {
@@ -141,6 +141,7 @@ describe('YearReviewModal', () => {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     api.getYearReview.mockReset();
   });
 
@@ -372,5 +373,106 @@ describe('YearReviewModal', () => {
     expect(readout?.textContent).toContain('1 月');
     expect(readout?.textContent).toContain('0 天');
     expect(readout?.textContent).toContain('0 回合');
+  });
+
+  it('navigates story deck spreads via chapter tabs, turner buttons, and keyboard arrows while keeping starter mode single-page', async () => {
+    api.getYearReview.mockResolvedValueOnce(fullFixture);
+
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const dialog = container.querySelector('.cc-yr-dialog');
+    expect(dialog?.getAttribute('data-active-act')).toBe('cover');
+
+    const tabIds = Array.from(container.querySelectorAll('[data-yr-tab]')).map((el) => (
+      el.getAttribute('data-yr-tab')
+    ));
+    expect(tabIds).toEqual(['cover', 'rhythm', 'execution', 'archive', 'colophon']);
+
+    const prevBtn = container.querySelector('button[data-action="prev-year-review-act"]');
+    const nextBtn = container.querySelector('button[data-action="next-year-review-act"]');
+    expect(prevBtn?.disabled).toBe(true);
+    expect(nextBtn?.disabled).toBe(false);
+
+    await act(async () => nextBtn.click());
+    expect(dialog?.getAttribute('data-active-act')).toBe('rhythm');
+    expect(prevBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(dialog?.getAttribute('data-active-act')).toBe('execution');
+
+    await act(async () => {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    });
+    expect(dialog?.getAttribute('data-active-act')).toBe('rhythm');
+
+    const colophonTab = container.querySelector('button[data-yr-tab="colophon"]');
+    await act(async () => colophonTab.click());
+    expect(dialog?.getAttribute('data-active-act')).toBe('colophon');
+    expect(nextBtn?.disabled).toBe(true);
+    expect(container.querySelector('canvas.cc-yr-poster-canvas')).toBeTruthy();
+
+    // Starter mode renders a single spread without multi-act turner clutter.
+    api.getYearReview.mockResolvedValueOnce(starterFixture);
+    await act(async () => {
+      root.render(<YearReviewModal year={2025} onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const starterDialog = container.querySelector('.cc-yr-dialog');
+    expect(starterDialog?.getAttribute('data-active-act')).toBe('cover');
+    expect(container.querySelector('button[data-action="next-year-review-act"]')).toBeNull();
+  });
+
+  it('draws the monograph share poster on canvas without emitting private project, task, or wiki titles', () => {
+    const drawnTexts = [];
+    const gradientStub = { addColorStop: () => {} };
+    const ctxStub = {
+      save: () => {},
+      restore: () => {},
+      scale: () => {},
+      translate: () => {},
+      rotate: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arc: () => {},
+      arcTo: () => {},
+      bezierCurveTo: () => {},
+      fill: () => {},
+      stroke: () => {},
+      fillRect: () => {},
+      strokeRect: () => {},
+      setLineDash: () => {},
+      createRadialGradient: () => gradientStub,
+      createLinearGradient: () => gradientStub,
+      measureText: (text) => ({ width: String(text || '').length * 10 }),
+      fillText: (text) => {
+        drawnTexts.push(String(text));
+      },
+    };
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ctxStub,
+    };
+
+    const ok = drawYearReviewPosterOnCanvas(canvas, fullFixture, { scale: 2 });
+    expect(ok).toBe(true);
+    expect(canvas.width).toBe(1440);
+    expect(canvas.height).toBe(2000);
+
+    const combined = drawnTexts.join('\n');
+    expect(combined).toContain('跨端调度指挥官');
+    expect(combined).toContain('96');
+    expect(combined).toContain('318');
+    expect(combined).not.toContain('Q4 财报自动化');
+    expect(combined).not.toContain('修复生产迁移锁超时');
+    expect(combined).not.toContain('PostgreSQL 发布门禁规范');
   });
 });
