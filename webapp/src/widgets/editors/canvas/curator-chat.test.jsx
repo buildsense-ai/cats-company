@@ -23,6 +23,7 @@ async function start(){
   await act(async()=>{void chat.send('改成春天')});
   expect(chat.pending).toBe(true);
   expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
+  expect(api.previewBotPrompt.mock.calls[0][4]).toEqual({curation:true});
   return async()=>act(async()=>answer({answer:'{"reply":"改好了","patch":{"title":"春天"}}'}));
 }
 afterEach(async()=>{

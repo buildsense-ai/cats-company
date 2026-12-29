@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -61,9 +62,34 @@ func (h *BotDefinitionHandler) handleOwnerPromptPreview(w http.ResponseWriter, r
 		fail(503, "试答服务尚未配置")
 		return
 	}
+	curation := r.URL.Query().Get("purpose") == "curation"
 	var key relayKeyResponse
-	err = h.modelConfig.relayAdmin.Do(ctx, http.MethodPost, fmt.Sprintf("/internal/users/%d/key/reveal", owner), nil, &key)
-	if err != nil || !key.Configured || key.Key == nil || key.Key.State != "active" || key.Key.Key == "" {
+	keyPath := fmt.Sprintf("/internal/users/%d/key/reveal", owner)
+	err = h.modelConfig.relayAdmin.Do(ctx, http.MethodPost, keyPath, nil, &key)
+	// Only retry a transient failure before inference. Never recreate a key,
+	// bypass an inactive account or replay a potentially billable completion.
+	var relayErr relayAdminError
+	if curation && ctx.Err() == nil && retryableRelayError(err) &&
+		(!errors.As(err, &relayErr) || relayErr.status != http.StatusTooManyRequests) {
+		select {
+		case <-ctx.Done():
+			fail(http.StatusGatewayTimeout, "账号模型验证超时")
+			return
+		case <-time.After(450 * time.Millisecond):
+		}
+		key = relayKeyResponse{}
+		err = h.modelConfig.relayAdmin.Do(ctx, http.MethodPost, keyPath, nil, &key)
+	}
+	if err != nil || !key.Configured || key.Key == nil || key.Key.State != "active" || strings.TrimSpace(key.Key.Key) == "" {
+		if curation {
+			code := "preview_relay_unavailable"
+			if (err == nil && key.Key != nil && (key.Key.State == "inactive" || key.Key.State == "revoked")) ||
+				(errors.As(err, &relayErr) && relayErr.status == http.StatusForbidden && relayErr.message == "relay key is disabled") {
+				code = "preview_key_inactive"
+			}
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "当前账号的模型服务不可用", "code": code})
+			return
+		}
 		fail(503, "当前账号的模型服务不可用")
 		return
 	}
@@ -71,7 +97,12 @@ func (h *BotDefinitionHandler) handleOwnerPromptPreview(w http.ResponseWriter, r
 	if input.Prompt != "" {
 		system += "\n\n助手设定如下：\n" + input.Prompt
 	}
-	body, _ := json.Marshal(map[string]any{"model": previewModel, "max_tokens": 1024, "stream": false, "system": system, "messages": []map[string]string{{"role": "user", "content": input.Question}}})
+	payload := map[string]any{"model": previewModel, "max_tokens": 1024, "stream": false, "system": system, "messages": []map[string]string{{"role": "user", "content": input.Question}}}
+	if curation {
+		// Keep the existing cost ceiling available for visible text and canvas JSON.
+		payload["thinking"] = map[string]string{"type": "disabled"}
+	}
+	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
 		fail(503, "试答服务尚未配置")
@@ -95,13 +126,18 @@ func (h *BotDefinitionHandler) handleOwnerPromptPreview(w http.ResponseWriter, r
 		return
 	}
 	var answer struct {
-		Content []struct {
+		StopReason string `json:"stop_reason"`
+		Content    []struct {
 			Type string
 			Text string
 		}
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&answer) != nil {
 		fail(502, "试答内容读取失败")
+		return
+	}
+	if curation && answer.StopReason == "max_tokens" {
+		fail(502, "策展回复未完成")
 		return
 	}
 	var texts []string

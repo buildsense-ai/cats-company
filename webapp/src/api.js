@@ -1010,8 +1010,9 @@ export const api = {
   generateAnnualReport: (year, topics, uid, model, retryOf) => request('POST',
     '/api/annual-report?year=' + year + '&uid=' + encodeURIComponent(uid || ''),
     {timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone, topics, confirmed:true, model, retryOf}, {timeoutMs:30000}),
-  previewBotPrompt: (uid, prompt, question, signal) => request('POST',
-    `/api/bots/definition/prompt-preview?uid=${encodeURIComponent(uid)}`, { prompt, question }, { signal }),
+  previewBotPrompt: (uid, prompt, question, signal, options = {}) => request('POST',
+    `/api/bots/definition/prompt-preview?uid=${encodeURIComponent(uid)}${options.curation ? '&purpose=curation' : ''}`,
+    { prompt, question }, { signal }),
   updateBotDefinitionPrompt: (uid, revision, prompt) => request(
     'PATCH',
     `/api/bots/definition/prompt?uid=${encodeURIComponent(uid)}`,

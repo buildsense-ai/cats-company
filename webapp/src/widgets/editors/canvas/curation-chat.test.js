@@ -69,3 +69,88 @@ test('uses an owned assistant and forwards subsequent edits with current state',
   await expect(send()).rejects.toThrow();
   expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
 });
+
+const referenceQuestion='找找高级艺术展览参考，要用饱和的色彩和分区和平滑动效';
+function curatorAPI(){
+  return {
+    getAgents:vi.fn().mockResolvedValue({agents:[{uid:44,display_name:'小巴',relation:'owner'}]}),
+    previewBotPrompt:vi.fn().mockResolvedValue({answer:'用色块分章 [paper]。让作品跨区移动。[flow][paper]'}),
+  };
+}
+const ask=(api,signal=new AbortController().signal)=>askCurator(api,draft,works,'phone',[],referenceQuestion,signal);
+
+test('reference questions use a small read-only context with curated links, not the editing schema',async()=>{
+  const api=curatorAPI();
+  const plan=await ask(api);
+  expect(plan).toEqual({reply:'用色块分章。让作品跨区移动。',refs:['paper','flow'],next:null,changes:[]});
+  const [,prompt,question]=api.previewBotPrompt.mock.calls[0];
+  expect(JSON.parse(question).request).toBe(referenceQuestion);
+  expect(prompt).toContain('贴纸');
+  expect(prompt).not.toMatch(/拼图|review-only|not-for-chat|sensitive-image|photoScale|patch/);
+  expect(prompt.length).toBeLessThan(900);
+  expect(makeRequest(draft,works,'phone',[],'找找高级艺术展览参考，先不改画布').referenceOnly).toBe(true);
+  for(const edit of ['找找参考并直接做一版','找一个艺术展览参考，帮我改成紫色','给我三个方向','给我三个展览方向','用第二种分区方式']){
+    expect(makeRequest(draft,works,'phone',[],edit).prompt).toContain('patch');
+  }
+  api.previewBotPrompt.mockResolvedValue({answer:'{"reply":"执行","patch":{"title":"未授权改动"}}'});
+  await expect(ask(api)).rejects.toThrow('参考内容');
+  expect(draft.title).toBe('周末');
+});
+
+test('combined inspiration and design requests still apply a validated edit',async()=>{
+  const api=curatorAPI();
+  api.previewBotPrompt.mockResolvedValue({answer:JSON.stringify({
+    reply:'按色块分区，保留展览标题。',refs:['paper'],patch:{exhibit:{layout:'gallery',motion:'rise'}},
+  })});
+  const result=await askCurator(api,draft,works,'desktop',[],'找找参考并直接做一版',new AbortController().signal);
+  expect(result.next.exhibit).toEqual({layout:'gallery',motion:'rise'});
+  expect(result.next.title).toBe(draft.title);
+  expect(result.next.upload).toBe(draft.upload);
+});
+
+test('only replays known pre-inference failures from legacy servers, once',async()=>{
+  vi.useFakeTimers();
+  try{
+    const api=curatorAPI();
+    api.getAgents.mockRejectedValueOnce({status:502});
+    api.previewBotPrompt.mockRejectedValueOnce({status:503,data:{error:'当前账号的模型服务不可用'}});
+    const result=ask(api);
+    await vi.runAllTimersAsync();
+    expect((await result).refs).toEqual(['paper','flow']);
+    expect(api.getAgents).toHaveBeenCalledTimes(2);
+    expect(api.previewBotPrompt).toHaveBeenCalledTimes(2);
+    expect(api.previewBotPrompt.mock.calls[1]).toEqual(api.previewBotPrompt.mock.calls[0]);
+  }finally{vi.useRealTimers()}
+});
+
+test.each([
+  [{status:502,data:{error:'模型没有返回文字，请重试'}},'没有返回正文'],
+  [{status:502,data:{error:'策展回复未完成'}},'回复没有写完'],
+  [{status:503,data:{error:'private upstream details'}},'暂时连不上'],
+  [{status:503,code:'preview_relay_unavailable',data:{error:'当前账号的模型服务不可用'}},'中转服务'],
+  [{status:503,code:'preview_key_inactive'},'密钥未启用'],
+  [{status:503,retryAfter:'2',data:{error:'当前账号的模型服务不可用'}},'账号暂时'],
+  [{status:504},'超时'],
+  [{status:429},'繁忙'],
+  [{status:401},'登录'],
+])('does not repeat a model request after %j',async(error,reason)=>{
+  const api=curatorAPI();
+  api.previewBotPrompt.mockRejectedValue(error);
+  await expect(ask(api)).rejects.toThrow(reason);
+  expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
+});
+
+test('cancellation stops a pending recovery before the next call',async()=>{
+  vi.useFakeTimers();
+  try{
+    const controller=new AbortController();
+    const api=curatorAPI();
+    api.previewBotPrompt.mockRejectedValue({status:503,data:{error:'当前账号的模型服务不可用'}});
+    const rejected=expect(ask(api,controller.signal)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    await vi.runAllTimersAsync();
+    await rejected;
+    expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
+  }finally{vi.useRealTimers()}
+});

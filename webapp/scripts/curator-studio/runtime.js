@@ -65,6 +65,7 @@ export const api={
   compilePart:(input,signal)=>send('compile',input,signal),
   async previewBotPrompt(_,prompt,question,signal,progress){
     try{
+      if(typeof progress!=='function')progress=undefined;
       const result=await send('talk',{prompt,question,stream:!!progress},signal,progress);
       show({state:'ready'});return result;
     }catch(err){

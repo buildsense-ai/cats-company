@@ -57,8 +57,8 @@ export function useCuratorChat({s,candidates,enabled,board,buffer,edit,pane,focu
     task.timer=setTimeout(()=>stop('这次等得有点久，画布未改动。请稍后再试。'),65000);
     try{
       const plan=await askCurator({
-        getAgents:api.getAgents,
-        previewBotPrompt:(...args)=>check()?api.previewBotPrompt(...args):Promise.reject(Error('账号已切换')),
+        getAgents:(...args)=>check()?api.getAgents(...args):Promise.reject(Error('账号已切换')),
+        previewBotPrompt:(...args)=>check()?api.previewBotPrompt(...args,{curation:true}):Promise.reject(Error('账号已切换')),
       },s,candidates,device,thread,note,task.controller.signal,{
         frame:true,decorate:true,prefix:'晴间特展',photoScale:100,angle:7,...s,bg:background(s),focus,scope,direction,
       });
@@ -69,8 +69,7 @@ export function useCuratorChat({s,candidates,enabled,board,buffer,edit,pane,focu
         works:plan.changes.some(k=>['短评','参展作品','章节','前言','结语','展厅版式','重点作品'].includes(k))}]);
     }catch(error){
       if(!check())return;
-      const reason=error.status===429?'模型繁忙或额度不足，请稍后再试。':
-        error.status===401?'登录已过期，请重新登录。':error.message||'暂时没能和小巴连上。';
+      const reason=error.message||'暂时没能和小巴连上。';
       write(old=>[...old,{role:'assistant',text:reason,error:true}]);
       type(direction?'':note);
     }finally{
