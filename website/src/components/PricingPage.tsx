@@ -50,7 +50,7 @@ const plans: PricingPlan[] = [{
   }, {
     label: '任务进度与执行过程查看'
   }],
-  note: '仅支持 DeepSeek Flash，按套餐费率计费，无折扣；' + retentionNote
+  note: '支持 DeepSeek Flash、GPT-6.2 Sol，按套餐费率计费，无折扣；' + retentionNote
 }, {
   slug: 'catsco-credit-v2-monthly',
   name: '日常版',
@@ -76,7 +76,7 @@ const plans: PricingPlan[] = [{
   }, {
     label: '任务成果集中管理与分享'
   }],
-  note: '仅支持 DeepSeek Flash，按套餐费率计费，无折扣；' + retentionNote
+  note: '支持 DeepSeek Flash、GPT-6.2 Sol，按套餐费率计费，无折扣；' + retentionNote
 }, {
   slug: 'catsco-credit-v3-monthly',
   name: '专业版',
@@ -173,7 +173,7 @@ const comparisonSections: Array<{
     { label: '计费周期', values: comparisonPlans.map(plan => plan.unit === 'credit' ? '自然月，按购买日对日' : '30 天') },
     { label: '适合的工作方式', values: comparisonPlans.map(plan => plan.tagline) },
     { label: '每期额度', values: comparisonPlans.map(plan => plan.capacity + ' ' + plan.unit) },
-    { label: '模型范围', values: ['仅 DeepSeek Flash', '仅 DeepSeek Flash', '全部已开通套餐计费的模型', '待确认'] },
+    { label: '模型范围', values: ['DeepSeek Flash、GPT-6.2 Sol', 'DeepSeek Flash、GPT-6.2 Sol', '全部已开通套餐计费的模型', '待确认'] },
     { label: '模型调用优惠', values: ['无折扣', '无折扣', '套餐费率 9 折', '待确认'] }
   ]
 }, {
@@ -204,7 +204,7 @@ function ComparisonCell({ value }: { value: ComparisonValue }) {
 }
 const pricingFaqs = [{
   question: '入门版、日常版和专业版有什么区别？',
-  answer: '三个个人套餐的差异是月额度、可用模型和模型调用折扣：入门版 ¥39 / 4,000 credit，日常版 ¥79 / 16,000 credit，专业版 ¥159 / 40,000 credit。模型调用按套餐费率计费，专业版享 9 折。入门版和日常版仅支持 DeepSeek Flash，专业版支持全部已开通套餐计费的模型；三档均附带相同规格的共享云端机器，已有机器档位不会随模型套餐自动变更。套餐详情以工作台购买确认页显示为准。'
+  answer: '三个个人套餐的差异是月额度和模型调用折扣：入门版 ¥39 / 4,000 credit，日常版 ¥79 / 16,000 credit，专业版 ¥159 / 40,000 credit。模型调用按套餐费率计费，专业版享 9 折。三档均支持 DeepSeek Flash 与 GPT-6.2 Sol（专业版支持全部已开通套餐计费的模型）；三档均附带相同规格的共享云端机器，已有机器档位不会随模型套餐自动变更。套餐详情以工作台购买确认页显示为准。'
 }, {
   question: '价格按月还是按年？',
   answer: '个人套餐按月计费，周期按自然月对日计算，没有对应日期时取当月月末，不使用固定 30 天。当前展示入门版 ¥39、日常版 ¥79、专业版 ¥159，团队版 ¥599 仍按 30 天一期。尚未公布年付价格，也不会在此页发起自动续费。'
