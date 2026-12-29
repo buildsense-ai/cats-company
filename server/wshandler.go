@@ -3002,6 +3002,7 @@ func (h *Hub) broadcastToGroupWithMentions(groupID int64, msg *ServerMessage, ex
 			metadata := withCatscoIdentityMetadata(
 				msg.Data.Metadata,
 				h.buildCatscoIdentityMetadata(senderUID, m.UserID, msg.Data.Topic, int64(msg.Data.SeqID), normalizedContentText, catscoIdentityMetadataOptions{
+					GroupMemberCount:       memberCount,
 					SourceMetadata:         msg.Data.Metadata,
 					ExplicitTargetsEnabled: &explicitTargetsEnabled,
 					IdentityUsers:          identityUsers,

@@ -53,6 +53,55 @@ export async function checkTideTyping({page, site}) {
   }
 }
 
+export async function checkTideConversation({page, site}) {
+  let channel;
+  await page.routeWebSocket(url => url.pathname === '/v0/channels', socket => { channel = socket; });
+  await page.goto(site);
+  await page.evaluate(() => {
+    window.firstTurnGate = Promise.resolve();
+    window.sentTurns = [];
+    const deliver = window.fetch;
+    window.fetch = (url, options) => {
+      if (String(url).includes('/api/messages/send')) window.sentTurns.push(JSON.parse(options.body));
+      return deliver(url, options);
+    };
+  });
+  const input = page.locator('textarea.v3-composer-input').last();
+  const brand = page.locator('.tide-brand');
+  await brand.locator('> svg.tide-cat').waitFor();
+  assert.equal((await brand.innerText()).trim(), 'CatsCo');
+  await input.fill('想写给自己。');
+  await page.waitForFunction(() => {
+    const cat = document.querySelector('.tide-device .tide-cat');
+    return cat && getComputedStyle(cat).transform !== 'none';
+  });
+  assert.equal(await page.evaluate(() => window.sentTurns.length), 0);
+  await input.press('Enter');
+  await page.locator('.tide-aside').waitFor();
+  assert.equal(await brand.locator('> svg.tide-cat').count(), 0);
+  const first = await page.evaluate(() => window.sentTurns[0]);
+  assert.equal(first.metadata.conversation_style, 'tide-v1');
+  assert.equal(first.client_msg_id, first.metadata.client_msg_id);
+  channel.send(JSON.stringify({data:{
+    topic:first.topic_id, from:'usr501', from_uid:501, from_name:'小巴', seq:2, type:'text',
+    role:'assistant', ts:new Date().toISOString(), content:'那今天呢？\n\n有没有一小会儿，你想把它留下来？',
+  }}));
+  await page.locator('.tide-chat-parts > p').nth(1).waitFor();
+  assert.equal(await page.locator('.tide-aside, .tide-wait-label').count(), 0);
+  assert.equal(await page.locator('.v3-message.is-agent').count(), 1);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await input.fill('傍晚的风。');
+  assert.equal(await page.locator('.tide-device .tide-cat').last().evaluate(cat => getComputedStyle(cat).transform), 'none');
+  await input.press('Enter');
+  await page.waitForFunction(() => window.sentTurns.length === 2);
+  const second = await page.evaluate(() => window.sentTurns[1]);
+  assert.equal(second.topic_id, first.topic_id);
+  assert.equal(second.metadata.conversation_style, 'tide-v1');
+  await page.locator('.cc-history-item').filter({hasText:'下季度提案'}).first().click();
+  await page.locator('.v3-timeline table').first().waitFor();
+  assert.equal(await page.locator('.tide-aside, .tide-wait-label').count(), 0);
+}
+
 export async function checkGalleryHandoff({page, errors, btn, site}) {
   // Serve the production entry point at the standalone gallery's public URL.
   await page.route(site + '/qingjian/gallery', route => route.continue({url:site + '/'}));

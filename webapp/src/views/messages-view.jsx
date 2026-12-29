@@ -1,3 +1,4 @@
+import { withTideStyle } from '../utils/tide-conversation';
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { openWithoutSavedAccounts } from '../utils/account-sessions';
@@ -5183,6 +5184,10 @@ export default function MessagesView({
     || resolvedPeerProfile?.bot === true
     || resolvedPeerProfile?.is_bot === true
     || resolvedPeerProfile?.account_type === 'bot';
+  const isAgentTask = isGroup && Boolean(
+    groupInfo?.is_agent_task || groupInfo?.kind === 'agent_task',
+  );
+  const personalTide = tide && (isGroup ? isAgentTask && members.length === 2 : peerIsBot);
   const replyAgentUidFor = useCallback((mentions) => {
     if (!isGroup) return parseUid(topicAgent?.uid || topicAgent?.id) || (peerIsBot ? peerUID : 0);
     const candidate = members.find(member => {
@@ -5705,7 +5710,10 @@ export default function MessagesView({
         : null;
       const contextPayload = withArtifactContextRef(payloadWithAnnotations || payload,
         (sendSidebarOpenRef || sendArtifactV2ID) ? '' : artifactContext.contextRef);
-      const sendPayload = typeof contextPayload === 'string' ? { content: contextPayload } : { ...contextPayload };
+      const sendPayload = withTideStyle(
+        typeof contextPayload === 'string' ? { content: contextPayload } : { ...contextPayload },
+        personalTide || (tide && sendTopic !== topic),
+      );
       if (sendSidebarOpenRef) {
         sendPayload.type = 'text';
         sendPayload.metadata = { ...sendPayload.metadata, artifact_sidebar_open_ref: sendSidebarOpenRef };
@@ -6162,7 +6170,7 @@ export default function MessagesView({
       if (delivery && deliveries.current.get(sendTopic) === delivery) deliveries.current.delete(sendTopic);
       setIsSendingMessage(false);
     }
-  }, [queueStore, recoveryStore, readRecovery, closeEdit, editStore, phoneUploadDialogOpen, conversationTasks, conversationFork.blocked, isConversationBusy, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyAgentUidFor, replyTo, selectedAgent, syncPhoneUploads, topic, updateReplyDraft, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
+  }, [personalTide, tide, queueStore, recoveryStore, readRecovery, closeEdit, editStore, phoneUploadDialogOpen, conversationTasks, conversationFork.blocked, isConversationBusy, liquidConversation, markConversationActivity, askAttachApproval, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, input, isGroup, onActivateTopic, onResolveAgentTopic, persistComposerDraftStore, removeOptimisticMessage, replyAgentUidFor, replyTo, selectedAgent, syncPhoneUploads, topic, updateReplyDraft, updateAttachmentDraft, updateComposerDraft, updateStructuredMentionDraft, user.uid]);
 
   const handleStopGeneration = useCallback(async () => {
     if (!taskControlTarget || activeTopicRef.current !== topic || stopRequestRef.current) return;
@@ -6278,6 +6286,7 @@ export default function MessagesView({
         const artifactContext = await captureArtifactMessageContext();
         sendPayload = withArtifactContextRef(taskText, artifactContext.contextRef);
       }
+      sendPayload = withTideStyle(sendPayload, personalTide);
       const result = mentions.length
         ? await api.sendMessage(topic, sendPayload, replyId, mentions)
         : await api.sendMessage(topic, sendPayload, replyId);
@@ -6295,7 +6304,7 @@ export default function MessagesView({
     } finally {
       setIsSendingMessage(false);
     }
-  }, [conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, isGroup, removeOptimisticMessage, replyAgentUidFor, topic, user.uid]);
+  }, [personalTide, conversationFork.blocked, captureArtifactMessageContext, clearRuntimePlan, finalizeOptimisticMessage, isGroup, removeOptimisticMessage, replyAgentUidFor, topic, user.uid]);
 
   const updateQueue = useCallback(change => queueStore.update(topic, change), [queueStore, topic]);
   const changeQueueItem = useCallback((id, change) => updateQueue(queue => ({
@@ -6386,10 +6395,10 @@ export default function MessagesView({
       const sendMetadata = openRef
         ? { artifact_sidebar_open_ref: openRef }
         : (artifactV2ID ? { artifact_v2_id: artifactV2ID } : undefined);
-      const result = await api.sendMessage(topic, {
+      const result = await api.sendMessage(topic, withTideStyle({
         content: item.text, client_msg_id: item.clientId,
         ...(sendMetadata ? { metadata: sendMetadata } : {}),
-      });
+      }, personalTide));
       updateQueue(current => ({
         items: current.items.filter(row => row.id !== id),
         waitFor: result?.duplicate ? sentAfter : waitFor,
@@ -6415,7 +6424,7 @@ export default function MessagesView({
     } finally {
       setIsSendingMessage(false);
     }
-  }, [changeQueueItem, liquidConversation, markConversationActivity, queueSendDisabled, queuedTask, readQueue, taskControlTarget, topic, updateQueue, user.uid]);
+  }, [personalTide, changeQueueItem, liquidConversation, markConversationActivity, queueSendDisabled, queuedTask, readQueue, taskControlTarget, topic, updateQueue, user.uid]);
 
   useEffect(() => {
     if (composerStatus?.source !== 'queue' || !composerStatus.after) return;
@@ -7065,9 +7074,6 @@ export default function MessagesView({
     || resolvedPeerProfile?.is_owner === true
     || resolvedPeerProfile?.relation === 'owner'
   );
-  const isAgentTask = isGroup && Boolean(
-    groupInfo?.is_agent_task || groupInfo?.kind === 'agent_task',
-  );
   const availableAgentByUID = useMemo(() => new Map(
     availableAgents
       .map((agent) => [parseUid(agent.uid || agent.id), agent])
@@ -7185,6 +7191,7 @@ export default function MessagesView({
   // Only a confirmed fork state changes the wording; see forkComposerNotice.
   const forkCopyNotice = forkComposerNotice(conversationFork.provenance?.state);
   const composerPlaceholder = forkCopyNotice
+    || (personalTide && (!isGroup || isOneUserOneAgentGroup) && '接着聊聊…')
     || (isGroup
       ? (
         isOneUserOneAgentGroup
@@ -9314,7 +9321,7 @@ export default function MessagesView({
           if (openingAtBottom && i < groupedMessages.length - openingRows) return null;
           if (group.type === 'pending') return historyLoaded && (
             <div key={group.renderKey} className="cc-message-anchor cc-conversation-waiting">
-              <ChatMessage tide={tide} key="message" message={group.message} isSelf={false} senderIsBot
+              <ChatMessage tide={tide} personalTide={personalTide} key="message" message={group.message} isSelf={false} senderIsBot
                 senderName={group.sender.name} senderAvatarUrl={group.sender.avatarUrl}
                 isConsecutive={group.isConsecutive} replyPending={pendingReplyStatus} />
             </div>
@@ -9336,7 +9343,7 @@ export default function MessagesView({
                     aria-hidden="true"
                   />
                 ))}
-                <ChatMessage tide={tide}
+                <ChatMessage tide={tide} personalTide={personalTide}
                   key="message"
                   message={group.messages[0]}
                   workingMessages={group.messages}
@@ -9409,7 +9416,7 @@ export default function MessagesView({
                   </span>
                 </button>
               )}
-              <ChatMessage tide={tide}
+              <ChatMessage tide={tide} personalTide={personalTide}
                 key="message"
                 message={group.message}
                 isSelf={sameUID(group.message.from_uid, user.uid)}

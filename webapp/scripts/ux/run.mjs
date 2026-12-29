@@ -8,7 +8,7 @@ import {compare} from './budget.mjs';
 import {checkStability} from './stability.mjs';
 import {checkExecutionDetails} from './execution.mjs';
 import {checkTideDrag} from './tide-drag.mjs';
-import {checkGalleryHandoff, checkTideMotion, checkTideTyping} from './tide-motion.mjs';
+import {checkGalleryHandoff, checkTideConversation, checkTideMotion, checkTideTyping} from './tide-motion.mjs';
 import {checkFirstSendFailure, checkFirstTurn, checkJourney} from './journey.mjs';
 import {checkPhoneTable, checkWorkbench} from './workbench.mjs';
 
@@ -74,7 +74,7 @@ async function benchmark(key, dir) {
       }
       for (const [label, check] of [
         ['tide-drag', checkTideDrag], ['tide-motion', checkTideMotion], ['gallery-handoff', checkGalleryHandoff],
-        ['tide-typing', checkTideTyping],
+        ['tide-typing', checkTideTyping], ['tide-conversation', checkTideConversation],
       ]) {
         console.log('UX', label);
         try {

@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Cat, Check, ChevronDown, Monitor, Plus } from 'lucide-react';
 import { taskAgentName } from '../utils/empty-task-greeting';
+import { TideCat } from './tide-cat';
 
 const key = agent => String(agent?.uid || agent?.id || '');
 
@@ -49,7 +50,7 @@ export default function TideAgentPicker({ model, agents = [], selected, loading,
     <button type="button" ref={anchor} className="tide-device" title={name}
       aria-label={'切换机器人，当前' + name} aria-expanded={open} aria-haspopup="dialog"
       onClick={() => setOpen(!open)}>
-      {model.assistantPicture ? <img width="19" height="19" className="q-agent-icon" src={model.assistantPicture} alt=""/> : <Cat size={16}/>}
+      {model.assistantPicture ? <img width="19" height="19" className="q-agent-icon" src={model.assistantPicture} alt=""/> : <TideCat/>}
       <span>{name}</span><ChevronDown size={13}/>
     </button>
     {open && createPortal(<div className="tide-agent-popup" role="dialog" aria-label="机器人与设备" ref={panel}
