@@ -651,10 +651,14 @@ func (s *CommercialRelaySyncer) SyncUID(ctx context.Context, uid int64) ([]comme
 		}
 	}
 	summary = commercialRelaySummaryWithRestrictedModels(ctx, s.modelCatalog, summary)
+	creditModels, err := creditRelayScopeModels(ctx, s.store, uid, s.modelCatalog)
+	if err != nil {
+		return nil, fmt.Errorf("load credit model scope permissions: %w", err)
+	}
 	trialChanged := relayUser.Limits.FreeTerraTrial != nil && relayUser.Limits.FreeTerraTrial.Enabled != trialEnabled
 	s.logMissingRelayModels(uid, commercialRelayMissingRequiredModels(summary, relayUser, managed))
 	updates, nextManaged := commercialRelayManagedPlan(uid, summary, relayUser, managed)
-	modelScopes := commercialRelayModelScopes(summary, relayUser, managed)
+	modelScopes := commercialRelayModelScopes(summary, relayUser, managed, creditModels...)
 	scopesChanged := !commercialRelayModelScopesMatch(relayUser.Limits.ModelScopes, modelScopes)
 	sharedQuota := s.EnforcedFor(uid)
 	if sharedQuota {
@@ -1598,7 +1602,40 @@ func canonicalCommercialRelayModelScopes(scopes []commercialRelayModelScope) []c
 	return canonical
 }
 
-func commercialRelayModelScopes(summary *types.CommercialSummary, relayUser *commercialRelayUsageUser, managed []*types.CommercialManagedRelayBudget) []commercialRelayModelScope {
+// creditRelayScopeModels returns the credit-priced models that a spendable
+// credit account must keep allowed in its Relay model scopes. Credit-only
+// packages have no legacy CNY totals for these models, so without this Relay
+// rejects them (for example gpt-6.2-sol) before credit billing can admit them.
+func creditRelayScopeModels(ctx context.Context, source interface{}, uid int64, catalog *CommercialModelCatalog) ([]string, error) {
+	if uid <= 0 {
+		return nil, nil
+	}
+	reader, ok := source.(ModelCreditEligibilityReader)
+	if !ok || reader == nil {
+		return nil, nil
+	}
+	enabled, tier, allowance, err := reader.GetModelCreditEligibility(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	permission := botModelCreditPermission{known: true, enabled: enabled, tier: tier, allowance: allowance}
+	if !permission.spendable() {
+		return nil, nil
+	}
+	models := []string{deepSeekPublicModelID, types.GPT62Sol}
+	if catalog != nil {
+		creditModels, known, catalogErr := catalog.CreditModels(ctx)
+		if catalogErr != nil {
+			return nil, catalogErr
+		}
+		if known {
+			models = normalizeCatalogModels(creditModels)
+		}
+	}
+	return models, nil
+}
+
+func commercialRelayModelScopes(summary *types.CommercialSummary, relayUser *commercialRelayUsageUser, managed []*types.CommercialManagedRelayBudget, creditAllowed ...string) []commercialRelayModelScope {
 	totals := map[string]float64{}
 	governed := map[string]bool{}
 	if summary != nil {
@@ -1617,6 +1654,16 @@ func commercialRelayModelScopes(summary *types.CommercialSummary, relayUser *com
 				governed[strings.ToLower(strings.TrimSpace(grant.Model))] = true
 			}
 		}
+	}
+	credit := map[string]bool{}
+	for _, model := range creditAllowed {
+		model = strings.TrimSpace(model)
+		if model == "" || model == "*" {
+			continue
+		}
+		key := strings.ToLower(model)
+		credit[key] = true
+		governed[key] = true
 	}
 	for _, item := range managed {
 		if item != nil {
@@ -1661,7 +1708,7 @@ func commercialRelayModelScopes(summary *types.CommercialSummary, relayUser *com
 	for _, models := range families {
 		allowed := make([]string, 0, len(models))
 		for _, model := range models {
-			if totals[strings.ToLower(model)] > 0 || strings.EqualFold(model, commercialRelayUniversalModel) {
+			if totals[strings.ToLower(model)] > 0 || credit[strings.ToLower(model)] || strings.EqualFold(model, commercialRelayUniversalModel) {
 				allowed = append(allowed, model)
 			}
 		}

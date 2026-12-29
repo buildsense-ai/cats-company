@@ -873,6 +873,10 @@ func (h *AccountAdminHandler) buildCommercialRelayDryRun(ctx context.Context, st
 		summary = commercialSummaryWithTerraTrial(summary)
 	}
 	summary = commercialRelaySummaryWithRestrictedModels(ctx, h.modelCatalog, summary)
+	creditModels, err := creditRelayScopeModels(ctx, store, uid, h.modelCatalog)
+	if err != nil {
+		return nil, fmt.Errorf("load credit model scope permissions: %w", err)
+	}
 	dryRun := compareCommercialRelayBudgets(uid, summary, relayUser)
 	dryRun.Summary = originalSummary
 	dryRun.ProposedFreeTerraTrial = trialEnabled
@@ -889,7 +893,7 @@ func (h *AccountAdminHandler) buildCommercialRelayDryRun(ctx context.Context, st
 				plannedUpdates, _ = commercialRelaySharedManagedPlan(uid, summary, relayUser, managed)
 			}
 			dryRun.ProposedUpdates = plannedUpdates
-			dryRun.ProposedModelScopes = commercialRelayModelScopes(summary, relayUser, managed)
+			dryRun.ProposedModelScopes = commercialRelayModelScopes(summary, relayUser, managed, creditModels...)
 			for _, item := range managed {
 				if item == nil || summary.TotalsByModel[item.Model] > 0 {
 					continue
