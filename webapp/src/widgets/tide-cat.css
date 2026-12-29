@@ -1,0 +1,58 @@
+html[data-theme=tide] svg.tide-cat {
+  display: block;
+  flex: none;
+  overflow: visible;
+  transform-origin: 50% 80%;
+}
+html[data-theme=tide][data-tide=night] .tide-brand > .tide-cat {
+  filter: drop-shadow(0 0 .8px #fff0cc) drop-shadow(0 0 3px #fff0cc38);
+}
+html[data-theme=tide] .v3-message.is-agent svg.tide-cat.v3-avatar {
+  border: none;
+  background: none !important;
+  animation: none;
+  opacity: 1;
+  filter: none;
+}
+.tide-wait-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.tide-cat-curl { transform-origin: 24px 18px; }
+.tide-cat-eyes { transform-origin: 25px 33px; }
+html[data-theme=tide] .v3-message.is-agent .tide-chat-parts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+html[data-theme=tide] .v3-message.is-agent .tide-chat-parts > .oc-plain-text-paragraph {
+  max-width: min(100%, 34em);
+  box-sizing: border-box;
+  padding: 7px 14px;
+  margin: 0;
+  border-radius: 6px 17px 17px 14px;
+  background: color-mix(in srgb, var(--qw-paper) 90%, var(--q-wash, var(--cc-panel)));
+  box-shadow: 0 1px 2px #162e3308, inset 0 0 0 1px var(--qw-line);
+  line-height: 1.7;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tide-device .tide-cat, .tide-device .q-agent-icon, .tide-cat-eyes, .tide-cat-curl {
+    transition: transform 240ms cubic-bezier(.2,.75,.26,1.16);
+  }
+  .v3-composer-row.has-content:focus-within .tide-device :is(.tide-cat,.q-agent-icon) {
+    transform: translateY(-2px) rotate(-8deg);
+  }
+  .v3-composer-row.has-content:focus-within .tide-cat-eyes { transform: translateY(-4px) scaleY(1.15); }
+  .v3-composer-row.has-content:focus-within .tide-cat-curl { transform: rotate(19deg); }
+  .cc-execution-identity[data-active] .tide-cat-eyes { animation: tide-cat-blink 3.8s 1.1s 3; }
+  .cc-execution-identity[data-active] .tide-cat-curl { animation: tide-cat-twitch 4s 2.3s 2; }
+  .tide-aside { animation: tide-aside-in .24s ease-out; }
+}
+@keyframes tide-cat-blink { 0%, 6%, 100% { transform: none; } 3% { transform: scaleY(.12); } }
+@keyframes tide-cat-twitch { 0%, 18%, 100% { transform: none; } 7% { transform: rotate(-18deg); } 13% { transform: rotate(6deg); } }
+@keyframes tide-aside-in { from { opacity: .35; } }

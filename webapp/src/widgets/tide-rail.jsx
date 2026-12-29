@@ -1,5 +1,6 @@
 import React from 'react';
-import { Box, Cat, PanelLeft, Plus, Sparkles } from 'lucide-react';
+import { Box, PanelLeft, Plus, Sparkles } from 'lucide-react';
+import { TideCat } from './tide-cat';
 
 export default function TideRail({ view, create, library, vault }) {
   const actions = [
@@ -25,6 +26,6 @@ export function TideBrand({ toggle, collapsed, showName }) {
       aria-expanded={!collapsed} aria-label="展开或收起任务和项目" title="展开或收起任务和项目">
       <PanelLeft size={17} strokeWidth={1.55} />
     </button>
-    {showName && <><Cat size={26} strokeWidth={1.5}/> CatsCo</>}
+    {showName && <><TideCat size={28}/> CatsCo</>}
   </div>;
 }

@@ -2441,6 +2441,56 @@ describe('ChatMessage rich file rendering', () => {
     expect(container.querySelector('.v3-working-label').textContent).toBe('任务已自动中止');
   });
 
+  it('keeps a Tide pause local to the quiet wait and resets on reply or disconnection', async () => {
+    vi.useFakeTimers();
+    const show = (replyPending, extra = {}) => act(async () => root.render(
+      <ChatMessage tide senderIsBot isSelf={false} senderName="小巴"
+        message={{ id: 'wait', content: '' }} replyPending={replyPending} {...extra} />));
+    const tick = ms => act(async () => vi.advanceTimersByTime(ms));
+    await show('waiting');
+    expect(container.querySelector('svg.tide-cat')).toBeTruthy();
+    await tick(2499);
+    expect(container.textContent).toContain('正在思考');
+    await tick(1);
+    expect(container.querySelector('.tide-aside')?.textContent).toBe('嗯……');
+    expect(container.querySelector('.tide-wait-label').textContent).toBe('正在思考');
+    await show('reconnecting');
+    expect(container.querySelector('.tide-aside')).toBeNull();
+    await show('waiting');
+    await tick(2400);
+    await show(undefined, { message: { id: 22, content: '嗯，我也喜欢。' } });
+    await tick(2500);
+    expect(container.querySelector('.tide-aside')).toBeNull();
+    expect(container.textContent).toContain('嗯，我也喜欢。');
+    await show('waiting', { personalTide: false });
+    await tick(5000);
+    expect(container.querySelector('.tide-aside, svg.tide-cat')).toBeNull();
+  });
+
+  it('puts only short Tide chat paragraphs in separate bubbles within one reply', async () => {
+    const content = '风吹进来的时候。\n\n我突然不烦了。';
+    const show = (text, extra = {}) => act(async () => root.render(
+      <ChatMessage tide senderIsBot isSelf={false} senderName="小巴"
+        message={{ id: 21, from_uid: 2, content: text }} {...extra} />));
+    for (const isGroup of [true, false]) {
+      await show(content, { isGroup });
+      expect(container.querySelectorAll('.v3-message')).toHaveLength(1);
+      expect(container.textContent).not.toContain('已完成');
+      expect(Array.from(container.querySelectorAll('.tide-chat-parts > p'), p => p.textContent)).toEqual(content.split('\n\n'));
+    }
+    for (const extra of [{ isSelf: true }, { senderIsBot: false }, { tide: false }, { executionState: 'failed' }]) {
+      await show(content, extra);
+      expect(container.querySelector('.tide-chat-parts')).toBeNull();
+    }
+    for (const text of [content + '\n\n三\n\n四', content + '风'.repeat(115),
+      '第一段\n\nhttps://example.com', '第一段\n\n```js\ncode\n```', '第一段\n\n|a|b|\n|---|---|']) {
+      await show(text);
+      expect(container.querySelector('.tide-chat-parts')).toBeNull();
+    }
+    await show(content, { senderAvatarUrl: '/mine.png' });
+    expect(container.querySelector('svg.tide-cat')).toBeNull();
+  });
+
   it('shows thinking under the assistant name, then keeps one liquid surface for the reply', async () => {
     const advance = controlReplyFrames();
     document.documentElement.dataset.theme = 'liquid';

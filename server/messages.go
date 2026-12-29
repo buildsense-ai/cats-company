@@ -1025,6 +1025,7 @@ func (h *Hub) isTaskStatusPublisher(uid int64) bool {
 }
 
 type catscoIdentityMetadataOptions struct {
+	GroupMemberCount int
 	OmitDeviceAccess bool
 	Replay           bool
 	SourceMetadata   map[string]interface{}
@@ -1104,6 +1105,13 @@ func (h *Hub) buildCatscoIdentityMetadata(actorUID int64, recipientUID int64, to
 	if recipientUID <= 0 {
 		return identity
 	}
+	// Only the canonical, live envelope can opt a personal bot into the
+	// presentation hint. Never forward client-provided instructions.
+	if !opts.Replay && opts.SourceMetadata["conversation_style"] == "tide-v1" &&
+		identity["actor"].(map[string]interface{})["account_type"] == types.AccountHuman &&
+		h.personalChatRecipient(actorUID, recipientUID, topicID, opts.GroupMemberCount) {
+		identity["conversation_style"] = "tide-v1"
+	}
 	agent := map[string]interface{}{
 		"agent_id": formatUID(recipientUID),
 	}
@@ -1172,6 +1180,28 @@ func (h *Hub) buildCatscoIdentityMetadata(actorUID int64, recipientUID int64, to
 	}
 	identity["agent"] = agent
 	return identity
+}
+
+func (h *Hub) personalChatRecipient(actor, recipient int64, topic string, memberCount int) bool {
+	if h == nil || actor <= 0 || recipient == actor {
+		return false
+	}
+	owners := botOwnerReaderOf(h.db)
+	if owners == nil {
+		return false
+	}
+	if isGroupTopic(topic) {
+		if memberCount != 2 {
+			return false
+		}
+		group, err := h.db.GetGroup(extractGroupID(topic))
+		if err != nil || group == nil || group.OwnerID != actor || group.Kind != types.GroupKindAgentTask ||
+			len(group.AgentIDs) != 1 || group.AgentIDs[0] != recipient {
+			return false
+		}
+	}
+	owner, err := owners.GetBotOwner(recipient)
+	return err == nil && owner == actor
 }
 
 func (h *Hub) deviceAccessOwnerUID(actorUID, agentUID int64, sourceMetadata ...map[string]interface{}) (int64, string) {

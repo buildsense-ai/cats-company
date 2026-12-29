@@ -1,3 +1,5 @@
+import { TideCat, TideWait } from './tide-cat';
+import { shortChatParagraphs } from '../utils/tide-conversation';
 import { TideFold } from './tide-fold';
 import { MessageTime } from './message-time';
 import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -1186,7 +1188,7 @@ function revealActivity(node) {
   node.animate([{ opacity: .72 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
 }
 
-function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, directReply, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection, renderDeliverables = null }) {
+function WorkingProcess({ tide, personalTide, blocks, agentUid, agentName, identityAvatar, complete: completeOverride = false, stopped = false, executionState, executionNote, replyPending, directReply, reserveReplyStatus, replyStreaming, memoryBranchActive, showDetails = true, onWikiInjection, activeInjection, renderDeliverables = null }) {
   const liquidConversation = useLiquidConversation();
   const [revealingNarratives, setRevealingNarratives] = useState({});
   const [open, setOpen] = useState(false);
@@ -1316,17 +1318,21 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
 
   const liveTool = tide && !open && currentStep?.type === 'tool_pair'
     ? toolPresentation(currentStep.name, currentStep.input) : null;
+  const quietWait = personalTide && showDots && !hasDetails && !progressMessages.length
+    && !safeBlocks.length && replyPending === 'waiting';
   const statusContent = (
     <>
       {tide && hasDetails && <span className="qw-signal" aria-hidden="true">
         {failedSteps || executionState === 'failed' ? '!' : complete ? <Check size={13}/> : <CircleDot size={13}/>}
       </span>}
-      {!reserveStatus && <span className="v3-working-label" hidden={hasDetails && complete && !stopped}>{statusLabel}</span>}
+      {!reserveStatus && <span className="v3-working-label" hidden={hasDetails && complete && !stopped}>
+        {quietWait ? <TideWait label={statusLabel} /> : statusLabel}
+      </span>}
       {hasDetails && <span className="cc-working-details-label">{liveTool?.label || (tide && complete ? '执行记录' : '执行详情')}</span>}
       {failedSteps > 0 && <span className="qw-failed">{failedSteps} 项出错</span>}
       {hasDetails
         ? <span className="cc-working-dot-slot" aria-hidden="true">{showDots && <AgentReplyDots />}</span>
-        : showDots && <AgentReplyDots />}
+        : showDots && !quietWait && <AgentReplyDots />}
       {hasDetails && summary && <span className="v3-working-summary">{tide ? toolCount + ' 个步骤' : summary}</span>}
       {hasDetails && <ChevronRight size={14} className="cc-disclosure-chevron" aria-hidden="true" />}
     </>
@@ -1389,7 +1395,8 @@ function WorkingProcess({ tide, blocks, agentUid, agentName, identityAvatar, com
 
   if (safeBlocks.length === 0 && !complete && !replyPending && !reserveReplyStatus && executionState !== 'finishing') return null;
 
-  const showStatus = !sourceOnly && (!liquidConversation || !streamingNarrative || !running || hasDetails);
+  const quietAnswer = personalTide && directReply && complete && !hasDetails && !stopped && !executionNote;
+  const showStatus = !sourceOnly && !quietAnswer && (!liquidConversation || !streamingNarrative || !running || hasDetails);
   const statusControl = showStatus ? (hasDetails ? (
     <button
       ref={triggerRef}
@@ -1562,7 +1569,7 @@ export function messagePreviewPayload(message, payload, annotationTopicId, attac
     annotation_source: fileAnnotationSourceForPreview(message, payload, annotationTopicId) };
 }
 
-function ChatMessageComponent({ tide = false, message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, artifactV2 = null, onWikiInjection, activeInjection, computeDeliverablesMessage = null, suppressDeliveryArtifacts = false }) {
+function ChatMessageComponent({ tide = false, personalTide = tide, message, workingMessages = null, workingOnly = false, workingComplete = false, executionState, executionNote, replyPending, replyArriving, replyStreaming, memoryBranchActive, artifactsFirst = false, isSelf, isGroup, senderName, senderAvatarUrl, senderIsBot, mentionDisplayNames = {}, replyMessage, onLocateReply, questionAnchorKey, onReply, onEdit, onRegenerate, onResend, onRememberBriefReplies, onCreateConversationShare, onCreateConversationFork, conversationForkDisabled = false, conversationForkAnchorId = 0, conversationForkMidTurn = false, showThinking = true, isConsecutive, onPreviewFile: onPreviewFileCallback, annotationTopicId = '', activePreviewFile, knownArtifacts = [], imageGallery = null, onOpenImage, onOpenArtifactApp, artifactV2 = null, onWikiInjection, activeInjection, computeDeliverablesMessage = null, suppressDeliveryArtifacts = false }) {
   const selectedQuote = message.metadata?.reply_excerpt;
   const { quotedText, quoteSource } = useMemo(() => {
     const validRange = Number.isSafeInteger(selectedQuote?.start) && selectedQuote.start >= 0
@@ -1859,6 +1866,8 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
   ) : (
     <TextContent
       content={renderedTextContent}
+      chatParts={personalTide && senderIsBot && !isSelf && !richBlocks.length && !workingAnnotationDoc
+        && !fileAnnotationDoc && !message._stopped && !['failed', 'cancelled', 'stale'].includes(executionState)}
       isGroup={isGroup}
       mentionDisplayNames={mentionDisplayNames}
       knownArtifacts={knownArtifacts}
@@ -2022,8 +2031,11 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
     && (!hasQuote || (replyArriving && showsCompletedReply));
   const directReply = groupsExecutionIdentity && !hasQuote && hasText && !parsed && !fileAnnotationDoc
     && (reserveReplyStatus || showsCompletedReply);
-  const senderAvatar = !isSelf && !isConsecutive ? <Avatar name={displayName} src={senderAvatarUrl}
-    size={36} isBot={senderIsBot} className={`v3-avatar ${senderIsBot ? 'bot' : ''}`} style={{ borderRadius: 6 }} /> : null;
+  const senderAvatar = !isSelf && !isConsecutive && (
+    personalTide && senderIsBot && !senderAvatarUrl ? <TideCat avatar /> :
+      <Avatar name={displayName} src={senderAvatarUrl} size={36} isBot={senderIsBot}
+        className={`v3-avatar ${senderIsBot ? 'bot' : ''}`} style={{ borderRadius: 6 }} />
+  );
   const showStreamingCursor = message._streaming && !liquidConversation && !isAgentReplyStreaming;
   const isWorking = !isAgentReplyStreaming && (executionState ? executionState === 'running'
     : (workingOnly || message._streaming) && !workingProcessComplete && !message._stopped);
@@ -2075,7 +2087,7 @@ function ChatMessageComponent({ tide = false, message, workingMessages = null, w
           {!groupsExecutionIdentity && quote}
 
           {showsWorkingProcess && (
-            <WorkingProcess tide={tide} blocks={workingBlocks} agentUid={diaryAgentUID(message.from_uid)} agentName={senderIsBot ? displayName : undefined}
+            <WorkingProcess tide={tide} personalTide={personalTide} blocks={workingBlocks} agentUid={diaryAgentUID(message.from_uid)} agentName={senderIsBot ? displayName : undefined}
               identityAvatar={groupsExecutionIdentity ? senderAvatar : null}
               complete={workingProcessComplete || showsCompletedReply} stopped={message._stopped} executionState={executionState} executionNote={executionNote}
               replyPending={replyPending} reserveReplyStatus={reserveReplyStatus || (directReply && replyRevealing)}
@@ -2305,6 +2317,7 @@ export function chatMessagePropsEqual(prevProps, nextProps) {
   return prevProps.message === nextProps.message &&
     prevProps.workingMessages === nextProps.workingMessages &&
     prevProps.tide === nextProps.tide &&
+    prevProps.personalTide === nextProps.personalTide &&
     prevProps.workingOnly === nextProps.workingOnly &&
     prevProps.workingComplete === nextProps.workingComplete &&
     prevProps.artifactsFirst === nextProps.artifactsFirst &&
@@ -2409,7 +2422,7 @@ function splitPlainTextParagraphs(text) {
     .map((paragraph) => paragraph.replace(/^[\t \u3000]+/, ''));
 }
 
-function TextContent({ content, softStream = false, replyArrival, immediateReveal = false, onRevealChange, isGroup, mentionDisplayNames = {}, knownArtifacts = [], onPreviewFile, activePreviewFile, onOpenArtifactApp, artifactV2 = null }) {
+function TextContent({ content, chatParts = false, softStream = false, replyArrival, immediateReveal = false, onRevealChange, isGroup, mentionDisplayNames = {}, knownArtifacts = [], onPreviewFile, activePreviewFile, onOpenArtifactApp, artifactV2 = null }) {
   const receivedText = useMemo(() => messageContentText(content), [content]);
   const reveal = useReplyReveal(receivedText, softStream, { arrival: replyArrival, immediate: immediateReveal });
   React.useLayoutEffect(() => { onRevealChange?.(reveal.animate); }, [onRevealChange, reveal.animate]);
@@ -2513,6 +2526,8 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
     );
   }
 
+  const paragraphsClass = chatParts && shortChatParagraphs(receivedText)
+    ? 'oc-plain-text-paragraphs tide-chat-parts' : 'oc-plain-text-paragraphs';
   if (isGroup) {
     const renderGroupText = (value, keyPrefix = 'group-text') => (
       value.split(/(@usr\d+)/g).map((part, i) => {
@@ -2530,7 +2545,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
     if (plainTextParagraphs.length > 1) {
       return (
         <>
-          <div className="oc-plain-text-paragraphs">
+          <div className={paragraphsClass}>
             {plainTextParagraphs.map((paragraph, index) => (
               <p className={`oc-plain-text-paragraph${index === 0 ? ' is-first' : ''}`} key={index}>
                 {renderGroupText(paragraph, `group-paragraph-${index}`)}
@@ -2559,7 +2574,7 @@ function TextContent({ content, softStream = false, replyArrival, immediateRevea
   if (plainTextParagraphs.length > 1) {
     return (
       <>
-        <div className="oc-plain-text-paragraphs">
+        <div className={paragraphsClass}>
           {plainTextParagraphs.map((paragraph, index) => (
             <p className={`oc-plain-text-paragraph${index === 0 ? ' is-first' : ''}`} key={index}><FadingText text={paragraph} enabled={false} tail={reveal.animate && index === plainTextParagraphs.length - 1} /></p>
           ))}

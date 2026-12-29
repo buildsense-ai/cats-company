@@ -459,6 +459,37 @@ func TestFanoutMessageAddsCanonicalCatscoIdentityForBotRecipient(t *testing.T) {
 	}
 }
 
+func TestTideTaskLiveDelivery(t *testing.T) {
+	db := &identityMessageStore{
+		users: map[int64]*types.User{
+			7:  {ID: 7, AccountType: types.AccountHuman},
+			42: {ID: 42, AccountType: types.AccountBot},
+		},
+		owners: map[int64]int64{42: 7},
+		groupMembers: []*types.GroupMember{
+			{GroupID: 80, UserID: 7}, {GroupID: 80, UserID: 42, IsBot: true},
+		},
+		taskGroup: &types.Group{ID: 80, Kind: types.GroupKindAgentTask, OwnerID: 7, AgentIDs: []int64{42}},
+	}
+	hub := NewHub(db, nil)
+	bot := &Client{uid: 42, accountType: types.AccountBot, send: make(chan []byte, 1)}
+	hub.addClient(bot)
+	payload, err := normalizeMessageRequest(&SendMessageRequest{
+		TopicID: "grp_80", Content: json.RawMessage(`"想写给自己。"`),
+		Metadata: map[string]interface{}{"conversation_style": "tide-v1", "client_msg_id": "turn-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.fanoutNormalizedMessage(7, "grp_80", 0, payload, 22, nil)
+	var msg ServerMessage
+	decodeQueuedServerMessage(t, bot.send, &msg)
+	identity := metadataMapFromServerMessage(t, &msg, "catsco_identity")
+	if identity["conversation_style"] != "tide-v1" {
+		t.Fatalf("missing live preference: %#v", identity)
+	}
+}
+
 func TestGroupFanoutAddsRecipientBotIdentity(t *testing.T) {
 	store := &identityMessageStore{
 		users: map[int64]*types.User{
@@ -782,8 +813,50 @@ func TestHandleGetMessagesUsesStableBeforeCursor(t *testing.T) {
 	}
 }
 
+func TestTideConversationStyle(t *testing.T) {
+	db := &identityMessageStore{
+		taskGroup: &types.Group{ID: 9, Kind: types.GroupKindAgentTask, OwnerID: 7, AgentIDs: []int64{42}},
+		users: map[int64]*types.User{
+			7: {AccountType: types.AccountHuman}, 8: {AccountType: types.AccountBot},
+			42: {AccountType: types.AccountBot}, 43: {AccountType: types.AccountBot},
+		},
+		owners: map[int64]int64{42: 7, 43: 8},
+	}
+	hub := &Hub{db: db}
+	for _, tc := range []struct {
+		topic             string
+		sender, recipient int64
+		request           string
+		replay, want      bool
+	}{
+		{"p2p_7_42", 7, 42, "tide-v1", false, true},
+		{"p2p_7_42", 7, 42, "tide-v1", true, false},
+		{"p2p_7_42", 7, 42, "", false, false},
+		{"p2p_7_42", 7, 42, "arbitrary prompt", false, false},
+		{"p2p_7_43", 7, 43, "tide-v1", false, false},
+		{"p2p_8_43", 8, 43, "tide-v1", false, false},
+		{"grp_5", 7, 42, "tide-v1", false, false},
+		{"grp_9", 7, 42, "tide-v1", false, true},
+	} {
+		metadata := map[string]interface{}{
+			"conversation_style": tc.request,
+			"catsco_identity":    map[string]interface{}{"conversation_style": "tide-v1"},
+		}
+		id := hub.buildCatscoIdentityMetadata(tc.sender, tc.recipient, tc.topic, 1, "你好",
+			catscoIdentityMetadataOptions{SourceMetadata: metadata, Replay: tc.replay, IdentityUsers: db.users, GroupMemberCount: 2})
+		got := withCatscoIdentityMetadata(metadata, id)["catsco_identity"].(map[string]interface{})
+		if (got["conversation_style"] == "tide-v1") != tc.want {
+			t.Fatalf("case %+v got %#v", tc, got)
+		}
+	}
+	if hub.personalChatRecipient(7, 42, "grp_9", 3) {
+		t.Fatal("shared group must not receive a personal chat style")
+	}
+}
+
 type identityMessageStore struct {
 	store.Store
+	taskGroup          *types.Group
 	users              map[int64]*types.User
 	owners             map[int64]int64
 	friendPairs        map[string]bool
@@ -834,6 +907,9 @@ func (s *identityMessageStore) GetGroupMembers(groupID int64) ([]*types.GroupMem
 }
 
 func (s *identityMessageStore) GetGroup(groupID int64) (*types.Group, error) {
+	if s.taskGroup != nil && s.taskGroup.ID == groupID {
+		return s.taskGroup, nil
+	}
 	return &types.Group{ID: groupID, Kind: types.GroupKindStandard}, nil
 }
 

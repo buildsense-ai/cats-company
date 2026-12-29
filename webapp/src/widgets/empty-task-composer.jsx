@@ -1,4 +1,5 @@
 import { ownedTaskAgent, taskModelEnabled } from '../utils/tide-model-policy';
+import { withTideStyle } from '../utils/tide-conversation';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AgentProfileView from '../views/agent-profile-view';
@@ -1001,7 +1002,9 @@ export default function EmptyTaskComposer({
           && (!message.from_uid || String(message.from_uid) === String(userId)));
         if (!mountedRef.current || (transition && !transition.isCurrent())) return;
       }
-      sent ||= await api.sendMessage(topicId, { ...payload, client_msg_id: clientId, metadata: { client_msg_id: clientId } });
+      sent ||= await api.sendMessage(topicId, withTideStyle({
+        ...payload, client_msg_id: clientId, metadata: { ...payload.metadata, client_msg_id: clientId },
+      }, tide));
       messageSent = true;
       pendingFirstSend.current = null;
       if (checkpoint && readStorageValue(checkpoint, 'sessionStorage') === JSON.stringify(attempt)) {
