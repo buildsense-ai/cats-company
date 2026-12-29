@@ -786,7 +786,7 @@ describe('LocalAssistantBar model selector', () => {
       management_enabled: false,
     });
     await renderBar({ activeAgent: { uid: 43, isOwner: true, relation: 'owner' } });
-    expect(getConfig).toHaveBeenCalledWith(43, { includeUsage: false });
+    expect(getConfig).toHaveBeenCalledWith(43, { includeUsage: true });
     expect(container.querySelector('.v3-model-status-button')).toBeNull();
     expect(container.querySelector('.v3-local-assistant-status')?.textContent).toContain('MiniMax M3');
   });
@@ -799,17 +799,18 @@ describe('LocalAssistantBar model selector', () => {
       status: 'pending',
     });
     await renderBar({ activeAgent: { uid: 43, isOwner: true, relation: 'owner' } });
-    expect(getConfig).toHaveBeenCalledWith(43, { includeUsage: false });
+    expect(getConfig).toHaveBeenCalledWith(43, { includeUsage: true });
     expect(container.querySelector('.v3-model-status-button')).toBeNull();
     expect(container.querySelector('.v3-model-apply-state')).toBeNull();
     expect(container.querySelector('.v3-local-assistant-status')?.getAttribute('aria-label')).toContain('暂时无法切换');
     expect(container.querySelector('.v3-local-assistant-status')?.title).toContain('请更新桌面端');
   });
 
-  it('loads quota once when the owner opens the list and shows it per model', async () => {
+  it('loads quota with the initial config and refreshes silently when the owner opens the list', async () => {
     const getConfig = vi.spyOn(api, 'getBotModelConfig').mockResolvedValue(baseConfig);
     await renderBar({ activeAgent: { uid: 43, isOwner: true, relation: 'owner' } });
-    expect(getConfig).toHaveBeenCalledWith(43, { includeUsage: false });
+    // 页面打开即带额度（后端只取 limits，十几毫秒），不再等菜单打开才发 include_usage。
+    expect(getConfig).toHaveBeenCalledWith(43, { includeUsage: true });
 
     await act(async () => {
       container.querySelector('.v3-model-status-button').click();
@@ -840,6 +841,26 @@ describe('LocalAssistantBar model selector', () => {
     expect(container.textContent).not.toContain('¥');
     expect(container.textContent).not.toContain('CNY');
     expect(deepseek?.querySelector('.v3-model-menu-quota.warning')).toBeTruthy();
+  });
+
+  it('keeps the loaded quota on screen while the menu-open refresh is still in flight', async () => {
+    let resolveRefresh;
+    vi.spyOn(api, 'getBotModelConfig')
+      .mockResolvedValueOnce(baseConfig)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
+    await renderBar({ activeAgent: { uid: 43, isOwner: true, relation: 'owner' } });
+    await act(async () => {
+      container.querySelector('.v3-model-status-button').click();
+      await Promise.resolve();
+    });
+    const deepseek = [...container.querySelectorAll('.v3-model-menu-item')]
+      .find((item) => item.textContent.includes('DeepSeek Flash'));
+    expect(deepseek.textContent).toContain('剩余 10%');
+    expect(deepseek.textContent).not.toContain('额度同步中');
+    await act(async () => {
+      resolveRefresh(baseConfig);
+      await Promise.resolve();
+    });
   });
 
   const creditBilledConfig = {

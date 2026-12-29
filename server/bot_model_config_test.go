@@ -1039,6 +1039,13 @@ func TestOwnerModelCatalogIncludesPerModelQuotaFromSingleRelayRequest(t *testing
 		if r.URL.Path != "/internal/usage/users" || r.URL.Query().Get("search") != "7" {
 			t.Fatalf("unexpected relay request: %s", r.URL.String())
 		}
+		// 模型选择器的额度刷新只要 limits：不该再触发逐用户用量/汇总的 logs.db 扫描。
+		if got := r.URL.Query().Get("include_summary"); got != "0" {
+			t.Fatalf("include_summary = %q, want 0", got)
+		}
+		if got := r.URL.Query().Get("include_usage"); got != "0" {
+			t.Fatalf("include_usage = %q, want 0", got)
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"users": []map[string]interface{}{{
 				"uid": 7, "configured": true,

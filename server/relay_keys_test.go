@@ -232,6 +232,12 @@ func TestRelayUsageSummaryUsesCurrentUserRelayData(t *testing.T) {
 		if got := r.URL.Query().Get("include_governance"); got != "1" {
 			t.Fatalf("include_governance = %q, want 1", got)
 		}
+		if got := r.URL.Query().Get("include_summary"); got != "0" {
+			t.Fatalf("include_summary = %q, want 0 (quota readback must not compute summary)", got)
+		}
+		if got := r.URL.Query().Get("include_usage"); got != "0" {
+			t.Fatalf("include_usage = %q, want 0 (quota readback must not compute per-user usage)", got)
+		}
 		writeJSON(w, http.StatusOK, commercialRelayUsageResponse{Users: []commercialRelayUsageUser{
 			{
 				UID:        7,
