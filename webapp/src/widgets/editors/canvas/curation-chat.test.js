@@ -1,5 +1,5 @@
 import {expect, test, vi} from 'vitest';
-import {readPlan, makeRequest, askCurator} from './curation-chat';
+import {readPlan, makeRequest, askCurator, suggestedQuery, wantsSearch} from './curation-chat';
 
 const works=[
   {seq:2,title:'贴纸',brief:'手机表情',cover:'sensitive-image',note:'review-only',owner:'not-for-chat'},
@@ -64,8 +64,140 @@ test('uses an owned assistant and forwards subsequent edits with current state',
   await expect(send()).rejects.toThrow(/小巴/);expect(api.previewBotPrompt).not.toHaveBeenCalled();
   api.getAgents.mockResolvedValue({agents:[{uid:55,is_owner:true},{uid:44,display_name:'小巴',relation:'owner'}]});
   expect((await send()).next.intro).toBe('来玩');
-  expect(api.previewBotPrompt).toHaveBeenCalledWith(44,expect.stringContaining('随便逛逛'),expect.stringContaining('想用哪种颜色'),controller.signal);
+  expect(api.previewBotPrompt).toHaveBeenCalledWith(44,expect.stringContaining('随便逛逛'),expect.stringContaining('想用哪种颜色'),controller.signal,{searchQuery:''});
   controller.abort();
   await expect(send()).rejects.toThrow();
   expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
 });
+
+const referenceQuestion='找找高级艺术展览参考，要用饱和的色彩和分区和平滑动效';
+function curatorAPI(){
+  return {
+    getAgents:vi.fn().mockResolvedValue({agents:[{uid:44,display_name:'小巴',relation:'owner'}]}),
+    previewBotPrompt:vi.fn().mockResolvedValue({answer:'用色块分章 [paper]。让作品跨区移动。[flow][paper]'}),
+  };
+}
+const ask=(api,signal=new AbortController().signal)=>askCurator(api,draft,works,'phone',[],referenceQuestion,signal);
+
+test('reference questions use a small read-only context with curated links, not the editing schema',async()=>{
+  const api=curatorAPI();
+  const plan=await ask(api);
+  expect(plan).toEqual({reply:'用色块分章。让作品跨区移动。',refs:['paper','flow'],next:null,changes:[]});
+  const [,prompt,question]=api.previewBotPrompt.mock.calls[0];
+  expect(JSON.parse(question).request).toBe(referenceQuestion);
+  expect(prompt).toContain('贴纸');
+  expect(prompt).not.toMatch(/拼图|review-only|not-for-chat|sensitive-image|photoScale|patch/);
+  expect(prompt.length).toBeLessThan(900);
+  expect(makeRequest(draft,works,'phone',[],'找找高级艺术展览参考，先不改画布').referenceOnly).toBe(true);
+  for(const edit of ['找找参考并直接做一版','找一个艺术展览参考，帮我改成紫色','给我三个方向','给我三个展览方向','用第二种分区方式']){
+    expect(makeRequest(draft,works,'phone',[],edit).prompt).toContain('patch');
+  }
+  api.previewBotPrompt.mockResolvedValue({answer:'{"reply":"执行","patch":{"title":"未授权改动"}}'});
+  await expect(ask(api)).rejects.toThrow('参考内容');
+  expect(draft.title).toBe('周末');
+});
+
+test('combined inspiration and design requests still apply a validated edit',async()=>{
+  const api=curatorAPI();
+  api.previewBotPrompt.mockResolvedValue({answer:JSON.stringify({
+    reply:'按色块分区，保留展览标题。',refs:['paper'],patch:{exhibit:{layout:'gallery',motion:'rise'}},
+  })});
+  const result=await askCurator(api,draft,works,'desktop',[],'找找参考并直接做一版',new AbortController().signal);
+  expect(result.next.exhibit).toEqual({layout:'gallery',motion:'rise'});
+  expect(result.next.title).toBe(draft.title);
+  expect(result.next.upload).toBe(draft.upload);
+});
+
+test('only replays known pre-inference failures from legacy servers, once',async()=>{
+  vi.useFakeTimers();
+  try{
+    const api=curatorAPI();
+    api.getAgents.mockRejectedValueOnce({status:502});
+    api.previewBotPrompt.mockRejectedValueOnce({status:503,data:{error:'当前账号的模型服务不可用'}});
+    const result=ask(api);
+    await vi.runAllTimersAsync();
+    expect((await result).refs).toEqual(['paper','flow']);
+    expect(api.getAgents).toHaveBeenCalledTimes(2);
+    expect(api.previewBotPrompt).toHaveBeenCalledTimes(2);
+    expect(api.previewBotPrompt.mock.calls[1]).toEqual(api.previewBotPrompt.mock.calls[0]);
+  }finally{vi.useRealTimers()}
+});
+
+test.each([
+  [{status:502,data:{error:'模型没有返回文字，请重试'}},'没有返回正文'],
+  [{status:502,data:{error:'策展回复未完成'}},'回复没有写完'],
+  [{status:503,data:{error:'private upstream details'}},'暂时连不上'],
+  [{status:503,code:'preview_relay_unavailable',data:{error:'当前账号的模型服务不可用'}},'中转服务'],
+  [{status:503,code:'preview_key_inactive'},'密钥未启用'],
+  [{status:503,retryAfter:'2',data:{error:'当前账号的模型服务不可用'}},'账号暂时'],
+  [{status:504},'超时'],
+  [{status:429},'繁忙'],
+  [{status:401},'登录'],
+])('does not repeat a model request after %j',async(error,reason)=>{
+  const api=curatorAPI();
+  api.previewBotPrompt.mockRejectedValue(error);
+  await expect(ask(api)).rejects.toThrow(reason);
+  expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
+});
+
+test('cancellation stops a pending recovery before the next call',async()=>{
+  vi.useFakeTimers();
+  try{
+    const controller=new AbortController();
+    const api=curatorAPI();
+    api.previewBotPrompt.mockRejectedValue({status:503,data:{error:'当前账号的模型服务不可用'}});
+    const rejected=expect(ask(api,controller.signal)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    await vi.runAllTimersAsync();
+    await rejected;
+    expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
+  }finally{vi.useRealTimers()}
+});
+
+const onlineSources=[{title:'色光展',url:'https://museum.example/show'}, {title:'不安全',url:'javascript:alert(1)'}];
+const askWeb=(api,text=referenceQuestion)=>askCurator(api,draft,works,'phone',[],text,
+  new AbortController().signal,draft,'色彩与分区');
+
+test('offers a per-turn web query for reference requests without searching for ordinary edits',()=>{
+  for(const q of [referenceQuestion,'联网查一下最新数字艺术展','找找参考并直接做一版','搜一下装置艺术'])expect(wantsSearch(q)).toBe(true);
+  for(const q of ['标题改成联网搜索','小巴的联网搜索按钮放在右边','换个颜色','不用联网，找找参考','给我三个展览方向','先不要搜索最新展览'])expect(wantsSearch(q)).toBe(false);
+  expect(suggestedQuery(referenceQuestion)).toBe('高级艺术展览 饱和的色彩和分区和平滑动效');
+  expect(suggestedQuery('找找艺术展参考，先不改画布')).toBe('艺术展');
+  expect(suggestedQuery('展'.repeat(640))).toHaveLength(128);
+});
+
+test('web research retains only relay links and valid citation numbers, never changing the canvas',async()=>{
+  const api=curatorAPI();
+  api.previewBotPrompt.mockResolvedValue({answer:'这里按色块分区 [1]，其他 [2][77]。',sources:onlineSources});
+  const plan=await askWeb(api);
+  expect(plan).toMatchObject({next:null,refs:[],reply:'这里按色块分区 [1]，其他。',
+    sources:[{n:1,title:'色光展',host:'museum.example',url:'https://museum.example/show'}]});
+  const [,prompt,question,,opts]=api.previewBotPrompt.mock.calls[0];
+  expect(opts).toEqual({searchQuery:'色彩与分区'});
+  expect(prompt).not.toMatch(/teamLab|paper|sensitive-image|not-for-chat/);
+  expect(JSON.parse(question).request).toBe(referenceQuestion);
+  api.previewBotPrompt.mockResolvedValueOnce({answer:'{"reply":"改了","patch":{"title":"不该应用"}}',sources:onlineSources});
+  await expect(askWeb(api)).rejects.toMatchObject({sources:[expect.objectContaining({title:'色光展'})]});
+});
+
+test('a combined web request uses the normal editor validator and cannot quietly use a local example',async()=>{
+  const api=curatorAPI();
+  const answer='{"reply":"按色彩分章 [1]","refs":["paper"],"patch":{"exhibit":{"motion":"rise"}}}';
+  api.previewBotPrompt.mockResolvedValueOnce({answer,sources:onlineSources});
+  const plan=await askWeb(api,'找找艺术参考并直接做一版');
+  expect(plan.next.exhibit.motion).toBe('rise');
+  expect(plan.refs).toEqual([]);
+  expect(plan.sources).toHaveLength(1);
+  expect(api.previewBotPrompt.mock.calls[0][1]).not.toMatch(/teamLab|请勿声称实时搜索/);
+  api.previewBotPrompt.mockResolvedValueOnce({answer});
+  await expect(askWeb(api,'联网查找并直接做一版')).rejects.toThrow('网页来源');
+});
+
+test.each([['search_empty','没有找到'],['search_timeout','超时'],['search_limit','额度'],['search_unavailable','暂时不可用']])(
+  'does not invoke the relay twice after %s',async(code,reason)=>{
+    const api=curatorAPI();
+    api.previewBotPrompt.mockRejectedValue({status:503,code,data:{error:'当前账号的模型服务不可用'}});
+    await expect(askWeb(api)).rejects.toThrow(reason);
+    expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
+  });

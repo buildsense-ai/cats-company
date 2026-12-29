@@ -54,6 +54,21 @@ describe('WebSocket connection recovery', () => {
     vi.useRealTimers();
   });
 
+  test('only curator turns with an explicit query request web search', async () => {
+    const fetch = vi.fn(async () => new Response('{"answer":"ok"}'));
+    vi.stubGlobal('fetch', fetch);
+    const call = options => api.api.previewBotPrompt(43, 'setting', 'question', undefined, options);
+    await call({ searchQuery: 'not a curator' });
+    await call({ curation: true, searchQuery: '' });
+    await call({ curation: true, searchQuery: '艺术展' });
+    expect(fetch.mock.calls[0][0]).toMatch(/prompt-preview\?uid=43$/);
+    expect(fetch.mock.calls[2][0]).toMatch(/prompt-preview\?uid=43&purpose=curation$/);
+    const regular = { prompt: 'setting', question: 'question' };
+    expect(fetch.mock.calls.map(([, opts]) => JSON.parse(opts.body))).toEqual([
+      regular, regular, { ...regular, search_query: '艺术展' },
+    ]);
+  });
+
   test('bounds a stalled message search request and preserves caller cancellation', async () => {
     vi.stubGlobal('fetch', vi.fn((_url, options) => new Promise((_resolve, reject) => {
       options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
