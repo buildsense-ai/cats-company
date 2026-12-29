@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  allowNavigation: false,
   token: 'session-token',
   sessionRevision: 1,
   wsMessage: null,
@@ -52,6 +53,18 @@ vi.mock('../components/feedback-system', () => ({
 
 vi.mock('../components/auth-flow-background', () => ({ default: () => null }));
 vi.mock('./agent-entry-bind-view', () => ({ default: () => <div data-testid="agent-entry" /> }));
+vi.mock('../widgets/creation-review', () => ({
+  Catalogue: ({ children }) => children({ works: [], ready: false, refresh: vi.fn() }),
+  PublishButton: () => null,
+}));
+vi.mock('./skillhub-view', () => ({
+  default: function Market({ user, qingjian, onRegisterNavigation }) {
+    React.useEffect(() => onRegisterNavigation?.(action => {
+      if (mocks.allowNavigation) action();
+    }), [onRegisterNavigation]);
+    return <div data-testid="market" data-owner={user.uid} data-qingjian={qingjian}/>;
+  },
+}));
 vi.mock('./sidepanel-view', () => ({ default: () => null }));
 vi.mock('../utils/push-operation', () => ({ enqueuePushOperation: vi.fn(() => Promise.resolve()) }));
 vi.mock('../utils/push-tab-coordination', () => ({ pushTabCoordinator: {} }));
@@ -74,6 +87,7 @@ let root;
 
 beforeEach(() => {
   mocks.token = 'session-token';
+  mocks.allowNavigation = false;
   mocks.sessionRevision = 1;
   mocks.wsMessage = null;
   mocks.getRelayAdminAccess.mockReset().mockResolvedValue({ allowed: false });
@@ -104,6 +118,26 @@ afterEach(async () => {
   sessionStorage.clear();
   localStorage.clear();
   window.history.replaceState(null, '', '/');
+});
+
+test('returns from login to the gallery skill market and honors its navigation guard', async () => {
+  window.history.replaceState(null, '', '/login?next=%2Fqingjian%2Fskills');
+  await act(async () => { root.render(<TinodeWeb location={{ pathname: '/login', search: window.location.search }} />); });
+  expect(window.location.pathname).toBe('/qingjian/skills');
+  await act(async () => { root.render(<TinodeWeb location={{ pathname: window.location.pathname }} />); });
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const market = container.querySelector('[data-testid="market"]');
+  expect(market).toBeTruthy();
+  expect(container.querySelector('#qj-skills-tab').getAttribute('aria-pressed')).toBe('true');
+  expect(container.querySelector('.tc-logo svg.tide-cat')).toBeTruthy();
+  expect(market.dataset.owner).toBe('1');
+  expect(market.dataset.qingjian).toBe('true');
+  const back = container.querySelector('button[aria-label="返回展厅"]');
+  await act(async () => { back.click(); });
+  expect(window.location.pathname).toBe('/qingjian/skills');
+  mocks.allowNavigation = true;
+  await act(async () => { back.click(); });
+  expect(window.location.pathname).toBe('/qingjian/gallery');
 });
 
 test('replaces draft maps so stale callbacks cannot restore a closed session draft', () => {

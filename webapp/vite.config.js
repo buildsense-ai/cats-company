@@ -28,6 +28,10 @@ const proxy = {
     changeOrigin: true,
     ws: true,
   },
+  '/qingjian-review/api/': {
+    target: backendTarget,
+    changeOrigin: true,
+  },
   '/api': {
     target: backendTarget,
     changeOrigin: true,

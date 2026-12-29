@@ -497,6 +497,79 @@ describe('SkillHubView', () => {
     for (const card of container.querySelectorAll('.cc-skillhub-local-card')) await chooseCategory(card);
   }
 
+  it('distinguishes related Qingjian skills by their purpose', async () => {
+    api.searchSkillHubSkills.mockResolvedValue({ skills: [
+      { id: 'tools/artifact-builder', name: 'Artifact builder' },
+      { id: 'tools/artifact-operator', name: 'Artifact operator' },
+      { id: 'tools/lead-mail-workflow', name: 'Mail workflow' },
+      { id: 'tools/design-references', name: 'Design references' },
+    ] });
+    await act(async () => { root.render(<SkillHubView user={{ uid: 7 }} qingjian embedded />); });
+    const icons = Array.from(container.querySelectorAll('.cc-skillhub-card-illustration'), node => node.dataset.iconKey);
+    expect(icons.sort()).toEqual(['builder', 'design', 'mail', 'operator']);
+  });
+
+  it('uses a compact icon even for Qingjian skills with recommendation artwork', async () => {
+    const skillId = 'yii/image-generation';
+    api.searchSkillHubSkills.mockResolvedValue({ skills: [{ id: skillId, name: 'Image generation' }] });
+    api.getBotDefinitionSkills.mockResolvedValue({
+      botId: '42', revision: 3,
+      skills: [{ source: 'skillhub', skillId, version: '1.0.0', contentHash: 'a'.repeat(64) }],
+    });
+    await act(async () => { root.render(<SkillHubView user={{ uid: 7 }} qingjian embedded />); });
+    const icon = () => container.querySelector('.cc-skillhub-card-illustration > svg.lucide');
+    expect(icon()).toBeTruthy();
+    await act(async () => { container.querySelector('#skillhub-added-tab').click(); });
+    expect(icon()).toBeTruthy();
+  });
+
+  it('keeps Qingjian discovery search open and combines category and unadded filters', async () => {
+    api.searchSkillHubSkills.mockResolvedValue({ skills: [
+      { id: 'tools/review', name: 'Review', primaryCategory: 'development', latestVersion: '1.0.0', contentHash: 'a'.repeat(64) },
+      { id: 'tools/design', name: 'Design helper', primaryCategory: 'design' },
+      { id: 'tools/code', name: 'Code helper', primaryCategory: 'development' },
+    ] });
+    await act(async () => { root.render(<SkillHubView user={{ uid: 7 }} qingjian embedded />); });
+    const titles = () => Array.from(container.querySelectorAll('.cc-skillhub-card h3'), node => node.textContent);
+    const input = container.querySelector('#cc-skillhub-search-input');
+    expect(input).toBeTruthy();
+    expect(titles()).toHaveLength(3);
+    await act(async () => { container.querySelector('.qj-sk-filter').click(); });
+    expect(titles().sort()).toEqual(['Code helper', 'Design helper']);
+    const category = [...container.querySelectorAll('.cc-skillhub-category-filter button')].find(button => button.textContent === '设计创作');
+    await act(async () => { category.click(); });
+    expect(titles()).toEqual(['Design helper']);
+    await act(async () => { Simulate.change(input, { target: { value: 'Code' } }); });
+    expect(titles()).toEqual([]);
+    await act(async () => { Simulate.keyDown(input, { key: 'Escape' }); });
+    expect(container.querySelector('#cc-skillhub-search-input')).toBe(input);
+    expect(input.value).toBe('');
+    expect(titles()).toEqual(['Design helper']);
+  });
+
+  it('shows only actionable updates in the Qingjian inventory and resets the filter on tab change', async () => {
+    api.getBotDefinitionSkills.mockResolvedValue({
+      botId: '42', revision: 3,
+      skills: [
+        { source: 'skillhub', skillId: 'tools/summarize', version: '1.0.0', contentHash: 'a'.repeat(64) },
+        { source: 'skillhub', skillId: 'tools/review', version: '1.0.0', contentHash: 'c'.repeat(64) },
+      ],
+    });
+    await act(async () => { root.render(<SkillHubView user={{ uid: 7 }} qingjian embedded />); });
+    const inventory = () => container.querySelectorAll('.cc-skillhub-added-item');
+    await act(async () => { container.querySelector('#skillhub-added-tab').click(); });
+    expect(inventory()).toHaveLength(2);
+    const filter = container.querySelector('.qj-sk-filter');
+    expect(filter.textContent).toContain('可更新 1');
+    await act(async () => { filter.click(); });
+    expect(inventory()).toHaveLength(1);
+    expect(inventory()[0].classList.contains('is-updatable')).toBe(true);
+    await act(async () => { container.querySelector('#skillhub-catalogue-tab').click(); });
+    await act(async () => { container.querySelector('#skillhub-added-tab').click(); });
+    expect(inventory()).toHaveLength(2);
+    expect(container.querySelector('.qj-sk-filter').getAttribute('aria-pressed')).toBe('false');
+  });
+
   it('filters the library by category and intersects with name search, retaining uncategorized skills in All', async () => {
     api.searchSkillHubSkills.mockResolvedValue({ skills: [
       { id: 'tools/code', name: 'Code helper', primaryCategory: 'development' },

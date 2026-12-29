@@ -72,7 +72,7 @@
     &:where(
       .oc-friend-search-control *, .oc-member-search *, .cc-global-search-field *,
       .cc-agent-skill-search *, .cc-sidebar-search *, .oc-feedback-message-field *,
-      .cc-library-search *, .cc-skillhub-navigation-tools form *
+      .cc-library-search *, .cc-skillhub-navigation-tools form *, .tc-skill-search form *
     ) {
       border-color: transparent !important;
       background-color: transparent !important;

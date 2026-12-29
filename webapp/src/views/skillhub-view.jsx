@@ -21,6 +21,7 @@ import { skillSourceQuery } from './skillhub-presentation';
 import { readSkillAdditionTimes, recordSkillAdditions } from '../utils/skillhub-addition-order';
 import { normalizePublicationReport, publicationReportStorageKey, readPublicationReportHint, writePublicationReportHint } from '../utils/skillhub-publication-report';
 import '../css/skillhub-view.css';
+import '../css/qingjian-skill-market.css';
 
 export {
   hasCompleteSkillHubReference,
@@ -1215,7 +1216,9 @@ export default function SkillHubView({
   onRegisterNavigation,
   viewStateRef,
   embedded = false,
+  qingjian = false,
   agentPickerContainer = null,
+  gallerySearchContainer = null,
   tourStep, onTourStep, onTourFinish,
 }) {
   const feedback = useFeedback();
@@ -1273,6 +1276,7 @@ export default function SkillHubView({
   const botsRequestRef = useRef(0);
   const libraryRequestRef = useRef(0);
   const catalogueRequestRef = useRef(0);
+  const lastCatalogueQuery = useRef(query);
   const localRequestRef = useRef(0);
   const recheckedInventory = useRef('');
   const saveRequestRef = useRef(0);
@@ -1681,6 +1685,7 @@ export default function SkillHubView({
   }, [bots]);
 
   const searchCatalogue = useCallback(async (searchQuery = '') => {
+    lastCatalogueQuery.current = searchQuery;
     const requestID = catalogueRequestRef.current + 1;
     catalogueRequestRef.current = requestID;
     setLoadingCatalogue(true);
@@ -1700,6 +1705,15 @@ export default function SkillHubView({
       if (requestID === catalogueRequestRef.current) setLoadingCatalogue(false);
     }
   }, []);
+
+  // Keep live filtering in sync with older servers that return only the last search.
+  useEffect(() => {
+    if (!qingjian || activeSection !== 'catalogue' || query === lastCatalogueQuery.current) return;
+    const timer = setTimeout(() => {
+      if (query !== lastCatalogueQuery.current) searchCatalogue(query);
+    }, query ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [qingjian, activeSection, query, searchCatalogue]);
 
   const loadLibraryLocalSkills = useCallback(async () => {
     const requestID = ++libraryRequestRef.current;
@@ -3006,7 +3020,9 @@ export default function SkillHubView({
     tourStep={tourStep} onTourStep={onTourStep} onTourFinish={onTourFinish}
     browseStateRef={browseStateRef}
     embedded={embedded}
+    qingjian={qingjian}
     agentPickerContainer={agentPickerContainer}
+    gallerySearchContainer={gallerySearchContainer}
     onRegisterNavigation={onRegisterNavigation}
     actionNotice={actionNotice}
     installs={installs}
@@ -3047,6 +3063,7 @@ export default function SkillHubView({
     loadingLocalSkills={loadingLocalSkills}
     loadingLibraryLocalSkills={loadingLibraryLocalSkills}
     libraryLocalError={libraryLocalError}
+    onRetryLocalSkills={loadLibraryLocalSkills}
     localNotice={localNotice}
     localSkills={localSkills}
     publicationReports={visiblePublicationReports}

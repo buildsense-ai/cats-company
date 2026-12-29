@@ -3,11 +3,18 @@ import { getToken, getAuthRevision } from '../auth-session';
 export async function reviewRequest(action, payload = {}) {
   const revision = getAuthRevision();
   const token = getToken();
-  const response = await fetch('/qingjian-review/api/' + action, {
+  const send = () => fetch('/qingjian-review/api/' + action, {
     method: 'POST', redirect: 'error', cache: 'no-store',
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     body: JSON.stringify(payload),
   });
+  let response = await send();
+  // Only the public catalogue read is replayable. Never retry a submission or a like.
+  if (action === 'gallery' && [502, 503, 504].includes(response.status)) {
+    await new Promise(resolve => setTimeout(resolve, 450));
+    if (revision !== getAuthRevision()) throw Error('账号已切换，请刷新');
+    response = await send();
+  }
   if (!response.headers.get('content-type')?.includes('application/json')) {
     throw Error('造物审核服务未接入或暂时不可用，请稍后重试。');
   }

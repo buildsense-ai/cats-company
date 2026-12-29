@@ -1,3 +1,4 @@
+import { TideCat } from './tide-cat';
 import React, { useMemo, useRef, useState } from 'react';
 import '../dev/tide-lab.css';
 import { Catalogue, PublishButton } from './creation-review';
@@ -13,8 +14,10 @@ function GameShow({ works, open }) {
   return <Edition issue={issue} entries={works} open={open} collection/>;
 }
 
-export default function ReviewExhibition({ uid, tide, onIdea, onApps, onSkills, standalone = false }) {
-  const [view, setView] = useState('collection');
+export default function ReviewExhibition({ uid, tide, onIdea, onApps, onSkills, standalone = false,
+  skills, searchSlot, guardNavigation = action => action(), onGallery }) {
+  const [view, setView] = useState(() =>
+    standalone && new URLSearchParams(window.location.search).get('view') === 'all' ? 'all' : 'collection');
   const [query, search] = useState('');
   const page = useRef(null);
   function renderGallery({ works, viewer, ready, issue, select, admin, desk, toggleDesk, panel, refresh, remix, preparing }) {
@@ -24,37 +27,44 @@ export default function ReviewExhibition({ uid, tide, onIdea, onApps, onSkills, 
     const games = gameWorks(works);
     const special = view === 'games' && games.length === 3;
     const feature = !catalogue && special;
-    function go(next) {
+    const go = next => guardNavigation(() => {
+      if (skills) onGallery(next);
       search('');
       setView(next);
       if (page.current) page.current.scrollTop = 0;
       if (next !== 'games') refresh();
-    }
-    return <main ref={page} className="tl" data-gallery="true" aria-label="造物库">
+    });
+    const Frame = skills ? 'div' : 'main';
+    return <Frame ref={page} className={skills ? "tl tc-skill-view" : "tl"} data-gallery="true" data-standalone={standalone || undefined} aria-label="造物库">
       <header>
         <nav>
-          <strong className="tc-logo">造物库</strong>
-          <button aria-pressed={!catalogue} onClick={() => go('collection')}>{feature?'返回常设展':'常设展'}</button>
-          <button aria-pressed={catalogue} onClick={() => go('all')}>全部造物</button>
+          <strong className="tc-logo">
+            {skills ? <button type="button" aria-label="返回展厅" onClick={() => go('collection')}><TideCat size={30}/>造物库</button>
+              : <><TideCat size={30}/>造物库</>}
+          </strong>
+          <button aria-pressed={!skills && !catalogue} onClick={() => go('collection')}>{!skills && feature?'返回常设展':'常设展'}</button>
+          <button aria-pressed={!skills && catalogue} onClick={() => go('all')}>全部造物</button>
+          {standalone && <a className="tc-skills-link" href="/qingjian/skills">技能库</a>}
           {standalone && ready && <a className="qc-home" href="/">{account ? '回到工作台' : '登录投稿'} ↗</a>}
-          {onSkills && <button onClick={onSkills}>技能库</button>}
-          {onApps && <button onClick={onApps}>我的应用 ↗</button>}
-          {admin && <button onClick={toggleDesk}>审核后台</button>}
+          {onSkills && <button id="qj-skills-tab" aria-pressed={!!skills}
+            onClick={() => { if (!skills) onSkills(); }}>技能库</button>}
+          {onApps && <button onClick={() => guardNavigation(onApps)}>我的应用 ↗</button>}
+          {admin && <button onClick={() => guardNavigation(toggleDesk)}>审核后台</button>}
         </nav>
         <div className="tc-tools">
-          <input type="search" aria-label="搜索作品或作者" placeholder="搜索作品或作者"
-            value={query} onChange={event => { search(event.target.value); page.current.scrollTop = 0; }}/>
+          {skills ? <div className="tc-skill-search" ref={searchSlot}/> : <input type="search" aria-label="搜索作品或作者" placeholder="搜索作品或作者"
+            value={query} onChange={event => { search(event.target.value); page.current.scrollTop = 0; }}/>}
           {tide && <TideSky scene={tide[0]} onChange={tide[1]}/>}
           {canSubmitCreation(account) && <PublishButton/>}
         </div>
       </header>
-      <div className="tl-content" data-feature={feature ? true : undefined}>
+      {skills || <div className="tl-content" data-feature={feature ? true : undefined}>
         {panel}
         {feature ? <GameShow works={works} open={select}/> :
           ready && <CuratedGallery uid={account} issue={issue} remix={remix} preparing={preparing} hall={!catalogue} query={query} works={works} open={select}
             enter={() => go('games')} onIdea={onIdea} all={() => go('all')}/>}
-      </div>
-    </main>;
+      </div>}
+    </Frame>;
   }
   return <Catalogue tide={tide} onIdea={onIdea}>{renderGallery}</Catalogue>;
 }

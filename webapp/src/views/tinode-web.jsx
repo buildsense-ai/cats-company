@@ -539,7 +539,9 @@ function TinodeWebApp({ location }) {
   const tide = useTideScene(theme === 'tide');
   const isTide = theme === 'tide';
   const visuals = useJournal(isTide ? journalKey(user) : null);
+  const gallerySkills = pathname === '/qingjian/skills' || pathname === '/qingjian/skills/';
   const [activeView, changeView] = useState(() => {
+    if (gallerySkills) return 'skillhub';
     if (isTablePreview(location)) return 'table-preview';
     const params = new URLSearchParams(search);
     if (/^[a-z][a-z0-9_-]{0,47}$/.test(params.get('app_review') || '')) return 'apps';
@@ -548,10 +550,16 @@ function TinodeWebApp({ location }) {
       && params.get('personal_home_preview') === '1') return 'personal-home';
     return pathname === '/' && !search ? restoredView(viewerUid) : 'chats';
   });
+  // Login can return from /login?next=... without remounting the workspace.
+  useEffect(() => {
+    if (gallerySkills) changeView('skillhub');
+  }, [gallerySkills]);
   // Keep history entries local to this tab. Never store message contents,
   // tokens or permissions. Explicit deep links own their navigation.
   const setActiveView = useCallback(view => {
-    if (isTablePreview(window.location)) navigateBrowserPath('/', { replace: true });
+    if (isTablePreview(window.location) || (gallerySkills && view !== 'skillhub')) {
+      navigateBrowserPath('/', { replace: true });
+    }
     if (viewerUid && getToken() && window.location.pathname === '/' && !window.location.search) {
       const history = window.history;
       const here = history.state?.ccView;
@@ -562,7 +570,7 @@ function TinodeWebApp({ location }) {
       }
     }
     changeView(view);
-  }, [viewerUid]);
+  }, [viewerUid, gallerySkills]);
   useEffect(() => {
     const restore = () => {
       if (isTablePreview(window.location)) changeView('table-preview');
@@ -575,6 +583,9 @@ function TinodeWebApp({ location }) {
   const betaLibrarySurface = libraryOpen ? (activeView === 'apps' ? 'apps' : 'skills') : null;
   useBetaOpsPage(betaLibrarySurface, viewerUid);
   const [libraryTourStep, setLibraryTourStep] = useState(null);
+  const [realSpace, setRealSpace] = useState(false);
+  const tideSkills = (isTide || gallerySkills) && activeView === 'skillhub'
+    && (!TideLab || realSpace || gallerySkills) && (!libraryTourStep || libraryTourStep === 'done');
   const appsTabGuideRef = useRef(null);
   useEffect(() => {
     if (!libraryOpen) setLibraryTourStep(null);
@@ -791,7 +802,6 @@ function TinodeWebApp({ location }) {
         Object.is(at, old.tasks[i].at)) ? old : { uid: viewerUid, tasks, running });
   }, [viewerUid]);
   const [entry, setEntry] = useState(null);
-  const [realSpace, setRealSpace] = useState(false);
   const openPrefs = pane => { startProfile(pane); setShowProfileEditor(true); };
   const openHome = (view='tide-profile') => {
     setMobileSidebarOpen(false);
@@ -2383,6 +2393,37 @@ function TinodeWebApp({ location }) {
     />
   );
   const localAssistantBar = renderLocalAssistantBar();
+  const leaveSkills = action => {
+    if (tideSkills && skillHubNavigateRef.current) return skillHubNavigateRef.current(action);
+    action();
+  };
+  const skillsPanel = (
+    <div className="cc-library-panel" role={tideSkills ? "region" : "tabpanel"} id="cc-library-skills-panel" aria-labelledby={tideSkills ? 'qj-skills-tab' : 'cc-library-skills-tab'}
+      hidden={activeView !== 'skillhub'} data-loading-region="">
+      {activeView === 'skillhub' && (
+        <Suspense fallback={<SecondaryViewLoading kind="skills" label="正在读取能力" />}>
+          <SkillHubView
+            key={user?.uid}
+            user={user}
+            qingjian={tideSkills}
+            agentPickerContainer={tideSkills ? null : libraryHeaderControls}
+            gallerySearchContainer={tideSkills ? libraryHeaderControls : null}
+            tourStep={libraryTourStep} onTourStep={setLibraryTourStep} onTourFinish={returnFromLibrary}
+            viewStateRef={skillHubViewStateRef}
+            installQueues={skillInstallQueues}
+            initialAgent={skillHubInitialAgent}
+            skillHubUpdateSummary={skillHubUpdateSummary}
+            onRegisterSkillHubCatalogue={registerSkillHubCatalogue}
+            onRefreshSkillHubUpdateSummary={refreshSkillHubUpdateSummary}
+            onStartPublicationRepair={startPublicationRepair}
+            onRegisterNavigation={registerSkillHubNavigation}
+            embedded
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+
   return (
     <div
       ref={appShellRef}
@@ -2597,7 +2638,7 @@ function TinodeWebApp({ location }) {
         <div className="v3-main-body">
           {/* A view owns its loading handoff; navigation must retire that region. */}
           <div id="catsco-main-content" tabIndex={-1} key={libraryOpen ? 'library' : activeView} data-loading-region="" className="v3-main-content">
-            {isTide && realSpace && ['apps','skillhub'].includes(activeView) &&
+            {isTide && realSpace && !tideSkills && ['apps','skillhub'].includes(activeView) &&
               <div className="q-demo"><button onClick={() => { setRealSpace(false); openLibraryTab('apps'); }}>返回展厅</button></div>}
             <FeatureLoadBoundary view={activeView} onBack={() => setActiveView('chats')}>
             {isTide && !TideLab && ['tide-profile','tide-studio'].includes(activeView) ? (
@@ -2606,18 +2647,31 @@ function TinodeWebApp({ location }) {
                   onEdit={() => openPrefs('profile')} onHome={openHome} onLibrary={openLibraryTab}
                   onIdea={() => handleNewTask()}
                   apps={<AppsView user={user} reviewDrafts={appReviewDrafts} initialManageableOnly />}
-                  skills={<SkillHubView user={user} installQueues={skillInstallQueues} skillHubUpdateSummary={skillHubUpdateSummary}
+                  skills={<SkillHubView qingjian user={user} installQueues={skillInstallQueues} skillHubUpdateSummary={skillHubUpdateSummary}
                     onRefreshSkillHubUpdateSummary={refreshSkillHubUpdateSummary} onStartPublicationRepair={startPublicationRepair} />}
                   vault={<PersonalWorkbenchApp tide embedded user={user} reviewDrafts={appReviewDrafts}
                     onResolveAgent={resolveAgentTopic} onOpenTopic={openPersonalHomeTopic} onOpenProfile={() => openPrefs('profile')} />}/>
               </Suspense>
-            ) : isTide && !TideLab && !realSpace && activeView === 'apps' ? (
+            ) : tideSkills || (isTide && !TideLab && !realSpace && activeView === 'apps') ? (
               <Suspense fallback={<SecondaryViewLoading label="正在打开展厅" kind="apps" />}>
-                <TideExhibition key={user.uid} uid={user.uid} tide={tide} onIdea={idea => handleNewTask({idea})}
-                  onApps={() => setRealSpace(true)}
-                  onSkills={() => { setRealSpace(true); openLibraryTab('skillhub'); }}/>
+                <TideExhibition key={user.uid} uid={user.uid} tide={isTide ? tide : null} onIdea={idea => handleNewTask({idea})}
+                  onApps={() => { setRealSpace(true); openLibraryTab('apps'); }}
+                  onSkills={() => openLibraryTab('skillhub')}
+                  guardNavigation={leaveSkills}
+                  onGallery={next => {
+                    if (gallerySkills) return navigateBrowserPath(next === 'all' ? '/qingjian/gallery?view=all' : '/qingjian/gallery');
+                    setRealSpace(false);
+                    openLibraryTab('apps');
+                  }}
+                  searchSlot={setLibraryHeaderControls}
+                  skills={tideSkills ? (
+                    <section className="cc-library-workspace qj-skill-market" aria-labelledby="qj-skills-tab"
+                      onClickCapture={event => trackBetaOpsClick(event, 'skills')}>
+                      {skillsPanel}
+                    </section>
+                  ) : null}/>
               </Suspense>
-            ) : isTide && TideLab && !realSpace && ['apps','skillhub','tide-studio','tide-profile'].includes(activeView) ? (
+            ) : isTide && TideLab && !gallerySkills && !realSpace && ['apps','skillhub','tide-studio','tide-profile'].includes(activeView) ? (
               <Suspense fallback={<SecondaryViewLoading label="正在打开空间" />}>
                 <TideLab key={user.uid + activeView + entry} view={activeView} onHome={openHome}
                   homeProps={{ user, tide, vault: <PersonalWorkbenchApp tide embedded key={user.uid} user={user} reviewDrafts={appReviewDrafts}
@@ -2692,28 +2746,7 @@ function TinodeWebApp({ location }) {
                     </Suspense>
                   )}
                 </div>
-                <div className="cc-library-panel" role="tabpanel" id="cc-library-skills-panel" aria-labelledby="cc-library-skills-tab"
-                  hidden={activeView !== 'skillhub'} data-loading-region="">
-                  {activeView === 'skillhub' && (
-                    <Suspense fallback={<SecondaryViewLoading kind="skills" label="正在读取能力" />}>
-                      <SkillHubView
-                        key={user?.uid}
-                        user={user}
-                        agentPickerContainer={libraryHeaderControls}
-                        tourStep={libraryTourStep} onTourStep={setLibraryTourStep} onTourFinish={returnFromLibrary}
-                        viewStateRef={skillHubViewStateRef}
-                        installQueues={skillInstallQueues}
-                        initialAgent={skillHubInitialAgent}
-                        skillHubUpdateSummary={skillHubUpdateSummary}
-                        onRegisterSkillHubCatalogue={registerSkillHubCatalogue}
-                        onRefreshSkillHubUpdateSummary={refreshSkillHubUpdateSummary}
-                        onStartPublicationRepair={startPublicationRepair}
-                        onRegisterNavigation={registerSkillHubNavigation}
-                        embedded
-                      />
-                    </Suspense>
-                  )}
-                </div>
+                {skillsPanel}
               </section>
             ) : !showOnboardingPreview && activeTopic ? (
               <MessagesView tide={isTide}
