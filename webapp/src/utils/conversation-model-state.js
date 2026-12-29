@@ -17,3 +17,31 @@ export function resolveScopedModelState(activeTopic, scopedModelState) {
   }
   return HIDDEN_MODEL_STATE;
 }
+
+export function conversationModelSwitchingAvailable(config) {
+  return Boolean(
+    config
+    && config.session_model_switching_enabled === true
+    && config.runtime_conversation_model_supported === true,
+  );
+}
+
+export function conversationModelFallback(config) {
+  if (!config || typeof config !== 'object') return null;
+  if (config.session_model_switching_enabled !== true) return { kind: 'plan' };
+  if (config.runtime_conversation_model_supported !== true) {
+    return {
+      kind: 'runtime',
+      runtimeVersion: config.runtime_version || '',
+      minVersion: config.runtime_conversation_model_min_version || '1.8.5',
+    };
+  }
+  return null;
+}
+
+export function isConversationOverrideActive(config) {
+  return Boolean(
+    config
+    && (config.conversation_override === true || config.source === 'conversation'),
+  );
+}

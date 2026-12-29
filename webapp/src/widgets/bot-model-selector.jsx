@@ -9,6 +9,11 @@ import {
   reasoningEffortLabel,
   resolveConversationModelDisplay,
 } from '../utils/relay-usage';
+import {
+  conversationModelFallback,
+  conversationModelSwitchingAvailable,
+  isConversationOverrideActive,
+} from '../utils/conversation-model-state';
 import CustomSelect from './custom-select';
 
 const APPLY_POLL_MS = 2000;
@@ -134,6 +139,9 @@ export function describeModelConfigRequestError(error, action = '切换') {
     error?.data?.error,
     error?.data?.detail,
   ].filter(Boolean).map(String).join(' ');
+  if (status === 409 && error?.data?.code === 'conversation_model_runtime_unsupported') {
+    return '当前 XiaoBa 版本不支持按会话切换模型，请升级客户端后重试。';
+  }
   if (status === 400) {
     if (/api key|required|custom model|自定义/i.test(detail)) return '请完整填写自定义模型地址、模型名称和 API Key。';
     return '该模型或推理强度暂不受支持，请刷新列表后重试。';
@@ -218,16 +226,21 @@ function ModelPanel({ tide, anchor, panel, children }) {
   return createPortal(<div ref={panel} className="q-model-panel">{children}</div>, document.body);
 }
 
-export default function BotModelSelector({ currentModelName, agentModelState, activeAgent, tide = false, onSkills }) {
+export default function BotModelSelector({ currentModelName, agentModelState, activeAgent, tide = false, onSkills, topicId = '' }) {
   const panelRef = useRef(null);
   const menuRef = useRef(null);
   const activeBotUIDRef = useRef(0);
+  const activeTopicIdRef = useRef('');
+  const configScopeRef = useRef('');
   const selectionVersion = useRef(0);
   const reading = useRef(0);
   const saving = useRef(false);
+  const activeTopicId = String(topicId || '').trim();
   const activeBotUID = Number(activeAgent?.uid || (tide && activeAgent?.id)) || 0;
   const isModelOwner = activeBotUID > 0 && (tide ? ownedTaskAgent(activeAgent) : activeAgent?.isOwner === true);
   const [modelConfig, setModelConfig] = useState(null);
+  const [configScope, setConfigScope] = useState('');
+  const [conversationFallback, setConversationFallback] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [expandedModelID, setExpandedModelID] = useState('');
   const [customEditorOpen, setCustomEditorOpen] = useState(false);
@@ -237,22 +250,71 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
   const [savingKey, setSavingKey] = useState('');
   const [error, setError] = useState('');
   const [applyWaitExpired, setApplyWaitExpired] = useState(false);
+  const isConversationMode = configScope === 'conversation';
   const runtimeUnavailable = isModelOwner && Number(modelConfig?.uid) === activeBotUID
     && modelConfig?.management_enabled !== false && modelConfig?.runtime_supported !== true;
   const canManageModel = isModelOwner && Number(modelConfig?.uid) === activeBotUID
-    && modelConfig?.management_enabled !== false && modelConfig?.runtime_supported === true;
+    && modelConfig?.management_enabled !== false && modelConfig?.runtime_supported === true
+    && (!isConversationMode || modelConfig?.runtime_conversation_model_supported === true);
 
-  const loadConfig = async (uid, includeUsage, action = '加载', { silent = false } = {}) => {
+  const loadConfig = async (uid, includeUsage, action = '加载', { silent = false, resolveScope = false } = {}) => {
     if (saving.current) return null;
     const version = selectionVersion.current;
     const id = ++reading.current;
+    const topic = activeTopicIdRef.current;
     const current = () => activeBotUIDRef.current === uid
+      && activeTopicIdRef.current === topic
       && version === selectionVersion.current && id === reading.current;
+    const loadBotConfig = () => api.getBotModelConfig(uid, { includeUsage });
     try {
       if (!modelConfig) setLoading(true);
       if (includeUsage && !silent) setUsageState('loading');
-      const config = await api.getBotModelConfig(uid, { includeUsage });
+      let nextScope = resolveScope ? '' : configScopeRef.current;
+      let nextFallback = resolveScope ? null : conversationFallback;
+      let config = null;
+      if (topic && (resolveScope || nextScope === '')) {
+        try {
+          const conversation = await api.getConversationModelConfig(uid, topic);
+          if (!current()) return null;
+          if (conversationModelSwitchingAvailable(conversation)) {
+            nextScope = 'conversation';
+            nextFallback = null;
+            config = conversation;
+          } else {
+            nextScope = 'bot';
+            nextFallback = conversationModelFallback(conversation);
+            config = await loadBotConfig();
+          }
+        } catch (conversationError) {
+          if (!current()) return null;
+          nextScope = 'bot';
+          nextFallback = null;
+          config = await loadBotConfig();
+        }
+      } else if (topic && nextScope === 'conversation') {
+        try {
+          const conversation = await api.getConversationModelConfig(uid, topic);
+          if (!current()) return null;
+          if (conversationModelSwitchingAvailable(conversation)) {
+            config = conversation;
+          } else {
+            nextScope = 'bot';
+            nextFallback = conversationModelFallback(conversation);
+            config = await loadBotConfig();
+          }
+        } catch (conversationError) {
+          if (!current()) return null;
+          nextScope = 'bot';
+          nextFallback = null;
+          config = await loadBotConfig();
+        }
+      } else {
+        config = await loadBotConfig();
+      }
       if (!current()) return null;
+      configScopeRef.current = nextScope;
+      setConfigScope(nextScope);
+      setConversationFallback(nextFallback);
       setModelConfig(config);
       if (includeUsage) setUsageState('loaded');
       setError('');
@@ -272,6 +334,8 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     selectionVersion.current += 1;
     saving.current = false;
     activeBotUIDRef.current = activeBotUID;
+    activeTopicIdRef.current = activeTopicId;
+    configScopeRef.current = '';
     setMenuOpen(false);
     setExpandedModelID('');
     setCustomEditorOpen(false);
@@ -281,16 +345,18 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     setApplyWaitExpired(false);
     setSavingKey('');
     setModelConfig(null);
+    setConfigScope('');
+    setConversationFallback(null);
     if (!isModelOwner) {
       setLoading(false);
       return undefined;
     }
-    // 页面刚打开就把「配置 + 额度」一起读回来（后端这条读接口现在只取 limits，
-    // 不再扫 logs.db 算用量，实测十几毫秒）；否则菜单首次打开要单独发一次带
-    // include_usage 的请求，期间所有旧额度模型都显示「额度同步中」。
-    loadConfig(activeBotUID, true);
+    // 页面刚打开就把「配置 + 额度」一起读回来；会话级模型优先走
+    // /api/conversations/model，旧运行端或旧套餐自动回落到 bot 默认层。
+    setLoading(true);
+    loadConfig(activeBotUID, true, '加载', { resolveScope: true });
     return undefined;
-  }, [activeBotUID, isModelOwner]);
+  }, [activeBotUID, isModelOwner, activeTopicId]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -356,10 +422,14 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
   const desiredKind = modelConfig?.desired?.kind || (modelConfig?.configured ? 'catalog' : 'local');
   const desiredModelID = modelConfig?.desired?.model_id || 'local';
   const desiredModel = modelConfig?.models?.find((model) => model.id === desiredModelID);
+  const conversationOverrideActive = isConversationMode && isConversationOverrideActive(modelConfig);
   const modelApplyError = modelConfig?.status === 'failed'
     ? describeModelApplyError(modelConfig.last_error)
     : '';
-  const feedback = error || modelApplyError || (savingKey
+  const conversationBindingNotice = modelConfig?.conversation_binding_unavailable
+    ? '此会话之前选择的模型已不可用，已回退到机器人默认模型。'
+    : '';
+  const feedback = error || modelApplyError || conversationBindingNotice || (savingKey
     ? '正在保存模型设置，请稍候。'
     : modelApplyPending
       ? applyWaitExpired
@@ -396,13 +466,17 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     setLoading(false);
     setUsageState('idle');
     const uid = activeBotUID;
+    const topic = activeTopicIdRef.current;
+    const saveConversation = configScopeRef.current === 'conversation' && Boolean(topic);
     setError('');
     setSavingKey(key);
     try {
-      const config = await api.updateBotModelConfig(uid, payload);
-      if (activeBotUIDRef.current !== uid) return;
+      const config = saveConversation
+        ? await api.updateConversationModelConfig(uid, topic, payload)
+        : await api.updateBotModelConfig(uid, payload);
+      if (activeBotUIDRef.current !== uid || activeTopicIdRef.current !== topic) return;
       if (version !== selectionVersion.current) {
-        // The same owner was reopened while this write was in flight.
+        // The same owner or conversation was reopened while this write was in flight.
         if (!saving.current) void loadConfig(uid, false);
         return;
       }
@@ -412,9 +486,13 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       setCustomEditorOpen(false);
       setCustomDraft((current) => ({ ...current, api_key: '' }));
     } catch (requestError) {
-      if (activeBotUIDRef.current === uid && selectionVersion.current === version) setError(describeModelConfigRequestError(requestError));
+      if (activeBotUIDRef.current === uid && activeTopicIdRef.current === topic
+        && selectionVersion.current === version) {
+        setError(describeModelConfigRequestError(requestError));
+      }
     } finally {
-      if (activeBotUIDRef.current === uid && selectionVersion.current === version) {
+      if (activeBotUIDRef.current === uid && activeTopicIdRef.current === topic
+        && selectionVersion.current === version) {
         saving.current = false;
         setSavingKey('');
       }
@@ -426,6 +504,8 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     model_id: modelID,
     reasoning_effort: reasoningEffort,
   }, `${modelID}:${reasoningEffort}`);
+
+  const saveInheritSelection = () => saveSelection({ kind: 'inherit' }, 'inherit');
 
   const openCustomEditor = () => {
     setExpandedModelID('');
@@ -463,7 +543,10 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     const next = !menuOpen;
     setMenuOpen(next);
     // 已经持有额度时不切回「额度同步中」：静默刷新，旧数值留到新响应返回。
-    if (next && isModelOwner) loadConfig(activeBotUID, true, '加载', { silent: usageState === 'loaded' });
+    if (next && isModelOwner) loadConfig(activeBotUID, true, '加载', {
+      silent: usageState === 'loaded',
+      resolveScope: !configScopeRef.current,
+    });
   };
 
   const displayedSelection = activeCloudSelection(modelConfig);
@@ -471,7 +554,14 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     ? modelConfig?.models?.find((model) => model.id === displayedSelection.model_id)
     : null;
   const cloudSelectionActive = displayedSelection && displayedSelection.kind !== 'local';
-  const headerSource = display.meta === '自备模型' ? display.meta : '';
+  const headerSource = display.meta === '自备模型'
+    ? display.meta
+    : (conversationOverrideActive ? '本会话' : '');
+  const conversationFallbackHint = conversationFallback?.kind === 'runtime'
+    ? `${conversationFallback.runtimeVersion ? `当前 XiaoBa 版本 ${conversationFallback.runtimeVersion}` : '当前 XiaoBa 版本较旧或尚未上报版本'}，暂不支持按会话切换；这里的切换会更新该员工的默认模型，升级到 ${conversationFallback.minVersion} 后可单独设置本会话。`
+    : conversationFallback?.kind === 'plan'
+      ? '当前套餐暂不支持按会话单独切换；这里的切换会更新该员工的默认模型。'
+      : '';
   const headerContext = cloudSelectionActive
     ? displayedSelection.kind === 'custom'
       ? customContextWindow
@@ -548,6 +638,14 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
             <strong>模型与能力</strong>
             {onSkills && <button type="button" onClick={() => { setMenuOpen(false); onSkills(); }}>管理技能 ↗</button>}
           </div>}
+          {isConversationMode && !customEditorOpen && (
+            <div className="v3-model-scope-note" role="note">
+              仅作用于当前会话；其他会话继续使用各自的模型设置。
+            </div>
+          )}
+          {conversationFallbackHint && !loading && !customEditorOpen && (
+            <div className="v3-model-scope-note" role="note">{conversationFallbackHint}</div>
+          )}
           {loading && !modelConfig ? (
             <div className="v3-model-menu-message">正在加载模型...</div>
           ) : !canManageModel ? (
@@ -557,7 +655,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
                   : modelConfig?.management_enabled === false ? '当前账号暂未开放云端模型设置。'
                     : '暂时无法读取模型配置。'}
               {isModelOwner && <button type="button" disabled={loading}
-                onClick={() => loadConfig(activeBotUID, true)}>重新读取</button>}
+                onClick={() => loadConfig(activeBotUID, true, '加载', { resolveScope: true })}>重新读取</button>}
             </div>
           ) : customEditorOpen ? (
             <form className="v3-custom-model-editor" onSubmit={saveCustomModel}>
@@ -633,23 +731,42 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
             </form>
           ) : (
             <>
-              <button
-                type="button"
-                className={`v3-model-menu-item ${desiredKind === 'local' ? 'selected' : ''}`}
-                role="menuitem"
-                onClick={() => saveCatalogSelection('local')}
-                disabled={transitioning}
-              >
-                <span><strong>设备本地配置</strong><small>沿用桌面端当前模型</small></span>
-                {desiredKind === 'local' && <Check size={15} aria-hidden="true" />}
-              </button>
+              {isConversationMode && (
+                <button
+                  type="button"
+                  className={`v3-model-menu-item ${!conversationOverrideActive ? 'selected' : ''}`}
+                  role="menuitem"
+                  onClick={saveInheritSelection}
+                  disabled={transitioning}
+                >
+                  <span>
+                    <strong>跟随机器人默认模型</strong>
+                    <small>{conversationOverrideActive ? '切回该员工的默认模型' : '当前会话未单独指定模型'}</small>
+                  </span>
+                  {!conversationOverrideActive && <Check size={15} aria-hidden="true" />}
+                </button>
+              )}
+              {!isConversationMode && (
+                <button
+                  type="button"
+                  className={`v3-model-menu-item ${desiredKind === 'local' ? 'selected' : ''}`}
+                  role="menuitem"
+                  onClick={() => saveCatalogSelection('local')}
+                  disabled={transitioning}
+                >
+                  <span><strong>设备本地配置</strong><small>沿用桌面端当前模型</small></span>
+                  {desiredKind === 'local' && <Check size={15} aria-hidden="true" />}
+                </button>
+              )}
               {(modelConfig?.models || []).map((model) => {
                 const efforts = model.reasoning_efforts || [];
                 const available = model.available !== false;
                 const hasReasoning = available && efforts.length > 0;
                 const hasVision = available && model.vision === true;
                 const hasOptions = hasReasoning || hasVision;
-                const selected = desiredKind === 'catalog' && desiredModelID === model.id;
+                const selected = isConversationMode
+                  ? conversationOverrideActive && desiredKind === 'catalog' && desiredModelID === model.id
+                  : desiredKind === 'catalog' && desiredModelID === model.id;
                 const modelLabel = formatModelDisplayName(model.label || model.id);
                 const defaultReasoningEffort = model.default_reasoning_effort || efforts[0] || '';
 
@@ -734,25 +851,27 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
                   </div>
                 );
               })}
-              <button
-                type="button"
-                className={`v3-model-menu-item v3-custom-model-entry ${desiredKind === 'custom' ? 'selected' : ''}`}
-                role="menuitem"
-                onClick={openCustomEditor}
-                disabled={transitioning || modelConfig?.custom_supported === false}
-              >
-                <span>
-                  <strong>自定义模型</strong>
-                  <small>{modelConfig?.custom_unavailable_reason
-                    ? modelConfig.custom_unavailable_reason
-                    : modelConfig?.custom_supported === false
-                      ? '云端自定义模型暂不可用'
-                    : modelConfig?.custom?.api_key_configured
-                      ? `${modelConfig.custom.model} · 凭证 ${modelConfig.custom.api_key_hint}${customContextWindow ? ` · 上下文 ${customContextWindow}` : ''}`
-                      : '配置自己的 API 地址、模型和密钥'}</small>
-                </span>
-                <Settings2 size={15} />
-              </button>
+              {!isConversationMode && (
+                <button
+                  type="button"
+                  className={`v3-model-menu-item v3-custom-model-entry ${desiredKind === 'custom' ? 'selected' : ''}`}
+                  role="menuitem"
+                  onClick={openCustomEditor}
+                  disabled={transitioning || modelConfig?.custom_supported === false}
+                >
+                  <span>
+                    <strong>自定义模型</strong>
+                    <small>{modelConfig?.custom_unavailable_reason
+                      ? modelConfig.custom_unavailable_reason
+                      : modelConfig?.custom_supported === false
+                        ? '云端自定义模型暂不可用'
+                      : modelConfig?.custom?.api_key_configured
+                        ? `${modelConfig.custom.model} · 凭证 ${modelConfig.custom.api_key_hint}${customContextWindow ? ` · 上下文 ${customContextWindow}` : ''}`
+                        : '配置自己的 API 地址、模型和密钥'}</small>
+                  </span>
+                  <Settings2 size={15} />
+                </button>
+              )}
             </>
           )}
           {feedback && (

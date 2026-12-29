@@ -17,6 +17,8 @@ const (
 	conversationModelSourceBot          = "bot"
 
 	conversationModelKindInherit = "inherit"
+
+	conversationModelMinRuntimeVersion = "1.8.5"
 )
 
 type conversationModelUpdateRequest struct {
@@ -29,9 +31,14 @@ type conversationGroupMembersReader interface {
 	GetGroupMembers(groupID int64) ([]*types.GroupMember, error)
 }
 
+type conversationRuntimeVersionReader interface {
+	GetBotDefinition(botUID int64) (*types.BotDefinitionRecord, error)
+}
+
 // ConversationModelHandler manages per-(bot, topic) model overrides. Only
-// Responses models approved in the credit catalog can be selected; older plans
-// and non-Responses models stay on the legacy bot-level path.
+// Responses models approved in the credit catalog can be selected; older plans,
+// non-Responses models and runtimes predating per-conversation support stay on
+// the legacy bot-level path.
 type ConversationModelHandler struct {
 	owners   botModelOwnershipStore
 	models   store.BotModelConfigStore
@@ -58,6 +65,64 @@ func NewConversationModelHandler(
 		handler.groups = reader
 	}
 	return handler
+}
+
+func (h *ConversationModelHandler) runtimeVersionForBot(botUID int64) string {
+	for _, candidate := range []interface{}{h.owners, h.models} {
+		reader, ok := candidate.(conversationRuntimeVersionReader)
+		if !ok {
+			continue
+		}
+		record, err := reader.GetBotDefinition(botUID)
+		if err != nil || record == nil || record.DefaultPrompt == nil {
+			continue
+		}
+		if version := strings.TrimSpace(record.DefaultPrompt.XiaoBaVersion); version != "" {
+			return version
+		}
+	}
+	return ""
+}
+
+func conversationRuntimeVersionAtLeast(version string, wantMajor, wantMinor, wantPatch int) bool {
+	version = strings.TrimSpace(version)
+	version = strings.TrimPrefix(version, "v")
+	if version == "" {
+		return false
+	}
+	if build := strings.IndexByte(version, '+'); build >= 0 {
+		version = version[:build]
+	}
+	if strings.Contains(version, "-") {
+		// Pre-releases are not accepted as a stable conversation-model runtime.
+		return false
+	}
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	numbers := make([]int, 3)
+	for index, part := range parts {
+		if part == "" {
+			return false
+		}
+		parsed, err := strconv.Atoi(part)
+		if err != nil || parsed < 0 {
+			return false
+		}
+		numbers[index] = parsed
+	}
+	if numbers[0] != wantMajor {
+		return numbers[0] > wantMajor
+	}
+	if numbers[1] != wantMinor {
+		return numbers[1] > wantMinor
+	}
+	return numbers[2] >= wantPatch
+}
+
+func conversationModelRuntimeSupported(version string) bool {
+	return conversationRuntimeVersionAtLeast(version, 1, 8, 5)
 }
 
 // HandleOwner serves GET/PATCH /api/conversations/model?uid=<bot>&topic_id=<topic>.
@@ -174,6 +239,16 @@ func (h *ConversationModelHandler) handleOwnerPatch(
 		})
 		return
 	}
+	runtimeVersion := h.runtimeVersionForBot(botUID)
+	if !conversationModelRuntimeSupported(runtimeVersion) {
+		writeJSON(w, http.StatusConflict, map[string]interface{}{
+			"error":                                  "current XiaoBa version does not support per-conversation model switching; update XiaoBa to " + conversationModelMinRuntimeVersion + " or later",
+			"code":                                   "conversation_model_runtime_unsupported",
+			"runtime_version":                        runtimeVersion,
+			"runtime_conversation_model_min_version": conversationModelMinRuntimeVersion,
+		})
+		return
+	}
 	creditItems := h.config.creditModelCatalogItems(r.Context())
 	item, reasoning, ok := normalizeModelSelectionFromItems(creditItems, modelID, req.ReasoningEffort)
 	if !ok {
@@ -267,11 +342,16 @@ func (h *ConversationModelHandler) buildResponse(
 
 	credit, creditErr := h.config.creditPermission(ctx, ownerUID)
 	switchingEnabled := creditErr == nil && credit.known && credit.enabled && managementEnabled
+	runtimeVersion := h.runtimeVersionForBot(botUID)
+	runtimeSupported := conversationModelRuntimeSupported(runtimeVersion)
 	response["topic_id"] = topicID
 	response["source"] = conversationModelSourceBot
 	response["conversation_override"] = false
 	response["conversation_revision"] = int64(0)
 	response["session_model_switching_enabled"] = switchingEnabled
+	response["runtime_version"] = runtimeVersion
+	response["runtime_conversation_model_supported"] = runtimeSupported
+	response["runtime_conversation_model_min_version"] = conversationModelMinRuntimeVersion
 	if creditErr != nil {
 		response["quota_error"] = "模型权限暂时无法同步"
 	}
@@ -300,46 +380,52 @@ func (h *ConversationModelHandler) buildResponse(
 				return nil, nil, err
 			}
 			if binding != nil && strings.TrimSpace(binding.ModelID) != "" {
-				item, ok := findCatalogItemIn(creditItems, binding.ModelID)
-				if !ok {
-					// The model was retired or its credit pricing was revoked.
-					// Fall back to the bot-level selection instead of running an
-					// unapproved model.
-					response["conversation_binding_unavailable"] = true
+				if !runtimeSupported {
+					// Keep the saved binding for a future runtime upgrade, but
+					// report the bot-level selection as the effective model.
+					response["conversation_binding_runtime_pending"] = true
 				} else {
-					desired := map[string]interface{}{
-						"kind":             botModelKindCatalog,
-						"model_id":         item.ID,
-						"reasoning_effort": binding.ReasoningEffort,
-						"revision":         binding.Revision,
-						"updated_at":       binding.UpdatedAt,
+					item, ok := findCatalogItemIn(creditItems, binding.ModelID)
+					if !ok {
+						// The model was retired or its credit pricing was revoked.
+						// Fall back to the bot-level selection instead of running an
+						// unapproved model.
+						response["conversation_binding_unavailable"] = true
+					} else {
+						desired := map[string]interface{}{
+							"kind":             botModelKindCatalog,
+							"model_id":         item.ID,
+							"reasoning_effort": binding.ReasoningEffort,
+							"revision":         binding.Revision,
+							"updated_at":       binding.UpdatedAt,
+						}
+						if item.ContextWindowTokens > 0 {
+							desired["context_window_tokens"] = item.ContextWindowTokens
+						}
+						if runtime := catalogRuntimeDescriptor(item); runtime != nil {
+							desired["runtime"] = runtime
+						}
+						response["desired"] = desired
+						response["applied"] = map[string]interface{}{
+							"kind":             botModelKindCatalog,
+							"model_id":         item.ID,
+							"reasoning_effort": binding.ReasoningEffort,
+							"revision":         binding.Revision,
+							"applied_at":       binding.UpdatedAt,
+						}
+						response["status"] = "applied"
+						response["source"] = conversationModelSourceConversation
+						response["conversation_override"] = true
+						response["conversation_revision"] = binding.Revision
+						response["conversation_binding"] = map[string]interface{}{
+							"kind":             binding.Kind,
+							"model_id":         binding.ModelID,
+							"reasoning_effort": binding.ReasoningEffort,
+							"revision":         binding.Revision,
+							"updated_at":       binding.UpdatedAt,
+						}
+						delete(response, "conversation_binding_unavailable")
 					}
-					if item.ContextWindowTokens > 0 {
-						desired["context_window_tokens"] = item.ContextWindowTokens
-					}
-					if runtime := catalogRuntimeDescriptor(item); runtime != nil {
-						desired["runtime"] = runtime
-					}
-					response["desired"] = desired
-					response["applied"] = map[string]interface{}{
-						"kind":             botModelKindCatalog,
-						"model_id":         item.ID,
-						"reasoning_effort": binding.ReasoningEffort,
-						"revision":         binding.Revision,
-						"applied_at":       binding.UpdatedAt,
-					}
-					response["status"] = "applied"
-					response["source"] = conversationModelSourceConversation
-					response["conversation_override"] = true
-					response["conversation_revision"] = binding.Revision
-					response["conversation_binding"] = map[string]interface{}{
-						"kind":             binding.Kind,
-						"model_id":         binding.ModelID,
-						"reasoning_effort": binding.ReasoningEffort,
-						"revision":         binding.Revision,
-						"updated_at":       binding.UpdatedAt,
-					}
-					delete(response, "conversation_binding_unavailable")
 				}
 			}
 		}

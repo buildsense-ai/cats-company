@@ -240,6 +240,16 @@
   background: transparent;
 }
 
+.v3-model-scope-note {
+  margin: 2px 4px 6px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--cc-accent) 9%, transparent);
+  color: var(--cc-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .v3-model-menu-message,
 .v3-model-menu-feedback {
   padding: 9px 10px;

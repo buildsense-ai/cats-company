@@ -95,7 +95,8 @@ func newCreditConversationHarness(t *testing.T, creditModels []string, quota *cr
 				AppliedReasoning: "high",
 			},
 		},
-		bindings: map[string]*types.ConversationModelBinding{},
+		bindings:              map[string]*types.ConversationModelBinding{},
+		defaultRuntimeVersion: "1.8.5",
 	}
 	if quota == nil {
 		quota = &creditAwareQuotaStore{
@@ -433,7 +434,8 @@ func TestConversationModelOldRelayFallsBackToDeepSeekAllowlist(t *testing.T) {
 			RuntimeProtocol: botModelRuntimeProtocol, Revision: 1,
 			AppliedRevision: 1, AppliedKind: botModelKindCatalog, AppliedModelID: deepSeekPublicModelID, AppliedReasoning: "high",
 		}},
-		bindings: map[string]*types.ConversationModelBinding{},
+		bindings:              map[string]*types.ConversationModelBinding{},
+		defaultRuntimeVersion: "1.8.5",
 	}
 	config := NewBotModelConfigHandler(db, db)
 	config.SetCommercialQuotaSource(quota, true, nil)
@@ -614,5 +616,98 @@ func TestOwnerBotCatalogUsesRelayApprovedCreditResponsesModels(t *testing.T) {
 	config.HandleRuntimeAck(ackRec, ackReq)
 	if ackRec.Code != http.StatusOK {
 		t.Fatalf("dynamic ack status=%d body=%s", ackRec.Code, ackRec.Body.String())
+	}
+}
+
+func TestConversationModelRuntimeVersionCapability(t *testing.T) {
+	cases := []struct {
+		version string
+		want    bool
+	}{
+		{"", false},
+		{"1.8.4", false},
+		{"1.8", false},
+		{"1.8.5-beta.1", false},
+		{"v1.8.5", true},
+		{"1.8.5", true},
+		{"1.9.0", true},
+		{"1.10.0", true},
+		{"2.0.0", true},
+		{"garbage", false},
+	}
+	for _, tc := range cases {
+		if got := conversationModelRuntimeSupported(tc.version); got != tc.want {
+			t.Fatalf("conversationModelRuntimeSupported(%q)=%v, want %v", tc.version, got, tc.want)
+		}
+	}
+}
+
+func TestConversationModelOldRuntimeFallsBackToBotAndRejectsSwitch(t *testing.T) {
+	db, _, conversation := newCreditConversationHarness(t, []string{"deepseek-flash", "gpt-6.2-sol"}, nil)
+	topic := "p2p_7_43"
+	db.defaultRuntimeVersion = "1.8.4"
+
+	rec := httptest.NewRecorder()
+	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodGet, topic, "", 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("old runtime GET status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := decodeConversationResponse(t, rec)
+	if body["runtime_version"] != "1.8.4" ||
+		body["runtime_conversation_model_supported"] != false ||
+		body["runtime_conversation_model_min_version"] != "1.8.5" ||
+		body["session_model_switching_enabled"] != true ||
+		body["source"] != conversationModelSourceBot ||
+		desiredMap(t, body)["model_id"] != deepSeekPublicModelID {
+		t.Fatalf("old runtime GET body=%#v", body)
+	}
+
+	// An old runtime only reads the bot-level selection, so do not write a
+	// conversation override it would silently ignore.
+	rec = httptest.NewRecorder()
+	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodPatch, topic, `{"kind":"catalog","model_id":"gpt-6.2-sol","reasoning_effort":"medium"}`, 7))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "conversation_model_runtime_unsupported") {
+		t.Fatalf("old runtime PATCH status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(db.bindings) != 0 {
+		t.Fatalf("old runtime wrote a binding: %#v", db.bindings)
+	}
+
+	// Upgrading to XiaoBa 1.8.5 enables per-conversation binding.
+	db.defaultRuntimeVersion = "1.8.5"
+	rec = httptest.NewRecorder()
+	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodPatch, topic, `{"kind":"catalog","model_id":"gpt-6.2-sol","reasoning_effort":"medium"}`, 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upgraded PATCH status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body = decodeConversationResponse(t, rec)
+	if body["runtime_conversation_model_supported"] != true ||
+		body["source"] != conversationModelSourceConversation ||
+		desiredMap(t, body)["model_id"] != "gpt-6.2-sol" {
+		t.Fatalf("upgraded PATCH body=%#v", body)
+	}
+
+	// Downgrading keeps the stored binding but reports the bot-level model as
+	// effective until the runtime is upgraded again.
+	db.defaultRuntimeVersion = "1.8.4"
+	rec = httptest.NewRecorder()
+	conversation.HandleRuntime(rec, conversationRuntimeRequest(topic, 43))
+	body = decodeConversationResponse(t, rec)
+	if body["runtime_conversation_model_supported"] != false ||
+		body["conversation_binding_runtime_pending"] != true ||
+		body["conversation_override"] != false ||
+		body["source"] != conversationModelSourceBot ||
+		desiredMap(t, body)["model_id"] != deepSeekPublicModelID {
+		t.Fatalf("downgraded runtime GET body=%#v", body)
+	}
+
+	// Reset-to-inherit remains available even on an old runtime.
+	rec = httptest.NewRecorder()
+	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodPatch, topic, `{"kind":"inherit"}`, 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("old runtime inherit status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(db.bindings) != 0 {
+		t.Fatalf("inherit did not clear binding: %#v", db.bindings)
 	}
 }

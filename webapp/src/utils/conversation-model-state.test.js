@@ -1,5 +1,8 @@
 import {
   applyScopedModelUpdate,
+  conversationModelFallback,
+  conversationModelSwitchingAvailable,
+  isConversationOverrideActive,
   resolveScopedModelState,
 } from './conversation-model-state';
 
@@ -69,5 +72,56 @@ describe('conversation model state isolation', () => {
     });
     expect(resolveScopedModelState({ topicId: 'grp_3', isGroup: true }, scoped).summary.model)
       .toBe('MiniMax-M3');
+  });
+});
+
+describe('conversation model switching capability', () => {
+  const supported = {
+    topic_id: 'p2p_7_43',
+    session_model_switching_enabled: true,
+    runtime_conversation_model_supported: true,
+    runtime_version: '1.8.5',
+    runtime_conversation_model_min_version: '1.8.5',
+  };
+
+  test('requires both the credit plan and a XiaoBa 1.8.5+ runtime', () => {
+    expect(conversationModelSwitchingAvailable(supported)).toBe(true);
+    expect(conversationModelSwitchingAvailable({
+      ...supported,
+      session_model_switching_enabled: false,
+    })).toBe(false);
+    expect(conversationModelSwitchingAvailable({
+      ...supported,
+      runtime_conversation_model_supported: false,
+    })).toBe(false);
+    expect(conversationModelSwitchingAvailable({ ...supported, runtime_conversation_model_supported: undefined })).toBe(false);
+  });
+
+  test('explains why a conversation falls back to the bot-level selector', () => {
+    expect(conversationModelFallback(supported)).toBeNull();
+    expect(conversationModelFallback({
+      ...supported,
+      session_model_switching_enabled: false,
+    })).toEqual({ kind: 'plan' });
+    expect(conversationModelFallback({
+      ...supported,
+      runtime_conversation_model_supported: false,
+      runtime_version: '1.8.4',
+    })).toEqual({
+      kind: 'runtime',
+      runtimeVersion: '1.8.4',
+      minVersion: '1.8.5',
+    });
+    expect(conversationModelFallback({ session_model_switching_enabled: true })).toEqual({
+      kind: 'runtime',
+      runtimeVersion: '',
+      minVersion: '1.8.5',
+    });
+  });
+
+  test('recognizes only an explicit conversation override', () => {
+    expect(isConversationOverrideActive({ source: 'bot', desired: { model_id: 'deepseek-flash' } })).toBe(false);
+    expect(isConversationOverrideActive({ source: 'conversation' })).toBe(true);
+    expect(isConversationOverrideActive({ conversation_override: true })).toBe(true);
   });
 });

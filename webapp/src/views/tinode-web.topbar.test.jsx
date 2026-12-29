@@ -451,6 +451,7 @@ describe('LocalAssistantBar model selector', () => {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
+    vi.spyOn(api, 'getConversationModelConfig').mockRejectedValue({ status: 404 });
   });
 
   afterEach(async () => {
@@ -1251,6 +1252,10 @@ describe('LocalAssistantBar model selector', () => {
     expect(describeModelConfigRequestError({ status: 429 })).toContain('操作过于频繁');
     expect(describeModelConfigRequestError({ status: 403, data: { code: 'model_not_in_plan' } }))
       .toContain('当前套餐未包含');
+    expect(describeModelConfigRequestError({
+      status: 409,
+      data: { code: 'conversation_model_runtime_unsupported' },
+    })).toContain('按会话切换');
     expect(describeModelConfigRequestError({ status: 503, data: { code: 'model_entitlement_unavailable' } }))
       .toContain('套餐额度暂时无法确认');
     expect(describeModelConfigRequestError({
