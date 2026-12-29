@@ -1,10 +1,10 @@
 import { getToken, getAuthRevision } from '../auth-session';
 
-export async function reviewRequest(action, payload = {}) {
+export async function reviewRequest(action, payload = {}, { signal } = {}) {
   const revision = getAuthRevision();
   const token = getToken();
   const response = await fetch('/qingjian-review/api/' + action, {
-    method: 'POST', redirect: 'error', cache: 'no-store',
+    method: 'POST', redirect: 'error', cache: 'no-store', signal,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     body: JSON.stringify(payload),
   });

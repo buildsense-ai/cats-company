@@ -131,3 +131,65 @@ test('the pilot repository includes only owned, public V2 releases with a canoni
     expect(JSON.parse(host.textContent)).toEqual([expect.objectContaining({ id:'release:art_demo', source:'公开造物' })]);
   } finally { await act(async () => root.unmount()); }
 });
+
+test('Tide reads only owned uploads, retains artwork and finishes the creations tab independently of files', async () => {
+  vi.clearAllMocks();
+  api.getConversations.mockImplementation(() => new Promise(() => {}));
+  api.getAgents.mockResolvedValue({ agents: [
+    { uid: 20, relation: 'owner' }, { uid: 30, relation: 'friend' },
+    { uid: 40, is_owner: false, relation: 'owner' }, { uid: 50, owner_id: 87, relation: 'owner' },
+  ] });
+  api.listArtifactApps.mockResolvedValue({ apps: [
+    { id: 'one', creator_uid: 80, icon_url: '/poster.jpg' },
+    { id: 'two', creator_uid: 80, icon_url: 'javascript:alert(1)' },
+  ] });
+  api.listArtifactV2Apps.mockResolvedValue({ apps: [{ id:'art_1', owner_id:80, live_release_id:'live',
+    slug:'demo', visibility:'public', url:'https://demo.app.catsco.fun', thumbnail_url:'/live.jpg' }] });
+  api.getCloudArtifacts.mockResolvedValue({ artifacts: [{ id:'old', uploader_uid:80,
+    kind:'html', url:'https://apps.example/old/', cover_url:'/old.jpg' }] });
+  let result;
+  function Vault() { result = usePersonalHomeContent(80, true); return null; }
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Vault/>));
+    expect(api.getAgents).toHaveBeenCalledWith(expect.objectContaining({ relation: 'owner' }));
+    expect(api.getCloudArtifacts).toHaveBeenCalledExactlyOnceWith('20', 'active', expect.anything());
+    expect(api.listArtifactApps).toHaveBeenCalledOnce();
+    expect(result.files.loading).toBe(true);
+    expect(result.apps).toMatchObject({ loading:false, incomplete:false });
+    const images = Object.fromEntries(result.apps.items.map(item => [item.id, item.thumbnail]));
+    expect(images['app:one']).toMatch(/\/poster.jpg$/);
+    expect(images['app:two']).toBe('');
+    expect(images['release:art_1']).toMatch(/\/live.jpg$/);
+    expect(images['upload:old']).toMatch(/\/old.jpg$/);
+  } finally { await act(async () => root.unmount()); }
+});
+
+test('Tide bounds a stalled robot, shows successful results and can retry without reloading files', async () => {
+  vi.clearAllMocks();
+  vi.useFakeTimers();
+  api.getConversations.mockResolvedValue({ conversations: [] });
+  api.getAgents.mockResolvedValue({ agents: [{ uid: 75, relation: 'owner' }] });
+  api.listArtifactApps.mockResolvedValue({ apps: [{ id: 'available', creator_uid: 82 }] });
+  api.listArtifactV2Apps.mockResolvedValue({ apps: [] });
+  api.getCloudArtifacts.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue({ artifacts: [] });
+  let result;
+  function Vault() { result = usePersonalHomeContent(82, true); return null; }
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Vault/>));
+    expect(result.files.loading).toBe(false);
+    expect(result.apps.items[0].id).toBe('app:available');
+    await act(async () => vi.advanceTimersByTimeAsync(12001));
+    expect(result.apps).toMatchObject({ loading: false, incomplete: true });
+    expect(api.getCloudArtifacts.mock.calls[0][2].signal.aborted).toBe(true);
+    expect(result.apps.items[0].id).toBe('app:available');
+    await act(async () => result.retry());
+    expect(result.apps).toMatchObject({ loading:false, incomplete:false });
+    expect(api.getConversations).toHaveBeenCalledOnce();
+    expect(api.getCloudArtifacts).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
+});

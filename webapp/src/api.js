@@ -840,7 +840,7 @@ export const api = {
   getDeviceAudit: (limit = 20) => request('GET', `/api/devices/audit?limit=${limit}`),
 
   // Virtual employee roster
-  getAgents: (options) => request('GET', '/api/agents', undefined, options),
+  getAgents: (options) => request('GET', options?.relation === 'owner' ? '/api/agents?relation=owner' : '/api/agents', undefined, options),
   getKnowledgeWikiManifest: (agentUid, options = {}) =>
     request('GET', `/api/agents/${encodeURIComponent(agentUid)}/knowledge/manifest`, undefined, options),
   getKnowledgeWikiWebSocketTicket: (agentUid, options = {}) =>

@@ -3,6 +3,7 @@ import { api, resolveMediaURL } from '../api';
 import { getAuthRevision } from '../auth-session';
 import { canSubmitCreation } from '../widgets/creation-entry';
 import { parseArtifactV2URL } from '../utils/artifact-v2';
+import { ownedTaskAgent } from '../utils/tide-model-policy';
 
 const contentFreshnessMs = 30_000;
 let contentSnapshot = null;
@@ -11,7 +12,7 @@ let fileGeneration = 0;
 export function invalidateWorkbenchFiles() {
   fileGeneration++;
   fileSnapshot = null;
-  if (contentSnapshot) contentSnapshot.loadedAt = 0;
+  if (contentSnapshot) contentSnapshot.filesAt = contentSnapshot.appsAt = 0;
 }
 if (typeof window !== 'undefined') {
   window.addEventListener('cc:auth-changed', () => { invalidateWorkbenchFiles(); contentSnapshot = null; });
@@ -20,8 +21,8 @@ if (typeof window !== 'undefined') {
   }
 }
 
-function currentSnapshot(userId) {
-  return contentSnapshot?.userId === userId && contentSnapshot.auth === getAuthRevision()
+function currentSnapshot(userId, tide) {
+  return contentSnapshot?.userId === userId && contentSnapshot.tide === tide && contentSnapshot.auth === getAuthRevision()
     ? contentSnapshot : null;
 }
 
@@ -37,6 +38,18 @@ export function homeURL(value) {
 
 function mergeById(items) {
   return [...new Map(items.map(item => [item.id, item])).values()];
+}
+
+function appThumbnail(app) {
+  for (const src of [app.cover_url, app.cover, app.thumbnail_url, app.thumbnail, app.image_url, app.icon_url, app.avatar_url]) {
+    if (typeof src !== 'string' || !src.trim()) continue;
+    if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/i.test(src)) return src;
+    if (/^(https?:\/\/|\/(?!\/))/i.test(src)) {
+      const url = homeURL(src);
+      if (url) return url;
+    }
+  }
+  return '';
 }
 
 const topicBatch = 12;
@@ -97,7 +110,7 @@ export async function loadWorkbenchFiles({ userId, ...options }, args = {}) {
   } catch (error) {
     if (cached === fileSnapshot && version === fileGeneration && auth === getAuthRevision()) {
       fileSnapshot = null;
-      if (accessLost(error)) contentSnapshot = null;
+      if (accessLost(error) && contentSnapshot) contentSnapshot.files = null;
     }
     throw error;
   }
@@ -132,6 +145,7 @@ async function loadPages(options, { previous, action, onFiles, verify } = {}) {
       const id = row.topic_id || row.topic || row.id;
       if (id) topics.set(id, {
         topicId: id, name: row.name || row.title || id, isGroup: row.is_group,
+        projectId: row.project_id, projectName: row.project_name,
         groupId: row.group_id, friendId: row.friend_id, avatar_url: row.avatar_url, isBot: row.is_bot, hasBot: row.has_bot,
       });
     }
@@ -212,7 +226,7 @@ function isUserUploadedApp(artifact, userId) {
   return artifact.uploaded_by_me === true || (artifact.creator_type === 'user' && String(artifact.creator_uid) === userId);
 }
 
-async function loadApps(userId, rosterRequest, options, onItems, previous, retry) {
+async function loadApps(userId, rosterRequest, options, onItems, previous, retry, tide) {
   const uid = String(userId);
   const { signal } = options;
   let incomplete = false;
@@ -242,7 +256,7 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
         knownIds.add(id);
         uploaded.push({
           id, favoriteId: `upload:${agentUid}:${artifact.id}`, title: artifact.title || '未命名应用', section: 'app', source: '上传的应用', url,
-          updatedAt: artifact.updated_at || artifact.created_at,
+          thumbnail: appThumbnail(artifact), updatedAt: artifact.updated_at || artifact.created_at,
         });
       }
     }
@@ -255,12 +269,12 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
     try {
       const result = await api.listArtifactApps(agentUid, agentUid ? { ...options, agentCatalog: true } : options);
       if (signal.aborted) return;
-      const registered = (result.apps || []).filter(app => app.id).map(app => {
+      const registered = (result.apps || []).filter(app => app?.id).map(app => {
         const creator = String(app.creator_uid ?? '').trim();
         const mine = creator && creator !== '0' ? creator === uid : String(app.agent) === uid || app.can_manage === true;
         return { id: `app:${app.id}`, appId: app.id, title: app.title || '未命名应用',
           section: 'app', shared: !mine, source: mine ? '我的应用' : '共享应用',
-          url: homeURL(app.url || app.urls?.[0]), updatedAt: app.updated_at || app.created_at };
+          thumbnail: appThumbnail(app), url: homeURL(app.url || app.urls?.[0]), updatedAt: app.updated_at || app.created_at };
       });
       registeredByPublisher.set(agentUid ?? uid, registered);
       if (registered.some(app => !app.shared)) onItems(items());
@@ -275,7 +289,7 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
     try {
       const result = await api.getCloudArtifacts(agentUid, 'active', options);
       if (signal.aborted) return;
-      const uploads = (result.artifacts || []).filter(artifact => isUserUploadedApp(artifact, uid));
+      const uploads = (result.artifacts || []).filter(artifact => artifact && isUserUploadedApp(artifact, uid));
       uploadsByAgent.set(agentUid, uploads);
       if (uploads.length) onItems(items());
     } catch (error) {
@@ -291,11 +305,11 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
       const result = await api.listArtifactV2Apps({ ...options, minePublic: true });
       if (signal.aborted) return;
       const releases = (result.apps || []).flatMap(app => {
-        if (!app.id || String(app.owner_id) !== uid || app.visibility !== 'public' || !app.live_release_id) return [];
+        if (!app?.id || String(app.owner_id) !== uid || app.visibility !== 'public' || !app.live_release_id) return [];
         const link = parseArtifactV2URL(app.url, result.app_domain);
         return link && link.slug === app.slug ? [{
           id: 'release:' + app.id, title: app.title || app.slug, section: 'app', source: '公开造物',
-          url: link.url, updatedAt: app.updated_at || app.created_at,
+          thumbnail: appThumbnail(app), url: link.url, updatedAt: app.updated_at || app.created_at,
         }] : [];
       });
       registeredByPublisher.set(key, releases);
@@ -312,6 +326,8 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
     } catch {
       if (signal.aborted) return;
       incomplete = true;
+      failed.add('roster');
+      if (tide) return;
       const owned = await api.getMyBots(options).catch(() => null);
       agents = owned?.bots || [];
     }
@@ -321,7 +337,7 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
     const owned = new Set(agents.filter(agent => agent.relation === 'owner' || agent.is_owner === true)
       .map(agent => String(agent.uid || agent.id)));
     const requests = agentUids.flatMap(agentUid => [
-      ...(!owned.has(agentUid) ? [() => listRegistered(agentUid)] : []),
+      ...(!tide && !owned.has(agentUid) ? [() => listRegistered(agentUid)] : []),
       () => listUploads(agentUid),
     ]);
     let next = 0;
@@ -334,7 +350,7 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
   };
 
   // One account request covers direct and owned-assistant publications.
-  // A friend's publisher-scoped catalogue can contain our own creations.
+  // The general workbench also includes creations on shared publishers.
   await Promise.all([listRegistered(), listAssistantApps(), listPublicReleases()]);
   // Keep shared catalogue entries out of personal results and exports. Only
   // explicitly starred, still accessible apps can appear in the favorites tab.
@@ -344,87 +360,133 @@ async function loadApps(userId, rosterRequest, options, onItems, previous, retry
   return { items: personal, shared, incomplete, registeredByPublisher, uploadsByAgent, failed };
 }
 
-export function usePersonalHomeContent(userId) {
-  const [action, setAction] = useState(null);
-  const [files, setFiles] = useState(() => currentSnapshot(userId)?.files || { items: [], loading: true });
-  const [apps, setApps] = useState(() => currentSnapshot(userId)?.apps || { items: [], loading: true });
-  const [roster, setRoster] = useState(() => currentSnapshot(userId)?.roster || { agents: null, agentError: false });
+// A deadline covers a whole source, including the body and queued robot
+// requests. A single slow node must not keep the entire vault busy.
+function readSource(tide, run, done, fail) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const auth = getAuthRevision();
+  const current = () => !signal.aborted && auth === getAuthRevision();
+  const timer = tide && setTimeout(() => {
+    if (!current()) return;
+    controller.abort();
+    fail(new Error('vault source timeout'));
+  }, 12000);
+  run({ signal, timeoutMs: 12000 }, current).then(
+    result => { if (current()) done(result); },
+    error => { if (current()) fail(error); },
+  ).finally(() => clearTimeout(timer));
+  return () => { clearTimeout(timer); controller.abort(); };
+}
+
+export function usePersonalHomeContent(userId, tide = false) {
+  const [fileAction, setFileAction] = useState(null);
+  const [appAction, setAppAction] = useState(null);
+  const cached = currentSnapshot(userId, tide);
+  const [files, setFiles] = useState(() => cached?.files || { items: [], loading: true });
+  const [apps, setApps] = useState(() => cached?.apps || { items: [], loading: true });
+  const [roster, setRoster] = useState(() => cached?.roster || { agents: null, agentError: false });
+  function refresh() {
+    setFileAction({ type: 'refresh' });
+    setAppAction({ type: 'refresh' });
+  }
   useEffect(() => {
     let timer;
-    const refresh = () => {
+    const schedule = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setAction({ type: 'refresh' }), 150);
+      timer = window.setTimeout(refresh, 150);
     };
-    window.addEventListener('cc:data-changed', refresh);
-    window.addEventListener('cc:cloud-artifacts-changed', refresh);
+    window.addEventListener('cc:data-changed', schedule);
+    window.addEventListener('cc:cloud-artifacts-changed', schedule);
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener('cc:data-changed', refresh);
-      window.removeEventListener('cc:cloud-artifacts-changed', refresh);
+      window.removeEventListener('cc:data-changed', schedule);
+      window.removeEventListener('cc:cloud-artifacts-changed', schedule);
     };
   }, []);
-  useEffect(() => {
-    const snapshot = currentSnapshot(userId);
-    if (!action && snapshot && Date.now() - snapshot.loadedAt < contentFreshnessMs) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const auth = getAuthRevision();
-    const version = fileGeneration;
-    const isCurrent = () => !signal.aborted && auth === getAuthRevision();
-    const options = { signal, timeoutMs: 12000 };
-    const more = action?.type === 'more' && Boolean(snapshot);
-    const retry = action?.type === 'retry' && Boolean(snapshot);
-    const readFiles = !retry || snapshot.files.incomplete;
-    const readApps = !more && (!retry || snapshot.apps.incomplete || snapshot.roster.agentError);
-    if (readFiles) setFiles({ ...snapshot?.files, items: snapshot?.files.items || [], loading: true });
-    if (readApps) setApps({ ...snapshot?.apps, items: snapshot?.apps.items || [], loading: true });
-    const reuseRoster = more || (retry && !snapshot.roster.agentError);
-    const rosterRequest = reuseRoster ? Promise.resolve(snapshot.roster.agents || []) : api.getAgents(options).then(({ agents }) => {
-      if (!Array.isArray(agents)) throw new Error('Invalid assistant list');
-      return agents.filter(agent => agent?.uid || agent?.id);
-    });
-    const rosterResult = reuseRoster ? Promise.resolve(snapshot.roster) : rosterRequest.then(
-      agents => ({ agents, agentError: false }),
-      error => ({ agents: accessLost(error) ? null : snapshot?.roster.agents || null, agentError: true }));
-    rosterResult.then(result => { if (isCurrent()) setRoster(result); });
 
+  useEffect(() => {
+    const snapshot = currentSnapshot(userId, tide);
+    const previous = snapshot?.files;
+    if (!fileAction && previous && Date.now() - snapshot.filesAt < contentFreshnessMs) return;
+    const version = fileGeneration;
+    setFiles({ ...previous, items: previous?.items || [], loading: true });
     let frame = 0;
     let latest;
-    const filesResult = !readFiles ? Promise.resolve(snapshot.files)
-      : loadWorkbenchFiles({ ...options, userId }, { previous: snapshot?.files, action: action?.type, onFiles: partial => {
-        if (!isCurrent()) return;
+    function commit(result) {
+      if (frame) window.cancelAnimationFrame(frame);
+      const files = { ...result, loading: false };
+      contentSnapshot = { ...currentSnapshot(userId, tide), userId, tide, auth: getAuthRevision(), files,
+        filesAt: files.incomplete || version !== fileGeneration ? 0 : Date.now() };
+      setFiles(files);
+    }
+    const cancel = readSource(tide, (options, current) =>
+      loadWorkbenchFiles({ ...options, userId }, { previous, action: fileAction?.type, onFiles: partial => {
+        if (!current()) return;
         latest = partial;
         if (!frame) frame = window.requestAnimationFrame(() => {
           frame = 0;
-          if (isCurrent()) setFiles({ ...latest, loading: true });
+          if (current()) setFiles({ ...latest, loading: true });
         });
-      } }).catch(error => ({
-        ...(accessLost(error) ? { items: [] } : snapshot?.files || { items: [] }),
+      } }), commit, error => commit({
+        ...(accessLost(error) ? { items: [] } : latest || previous || { items: [] }),
         incomplete: true,
-      })).then(result => {
-        if (frame) window.cancelAnimationFrame(frame);
-        return { ...result, loading: false };
-      });
-    const appsResult = !readApps ? Promise.resolve(snapshot.apps)
-      : loadApps(userId, rosterRequest, options, items => {
-        if (isCurrent() && !snapshot?.apps.items.length) setApps({ items, loading: true });
-      }, snapshot?.apps, retry)
-        .catch(() => ({ items: [], incomplete: true })).then(result => ({ ...result, loading: false }));
-    void Promise.all([filesResult, appsResult, rosterResult]).then(([files, apps, roster]) => {
-      if (!isCurrent()) return;
-      const incomplete = files.incomplete || apps.incomplete || roster.agentError;
-      contentSnapshot = { userId, auth, files, apps, roster, loadedAt: incomplete || version !== fileGeneration ? 0 : Date.now() };
-      setFiles(files);
-      setApps(apps);
-    });
+      }));
     return () => {
-      controller.abort();
+      cancel();
       if (frame) window.cancelAnimationFrame(frame);
     };
-  }, [action, userId]);
-  return { files, apps, ...roster,
-    refresh: () => setAction({ type: 'refresh' }),
-    retry: () => setAction({ type: 'retry' }),
-    more: () => setAction({ type: 'more' }),
+  }, [fileAction, userId, tide]);
+
+  useEffect(() => {
+    const snapshot = currentSnapshot(userId, tide);
+    if (!appAction && snapshot?.apps && Date.now() - snapshot.appsAt < contentFreshnessMs) return;
+    const version = fileGeneration;
+    const previous = snapshot?.apps;
+    const retry = appAction?.type === 'retry' && Boolean(previous);
+    let currentRoster = snapshot?.roster || { agents: null, agentError: true };
+    let items = previous?.items || [];
+    setApps({ ...previous, items, loading: true });
+    function commit(result) {
+      const apps = { ...result, loading: false };
+      contentSnapshot = { ...currentSnapshot(userId, tide), userId, tide, auth: getAuthRevision(), apps,
+        roster: currentRoster, appsAt: apps.incomplete || currentRoster.agentError || version !== fileGeneration ? 0 : Date.now() };
+      setApps(apps);
+      setRoster(currentRoster);
+    }
+    return readSource(tide, async (options, current) => {
+      const reuseRoster = retry && !currentRoster.agentError;
+      const rosterRequest = reuseRoster ? Promise.resolve(currentRoster.agents || []) :
+        api.getAgents(tide ? { ...options, relation: 'owner' } : options).then(({ agents }) => {
+          if (!Array.isArray(agents)) throw new Error('Invalid assistant list');
+          // Older servers may ignore the owner filter.
+          return agents.filter(agent => (agent?.uid || agent?.id) && (!tide || (ownedTaskAgent(agent)
+            && (!agent.relation || agent.relation === 'owner')
+            && (agent.owner_id == null || String(agent.owner_id) === String(userId)))));
+        });
+      if (!reuseRoster) {
+        currentRoster = { agents: null, agentError: true };
+        rosterRequest.then(agents => {
+          if (current()) {
+            currentRoster = { agents, agentError: false };
+            setRoster(currentRoster);
+          }
+        }, error => {
+          if (current() && !tide && !accessLost(error)) currentRoster.agents = snapshot?.roster?.agents || null;
+        });
+      }
+      return loadApps(userId, rosterRequest, options, partial => {
+        if (!current()) return;
+        items = partial;
+        if (!previous?.items.length) setApps({ items, loading: true });
+      }, previous, retry, tide);
+    }, commit, () => commit({ items, incomplete: true, failed: new Set(['timeout']) }));
+  }, [appAction, userId, tide]);
+  return { files, apps, ...roster, refresh,
+    retry: () => {
+      if (files.incomplete && !files.loading) setFileAction({ type: 'retry' });
+      if ((apps.incomplete || roster.agentError) && !apps.loading) setAppAction({ type: 'retry' });
+    },
+    more: () => setFileAction({ type: 'more' }),
   };
 }
