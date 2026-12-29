@@ -177,6 +177,166 @@ func TestCloudWorkerStatusPoolFailureDoesNotDeleteOtherWorkers(t *testing.T) {
 	}
 }
 
+func TestCloudWorkerStatusGroupsMergeSnapshotsWithSameProbeEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script contract is executed on Linux")
+	}
+	t.Setenv("CTYUN_WORKER_REGION_ID", "nat-region")
+	t.Setenv("CTYUN_WORKER_PROJECT_ID", "nat-project")
+	t.Setenv("CTYUN_IMAGE_PROJECT_ID", "image-project")
+	t.Setenv("CTYUN_JUMP_IP", "nat-jump")
+	h, store := newCloudWorkerTestHandler("")
+	h.publicProfileJSON = testPublicProfile(t)
+	private, err := h.deploymentForProfile(types.CloudWorkerPrivateNAT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed := types.CloudWorkerDeployment{Profile: private.Profile, Env: map[string]string{}}
+	for key, value := range private.Env {
+		renewed.Env[key] = value
+	}
+	renewed.Env["CTYUN_WORKER_CYCLE_COUNT"] = "2"
+	renewed.Env["CTYUN_WORKER_BILLING_MODE"] = "ondemand"
+	renewed.Env["CATSCO_WORKER_HTTP_BASE_URL"] = "https://app.catsco.cc"
+	delete(renewed.Env, "CATSCO_WORKER_BACKEND")
+	packed, err := h.deploymentForProfile(types.CloudWorkerPackedShared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := h.deploymentForProfile(types.CloudWorkerPublicIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenants := []string{"bot-private-a", "bot-private-b", "bot-packed", "bot-legacy", "bot-public"}
+	h.db = &deploymentTestStore{store, map[string]types.CloudWorkerDeployment{
+		"bot-private-a": private,
+		"bot-private-b": renewed,
+		"bot-packed":    packed,
+		"bot-legacy":    {},
+		"bot-public":    public,
+	}}
+	runs := filepath.Join(t.TempDir(), "runs")
+	var scriptText strings.Builder
+	scriptText.WriteString("#!/bin/sh\n")
+	scriptText.WriteString("printf 'x' >> '" + runs + "'\n")
+	for _, tenant := range tenants {
+		scriptText.WriteString("printf 'worker-" + tenant + "\\trunning\\timage\\tv1\\t1\\t10.0.0.1\\t\\n'\n")
+	}
+	script := filepath.Join(t.TempDir(), "status.sh")
+	if err := os.WriteFile(script, []byte(scriptText.String()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	h.statusScript = script
+	infos, err := h.collectDeploymentStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tenant := range tenants {
+		if infos[tenant].Status != "running" {
+			t.Fatalf("%s status=%q want running (infos=%+v)", tenant, infos[tenant].Status, infos)
+		}
+	}
+	raw, err := os.ReadFile(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// private/legacy/packed share one probe environment; public differs by
+	// EXT_IP/region/jump and must stay an independent pool.
+	if got := len(raw); got != 2 {
+		t.Fatalf("status script invoked %d times, want 2 (private/packed/legacy + public)", got)
+	}
+}
+
+func TestCloudWorkerStatusSkipsUnusedLegacyProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script contract is executed on Linux")
+	}
+	t.Setenv("CTYUN_WORKER_REGION_ID", "nat-region")
+	h, store := newCloudWorkerTestHandler("")
+	h.publicProfileJSON = testPublicProfile(t)
+	public, err := h.deploymentForProfile(types.CloudWorkerPublicIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.db = &deploymentTestStore{store, map[string]types.CloudWorkerDeployment{"bot-public": public}}
+	runs := filepath.Join(t.TempDir(), "runs")
+	script := filepath.Join(t.TempDir(), "status.sh")
+	body := "#!/bin/sh\nprintf 'x' >> '" + runs + "'\n" +
+		"printf 'worker-bot-public\\trunning\\timage\\tv1\\t1\\t10.0.0.1\\t\\n'\n"
+	if err := os.WriteFile(script, []byte(body), 0755); err != nil {
+		t.Fatal(err)
+	}
+	h.statusScript = script
+	infos, err := h.collectDeploymentStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if infos["bot-public"].Status != "running" {
+		t.Fatalf("bot-public status=%q want running", infos["bot-public"].Status)
+	}
+	raw, err := os.ReadFile(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(raw); got != 1 {
+		t.Fatalf("status script invoked %d times, want 1 (no empty legacy pool)", got)
+	}
+}
+
+func TestCloudWorkerStatusProbeKeyIgnoresUnrelatedFields(t *testing.T) {
+	t.Setenv("CTYUN_WORKER_REGION_ID", "nat-region")
+	t.Setenv("CTYUN_WORKER_PROJECT_ID", "nat-project")
+	t.Setenv("CTYUN_IMAGE_PROJECT_ID", "image-project")
+	t.Setenv("CTYUN_JUMP_IP", "nat-jump")
+	h, _ := newCloudWorkerTestHandler("")
+	h.publicProfileJSON = testPublicProfile(t)
+	private, err := h.deploymentForProfile(types.CloudWorkerPrivateNAT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed := types.CloudWorkerDeployment{Profile: private.Profile, Env: map[string]string{}}
+	for key, value := range private.Env {
+		renewed.Env[key] = value
+	}
+	renewed.Env["CTYUN_WORKER_CYCLE_COUNT"] = "3"
+	renewed.Env["CTYUN_WORKER_BILLING_MODE"] = "ondemand"
+	renewed.Env["CATSCO_WORKER_HTTP_BASE_URL"] = "https://app.catsco.cc"
+	delete(renewed.Env, "CATSCO_WORKER_BACKEND")
+	baseKey, err := cloudStatusProbeKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewedKey, err := cloudStatusProbeKey(renewed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renewedKey != baseKey {
+		t.Fatal("billing/cycle/backend/URL differences split one status pool")
+	}
+	packed, err := h.deploymentForProfile(types.CloudWorkerPackedShared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packedKey, err := cloudStatusProbeKey(packed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packedKey != baseKey {
+		t.Fatal("packed and private snapshots with identical provider env should share a probe")
+	}
+	public, err := h.deploymentForProfile(types.CloudWorkerPublicIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey, err := cloudStatusProbeKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if publicKey == baseKey {
+		t.Fatal("public snapshot with different region/EXT_IP must stay a separate pool")
+	}
+}
+
 // TestCloudWorkerDeploymentSnapshotGuardMatchesGoKeys keeps
 // cloudWorkerProfileEnvKeys (this package) and the jq allowlist in
 // deploy/prod/ops/worker-deployment-profile.sh in lockstep.

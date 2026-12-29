@@ -185,9 +185,14 @@ type CloudWorkerHandler struct {
 }
 
 const (
-	cloudWorkerStatusSnapshotTTL  = 10 * time.Second
+	// A status refresh can exceed one probe timeout and runs in the
+	// background. Keep the idle period between refreshes and the trust window
+	// aligned with the image/release catalogs: a 10s TTL started the next full
+	// provider scan immediately, and a 2m trust window expired in the middle of
+	// every healthy refresh, flipping the overview to provider_status_available=false.
+	cloudWorkerStatusSnapshotTTL  = time.Minute
 	cloudWorkerStatusRetryDelay   = 15 * time.Second
-	cloudWorkerStatusMaxTrustAge  = 2 * time.Minute
+	cloudWorkerStatusMaxTrustAge  = 10 * time.Minute
 	cloudWorkerImageSnapshotTTL   = time.Minute
 	cloudWorkerImageRetryDelay    = 15 * time.Second
 	cloudWorkerImageMaxTrustAge   = 10 * time.Minute
