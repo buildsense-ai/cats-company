@@ -185,6 +185,23 @@ func TestModelCreditTaskHTTPPlanTierSnapshotAgainstPostgres(t *testing.T) {
 		if err := admin.QueryRowContext(ctx, holdsQuery, uid, "legacy-first-root").Scan(&holds); err != nil || holds != 0 {
 			t.Fatalf("legacy route holds=%d err=%v", holds, err)
 		}
+		if _, err := db.GrantCommercialQuota(&types.CommercialQuotaGrant{
+			UID: uid, Model: "gpt-6.1-sol", AmountCNY: 10,
+			EffectiveAt: time.Now().UTC().Add(-time.Minute),
+		}); err != nil {
+			t.Fatalf("grant legacy GPT-6.1 quota: %v", err)
+		}
+		legacyGPT := call("start", "legacy-gpt61-root", "gpt-6.1-sol")
+		if legacyGPT["enabled"] != false || legacyGPT["allowed"] != true || legacyGPT["state"] != store.ModelCreditTaskRunning ||
+			legacyGPT["reason"] != store.ModelCreditTaskReasonLegacy || planTierOf(legacyGPT) != 0 {
+			t.Fatalf("new legacy GPT-6.1 root = %+v", legacyGPT)
+		}
+		if _, err := db.GetModelCreditTask(ctx, uid, "legacy-gpt61-root"); !errors.Is(err, store.ErrModelCreditTaskNotFound) {
+			t.Fatalf("legacy GPT-6.1 route persisted a credit root: %v", err)
+		}
+		if err := admin.QueryRowContext(ctx, holdsQuery, uid, "legacy-gpt61-root").Scan(&holds); err != nil || holds != 0 {
+			t.Fatalf("legacy GPT-6.1 route holds=%d err=%v", holds, err)
+		}
 		if replay := call("start", "credit-first-root", deepSeekPublicModelID); replay["enabled"] != true ||
 			replay["allowed"] != true || replay["state"] != store.ModelCreditTaskRunning || planTierOf(replay) != 2 {
 			t.Fatalf("existing running credit root = %+v", replay)
