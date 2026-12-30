@@ -9,7 +9,6 @@ The Tencent CVM uses Let's Encrypt certificates managed by certbot:
 - `app.catsco.cc`
 - `catsco.cn` (including `www.catsco.cn` for the public website)
 - `catsco.cc` (including `www.catsco.cc` for the public website)
-- `wecom.catsco.cn` (WeCom callback and authenticated Agent API proxy)
 
 They are stored under `/etc/letsencrypt/live/...` and renew automatically via
 the certbot timer. The `catsco.cn` certificate must contain both `catsco.cn`
@@ -31,28 +30,6 @@ through the Volcengine hook already installed on the host
 (`/usr/local/sbin/volcdns-certbot-hook`, with `VOLC_DNS_ZONE=catsco.cn`); the
 vhosts also expose `/.well-known/acme-challenge/` under `/var/www/letsencrypt`
 (the certbot webroot) so HTTP-01 keeps working as a fallback.
-
-The WeCom middleware uses a separate HTTPS vhost on the CatsCompany gateway.
-Create `wecom.catsco.cn` in the Volcengine DNS zone, issue its independent
-certificate, then let the production helper install the repository config:
-
-```bash
-node deploy/prod/ops/ensure-wecom-dns.mjs
-sudo certbot certonly --nginx -d wecom.catsco.cn
-sudo deploy/prod/ensure-wecom-agent-nginx.sh /srv/catscompany-prod
-```
-
-The vhost exposes only `/health`, `/wecom/callback`, and `/api/agent/*`. The
-callback authenticates with the WeCom signature protocol; Agent endpoints
-still require their API key. Traffic reaches the Foshan middleware over the
-WireGuard address `10.254.0.2:12345`.
-
-The middleware is optional for a stack rollout: when the backend does not
-answer its health probe the helper keeps the current vhost and exits 0 instead
-of failing the deployment. The deploy workflow runs the helper on the host via
-`sudo -n`, so to retire the vhost completely either run
-`sudo -n CATSCO_WECOM_AGENT_ENABLED=0 <root>/compose/ensure-wecom-agent-nginx.sh <root>`
-once, or remove `/etc/nginx/sites-enabled/catsco-wecom` from the host.
 
 The deployment helper leaves the existing routing unchanged until the
 `catsco.cn` certificate exists and covers `www.catsco.cn`, the `catsco.cc`

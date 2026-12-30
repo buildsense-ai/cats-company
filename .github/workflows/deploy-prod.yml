@@ -149,7 +149,6 @@ jobs:
           cp deploy/prod/update-nginx-mcp-streaming.py "${tmpdir}/compose/"
           cp deploy/prod/ensure-stt-websocket-nginx.sh "${tmpdir}/compose/"
           cp deploy/prod/ensure-public-website-nginx.sh "${tmpdir}/compose/"
-          cp deploy/prod/ensure-wecom-agent-nginx.sh "${tmpdir}/compose/"
           cp deploy/prod/update-nginx-stt-websocket.py "${tmpdir}/compose/"
           mkdir -p "${tmpdir}/systemd"
           cp deploy/prod/systemd/catsco-worker-release-prune.service "${tmpdir}/systemd/"
@@ -165,7 +164,6 @@ jobs:
           cp deploy/prod/docker-compose.yml "${tmpdir}/compose/"
           cp deploy/tencent/nginx/catscompany-app.conf "${tmpdir}/compose/"
           cp deploy/tencent/nginx/catsco-public.conf "${tmpdir}/compose/"
-          cp deploy/tencent/nginx/catsco-wecom.conf "${tmpdir}/compose/"
           cp deploy/prod/tinode.prod.conf "${tmpdir}/compose/"
           cp deploy/prod/env.prod.example "${tmpdir}/env/"
           tar -C "${tmpdir}" -czf prod-stack-files.tar.gz .
@@ -278,7 +276,7 @@ jobs:
             mv "$artifact_nodes_temp" "$root/secrets/artifact-nodes.json"
             export CATSCO_ARTIFACT_NODES_FILE=/run/catsco-secrets/artifact-nodes.json
           fi
-          chmod +x "$root/compose/remote-build-source.sh" "$root/compose/remote-deploy.sh" "$root/compose/remote-rollback.sh" "$root/compose/remote-status.sh" "$root/compose/ensure-image-timeout-nginx.sh" "$root/compose/ensure-shimo-login-nginx.sh" "$root/compose/ensure-cloud-worker-nginx.sh" "$root/compose/ensure-mcp-streaming-nginx.sh" "$root/compose/ensure-stt-websocket-nginx.sh" "$root/compose/ensure-public-website-nginx.sh" "$root/compose/ensure-wecom-agent-nginx.sh"
+          chmod +x "$root/compose/remote-build-source.sh" "$root/compose/remote-deploy.sh" "$root/compose/remote-rollback.sh" "$root/compose/remote-status.sh" "$root/compose/ensure-image-timeout-nginx.sh" "$root/compose/ensure-shimo-login-nginx.sh" "$root/compose/ensure-cloud-worker-nginx.sh" "$root/compose/ensure-mcp-streaming-nginx.sh" "$root/compose/ensure-stt-websocket-nginx.sh" "$root/compose/ensure-public-website-nginx.sh"
           export CATSCO_SHARED_RELEASE_ROOT="${DEPLOY_CACHE_ROOT}/releases"
           export CATSCO_SHARED_SOURCE_ROOT="${DEPLOY_CACHE_ROOT}/source"
           sudo -n -E "$root/compose/remote-build-source.sh" "$root" "$revision" "$owner"
@@ -309,7 +307,6 @@ jobs:
           # helper is fail-closed and restores configs on nginx validation
           # failure.
           sudo -n "$root/compose/ensure-public-website-nginx.sh" "$root"
-          sudo -n "$root/compose/ensure-wecom-agent-nginx.sh" "$root"
           if [ "$TASK_INPUTS_REQUESTED" = 1 ]; then
             for auth in '' 'Authorization: Bearer invalid'; do
               status="$(curl -sS --max-time 10 --resolve app.catsco.cc:443:127.0.0.1 -H "$auth" -X POST -o /dev/null -w '%{http_code}' https://app.catsco.cc/api/task-inputs)"
