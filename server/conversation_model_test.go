@@ -380,9 +380,9 @@ func TestConversationModelRejectsInvalidSelectionAndTopic(t *testing.T) {
 	}
 }
 
-func TestConversationModelLegacyPlanUsesBotConfigOnly(t *testing.T) {
+func TestConversationModelLegacyPlanSupportsResponsesSwitches(t *testing.T) {
 	quota := &creditAwareQuotaStore{
-		summary: &types.CommercialSummary{TotalsByModel: map[string]float64{}},
+		summary: &types.CommercialSummary{TotalsByModel: map[string]float64{"*": 100}},
 		enabled: false,
 	}
 	db, _, conversation := newCreditConversationHarness(t, []string{"deepseek-flash", "gpt-6.2-sol"}, quota)
@@ -394,17 +394,71 @@ func TestConversationModelLegacyPlanUsesBotConfigOnly(t *testing.T) {
 		t.Fatalf("legacy GET status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body := decodeConversationResponse(t, rec)
-	if body["source"] != conversationModelSourceBot || body["session_model_switching_enabled"] != false {
+	if body["source"] != conversationModelSourceBot || body["session_model_switching_enabled"] != true {
 		t.Fatalf("legacy GET=%#v", body)
 	}
+	models, _ := body["models"].([]interface{})
+	ids := map[string]map[string]interface{}{}
+	for _, raw := range models {
+		item := raw.(map[string]interface{})
+		ids[item["id"].(string)] = item
+	}
+	for _, want := range []string{"deepseek-flash", "gpt-6-sol", "gpt-6.1-sol"} {
+		item, ok := ids[want]
+		if !ok {
+			t.Fatalf("legacy conversation models missing %s: %#v", want, ids)
+		}
+		runtime, _ := item["runtime"].(map[string]interface{})
+		if runtime["provider"] != "openai" || runtime["openaiApiMode"] != "responses" {
+			t.Fatalf("legacy conversation model %s runtime=%#v", want, runtime)
+		}
+	}
+	for _, reject := range []string{"minimax-m2.7", "minimax-m3", "glm-5.3-flash"} {
+		if _, ok := ids[reject]; ok {
+			t.Fatalf("legacy non-Responses model %s leaked into conversation models", reject)
+		}
+	}
+	botModels, _ := body["bot_models"].([]interface{})
+	botIDs := map[string]bool{}
+	for _, raw := range botModels {
+		botIDs[raw.(map[string]interface{})["id"].(string)] = true
+	}
+	for _, want := range []string{"minimax-m3", "glm-5.3-flash", "deepseek-flash"} {
+		if !botIDs[want] {
+			t.Fatalf("legacy bot_models missing %s: %#v", want, botIDs)
+		}
+	}
 
+	// Non-Responses legacy models stay available as bot defaults but are not
+	// silently accepted as conversation overrides.
 	rec = httptest.NewRecorder()
-	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodPatch, topic, `{"model_id":"gpt-6.2-sol"}`, 7))
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "model_not_in_plan") {
-		t.Fatalf("legacy PATCH status=%d body=%s", rec.Code, rec.Body.String())
+	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodPatch, topic, `{"model_id":"minimax-m3"}`, 7))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "conversation_model_unsupported") {
+		t.Fatalf("legacy minimax PATCH status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if len(db.bindings) != 0 {
-		t.Fatalf("legacy plan wrote a conversation binding: %#v", db.bindings)
+		t.Fatalf("legacy non-Responses model wrote a conversation binding: %#v", db.bindings)
+	}
+
+	// A valid legacy Responses model only writes the conversation override.
+	rec = httptest.NewRecorder()
+	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodPatch, topic, `{"kind":"catalog","model_id":"gpt-6.1-sol","reasoning_effort":"high"}`, 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy PATCH status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body = decodeConversationResponse(t, rec)
+	if body["source"] != conversationModelSourceConversation || body["conversation_override"] != true {
+		t.Fatalf("legacy PATCH response=%#v", body)
+	}
+	desired := desiredMap(t, body)
+	if desired["model_id"] != "gpt-6.1-sol" || desired["reasoning_effort"] != "high" {
+		t.Fatalf("legacy PATCH desired=%#v", desired)
+	}
+	if runtime := runtimeMap(t, desired); runtime["provider"] != "openai" || runtime["openaiApiMode"] != "responses" {
+		t.Fatalf("legacy PATCH runtime=%#v", runtime)
+	}
+	if db.models[43].ModelID != deepSeekPublicModelID || db.models[43].Revision != 1 {
+		t.Fatalf("legacy conversation switch changed bot default: %#v", db.models[43])
 	}
 
 	rec = httptest.NewRecorder()
@@ -413,8 +467,15 @@ func TestConversationModelLegacyPlanUsesBotConfigOnly(t *testing.T) {
 		t.Fatalf("legacy runtime status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body = decodeConversationResponse(t, rec)
-	if body["source"] != conversationModelSourceBot || body["session_model_switching_enabled"] != false || desiredMap(t, body)["model_id"] != deepSeekPublicModelID {
+	if body["source"] != conversationModelSourceConversation || desiredMap(t, body)["model_id"] != "gpt-6.1-sol" {
 		t.Fatalf("legacy runtime=%#v", body)
+	}
+
+	// A restricted legacy model without an active legacy entitlement is denied.
+	rec = httptest.NewRecorder()
+	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodPatch, topic, `{"model_id":"gpt-6.2-sol"}`, 7))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "model_not_in_plan") {
+		t.Fatalf("legacy gpt-6.2 without entitlement status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -722,7 +783,7 @@ func TestConversationModelResponseKeepsBotCatalogForMixedPlans(t *testing.T) {
 		tier:      store.ModelCreditTaskPlanTierMin,
 		allowance: 4_000 * store.ModelCreditUnitsPerCredit,
 	}
-	_, _, conversation := newCreditConversationHarness(t, []string{"deepseek-flash", "gpt-6.2-sol"}, quota)
+	db, _, conversation := newCreditConversationHarness(t, []string{"deepseek-flash", "gpt-6.2-sol"}, quota)
 	rec := httptest.NewRecorder()
 	conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodGet, "p2p_7_43", "", 7))
 	if rec.Code != http.StatusOK {
@@ -741,7 +802,7 @@ func TestConversationModelResponseKeepsBotCatalogForMixedPlans(t *testing.T) {
 		}
 		byID[item["id"].(string)] = item
 	}
-	for _, legacyID := range []string{"minimax-m3", "gpt-6.1-sol"} {
+	for _, legacyID := range []string{"minimax-m3", "gpt-6.1-sol", "deepseek-flash"} {
 		item, ok := byID[legacyID]
 		if !ok {
 			t.Fatalf("legacy model %s missing from bot_models: %#v", legacyID, byID)
@@ -751,17 +812,56 @@ func TestConversationModelResponseKeepsBotCatalogForMixedPlans(t *testing.T) {
 		}
 	}
 	conversationModels, ok := body["models"].([]interface{})
-	if !ok || len(conversationModels) != 2 {
+	if !ok || len(conversationModels) != 3 {
 		t.Fatalf("conversation models=%#v", body["models"])
 	}
+	conversationIDs := map[string]map[string]interface{}{}
 	for _, raw := range conversationModels {
 		item := raw.(map[string]interface{})
-		if item["billing_mode"] != "credits" {
-			t.Fatalf("conversation model %s not credits: %#v", item["id"], item)
+		conversationIDs[item["id"].(string)] = item
+	}
+	if _, ok := conversationIDs["minimax-m3"]; ok {
+		t.Fatalf("non-Responses model minimax-m3 leaked into conversation models: %#v", conversationIDs)
+	}
+	for _, legacyID := range []string{"deepseek-flash", "gpt-6.1-sol"} {
+		item, ok := conversationIDs[legacyID]
+		if !ok {
+			t.Fatalf("legacy Responses model %s missing from conversation models: %#v", legacyID, conversationIDs)
 		}
+		if item["billing_mode"] != "legacy" {
+			t.Fatalf("legacy conversation model %s billing_mode=%v", legacyID, item["billing_mode"])
+		}
+		runtime, _ := item["runtime"].(map[string]interface{})
+		if runtime["provider"] != "openai" || runtime["openaiApiMode"] != "responses" {
+			t.Fatalf("legacy conversation model %s runtime=%#v", legacyID, runtime)
+		}
+	}
+	creditOnly, ok := conversationIDs["gpt-6.2-sol"]
+	if !ok || creditOnly["billing_mode"] != "credits" {
+		t.Fatalf("credit conversation model gpt-6.2-sol=%#v", creditOnly)
+	}
+	if runtime, _ := creditOnly["runtime"].(map[string]interface{}); runtime["provider"] != "openai" || runtime["openaiApiMode"] != "responses" {
+		t.Fatalf("credit conversation model runtime=%#v", runtime)
 	}
 	botDesired, ok := body["bot_desired"].(map[string]interface{})
 	if !ok || botDesired["model_id"] != deepSeekPublicModelID {
 		t.Fatalf("bot_desired=%#v", body["bot_desired"])
+	}
+
+	// Mixed accounts can switch both legacy-quota Responses models and
+	// credit-only models per conversation without touching the bot default.
+	for _, modelID := range []string{"gpt-6.1-sol", "gpt-6.2-sol"} {
+		rec = httptest.NewRecorder()
+		conversation.HandleOwner(rec, conversationOwnerRequest(http.MethodPatch, "p2p_7_43", `{"model_id":"`+modelID+`","reasoning_effort":"high"}`, 7))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("mixed PATCH %s status=%d body=%s", modelID, rec.Code, rec.Body.String())
+		}
+		body = decodeConversationResponse(t, rec)
+		if body["source"] != conversationModelSourceConversation || desiredMap(t, body)["model_id"] != modelID {
+			t.Fatalf("mixed PATCH %s response=%#v", modelID, body)
+		}
+		if db.models[43].ModelID != deepSeekPublicModelID || db.models[43].Revision != 1 {
+			t.Fatalf("mixed conversation switch changed bot default: %#v", db.models[43])
+		}
 	}
 }
