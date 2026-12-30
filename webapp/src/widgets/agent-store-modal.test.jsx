@@ -1215,6 +1215,7 @@ describe('AgentStoreModal', () => {
       actions: { create: true, update: true, rollback: true, reset: true, delete: true },
     });
     let rosterVersion = '1.4.0';
+    let rosterOperationStatus = '';
     api.getCloudWorkers.mockImplementation(async () => ({
       quota: { enabled: true, total: 3, used: 1, remaining: 2 },
       workers: [{
@@ -1224,6 +1225,7 @@ describe('AgentStoreModal', () => {
         runtime_status: 'connected',
         deployment_profile: 'dedicated_ecs',
         app_version: rosterVersion,
+        operation_status: rosterOperationStatus,
       }],
     }));
     api.updateCloudWorker.mockResolvedValue({
@@ -1267,6 +1269,25 @@ describe('AgentStoreModal', () => {
 
     // The provider script finished and the operation is succeeded, but the
     // cached roster still contains the old version. Keep the spinner/banner up.
+    expect(workerCard.textContent).toContain('1.4.0');
+    expect(container.querySelector('.cc-cloud-operation-status').textContent)
+      .toContain('更新完成，正在等待新版本生效');
+    expect(updateButton.textContent).toContain('更新中...');
+    expect(document.body.textContent).not.toContain('应用更新完成');
+
+    // A background roster refresh may observe the provider operation as
+    // running and then finished while the cached app version is still old.
+    // The local action must keep owning the loading lock through that race.
+    rosterOperationStatus = 'running';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+      await settle(16);
+    });
+    rosterOperationStatus = '';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+      await settle(16);
+    });
     expect(workerCard.textContent).toContain('1.4.0');
     expect(container.querySelector('.cc-cloud-operation-status').textContent)
       .toContain('更新完成，正在等待新版本生效');
