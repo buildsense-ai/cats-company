@@ -246,16 +246,16 @@ function CoverEnvelopeSheet({
               <stop offset="100%" style={{ stopColor: 'var(--yr-env-letter-2)' }} />
             </linearGradient>
             <clipPath id="yr-env-slot">
-              <path d="M52 36 H468 V338 L280 492 H240 L52 338 Z" />
+              <path d="M52 16 H468 V364 L280 512 H240 L52 364 Z" />
             </clipPath>
           </defs>
 
           {/* Back envelope board */}
-          <rect x="52" y="252" width="416" height="398" rx="10" fill="url(#yr-env-body)" stroke="var(--yr-env-stroke)" strokeWidth="1" />
+          <rect x="52" y="288" width="416" height="388" rx="10" fill="url(#yr-env-body)" stroke="var(--yr-env-stroke)" strokeWidth="1" />
 
           {/* Open top flap behind extracted letter (unfolds upward on unseal) */}
           <path
-            d="M52 256 L246 82 Q260 69 274 82 L468 256 Z"
+            d="M52 292 L246 34 Q260 20 274 34 L468 292 Z"
             className="cc-yr-env-topflap"
             fill="var(--yr-env-flap)"
             stroke="var(--yr-env-stroke)"
@@ -265,11 +265,11 @@ function CoverEnvelopeSheet({
           {/* Extracted inner letter sheet */}
           <g clipPath="url(#yr-env-slot)">
             <g className="cc-yr-env-slip">
-              <rect x="82" y="102" width="356" height="430" rx="4" fill="url(#yr-env-letter)" stroke="var(--yr-env-letter-stroke)" strokeWidth="0.9" />
+              <rect x="76" y="46" width="368" height="456" rx="4" fill="url(#yr-env-letter)" stroke="var(--yr-env-letter-stroke)" strokeWidth="0.9" />
               <circle
-                cx="394"
-                cy="144"
-                r="17"
+                cx="402"
+                cy="84"
+                r="16"
                 fill="none"
                 stroke={PAPER_BLUE}
                 strokeWidth="0.8"
@@ -278,9 +278,9 @@ function CoverEnvelopeSheet({
                 className="cc-yr-env-postmark"
               />
               <circle
-                cx="394"
-                cy="144"
-                r="11.5"
+                cx="402"
+                cy="84"
+                r="10.8"
                 pathLength="1"
                 fill="none"
                 stroke={PAPER_BLUE}
@@ -292,18 +292,18 @@ function CoverEnvelopeSheet({
           </g>
 
           {/* Front envelope pocket folds */}
-          <path d="M52 256 L260 442 L52 642 Z" fill="var(--yr-env-fold-left)" stroke="var(--yr-env-stroke)" strokeWidth="0.8" />
-          <path d="M468 256 L260 442 L468 642 Z" fill="var(--yr-env-fold-right)" stroke="var(--yr-env-stroke)" strokeWidth="0.8" />
+          <path d="M52 292 L260 466 L52 668 Z" fill="var(--yr-env-fold-left)" stroke="var(--yr-env-stroke)" strokeWidth="0.8" />
+          <path d="M468 292 L260 466 L468 668 Z" fill="var(--yr-env-fold-right)" stroke="var(--yr-env-stroke)" strokeWidth="0.8" />
           <path
-            d="M52 642 L244 434 Q260 420 276 434 L468 642 Q468 650 458 650 H62 Q52 650 52 642 Z"
+            d="M52 668 L244 458 Q260 444 276 458 L468 668 Q468 676 458 676 H62 Q52 676 52 668 Z"
             fill="url(#yr-env-pocket)"
             stroke="var(--yr-env-stroke)"
             strokeWidth="1"
           />
 
-          {/* Closed front flap before unsealing (folds open at hinge y=256) */}
+          {/* Closed front flap before unsealing (folds open at hinge y=292) */}
           <path
-            d="M52 256 L246 426 Q260 439 274 426 L468 256 Z"
+            d="M52 292 L246 450 Q260 463 274 450 L468 292 Z"
             className="cc-yr-env-sealed-flap"
             fill="var(--yr-env-flap)"
             stroke="var(--yr-env-stroke)"
@@ -311,10 +311,10 @@ function CoverEnvelopeSheet({
           />
 
           {/* Wax seal impression on envelope */}
-          <g transform="translate(260 432)">
+          <g transform="translate(260 456)">
             <g className="cc-yr-env-wax">
-              <circle r="23" fill="var(--yr-wax-fill)" />
-              <circle r="19" fill="none" stroke="var(--yr-wax-ring)" strokeWidth="0.8" strokeOpacity="0.7" />
+              <circle r="22" fill="var(--yr-wax-fill)" />
+              <circle r="18" fill="none" stroke="var(--yr-wax-ring)" strokeWidth="0.8" strokeOpacity="0.7" />
               <path d="M-8 5 L-6 -7 L-1 -2 L0 -2 L1 -2 L6 -7 L8 5 Z" fill="var(--yr-wax-emblem)" />
             </g>
           </g>
@@ -1342,6 +1342,8 @@ function CrossMonthChainTrifold({ review, isRedacted }) {
   const maxDt = Math.max(1, ...stops.slice(1).map((s, i) => s.day - stops[i].day));
   const totalYearDays = Math.max(365, review.dailyTurns.length || 365);
   const dayToAxisX = (dayIdx) => 130 + (940 * Math.max(0, Math.min(totalYearDays - 1, dayIdx))) / (totalYearDays - 1);
+  const axisStartX = dayToAxisX(stops[0].day);
+  const axisEndX = Math.max(axisStartX + 1, dayToAxisX(stops[stops.length - 1].day));
 
   const segments = [];
   for (let i = 0; i < count - 1; i += 1) {
@@ -1388,7 +1390,14 @@ function CrossMonthChainTrifold({ review, isRedacted }) {
 
         <svg viewBox="0 0 1200 420" className="cc-yr-chain-svg" aria-hidden="true">
           <defs>
-            <linearGradient id="yr-chain-axis-grad" x1="0" y1="0" x2="1" y2="0">
+            <linearGradient
+              id="yr-chain-axis-grad"
+              gradientUnits="userSpaceOnUse"
+              x1={axisStartX}
+              y1="392"
+              x2={axisEndX}
+              y2="392"
+            >
               <stop offset="0%" style={{ stopColor: 'var(--yr-spec-1)' }} />
               <stop offset="50%" style={{ stopColor: 'var(--yr-spec-3)' }} />
               <stop offset="100%" style={{ stopColor: 'var(--yr-ink-peak)' }} />
@@ -1473,9 +1482,9 @@ function CrossMonthChainTrifold({ review, isRedacted }) {
           <g className="cc-yr-chain-register" style={{ '--cue-delay': `${260 + count * 140}ms` }}>
             <line x1="130" y1="392" x2="1070" y2="392" stroke={INK_MUTED} strokeOpacity="0.35" strokeWidth="1.1" />
             <line
-              x1={dayToAxisX(stops[0].day)}
+              x1={axisStartX}
               y1="392"
-              x2={dayToAxisX(stops[stops.length - 1].day)}
+              x2={axisEndX}
               y2="392"
               stroke="url(#yr-chain-axis-grad)"
               strokeWidth="3.4"

@@ -1630,4 +1630,92 @@ describe('YearReviewModal', () => {
     });
     expect(execTile.classList.contains('is-reading')).toBe(false);
   });
+
+  it('keeps the cover envelope letter window unclipped at rest while masking only during extraction', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
+    const [baseCss, motionCss = ''] = css.split('@media (prefers-reduced-motion: no-preference)');
+
+    const baseWindowMatch = baseCss.match(/\.cc-yr-env-letter-window\s*\{([^}]+)\}/);
+    expect(baseWindowMatch).toBeTruthy();
+    expect(baseWindowMatch[1]).not.toMatch(/clip-path:\s*polygon\(/);
+
+    const activeWindowMatch = motionCss.match(/\.cc-yr-spread\.is-active\s+\.cc-yr-env-letter-window\s*\{([^}]+)\}/);
+    expect(activeWindowMatch).toBeTruthy();
+    const animDecl = activeWindowMatch[1].match(/animation:\s*([^;]+);/);
+    expect(animDecl).toBeTruthy();
+    expect(animDecl[1]).not.toMatch(/\b(forwards|both)\b/);
+  });
+
+  it('uses userSpaceOnUse coordinates matching the journey span for the horizontal chain register gradient', async () => {
+    const richWithJourney = {
+      ...fullFixture,
+      journey: [
+        { date: '02/10', day: 40, title: '起草架构基线与接口契约', project: '年度架构演进' },
+        { date: '05/20', day: 139, title: '压测网关连接池与多端回归', project: '年度架构演进' },
+        { date: '11/15', day: 318, title: '完成 Q4 财报自动化核对交付', project: 'Q4 财报自动化' },
+      ],
+      cross_month_links: 2,
+    };
+
+    api.getYearReview.mockResolvedValueOnce(richWithJourney);
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const chainSvg = container.querySelector('[data-yr-spread="chain"] svg.cc-yr-chain-svg');
+    const highlightLine = chainSvg?.querySelector('.cc-yr-chain-register line.cc-yr-rule-draw');
+    expect(highlightLine).toBeTruthy();
+    expect(highlightLine.getAttribute('y1')).toBe(highlightLine.getAttribute('y2'));
+
+    const strokeAttr = highlightLine.getAttribute('stroke') || '';
+    const gradIdMatch = strokeAttr.match(/^url\(#([^)]+)\)$/);
+    expect(gradIdMatch).toBeTruthy();
+    const grad = chainSvg.querySelector(`#${gradIdMatch[1]}`);
+    expect(grad).toBeTruthy();
+    expect(grad.getAttribute('gradientUnits')).toBe('userSpaceOnUse');
+
+    const lineX1 = Number(highlightLine.getAttribute('x1'));
+    const lineX2 = Number(highlightLine.getAttribute('x2'));
+    expect(Number(grad.getAttribute('x1'))).toBeCloseTo(lineX1, 3);
+    expect(Number(grad.getAttribute('x2'))).toBeCloseTo(lineX2, 3);
+    expect(Number(grad.getAttribute('x2'))).toBeGreaterThan(Number(grad.getAttribute('x1')));
+  });
+
+  it('restarts Atlas ink-point pulses with a reading-only animation instead of reusing an entrance animation', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
+
+    expect(css).not.toMatch(/\.cc-yr-spread\.is-active\s+\.cc-yr-ink-point\s*\{/);
+
+    const nonAtlasMatch = css.match(
+      /\.cc-yr-spread\.is-active:not\(\[data-yr-spread="atlas"\]\)\s+\.cc-yr-ink-point\s*\{([^}]+)\}/,
+    );
+    expect(nonAtlasMatch).toBeTruthy();
+    const entranceName = nonAtlasMatch[1].match(/animation:\s*([\w-]+)/)?.[1];
+    expect(entranceName).toBeTruthy();
+
+    const readingMatch = css.match(
+      /\.cc-yr-spread\.is-active\s+\.cc-yr-atlas-tile\.is-reading\s+\.cc-yr-ink-point\s*\{([^}]+)\}/,
+    );
+    expect(readingMatch).toBeTruthy();
+    const readingName = readingMatch[1].match(/animation:\s*([\w-]+)/)?.[1];
+    expect(readingName).toBeTruthy();
+    expect(readingName).not.toBe(entranceName);
+    expect(css).toContain(`@keyframes ${readingName}`);
+  });
+
+  it('fades ring and revisit SVG strands and ticks toward their underlying opacity attributes', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
+
+    const cellFadeBlock = css.match(/@keyframes\s+yr-cell-fade\s*\{([\s\S]*?\})\s*\}/)?.[1] || '';
+    expect(cellFadeBlock).toMatch(/from\s*\{\s*opacity:\s*0;?\s*\}/);
+    expect(cellFadeBlock).not.toMatch(/\b(to|100%)\s*\{/);
+
+    const strandRule = css.match(/\.cc-yr-spread\.is-active\s+\.cc-yr-ring-strand\s*\{([^}]+)\}/)?.[1] || '';
+    const tickRule = css.match(/\.cc-yr-spread\.is-active\s+\.cc-yr-ring-tick\s*\{([^}]+)\}/)?.[1] || '';
+    expect(strandRule).toMatch(/animation:[^;]*\bbackwards\b/);
+    expect(strandRule).not.toMatch(/\b(both|forwards)\b/);
+    expect(tickRule).toMatch(/animation:[^;]*\bbackwards\b/);
+    expect(tickRule).not.toMatch(/\b(both|forwards)\b/);
+  });
 });
