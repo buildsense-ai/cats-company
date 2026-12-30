@@ -43,6 +43,9 @@ type Adapter struct {
 	messageSearchGramIndexReady atomic.Bool
 	gpt62CatalogEnabled         func() bool
 	miniMaxM4CatalogEnabled     func() bool
+	// Test hooks for schema preflight lock retries; zero values use defaults.
+	schemaLockRetryBudget   time.Duration
+	schemaLockRetryInterval time.Duration
 }
 
 var _ store.Store = (*Adapter)(nil)

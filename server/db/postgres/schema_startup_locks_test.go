@@ -68,11 +68,15 @@ func TestPostgresStartupSchemaLocks(t *testing.T) {
 	if err := reader.QueryRow(`SHOW lock_timeout`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
+	db.schemaLockRetryBudget = 2500 * time.Millisecond
+	db.schemaLockRetryInterval = 250 * time.Millisecond
 	started := time.Now()
 	err = db.CreateSchema()
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(err.Error(), "bot_disclose") || time.Since(started) > 10*time.Second {
-		t.Fatalf("expected bounded users migration lock failure, got %v after %s", err, time.Since(started))
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(err.Error(), "bot_disclose") ||
+		!strings.Contains(err.Error(), "lock blockers") || !strings.Contains(err.Error(), "idle in transaction") ||
+		strings.Contains(err.Error(), "attempts=1") || time.Since(started) > 10*time.Second {
+		t.Fatalf("expected bounded retried users migration lock failure with blocker diagnostics, got %v after %s", err, time.Since(started))
 	}
 	if err := reader.QueryRow(`SHOW lock_timeout`).Scan(&after); err != nil || after != before {
 		t.Fatalf("reader's timeout changed: %q -> %q (%v)", before, after, err)
@@ -91,6 +95,47 @@ func TestPostgresStartupSchemaLocks(t *testing.T) {
 		WHERE table_schema=current_schema() AND table_name='users' AND column_name='bot_disclose'`).Scan(&nullable); err != nil || nullable != "NO" {
 		t.Fatalf("expected bot_disclose NOT NULL after upgrade, got %q (%v)", nullable, err)
 	}
+
+	t.Run("lock timeout retries until blocker releases", func(t *testing.T) {
+		if _, err := db.db.Exec(`ALTER TABLE users DROP COLUMN bot_disclose`); err != nil {
+			t.Fatal(err)
+		}
+		reader := startReader()
+		defer reader.Rollback()
+		conn, err := db.db.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(context.Background(), `SET lock_timeout = '1s'`); err != nil {
+			t.Fatal(err)
+		}
+		db.schemaLockRetryBudget = 20 * time.Second
+		db.schemaLockRetryInterval = 150 * time.Millisecond
+		result := make(chan error, 1)
+		go func() {
+			result <- db.execSchemaStatement(context.Background(), conn, migrateUsersAddBotDisclose)
+		}()
+		// Wait past the 1s lock_timeout so at least one attempt timed out and the
+		// retry loop is waiting; then release the blocker.
+		time.Sleep(1400 * time.Millisecond)
+		if err := reader.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatalf("schema retry did not recover after blocker released: %v", err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("schema retry did not finish")
+		}
+		var nullable string
+		if err := db.db.QueryRow(`SELECT is_nullable FROM information_schema.columns
+			WHERE table_schema=current_schema() AND table_name='users' AND column_name='bot_disclose'`).Scan(&nullable); err != nil || nullable != "NO" {
+			t.Fatalf("expected bot_disclose NOT NULL after retried upgrade, got %q (%v)", nullable, err)
+		}
+	})
 
 	t.Run("concurrent search index waits for an old snapshot", func(t *testing.T) {
 		if _, err := db.db.Exec(`DROP INDEX idx_messages_search_document_trgm`); err != nil {
