@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {ChevronDown,Layers3} from 'lucide-react';
 import {api,getAuthRevision} from '../../../api';
+import {readLastTaskAgent} from '../../../utils/agent-task-topic';
 import {ownedBots} from './curation-chat';
 import {botID,botName,openTask,runTask,canSwitch,verifyTask} from './curator-task';
 import {isConversationOverrideActive} from '../../../utils/conversation-model-state';
@@ -21,7 +22,9 @@ export function useCuratorWorkbench(owner,enabled,title){
     api.getAgents({signal:ctrl.signal,timeoutMs:10000}).then(result=>{
       if(ctrl.signal.aborted||getAuthRevision()!==session.current)return;
       const list=ownedBots(result.agents||[]);
-      setAgents(list);pick(botID(list.find(a=>botName(a)==='小巴')||list[0]));
+      const last=readLastTaskAgent(owner);
+      setAgents(list);
+      pick(botID(list.find(a=>botID(a)===last)||list.find(a=>botName(a)==='小巴')||list[0]));
     }).catch(()=>{if(!ctrl.signal.aborted){setAgents([]);fail('暂时读不到助手列表。')}});
     return ()=>ctrl.abort();
   },[owner,enabled,agents]);
@@ -92,9 +95,10 @@ export function WorkbenchControls({bench,disabled,online,change}){
   return <>
     <div className="desk-tools">
       <label><select aria-label="策展助手" value={selected} disabled={disabled||bench.loading} onChange={e=>change(e.target.value)}>
-        {bench.loading?<option value="">读取助手中…</option>:<option value="">轻量对话</option>}
+        {bench.loading?<option value="">读取助手中…</option>:<option value="">直接对话</option>}
         {agents?.map(a=><option key={botID(a)} value={botID(a)}>{botName(a)}</option>)}
       </select><ChevronDown size={13}/></label>
+      {(!active||online)&&!bench.loading&&<span className="direct-model" title="使用当前账号的模型额度，不新建工作台任务">GLM-5.3-Flash</span>}
       {active&&!online&&(canSwitch(config)?<label>
         <select aria-label="仅此任务的模型" value={value} disabled={disabled} onChange={e=>bench.model(e.target.value)}>
           <option value="inherit">跟随助手</option>

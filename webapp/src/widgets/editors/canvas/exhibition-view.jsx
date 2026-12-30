@@ -72,7 +72,7 @@ export function Exhibition({show:s,rows,list,open,disabled,tools}){
         })}
       </div>
     </section>)}
-    {!rows.length&&<button className="empty" disabled={!tools?.count} onClick={tools?.add}>{!tools?'尚未选入作品':!tools.count?'请先在投稿审核中加入策展候选':'从策展候选选择第一件作品'}</button>}
+    {!rows.length&&<button className="empty" disabled={!tools?.count} onClick={tools?.add}>{!tools?'尚未选入作品':!tools.count?'暂无已上架作品':'从已上架作品中选择第一件'}</button>}
     {textBlock('closing',e.closing)}
     {!tools&&chaptered&&<button className="back-venue" onClick={()=>navigate(null)}><ArrowUp size={15}/>回到展览封面</button>}
   </div>;
