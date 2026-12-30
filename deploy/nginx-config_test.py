@@ -4,6 +4,7 @@ from pathlib import Path
 
 CONFIG_PATH = Path(__file__).with_name("nginx") / "nginx.conf"
 
+HOST_LOG_CONFIG_PATH = Path(__file__).with_name("tencent") / "nginx" / "catsco-safe-log.conf"
 UNIT_TO_MEGABYTES = {"k": 1 / 1024, "m": 1.0, "g": 1024.0}
 
 
@@ -71,5 +72,21 @@ def main() -> None:
             )
 
 
+def _assert_safe_host_log_config() -> None:
+    config = HOST_LOG_CONFIG_PATH.read_text(encoding="utf-8")
+    for required in (
+        "map $args $catsco_safe_args {",
+        '~*(^|&)[^&=]*token= "redacted";',
+        'args="$catsco_safe_args"',
+    ):
+        if required not in config:
+            raise AssertionError(
+                f"host nginx log template must redact token query parameters: missing {required!r}"
+            )
+    if 'args="$args"' in config or '"$request"' in config:
+        raise AssertionError("host nginx log template must not log raw $args or $request")
+
+
 if __name__ == "__main__":
     main()
+    _assert_safe_host_log_config()
