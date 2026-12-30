@@ -233,6 +233,9 @@ function ModelPanel({ tide, anchor, panel, children }) {
 export default function BotModelSelector({ currentModelName, agentModelState, activeAgent, tide = false, onSkills, topicId = '' }) {
   const panelRef = useRef(null);
   const menuRef = useRef(null);
+  const reasoningMenuRef = useRef(null);
+  const expandedBranchRef = useRef(null);
+  const collapseTimerRef = useRef(0);
   const activeBotUIDRef = useRef(0);
   const activeTopicIdRef = useRef('');
   const configScopeRef = useRef('');
@@ -247,6 +250,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
   const [conversationFallback, setConversationFallback] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [expandedModelID, setExpandedModelID] = useState('');
+  const [reasoningMenuStyle, setReasoningMenuStyle] = useState(null);
   const [customEditorOpen, setCustomEditorOpen] = useState(false);
   const [customDraft, setCustomDraft] = useState(EMPTY_CUSTOM_MODEL);
   const [usageState, setUsageState] = useState('idle');
@@ -260,6 +264,33 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
   const canManageModel = isModelOwner && Number(modelConfig?.uid) === activeBotUID
     && modelConfig?.management_enabled !== false && modelConfig?.runtime_supported === true
     && (!isConversationMode || modelConfig?.runtime_conversation_model_supported === true);
+
+  const clearReasoningCollapseTimer = () => {
+    if (collapseTimerRef.current) {
+      window.clearTimeout(collapseTimerRef.current);
+      collapseTimerRef.current = 0;
+    }
+  };
+
+  const expandModelOptions = (branchID, triggerEl) => {
+    clearReasoningCollapseTimer();
+    if (triggerEl) expandedBranchRef.current = triggerEl;
+    setExpandedModelID(branchID);
+  };
+
+  const scheduleModelOptionsCollapse = (branchID) => {
+    clearReasoningCollapseTimer();
+    collapseTimerRef.current = window.setTimeout(() => {
+      collapseTimerRef.current = 0;
+      setExpandedModelID((current) => (current === branchID ? '' : current));
+    }, 140);
+  };
+
+  const collapseExpandedModelOptions = () => {
+    if (!expandedModelID) return;
+    clearReasoningCollapseTimer();
+    setExpandedModelID('');
+  };
 
   const loadConfig = async (uid, includeUsage, action = '加载', { silent = false, resolveScope = false } = {}) => {
     if (saving.current) return null;
@@ -342,6 +373,8 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     configScopeRef.current = '';
     setMenuOpen(false);
     setExpandedModelID('');
+    expandedBranchRef.current = null;
+    setReasoningMenuStyle(null);
     setCustomEditorOpen(false);
     setCustomDraft({ ...EMPTY_CUSTOM_MODEL });
     setUsageState('idle');
@@ -388,6 +421,27 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       document.removeEventListener('keydown', closeOnEscape);
     };
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (menuOpen) return undefined;
+    clearReasoningCollapseTimer();
+    expandedBranchRef.current = null;
+    setExpandedModelID('');
+    setReasoningMenuStyle(null);
+    return undefined;
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (tide || !menuOpen || !expandedModelID) return undefined;
+    const handleResize = () => {
+      clearReasoningCollapseTimer();
+      setExpandedModelID('');
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [tide, menuOpen, expandedModelID]);
+
+  useEffect(() => () => clearReasoningCollapseTimer(), []);
 
   const pendingRevision = modelConfig?.status === 'pending'
     ? Number(modelConfig?.desired?.revision) || 0
@@ -472,6 +526,41 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     }
     node?.scrollIntoView?.({ block: 'nearest' });
   }, [tide, menuOpen, expandedModelID, customEditorOpen]);
+
+  useLayoutEffect(() => {
+    if (tide || !menuOpen || customEditorOpen || !expandedModelID) {
+      setReasoningMenuStyle(null);
+      return;
+    }
+    const anchor = menuRef.current;
+    const trigger = expandedBranchRef.current;
+    const popup = reasoningMenuRef.current;
+    if (!anchor || !trigger || !popup) {
+      setReasoningMenuStyle(null);
+      return;
+    }
+    const anchorRect = anchor.getBoundingClientRect();
+    const triggerRect = trigger.getBoundingClientRect();
+    const popupWidth = popup.offsetWidth || 210;
+    const popupHeight = popup.offsetHeight || 0;
+    const margin = 8;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    let viewportLeft = triggerRect.right - 2;
+    if (viewportLeft + popupWidth > viewportWidth - margin) {
+      viewportLeft = triggerRect.left - popupWidth + 2;
+    }
+    viewportLeft = Math.max(margin, Math.min(viewportLeft, viewportWidth - popupWidth - margin));
+    let viewportTop = triggerRect.top - 6;
+    if (popupHeight && viewportTop + popupHeight > viewportHeight - margin) {
+      viewportTop = viewportHeight - popupHeight - margin;
+    }
+    viewportTop = Math.max(margin, viewportTop);
+    setReasoningMenuStyle({
+      left: Math.round(viewportLeft - anchorRect.left),
+      top: Math.round(viewportTop - anchorRect.top),
+    });
+  }, [tide, menuOpen, customEditorOpen, expandedModelID, modelConfig]);
   if (!display) return null;
 
   const saveSelection = async (payload, key) => {
@@ -625,6 +714,52 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
     });
   };
 
+  const renderReasoningOptions = (model, { selected, selectedReasoningEffort, onSelect }) => {
+    const efforts = model.reasoning_efforts || [];
+    const available = model.available !== false;
+    const hasReasoning = available && efforts.length > 0;
+    const hasVision = available && model.vision === true;
+    const modelLabel = formatModelDisplayName(model.label || model.id);
+    return (
+      <>
+        {hasReasoning && (
+          <>
+            <div className="v3-model-reasoning-title">推理强度</div>
+            {efforts.map((effort) => {
+              const effortSelected = selected && selectedReasoningEffort === effort;
+              return (
+                <button
+                  type="button"
+                  key={effort}
+                  className={`v3-model-reasoning-item ${effortSelected ? 'selected' : ''}`}
+                  role="menuitem"
+                  onClick={() => onSelect(model.id, effort)}
+                  disabled={transitioning}
+                >
+                  <span>{reasoningEffortLabel(effort)}</span>
+                  {effortSelected && <Check size={14} />}
+                </button>
+              );
+            })}
+          </>
+        )}
+        {hasVision && (
+          <>
+            <div className="v3-model-reasoning-title">视觉</div>
+            <div
+              className="v3-model-reasoning-item is-readonly"
+              role="note"
+              aria-label={`${modelLabel} 视觉理解`}
+            >
+              <span>视觉理解 · 图片输入自动启用</span>
+              <Check size={14} aria-hidden="true" />
+            </div>
+          </>
+        )}
+      </>
+    );
+  };
+
   const renderModelBranch = (model, {
     keyPrefix,
     selected,
@@ -644,8 +779,12 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       <div
         key={branchID}
         className="v3-model-menu-branch"
-        onMouseEnter={() => !tide && hasOptions && setExpandedModelID(branchID)}
-        onMouseLeave={() => !tide && hasOptions && setExpandedModelID((current) => current === branchID ? '' : current)}
+        onMouseEnter={(event) => {
+          if (!tide && hasOptions) expandModelOptions(branchID, event.currentTarget);
+        }}
+        onMouseLeave={() => {
+          if (!tide && hasOptions) scheduleModelOptionsCollapse(branchID);
+        }}
       >
         <button
           type="button"
@@ -653,11 +792,19 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
           role="menuitem"
           aria-haspopup={hasOptions && (!tide || selected) ? 'menu' : undefined}
           aria-expanded={hasOptions && (!tide || selected) ? expandedModelID === branchID : undefined}
-          onFocus={() => !tide && hasOptions && setExpandedModelID(branchID)}
-          onClick={() => {
+          onFocus={(event) => {
+            if (!tide && hasOptions) {
+              expandModelOptions(branchID, event.currentTarget.closest('.v3-model-menu-branch'));
+            }
+          }}
+          onClick={(event) => {
             if (!available) return;
             if (hasOptions && selected) {
-              setExpandedModelID(tide && expandedModelID === branchID ? '' : branchID);
+              if (tide) {
+                setExpandedModelID(tide && expandedModelID === branchID ? '' : branchID);
+              } else {
+                expandModelOptions(branchID, event.currentTarget.closest('.v3-model-menu-branch'));
+              }
               return;
             }
             onSelect(model.id, defaultReasoningEffort);
@@ -680,47 +827,51 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
           onClick={() => setExpandedModelID(expandedModelID === branchID ? '' : branchID)}>
           能力 <ChevronDown size={13}/>
         </button>}
-        {hasOptions && expandedModelID === branchID && (
+        {tide && hasOptions && expandedModelID === branchID && (
           <div className="v3-model-reasoning-menu" role="menu" aria-label={`${modelLabel} 模型能力`}>
-            {hasReasoning && (
-              <>
-                <div className="v3-model-reasoning-title">推理强度</div>
-                {efforts.map((effort) => {
-                  const effortSelected = selected && selectedReasoningEffort === effort;
-                  return (
-                    <button
-                      type="button"
-                      key={effort}
-                      className={`v3-model-reasoning-item ${effortSelected ? 'selected' : ''}`}
-                      role="menuitem"
-                      onClick={() => onSelect(model.id, effort)}
-                      disabled={transitioning}
-                    >
-                      <span>{reasoningEffortLabel(effort)}</span>
-                      {effortSelected && <Check size={14} />}
-                    </button>
-                  );
-                })}
-              </>
-            )}
-            {hasVision && (
-              <>
-                <div className="v3-model-reasoning-title">视觉</div>
-                <div
-                  className="v3-model-reasoning-item is-readonly"
-                  role="note"
-                  aria-label={`${modelLabel} 视觉理解`}
-                >
-                  <span>视觉理解 · 图片输入自动启用</span>
-                  <Check size={14} aria-hidden="true" />
-                </div>
-              </>
-            )}
+            {renderReasoningOptions(model, { selected, selectedReasoningEffort, onSelect })}
           </div>
         )}
       </div>
     );
   };
+
+  const expandedBranch = !tide && expandedModelID.includes(':') ? (() => {
+    const separator = expandedModelID.indexOf(':');
+    const keyPrefix = expandedModelID.slice(0, separator);
+    const modelID = expandedModelID.slice(separator + 1);
+    if (keyPrefix === 'conversation') {
+      const model = (modelConfig?.models || []).find((entry) => entry.id === modelID);
+      if (!model) return null;
+      const available = model.available !== false;
+      const hasOptions = available && ((model.reasoning_efforts || []).length > 0 || model.vision === true);
+      if (!hasOptions) return null;
+      return {
+        model,
+        selected: isConversationMode
+          ? conversationOverrideActive && desiredKind === 'catalog' && desiredModelID === model.id
+          : desiredKind === 'catalog' && desiredModelID === model.id,
+        selectedReasoningEffort: modelConfig?.desired?.reasoning_effort || '',
+        onSelect: saveCatalogSelection,
+        modelLabel: formatModelDisplayName(model.label || model.id),
+      };
+    }
+    if (keyPrefix === 'default' && isConversationMode) {
+      const model = legacyBotModels.find((entry) => entry.id === modelID);
+      if (!model) return null;
+      const available = model.available !== false;
+      const hasOptions = available && ((model.reasoning_efforts || []).length > 0 || model.vision === true);
+      if (!hasOptions) return null;
+      return {
+        model,
+        selected: !conversationOverrideActive && botDefaultKind === 'catalog' && botDesired?.model_id === model.id,
+        selectedReasoningEffort: botDesired?.reasoning_effort || '',
+        onSelect: saveBotDefaultCatalog,
+        modelLabel: formatModelDisplayName(model.label || model.id),
+      };
+    }
+    return null;
+  })() : null;
 
   const displayedSelection = activeCloudSelection(modelConfig);
   const displayedCatalogModel = displayedSelection?.kind === 'catalog'
@@ -805,8 +956,14 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
       )}
 
       {showControl && menuOpen && (
+        <>
         <ModelPanel tide={tide} panel={panelRef} anchor={menuRef}>
-        <div className={`v3-model-menu ${customEditorOpen ? 'custom-open' : ''}`} role="menu" aria-label="选择运行模型">
+        <div
+          className={`v3-model-menu ${customEditorOpen ? 'custom-open' : ''}`}
+          role="menu"
+          aria-label="选择运行模型"
+          onScroll={tide ? undefined : collapseExpandedModelOptions}
+        >
           {tide && !customEditorOpen && <div className="q-model-head">
             <strong>模型与能力</strong>
             {onSkills && <button type="button" onClick={() => { setMenuOpen(false); onSkills(); }}>管理技能 ↗</button>}
@@ -1015,6 +1172,24 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
           )}
         </div>
         </ModelPanel>
+        {!tide && expandedBranch && (
+          <div
+            ref={reasoningMenuRef}
+            className="v3-model-reasoning-menu"
+            role="menu"
+            aria-label={`${expandedBranch.modelLabel} 模型能力`}
+            style={reasoningMenuStyle || { left: 0, top: 0, visibility: 'hidden' }}
+            onMouseEnter={clearReasoningCollapseTimer}
+            onMouseLeave={() => scheduleModelOptionsCollapse(expandedModelID)}
+          >
+            {renderReasoningOptions(expandedBranch.model, {
+              selected: expandedBranch.selected,
+              selectedReasoningEffort: expandedBranch.selectedReasoningEffort,
+              onSelect: expandedBranch.onSelect,
+            })}
+          </div>
+        )}
+        </>
       )}
     </div>
   );

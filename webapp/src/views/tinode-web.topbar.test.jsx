@@ -204,7 +204,10 @@ describe('model reasoning menu placement', () => {
       /\.v3-model-menu,\s*\.v3-model-reasoning-menu\s*\{[^}]*padding:\s*6px;/s,
     );
     expect(topbarCss).toMatch(
-      /\.v3-model-menu\s*\{[^}]*overflow:\s*visible;/s,
+      /\.v3-model-menu\s*\{[^}]*max-height:\s*min\(calc\(100vh - 92px\), 620px\);[^}]*overflow-y:\s*auto;/s,
+    );
+    expect(topbarCss).toMatch(
+      /\.v3-model-reasoning-menu\s*\{[^}]*max-height:\s*min\(calc\(100vh - 16px\), 420px\);[^}]*overflow-y:\s*auto;/s,
     );
     expect(topbarCss).toMatch(
       /\.v3-model-menu\.custom-open\s*\{[^}]*max-height:/s,
@@ -975,6 +978,9 @@ describe('LocalAssistantBar model selector', () => {
       terra.focus();
       await Promise.resolve();
     });
+    const reasoningMenu = container.querySelector('.v3-model-reasoning-menu');
+    expect(reasoningMenu?.parentElement?.classList.contains('v3-model-menu-anchor')).toBe(true);
+    expect(container.querySelector('.v3-model-menu .v3-model-reasoning-menu')).toBeNull();
     const xhigh = [...container.querySelectorAll('.v3-model-reasoning-item')]
       .find((item) => item.textContent.includes('极高'));
     await act(async () => {

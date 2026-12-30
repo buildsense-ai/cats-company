@@ -103,7 +103,10 @@
   top: calc(100% + 7px);
   left: 0;
   width: min(320px, calc(100vw - 28px));
-  overflow: visible;
+  max-height: min(calc(100vh - 92px), 620px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .v3-model-menu-branch {
@@ -216,6 +219,9 @@
   top: -6px;
   left: calc(100% - 2px);
   min-width: 190px;
+  max-height: min(calc(100vh - 16px), 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .v3-model-reasoning-title {
