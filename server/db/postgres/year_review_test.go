@@ -63,12 +63,20 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 	mock.ExpectQuery(`SELECT DISTINCT m\.topic_id FROM messages m`).
 		WillReturnRows(sqlmock.NewRows([]string{"topic_id"}))
 
-	// 4. Custom conversation titles & in-year projects (separate COUNT(*) + highlight LIMIT)
-	mock.ExpectQuery(`SELECT topic_id, title FROM conversation_titles WHERE user_id = \$1`).
+	// 4. Custom conversation titles & private project-topic joins + in-year projects (separate COUNT(*) + highlight LIMIT)
+	mock.ExpectQuery(`SELECT topic_id, title, \(updated_at >= \$2 AND updated_at < \$3\) AS in_year FROM conversation_titles WHERE user_id = \$1`).
 		WithArgs(uid, start, end).
-		WillReturnRows(sqlmock.NewRows([]string{"topic_id", "title"}).
-			AddRow("p2p_7_42", "年度预算核算").
-			AddRow("grp_200", "被重命名的共享群标题"))
+		WillReturnRows(sqlmock.NewRows([]string{"topic_id", "title", "in_year"}).
+			AddRow("p2p_7_42", "年度预算核算", true).
+			AddRow("grp_100", "历史单人任务自定义标题", false).
+			AddRow("grp_150", "多真人任务自定义标题", true).
+			AddRow("grp_200", "被重命名的共享群标题", true))
+	mock.ExpectQuery(`SELECT pt\.topic_id, p\.name FROM project_topics pt JOIN projects p ON p\.id = pt\.project_id WHERE pt\.owner_uid = \$1`).
+		WithArgs(uid).
+		WillReturnRows(sqlmock.NewRows([]string{"topic_id", "name"}).
+			AddRow("grp_100", "CatsCo 核心研发").
+			AddRow("grp_150", "多真人共享项目").
+			AddRow("grp_200", "公共大群项目"))
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM projects WHERE owner_uid = \$1`).
 		WithArgs(uid, start, end).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(25))
@@ -153,6 +161,24 @@ func TestLoadYearReviewFactsSeparatesPrivateTasksFromSharedGroups(t *testing.T) 
 	}
 	if len(facts.PrivateTaskTitles) != 2 || facts.PrivateTaskTitles[0] != "年度预算核算" || facts.PrivateTaskTitles[1] != "自动化巡检脚本修复" {
 		t.Fatalf("unexpected PrivateTaskTitles=%v", facts.PrivateTaskTitles)
+	}
+	if facts.PrivateTopicTitles["p2p_7_42"] != "年度预算核算" || facts.PrivateTopicTitles["grp_100"] != "历史单人任务自定义标题" {
+		t.Fatalf("expected single-human private topic titles in PrivateTopicTitles, got %+v", facts.PrivateTopicTitles)
+	}
+	if _, leaked := facts.PrivateTopicTitles["grp_150"]; leaked {
+		t.Fatalf("multi-human agent_task grp_150 leaked into PrivateTopicTitles: %+v", facts.PrivateTopicTitles)
+	}
+	if _, leaked := facts.PrivateTopicTitles["grp_200"]; leaked {
+		t.Fatalf("shared group grp_200 leaked into PrivateTopicTitles: %+v", facts.PrivateTopicTitles)
+	}
+	if facts.PrivateTopicProjects["grp_100"] != "CatsCo 核心研发" {
+		t.Fatalf("expected grp_100 project in PrivateTopicProjects, got %+v", facts.PrivateTopicProjects)
+	}
+	if _, leaked := facts.PrivateTopicProjects["grp_150"]; leaked {
+		t.Fatalf("multi-human agent_task grp_150 leaked into PrivateTopicProjects: %+v", facts.PrivateTopicProjects)
+	}
+	if _, leaked := facts.PrivateTopicProjects["grp_200"]; leaked {
+		t.Fatalf("shared group grp_200 leaked into PrivateTopicProjects: %+v", facts.PrivateTopicProjects)
 	}
 	if len(streamed) != 3 || !streamed[0].IsPrivateTask || !streamed[0].HasAnnotations || !streamed[1].IsPrivateTask || streamed[2].IsPrivateTask {
 		t.Fatalf("unexpected streamed message flags: %+v", streamed)

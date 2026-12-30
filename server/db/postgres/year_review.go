@@ -41,7 +41,9 @@ func (a *Adapter) LoadYearReviewFacts(
 	visit store.YearReviewMessageVisitor,
 ) (*store.YearReviewRawFacts, error) {
 	facts := &store.YearReviewRawFacts{
-		PartnerBots: make(map[int64]store.YearReviewPartnerBot),
+		PartnerBots:          make(map[int64]store.YearReviewPartnerBot),
+		PrivateTopicTitles:   make(map[string]string),
+		PrivateTopicProjects: make(map[string]string),
 	}
 
 	actorSet := map[int64]bool{uid: true}
@@ -460,6 +462,9 @@ func (a *Adapter) LoadYearReviewFacts(
 			continue
 		}
 		addTopic(t.topicID, true)
+		if t.name != "" {
+			facts.PrivateTopicTitles[t.topicID] = t.name
+		}
 		if !t.createdAt.Before(start) && t.createdAt.Before(end) {
 			inYearPrivateTaskTopics[t.topicID] = true
 			if t.name != "" && len(inYearAgentTaskTitles) < 12 {
@@ -475,7 +480,11 @@ func (a *Adapter) LoadYearReviewFacts(
 	var customTitles []string
 	titleRows, err := a.db.QueryContext(
 		ctx,
-		`SELECT topic_id, title FROM conversation_titles WHERE user_id = $1 AND updated_at >= $2 AND updated_at < $3 ORDER BY updated_at DESC LIMIT 16`,
+		`SELECT topic_id, title, (updated_at >= $2 AND updated_at < $3) AS in_year
+		 FROM conversation_titles
+		 WHERE user_id = $1
+		 ORDER BY updated_at DESC
+		 LIMIT 200`,
 		uid, start, end,
 	)
 	if err != nil {
@@ -483,14 +492,23 @@ func (a *Adapter) LoadYearReviewFacts(
 	}
 	for titleRows.Next() {
 		var topicID, title string
-		if err := titleRows.Scan(&topicID, &title); err != nil {
+		var inYear bool
+		if err := titleRows.Scan(&topicID, &title, &inYear); err != nil {
 			titleRows.Close()
 			return nil, fmt.Errorf("scan conversation title: %w", err)
 		}
-		if sharedTopicSet[strings.TrimSpace(topicID)] {
+		topicID = strings.TrimSpace(topicID)
+		if sharedTopicSet[topicID] {
 			continue
 		}
-		if trimmed := strings.TrimSpace(title); trimmed != "" && len(customTitles) < 8 {
+		trimmed := strings.TrimSpace(title)
+		if trimmed == "" {
+			continue
+		}
+		if privateTopicSet[topicID] {
+			facts.PrivateTopicTitles[topicID] = trimmed
+		}
+		if inYear && len(customTitles) < 8 {
 			customTitles = append(customTitles, trimmed)
 		}
 	}
@@ -499,6 +517,35 @@ func (a *Adapter) LoadYearReviewFacts(
 		return nil, fmt.Errorf("iterate conversation titles: %w", err)
 	}
 	titleRows.Close()
+
+	projTopicRows, ptErr := a.db.QueryContext(
+		ctx,
+		`SELECT pt.topic_id, p.name
+		 FROM project_topics pt
+		 JOIN projects p ON p.id = pt.project_id
+		 WHERE pt.owner_uid = $1`,
+		uid,
+	)
+	if ptErr != nil {
+		return nil, fmt.Errorf("load project topics: %w", ptErr)
+	}
+	for projTopicRows.Next() {
+		var topicID, projName string
+		if err := projTopicRows.Scan(&topicID, &projName); err != nil {
+			projTopicRows.Close()
+			return nil, fmt.Errorf("scan project topic: %w", err)
+		}
+		topicID = strings.TrimSpace(topicID)
+		projName = strings.TrimSpace(projName)
+		if projName != "" && privateTopicSet[topicID] && !sharedTopicSet[topicID] {
+			facts.PrivateTopicProjects[topicID] = projName
+		}
+	}
+	if err := projTopicRows.Err(); err != nil {
+		projTopicRows.Close()
+		return nil, fmt.Errorf("iterate project topics: %w", err)
+	}
+	projTopicRows.Close()
 
 	if err := a.db.QueryRowContext(
 		ctx,

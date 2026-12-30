@@ -1,36 +1,82 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
-  BookMarked,
+  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Copy,
   Download,
   Eye,
   EyeOff,
-  FolderKanban,
-  Laptop,
+  MailOpen,
+  RectangleHorizontal,
+  RectangleVertical,
   RotateCcw,
-  ShieldCheck,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import Avatar from '../widgets/avatar';
 import useDialogBehavior from '../utils/use-dialog-behavior';
+import { createLetterSoundEngine } from '../utils/year-review-sound';
 import {
   DEFAULT_YEAR_REVIEW_YEAR,
   archetypeSealChars,
+  buildActivityHeatmapMatrix,
   buildExecutionBreakdown,
-  buildMonthlyHorizonGeometry,
+  buildGuillocheStrands,
+  buildMonthAggregateSeal,
+  buildMonthContourSeal,
+  buildRidgeStrands,
+  buildSankeyRibbons,
   buildShareSummaryText,
   buildYearReviewActs,
+  buildYearReviewAtlasModel,
   countRedactedTitles,
+  dayIndexToDateLabel,
+  drawYearReviewAtlasOnCanvas,
   drawYearReviewPosterOnCanvas,
+  formatChineseDate,
+  monthDaysInYear,
+  monthOffsetInYear,
   normalizeYearReview,
+  renderYearReviewAtlasBlob,
   renderYearReviewPosterBlob,
 } from '../utils/year-review';
 import '../css/year-review.css';
+
+const INK = 'var(--yr-paper-ink)';
+const INK_MUTED = 'var(--yr-paper-muted)';
+const PAPER_BLUE = 'var(--yr-ink-primary)';
+const CINNABAR = 'var(--yr-ink-peak)';
+const SPRUCE = 'var(--yr-ink-secondary-plate)';
+const TICK_MUTED = 'var(--yr-tick-muted)';
+const RIBBON_INKS = [
+  'var(--yr-ribbon-1)',
+  'var(--yr-ribbon-2)',
+  'var(--yr-ribbon-3)',
+  'var(--yr-ribbon-4)',
+  'var(--yr-ribbon-5)',
+  'var(--yr-ribbon-6)',
+];
+const HEAT_COLORS = [
+  'var(--yr-heat-0)',
+  'var(--yr-heat-1)',
+  'var(--yr-heat-2)',
+  'var(--yr-heat-3)',
+  'var(--yr-heat-4)',
+  'var(--yr-heat-5)',
+];
 
 function prefersMotion() {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -57,341 +103,1444 @@ function isElementVisibleInContainer(container, element) {
   );
 }
 
-function AnimatedNumber({ value, active = true }) {
-  const target = Math.max(0, Number(value) || 0);
-  const [display, setDisplay] = useState(target);
-
-  useEffect(() => {
-    setDisplay(target);
-    if (!active || target === 0 || !prefersMotion()) {
-      return undefined;
-    }
-    let rafId = 0;
-    const duration = 560;
-    const startTime = performance.now();
-    const startVal = Math.max(0, Math.floor(target * 0.16));
-    setDisplay(startVal);
-
-    const tick = (now) => {
-      const elapsed = Math.min(1, (now - startTime) / duration);
-      const eased = 1 - (2 ** (-10 * elapsed));
-      const current = elapsed >= 0.995
-        ? target
-        : Math.round(startVal + (target - startVal) * eased);
-      setDisplay(current);
-      if (elapsed < 1) {
-        rafId = window.requestAnimationFrame(tick);
-      }
-    };
-    rafId = window.requestAnimationFrame(tick);
-    return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [active, target]);
-
-  return <>{display}</>;
+function formatTopologySummary(execution, connectedChannels) {
+  const parts = [];
+  if (execution.authorizedDevices >= 2) {
+    parts.push(`当前有效授权 ${execution.authorizedDevices} 台电脑`);
+  } else if (execution.authorizedDevices === 1) {
+    parts.push('当前有效授权 1 台电脑');
+  } else {
+    parts.push('当前无有效授权环境');
+  }
+  if (execution.remoteTargetCalls > 0) {
+    parts.push(`跨端调度 ${execution.remoteTargetCalls} 次`);
+  }
+  if (connectedChannels.length > 0) {
+    parts.push(`已连通 ${connectedChannels.join('、')}`);
+  }
+  return parts.join(' · ');
 }
 
-const ASTROLABE_TICKS = Array.from({ length: 72 }, (_, idx) => {
-  const deg = idx * 5;
-  const rad = ((deg - 90) * Math.PI) / 180;
-  const outerR = 104;
-  const innerR = idx % 6 === 0 ? 94 : (idx % 2 === 0 ? 98.5 : 100.5);
-  return {
-    key: deg,
-    major: idx % 6 === 0,
-    x1: Number((120 + Math.cos(rad) * innerR).toFixed(2)),
-    y1: Number((120 + Math.sin(rad) * innerR).toFixed(2)),
-    x2: Number((120 + Math.cos(rad) * outerR).toFixed(2)),
-    y2: Number((120 + Math.sin(rad) * outerR).toFixed(2)),
-  };
-});
-
-function SymbiosisAstrolabe({ review }) {
-  const companionSpan = Math.max(1, Math.min(365, review.companionDays || 1));
-  const activePct = review.mode === 'full'
-    ? Math.min(96, Math.max(14, Math.round((review.activeDays / companionSpan) * 100)))
-    : 22;
-  const streakPct = review.mode === 'full'
-    ? Math.min(76, Math.max(10, Math.round((review.longestStreakDays / 45) * 100)))
-    : 14;
-
-  const activeEndRad = ((-90 + (activePct / 100) * 360) * Math.PI) / 180;
-  const satX = Number((120 + Math.cos(activeEndRad) * 84).toFixed(2));
-  const satY = Number((120 + Math.sin(activeEndRad) * 84).toFixed(2));
+function OdometerReel({ value, grouped = true, active = true, className = '' }) {
+  const numeric = Math.trunc(Number(value) || 0);
+  const formatted = grouped ? numeric.toLocaleString('en-US') : String(numeric);
+  const chars = Array.from(formatted);
+  let wheelOrder = 0;
 
   return (
-    <div className="cc-yr-astrolabe-frame">
-      <div className="cc-yr-astrolabe-stage">
-        <svg
-          className="cc-yr-astrolabe-svg"
-          viewBox="0 0 240 240"
-          aria-hidden="true"
-        >
-          <g className="cc-yr-astrolabe-reticle">
-            <line x1="120" y1="12" x2="120" y2="228" />
-            <line x1="12" y1="120" x2="228" y2="120" />
-            <circle cx="120" cy="120" r="106" />
-            <circle cx="120" cy="120" r="84" className="is-dashed" />
-            <circle cx="120" cy="120" r="64" />
-          </g>
-
-          <g className="cc-yr-astrolabe-dial">
-            {ASTROLABE_TICKS.map((t) => (
-              <line
-                key={t.key}
-                x1={t.x1}
-                y1={t.y1}
-                x2={t.x2}
-                y2={t.y2}
-                className={t.major ? 'is-major' : undefined}
-              />
-            ))}
-          </g>
-
-          <circle
-            cx="120"
-            cy="120"
-            r="84"
-            pathLength="100"
-            className="cc-yr-orbit-arc is-primary"
-            transform="rotate(-90 120 120)"
-            style={{ '--arc-fill': activePct }}
-          />
-          <circle
-            cx="120"
-            cy="120"
-            r="64"
-            pathLength="100"
-            className="cc-yr-orbit-arc is-secondary"
-            transform="rotate(-54 120 120)"
-            style={{ '--arc-fill': streakPct }}
-          />
-
-          <circle cx={satX} cy={satY} r="4.2" className="cc-yr-orbit-node" />
-          <circle cx={satX} cy={satY} r="8.5" className="cc-yr-orbit-halo" />
-        </svg>
-
-        <div className="cc-yr-astrolabe-core">
-          {review.topPartner ? (
-            <Avatar
-              name={review.topPartner.displayName}
-              src={review.topPartner.avatarUrl}
-              size={58}
-              identityFallback
-            />
-          ) : (
-            <span className="cc-yr-astrolabe-monogram">CC</span>
-          )}
-        </div>
-      </div>
-
-      <div className="cc-yr-astrolabe-caption">
-        {review.mode === 'full' ? (
-          <>
-            <span>CO-OP {review.activeDays}D</span>
-            <span aria-hidden="true">·</span>
-            <span>STREAK {review.longestStreakDays}D</span>
-            {review.execution.authorizedDevices > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>NODES 0{review.execution.authorizedDevices}</span>
-              </>
-            )}
-          </>
-        ) : (
-          <>
-            <span>COMPANION {review.companionDays}D</span>
-            <span aria-hidden="true">·</span>
-            <span>STANDBY READY</span>
-          </>
-        )}
-      </div>
-    </div>
+    <span className={`cc-yr-reel ${active ? 'is-rolling' : ''} ${className}`.trim()} aria-label={formatted}>
+      {chars.map((ch, idx) => {
+        if (!/\d/.test(ch)) {
+          return (
+            <span key={`sep-${idx}`} className="cc-yr-reel-sep" aria-hidden="true">
+              {ch}
+            </span>
+          );
+        }
+        const target = Number(ch);
+        const steps = 2 + (wheelOrder % 3);
+        const delayMs = wheelOrder * 45;
+        wheelOrder += 1;
+        const stack = Array.from({ length: steps + 1 }, (_, k) => (target + 10 - (steps - k)) % 10);
+        return (
+          <span key={`d-${idx}-${ch}`} className="cc-yr-reel-slot" aria-hidden="true">
+            <span
+              className="cc-yr-reel-track"
+              style={{
+                '--reel-steps': steps,
+                '--reel-delay': `${delayMs}ms`,
+              }}
+            >
+              {stack.map((digit, sIdx) => (
+                <span key={sIdx} className="cc-yr-reel-digit">{digit}</span>
+              ))}
+            </span>
+          </span>
+        );
+      })}
+    </span>
   );
 }
 
-function MonthlyHorizonSvg({ monthlyActiveDays, busiestMonth, activeMonth }) {
-  const geo = useMemo(
-    () => buildMonthlyHorizonGeometry(monthlyActiveDays, 624, 112),
-    [monthlyActiveDays],
-  );
-  const peakPoint = busiestMonth >= 1 && busiestMonth <= 12 ? geo.points[busiestMonth - 1] : null;
-  const selectedPoint = activeMonth >= 1 && activeMonth <= 12 ? geo.points[activeMonth - 1] : null;
-
+function CatsCoFolioMark({ className = '', size = 28 }) {
   return (
     <svg
-      className="cc-yr-horizon-svg"
-      viewBox="0 0 624 112"
-      preserveAspectRatio="none"
+      viewBox="0 0 64 44"
+      width={size}
+      height={Math.round((size * 44) / 64)}
+      className={`cc-yr-folio-mark ${className}`.trim()}
       aria-hidden="true"
     >
-      <defs>
-        <linearGradient id="cc-yr-horizon-wash" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--yr-accent)" stopOpacity="0.22" />
-          <stop offset="100%" stopColor="var(--yr-accent)" stopOpacity="0.01" />
-        </linearGradient>
-      </defs>
-      {[24, 50, 76, 104].map((gy) => (
-        <line key={gy} x1="8" y1={gy} x2="616" y2={gy} className="cc-yr-horizon-guide" />
-      ))}
-      {geo.areaPath && (
-        <path d={geo.areaPath} fill="url(#cc-yr-horizon-wash)" className="cc-yr-horizon-area" />
-      )}
-      {geo.linePath && (
-        <path
-          d={geo.linePath}
-          pathLength="100"
-          fill="none"
-          className="cc-yr-horizon-line"
-        />
-      )}
-      {selectedPoint && (
-        <line
-          x1={selectedPoint.x}
-          y1="10"
-          x2={selectedPoint.x}
-          y2={geo.bottomY}
-          className="cc-yr-horizon-cursor"
-        />
-      )}
-      {peakPoint && peakPoint.days > 0 && (
-        <circle cx={peakPoint.x} cy={Math.max(8, peakPoint.y - 4)} r="3.6" className="cc-yr-horizon-peak" />
-      )}
+      <path d="M32 31 L8 21 L12 13 L32 27 Z" className="is-ray is-ray-l2" />
+      <path d="M32 31 L17 7 L24 4 L32 27 Z" className="is-ray is-ray-l1" />
+      <path d="M32 31 L40 4 L47 7 L32 27 Z" className="is-ray is-ray-r1" />
+      <path d="M32 31 L52 13 L56 21 L32 27 Z" className="is-ray is-ray-r2" />
+      <path
+        d="M4 36 L27 30.5 C30.3 29.7 33.7 29.7 37 30.5 L60 36 L58 41 L35.5 35.4 C33.2 34.8 30.8 34.8 28.5 35.4 L6 41 Z"
+        className="is-spine"
+      />
     </svg>
   );
 }
 
-function ExecutionTopologyPlate({ execution, executionItems, connectedChannels = [], active }) {
-  const hasToolCalls = execution.totalToolCalls > 0;
-  const total = Math.max(1, execution.totalToolCalls || 1);
-  const rings = executionItems.slice(0, 4).map((item, idx) => ({
-    ...item,
-    radius: 86 - idx * 14,
-    pct: Math.min(94, Math.max(10, Math.round((item.count / total) * 100))),
-    rotate: -90 + idx * 18,
-  }));
-  const centerValue = hasToolCalls
-    ? execution.totalToolCalls
-    : (connectedChannels.length > 0 ? connectedChannels.length : execution.authorizedDevices);
-  const centerLabel = hasToolCalls
-    ? '授权执行总计'
-    : (connectedChannels.length > 0 ? '随身入口已连通' : '有效授权环境');
+function PosterPreviewCanvas({ review }) {
+  const canvasRef = useRef(null);
+  const [themeRevision, setThemeRevision] = useState(0);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver !== 'function') {
+      return undefined;
+    }
+    const rootEl = document.documentElement;
+    if (!rootEl) return undefined;
+    const observer = new MutationObserver(() => {
+      setThemeRevision((n) => n + 1);
+    });
+    observer.observe(rootEl, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-liquid-variant', 'data-tide'],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!canvasRef.current || !review) return;
+    drawYearReviewPosterOnCanvas(canvasRef.current, review, { scale: 2 });
+  }, [review, themeRevision]);
 
   return (
-    <div className="cc-yr-topology-plate">
-      <div className="cc-yr-topology-dial">
-        <svg className="cc-yr-topology-svg" viewBox="0 0 212 212" aria-hidden="true">
-          <line x1="106" y1="10" x2="106" y2="202" className="cc-yr-topology-axis" />
-          <line x1="10" y1="106" x2="202" y2="106" className="cc-yr-topology-axis" />
-          {hasToolCalls ? rings.map((ring) => (
-            <g key={ring.id}>
-              <circle cx="106" cy="106" r={ring.radius} className="cc-yr-topology-track" />
-              <circle
-                cx="106"
-                cy="106"
-                r={ring.radius}
-                pathLength="100"
-                transform={`rotate(${ring.rotate} 106 106)`}
-                className={`cc-yr-topology-arc tone-${ring.tone}`}
-                style={{ '--arc-fill': ring.pct }}
-              />
+    <canvas
+      ref={canvasRef}
+      className="cc-yr-poster-canvas"
+      aria-label={`${review.year} 年度脱敏海报预览`}
+    />
+  );
+}
+
+function CoverEnvelopeSheet({
+  review,
+  active,
+  onOpenLetter,
+  onStartTask,
+}) {
+  const partnerName = review.topPartner?.displayName || 'AI 员工';
+  const sealChars = archetypeSealChars(review.archetype.id);
+  const isStarter = review.mode !== 'full';
+
+  return (
+    <div className="cc-yr-envelope-wrap">
+      <div className={`cc-yr-envelope-card ${active ? 'is-unsealed' : ''}`}>
+        <svg viewBox="0 0 520 710" className="cc-yr-envelope-svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="yr-env-body" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" style={{ stopColor: 'var(--yr-env-body-1)' }} />
+              <stop offset="55%" style={{ stopColor: 'var(--yr-env-body-2)' }} />
+              <stop offset="100%" style={{ stopColor: 'var(--yr-env-body-3)' }} />
+            </linearGradient>
+            <linearGradient id="yr-env-pocket" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" style={{ stopColor: 'var(--yr-env-pocket-1)' }} />
+              <stop offset="100%" style={{ stopColor: 'var(--yr-env-pocket-2)' }} />
+            </linearGradient>
+            <linearGradient id="yr-env-letter" x1="0" y1="0" x2="0.8" y2="1">
+              <stop offset="0%" style={{ stopColor: 'var(--yr-env-letter-1)' }} />
+              <stop offset="100%" style={{ stopColor: 'var(--yr-env-letter-2)' }} />
+            </linearGradient>
+            <clipPath id="yr-env-slot">
+              <path d="M52 36 H468 V338 L280 492 H240 L52 338 Z" />
+            </clipPath>
+          </defs>
+
+          {/* Back envelope board */}
+          <rect x="52" y="252" width="416" height="398" rx="10" fill="url(#yr-env-body)" stroke="var(--yr-env-stroke)" strokeWidth="1" />
+
+          {/* Open top flap behind extracted letter */}
+          <path
+            d="M52 256 L246 82 Q260 69 274 82 L468 256 Z"
+            className="cc-yr-env-topflap"
+            fill="var(--yr-env-flap)"
+            stroke="var(--yr-env-stroke)"
+            strokeWidth="1"
+          />
+
+          {/* Extracted inner letter sheet */}
+          <g clipPath="url(#yr-env-slot)">
+            <g className="cc-yr-env-slip">
+              <rect x="82" y="102" width="356" height="430" rx="4" fill="url(#yr-env-letter)" stroke="var(--yr-env-letter-stroke)" strokeWidth="0.9" />
+              <circle cx="394" cy="144" r="17" fill="none" stroke={PAPER_BLUE} strokeWidth="0.8" strokeDasharray="2 2.5" opacity="0.65" />
+              <circle cx="394" cy="144" r="11.5" fill="none" stroke={PAPER_BLUE} strokeWidth="0.7" opacity="0.5" />
             </g>
-          )) : (
-            <circle cx="106" cy="106" r="76" className="cc-yr-topology-standby" />
-          )}
+          </g>
+
+          {/* Front envelope pocket folds */}
+          <path d="M52 256 L260 442 L52 642 Z" fill="var(--yr-env-fold-left)" stroke="var(--yr-env-stroke)" strokeWidth="0.8" />
+          <path d="M468 256 L260 442 L468 642 Z" fill="var(--yr-env-fold-right)" stroke="var(--yr-env-stroke)" strokeWidth="0.8" />
+          <path
+            d="M52 642 L244 434 Q260 420 276 434 L468 642 Q468 650 458 650 H62 Q52 650 52 642 Z"
+            fill="url(#yr-env-pocket)"
+            stroke="var(--yr-env-stroke)"
+            strokeWidth="1"
+          />
+
+          {/* Wax seal impression on envelope */}
+          <g transform="translate(260 432)" className="cc-yr-env-wax">
+            <circle r="23" fill="var(--yr-wax-fill)" />
+            <circle r="19" fill="none" stroke="var(--yr-wax-ring)" strokeWidth="0.8" strokeOpacity="0.7" />
+            <path d="M-8 5 L-6 -7 L-1 -2 L0 -2 L1 -2 L6 -7 L8 5 Z" fill="var(--yr-wax-emblem)" />
+          </g>
         </svg>
-        <div className="cc-yr-topology-center">
-          <span className="cc-yr-topology-total">
-            <AnimatedNumber value={centerValue} active={active} />
-          </span>
-          <span className="cc-yr-topology-unit">{centerLabel}</span>
+
+        {/* Crisp accessible HTML typography layered directly on the letter & envelope face */}
+        <div className="cc-yr-env-letter-text">
+          <p className="cc-yr-cue-line is-salutation" style={{ '--cue-delay': '180ms' }}>
+            展信佳，{review.displayName}。
+          </p>
+          {isStarter ? (
+            <>
+              <p className="cc-yr-cue-line" style={{ '--cue-delay': '340ms' }}>
+                这是与 {partnerName} 相识的第 {review.companionDays} 天。
+              </p>
+              <p className="cc-yr-cue-line" style={{ '--cue-delay': '480ms' }}>
+                {review.partnerNote || review.archetype.summary}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="cc-yr-cue-line" style={{ '--cue-delay': '340ms' }}>
+                还记得年初刚坐到工作台前吗？
+              </p>
+              <p className="cc-yr-cue-line" style={{ '--cue-delay': '500ms' }}>
+                那时还不知道，你与 {partnerName}
+              </p>
+              <p className="cc-yr-cue-line" style={{ '--cue-delay': '660ms' }}>
+                会在这一年里写下怎样的故事……
+              </p>
+            </>
+          )}
+        </div>
+
+        <div className="cc-yr-env-imprint">
+          <div className="cc-yr-env-year-row">
+            <span className="cc-yr-env-brand">
+              <CatsCoFolioMark size={22} />
+              <span>CatsCo Annual Letter</span>
+            </span>
+            <OdometerReel value={review.year} grouped={false} active={active} className="cc-yr-env-year" />
+          </div>
+          <div className="cc-yr-env-archetype-row">
+            <span className="cc-yr-env-archetype">{review.archetype.title}</span>
+            <span className="cc-yr-env-seal-tag">{sealChars.join(' · ')}</span>
+          </div>
         </div>
       </div>
 
-      <div className="cc-yr-topology-caption">
-        <span>
-          {execution.authorizedDevices > 0
-            ? `${execution.authorizedDevices} 台有效授权环境`
-            : '当前无有效授权环境'}
-        </span>
-        {execution.remoteTargetCalls > 0 && (
-          <>
-            <span aria-hidden="true">·</span>
-            <span>跨端调度 {execution.remoteTargetCalls} 次</span>
-          </>
-        )}
-        {!hasToolCalls && execution.remoteTargetCalls === 0 && (
-          <>
-            <span aria-hidden="true">·</span>
-            <span>本年度暂无工具调用</span>
-          </>
+      <div className="cc-yr-cover-cta">
+        {isStarter ? (
+          onStartTask && (
+            <button
+              type="button"
+              className="cc-yr-open-letter-btn"
+              data-action="start-first-task"
+              onClick={onStartTask}
+            >
+              <span>开启第一项协作任务</span>
+              <ArrowRight size={15} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+          )
+        ) : (
+          <button
+            type="button"
+            className="cc-yr-open-letter-btn"
+            data-action="open-letter-cta"
+            onClick={onOpenLetter}
+          >
+            <MailOpen size={15} strokeWidth={1.8} aria-hidden="true" />
+            <span>拆信展读</span>
+          </button>
         )}
       </div>
     </div>
   );
 }
 
-function PosterPreviewCanvas({ review, active }) {
-  const canvasRef = useRef(null);
-  const frameRef = useRef(null);
-  const [hasActivated, setHasActivated] = useState(Boolean(active));
-  const [themeRevision, setThemeRevision] = useState(0);
-
-  useEffect(() => {
-    if (active) setHasActivated(true);
-  }, [active]);
-
-  useEffect(() => {
-    if (!hasActivated || typeof MutationObserver === 'undefined' || typeof document === 'undefined') {
-      return undefined;
-    }
-    const observer = new MutationObserver(() => {
-      setThemeRevision((n) => n + 1);
-    });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme', 'data-liquid-variant', 'data-tide'],
-    });
-    return () => observer.disconnect();
-  }, [hasActivated]);
-
-  useEffect(() => {
-    if (!hasActivated || !canvasRef.current || !review) return;
-    drawYearReviewPosterOnCanvas(canvasRef.current, review, { scale: 2 });
-  }, [hasActivated, review, themeRevision]);
-
-  const handlePointerMove = useCallback((event) => {
-    if (!frameRef.current || !prefersMotion()) return;
-    const rect = frameRef.current.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const nx = (event.clientX - rect.left) / rect.width - 0.5;
-    const ny = (event.clientY - rect.top) / rect.height - 0.5;
-    frameRef.current.style.setProperty('--yr-tilt-x', `${(-ny * 5).toFixed(2)}deg`);
-    frameRef.current.style.setProperty('--yr-tilt-y', `${(nx * 5).toFixed(2)}deg`);
-  }, []);
-
-  const handlePointerLeave = useCallback(() => {
-    if (!frameRef.current) return;
-    frameRef.current.style.setProperty('--yr-tilt-x', '0deg');
-    frameRef.current.style.setProperty('--yr-tilt-y', '0deg');
-  }, []);
+function DaysStationerySheet({ review, active }) {
+  const totalTurns = review.userMessages + review.partnerReplies;
+  const activeMonths = review.monthlyActiveDays.filter((d) => d > 0).length;
+  const partnerName = review.topPartner?.displayName || 'AI 员工';
 
   return (
-    <div
-      ref={frameRef}
-      className="cc-yr-print-mat"
-      onPointerMove={handlePointerMove}
-      onPointerLeave={handlePointerLeave}
-    >
-      <div className="cc-yr-print-sheet">
-        <canvas
-          ref={canvasRef}
-          className="cc-yr-poster-canvas"
-          aria-label={`${review.year} 年度典藏工作年鉴脱敏分享印张预览`}
-        />
+    <figure className="cc-yr-sheet cc-yr-sheet--stationery">
+      <div className="cc-yr-backing-leaf" aria-hidden="true" />
+      <div className="cc-yr-paper-leaf">
+        <header className="cc-yr-leaf-mark">
+          <CatsCoFolioMark size={26} />
+        </header>
+
+        <div className="cc-yr-days-hero">
+          <OdometerReel value={totalTurns} active={active} className="cc-yr-days-number" />
+          <p className="cc-yr-days-unit">个并肩推进的工作回合</p>
+        </div>
+
+        <div className="cc-yr-days-prose">
+          {review.firstActiveDate && (
+            <p className="cc-yr-cue-line" style={{ '--cue-delay': '260ms' }}>
+              {review.year} 年的第一次协作，始于 <strong>{review.firstActiveDate}</strong>。
+            </p>
+          )}
+          {review.lastActiveDate && review.lastActiveDate !== review.firstActiveDate && (
+            <p className="cc-yr-cue-line" style={{ '--cue-delay': '410ms' }}>
+              最近一次落笔，留在 <strong>{review.lastActiveDate}</strong>。
+            </p>
+          )}
+          <p className="cc-yr-cue-line is-note" style={{ '--cue-delay': '560ms' }}>
+            {review.partnerNote || `这一年你与 ${partnerName} 在工作台默契往返，把想法一步步推向交付。`}
+          </p>
+        </div>
+
+        <dl className="cc-yr-days-ledger">
+          <div className="cc-yr-days-row" style={{ '--cue-delay': '680ms' }}>
+            <dt>独立推进任务</dt>
+            <dd>{review.privateTasksCount.toLocaleString('en-US')}</dd>
+          </div>
+          <div className="cc-yr-days-row" style={{ '--cue-delay': '790ms' }}>
+            <dt>相伴活跃月份</dt>
+            <dd>{activeMonths}</dd>
+          </div>
+          <div className="cc-yr-days-row" style={{ '--cue-delay': '900ms' }}>
+            <dt>并肩活跃天数（相识 {review.companionDays} 天）</dt>
+            <dd>{review.activeDays.toLocaleString('en-US')}</dd>
+          </div>
+        </dl>
       </div>
-    </div>
+    </figure>
+  );
+}
+
+function DailyRingSheet({ review }) {
+  const strands = useMemo(() => buildGuillocheStrands(68, 260, 214), []);
+  const totalDays = review.dailyTurns.length;
+  const maxDayTurns = Math.max(1, ...review.dailyTurns);
+  const tau = Math.PI * 2;
+
+  const ticks = useMemo(() => review.dailyTurns.map((n, idx) => {
+    const angle = (idx * tau) / totalDays;
+    const outer = n > 0 ? 290 + Math.min(18, Math.log2(n + 1) * 4.2) : 284;
+    const inner = 278;
+    return {
+      key: idx,
+      active: n > 0,
+      isPeak: n > 0 && n === maxDayTurns,
+      x1: Number((Math.sin(angle) * inner).toFixed(2)),
+      y1: Number((-Math.cos(angle) * inner).toFixed(2)),
+      x2: Number((Math.sin(angle) * outer).toFixed(2)),
+      y2: Number((-Math.cos(angle) * outer).toFixed(2)),
+    };
+  }), [maxDayTurns, review.dailyTurns, tau, totalDays]);
+
+  return (
+    <figure className="cc-yr-sheet cc-yr-sheet--plate">
+      <div className="cc-yr-paper-plate">
+        <div className="cc-yr-ring-visual">
+          <svg viewBox="-325 -325 650 650" className="cc-yr-ring-svg" aria-hidden="true">
+            <defs>
+              <linearGradient id="yr-ring-spectrum" x1="0.08" y1="0.74" x2="0.94" y2="0.18">
+                <stop offset="0%" style={{ stopColor: 'var(--yr-spec-1)' }} />
+                <stop offset="26%" style={{ stopColor: 'var(--yr-spec-2)' }} />
+                <stop offset="52%" style={{ stopColor: 'var(--yr-spec-3)' }} />
+                <stop offset="76%" style={{ stopColor: 'var(--yr-spec-4)' }} />
+                <stop offset="100%" style={{ stopColor: 'var(--yr-spec-5)' }} />
+              </linearGradient>
+            </defs>
+            <g className="cc-yr-turn-etching" fill="none" stroke="url(#yr-ring-spectrum)">
+              {strands.map((s) => (
+                <path
+                  key={s.key}
+                  d={s.d}
+                  strokeWidth={s.major ? 0.95 : 0.56}
+                  opacity={s.opacity}
+                />
+              ))}
+              <circle r="154" strokeWidth="0.55" opacity="0.45" />
+              <circle r="273" strokeWidth="0.55" opacity="0.45" />
+            </g>
+            <g>
+              {ticks.map((t) => (
+                <line
+                  key={t.key}
+                  x1={t.x1}
+                  y1={t.y1}
+                  x2={t.x2}
+                  y2={t.y2}
+                  stroke={t.isPeak ? CINNABAR : (t.active ? INK : TICK_MUTED)}
+                  strokeWidth={t.active ? 1.85 : 0.9}
+                  strokeLinecap="round"
+                />
+              ))}
+            </g>
+          </svg>
+          <div className="cc-yr-ring-center">
+            <strong className="cc-yr-ring-count">{review.activeDays}</strong>
+            <span className="cc-yr-ring-unit">全年并肩天数</span>
+          </div>
+        </div>
+
+        <div className="cc-yr-ring-footer">
+          <h3 className="cc-yr-serif-headline">
+            {review.longestStreakDays > 1
+              ? `最长连续 ${review.longestStreakDays} 天，未曾中断。`
+              : '每一个并肩推进的日子，都留下了刻度。'}
+          </h3>
+          {(review.streakStartDate && review.streakEndDate) && (
+            <p className="cc-yr-mono-meta">
+              从 {review.streakStartDate} 到 {review.streakEndDate}
+              {review.peakWindow ? ` · 常在${review.peakWindow}` : ''}
+              {review.lateNightDays > 0 ? ` · ${review.lateNightDays} 个深夜仍在守候` : ''}
+            </p>
+          )}
+          <p className="cc-yr-plate-caption">
+            外圈 {totalDays} 条刻度，一天一条。深色刻度代表当天与 AI 员工真实推进过工作。
+          </p>
+        </div>
+      </div>
+    </figure>
+  );
+}
+
+function MonthlyAlmanacTrifold({
+  review,
+  selectedMonth,
+  onSelectMonth,
+}) {
+  const globalMaxDay = review.hasDailyTurns ? Math.max(1, ...review.dailyTurns) : 1;
+  const maxMonthTurns = Math.max(1, ...review.monthlyTurns);
+  const peakMonth = review.busiestMonth || 1;
+  const totalYearTurns = Math.max(1, review.monthlyTurns.reduce((a, b) => a + b, 0));
+
+  const monthSeals = useMemo(() => Array.from({ length: 12 }, (_, mIdx) => {
+    const days = review.monthlyActiveDays[mIdx] || 0;
+    const turns = review.monthlyTurns[mIdx] || 0;
+    if (!review.hasDailyTurns) {
+      return {
+        month: mIdx + 1,
+        days,
+        turns,
+        seal: buildMonthAggregateSeal(turns || days, maxMonthTurns),
+        dayValues: [],
+      };
+    }
+    const offset = monthOffsetInYear(review.year, mIdx);
+    const len = monthDaysInYear(review.year, mIdx);
+    const slice = review.dailyTurns.slice(offset, offset + len);
+    return {
+      month: mIdx + 1,
+      days,
+      turns,
+      seal: buildMonthContourSeal(slice, globalMaxDay),
+      dayValues: slice,
+    };
+  }), [globalMaxDay, maxMonthTurns, review.dailyTurns, review.hasDailyTurns, review.monthlyActiveDays, review.monthlyTurns, review.year]);
+
+  const current = monthSeals[Math.max(0, Math.min(11, selectedMonth - 1))];
+  const sharePct = current.turns > 0
+    ? Math.max(1, Math.round((current.turns * 100) / totalYearTurns))
+    : 0;
+  const firstWeekday = (new Date(Date.UTC(review.year, current.month - 1, 1)).getUTCDay() + 6) % 7;
+  const monthDayMax = current.dayValues.length > 0 ? Math.max(1, ...current.dayValues) : 1;
+
+  return (
+    <figure className="cc-yr-sheet cc-yr-sheet--trifold" data-chapter="rhythm">
+      <div className="cc-yr-trifold-paper">
+        <div className="cc-yr-trifold-creases" aria-hidden="true">
+          <span className="is-fold-1" />
+          <span className="is-fold-2" />
+        </div>
+
+        <div className="cc-yr-almanac-layout">
+          {/* Left Panel: Selected Month Readout + Pinned 31-Day Calendar Slip (only when daily evidence exists) */}
+          <div className="cc-yr-almanac-left">
+            <div className="cc-yr-almanac-Summary">
+              <p className="cc-yr-almanac-lead">
+                {current.month === peakMonth && current.turns > 0 ? '最充实的一个月' : '逐月协作回望'}
+              </p>
+              <h3 className="cc-yr-almanac-month">{current.month} 月</h3>
+              <p className="cc-yr-month-readout" aria-live="polite">
+                <strong>{current.month} 月</strong>
+                <span>
+                  活跃 {current.days} 天 · 共 {current.turns} 回合
+                  {current.turns > 0 ? `（占全年 ${sharePct}%）` : ' · 当月留白'}
+                </span>
+                {current.month === peakMonth && current.days > 0 && (
+                  <em className="cc-yr-peak-pill">全年峰值</em>
+                )}
+              </p>
+            </div>
+
+            {review.hasDailyTurns ? (
+              <div className="cc-yr-pinned-calendar" aria-hidden="true">
+                <span className="cc-yr-paper-sticker" />
+                <div className="cc-yr-cal-weekdays">
+                  {['一', '二', '三', '四', '五', '六', '日'].map((w) => (
+                    <span key={w}>{w}</span>
+                  ))}
+                </div>
+                <div className="cc-yr-cal-grid">
+                  {Array.from({ length: firstWeekday }, (_, k) => (
+                    <span key={`pad-${k}`} className="cc-yr-cal-cell is-empty" />
+                  ))}
+                  {current.dayValues.map((val, idx) => {
+                    const isDayPeak = val > 0 && val === monthDayMax;
+                    const ratio = val > 0 ? 0.54 + 0.46 * Math.sqrt(val / monthDayMax) : 0;
+                    return (
+                      <span
+                        key={idx + 1}
+                        className={`cc-yr-cal-cell ${val > 0 ? 'is-active' : ''} ${isDayPeak ? 'is-peak' : ''}`}
+                        style={val > 0 ? { '--dot-scale': ratio.toFixed(2) } : undefined}
+                      >
+                        <span className="cc-yr-cal-dot" />
+                        <span className="cc-yr-cal-num">{idx + 1}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="cc-yr-pinned-calendar" aria-hidden="true">
+                <span className="cc-yr-paper-sticker" />
+                <p className="cc-yr-mono-meta">已知年度节律摘要</p>
+                <p className="cc-yr-plate-caption">
+                  全年并肩活跃 {review.activeDays} 天
+                  {review.longestStreakDays > 1 ? ` · 最长连续 ${review.longestStreakDays} 天` : ''}
+                  {review.peakWindow ? ` · 常在${review.peakWindow}` : ''}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Right Two Panels: 12 Monthly Contour Engraving Seals */}
+          <div className="cc-yr-almanac-right">
+            <div className="cc-yr-month-chart" role="group" aria-label="全年十二个月协作等高线印章">
+              {monthSeals.map((item) => {
+                const isSelected = item.month === current.month;
+                const isPeak = item.turns > 0 && item.month === peakMonth;
+                const inkColor = isPeak ? CINNABAR : PAPER_BLUE;
+                return (
+                  <button
+                    key={item.month}
+                    type="button"
+                    data-month={item.month}
+                    className={`cc-yr-month-col ${isSelected ? 'is-selected' : ''} ${isPeak ? 'is-peak' : ''}`}
+                    aria-pressed={isSelected ? 'true' : 'false'}
+                    aria-label={`${item.month} 月：活跃 ${item.days} 天，共 ${item.turns} 回合`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectMonth(item.month);
+                    }}
+                  >
+                    <svg viewBox="-72 -72 144 144" className="cc-yr-seal-svg" aria-hidden="true">
+                      {isSelected && (
+                        <circle
+                          r="68"
+                          fill="none"
+                          stroke={INK}
+                          strokeWidth="1.25"
+                          strokeOpacity="0.72"
+                        />
+                      )}
+                      <g fill="none" stroke={inkColor}>
+                        {item.seal.rings.map((d, rIdx) => (
+                          <path key={rIdx} d={d} strokeWidth="0.52" opacity="0.56" />
+                        ))}
+                        {item.seal.ticks.map((tk) => (
+                          <line
+                            key={tk.day}
+                            x1={tk.x1}
+                            y1={tk.y1}
+                            x2={tk.x2}
+                            y2={tk.y2}
+                            strokeWidth="1.25"
+                            opacity={tk.value > 0 ? 0.76 : 0.22}
+                          />
+                        ))}
+                      </g>
+                      {item.seal.ticks.filter((tk) => tk.value > 0).map((tk) => (
+                        <circle
+                          key={`dot-${tk.day}`}
+                          cx={tk.x2}
+                          cy={tk.y2}
+                          r={tk.isPeak ? 2.4 : 1.65}
+                          fill={tk.isPeak ? CINNABAR : inkColor}
+                        />
+                      ))}
+                      <text
+                        x="0"
+                        y="5"
+                        textAnchor="middle"
+                        className="cc-yr-seal-num"
+                        fill={inkColor}
+                      >
+                        {String(item.month).padStart(2, '0')}
+                      </text>
+                    </svg>
+                    <span className="cc-yr-month-label">{item.month}月</span>
+                    <span className="cc-yr-month-turns">{item.turns.toLocaleString('en-US')}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="cc-yr-trifold-hint">
+              {review.hasDailyTurns
+                ? '外圈一格一天，刻度越长代表当日协作越深 · 点击任意月份切换左侧日历'
+                : '按各月已知活跃天数与协作回合绘制 · 点击任意月份查看当月汇总'}
+            </p>
+          </div>
+        </div>
+
+        {/* Screen-reader full 12-month data table */}
+        <table className="cc-yr-month-table cc-yr-sr-only">
+          <caption>{review.year} 年 1 至 12 月活跃天数与工作回合明细</caption>
+          <thead>
+            <tr>
+              <th scope="col">月份</th>
+              <th scope="col">活跃天数</th>
+              <th scope="col">工作回合</th>
+            </tr>
+          </thead>
+          <tbody>
+            {monthSeals.map((item) => (
+              <tr key={item.month}>
+                <th scope="row">{item.month} 月</th>
+                <td>{item.days} 天</td>
+                <td>{item.turns} 回合</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </figure>
+  );
+}
+
+function ExecutionRibbonsTrifold({
+  review,
+  selectedLane,
+  onSelectLane,
+}) {
+  const lanes = useMemo(() => {
+    if (review.toolSeries.length > 0) return review.toolSeries.slice(0, 6);
+    if (review.partnerSeries.length > 0) return review.partnerSeries.slice(0, 6);
+    return [];
+  }, [review.partnerSeries, review.toolSeries]);
+
+  const safeIndex = Math.max(0, Math.min(Math.max(0, lanes.length - 1), selectedLane));
+  const currentLane = lanes[safeIndex] || null;
+  const totalCount = Math.max(1, lanes.reduce((acc, item) => acc + item.count, 0));
+  const monthlyMax = Math.max(1, ...lanes.flatMap((item) => (item.monthly && item.monthly.length === 12 ? item.monthly : [0])));
+  const ribbons = useMemo(() => buildSankeyRibbons(lanes, 340, 220, 44, 360, 150), [lanes]);
+  const currentHasMonthly = Boolean(currentLane && Array.isArray(currentLane.monthly) && currentLane.monthly.length === 12);
+  const currentRidge = useMemo(
+    () => (currentHasMonthly ? buildRidgeStrands(currentLane.monthly, 54, 24, 5) : null),
+    [currentHasMonthly, currentLane],
+  );
+  const topologyLine = formatTopologySummary(review.execution, review.connectedChannels);
+
+  return (
+    <figure className="cc-yr-sheet cc-yr-sheet--trifold" data-chapter="execution">
+      <div className="cc-yr-trifold-paper">
+        <div className="cc-yr-trifold-creases" aria-hidden="true">
+          <span className="is-fold-1" />
+          <span className="is-fold-2" />
+        </div>
+
+        <div className="cc-yr-exec-layout">
+          <div className="cc-yr-exec-left">
+            <div className="cc-yr-exec-summary">
+              <h3 className="cc-yr-serif-headline">
+                {review.execution.totalToolCalls > 0
+                  ? `AI 员工团队共为你动手执行了 ${review.execution.totalToolCalls.toLocaleString('en-US')} 次操作`
+                  : '已连通多端渠道，AI 员工随时待命响应'}
+              </h3>
+              <p className="cc-yr-exec-topology">{topologyLine}</p>
+            </div>
+
+            {currentLane && (
+              <div className="cc-yr-exec-selected-card" aria-live="polite">
+                <div className="cc-yr-exec-selected-head">
+                  <strong style={{ color: RIBBON_INKS[safeIndex % RIBBON_INKS.length] }}>
+                    {currentLane.label}
+                  </strong>
+                  <span>
+                    {currentLane.count.toLocaleString('en-US')} 次
+                    {currentHasMonthly ? ` · 覆盖 ${currentLane.months} 个月` : ' · 全年累计'}
+                  </span>
+                </div>
+                {currentRidge && (
+                  <svg viewBox="-16 -68 296 96" className="cc-yr-ridge-svg" aria-hidden="true">
+                    <line x1="-10" y1="0" x2="274" y2="0" stroke={INK_MUTED} strokeOpacity="0.3" strokeWidth="0.8" />
+                    {currentRidge.paths.map((p) => (
+                      <path
+                        key={p.key}
+                        d={p.d}
+                        fill="none"
+                        stroke={RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
+                        strokeWidth={p.lead ? 1.35 : 0.65}
+                        opacity={p.lead ? 0.88 : 0.38}
+                      />
+                    ))}
+                    {currentRidge.dots.map((d) => (
+                      <g key={d.month}>
+                        <circle
+                          cx={d.x}
+                          cy={d.y}
+                          r={d.value > 0 ? (d.isPeak ? 3 : 2) : 1}
+                          fill={d.isPeak ? CINNABAR : RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
+                        />
+                        <text x={d.x} y="16" textAnchor="middle" className="cc-yr-ridge-month">
+                          {String(d.month).padStart(2, '0')}
+                        </text>
+                      </g>
+                    ))}
+                  </svg>
+                )}
+              </div>
+            )}
+
+            {review.partnerSeries.length > 1 && (
+              <div className="cc-yr-partner-strip">
+                {review.partnerSeries.slice(0, 4).map((p) => (
+                  <span key={p.key} className="cc-yr-partner-chip">
+                    <strong>{p.label}</strong>
+                    <span>{p.count} 回合</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="cc-yr-exec-right">
+            {lanes.length > 0 ? (
+              <div className="cc-yr-sankey-stage">
+                <svg viewBox="0 0 340 440" className="cc-yr-sankey-svg" aria-hidden="true">
+                  {ribbons.map((rb, idx) => {
+                    const color = RIBBON_INKS[idx % RIBBON_INKS.length];
+                    const isFocused = idx === safeIndex;
+                    return (
+                      <g key={rb.index} opacity={isFocused ? 1 : 0.56}>
+                        <path d={rb.areaD} fill={color} fillOpacity={isFocused ? 0.17 : 0.09} />
+                        {rb.filaments.map((fl, fIdx) => (
+                          <path
+                            key={fIdx}
+                            d={fl.d}
+                            fill="none"
+                            stroke={color}
+                            strokeWidth={fl.edge ? 0.85 : 0.55}
+                            opacity={fl.edge ? 0.78 : 0.42}
+                          />
+                        ))}
+                      </g>
+                    );
+                  })}
+                </svg>
+
+                <div className="cc-yr-lane-list" role="group" aria-label="能力流向与月度分布">
+                  {lanes.map((lane, idx) => {
+                    const isSelected = idx === safeIndex;
+                    const color = RIBBON_INKS[idx % RIBBON_INKS.length];
+                    const pct = Math.max(1, Math.round((lane.count * 100) / totalCount));
+                    return (
+                      <button
+                        key={lane.key || lane.label}
+                        type="button"
+                        className={`cc-yr-lane-row ${isSelected ? 'is-selected' : ''}`}
+                        aria-pressed={isSelected ? 'true' : 'false'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectLane(idx);
+                        }}
+                      >
+                        <span className="cc-yr-lane-indicator" style={{ backgroundColor: color }} aria-hidden="true" />
+                        <span className="cc-yr-lane-name" style={{ color }}>{lane.label}</span>
+                        <span className="cc-yr-lane-spark" aria-hidden="true">
+                          {Array.isArray(lane.monthly) && lane.monthly.length === 12
+                            ? lane.monthly.map((v, mIdx) => {
+                                const h = v > 0 ? Math.max(3, Math.round(20 * Math.sqrt(v / monthlyMax))) : 2;
+                                return (
+                                  <i
+                                    key={mIdx}
+                                    style={{
+                                      height: `${h}px`,
+                                      backgroundColor: color,
+                                      opacity: v > 0 ? 0.75 : 0.18,
+                                    }}
+                                  />
+                                );
+                              })
+                            : null}
+                        </span>
+                        <span className="cc-yr-lane-count">{lane.count.toLocaleString('en-US')}</span>
+                        <span className="cc-yr-lane-share" style={{ color }}>{pct}%</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="cc-yr-channel-ledger">
+                <p>当前账号已接入外部消息入口，新一年发出的指令与工具执行都会在此汇成流向谱。</p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </figure>
+  );
+}
+
+function ArchiveManuscriptSheet({ review, isRedacted }) {
+  const redactedTotal = countRedactedTitles(review);
+  const hasDeliverables = review.chapters.has('deliverables');
+  const hasMemory = review.chapters.has('memory');
+  const hasEvolution = review.chapters.has('evolution');
+
+  const deliverableItems = [
+    { label: '往返文件交付', value: review.deliverables.filesCount, unit: '份' },
+    { label: '本年最后在线修订的 Office 附件', value: review.deliverables.officeRevisions, unit: '份' },
+    { label: '带批注审阅记录', value: review.deliverables.annotatedReviews, unit: '次' },
+    { label: '视觉与图像协作', value: review.deliverables.imagesCount, unit: '张' },
+    { label: '语音沟通记录', value: review.deliverables.voiceCount, unit: '条' },
+    { label: '归档项目总数', value: review.deliverables.projectsCount, unit: '个' },
+  ].filter((item) => item.value > 0);
+
+  return (
+    <figure className="cc-yr-sheet cc-yr-sheet--stationery">
+      <div className="cc-yr-backing-leaf" aria-hidden="true" />
+      <div className="cc-yr-paper-leaf cc-yr-archive-leaf">
+        <header className="cc-yr-archive-head">
+          <CatsCoFolioMark size={24} />
+          <h3 className="cc-yr-serif-headline">这一年留下的作品与记忆</h3>
+        </header>
+
+        {!isRedacted && review.projectSeries.length > 0 && (
+          <section className="cc-yr-project-ridges" aria-label="反复推进的项目">
+            {review.projectSeries.slice(0, 3).map((proj, idx) => {
+              const ridge = buildRidgeStrands(proj.monthly, 32, 22, 4);
+              const color = RIBBON_INKS[idx % RIBBON_INKS.length];
+              return (
+                <div key={proj.label} className="cc-yr-project-ridge-row">
+                  <div className="cc-yr-project-ridge-meta">
+                    <strong style={{ color }}>{proj.label}</strong>
+                    <span>跨越 {proj.months} 个月 · {proj.count} 回合</span>
+                  </div>
+                  <svg viewBox="-12 -38 268 46" className="cc-yr-mini-ridge" aria-hidden="true">
+                    {ridge.paths.map((p) => (
+                      <path
+                        key={p.key}
+                        d={p.d}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={p.lead ? 1.2 : 0.55}
+                        opacity={p.lead ? 0.85 : 0.35}
+                      />
+                    ))}
+                  </svg>
+                </div>
+              );
+            })}
+          </section>
+        )}
+
+        {hasDeliverables && (
+          <section className="cc-yr-archive-block" data-chapter="deliverables">
+            <h4 className="cc-yr-archive-subhead">交付与在线修订</h4>
+            <dl className="cc-yr-archive-grid">
+              {deliverableItems.map((item) => (
+                <div key={item.label} className="cc-yr-archive-stat">
+                  <dt>{item.label}</dt>
+                  <dd>
+                    <strong>{item.value.toLocaleString('en-US')}</strong>
+                    {' '}
+                    <span>{item.unit}</span>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+
+            {!isRedacted && (review.deliverables.projectNames.length > 0 || review.deliverables.taskHighlights.length > 0) && (
+              <div className="cc-yr-tag-group">
+                {review.deliverables.projectNames.map((name) => (
+                  <span key={`proj-${name}`} className="cc-yr-manuscript-tag is-project">{name}</span>
+                ))}
+                {review.deliverables.taskHighlights.map((title) => (
+                  <span key={`task-${title}`} className="cc-yr-manuscript-tag">{title}</span>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {hasMemory && (
+          <section className="cc-yr-archive-block" data-chapter="memory">
+            <h4 className="cc-yr-archive-subhead">沉淀的长期记忆</h4>
+            <p className="cc-yr-archive-line">
+              共沉淀 <strong>{review.memory.wikiCount}</strong> 篇工作记忆知识库
+              {review.execution.memoryActions > 0 ? ` · 唤醒历史记忆 ${review.execution.memoryActions} 次` : ''}
+            </p>
+            {!isRedacted && review.memory.wikiTitles.length > 0 && (
+              <div className="cc-yr-tag-group">
+                {review.memory.wikiTitles.map((title) => (
+                  <span key={`wiki-${title}`} className="cc-yr-manuscript-tag is-memory">{title}</span>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {hasEvolution && (
+          <section className="cc-yr-archive-block" data-chapter="evolution">
+            <h4 className="cc-yr-archive-subhead">工作流与技能进化</h4>
+            <p className="cc-yr-archive-line">
+              拥有 <strong>{review.evolution.ownedBotsCount}</strong> 位专属 AI 员工
+              {review.evolution.skillEvolutions > 0 ? ` · 完成 ${review.evolution.skillEvolutions} 次技能打磨` : ''}
+              {review.evolution.skillPublications > 0 ? ` · 发布共享技能 ${review.evolution.skillPublications} 项` : ''}
+              {review.collaborativeGroups > 0 ? ` · 参与多方协作群组 ${review.collaborativeGroups} 个` : ''}
+            </p>
+          </section>
+        )}
+
+        {isRedacted && redactedTotal > 0 && (
+          <p className="cc-yr-redacted-note" role="status">
+            已隐去 {redactedTotal} 项私密项目、任务与记忆标题，仅保留聚合统计数字。
+          </p>
+        )}
+      </div>
+    </figure>
+  );
+}
+
+function RevisitDialSheet({ review, isRedacted }) {
+  const rev = review.revisit;
+  if (!rev) return null;
+  const totalDays = review.dailyTurns.length;
+  const gapRatio = Math.min(0.92, Math.max(0.04, rev.gapDays / totalDays));
+  const tau = Math.PI * 2;
+  const polar = (u, r) => [
+    Number((Math.sin(u * tau) * r).toFixed(2)),
+    Number((-Math.cos(u * tau) * r).toFixed(2)),
+  ];
+
+  const strands = [];
+  for (let j = 0; j < 40; j += 1) {
+    const t = j / 39;
+    let d = '';
+    for (let k = 0; k <= 120; k += 1) {
+      const f = k / 120;
+      const u = gapRatio / 2 + f * (1 - gapRatio);
+      const rad = 112 + 34 * t
+        + 13 * Math.sin(f * tau * 3 + t * 4.9) * Math.sin(f * Math.PI)
+        + 5 * Math.cos(f * tau * 6 - t * 3.3);
+      const [px, py] = polar(u, rad);
+      d += `${k === 0 ? 'M' : 'L'}${px},${py}`;
+    }
+    strands.push({ key: j, d, inner: j < 10 });
+  }
+
+  const startPt = polar(-gapRatio / 2, 144);
+  const endPt = polar(gapRatio / 2, 144);
+  const largeArc = gapRatio > 0.5 ? 1 : 0;
+
+  return (
+    <figure className="cc-yr-sheet cc-yr-sheet--plate">
+      <div className="cc-yr-paper-plate">
+        <h3 className="cc-yr-serif-headline">
+          {isRedacted ? '长线工作主题的再次拾起' : rev.label}
+        </h3>
+        <div className="cc-yr-ring-visual">
+          <svg viewBox="-210 -210 420 420" className="cc-yr-revisit-svg" aria-hidden="true">
+            {strands.map((s) => (
+              <path
+                key={s.key}
+                d={s.d}
+                fill="none"
+                stroke={s.inner ? SPRUCE : PAPER_BLUE}
+                strokeWidth={s.key % 5 === 0 ? 1.05 : 0.65}
+                opacity="0.58"
+              />
+            ))}
+            <path
+              d={`M${startPt[0]},${startPt[1]} A144,144 0 ${largeArc} 1 ${endPt[0]},${endPt[1]}`}
+              fill="none"
+              stroke={CINNABAR}
+              strokeWidth="1.8"
+            />
+            <circle cx={startPt[0]} cy={startPt[1]} r="4.5" fill={PAPER_BLUE} />
+            <circle cx={endPt[0]} cy={endPt[1]} r="4.5" fill={CINNABAR} />
+          </svg>
+          <div className="cc-yr-ring-center">
+            <span className="cc-yr-ring-sub">时隔</span>
+            <strong className="cc-yr-ring-count">{rev.gapDays}</strong>
+            <span className="cc-yr-ring-unit" style={{ color: CINNABAR }}>天后重拾推进</span>
+          </div>
+        </div>
+
+        <div className="cc-yr-revisit-pair">
+          <div>
+            <span className="cc-yr-mono-meta" style={{ color: PAPER_BLUE }}>
+              {formatChineseDate(rev.startDate) || dayIndexToDateLabel(review.year, rev.startDay)}
+            </span>
+            <p>{isRedacted ? '首次阶段推进记录' : (rev.beforeTitle || rev.label)}</p>
+          </div>
+          <div>
+            <span className="cc-yr-mono-meta" style={{ color: CINNABAR }}>
+              {formatChineseDate(rev.endDate) || dayIndexToDateLabel(review.year, rev.endDay)}
+            </span>
+            <p>{isRedacted ? '后续接力推进记录' : (rev.afterTitle || rev.label)}</p>
+          </div>
+        </div>
+      </div>
+    </figure>
+  );
+}
+
+function CrossMonthChainTrifold({ review, isRedacted }) {
+  const stops = review.journey;
+  if (!stops || stops.length < 2) return null;
+  const spanDays = Math.max(1, stops[stops.length - 1].day - stops[0].day);
+  const count = stops.length;
+  const xAt = (i) => 130 + (940 * i) / Math.max(1, count - 1);
+  const maxDt = Math.max(1, ...stops.slice(1).map((s, i) => s.day - stops[i].day));
+
+  const segments = [];
+  for (let i = 0; i < count - 1; i += 1) {
+    const dt = Math.max(1, stops[i + 1].day - stops[i].day);
+    const x0 = xAt(i);
+    const w = xAt(i + 1) - x0;
+    const amp = (82 + (68 * dt) / maxDt) * (i % 2 === 0 ? 1 : -1);
+    const filaments = [];
+    for (let j = 0; j < 34; j += 1) {
+      const q = j / 33;
+      const dx = 0.1 + 0.3 * q + 0.07 * Math.sin(q * 6.28);
+      const h1 = amp * (1.7 - 2.2 * q + 0.28 * Math.sin(q * 6.28));
+      const h2 = amp * (2.25 * q - 1.1 + 0.4 * Math.sin(q * 5.68));
+      filaments.push(
+        `M${x0.toFixed(1)},210 C${(x0 + w * dx).toFixed(1)},${(210 + h1).toFixed(1)} ${(x0 + w * (1 - dx)).toFixed(1)},${(210 + h2).toFixed(1)} ${(x0 + w).toFixed(1)},210`,
+      );
+    }
+    segments.push({ key: i, dt, midX: x0 + w / 2, filaments });
+  }
+
+  return (
+    <figure className="cc-yr-sheet cc-yr-sheet--trifold">
+      <div className="cc-yr-trifold-paper cc-yr-chain-paper">
+        <div className="cc-yr-trifold-creases" aria-hidden="true">
+          <span className="is-fold-1" />
+          <span className="is-fold-2" />
+        </div>
+
+        <header className="cc-yr-chain-head">
+          <p className="cc-yr-mono-meta">有些工作隔了数月，依然彼此呼应</p>
+          <h3 className="cc-yr-chain-span">跨越 {spanDays} 天</h3>
+        </header>
+
+        <svg viewBox="0 0 1200 420" className="cc-yr-chain-svg" aria-hidden="true">
+          {segments.map((seg, idx) => (
+            <g key={seg.key}>
+              {seg.filaments.map((d, fIdx) => (
+                <path
+                  key={fIdx}
+                  d={d}
+                  fill="none"
+                  stroke={idx % 2 === 0 ? PAPER_BLUE : CINNABAR}
+                  strokeWidth={fIdx % 7 === 0 ? 1.25 : 0.62}
+                  opacity="0.58"
+                />
+              ))}
+              <text x={seg.midX} y="352" textAnchor="middle" className="cc-yr-chain-gap">
+                + {seg.dt} 天
+              </text>
+            </g>
+          ))}
+          {stops.map((stop, idx) => {
+            const cx = xAt(idx);
+            const color = idx === 0 ? PAPER_BLUE : CINNABAR;
+            return (
+              <g key={`${stop.day}-${idx}`}>
+                <line x1={cx} y1="210" x2={cx} y2="322" stroke={INK_MUTED} strokeOpacity="0.4" strokeWidth="1" />
+                <circle cx={cx} cy="210" r="11" fill="var(--yr-paper)" stroke={color} strokeWidth="1.4" />
+                <circle cx={cx} cy="210" r="5.5" fill={color} />
+              </g>
+            );
+          })}
+        </svg>
+
+        <div className="cc-yr-chain-stops">
+          {stops.map((stop, idx) => (
+            <div key={`${stop.date}-${idx}`} className="cc-yr-chain-stop">
+              <span className="cc-yr-mono-meta">{stop.date}</span>
+              <strong>{isRedacted ? `阶段里程碑 #${idx + 1}` : stop.title}</strong>
+            </div>
+          ))}
+        </div>
+
+        <p className="cc-yr-trifold-hint">
+          {stops.length} 个阶段节点相连 · 全年共有 {Math.max(1, review.crossMonthLinks)} 条跨月持续推进的主线
+        </p>
+      </div>
+    </figure>
+  );
+}
+
+function PosterPrintSheet({
+  review,
+  onCopySummary,
+  onExportPoster,
+  copied,
+  exporting,
+}) {
+  const redactedCount = countRedactedTitles(review);
+  return (
+    <figure className="cc-yr-sheet cc-yr-sheet--poster">
+      <div className="cc-yr-poster-stage">
+        <div className="cc-yr-poster-frame">
+          <PosterPreviewCanvas review={review} />
+        </div>
+        <div className="cc-yr-poster-aside">
+          <h3 className="cc-yr-serif-headline">年度版画海报</h3>
+          <p className="cc-yr-poster-desc">
+            此版画由纯聚合统计数据单独绘制，默认剥离全部私密项目名、任务标题与知识库条目（共隔离 {redactedCount} 项私密标题），可直接保存对外分享。
+          </p>
+          <div className="cc-yr-poster-actions">
+            <button
+              type="button"
+              className="cc-yr-btn cc-yr-btn-primary"
+              data-action="export-share-poster"
+              disabled={exporting}
+              onClick={onExportPoster}
+            >
+              <Download size={15} strokeWidth={1.8} aria-hidden="true" />
+              <span>{exporting ? '正在冲印…' : '保存分享长图'}</span>
+            </button>
+            <button
+              type="button"
+              className="cc-yr-btn cc-yr-btn-secondary"
+              data-action="copy-share-summary"
+              onClick={onCopySummary}
+            >
+              {copied ? <Check size={15} strokeWidth={1.9} aria-hidden="true" /> : <Copy size={15} strokeWidth={1.8} aria-hidden="true" />}
+              <span>{copied ? '已复制摘要' : '复制分享摘要'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </figure>
+  );
+}
+
+function AtlasMapTrifold({
+  review,
+  acts,
+  portrait,
+  previewExport,
+  showDaily,
+  onJumpToAct,
+  onHoverDetail,
+}) {
+  const heatmap = useMemo(
+    () => (review.hasDailyTurns ? buildActivityHeatmapMatrix(review.year, review.dailyTurns) : null),
+    [review.dailyTurns, review.hasDailyTurns, review.year],
+  );
+  const strands = useMemo(() => buildGuillocheStrands(52, 200, 142), []);
+  const atlasModel = useMemo(() => buildYearReviewAtlasModel(review, acts), [acts, review]);
+  const monthSeries = atlasModel.monthSeries;
+  const peakVal = Math.max(1, ...monthSeries);
+  const totalTurns = review.userMessages + review.partnerReplies;
+  const maxMonthActive = Math.max(1, ...review.monthlyActiveDays);
+  const activeHeatCells = heatmap
+    ? ((!previewExport || showDaily) ? heatmap.dailyCells : heatmap.weeklyCells)
+    : [];
+
+  const renderTileVisual = (tile) => {
+    switch (tile.kind) {
+      case 'heatmap':
+        return (
+          <svg viewBox="0 0 248 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {activeHeatCells.map((cell, idx) => (
+              <rect
+                key={cell.key ?? cell.day ?? idx}
+                x={4 + cell.col * 4.45}
+                y={3 + cell.row * 5.2}
+                width="3.65"
+                height="4.2"
+                rx="0.7"
+                fill={HEAT_COLORS[cell.level] || HEAT_COLORS[0]}
+              />
+            ))}
+          </svg>
+        );
+      case 'monthly-strip':
+        return (
+          <svg viewBox="0 0 228 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {review.monthlyActiveDays.map((days, mIdx) => {
+              const level = days > 0 ? Math.max(1, Math.min(5, Math.ceil((days * 5) / maxMonthActive))) : 0;
+              return (
+                <rect
+                  key={mIdx}
+                  x={8 + mIdx * 18}
+                  y="13"
+                  width="14"
+                  height="18"
+                  rx="2.5"
+                  fill={HEAT_COLORS[level] || HEAT_COLORS[0]}
+                />
+              );
+            })}
+          </svg>
+        );
+      case 'ridge': {
+        const ridge = buildRidgeStrands(monthSeries, 32, 19, 4);
+        return (
+          <svg viewBox="-10 -38 232 46" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {ridge.paths.map((p) => (
+              <path
+                key={p.key}
+                d={p.d}
+                fill="none"
+                stroke={PAPER_BLUE}
+                strokeWidth={p.lead ? 1.3 : 0.55}
+                opacity={p.lead ? 0.85 : 0.36}
+              />
+            ))}
+          </svg>
+        );
+      }
+      case 'sankey': {
+        const miniRibbons = buildSankeyRibbons(
+          review.toolSeries.length > 0 ? review.toolSeries.slice(0, 4) : [{ count: 1 }],
+          220,
+          22,
+          4,
+          38,
+          24,
+        );
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {miniRibbons.map((rb, idx) => (
+              <g key={rb.index}>
+                <path d={rb.areaD} fill={RIBBON_INKS[idx % RIBBON_INKS.length]} fillOpacity="0.18" />
+                {rb.filaments.map((fl, fIdx) => (
+                  <path
+                    key={fIdx}
+                    d={fl.d}
+                    fill="none"
+                    stroke={RIBBON_INKS[idx % RIBBON_INKS.length]}
+                    strokeWidth="0.6"
+                    opacity="0.7"
+                  />
+                ))}
+              </g>
+            ))}
+          </svg>
+        );
+      }
+      case 'deliverables':
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {Array.from({ length: 16 }, (_, idx) => {
+              const col = idx % 8;
+              const row = Math.floor(idx / 8);
+              const active = (idx % 3 === 0) || idx < Math.min(16, atlasModel.deliverableTotal);
+              return (
+                <circle
+                  key={idx}
+                  cx={22 + col * 26}
+                  cy={13 + row * 18}
+                  r={active ? 4.2 : 2}
+                  fill={idx === 5 ? CINNABAR : (active ? PAPER_BLUE : TICK_MUTED)}
+                />
+              );
+            })}
+          </svg>
+        );
+      case 'memory':
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {Array.from({ length: 24 }, (_, idx) => {
+              const col = idx % 8;
+              const row = Math.floor(idx / 8);
+              const active = (row + col) % 3 === 0;
+              return (
+                <circle
+                  key={idx}
+                  cx={28 + col * 24}
+                  cy={9 + row * 13}
+                  r={active ? 3.4 : 1.8}
+                  fill={active ? PAPER_BLUE : TICK_MUTED}
+                />
+              );
+            })}
+          </svg>
+        );
+      case 'chain':
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            <path d="M18,26 C68,6 108,42 156,14 C182,4 196,26 208,22" fill="none" stroke={CINNABAR} strokeWidth="1.2" />
+            <circle cx="18" cy="26" r="3.5" fill={PAPER_BLUE} />
+            <circle cx="114" cy="24" r="3.5" fill={PAPER_BLUE} />
+            <circle cx="208" cy="22" r="3.5" fill={CINNABAR} />
+          </svg>
+        );
+      default:
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            <line x1="22" y1="24" x2="202" y2="24" stroke={INK_MUTED} strokeWidth="0.9" />
+            <circle cx="22" cy="24" r="4" fill={PAPER_BLUE} />
+            <circle cx="202" cy="24" r="4" fill={CINNABAR} />
+          </svg>
+        );
+    }
+  };
+
+  const tiles = atlasModel.tiles;
+  const half = Math.ceil(tiles.length / 2);
+  const leftTiles = tiles.slice(0, half);
+  const rightTiles = tiles.slice(half);
+  const tau = Math.PI * 2;
+
+  return (
+    <figure className={`cc-yr-sheet cc-yr-sheet--trifold cc-yr-sheet--atlas ${portrait ? 'is-portrait' : ''}`}>
+      <div className="cc-yr-trifold-paper cc-yr-atlas-paper">
+        <div className="cc-yr-trifold-creases" aria-hidden="true">
+          <span className="is-fold-1" />
+          <span className="is-fold-2" />
+        </div>
+
+        <header className="cc-yr-atlas-header">
+          <span>CatsCo · {review.year} 年度全景</span>
+        </header>
+
+        <div className="cc-yr-atlas-grid">
+          <div className="cc-yr-atlas-wing is-west">
+            {leftTiles.map((tile, idx) => (
+              <button
+                key={tile.id}
+                type="button"
+                className="cc-yr-atlas-tile"
+                data-atlas-jump={tile.target}
+                disabled={previewExport}
+                onMouseEnter={() => onHoverDetail(idx)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onJumpToAct(tile.target, e.currentTarget);
+                }}
+              >
+                <div className="cc-yr-atlas-tile-art">{renderTileVisual(tile)}</div>
+                <strong className="cc-yr-atlas-tile-val">{tile.title}</strong>
+                <span className="cc-yr-atlas-tile-cap">{tile.caption}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="cc-yr-atlas-center">
+            <button
+              type="button"
+              className="cc-yr-atlas-seal-btn"
+              data-atlas-jump="poster"
+              disabled={previewExport}
+              aria-label="查看年度海报"
+              onMouseEnter={() => onHoverDetail(5)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onJumpToAct('poster', e.currentTarget);
+              }}
+            >
+              <svg viewBox="-235 -235 470 470" className="cc-yr-atlas-seal-svg" aria-hidden="true">
+                <defs>
+                  <linearGradient id="yr-atlas-spectrum" x1="0" y1="0.8" x2="1" y2="0.2">
+                    <stop offset="0%" style={{ stopColor: 'var(--yr-spec-1)' }} />
+                    <stop offset="34%" style={{ stopColor: 'var(--yr-spec-2)' }} />
+                    <stop offset="68%" style={{ stopColor: 'var(--yr-spec-4)' }} />
+                    <stop offset="100%" style={{ stopColor: 'var(--yr-spec-5)' }} />
+                  </linearGradient>
+                </defs>
+                {[106, 112, 184, 202].map((rad) => (
+                  <circle key={rad} r={rad} fill="none" stroke={INK_MUTED} strokeWidth="0.65" opacity="0.38" />
+                ))}
+                <g fill="none" stroke="url(#yr-atlas-spectrum)">
+                  {strands.map((s) => (
+                    <path key={s.key} d={s.d} strokeWidth={s.major ? 0.95 : 0.58} opacity={s.opacity} />
+                  ))}
+                </g>
+                {monthSeries.map((val, m) => {
+                  const isTop = val > 0 && m + 1 === review.busiestMonth;
+                  const labelA = ((m + 0.5) / 12) * tau;
+                  return (
+                    <g key={m}>
+                      {Array.from({ length: 14 }, (_, k) => {
+                        const q = (m + (k + 0.5) / 14) / 12;
+                        const h = 3 + (15 * val) / peakVal;
+                        return (
+                          <line
+                            key={k}
+                            x1={(Math.sin(q * tau) * 185).toFixed(1)}
+                            y1={(-Math.cos(q * tau) * 185).toFixed(1)}
+                            x2={(Math.sin(q * tau) * (185 + h)).toFixed(1)}
+                            y2={(-Math.cos(q * tau) * (185 + h)).toFixed(1)}
+                            stroke={isTop ? CINNABAR : PAPER_BLUE}
+                            strokeWidth="1.6"
+                            opacity={val > 0 ? 0.88 : 0.22}
+                          />
+                        );
+                      })}
+                      <text
+                        x={(Math.sin(labelA) * 216).toFixed(1)}
+                        y={(-Math.cos(labelA) * 216 + 4).toFixed(1)}
+                        textAnchor="middle"
+                        className="cc-yr-atlas-month-num"
+                        fill={isTop ? CINNABAR : INK_MUTED}
+                      >
+                        {String(m + 1).padStart(2, '0')}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+              <div className="cc-yr-atlas-seal-core">
+                <CatsCoFolioMark size={24} />
+                <strong className="cc-yr-atlas-hero">{totalTurns.toLocaleString('en-US')}</strong>
+                <span className="cc-yr-atlas-unit">年度协作回合</span>
+                <span className="cc-yr-atlas-archetype">{review.archetype.title}</span>
+              </div>
+            </button>
+          </div>
+
+          <div className="cc-yr-atlas-wing is-east">
+            {rightTiles.map((tile, idx) => (
+              <button
+                key={tile.id}
+                type="button"
+                className="cc-yr-atlas-tile"
+                data-atlas-jump={tile.target}
+                disabled={previewExport}
+                onMouseEnter={() => onHoverDetail(idx + 3)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onJumpToAct(tile.target, e.currentTarget);
+                }}
+              >
+                <div className="cc-yr-atlas-tile-art">{renderTileVisual(tile)}</div>
+                <strong className="cc-yr-atlas-tile-val">{tile.title}</strong>
+                <span className="cc-yr-atlas-tile-cap">{tile.caption}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <footer className="cc-yr-atlas-coda">
+          {previewExport
+            ? (review.hasDailyTurns
+              ? (showDaily ? '逐日活跃分布 · 颜色越深代表当日协作越密集 · 脱敏分享视图' : '仅显示每周活跃天数 · 隐藏具体日期分布 · 脱敏分享视图')
+              : '按各月已知活跃统计汇总 · 零私密标题 · 脱敏分享视图')
+            : '写下时是寻常的一天，翻开时已是一年 · 点击任意版画章节可回翻细读'}
+        </footer>
+      </div>
+    </figure>
   );
 }
 
@@ -401,1076 +1550,725 @@ export default function YearReviewModal({
   onStartTask,
   returnFocusRef,
 }) {
-  const dialogRef = useRef(null);
-  const touchStartRef = useRef(null);
-  const prevActIdRef = useRef(null);
-  const lastFocusedInDialogRef = useRef(null);
+  const [rawReview, setRawReview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [rawReview, setRawReview] = useState(null);
-  const [attempt, setAttempt] = useState(0);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [privacyMode, setPrivacyMode] = useState('personal');
+  const [activeAct, setActiveAct] = useState('cover');
+  const [turnDirection, setTurnDirection] = useState('forward');
   const [selectedMonth, setSelectedMonth] = useState(0);
-  const [activeActIndex, setActiveActIndex] = useState(0);
-  const [feedback, setFeedback] = useState('');
+  const [selectedLane, setSelectedLane] = useState(0);
+  const [fromAtlas, setFromAtlas] = useState(false);
+  const [atlasPortrait, setAtlasPortrait] = useState(false);
+  const [atlasPreviewExport, setAtlasPreviewExport] = useState(false);
+  const [atlasShowDaily, setAtlasShowDaily] = useState(false);
+  const [muted, setMuted] = useState(() => !prefersMotion());
+  const [volume, setVolume] = useState(0.45);
+  const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState('');
 
-  useDialogBehavior(dialogRef, { onClose, returnFocusRef, initialFocus: 'heading' });
+  const dialogRef = useRef(null);
+  const stageRef = useRef(null);
+  const copyTimerRef = useRef(0);
+  const atlasReturnRef = useRef(null);
+  const pointerGestureRef = useRef(null);
+  const soundRef = useRef(null);
+
+  if (!soundRef.current) {
+    soundRef.current = createLetterSoundEngine();
+  }
+
+  useDialogBehavior(dialogRef, { onClose, returnFocusRef, fullBackdrop: true });
+
+  useEffect(() => {
+    const engine = soundRef.current;
+    const handleVisibility = () => {
+      if (document.hidden) engine?.setVolume(0);
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      engine?.close();
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError('');
-    setActiveActIndex(0);
     api.getYearReview(year, { signal: controller.signal })
       .then((payload) => {
         if (controller.signal.aborted) return;
         setRawReview(payload);
-        setSelectedMonth(0);
-        setActiveActIndex(0);
         setLoading(false);
       })
       .catch((err) => {
-        if (controller.signal.aborted) return;
-        setError(err?.message || '年度总结暂时无法读取，请稍后重试。');
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setError(err?.message || '年度来信暂时无法加载，请稍后重试。');
         setLoading(false);
       });
     return () => controller.abort();
-  }, [year, attempt]);
+  }, [year, reloadNonce]);
 
   const review = useMemo(() => (rawReview ? normalizeYearReview(rawReview) : null), [rawReview]);
   const acts = useMemo(() => buildYearReviewActs(review), [review]);
-  const safeActIndex = Math.min(activeActIndex, Math.max(0, acts.length - 1));
-  const activeAct = acts[safeActIndex] || acts[0];
-  const currentActId = !loading && !error && review ? activeAct?.id : null;
 
-  useLayoutEffect(() => {
-    if (!currentActId) {
-      prevActIdRef.current = null;
-      return;
-    }
-    const prevActId = prevActIdRef.current;
-    prevActIdRef.current = currentActId;
-    if (!prevActId || prevActId === currentActId) {
-      return;
-    }
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (dialog.scrollTop > 0) {
-      dialog.scrollTop = 0;
-    }
-    const incomingSpread = dialog.querySelector(`[data-yr-spread="${currentActId}"]`);
-    if (incomingSpread && incomingSpread.scrollTop > 0) {
-      incomingSpread.scrollTop = 0;
-    }
-
-    const active = document.activeElement;
-    const prior = lastFocusedInDialogRef.current;
-    const activeInsideDialog = Boolean(active && active !== document.body && dialog.contains(active));
-    const activeScrolledOut = activeInsideDialog && (
-      !isElementVisibleInContainer(dialog, active)
-      || Boolean(incomingSpread?.contains(active) && !isElementVisibleInContainer(incomingSpread, active))
-    );
-    const activeHiddenOrDisabled = !activeInsideDialog
-      || Boolean(active.closest('[inert], [aria-hidden="true"]'))
-      || active.matches(':disabled')
-      || activeScrolledOut;
-    const rovingChapterTab = activeInsideDialog
-      && active.matches('[data-yr-tab]')
-      && active.getAttribute('data-yr-tab') !== currentActId;
-    const dialogOwnedFocusBeforeTurn = activeInsideDialog
-      || Boolean(prior && dialog.contains(prior));
-
-    if (dialogOwnedFocusBeforeTurn && (activeHiddenOrDisabled || rovingChapterTab)) {
-      const nextFocusTarget = dialog.querySelector(`button[data-yr-tab="${currentActId}"]`)
-        || incomingSpread?.querySelector('h3')
-        || dialog.querySelector('#year-review-dialog-title')
-        || dialog;
-      nextFocusTarget?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-      nextFocusTarget?.focus({ preventScroll: true });
-    }
-  }, [currentActId]);
-
-  const executionItems = useMemo(
-    () => (review ? buildExecutionBreakdown(review.execution) : []),
-    [review],
-  );
-  const sealChars = useMemo(
-    () => archetypeSealChars(review?.archetype?.id),
-    [review?.archetype?.id],
-  );
-  const redactedCount = useMemo(() => countRedactedTitles(review), [review]);
-  const isRedacted = privacyMode === 'redacted';
-
-  const handleDialogKeyDown = useCallback((event) => {
-    if (
-      acts.length <= 1
-      || event.defaultPrevented
-      || event.altKey
-      || event.ctrlKey
-      || event.metaKey
-    ) {
-      return;
-    }
-    if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      setActiveActIndex((idx) => Math.min(acts.length - 1, idx + 1));
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      setActiveActIndex((idx) => Math.max(0, idx - 1));
-    }
-  }, [acts.length]);
-
-  const handleStageTouchStart = useCallback((event) => {
-    if (acts.length <= 1 || event.touches.length !== 1) return;
-    touchStartRef.current = {
-      x: event.touches[0].clientX,
-      y: event.touches[0].clientY,
-    };
-  }, [acts.length]);
-
-  const handleStageTouchEnd = useCallback((event) => {
-    if (acts.length <= 1 || !touchStartRef.current || event.changedTouches.length !== 1) return;
-    const dx = event.changedTouches[0].clientX - touchStartRef.current.x;
-    const dy = event.changedTouches[0].clientY - touchStartRef.current.y;
-    touchStartRef.current = null;
-    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
-    if (dx < 0) {
-      setActiveActIndex((idx) => Math.min(acts.length - 1, idx + 1));
-    } else {
-      setActiveActIndex((idx) => Math.max(0, idx - 1));
-    }
-  }, [acts.length]);
-
-  const handleCopySummary = useCallback(async () => {
+  useEffect(() => {
     if (!review) return;
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-      await navigator.clipboard.writeText(buildShareSummaryText(review));
-      setFeedback('已复制脱敏分享摘要');
-    } catch {
-      setFeedback('当前环境不支持自动复制，请点击「保存分享长图」导出脱敏图片');
-    }
+    const fallbackMonth = review.busiestMonth >= 1 && review.busiestMonth <= 12
+      ? review.busiestMonth
+      : (review.monthlyActiveDays.findIndex((d) => d > 0) + 1 || 1);
+    setSelectedMonth(fallbackMonth);
+    setSelectedLane(0);
+    setActiveAct('cover');
+    setFromAtlas(false);
+    setAtlasPreviewExport(false);
+    setAtlasShowDaily(false);
   }, [review]);
 
-  const handleExportPoster = useCallback(async () => {
+  const activeActIndex = Math.max(0, acts.findIndex((a) => a.id === activeAct));
+
+  const goToAct = useCallback((nextId, { viaAtlas = false } = {}) => {
+    setActiveAct((prevId) => {
+      const prevIdx = acts.findIndex((a) => a.id === prevId);
+      const nextIdx = acts.findIndex((a) => a.id === nextId);
+      if (nextIdx >= 0 && prevIdx >= 0 && nextIdx !== prevIdx) {
+        const step = nextIdx > prevIdx ? 1 : -1;
+        setTurnDirection(step > 0 ? 'forward' : 'backward');
+        if (!muted) {
+          const beats = nextId === 'chain' && review?.journey?.length
+            ? review.journey.map((_, idx) => 0.55 + idx * 0.42)
+            : undefined;
+          soundRef.current?.playTurn(step, volume, nextId, beats);
+        }
+      }
+      return nextId;
+    });
+    if (nextId === 'atlas') {
+      setFromAtlas(false);
+    } else if (viaAtlas) {
+      setFromAtlas(true);
+    }
+    if (nextId !== 'atlas') {
+      setAtlasPreviewExport(false);
+    }
+  }, [acts, muted, review, volume]);
+
+  // Reset scroll and keep keyboard focus inside visible non-inert controls across chapter turns.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (dialog.scrollTop !== 0) {
+      dialog.scrollTop = 0;
+    }
+    if (stageRef.current && stageRef.current.scrollTop !== 0) {
+      stageRef.current.scrollTop = 0;
+    }
+
+    if (activeAct === 'atlas' && atlasReturnRef.current && dialog.contains(atlasReturnRef.current)) {
+      const target = atlasReturnRef.current;
+      atlasReturnRef.current = null;
+      if (!target.disabled && isElementVisibleInContainer(dialog, target)) {
+        target.focus({ preventScroll: true });
+        return;
+      }
+    }
+
+    const activeEl = document.activeElement;
+    if (!activeEl || activeEl === dialog) return;
+
+    const outsideDialog = !dialog.contains(activeEl);
+    const insideInertSpread = Boolean(activeEl.closest('[inert]'));
+    const becameDisabled = Boolean(activeEl.matches(':disabled'));
+    const scrolledOutOfDialog = !outsideDialog && !isElementVisibleInContainer(dialog, activeEl);
+
+    if (outsideDialog || insideInertSpread || becameDisabled || scrolledOutOfDialog) {
+      const targetTab = dialog.querySelector(`button[data-yr-tab="${activeAct}"]`);
+      const fallback = (targetTab && isElementVisibleInContainer(dialog, targetTab) ? targetTab : null)
+        || dialog.querySelector('#year-review-dialog-title')
+        || dialog;
+      fallback.focus({ preventScroll: true });
+    }
+  }, [activeAct]);
+
+  const handleStageKeyDown = useCallback((event) => {
+    if (!review || review.mode !== 'full' || acts.length <= 1) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      if (activeActIndex < acts.length - 1) {
+        goToAct(acts[activeActIndex + 1].id);
+      }
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      if (activeActIndex > 0) {
+        goToAct(acts[activeActIndex - 1].id);
+      }
+    } else if (event.key === ' ' && tag !== 'BUTTON' && tag !== 'A') {
+      event.preventDefault();
+      if (activeActIndex < acts.length - 1) {
+        goToAct(acts[activeActIndex + 1].id);
+      }
+    }
+  }, [activeActIndex, acts, goToAct, review]);
+
+  const handleStagePointerDown = (event) => {
+    if (!review || review.mode !== 'full' || !event.isPrimary || event.button !== 0) return;
+    if (event.target.closest('button, a, input, label, canvas, table')) return;
+    pointerGestureRef.current = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      act: activeAct,
+    };
+  };
+
+  const handleStagePointerUp = (event) => {
+    const g = pointerGestureRef.current;
+    pointerGestureRef.current = null;
+    if (!g || g.id !== event.pointerId || g.act !== activeAct) return;
+    if (event.target.closest('button, a, input, label, canvas, table')) return;
+    const dx = event.clientX - g.x;
+    const dy = event.clientY - g.y;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (dx < 0 && activeActIndex < acts.length - 1) {
+        goToAct(acts[activeActIndex + 1].id);
+      } else if (dx > 0 && activeActIndex > 0) {
+        goToAct(acts[activeActIndex - 1].id);
+      }
+    }
+  };
+
+  const playDetailNote = useCallback((pitchIdx) => {
+    if (!muted) {
+      soundRef.current?.playDetail(pitchIdx, volume);
+    }
+  }, [muted, volume]);
+
+  const handleToggleMute = () => {
+    setMuted((prev) => {
+      const next = !prev;
+      soundRef.current?.setVolume(next ? 0 : volume);
+      if (!next) {
+        soundRef.current?.playDetail(0, volume, { unlock: true });
+      }
+      return next;
+    });
+  };
+
+  const handleVolumeChange = (event) => {
+    const next = Math.max(0, Math.min(1, Number(event.target.value) || 0));
+    setVolume(next);
+    if (muted && next > 0) setMuted(false);
+    soundRef.current?.setVolume(next);
+  };
+
+  const handleCopyShare = async () => {
+    if (!review) return;
+    const summaryText = buildShareSummaryText(review);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(summaryText);
+      setCopied(true);
+      setShareFeedback('已复制脱敏摘要，可直接粘贴分享。');
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 2400);
+    } catch {
+      setShareFeedback('当前环境不支持剪贴板写入，请点击「保存分享长图」导出脱敏图片分享。');
+    }
+  };
+
+  const downloadBlob = (blob, filename) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  const handleExportPoster = async () => {
     if (!review || exporting) return;
     setExporting(true);
-    setFeedback('');
+    setShareFeedback('');
     try {
       const blob = await renderYearReviewPosterBlob(review);
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = `catsco-${review.year}-work-summary.png`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-      setFeedback('已导出脱敏分享长图');
+      downloadBlob(blob, `catsco-${review.year}-letter-poster.png`);
+      setShareFeedback('已导出 2× 脱敏年度版画海报。');
     } catch (err) {
-      setFeedback(err?.message || '导出分享长图失败，请稍后重试');
+      setShareFeedback(err?.message || '导出海报失败，请稍后重试。');
     } finally {
       setExporting(false);
     }
-  }, [exporting, review]);
+  };
 
-  const handleStartFirstTask = useCallback(() => {
-    onStartTask?.();
+  const handleExportAtlas = async () => {
+    if (!review || exporting) return;
+    setExporting(true);
+    setShareFeedback('');
+    try {
+      const blob = await renderYearReviewAtlasBlob(review, {
+        portrait: atlasPortrait,
+        showDaily: atlasShowDaily,
+      });
+      downloadBlob(blob, `catsco-${review.year}-year-map.png`);
+      setShareFeedback('已导出 2× 脱敏年度全景年图。');
+    } catch (err) {
+      setShareFeedback(err?.message || '导出年图失败，请稍后重试。');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleStartFirstTask = () => {
     onClose?.();
-  }, [onClose, onStartTask]);
+    onStartTask?.();
+  };
 
-  const maxMonthActive = useMemo(
-    () => Math.max(1, ...(review?.monthlyActiveDays || [1])),
-    [review],
-  );
-  const activeMonth = useMemo(() => {
-    if (selectedMonth >= 1 && selectedMonth <= 12) return selectedMonth;
-    if (review?.busiestMonth >= 1 && review?.busiestMonth <= 12) return review.busiestMonth;
-    return 1;
-  }, [review?.busiestMonth, selectedMonth]);
+  const isRedacted = privacyMode === 'redacted';
+  const currentActObj = acts[activeActIndex] || acts[0];
 
-  const progressRatio = acts.length > 1
-    ? ((safeActIndex + 1) / acts.length).toFixed(4)
-    : '1';
+  const renderSheet = (actId, isActive) => {
+    if (!review) return null;
+    switch (actId) {
+      case 'cover':
+        return (
+          <CoverEnvelopeSheet
+            review={review}
+            active={isActive}
+            onOpenLetter={() => acts[1] && goToAct(acts[1].id)}
+            onStartTask={onStartTask ? handleStartFirstTask : undefined}
+          />
+        );
+      case 'days':
+        return <DaysStationerySheet review={review} active={isActive} />;
+      case 'ring':
+        return <DailyRingSheet review={review} />;
+      case 'rhythm':
+        return (
+          <MonthlyAlmanacTrifold
+            review={review}
+            selectedMonth={selectedMonth || 1}
+            onSelectMonth={(m) => {
+              setSelectedMonth(m);
+              playDetailNote(m - 1);
+            }}
+          />
+        );
+      case 'execution':
+        return (
+          <ExecutionRibbonsTrifold
+            review={review}
+            selectedLane={selectedLane}
+            onSelectLane={(idx) => {
+              setSelectedLane(idx);
+              playDetailNote(idx);
+            }}
+          />
+        );
+      case 'archive':
+        return <ArchiveManuscriptSheet review={review} isRedacted={isRedacted} />;
+      case 'revisit':
+        return <RevisitDialSheet review={review} isRedacted={isRedacted} />;
+      case 'chain':
+        return <CrossMonthChainTrifold review={review} isRedacted={isRedacted} />;
+      case 'poster':
+        return (
+          <PosterPrintSheet
+            review={review}
+            onCopySummary={handleCopyShare}
+            onExportPoster={handleExportPoster}
+            copied={copied}
+            exporting={exporting}
+          />
+        );
+      case 'atlas':
+        return (
+          <AtlasMapTrifold
+            review={review}
+            acts={acts}
+            portrait={atlasPortrait}
+            previewExport={atlasPreviewExport}
+            showDaily={atlasShowDaily}
+            onHoverDetail={playDetailNote}
+            onJumpToAct={(targetAct, triggerEl) => {
+              atlasReturnRef.current = triggerEl || null;
+              goToAct(targetAct, { viaAtlas: true });
+            }}
+          />
+        );
+      default:
+        return null;
+    }
+  };
 
   return (
     <div
-      className={`cc-yr-overlay${isRedacted ? ' is-redacted' : ''}`}
-      data-privacy-mode={isRedacted ? 'redacted' : 'personal'}
-      onClick={onClose}
+      className={`cc-yr-overlay ${isRedacted ? 'is-redacted' : ''}`}
+      data-privacy-mode={privacyMode}
     >
       <div
+        id="year-review-dialog"
         ref={dialogRef}
-        className={`cc-yr-dialog${review?.mode === 'full' && !loading && !error ? ' is-full-deck' : ''}`}
         role="dialog"
-        tabIndex={-1}
         aria-modal="true"
         aria-labelledby="year-review-dialog-title"
-        data-active-act={!loading && !error && review ? activeAct.id : undefined}
-        onFocusCapture={(event) => {
-          lastFocusedInDialogRef.current = event.target;
-        }}
-        onKeyDown={handleDialogKeyDown}
-        onClick={(event) => event.stopPropagation()}
+        tabIndex={-1}
+        className="cc-yr-dialog"
+        data-active-act={review ? activeAct : undefined}
+        data-turn-dir={turnDirection}
+        onKeyDown={handleStageKeyDown}
       >
+        {/* Quiet Desk Header */}
         <header className="cc-yr-header">
-          <div className="cc-yr-header-top">
-            <div className="cc-yr-header-titles">
-              <h2 id="year-review-dialog-title" tabIndex={-1} className="cc-dialog-reading-focus cc-yr-title">
-                {review?.year || year} 年度工作总结
-              </h2>
-              <p className="cc-yr-subtitle">
-                {review
-                  ? (review.joinedAt
-                    ? `自 ${review.joinedAt} 起的工作台协作档案 · ${review.displayName}`
-                    : `CatsCo 年度协作档案 · ${review.displayName}`)
-                  : '正在整理本年度工作台协作记录'}
-              </p>
-            </div>
-
-            {!loading && !error && review && acts.length > 1 && (
-              <nav className="cc-yr-chapter-nav" aria-label="年度画册章节">
-                {acts.map((actItem, idx) => {
-                  const isCurrent = idx === safeActIndex;
-                  return (
-                    <button
-                      key={actItem.id}
-                      type="button"
-                      className={`cc-yr-chapter-tab${isCurrent ? ' is-active' : ''}`}
-                      data-yr-tab={actItem.id}
-                      aria-current={isCurrent ? 'step' : undefined}
-                      onClick={() => setActiveActIndex(idx)}
-                    >
-                      <span>{actItem.label}</span>
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
-
-            <div className="cc-yr-header-controls">
-              {review?.mode === 'full' && (
-                <div className="cc-yr-privacy-switch" role="group" aria-label="隐私展示模式">
-                  <button
-                    type="button"
-                    className="cc-yr-privacy-btn"
-                    data-privacy-mode="personal"
-                    aria-pressed={!isRedacted}
-                    onClick={() => setPrivacyMode('personal')}
-                  >
-                    <Eye size={14} strokeWidth={1.75} aria-hidden="true" />
-                    <span>本人完整版</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="cc-yr-privacy-btn"
-                    data-privacy-mode="redacted"
-                    aria-pressed={isRedacted}
-                    onClick={() => setPrivacyMode('redacted')}
-                  >
-                    <EyeOff size={14} strokeWidth={1.75} aria-hidden="true" />
-                    <span>脱敏分享版</span>
-                  </button>
-                </div>
-              )}
-              <button
-                type="button"
-                className="cc-yr-close-btn"
-                onClick={onClose}
-                aria-label="关闭年度工作总结"
-              >
-                <X size={18} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </div>
+          <div className="cc-yr-header-titles">
+            <h2 id="year-review-dialog-title" tabIndex={-1} className="cc-dialog-reading-focus cc-yr-title">
+              <CatsCoFolioMark size={20} />
+              <span>{year} 年度来信</span>
+            </h2>
           </div>
 
-          {!loading && !error && review && acts.length > 1 && (
-            <div className="cc-yr-progress-track" aria-hidden="true">
-              <span
-                className="cc-yr-progress-fill"
-                style={{ transform: `scaleX(${progressRatio})` }}
-              />
-            </div>
+          {!loading && !error && review && review.mode === 'full' && acts.length > 1 && (
+            <nav className="cc-yr-chapter-nav" aria-label="来信章节">
+              {acts.map((act, idx) => {
+                const isCurrent = act.id === activeAct;
+                return (
+                  <button
+                    key={act.id}
+                    type="button"
+                    data-yr-tab={act.id}
+                    aria-current={isCurrent ? 'step' : undefined}
+                    aria-label={`${idx + 1}. ${act.label}`}
+                    title={act.label}
+                    className={`cc-yr-chapter-tab ${isCurrent ? 'is-active' : ''} ${idx < activeActIndex ? 'is-read' : ''}`}
+                    onClick={() => goToAct(act.id)}
+                  >
+                    <span className="cc-yr-tab-dot" aria-hidden="true" />
+                    <span className="cc-yr-tab-text">{act.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
           )}
+
+          <div className="cc-yr-header-controls">
+            {review && review.mode === 'full' && (
+              <div className="cc-yr-privacy-switch" role="group" aria-label="视图隐私模式">
+                <button
+                  type="button"
+                  data-privacy-mode="personal"
+                  className={`cc-yr-privacy-btn ${!isRedacted ? 'is-active' : ''}`}
+                  aria-pressed={!isRedacted}
+                  onClick={() => setPrivacyMode('personal')}
+                >
+                  <Eye size={13} strokeWidth={1.8} aria-hidden="true" />
+                  <span>本人完整版</span>
+                </button>
+                <button
+                  type="button"
+                  data-privacy-mode="redacted"
+                  className={`cc-yr-privacy-btn ${isRedacted ? 'is-active' : ''}`}
+                  aria-pressed={isRedacted}
+                  onClick={() => setPrivacyMode('redacted')}
+                >
+                  <EyeOff size={13} strokeWidth={1.8} aria-hidden="true" />
+                  <span>脱敏分享版</span>
+                </button>
+              </div>
+            )}
+
+            {review && review.mode === 'full' && (
+              <div className="cc-yr-audio">
+                {!muted && (
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.02"
+                    value={volume}
+                    aria-label="来信音量"
+                    className="cc-yr-volume-slider"
+                    onChange={handleVolumeChange}
+                  />
+                )}
+                <button
+                  type="button"
+                  className="cc-yr-icon-btn"
+                  data-action="toggle-letter-sound"
+                  aria-label="来信声音"
+                  aria-pressed={!muted}
+                  onClick={handleToggleMute}
+                >
+                  {muted ? <VolumeX size={16} strokeWidth={1.8} /> : <Volume2 size={16} strokeWidth={1.8} />}
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="cc-yr-close"
+              aria-label="关闭年度来信"
+              onClick={onClose}
+            >
+              <X size={18} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+          </div>
         </header>
 
+        {/* Full-Desk Stationery Stage */}
         <div
-          className="cc-yr-stage-viewport"
-          onTouchStart={handleStageTouchStart}
-          onTouchEnd={handleStageTouchEnd}
-          onScroll={(event) => {
-            if (event.currentTarget.scrollLeft !== 0) {
-              event.currentTarget.scrollLeft = 0;
-            }
-          }}
+          ref={stageRef}
+          className="cc-yr-body"
+          onPointerDown={handleStagePointerDown}
+          onPointerUp={handleStagePointerUp}
         >
           {loading && (
-            <div className="cc-yr-state-box" role="status" aria-live="polite">
-              <span className="cc-yr-loading-dial" aria-hidden="true" />
-              <span>正在汇总 {year} 年度的协作与交付记录…</span>
+            <div className="cc-yr-loading" role="status" aria-live="polite">
+              <CatsCoFolioMark size={38} className="is-breathing" />
+              <p>正在翻阅你的 {year} 年工作记忆…</p>
             </div>
           )}
 
           {!loading && error && (
-            <div className="cc-yr-state-box" role="alert">
-              <span>{error}</span>
+            <div className="cc-yr-error" role="alert">
+              <p className="cc-yr-error-text">{error}</p>
               <button
                 type="button"
-                className="cc-yr-btn-secondary"
+                className="cc-yr-btn cc-yr-btn-primary"
                 data-action="retry-year-review"
-                onClick={() => setAttempt((n) => n + 1)}
+                onClick={() => setReloadNonce((n) => n + 1)}
               >
-                <RotateCcw size={15} strokeWidth={1.75} aria-hidden="true" />
-                <span>重试</span>
+                <RotateCcw size={15} strokeWidth={1.8} aria-hidden="true" />
+                <span>重新展信</span>
               </button>
             </div>
           )}
 
           {!loading && !error && review && (
-            <div
-              className="cc-yr-stage-track"
-              style={{ '--yr-act-index': safeActIndex }}
-            >
-              {acts.map((actItem, actIdx) => {
-                const isSpreadActive = actIdx === safeActIndex;
-                const spreadInert = isSpreadActive ? undefined : '';
-
-                if (actItem.id === 'cover') {
-                  return (
-                    <div
-                      key="cover"
-                      className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
-                      data-yr-spread="cover"
-                      inert={spreadInert}
-                      aria-hidden={!isSpreadActive || undefined}
-                    >
-                      <div className="cc-yr-lead">
-                        <div className="cc-yr-cover-grid">
-                          <div className="cc-yr-cover-narrative">
-                            <div className="cc-yr-title-seal-row" data-yr-reveal="1">
-                              <h3 className="cc-yr-archetype-title">{review.archetype.title}</h3>
-                              <span className="cc-yr-archetype-crest" aria-hidden="true">
-                                <svg viewBox="0 0 14 14" className="cc-yr-crest-icon">
-                                  <circle cx="7" cy="7" r="5.5" />
-                                  <circle cx="7" cy="7" r="2" className="is-fill" />
-                                </svg>
-                                <span>{sealChars[0]} · {sealChars[1]}</span>
-                              </span>
-                            </div>
-
-                            {review.archetype.summary && (
-                              <p className="cc-yr-archetype-summary" data-yr-reveal="2">
-                                {review.archetype.summary}
-                              </p>
-                            )}
-
-                            {(review.partnerNote || review.topPartner) && (
-                              <div className="cc-yr-correspondence" data-yr-reveal="3">
-                                {review.partnerNote && (
-                                  <p className="cc-yr-note">{review.partnerNote}</p>
-                                )}
-                                {review.topPartner && (
-                                  <div
-                                    className="cc-yr-partner-signoff"
-                                    aria-label={`主力工作搭档 ${review.topPartner.displayName}`}
-                                  >
-                                    <Avatar
-                                      name={review.topPartner.displayName}
-                                      src={review.topPartner.avatarUrl}
-                                      size={30}
-                                      identityFallback
-                                    />
-                                    <span className="cc-yr-partner-name">
-                                      主力搭档 · {review.topPartner.displayName}
-                                    </span>
-                                    <span className="cc-yr-partner-turns">
-                                      {review.topPartner.turns > 0
-                                        ? `并肩响应 ${review.topPartner.turns} 回合`
-                                        : '工作席位已就绪'}
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="cc-yr-cover-plate" data-yr-reveal="2">
-                            <SymbiosisAstrolabe review={review} />
-                          </div>
-                        </div>
-
-                        {review.mode === 'full' ? (
-                          <div className="cc-yr-metrics-strip" data-yr-reveal="4">
-                            <div className="cc-yr-metric-cell">
-                              <span className="cc-yr-metric-value">
-                                <AnimatedNumber value={review.companionDays} active={isSpreadActive} />
-                                <span className="cc-yr-metric-unit">天</span>
-                              </span>
-                              <span className="cc-yr-metric-label">相识同行</span>
-                            </div>
-                            <div className="cc-yr-metric-cell">
-                              <span className="cc-yr-metric-value is-accent">
-                                <AnimatedNumber value={review.activeDays} active={isSpreadActive} />
-                                <span className="cc-yr-metric-unit">天</span>
-                              </span>
-                              <span className="cc-yr-metric-label">
-                                并肩活跃（最长连续 {review.longestStreakDays} 天）
-                              </span>
-                            </div>
-                            <div className="cc-yr-metric-cell">
-                              <span className="cc-yr-metric-value">
-                                <AnimatedNumber
-                                  value={review.userMessages + review.partnerReplies}
-                                  active={isSpreadActive}
-                                />
-                                <span className="cc-yr-metric-unit">次</span>
-                              </span>
-                              <span className="cc-yr-metric-label">全年协作往返</span>
-                            </div>
-                            <div className="cc-yr-metric-cell">
-                              <span className="cc-yr-metric-value">
-                                <AnimatedNumber
-                                  value={review.execution.totalToolCalls}
-                                  active={isSpreadActive}
-                                />
-                                <span className="cc-yr-metric-unit">次</span>
-                              </span>
-                              <span className="cc-yr-metric-label">授权工具执行</span>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="cc-yr-metrics-strip is-starter" data-yr-reveal="4">
-                            <div className="cc-yr-metric-cell">
-                              <span className="cc-yr-metric-value">
-                                <AnimatedNumber value={review.companionDays} active={isSpreadActive} />
-                                <span className="cc-yr-metric-unit">天</span>
-                              </span>
-                              <span className="cc-yr-metric-label">相识同行</span>
-                            </div>
-                            <div className="cc-yr-metric-cell">
-                              <span className="cc-yr-metric-value">
-                                {review.topPartner ? 1 : 0}
-                                <span className="cc-yr-metric-unit">位</span>
-                              </span>
-                              <span className="cc-yr-metric-label">待命 AI 员工</span>
-                            </div>
-                            <div className="cc-yr-metric-cell">
-                              <span className="cc-yr-metric-value">
-                                24
-                                <span className="cc-yr-metric-unit">h</span>
-                              </span>
-                              <span className="cc-yr-metric-label">随时响应任务与交付</span>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (actItem.id === 'rhythm') {
-                  return (
-                    <div
-                      key="rhythm"
-                      className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
-                      data-yr-spread="rhythm"
-                      inert={spreadInert}
-                      aria-hidden={!isSpreadActive || undefined}
-                    >
-                      <section
-                        className="cc-yr-section cc-yr-spread-section"
-                        data-chapter="rhythm"
-                        aria-labelledby="cc-yr-rhythm-heading"
-                      >
-                        <div className="cc-yr-section-head" data-yr-reveal="1">
-                          <h3 id="cc-yr-rhythm-heading" className="cc-yr-section-title">
-                            全年十二月协作节律
-                          </h3>
-                          {review.busiestMonth > 0 && (
-                            <span className="cc-yr-section-meta">
-                              {review.busiestMonth} 月最为忙碌
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="cc-yr-horizon-plate" data-yr-reveal="2">
-                          <div className="cc-yr-horizon-canvas">
-                            <MonthlyHorizonSvg
-                              monthlyActiveDays={review.monthlyActiveDays}
-                              busiestMonth={review.busiestMonth}
-                              activeMonth={activeMonth}
-                            />
-                            <div
-                              className="cc-yr-month-chart"
-                              role="group"
-                              aria-label="1 至 12 月活跃天数与协作回合"
-                            >
-                              {review.monthlyActiveDays.map((days, index) => {
-                                const monthNum = index + 1;
-                                const turns = review.monthlyTurns[index] || 0;
-                                const heightPct = days > 0
-                                  ? Math.max(12, Math.round((days / maxMonthActive) * 100))
-                                  : 5;
-                                const isPeak = days > 0 && monthNum === review.busiestMonth;
-                                const isSelected = monthNum === activeMonth;
-                                return (
-                                  <button
-                                    key={monthNum}
-                                    type="button"
-                                    className={`cc-yr-month-col${isSelected ? ' is-selected' : ''}`}
-                                    data-month={monthNum}
-                                    aria-pressed={isSelected}
-                                    aria-label={`${monthNum} 月：活跃 ${days} 天，共 ${turns} 回合${isPeak ? '，全年峰值' : ''}`}
-                                    onClick={() => setSelectedMonth(monthNum)}
-                                  >
-                                    <span className="cc-yr-month-track" aria-hidden="true">
-                                      <span
-                                        className={`cc-yr-month-bar${days > 0 ? ' is-active' : ''}${isPeak ? ' is-peak' : ''}`}
-                                        style={{ height: `${heightPct}%`, '--m-idx': index }}
-                                      />
-                                    </span>
-                                    <span className="cc-yr-month-label" aria-hidden="true">
-                                      {monthNum}月
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <div className="cc-yr-month-readout" aria-live="polite">
-                            <span className="cc-yr-month-readout-month">{activeMonth} 月</span>
-                            <span>活跃 {review.monthlyActiveDays[activeMonth - 1] || 0} 天</span>
-                            <span aria-hidden="true">·</span>
-                            <span>共 {review.monthlyTurns[activeMonth - 1] || 0} 回合</span>
-                            {(review.monthlyActiveDays[activeMonth - 1] || 0) > 0
-                              && activeMonth === review.busiestMonth && (
-                              <span className="cc-yr-month-readout-badge">全年峰值</span>
-                            )}
-                          </div>
-                        </div>
-
-                        <table className="cc-yr-month-table cc-yr-sr-only">
-                          <caption>1 至 12 月活跃天数与协作回合明细</caption>
-                          <thead>
-                            <tr>
-                              <th scope="col">月份</th>
-                              <th scope="col">活跃天数</th>
-                              <th scope="col">协作回合</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {review.monthlyActiveDays.map((days, index) => (
-                              <tr key={index + 1}>
-                                <th scope="row">{index + 1} 月</th>
-                                <td>{days} 天</td>
-                                <td>{review.monthlyTurns[index] || 0} 回合</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-
-                        <div className="cc-yr-rhythm-facts" data-yr-reveal="3">
-                          {review.peakWindow && (
-                            <div className="cc-yr-rhythm-fact">
-                              <span className="cc-yr-rhythm-fact-key">高频推进时段</span>
-                              <span className="cc-yr-rhythm-fact-val">{review.peakWindow}</span>
-                            </div>
-                          )}
-                          {review.lateNightDays > 0 && (
-                            <div className="cc-yr-rhythm-fact">
-                              <span className="cc-yr-rhythm-fact-key">深夜仍在并肩推进</span>
-                              <span className="cc-yr-rhythm-fact-val">{review.lateNightDays} 天</span>
-                            </div>
-                          )}
-                          {review.privateTasksCount > 0 && (
-                            <div className="cc-yr-rhythm-fact">
-                              <span className="cc-yr-rhythm-fact-key">独立任务会话</span>
-                              <span className="cc-yr-rhythm-fact-val">{review.privateTasksCount} 项</span>
-                            </div>
-                          )}
-                        </div>
-                      </section>
-                    </div>
-                  );
-                }
-
-                if (actItem.id === 'execution') {
-                  const execMetaLabel = review.execution.authorizedDevices > 0
-                    ? `覆盖 ${review.execution.authorizedDevices} 个授权电脑环境`
-                    : (review.execution.totalToolCalls > 0
-                      ? `累计 ${review.execution.totalToolCalls} 次动手执行`
-                      : (review.connectedChannels.length > 0
-                        ? `已打通 ${review.connectedChannels.length} 个外部随身入口`
-                        : '当前无有效授权环境'));
-                  return (
-                    <div
-                      key="execution"
-                      className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
-                      data-yr-spread="execution"
-                      inert={spreadInert}
-                      aria-hidden={!isSpreadActive || undefined}
-                    >
-                      <section
-                        className="cc-yr-section cc-yr-spread-section"
-                        data-chapter="execution"
-                        aria-labelledby="cc-yr-exec-heading"
-                      >
-                        <div className="cc-yr-section-head" data-yr-reveal="1">
-                          <h3 id="cc-yr-exec-heading" className="cc-yr-section-title">
-                            授权执行印记
-                          </h3>
-                          <span className="cc-yr-section-meta">{execMetaLabel}</span>
-                        </div>
-
-                        <div className="cc-yr-exec-grid">
-                          <div data-yr-reveal="2">
-                            <ExecutionTopologyPlate
-                              execution={review.execution}
-                              executionItems={executionItems}
-                              connectedChannels={review.connectedChannels}
-                              active={isSpreadActive}
-                            />
-                          </div>
-
-                          <div className="cc-yr-exec-ledger" data-yr-reveal="3">
-                            {review.execution.totalToolCalls > 0 && (
-                              <div className="cc-yr-stamp-bar" aria-hidden="true">
-                                {executionItems.map((item) => (
-                                  <div
-                                    key={item.id}
-                                    className={`cc-yr-stamp-segment tone-${item.tone}`}
-                                    style={{
-                                      width: `${Math.max(4, (item.count / review.execution.totalToolCalls) * 100)}%`,
-                                    }}
-                                  />
-                                ))}
-                              </div>
-                            )}
-
-                            <ul className="cc-yr-ledger-list">
-                              {executionItems.map((item) => (
-                                <li key={item.id} className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">
-                                    <span className={`cc-yr-swatch tone-${item.tone}`} aria-hidden="true" />
-                                    <span>{item.label}</span>
-                                  </span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">{item.count} 次</span>
-                                </li>
-                              ))}
-                              {review.execution.totalToolCalls === 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">
-                                    <span>工具执行记录</span>
-                                  </span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">本年暂无调用</span>
-                                </li>
-                              )}
-                              {review.execution.remoteTargetCalls > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">
-                                    <Laptop size={15} strokeWidth={1.75} aria-hidden="true" />
-                                    <span>跨电脑远程调度</span>
-                                  </span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.execution.remoteTargetCalls} 次
-                                  </span>
-                                </li>
-                              )}
-                              {review.connectedChannels.length > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">
-                                    <span>已打通外部随身入口</span>
-                                  </span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.connectedChannels.join(' · ')}
-                                  </span>
-                                </li>
-                              )}
-                            </ul>
-                          </div>
-                        </div>
-                      </section>
-                    </div>
-                  );
-                }
-
-                if (actItem.id === 'archive') {
-                  return (
-                    <div
-                      key="archive"
-                      className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
-                      data-yr-spread="archive"
-                      inert={spreadInert}
-                      aria-hidden={!isSpreadActive || undefined}
-                    >
-                      <div className="cc-yr-archive-stack">
-                        {review.chapters.has('deliverables') && (
-                          <section
-                            className="cc-yr-section"
-                            data-chapter="deliverables"
-                            aria-labelledby="cc-yr-deliv-heading"
-                            data-yr-reveal="1"
-                          >
-                            <div className="cc-yr-section-head">
-                              <h3 id="cc-yr-deliv-heading" className="cc-yr-section-title">
-                                交付与修订记录
-                              </h3>
-                              {review.deliverables.projectsCount > 0 && (
-                                <span className="cc-yr-section-meta">
-                                  整理为 {review.deliverables.projectsCount} 个项目
-                                </span>
-                              )}
-                            </div>
-                            <ul className="cc-yr-ledger-list">
-                              {review.deliverables.filesCount > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">往返交付文件与文档</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.deliverables.filesCount} 份
-                                  </span>
-                                </li>
-                              )}
-                              {review.deliverables.officeRevisions > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">
-                                    本年最后在线修订的 Office 附件
-                                  </span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.deliverables.officeRevisions} 份
-                                  </span>
-                                </li>
-                              )}
-                              {review.deliverables.annotatedReviews > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">带批注精准修订</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.deliverables.annotatedReviews} 次
-                                  </span>
-                                </li>
-                              )}
-                              {review.deliverables.imagesCount > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">视觉与截图协作</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.deliverables.imagesCount} 张
-                                  </span>
-                                </li>
-                              )}
-                              {review.deliverables.voiceCount > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">语音交代工作</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.deliverables.voiceCount} 条
-                                  </span>
-                                </li>
-                              )}
-                              {review.deliverables.artifactTagsCount > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">已归档标签云端作品</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.deliverables.artifactTagsCount} 件
-                                  </span>
-                                </li>
-                              )}
-                            </ul>
-
-                            {!isRedacted
-                              && (review.deliverables.projectNames.length > 0
-                                || review.deliverables.taskHighlights.length > 0) && (
-                              <div className="cc-yr-tag-group" aria-label="本年度代表项目与任务">
-                                {review.deliverables.projectNames.map((name) => (
-                                  <span key={`proj-${name}`} className="cc-yr-tag">
-                                    <FolderKanban size={13} strokeWidth={1.75} aria-hidden="true" />
-                                    <span className="cc-yr-tag-text">{name}</span>
-                                  </span>
-                                ))}
-                                {review.deliverables.taskHighlights.map((title) => (
-                                  <span key={`task-${title}`} className="cc-yr-tag">
-                                    <span className="cc-yr-tag-text">{title}</span>
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </section>
-                        )}
-
-                        {review.chapters.has('memory') && (
-                          <section
-                            className="cc-yr-section"
-                            data-chapter="memory"
-                            aria-labelledby="cc-yr-mem-heading"
-                            data-yr-reveal="2"
-                          >
-                            <div className="cc-yr-section-head">
-                              <h3 id="cc-yr-mem-heading" className="cc-yr-section-title">
-                                长期工作记忆
-                              </h3>
-                              {review.memory.wikiCount > 0 && (
-                                <span className="cc-yr-section-meta">
-                                  沉淀 {review.memory.wikiCount} 篇知识记忆
-                                </span>
-                              )}
-                            </div>
-                            <ul className="cc-yr-ledger-list">
-                              {review.memory.wikiCount > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">已归档长期记忆条目</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.memory.wikiCount} 篇
-                                  </span>
-                                </li>
-                              )}
-                              {review.execution.memoryActions > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">任务中唤醒过往记忆与日记</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.execution.memoryActions} 次
-                                  </span>
-                                </li>
-                              )}
-                            </ul>
-                            {!isRedacted && review.memory.wikiTitles.length > 0 && (
-                              <div className="cc-yr-tag-group" aria-label="代表记忆条目">
-                                {review.memory.wikiTitles.map((title) => (
-                                  <span key={`wiki-${title}`} className="cc-yr-tag">
-                                    <BookMarked size={13} strokeWidth={1.75} aria-hidden="true" />
-                                    <span className="cc-yr-tag-text">{title}</span>
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </section>
-                        )}
-
-                        {review.chapters.has('evolution') && (
-                          <section
-                            className="cc-yr-section"
-                            data-chapter="evolution"
-                            aria-labelledby="cc-yr-evo-heading"
-                            data-yr-reveal="3"
-                          >
-                            <div className="cc-yr-section-head">
-                              <h3 id="cc-yr-evo-heading" className="cc-yr-section-title">
-                                能力进化与团队协同
-                              </h3>
-                            </div>
-                            <ul className="cc-yr-ledger-list">
-                              {review.evolution.ownedBotsCount > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">名下管理的专属 AI 员工</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.evolution.ownedBotsCount} 位
-                                  </span>
-                                </li>
-                              )}
-                              {review.evolution.skillEvolutions > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">从真实工作中沉淀/更新技能</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.evolution.skillEvolutions} 次
-                                  </span>
-                                </li>
-                              )}
-                              {review.evolution.skillPublications > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">向 SkillHub 提交共享能力</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.evolution.skillPublications} 项
-                                  </span>
-                                </li>
-                              )}
-                              {review.collaborativeGroups > 0 && (
-                                <li className="cc-yr-ledger-row">
-                                  <span className="cc-yr-ledger-key">参与多人与多员工协作群组</span>
-                                  <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                  <span className="cc-yr-ledger-val">
-                                    {review.collaborativeGroups} 个
-                                  </span>
-                                </li>
-                              )}
-                            </ul>
-                          </section>
-                        )}
-
-                        {isRedacted && (
-                          <div className="cc-yr-redacted-notice" data-yr-reveal="3">
-                            <ShieldCheck size={15} strokeWidth={1.75} aria-hidden="true" />
-                            <span>
-                              {redactedCount > 0
-                                ? `已隐去 ${redactedCount} 项私密项目、任务与记忆标题，背后工作台已完全遮蔽，当前页面可安全截图或分享。`
-                                : '背后工作台已完全遮蔽，当前页面可安全截图或分享。'}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (actItem.id === 'colophon') {
-                  return (
-                    <div
-                      key="colophon"
-                      className={`cc-yr-spread${isSpreadActive ? ' is-active' : ''}`}
-                      data-yr-spread="colophon"
-                      inert={spreadInert}
-                      aria-hidden={!isSpreadActive || undefined}
-                    >
-                      <section
-                        className="cc-yr-section cc-yr-spread-section"
-                        aria-labelledby="cc-yr-colophon-heading"
-                      >
-                        <div className="cc-yr-colophon-grid">
-                          <div data-yr-reveal="1">
-                            <PosterPreviewCanvas review={review} active={isSpreadActive} />
-                          </div>
-
-                          <div className="cc-yr-colophon-copy" data-yr-reveal="2">
-                            <h3 id="cc-yr-colophon-heading" className="cc-yr-section-title">
-                              分享长图预览与摘要
-                            </h3>
-                            <p className="cc-yr-colophon-desc">
-                              左侧分享长图已随当前界面主题生成 2× 高清版式，默认剥离全部私密项目名、任务标题与知识条目名称，可直接对外分享。
-                            </p>
-
-                            <ul className="cc-yr-ledger-list cc-yr-colophon-meta">
-                              <li className="cc-yr-ledger-row">
-                                <span className="cc-yr-ledger-key">统计年度</span>
-                                <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                <span className="cc-yr-ledger-val">{review.year}</span>
-                              </li>
-                              <li className="cc-yr-ledger-row">
-                                <span className="cc-yr-ledger-key">年度协作角色</span>
-                                <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                <span className="cc-yr-ledger-val">{review.archetype.title}</span>
-                              </li>
-                              <li className="cc-yr-ledger-row">
-                                <span className="cc-yr-ledger-key">主力协作搭档</span>
-                                <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                <span className="cc-yr-ledger-val">
-                                  {review.topPartner?.displayName || 'AI 员工'}
-                                </span>
-                              </li>
-                              <li className="cc-yr-ledger-row">
-                                <span className="cc-yr-ledger-key">分享隐私保护</span>
-                                <span className="cc-yr-ledger-leader" aria-hidden="true" />
-                                <span className="cc-yr-ledger-val">
-                                  {redactedCount > 0 ? `已隔离 ${redactedCount} 项私密标题` : '零私密标题外露'}
-                                </span>
-                              </li>
-                            </ul>
-
-                            <div className="cc-yr-colophon-stamp-note">
-                              <span className="cc-yr-archetype-crest" aria-hidden="true">
-                                <span>{sealChars[0]} · {sealChars[1]}</span>
-                              </span>
-                              <span>
-                                点击下方「保存分享长图」即可导出 1440×2000 PNG 高清图片，或复制纯文本分享摘要。
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      </section>
-                    </div>
-                  );
-                }
-
-                return null;
+            <div className="cc-yr-deck-viewport">
+              {acts.map((act, index) => {
+                const isActive = act.id === activeAct;
+                const posClass = isActive
+                  ? 'is-active'
+                  : (index < activeActIndex ? 'is-before' : 'is-after');
+                return (
+                  <article
+                    key={act.id}
+                    data-yr-spread={act.id}
+                    aria-label={act.label}
+                    aria-hidden={!isActive}
+                    inert={!isActive ? '' : undefined}
+                    className={`cc-yr-spread ${posClass}`}
+                  >
+                    {renderSheet(act.id, isActive)}
+                  </article>
+                );
               })}
             </div>
           )}
         </div>
 
+        {/* Quiet Sheet-Aligned Desk Footer */}
         {!loading && !error && review && (
           <footer className="cc-yr-footer">
-            {acts.length > 1 && (
-              <div className="cc-yr-turner" role="group" aria-label="画册翻页">
-                <button
-                  type="button"
-                  className="cc-yr-turn-btn"
-                  data-action="prev-year-review-act"
-                  disabled={safeActIndex === 0}
-                  aria-label="上一章"
-                  onClick={() => setActiveActIndex((idx) => Math.max(0, idx - 1))}
+            <div className="cc-yr-footer-left">
+              {review.mode === 'full' && acts.length > 1 && (
+                <div
+                  className="cc-yr-reading-progress"
+                  role="progressbar"
+                  aria-label="来信阅读进度"
+                  aria-valuemin={1}
+                  aria-valuemax={acts.length}
+                  aria-valuenow={activeActIndex + 1}
+                  aria-valuetext={`${currentActObj?.label || ''} · ${activeActIndex + 1} / ${acts.length}`}
                 >
-                  <ChevronLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-                  <span>上一页</span>
-                </button>
-                <span className="cc-yr-turn-count" aria-live="polite">
-                  {safeActIndex + 1} / {acts.length}
-                </span>
-                <button
-                  type="button"
-                  className="cc-yr-turn-btn"
-                  data-action="next-year-review-act"
-                  disabled={safeActIndex >= acts.length - 1}
-                  aria-label="下一章"
-                  onClick={() => setActiveActIndex((idx) => Math.min(acts.length - 1, idx + 1))}
-                >
-                  <span>下一页</span>
-                  <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
-                </button>
-              </div>
-            )}
-
-            <div className="cc-yr-footer-status" role="status" aria-live="polite">
-              {feedback && (
-                <span className="cc-yr-feedback-pill">
-                  <Check size={14} strokeWidth={2} aria-hidden="true" />
-                  <span>{feedback}</span>
-                </span>
+                  <span className="cc-yr-progress-chapter">{currentActObj?.label}</span>
+                  <span className="cc-yr-page-indicator">{activeActIndex + 1} / {acts.length}</span>
+                </div>
+              )}
+              {shareFeedback && (
+                <div className="cc-yr-footer-status" role="status" aria-live="polite">
+                  <span>{shareFeedback}</span>
+                </div>
               )}
             </div>
 
             <div className="cc-yr-footer-actions">
-              {review.mode === 'starter' ? (
-                <button
-                  type="button"
-                  className="cc-yr-btn-primary"
-                  data-action="start-first-task"
-                  onClick={handleStartFirstTask}
-                >
-                  <span>交代第一个任务</span>
-                  <ArrowRight size={15} strokeWidth={1.75} aria-hidden="true" />
-                </button>
-              ) : (
+              {review.mode === 'full' && acts.length > 1 && (
                 <>
                   <button
                     type="button"
-                    className="cc-yr-btn-secondary"
-                    data-action="copy-share-summary"
-                    onClick={handleCopySummary}
+                    className="cc-yr-btn cc-yr-btn-ghost"
+                    data-action="prev-year-review-act"
+                    disabled={activeActIndex <= 0}
+                    aria-label="上一页"
+                    onClick={() => activeActIndex > 0 && goToAct(acts[activeActIndex - 1].id)}
                   >
-                    <Copy size={15} strokeWidth={1.75} aria-hidden="true" />
-                    <span>复制分享摘要</span>
+                    <ChevronLeft size={16} strokeWidth={1.9} aria-hidden="true" />
+                    <span>上一页</span>
                   </button>
+
+                  {fromAtlas && activeAct !== 'atlas' && (
+                    <button
+                      type="button"
+                      className="cc-yr-btn cc-yr-btn-secondary"
+                      data-action="back-to-atlas"
+                      onClick={() => goToAct('atlas')}
+                    >
+                      <Compass size={14} strokeWidth={1.8} aria-hidden="true" />
+                      <span>回到年图</span>
+                    </button>
+                  )}
+
+                  {activeAct === 'atlas' && (
+                    <>
+                      {atlasPreviewExport ? (
+                        <>
+                          <button
+                            type="button"
+                            className="cc-yr-btn cc-yr-btn-ghost"
+                            data-action="cancel-atlas-export"
+                            onClick={() => {
+                              setAtlasPreviewExport(false);
+                              setAtlasShowDaily(false);
+                            }}
+                          >
+                            <ArrowLeft size={14} strokeWidth={1.8} aria-hidden="true" />
+                            <span>返回浏览</span>
+                          </button>
+                          {review.hasDailyTurns && (
+                            <button
+                              type="button"
+                              className="cc-yr-btn cc-yr-btn-ghost"
+                              data-action="toggle-atlas-daily"
+                              aria-pressed={atlasShowDaily}
+                              onClick={() => {
+                                setAtlasShowDaily((v) => !v);
+                                playDetailNote(2);
+                              }}
+                            >
+                              <Calendar size={14} strokeWidth={1.8} aria-hidden="true" />
+                              <span>显示逐日分布</span>
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="cc-yr-btn cc-yr-btn-ghost"
+                          data-action="replay-letter"
+                          aria-label="从头重读来信"
+                          onClick={() => goToAct('cover')}
+                        >
+                          <RotateCcw size={14} strokeWidth={1.8} aria-hidden="true" />
+                          <span>重读</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className="cc-yr-btn cc-yr-btn-ghost"
+                        data-action="toggle-atlas-orientation"
+                        onClick={() => {
+                          setAtlasPortrait((p) => !p);
+                          playDetailNote(4);
+                        }}
+                      >
+                        {atlasPortrait
+                          ? <RectangleHorizontal size={14} strokeWidth={1.8} aria-hidden="true" />
+                          : <RectangleVertical size={14} strokeWidth={1.8} aria-hidden="true" />}
+                        <span>{atlasPortrait ? '切换横版' : '切换竖版'}</span>
+                      </button>
+
+                      {atlasPreviewExport ? (
+                        <button
+                          type="button"
+                          className="cc-yr-btn cc-yr-btn-primary"
+                          data-action="export-atlas-png"
+                          disabled={exporting}
+                          onClick={handleExportAtlas}
+                        >
+                          <Download size={14} strokeWidth={1.8} aria-hidden="true" />
+                          <span>{exporting ? '正在生成…' : '保存年图'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="cc-yr-btn cc-yr-btn-secondary"
+                          data-action="toggle-atlas-export"
+                          onClick={() => setAtlasPreviewExport(true)}
+                        >
+                          <Download size={14} strokeWidth={1.8} aria-hidden="true" />
+                          <span>导出年图</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+
                   <button
                     type="button"
-                    className="cc-yr-btn-primary"
+                    className="cc-yr-btn cc-yr-btn-ghost"
+                    data-action="copy-share-summary"
+                    onClick={handleCopyShare}
+                  >
+                    {copied ? <Check size={14} strokeWidth={1.9} aria-hidden="true" /> : <Copy size={14} strokeWidth={1.8} aria-hidden="true" />}
+                    <span>{copied ? '已复制' : '复制摘要'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="cc-yr-btn cc-yr-btn-ghost"
                     data-action="export-share-poster"
                     disabled={exporting}
                     onClick={handleExportPoster}
                   >
-                    <Download size={15} strokeWidth={1.75} aria-hidden="true" />
-                    <span>{exporting ? '正在生成长图…' : '保存分享长图'}</span>
+                    <Download size={14} strokeWidth={1.8} aria-hidden="true" />
+                    <span>保存长图</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`cc-yr-btn ${activeAct === 'cover' ? 'cc-yr-btn-primary' : 'cc-yr-btn-ghost'}`}
+                    data-action="next-year-review-act"
+                    disabled={activeActIndex >= acts.length - 1}
+                    aria-label={activeAct === 'cover' ? '拆信' : '下一页'}
+                    onClick={() => activeActIndex < acts.length - 1 && goToAct(acts[activeActIndex + 1].id)}
+                  >
+                    <span>{activeAct === 'cover' ? '拆信' : '下一页'}</span>
+                    <ChevronRight size={16} strokeWidth={1.9} aria-hidden="true" />
+                  </button>
+                </>
+              )}
+
+              {review.mode !== 'full' && (
+                <>
+                  <button
+                    type="button"
+                    className="cc-yr-btn cc-yr-btn-secondary"
+                    data-action="copy-share-summary"
+                    onClick={handleCopyShare}
+                  >
+                    {copied ? <Check size={14} strokeWidth={1.9} aria-hidden="true" /> : <Copy size={14} strokeWidth={1.8} aria-hidden="true" />}
+                    <span>{copied ? '已复制' : '复制分享摘要'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="cc-yr-btn cc-yr-btn-primary"
+                    data-action="export-share-poster"
+                    disabled={exporting}
+                    onClick={handleExportPoster}
+                  >
+                    <Download size={14} strokeWidth={1.8} aria-hidden="true" />
+                    <span>保存分享长图</span>
                   </button>
                 </>
               )}

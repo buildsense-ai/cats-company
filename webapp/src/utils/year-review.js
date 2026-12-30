@@ -7,8 +7,73 @@ export function yearReviewBannerStorageKey(uid) {
   return normalized ? `${DISMISSED_BANNER_PREFIX}${normalized}` : '';
 }
 
+export function isLeapYear(year) {
+  const y = Number(year) || DEFAULT_YEAR_REVIEW_YEAR;
+  return (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
+}
+
+export function daysInYear(year) {
+  return isLeapYear(year) ? 366 : 365;
+}
+
+export function monthDaysInYear(year, monthIdx) {
+  return new Date(Date.UTC(Number(year) || DEFAULT_YEAR_REVIEW_YEAR, monthIdx + 1, 0)).getUTCDate();
+}
+
+export function monthOffsetInYear(year, monthIdx) {
+  const y = Number(year) || DEFAULT_YEAR_REVIEW_YEAR;
+  return Math.round((Date.UTC(y, monthIdx, 1) - Date.UTC(y, 0, 1)) / 86400000);
+}
+
+export function dayIndexToDateLabel(year, dayIdx) {
+  const y = Number(year) || DEFAULT_YEAR_REVIEW_YEAR;
+  const dt = new Date(Date.UTC(y, 0, 1 + Math.max(0, Number(dayIdx) || 0)));
+  return `${dt.getUTCMonth() + 1} 月 ${dt.getUTCDate()} 日`;
+}
+
+export function formatChineseDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+  if (isoMatch) {
+    return `${Number(isoMatch[2])} 月 ${Number(isoMatch[3])} 日`;
+  }
+  const mmddMatch = /^(\d{1,2})[/-](\d{1,2})$/.exec(s);
+  if (mmddMatch) {
+    return `${Number(mmddMatch[1])} 月 ${Number(mmddMatch[2])} 日`;
+  }
+  return s;
+}
+
+function normalizeSeriesList(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const hasMonthly = Array.isArray(item.monthly) && item.monthly.length === 12;
+      const monthly = hasMonthly
+        ? item.monthly.map((v) => Math.max(0, Number(v) || 0))
+        : [];
+      const months = Number(item.months) || monthly.filter((v) => v > 0).length;
+      const count = Math.max(0, Number(item.count) || monthly.reduce((a, b) => a + b, 0));
+      return {
+        key: String(item.key || item.label || '').trim(),
+        label: String(item.label || '').trim() || '未命名项',
+        role: String(item.role || '').trim(),
+        avatarUrl: String(item.avatar_url || '').trim(),
+        isOwned: Boolean(item.is_owned),
+        count,
+        months,
+        monthly,
+      };
+    })
+    .filter((item) => item.count > 0);
+}
+
 export function normalizeYearReview(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
+  const year = Number(source.year) || DEFAULT_YEAR_REVIEW_YEAR;
+  const totalYearDays = daysInYear(year);
   const monthlyActive = Array.isArray(source.monthly_active_days) && source.monthly_active_days.length === 12
     ? source.monthly_active_days.map((v) => Math.max(0, Number(v) || 0))
     : Array(12).fill(0);
@@ -16,31 +81,146 @@ export function normalizeYearReview(raw) {
     ? source.monthly_turns.map((v) => Math.max(0, Number(v) || 0))
     : Array(12).fill(0);
 
+  const activeDays = Math.max(0, Number(source.active_days) || 0);
+  const longestStreakDays = Math.max(0, Number(source.longest_streak_days) || 0);
+  const busiestMonth = Math.max(0, Math.min(12, Number(source.busiest_month) || 0));
+
+  const rawDailyProvided = Array.isArray(source.daily_turns)
+    && (source.daily_turns.length === 365 || source.daily_turns.length === 366);
+  const parsedDaily = rawDailyProvided
+    ? Array.from({ length: totalYearDays }, (_, i) => Math.max(0, Number(source.daily_turns[i]) || 0))
+    : [];
+  const hasNonZeroDaily = parsedDaily.some((v) => v > 0);
+  const hasDailyTurns = rawDailyProvided && (activeDays === 0 || hasNonZeroDaily);
+  const dailyTurns = hasDailyTurns ? parsedDaily : [];
+
+  let firstActiveIdx = -1;
+  let lastActiveIdx = -1;
+  if (hasDailyTurns) {
+    for (let d = 0; d < dailyTurns.length; d += 1) {
+      if (dailyTurns[d] > 0) {
+        if (firstActiveIdx < 0) firstActiveIdx = d;
+        lastActiveIdx = d;
+      }
+    }
+  }
+
+  let derivedStreakStart = '';
+  let derivedStreakEnd = '';
+  if (hasDailyTurns && !source.streak_start_date && longestStreakDays > 1) {
+    let bestLen = 0;
+    let bestEnd = -1;
+    let curLen = 0;
+    for (let d = 0; d < dailyTurns.length; d += 1) {
+      if (dailyTurns[d] > 0) {
+        curLen += 1;
+        if (curLen > bestLen) {
+          bestLen = curLen;
+          bestEnd = d;
+        }
+      } else {
+        curLen = 0;
+      }
+    }
+    if (bestLen > 1 && bestEnd >= 0) {
+      derivedStreakStart = dayIndexToDateLabel(year, bestEnd - bestLen + 1);
+      derivedStreakEnd = dayIndexToDateLabel(year, bestEnd);
+    }
+  }
+
   const execution = source.execution && typeof source.execution === 'object' ? source.execution : {};
   const deliverables = source.deliverables && typeof source.deliverables === 'object' ? source.deliverables : {};
   const memory = source.memory && typeof source.memory === 'object' ? source.memory : {};
   const evolution = source.evolution && typeof source.evolution === 'object' ? source.evolution : {};
   const archetype = source.archetype && typeof source.archetype === 'object' ? source.archetype : {};
 
+  const normalizedExecution = {
+    totalToolCalls: Math.max(0, Number(execution.total_tool_calls) || 0),
+    fileActions: Math.max(0, Number(execution.file_actions) || 0),
+    commandActions: Math.max(0, Number(execution.command_actions) || 0),
+    delegationActions: Math.max(0, Number(execution.delegation_actions) || 0),
+    memoryActions: Math.max(0, Number(execution.memory_actions) || 0),
+    surfaceActions: Math.max(0, Number(execution.surface_actions) || 0),
+    otherActions: Math.max(0, Number(execution.other_actions) || 0),
+    remoteTargetCalls: Math.max(0, Number(execution.remote_target_calls) || 0),
+    authorizedDevices: Math.max(0, Number(execution.authorized_devices) || 0),
+  };
+
+  let toolSeries = normalizeSeriesList(source.tool_series);
+  if (toolSeries.length === 0 && normalizedExecution.totalToolCalls > 0) {
+    toolSeries = buildExecutionBreakdown(normalizedExecution).map((item) => ({
+      key: item.id,
+      label: item.label,
+      role: '',
+      avatarUrl: '',
+      isOwned: false,
+      count: item.count,
+      months: 0,
+      monthly: [],
+    }));
+  }
+
+  const rawRevisit = source.revisit && typeof source.revisit === 'object' ? source.revisit : null;
+  const revisit = rawRevisit && Number(rawRevisit.gap_days) >= 14
+    ? {
+        label: String(rawRevisit.label || '').trim() || '长线工作主题',
+        gapDays: Math.max(14, Number(rawRevisit.gap_days) || 14),
+        startDay: Math.max(0, Number(rawRevisit.start_day) || 0),
+        endDay: Math.max(0, Number(rawRevisit.end_day) || 0),
+        startDate: String(rawRevisit.start_date || '').trim(),
+        endDate: String(rawRevisit.end_date || '').trim(),
+        beforeTitle: String(rawRevisit.before_title || '').trim(),
+        afterTitle: String(rawRevisit.after_title || '').trim(),
+        activeDays: Array.isArray(rawRevisit.active_days)
+          ? rawRevisit.active_days.map((d) => Math.max(0, Number(d) || 0))
+          : [],
+      }
+    : null;
+
+  const journey = Array.isArray(source.journey)
+    ? source.journey
+      .filter((s) => s && typeof s === 'object' && String(s.title || '').trim())
+      .map((s) => ({
+        date: String(s.date || '').trim(),
+        day: Math.max(0, Number(s.day) || 0),
+        title: String(s.title || '').trim(),
+        project: String(s.project || '').trim(),
+      }))
+    : [];
+
   return {
-    year: Number(source.year) || DEFAULT_YEAR_REVIEW_YEAR,
+    year,
     mode: source.mode === 'full' ? 'full' : 'starter',
     generatedAt: String(source.generated_at || ''),
     displayName: String(source.display_name || '').trim() || 'CatsCo 用户',
     avatarUrl: String(source.avatar_url || ''),
     joinedAt: String(source.joined_at || ''),
     companionDays: Math.max(1, Number(source.companion_days) || 1),
-    activeDays: Math.max(0, Number(source.active_days) || 0),
-    longestStreakDays: Math.max(0, Number(source.longest_streak_days) || 0),
+    activeDays,
+    longestStreakDays,
     lateNightDays: Math.max(0, Number(source.late_night_days) || 0),
     userMessages: Math.max(0, Number(source.user_messages) || 0),
     partnerReplies: Math.max(0, Number(source.partner_replies) || 0),
     privateTasksCount: Math.max(0, Number(source.private_tasks_count) || 0),
     collaborativeGroups: Math.max(0, Number(source.collaborative_groups) || 0),
     peakWindow: String(source.peak_window || '').trim(),
-    busiestMonth: Math.max(0, Math.min(12, Number(source.busiest_month) || 0)),
+    busiestMonth,
     monthlyActiveDays: monthlyActive,
     monthlyTurns,
+    hasDailyTurns,
+    dailyTurns,
+    firstActiveDate: source.first_active_date
+      ? formatChineseDate(source.first_active_date)
+      : (firstActiveIdx >= 0 ? dayIndexToDateLabel(year, firstActiveIdx) : ''),
+    lastActiveDate: source.last_active_date
+      ? formatChineseDate(source.last_active_date)
+      : (lastActiveIdx >= 0 ? dayIndexToDateLabel(year, lastActiveIdx) : ''),
+    streakStartDate: source.streak_start_date
+      ? formatChineseDate(source.streak_start_date)
+      : derivedStreakStart,
+    streakEndDate: source.streak_end_date
+      ? formatChineseDate(source.streak_end_date)
+      : derivedStreakEnd,
     connectedChannels: Array.isArray(source.connected_channels)
       ? source.connected_channels.map((v) => String(v || '').trim()).filter(Boolean)
       : [],
@@ -54,6 +234,12 @@ export function normalizeYearReview(raw) {
           isOwned: Boolean(source.top_partner.is_owned),
         }
       : null,
+    partnerSeries: normalizeSeriesList(source.partner_series),
+    toolSeries,
+    projectSeries: normalizeSeriesList(source.project_series),
+    revisit,
+    journey,
+    crossMonthLinks: Math.max(0, Number(source.cross_month_links) || 0),
     archetype: {
       id: String(archetype.id || 'new_partner'),
       title: String(archetype.title || '').trim() || '工作搭档',
@@ -61,17 +247,7 @@ export function normalizeYearReview(raw) {
     },
     partnerNote: String(source.partner_note || '').trim(),
     chapters: new Set(Array.isArray(source.chapters) ? source.chapters : []),
-    execution: {
-      totalToolCalls: Math.max(0, Number(execution.total_tool_calls) || 0),
-      fileActions: Math.max(0, Number(execution.file_actions) || 0),
-      commandActions: Math.max(0, Number(execution.command_actions) || 0),
-      delegationActions: Math.max(0, Number(execution.delegation_actions) || 0),
-      memoryActions: Math.max(0, Number(execution.memory_actions) || 0),
-      surfaceActions: Math.max(0, Number(execution.surface_actions) || 0),
-      otherActions: Math.max(0, Number(execution.other_actions) || 0),
-      remoteTargetCalls: Math.max(0, Number(execution.remote_target_calls) || 0),
-      authorizedDevices: Math.max(0, Number(execution.authorized_devices) || 0),
-    },
+    execution: normalizedExecution,
     deliverables: {
       filesCount: Math.max(0, Number(deliverables.files_count) || 0),
       imagesCount: Math.max(0, Number(deliverables.images_count) || 0),
@@ -136,21 +312,35 @@ export function buildYearReviewActs(review) {
   if (!review || review.mode !== 'full') {
     return [{ id: 'cover', label: '序章' }];
   }
-  const acts = [{ id: 'cover', label: '序章' }];
+  const acts = [
+    { id: 'cover', label: '序章' },
+    { id: 'days', label: '落笔的日子' },
+  ];
+  if (review.hasDailyTurns && review.activeDays >= 2) {
+    acts.push({ id: 'ring', label: '日常印记' });
+  }
   if (review.chapters.has('rhythm')) {
-    acts.push({ id: 'rhythm', label: '节律' });
+    acts.push({ id: 'rhythm', label: '逐月回望' });
   }
   if (review.chapters.has('execution')) {
-    acts.push({ id: 'execution', label: '执行' });
+    acts.push({ id: 'execution', label: '搭档与能力' });
   }
   if (
     review.chapters.has('deliverables')
     || review.chapters.has('memory')
     || review.chapters.has('evolution')
+    || (review.projectSeries && review.projectSeries.length > 0)
   ) {
-    acts.push({ id: 'archive', label: '馆藏' });
+    acts.push({ id: 'archive', label: '馆藏与项目' });
   }
-  acts.push({ id: 'colophon', label: '封底' });
+  if (review.revisit && review.revisit.gapDays >= 14) {
+    acts.push({ id: 'revisit', label: '再次拾起' });
+  }
+  if (review.journey && review.journey.length >= 2) {
+    acts.push({ id: 'chain', label: '跨月脉络' });
+  }
+  acts.push({ id: 'poster', label: '年度海报' });
+  acts.push({ id: 'atlas', label: '年度全景' });
   return acts;
 }
 
@@ -196,6 +386,379 @@ export function buildMonthlyHorizonGeometry(monthlyActiveDays, width = 624, heig
   return { linePath: d, areaPath, points, bottomY };
 }
 
+// Copperplate geometry generators shared by interactive letter sheets and 2x prints.
+export function buildGuillocheStrands(strandCount = 72, steps = 320, baseR = 216) {
+  const tau = Math.PI * 2;
+  const strands = [];
+  for (let j = 0; j < strandCount; j += 1) {
+    const phase = j / Math.max(1, strandCount - 1);
+    const pts = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const a = (tau * i) / steps;
+      const k = a + phase * 0.91;
+      const r = baseR
+        + 13 * Math.cos(3 * a + phase * 4.8)
+        + 7.5 * Math.sin(8 * a - phase * 3.2)
+        + 26 * Math.sin(5 * a + phase * tau + 0.55 * Math.cos(k * 4))
+        + 10 * Math.sin(2 * a - phase * tau);
+      const x = (Math.sin(a) * r).toFixed(1);
+      const y = (-Math.cos(a) * r).toFixed(1);
+      pts.push(`${x},${y}`);
+    }
+    strands.push({
+      key: j,
+      d: `M${pts.join('L')}Z`,
+      major: j % 11 === 0,
+      opacity: Number((0.32 + (0.42 * (1 + Math.sin(j * 0.16))) / 2).toFixed(3)),
+    });
+  }
+  return strands;
+}
+
+export function buildMonthContourSeal(dayValues, globalMax = 1) {
+  const len = Math.max(1, dayValues.length);
+  const tau = Math.PI * 2;
+  const safeMax = Math.max(1, globalMax);
+  const readings = dayValues.map((n) => Math.cbrt(Math.max(0, n) / safeMax));
+  const hasAny = dayValues.some((v) => v > 0);
+  const rings = [];
+
+  if (hasAny) {
+    const knots = 64;
+    const localMax = Math.max(...dayValues);
+    const peakAngle = (tau * Math.max(0, dayValues.indexOf(localMax))) / len;
+    const guide = Array.from({ length: knots }, (_, i) => {
+      const u = (i * tau) / knots;
+      let weight = 0;
+      let level = 0;
+      readings.forEach((n, j) => {
+        const arc = (2 * Math.sin((u - (j * tau) / len) / 2) * len) / tau;
+        const w = Math.exp(-0.5 * ((arc / 1.24) ** 2));
+        weight += w;
+        level += n * w;
+      });
+      return [u, level / Math.max(0.0001, weight)];
+    });
+
+    for (let k = 0; k < 15; k += 1) {
+      const phase = (tau * k) / 15;
+      const pts = guide.map(([u, v]) => {
+        const a = u + 0.13 * Math.sin(phase + u - peakAngle);
+        const fold = 0.56 * Math.cos(phase + 3 * (u - peakAngle))
+          + 0.44 * Math.cos(phase - 2 * (u - peakAngle));
+        const rad = 33 + v * 9.5 + (9.5 + v * 2.8) * fold;
+        return [Number((rad * Math.sin(a)).toFixed(2)), Number((-rad * Math.cos(a)).toFixed(2))];
+      });
+      const at = (i) => pts[(i + knots) % knots];
+      const ctrl = (i, sign) => at(i).map((val, idx) => (
+        Number((val + (sign * (at(i + 1)[idx] - at(i - 1)[idx])) / 6).toFixed(2))
+      ));
+      let d = `M${pts[0][0]},${pts[0][1]}`;
+      for (let i = 0; i < knots; i += 1) {
+        const c1 = ctrl(i, 1);
+        const c2 = ctrl(i + 1, -1);
+        const end = at(i + 1);
+        d += `C${c1[0]},${c1[1]} ${c2[0]},${c2[1]} ${end[0]},${end[1]}`;
+      }
+      rings.push(`${d}Z`);
+    }
+  }
+
+  const localMax = Math.max(0, ...dayValues);
+  const ticks = dayValues.map((v, i) => {
+    const u = (tau * i) / len;
+    const h = 55 + 12 * readings[i];
+    const x1 = Number((53 * Math.sin(u)).toFixed(2));
+    const y1 = Number((-53 * Math.cos(u)).toFixed(2));
+    const x2 = Number((h * Math.sin(u)).toFixed(2));
+    const y2 = Number((-h * Math.cos(u)).toFixed(2));
+    return {
+      day: i + 1,
+      value: v,
+      x1,
+      y1,
+      x2,
+      y2,
+      isPeak: v > 0 && v === localMax,
+    };
+  });
+
+  return { rings, ticks };
+}
+
+export function buildMonthAggregateSeal(monthTurns, maxMonthTurns) {
+  const safeMax = Math.max(1, maxMonthTurns || 1);
+  const ratio = monthTurns > 0 ? Math.sqrt(Math.min(1, monthTurns / safeMax)) : 0;
+  const rings = [];
+  if (ratio > 0) {
+    const tau = Math.PI * 2;
+    const knots = 24;
+    for (let k = 0; k < 12; k += 1) {
+      const phase = (tau * k) / 12;
+      const pts = Array.from({ length: knots }, (_, idx) => {
+        const u = (tau * idx) / knots;
+        const fold = 0.55 * Math.cos(phase + 3 * u) + 0.45 * Math.cos(phase - 2 * u);
+        const rad = 31 + ratio * 10 + (7 + ratio * 3.2) * fold;
+        return [Number((rad * Math.sin(u)).toFixed(2)), Number((-rad * Math.cos(u)).toFixed(2))];
+      });
+      const at = (i) => pts[(i + knots) % knots];
+      const ctrl = (i, sign) => at(i).map((val, idx) => (
+        Number((val + (sign * (at(i + 1)[idx] - at(i - 1)[idx])) / 6).toFixed(2))
+      ));
+      let d = `M${pts[0][0]},${pts[0][1]}`;
+      for (let i = 0; i < knots; i += 1) {
+        const c1 = ctrl(i, 1);
+        const c2 = ctrl(i + 1, -1);
+        const end = at(i + 1);
+        d += `C${c1[0]},${c1[1]} ${c2[0]},${c2[1]} ${end[0]},${end[1]}`;
+      }
+      rings.push(`${d}Z`);
+    }
+  }
+  return { rings, ticks: [] };
+}
+
+export function buildYearReviewAtlasModel(review, actsInput) {
+  const r = review?.chapters instanceof Set ? review : normalizeYearReview(review);
+  const acts = Array.isArray(actsInput) ? actsInput : buildYearReviewActs(r);
+  const actIdSet = new Set(acts.map((a) => a.id));
+  const monthSeries = r.monthlyTurns.some((v) => v > 0) ? r.monthlyTurns : r.monthlyActiveDays;
+  const activeMonthCount = r.monthlyActiveDays.filter((v) => v > 0).length;
+  const deliverableTotal = r.deliverables.filesCount
+    + r.deliverables.officeRevisions
+    + r.deliverables.annotatedReviews;
+
+  let rhythmTitle = '全年协作节律';
+  let rhythmCaption = `活跃 ${activeMonthCount} 个月`;
+  if (r.busiestMonth >= 1 && r.busiestMonth <= 12) {
+    const bmIdx = r.busiestMonth - 1;
+    const bmTurns = r.monthlyTurns[bmIdx] || 0;
+    const bmDays = r.monthlyActiveDays[bmIdx] || 0;
+    rhythmTitle = `${r.busiestMonth} 月达峰值`;
+    rhythmCaption = bmTurns > 0
+      ? `当月 ${bmTurns} 回合（活跃 ${bmDays} 天）· 全年活跃 ${activeMonthCount} 个月`
+      : `当月活跃 ${bmDays} 天 · 全年活跃 ${activeMonthCount} 个月`;
+  }
+
+  const tiles = [
+    {
+      id: 'ring',
+      target: actIdSet.has('ring') ? 'ring' : 'days',
+      kind: r.hasDailyTurns ? 'heatmap' : 'monthly-strip',
+      title: `${r.activeDays} 天并肩`,
+      caption: `最长连续 ${r.longestStreakDays} 天 · 相识 ${r.companionDays} 天`,
+    },
+    {
+      id: 'rhythm',
+      target: actIdSet.has('rhythm') ? 'rhythm' : 'days',
+      kind: 'ridge',
+      title: rhythmTitle,
+      caption: rhythmCaption,
+    },
+  ];
+
+  if (r.execution.totalToolCalls > 0 || r.execution.authorizedDevices > 0 || r.execution.remoteTargetCalls > 0) {
+    tiles.push({
+      id: 'execution',
+      target: actIdSet.has('execution') ? 'execution' : 'days',
+      kind: 'sankey',
+      title: `${r.execution.totalToolCalls} 次工具执行`,
+      caption: r.execution.authorizedDevices > 0
+        ? `当前授权 ${r.execution.authorizedDevices} 台 · 跨端调度 ${r.execution.remoteTargetCalls} 次`
+        : (r.execution.remoteTargetCalls > 0 ? `历史跨端调度 ${r.execution.remoteTargetCalls} 次` : '多端工作席位实时响应'),
+    });
+  }
+
+  if (deliverableTotal > 0 || r.deliverables.imagesCount > 0 || r.deliverables.voiceCount > 0) {
+    tiles.push({
+      id: 'archive',
+      target: actIdSet.has('archive') ? 'archive' : 'poster',
+      kind: 'deliverables',
+      title: `${deliverableTotal} 项交付与修订`,
+      caption: r.deliverables.officeRevisions > 0
+        ? `含最后在线修订 Office 附件 ${r.deliverables.officeRevisions} 份`
+        : `文件交付 ${r.deliverables.filesCount} 份 · 视觉 ${r.deliverables.imagesCount} 张`,
+    });
+  }
+
+  if (r.memory.wikiCount > 0 || r.evolution.skillEvolutions > 0 || r.deliverables.projectsCount > 0) {
+    tiles.push({
+      id: 'memory',
+      target: actIdSet.has('archive') ? 'archive' : 'poster',
+      kind: 'memory',
+      title: `${r.memory.wikiCount} 篇长期记忆`,
+      caption: `推进 ${r.deliverables.projectsCount} 个项目 · 技能进化 ${r.evolution.skillEvolutions} 次`,
+    });
+  }
+
+  if (r.revisit) {
+    tiles.push({
+      id: 'revisit',
+      target: actIdSet.has('revisit') ? 'revisit' : (actIdSet.has('archive') ? 'archive' : 'days'),
+      kind: 'revisit',
+      title: `时隔 ${r.revisit.gapDays} 天重拾`,
+      caption: '长线主题跨月接续推进',
+    });
+  } else if (r.journey.length >= 2) {
+    const span = Math.max(1, r.journey[r.journey.length - 1].day - r.journey[0].day);
+    tiles.push({
+      id: 'chain',
+      target: actIdSet.has('chain') ? 'chain' : (actIdSet.has('archive') ? 'archive' : 'days'),
+      kind: 'chain',
+      title: `跨越 ${span} 天`,
+      caption: `${r.journey.length} 个阶段节点彼此呼应`,
+    });
+  } else if (r.crossMonthLinks > 0) {
+    tiles.push({
+      id: 'chain',
+      target: actIdSet.has('chain') ? 'chain' : (actIdSet.has('archive') ? 'archive' : 'days'),
+      kind: 'chain',
+      title: `${r.crossMonthLinks} 条跨月脉络`,
+      caption: '多月持续演进的工作主线',
+    });
+  }
+
+  return {
+    monthSeries,
+    deliverableTotal,
+    tiles,
+  };
+}
+
+export function buildSankeyRibbons(rows, width = 520, originY = 360, topY = 90, totalH = 540, fullDepth = 200) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const sum = Math.max(1, rows.reduce((acc, r) => acc + (Number(r.count) || 0), 0));
+  const depth = fullDepth * Math.min(1, 0.42 + 0.19 * (rows.length - 1));
+  const gap = (totalH - depth) / rows.length;
+  let used = 0;
+
+  return rows.map((row, idx) => {
+    const count = Math.max(0, Number(row.count) || 0);
+    const h = Math.max(4, (depth * count) / sum);
+    const k = fullDepth / Math.max(1, depth);
+    const centerY = topY + gap * (idx + 0.5) + used + h / 2;
+    const a = originY - fullDepth / 2 + used * k;
+    const b = centerY - h / 2;
+    used += h;
+
+    const c1 = (width * 0.66).toFixed(1);
+    const c2 = (width * 0.62).toFixed(1);
+    const curve = (q) => (
+      `M0 ${(a + q * k).toFixed(2)} C${c1} ${(a + q * k).toFixed(2)} ${c2} ${(b + q).toFixed(2)} ${width} ${(b + q).toFixed(2)}`
+    );
+    const areaD = `${curve(0)} v${h.toFixed(2)} C${c2} ${(b + h).toFixed(2)} ${c1} ${(a + h * k).toFixed(2)} 0 ${(a + h * k).toFixed(2)} Z`;
+
+    const filamentCount = Math.max(2, Math.min(14, Math.round(h / 6.5)));
+    const filaments = [];
+    for (let j = 0; j <= filamentCount; j += 1) {
+      const f = j / filamentCount;
+      const offset = h * (f - 0.075 * Math.sin(Math.PI * 2 * f));
+      filaments.push({
+        d: curve(offset),
+        edge: j === 0 || j === filamentCount,
+      });
+    }
+
+    return {
+      index: idx,
+      centerY: Number(centerY.toFixed(2)),
+      bandHeight: Number(h.toFixed(2)),
+      areaD,
+      filaments,
+    };
+  });
+}
+
+export function buildRidgeStrands(counts, maxHeight = 68, stepX = 34, strands = 5) {
+  const safeCounts = Array.isArray(counts) && counts.length === 12 ? counts : Array(12).fill(0);
+  const peak = Math.max(1, ...safeCounts);
+  const heights = safeCounts.map((v) => maxHeight * Math.sqrt(Math.max(0, v) / peak));
+  const paths = [];
+
+  for (let k = 0; k <= strands; k += 1) {
+    const f = k / strands;
+    const pt = (j, h) => `${(j * stepX).toFixed(1)},${(-h).toFixed(1)}`;
+    let d = `M${pt(-0.45, 0)}`;
+    for (let j = 0; j <= 12; j += 1) {
+      const a = j ? heights[j - 1] : 0;
+      const b = heights[j] || 0;
+      const from = j === 0 ? -0.45 : j - 1;
+      const to = j === 12 ? 11.45 : j;
+      const factor = 1 - f * 0.92;
+      const mid = from + (to - from) * (0.28 + 0.44 * f);
+      d += ` C${pt(mid, a * factor)} ${pt(mid, b * factor)} ${pt(to, b * factor)}`;
+    }
+    paths.push({
+      key: k,
+      d,
+      lead: k === 0,
+    });
+  }
+
+  const dots = safeCounts.map((v, j) => ({
+    month: j + 1,
+    value: v,
+    x: Number((j * stepX).toFixed(1)),
+    y: Number((-heights[j]).toFixed(1)),
+    isPeak: v > 0 && v === Math.max(...safeCounts),
+  }));
+
+  return { paths, dots, heights };
+}
+
+export function buildActivityHeatmapMatrix(year, dailyTurns) {
+  const totalDays = daysInYear(year);
+  const values = Array.isArray(dailyTurns) ? dailyTurns : [];
+  const nonZero = values.filter((n) => n > 0).sort((a, b) => a - b);
+  const mid = Math.floor(nonZero.length / 2);
+  const typical = nonZero.length === 0
+    ? 1
+    : (nonZero.length % 2 === 1 ? nonZero[mid] : (nonZero[mid - 1] + nonZero[mid]) / 2 || 1);
+
+  const shadeFor = (n) => {
+    if (!n || n <= 0) return 0;
+    if (n < typical / 3) return 1;
+    if (n < typical * 0.7) return 2;
+    if (n < typical * 1.4) return 3;
+    if (n < typical * 3) return 4;
+    return 5;
+  };
+
+  const weekdayOffset = (new Date(Date.UTC(Number(year) || DEFAULT_YEAR_REVIEW_YEAR, 0, 1)).getUTCDay() + 6) % 7;
+  const totalCols = Math.ceil((weekdayOffset + totalDays) / 7);
+  const weeks = Array(totalCols).fill(0);
+  const dailyCells = [];
+
+  for (let d = 0; d < totalDays; d += 1) {
+    const n = Math.max(0, Number(values[d]) || 0);
+    const col = Math.floor((weekdayOffset + d) / 7);
+    const row = (weekdayOffset + d) % 7;
+    if (n > 0) weeks[col] += 1;
+    dailyCells.push({
+      day: d,
+      col,
+      row,
+      count: n,
+      level: shadeFor(n),
+    });
+  }
+
+  const weeklyCells = [];
+  weeks.forEach((activeInWeek, col) => {
+    for (let row = 0; row < 7; row += 1) {
+      const filled = row >= 7 - activeInWeek;
+      weeklyCells.push({
+        key: `${col}-${row}`,
+        col,
+        row,
+        level: filled ? Math.max(1, Math.ceil((activeInWeek * 5) / 7)) : 0,
+      });
+    }
+  });
+
+  return { totalCols, dailyCells, weeklyCells, weeks };
+}
+
 export function countRedactedTitles(review) {
   if (!review) return 0;
   return (
@@ -212,14 +775,14 @@ export function buildShareSummaryText(review) {
   const partnerName = r.topPartner?.displayName || 'AI 员工';
   if (r.mode !== 'full') {
     return [
-      `CatsCo ${r.year} 年度工作总结`,
+      `CatsCo ${r.year} 年度来信`,
       `${r.displayName} · ${r.archetype.title}`,
       `已与 ${partnerName} 相识 ${r.companionDays} 天，新一年准备开启跨设备协同交付。`,
     ].join('\n');
   }
 
   const lines = [
-    `CatsCo ${r.year} 年度工作总结`,
+    `CatsCo ${r.year} 年度来信`,
     `${r.displayName} · ${r.archetype.title}`,
     r.archetype.summary,
     `- 相识 ${r.companionDays} 天 · 并肩活跃 ${r.activeDays} 天（最长连续 ${r.longestStreakDays} 天）`,
@@ -266,6 +829,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
       isDark: true,
       useSerifDisplay: false,
       surface: '#232325',
+      atlasSurface: '#232325',
       surfaceGlow: 'rgba(41, 188, 149, 0.12)',
       surfaceInset: '#2A2A2D',
       ink: '#ECECEC',
@@ -277,8 +841,14 @@ export function resolveYearReviewPosterPalette(rootEl) {
       accentText: '#7BE0C1',
       accentSoft: 'rgba(41, 188, 149, 0.15)',
       secondaryAccent: '#52A896',
+      peakDot: '#7BE0C1',
       barMuted: '#323236',
       barActive: '#218C70',
+      waveColors: ['#29bc95', '#52B8A6', '#5BA4C7', '#7BE0C1', '#69B5C2', '#8BB5AE'],
+      ribbonColors: ['#29bc95', '#58C7B7', '#5BA4C7', '#8BA89E'],
+      heatColors: ['#2F3035', '#1E463C', '#1E6352', '#21876D', '#29BC95', '#8CEAD0'],
+      creaseShadow: 'rgba(0, 0, 0, 0.36)',
+      creaseHighlight: 'rgba(255, 255, 255, 0.055)',
     };
   }
 
@@ -288,6 +858,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
       isDark: true,
       useSerifDisplay: false,
       surface: '#1A1C1D',
+      atlasSurface: '#1B201F',
       surfaceGlow: 'rgba(41, 188, 149, 0.15)',
       surfaceInset: '#222626',
       ink: '#F2F5F3',
@@ -299,8 +870,14 @@ export function resolveYearReviewPosterPalette(rootEl) {
       accentText: '#7BE0C1',
       accentSoft: 'rgba(41, 188, 149, 0.15)',
       secondaryAccent: '#5ECFB1',
+      peakDot: '#8AEBD0',
       barMuted: '#27302E',
       barActive: '#208A6E',
+      waveColors: ['#29bc95', '#5ECFB1', '#4BA8A4', '#7BE0C1', '#84BFA6', '#D9B668'],
+      ribbonColors: ['#29bc95', '#68D7B8', '#4BA8A4', '#D9B668'],
+      heatColors: ['#262F2D', '#1A453B', '#1B6453', '#1F8C71', '#29BC95', '#97F0D6'],
+      creaseShadow: 'rgba(0, 8, 6, 0.44)',
+      creaseHighlight: 'rgba(198, 240, 228, 0.065)',
     };
   }
 
@@ -310,6 +887,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
       isDark: false,
       useSerifDisplay: false,
       surface: '#F7F9FE',
+      atlasSurface: '#F7F9FE',
       surfaceGlow: 'rgba(86, 98, 217, 0.11)',
       surfaceInset: '#FFFFFF',
       ink: '#111827',
@@ -321,8 +899,14 @@ export function resolveYearReviewPosterPalette(rootEl) {
       accentText: '#4652C5',
       accentSoft: 'rgba(86, 98, 217, 0.12)',
       secondaryAccent: '#7548cf',
+      peakDot: '#7548cf',
       barMuted: '#E2E7FA',
       barActive: '#8D96EA',
+      waveColors: ['#5662d9', '#4A74CE', '#6852D6', '#7548cf', '#3F86B8', '#8F63D8'],
+      ribbonColors: ['#4652C5', '#6852D6', '#3875B8', '#7548cf'],
+      heatColors: ['#E6EAF6', '#CBD3F8', '#A8B5F3', '#7E8FE9', '#5662D9', '#363F9E'],
+      creaseShadow: 'rgba(42, 52, 112, 0.08)',
+      creaseHighlight: 'rgba(255, 255, 255, 0.85)',
     };
   }
 
@@ -333,6 +917,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
         isDark: true,
         useSerifDisplay: true,
         surface: '#15273B',
+        atlasSurface: '#172B40',
         surfaceGlow: 'rgba(171, 217, 229, 0.13)',
         surfaceInset: '#1B3045',
         ink: '#F6F4EA',
@@ -344,14 +929,21 @@ export function resolveYearReviewPosterPalette(rootEl) {
         accentText: '#ABD9E5',
         accentSoft: 'rgba(171, 217, 229, 0.15)',
         secondaryAccent: '#76AFC2',
+        peakDot: '#E8C37D',
         barMuted: '#253D52',
         barActive: '#5B8FA3',
+        waveColors: ['#abd9e5', '#76AFC2', '#68B4A8', '#90C4D8', '#C6BA83', '#E8C37D'],
+        ribbonColors: ['#ABD9E5', '#75B8C8', '#73B5A4', '#E0BC75'],
+        heatColors: ['#223A52', '#1F4E63', '#25687E', '#35889E', '#63B6CC', '#BCE8F2'],
+        creaseShadow: 'rgba(3, 10, 18, 0.45)',
+        creaseHighlight: 'rgba(171, 217, 229, 0.07)',
       };
     }
     const isCoolWeather = tideMode === 'rain' || tideMode === 'shower' || tideMode === 'snow';
     const tideAccent = tideMode === 'sun'
       ? '#885b19'
       : (tideMode === 'dusk' ? '#914f37' : (isCoolWeather ? '#365f76' : '#795732'));
+    const tidePeak = isCoolWeather ? '#8C583A' : tideAccent;
     const tideAccentSoft = tideMode === 'sun'
       ? 'rgba(136, 91, 25, 0.14)'
       : (tideMode === 'dusk'
@@ -362,6 +954,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
       isDark: false,
       useSerifDisplay: true,
       surface: '#FAF8F2',
+      atlasSurface: '#FFFDF8',
       surfaceGlow: isCoolWeather ? 'rgba(169, 197, 211, 0.26)' : 'rgba(246, 234, 213, 0.55)',
       surfaceInset: '#FFFDF8',
       ink: '#39352E',
@@ -373,8 +966,14 @@ export function resolveYearReviewPosterPalette(rootEl) {
       accentText: tideAccent,
       accentSoft: tideAccentSoft,
       secondaryAccent: isCoolWeather ? '#648CA3' : '#A67C52',
+      peakDot: tidePeak,
       barMuted: '#E6E0D3',
       barActive: isCoolWeather ? '#7B9EB2' : '#B59878',
+      waveColors: [tideAccent, '#365f76', '#538D84', '#859668', '#B5945B', tidePeak],
+      ribbonColors: ['#2E566E', '#3D7375', '#647447', tidePeak],
+      heatColors: ['#E5E1D6', '#C9D8BE', '#9EC29E', '#67A587', '#387C73', '#204B4B'],
+      creaseShadow: 'rgba(86, 73, 54, 0.11)',
+      creaseHighlight: 'rgba(255, 255, 248, 0.72)',
     };
   }
 
@@ -383,6 +982,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
     isDark: false,
     useSerifDisplay: false,
     surface: '#FFFFFF',
+    atlasSurface: '#FFFFFF',
     surfaceGlow: 'rgba(41, 188, 149, 0.10)',
     surfaceInset: '#F7F7F8',
     ink: '#1F1F1F',
@@ -393,9 +993,15 @@ export function resolveYearReviewPosterPalette(rootEl) {
     accent: '#29bc95',
     accentText: '#147C65',
     accentSoft: 'rgba(41, 188, 149, 0.13)',
-    secondaryAccent: '#147C65',
+    secondaryAccent: '#2B6478',
+    peakDot: '#147C65',
     barMuted: '#ECECEF',
     barActive: '#7FD8BF',
+    waveColors: ['#29bc95', '#1E8E79', '#246B82', '#3A6685', '#4E7D73', '#147C65'],
+    ribbonColors: ['#147C65', '#1E8E79', '#257386', '#3A6685'],
+    heatColors: ['#EBEEF0', '#C7EFE3', '#96E2CC', '#4FD0AD', '#22AD88', '#116B56'],
+    creaseShadow: 'rgba(24, 38, 34, 0.065)',
+    creaseHighlight: 'rgba(255, 255, 255, 0.86)',
   };
 }
 
@@ -412,12 +1018,12 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   ctx.save();
   ctx.scale(scale, scale);
 
-  const fontSerif = 'Georgia, "Songti SC", "STSong", "Noto Serif SC", SimSun, serif';
-  const fontSans = '"Inter Variable", "Noto Sans SC Variable", "Inter", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
+  const fontSerif = 'Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", SimSun, serif';
+  const fontSans = '"Inter Variable", "Noto Sans SC Variable", "Inter", "PingFang SC", "Noto Sans SC", sans-serif';
   const fontMono = '"JetBrains Mono Variable", "JetBrains Mono", "SFMono-Regular", Menlo, monospace';
   const fontDisplay = p.useSerifDisplay ? fontSerif : fontSans;
 
-  // 1. Theme-matched surface & soft ambient illumination
+  // 1. Theme-aligned stock surface & ambient illumination
   ctx.fillStyle = p.surface;
   ctx.fillRect(0, 0, width, height);
 
@@ -429,21 +1035,21 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
 
   ctx.strokeStyle = p.border;
   ctx.lineWidth = 1;
-  roundRect(ctx, 26, 26, width - 52, height - 52, 18);
+  roundRect(ctx, 26, 26, width - 52, height - 52, 14);
   ctx.stroke();
 
-  // 2. Top CatsCo Annual Header
+  // 2. Top CatsCo Annual Letter Masthead
   ctx.fillStyle = p.accent;
   roundRect(ctx, 58, 60, 24, 3, 1.5);
   ctx.fill();
 
   ctx.fillStyle = p.ink;
-  ctx.font = `600 14.5px ${fontDisplay}`;
-  ctx.fillText(`CatsCo · ${r.year} 年度工作总结`, 58, 86);
+  ctx.font = `600 15px ${fontDisplay}`;
+  ctx.fillText(`CatsCo · ${r.year} 年度来信`, 58, 86);
 
   const astrolabeCenterX = width - 114;
   const astrolabeOuterR = 42;
-  const maxBylineRight = astrolabeCenterX - astrolabeOuterR - 18; // 546px, leaving >=18px clear before x=564 ring
+  const maxBylineRight = astrolabeCenterX - astrolabeOuterR - 18;
   const maxBylineWidth = maxBylineRight - 58;
 
   ctx.fillStyle = p.inkMuted;
@@ -452,10 +1058,9 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   const bylineText = formatPosterAttributionLine(ctx, r.displayName, partnerName, maxBylineWidth);
   ctx.fillText(bylineText, 58, 108);
 
-  // Theme-matched geometric orbital medallion top-right
   drawPosterAstrolabe(ctx, astrolabeCenterX, 132, r, p);
 
-  // 3. Archetype Display Title + Theme-Tinted Motto Pill
+  // 3. Archetype Title + Seal Pill
   ctx.fillStyle = p.ink;
   ctx.font = `700 40px ${fontDisplay}`;
   ctx.fillText(r.archetype.title, 58, 172);
@@ -464,22 +1069,21 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   const motto = archetypeSealChars(r.archetype.id).join(' · ');
   drawArchetypePill(ctx, Math.min(width - 224, 58 + titleW + 16), 143, motto, p, fontSans);
 
-  // Inset partner note box
-  const quoteTop = 208;
+  const quoteTop = 204;
   ctx.fillStyle = p.surfaceInset;
-  roundRect(ctx, 58, quoteTop, width - 116, 92, 12);
+  roundRect(ctx, 58, quoteTop, width - 116, 86, 10);
   ctx.fill();
   ctx.strokeStyle = p.borderSubtle;
   ctx.lineWidth = 1;
   ctx.stroke();
 
   ctx.fillStyle = p.inkSecondary;
-  ctx.font = `400 14px ${p.useSerifDisplay ? fontSerif : fontSans}`;
-  drawWrappedText(ctx, r.partnerNote || r.archetype.summary, 78, quoteTop + 31, width - 156, 23, 3);
+  ctx.font = `400 14px ${fontDisplay}`;
+  drawWrappedText(ctx, r.partnerNote || r.archetype.summary, 78, quoteTop + 30, width - 156, 22, 3);
 
-  drawRule(ctx, 58, 326, width - 58, p.borderSubtle);
+  drawRule(ctx, 58, 314, width - 58, p.borderSubtle);
 
-  // 4. Four Tabular Telemetry Figures
+  // 4. Four Aggregate Figures (never exposing private titles)
   const deliverableTotal = r.deliverables.filesCount + r.deliverables.officeRevisions + r.deliverables.annotatedReviews;
   const stats = [
     { value: `${r.companionDays}`, unit: '天', label: '相识同行' },
@@ -491,108 +1095,111 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   stats.forEach((stat, idx) => {
     const x = 58 + idx * colW;
     if (idx > 0) {
-      ctx.beginPath();
-      ctx.moveTo(x - 12, 344);
-      ctx.lineTo(x - 12, 412);
-      ctx.strokeStyle = p.borderSubtle;
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      drawRule(ctx, x - 12, 332, x - 12, p.borderSubtle);
     }
     ctx.fillStyle = idx === 1 ? p.accentText : p.ink;
-    ctx.font = `700 31px ${fontMono}`;
-    ctx.fillText(stat.value, x, 376);
+    ctx.font = `400 32px ${fontDisplay}`;
+    ctx.fillText(stat.value, x, 366);
     const numW = ctx.measureText(stat.value).width;
     ctx.fillStyle = p.inkMuted;
     ctx.font = `500 12.5px ${fontSans}`;
-    ctx.fillText(stat.unit, x + numW + 4, 375);
+    ctx.fillText(stat.unit, x + numW + 4, 365);
     ctx.fillStyle = p.inkSecondary;
     ctx.font = `400 12px ${fontSans}`;
-    ctx.fillText(stat.label, x, 402);
+    ctx.fillText(stat.label, x, 392);
   });
 
-  drawRule(ctx, 58, 432, width - 58, p.borderSubtle);
+  drawRule(ctx, 58, 418, width - 58, p.borderSubtle);
 
-  // 5. Twelve-Month Horizon Wave & Bar Chart
+  // 5. Layered Polychrome Copperplate Wave Print (Jan..Dec)
   ctx.fillStyle = p.ink;
   ctx.font = `600 15px ${fontDisplay}`;
-  ctx.fillText('全年十二月协作节律', 58, 464);
+  ctx.fillText('全年十二月浪潮版画', 58, 448);
 
   if (r.busiestMonth > 0) {
     const peakLabel = `${r.busiestMonth} 月达全年峰值${r.peakWindow ? ` · ${r.peakWindow}` : ''}`;
     ctx.fillStyle = p.inkMuted;
     ctx.font = `400 12px ${fontSans}`;
-    ctx.fillText(peakLabel, width - 58 - ctx.measureText(peakLabel).width, 463);
+    ctx.fillText(peakLabel, width - 58 - ctx.measureText(peakLabel).width, 447);
   }
 
-  const chartX = 58;
-  const chartTop = 486;
-  const chartW = width - 116;
-  const chartH = 124;
+  const chartLeft = 72;
+  const chartRight = width - 72;
+  const chartBaseY = 618;
+  const waveSpanH = 136;
+  const stepX = (chartRight - chartLeft) / 11;
+  const monthSeries = r.monthlyTurns.some((v) => v > 0) ? r.monthlyTurns : r.monthlyActiveDays;
+  const peakVal = Math.max(1, ...monthSeries);
 
-  [0.25, 0.5, 0.75, 1].forEach((ratio) => {
-    const gy = chartTop + Math.round(chartH * ratio);
-    drawRule(ctx, chartX, gy, chartX + chartW, p.borderSubtle);
-  });
+  const crestY = (i) => (
+    monthSeries[i] > 0 ? chartBaseY - 10 - (waveSpanH * monthSeries[i]) / peakVal : chartBaseY - 3
+  );
+  const crestAmp = (i) => (
+    monthSeries[i] > 0 ? Math.min(1, (monthSeries[i] / peakVal) * 3.6) : 0
+  );
 
-  const maxMonth = Math.max(1, ...r.monthlyActiveDays);
-  const barGap = 14;
-  const barWidth = (chartW - barGap * 11) / 12;
-  const pts = r.monthlyActiveDays.map((days, index) => {
-    const cx = chartX + index * (barWidth + barGap) + barWidth / 2;
-    const bh = days > 0 ? Math.max(10, Math.round((days / maxMonth) * (chartH - 16))) : 3;
-    return { x: cx, y: chartTop + chartH - bh, days, bh, bx: chartX + index * (barWidth + barGap) };
-  });
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 0; i < pts.length - 1; i += 1) {
-    const midX = (pts[i].x + pts[i + 1].x) / 2;
-    ctx.bezierCurveTo(midX, pts[i].y, midX, pts[i + 1].y, pts[i + 1].x, pts[i + 1].y);
+  for (let i = 0; i < 12; i += 1) {
+    const mx = chartLeft + i * stepX;
+    ctx.beginPath();
+    ctx.moveTo(mx, crestY(i) - 6);
+    ctx.lineTo(mx, chartBaseY + 8);
+    ctx.strokeStyle = p.borderSubtle;
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
   }
-  ctx.strokeStyle = p.accent;
-  ctx.globalAlpha = 0.55;
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  ctx.lineTo(pts[pts.length - 1].x, chartTop + chartH);
-  ctx.lineTo(pts[0].x, chartTop + chartH);
-  ctx.closePath();
-  const waveGrad = ctx.createLinearGradient(0, chartTop, 0, chartTop + chartH);
-  waveGrad.addColorStop(0, p.accentSoft);
-  waveGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = waveGrad;
-  ctx.fill();
-  ctx.restore();
 
-  pts.forEach((pt, index) => {
-    const isPeak = pt.days > 0 && index + 1 === r.busiestMonth;
-    ctx.fillStyle = pt.days > 0
-      ? (isPeak ? p.accent : p.barActive)
-      : p.barMuted;
-    roundRect(ctx, pt.bx, chartTop + chartH - pt.bh, barWidth, pt.bh, 4);
+  const waveColors = p.waveColors;
+  const strandTotal = 46;
+  for (let j = 0; j <= strandTotal; j += 1) {
+    const q = j / strandTotal;
+    const sampleY = (i) => (
+      crestY(i)
+      + (chartBaseY - crestY(i)) * q
+      + Math.sin(i * 1.26 + q * 6) * Math.sin(q * Math.PI) * 20 * crestAmp(i)
+    );
+    const sampleX = (i) => (
+      chartLeft + i * stepX
+      + Math.sin(q * Math.PI) * (16 * Math.cos(i * 0.57 + q * 4)) * crestAmp(i)
+    );
+    ctx.beginPath();
+    ctx.moveTo(58, sampleY(0) + 10 * crestAmp(0));
+    ctx.bezierCurveTo(64, sampleY(0), sampleX(0) - 4, sampleY(0), sampleX(0), sampleY(0));
+    for (let i = 1; i < 12; i += 1) {
+      const midX = (sampleX(i - 1) + sampleX(i)) / 2;
+      ctx.bezierCurveTo(midX, sampleY(i - 1), midX, sampleY(i), sampleX(i), sampleY(i));
+    }
+    ctx.strokeStyle = j === 0 ? p.accent : waveColors[Math.min(waveColors.length - 1, Math.floor(q * waveColors.length))];
+    ctx.lineWidth = j === 0 ? 1.8 : (j % 6 === 0 ? 1.15 : 0.72);
+    ctx.stroke();
+  }
+
+  monthSeries.forEach((val, i) => {
+    const mx = chartLeft + i * stepX;
+    const my = crestY(i);
+    const isPeak = val > 0 && i + 1 === r.busiestMonth;
+    ctx.beginPath();
+    ctx.arc(mx, my, val > 0 ? (isPeak ? 3.8 : 2.6) : 2, 0, Math.PI * 2);
+    ctx.fillStyle = val > 0 ? (isPeak ? p.peakDot : p.accent) : p.surface;
     ctx.fill();
-
-    if (isPeak) {
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y - 7, 3, 0, Math.PI * 2);
-      ctx.fillStyle = p.accentText;
-      ctx.fill();
+    if (val === 0) {
+      ctx.strokeStyle = p.inkMuted;
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
 
+    const mLabel = String(i + 1).padStart(2, '0');
     ctx.fillStyle = isPeak ? p.ink : p.inkSecondary;
-    ctx.font = `${isPeak ? '600' : '400'} 11px ${fontMono}`;
-    const label = `${index + 1}月`;
-    ctx.fillText(label, pt.x - ctx.measureText(label).width / 2, chartTop + chartH + 20);
+    ctx.font = `${isPeak ? '600' : '400'} 10.5px ${fontMono}`;
+    ctx.fillText(mLabel, mx - ctx.measureText(mLabel).width / 2, chartBaseY + 24);
   });
 
-  drawRule(ctx, 58, 654, width - 58, p.borderSubtle);
+  drawRule(ctx, 58, 662, width - 58, p.borderSubtle);
 
   // 6. Clean Hairline Execution & Deliverables Ledger
   ctx.fillStyle = p.ink;
   ctx.font = `600 15px ${fontDisplay}`;
   const safeSectionPartner = truncateCanvasText(ctx, partnerName, 340);
-  ctx.fillText(`协作与交付概览 · 主力搭档「${safeSectionPartner}」`, 58, 688);
+  ctx.fillText(`协作与交付概览 · 主力搭档「${safeSectionPartner}」`, 58, 694);
 
   const catalogRows = [];
   buildExecutionBreakdown(r.execution).slice(0, 3).forEach((item) => {
@@ -620,7 +1227,7 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   }
 
   catalogRows.slice(0, 5).forEach((row, index) => {
-    const y = 726 + index * 34;
+    const y = 730 + index * 34;
     if (index > 0) {
       drawRule(ctx, 58, y - 21, width - 58, p.borderSubtle);
     }
@@ -638,9 +1245,9 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   drawRule(ctx, 58, height - 88, width - 58, p.borderSubtle);
   ctx.fillStyle = p.inkMuted;
   ctx.font = `500 12px ${fontSans}`;
-  ctx.fillText('CatsCo · 让同一个 AI 员工跨越你授权的每台电脑完成真实工作', 58, height - 58);
+  ctx.fillText('CatsCo · 写下时是寻常的一天，翻开时已是一年', 58, height - 58);
 
-  const editionCode = `${r.year} SUMMARY · PRIVACY SAFE`;
+  const editionCode = `${r.year} LETTER · PRIVACY SAFE`;
   ctx.fillStyle = p.accentText;
   ctx.font = `500 10.5px ${fontMono}`;
   ctx.fillText(editionCode, width - 58 - ctx.measureText(editionCode).width, height - 58);
@@ -659,6 +1266,302 @@ export function renderYearReviewPosterBlob(review) {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);
       else reject(new Error('导出图片失败'));
+    }, 'image/png');
+  });
+}
+
+// Pure-aggregate tri-fold Annual Map (1440x860 landscape or 720x1200 portrait).
+// Never draws private project names, task titles, or Wiki titles.
+export function drawYearReviewAtlasOnCanvas(
+  canvas,
+  review,
+  { scale = 2, portrait = false, showDaily = false, rootEl } = {},
+) {
+  const r = review?.chapters instanceof Set ? review : normalizeYearReview(review);
+  const p = resolveYearReviewPosterPalette(rootEl);
+  const width = portrait ? 720 : 1440;
+  const height = portrait ? 1200 : 860;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  const printInk = p.ink;
+  const softInk = p.inkSecondary;
+  const sea = p.secondaryAccent;
+  const copper = p.peakDot;
+  const fontSerif = 'Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", serif';
+  const fontSans = '"Inter Variable", "Noto Sans SC Variable", "PingFang SC", sans-serif';
+  const fontMono = '"JetBrains Mono Variable", "SFMono-Regular", Menlo, monospace';
+  const fontDisplay = p.useSerifDisplay ? fontSerif : fontSans;
+
+  // 1. Theme-aligned tri-fold sheet stock
+  ctx.fillStyle = p.atlasSurface;
+  ctx.fillRect(0, 0, width, height);
+
+  if (!portrait) {
+    [364, 1076].forEach((foldX) => {
+      const foldGrad = ctx.createLinearGradient(foldX - 24, 0, foldX + 24, 0);
+      foldGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      foldGrad.addColorStop(0.48, p.creaseShadow);
+      foldGrad.addColorStop(0.52, p.creaseHighlight);
+      foldGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = foldGrad;
+      ctx.fillRect(foldX - 24, 0, 48, height);
+    });
+  } else {
+    const foldGrad = ctx.createLinearGradient(0, 540, 0, 576);
+    foldGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    foldGrad.addColorStop(0.48, p.creaseShadow);
+    foldGrad.addColorStop(0.53, p.creaseHighlight);
+    foldGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = foldGrad;
+    ctx.fillRect(0, 540, width, 36);
+  }
+
+  // 2. Header & Poetic Coda
+  const centerX = width / 2;
+  ctx.fillStyle = printInk;
+  ctx.font = `500 26px ${fontDisplay}`;
+  const brandTitle = `CatsCo · ${r.year} 年度全景`;
+  ctx.fillText(brandTitle, centerX - ctx.measureText(brandTitle).width / 2, portrait ? 54 : 68);
+
+  const activityCaption = r.hasDailyTurns
+    ? (showDaily ? '逐日活跃分布' : '仅显示每周活跃天数')
+    : '按各月已知活跃统计汇总';
+  const coda = `写下时是寻常的一天，翻开时已是一年 · ${activityCaption} · 脱敏分享视图`;
+  ctx.fillStyle = softInk;
+  ctx.font = `400 16px ${fontSans}`;
+  ctx.fillText(coda, centerX - ctx.measureText(coda).width / 2, height - (portrait ? 28 : 36));
+
+  // 3. Center Radial Guilloche Seal
+  const sealX = centerX;
+  const sealY = portrait ? 306 : 432;
+  const sealScale = portrait ? 0.72 : 1;
+
+  ctx.save();
+  ctx.translate(sealX, sealY);
+  ctx.scale(sealScale, sealScale);
+
+  [152, 160, 268, 296].forEach((rad) => {
+    ctx.beginPath();
+    ctx.arc(0, 0, rad, 0, Math.PI * 2);
+    ctx.strokeStyle = p.border;
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+  });
+
+  const weaveColors = p.waveColors;
+  const tau = Math.PI * 2;
+  for (let j = 0; j < 48; j += 1) {
+    const f = (tau * j) / 48;
+    ctx.beginPath();
+    for (let i = 0; i <= 180; i += 1) {
+      const a = i / 180;
+      const u = tau * a;
+      const rad = 212 + 24 * Math.cos(6 * u + f) + 14 * Math.sin(12 * u - f) + 9 * Math.cos(3 * u - f);
+      const px = Math.sin(u) * rad;
+      const py = -Math.cos(u) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = weaveColors[j % weaveColors.length];
+    ctx.lineWidth = j % 8 === 0 ? 1.1 : 0.65;
+    ctx.stroke();
+  }
+
+  const monthVals = r.monthlyTurns.some((v) => v > 0) ? r.monthlyTurns : r.monthlyActiveDays;
+  const monthPeak = Math.max(1, ...monthVals);
+  for (let m = 0; m < 12; m += 1) {
+    const isTop = monthVals[m] > 0 && m + 1 === r.busiestMonth;
+    for (let t = 0; t < 18; t += 1) {
+      const q = (m + (t + 0.5) / 18) / 12;
+      const h = 4 + (20 * monthVals[m]) / monthPeak;
+      ctx.beginPath();
+      ctx.moveTo(Math.sin(q * tau) * 270, -Math.cos(q * tau) * 270);
+      ctx.lineTo(Math.sin(q * tau) * (270 + h), -Math.cos(q * tau) * (270 + h));
+      ctx.strokeStyle = isTop ? copper : sea;
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+    }
+    const labelAngle = ((m + 0.5) / 12) * tau;
+    const lx = Math.sin(labelAngle) * 314;
+    const ly = -Math.cos(labelAngle) * 314 + 6;
+    const mStr = String(m + 1).padStart(2, '0');
+    ctx.fillStyle = isTop ? copper : softInk;
+    ctx.font = `500 17px ${fontMono}`;
+    ctx.fillText(mStr, lx - ctx.measureText(mStr).width / 2, ly);
+  }
+
+  const totalTurns = r.userMessages + r.partnerReplies;
+  const heroStr = `${totalTurns}`;
+  ctx.fillStyle = printInk;
+  ctx.font = `500 72px ${fontDisplay}`;
+  ctx.fillText(heroStr, -ctx.measureText(heroStr).width / 2, 8);
+
+  const unitStr = '年度协作回合';
+  ctx.font = `400 20px ${fontDisplay}`;
+  ctx.fillText(unitStr, -ctx.measureText(unitStr).width / 2, 46);
+
+  ctx.fillStyle = p.accentText;
+  ctx.font = `500 15px ${fontDisplay}`;
+  const archStr = r.archetype.title;
+  ctx.fillText(archStr, -ctx.measureText(archStr).width / 2, 78);
+  ctx.restore();
+
+  // 4. Shared Canonical Aggregate Plates on Left & Right Wings
+  const atlasModel = buildYearReviewAtlasModel(r);
+  const heatmap = r.hasDailyTurns ? buildActivityHeatmapMatrix(r.year, r.dailyTurns) : null;
+  const heatColors = p.heatColors;
+  const maxMonthActive = Math.max(1, ...r.monthlyActiveDays);
+
+  const drawTileArt = (tile, gx, gy) => {
+    switch (tile.kind) {
+      case 'heatmap': {
+        const cells = showDaily ? heatmap.dailyCells : heatmap.weeklyCells;
+        const step = 4.6;
+        const box = 3.8;
+        const startX = gx - (heatmap.totalCols * step) / 2;
+        const startY = gy - 26;
+        cells.forEach((cell) => {
+          ctx.fillStyle = heatColors[cell.level] || heatColors[0];
+          ctx.fillRect(startX + cell.col * step, startY + cell.row * step, box, box);
+        });
+        break;
+      }
+      case 'monthly-strip': {
+        const startX = gx - 106;
+        r.monthlyActiveDays.forEach((days, mIdx) => {
+          const level = days > 0 ? Math.max(1, Math.min(5, Math.ceil((days * 5) / maxMonthActive))) : 0;
+          ctx.fillStyle = heatColors[level] || heatColors[0];
+          roundRect(ctx, startX + mIdx * 18, gy - 16, 14, 18, 3);
+          ctx.fill();
+        });
+        break;
+      }
+      case 'ridge': {
+        const startX = gx - 104;
+        const baseY = gy + 10;
+        ctx.beginPath();
+        monthVals.forEach((v, idx) => {
+          const px = startX + idx * 19;
+          const py = baseY - 46 * Math.sqrt(v / monthPeak);
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.strokeStyle = sea;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        break;
+      }
+      case 'sankey': {
+        const bars = buildExecutionBreakdown(r.execution).slice(0, 4);
+        const sum = Math.max(1, bars.reduce((a, b) => a + b.count, 0));
+        let curX = gx - 105;
+        const palette = p.ribbonColors;
+        bars.forEach((b, idx) => {
+          const bw = Math.max(12, (210 * b.count) / sum - 4);
+          ctx.fillStyle = palette[idx % palette.length];
+          roundRect(ctx, curX, gy - 12, bw, 14, 3);
+          ctx.fill();
+          curX += bw + 4;
+        });
+        break;
+      }
+      case 'deliverables': {
+        for (let k = 0; k < 5; k += 1) {
+          ctx.beginPath();
+          ctx.arc(gx - 64 + k * 32, gy - 6, 8 + (k % 2) * 3, 0, tau);
+          ctx.strokeStyle = k === 2 ? copper : sea;
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+        }
+        break;
+      }
+      case 'memory': {
+        for (let row = 0; row < 3; row += 1) {
+          for (let col = 0; col < 8; col += 1) {
+            ctx.beginPath();
+            ctx.arc(gx - 84 + col * 24, gy - 20 + row * 14, (row + col) % 3 === 0 ? 3.5 : 1.8, 0, tau);
+            ctx.fillStyle = (row + col) % 3 === 0 ? sea : p.barMuted;
+            ctx.fill();
+          }
+        }
+        break;
+      }
+      case 'chain': {
+        ctx.beginPath();
+        ctx.moveTo(gx - 90, gy);
+        ctx.bezierCurveTo(gx - 40, gy - 18, gx + 10, gy + 16, gx + 90, gy - 6);
+        ctx.strokeStyle = copper;
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(gx - 90, gy, 4, 0, tau);
+        ctx.fillStyle = sea;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(gx + 90, gy - 6, 4, 0, tau);
+        ctx.fillStyle = copper;
+        ctx.fill();
+        break;
+      }
+      default: {
+        drawRule(ctx, gx - 88, gy - 4, gx + 88, softInk);
+        ctx.beginPath();
+        ctx.arc(gx - 88, gy - 4, 4, 0, tau);
+        ctx.fillStyle = sea;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(gx + 88, gy - 4, 4, 0, tau);
+        ctx.fillStyle = copper;
+        ctx.fill();
+        break;
+      }
+    }
+  };
+
+  const tiles = atlasModel.tiles;
+  const half = Math.ceil(tiles.length / 2);
+  const wings = [tiles.slice(0, half), tiles.slice(half)];
+  wings.forEach((list, side) => {
+    list.forEach((tile, idx) => {
+      const x = portrait
+        ? (side === 0 ? 185 : 535)
+        : (side === 0 ? 182 : 1258);
+      const y = portrait
+        ? 620 + idx * (510 / Math.max(1, list.length))
+        : 145 + idx * (640 / Math.max(1, list.length));
+
+      drawTileArt(tile, x, y);
+      ctx.fillStyle = printInk;
+      ctx.font = `500 22px ${fontDisplay}`;
+      ctx.fillText(tile.title, x - 125, y + 42);
+
+      ctx.fillStyle = softInk;
+      ctx.font = `400 14px ${fontSans}`;
+      ctx.fillText(truncateCanvasText(ctx, tile.caption, 250), x - 125, y + 66);
+    });
+  });
+
+  ctx.restore();
+  return true;
+}
+
+export function renderYearReviewAtlasBlob(review, options = {}) {
+  const canvas = document.createElement('canvas');
+  const ok = drawYearReviewAtlasOnCanvas(canvas, review, { scale: 2, ...options });
+  if (!ok) {
+    return Promise.reject(new Error('当前浏览器不支持生成年图'));
+  }
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('导出年图失败'));
     }, 'image/png');
   });
 }

@@ -21,11 +21,22 @@ type YearReview struct {
 	CollaborativeGroups int                    `json:"collaborative_groups"`
 	PeakWindow          string                 `json:"peak_window,omitempty"`
 	BusiestMonth        int                    `json:"busiest_month,omitempty"` // 1..12, 0 if none
-	MonthlyActiveDays   []int                  `json:"monthly_active_days"`     // 12 elements (Jan..Dec)
-	MonthlyTurns        []int                  `json:"monthly_turns"`           // 12 elements (Jan..Dec)
-	ConnectedChannels   []string               `json:"connected_channels,omitempty"`
-	TopPartner          *YearReviewPartner     `json:"top_partner,omitempty"`
-	Archetype           YearReviewArchetype    `json:"archetype"`
+	MonthlyActiveDays   []int                    `json:"monthly_active_days"`     // 12 elements (Jan..Dec)
+	MonthlyTurns        []int                    `json:"monthly_turns"`           // 12 elements (Jan..Dec)
+	DailyTurns          []int                    `json:"daily_turns,omitempty"`   // 365/366 elements (Jan 1..Dec 31 in CST)
+	FirstActiveDate     string                   `json:"first_active_date,omitempty"`
+	LastActiveDate      string                   `json:"last_active_date,omitempty"`
+	StreakStartDate     string                   `json:"streak_start_date,omitempty"`
+	StreakEndDate       string                   `json:"streak_end_date,omitempty"`
+	ConnectedChannels   []string                 `json:"connected_channels,omitempty"`
+	TopPartner          *YearReviewPartner       `json:"top_partner,omitempty"`
+	PartnerSeries       []YearReviewSeries       `json:"partner_series,omitempty"`
+	ToolSeries          []YearReviewSeries       `json:"tool_series,omitempty"`
+	ProjectSeries       []YearReviewSeries       `json:"project_series,omitempty"`
+	Revisit             *YearReviewRevisit       `json:"revisit,omitempty"`
+	Journey             []YearReviewJourneyStop  `json:"journey,omitempty"`
+	CrossMonthLinks     int                      `json:"cross_month_links,omitempty"`
+	Archetype           YearReviewArchetype      `json:"archetype"`
 	PartnerNote         string                 `json:"partner_note"`
 	Chapters            []string               `json:"chapters"`
 	Execution           YearReviewExecution    `json:"execution"`
@@ -93,4 +104,37 @@ type YearReviewEvolution struct {
 	OwnedBotsCount    int `json:"owned_bots_count"`
 	SkillEvolutions   int `json:"skill_evolutions"`
 	SkillPublications int `json:"skill_publications"`
+}
+
+// YearReviewSeries holds a 12-month collaboration curve for an AI partner, tool capability, or private project.
+type YearReviewSeries struct {
+	Key       string `json:"key,omitempty"`
+	Label     string `json:"label"`
+	Role      string `json:"role,omitempty"`
+	AvatarURL string `json:"avatar_url,omitempty"`
+	IsOwned   bool   `json:"is_owned,omitempty"`
+	Count     int    `json:"count"`
+	Months    int    `json:"months"`
+	Monthly   []int  `json:"monthly"`
+}
+
+// YearReviewRevisit records a private project or task revisited after a multi-week interval.
+type YearReviewRevisit struct {
+	Label       string `json:"label"`
+	GapDays     int    `json:"gap_days"`
+	StartDay    int    `json:"start_day"`
+	EndDay      int    `json:"end_day"`
+	StartDate   string `json:"start_date"`
+	EndDate     string `json:"end_date"`
+	BeforeTitle string `json:"before_title,omitempty"`
+	AfterTitle  string `json:"after_title,omitempty"`
+	ActiveDays  []int  `json:"active_days,omitempty"`
+}
+
+// YearReviewJourneyStop marks one dated private milestone along a cross-month collaboration arc.
+type YearReviewJourneyStop struct {
+	Date    string `json:"date"`
+	Day     int    `json:"day"`
+	Title   string `json:"title"`
+	Project string `json:"project,omitempty"`
 }
