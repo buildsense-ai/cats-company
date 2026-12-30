@@ -4,6 +4,7 @@ from pathlib import Path
 
 CONFIG_PATH = Path(__file__).with_name("nginx") / "nginx.conf"
 
+HOST_LOG_CONFIG_PATH = Path(__file__).with_name("tencent") / "nginx" / "catsco-safe-log.conf"
 UNIT_TO_MEGABYTES = {"k": 1 / 1024, "m": 1.0, "g": 1024.0}
 
 
@@ -33,6 +34,22 @@ def _assert_live_api_resolution(config: str) -> None:
                 f"proxy_pass must go through $api_upstream for live DNS resolution: {stripped}"
             )
 
+def _assert_safe_request_logging(config: str) -> None:
+    for required in (
+        "map $args $catsco_safe_args {",
+        '~*(^|&)[^&=]*token= "redacted";',
+        "log_format catsco_safe",
+        'args="$catsco_safe_args"',
+        "access_log /var/log/nginx/access.log catsco_safe;",
+        "error_log /var/log/nginx/error.log crit;",
+    ):
+        if required not in config:
+            raise AssertionError(
+                f"web container nginx must redact token query parameters from logs: missing {required!r}"
+            )
+    if re.search(r"log_format catsco_safe[^;]*\$request\b", config, re.S):
+        raise AssertionError("web container access log must not include $request with raw query args")
+
 
 def main() -> None:
     config = CONFIG_PATH.read_text(encoding="utf-8")
@@ -47,6 +64,7 @@ def main() -> None:
                 "uploads must not be rejected below the 300MB product limit"
             )
     _assert_live_api_resolution(config)
+    _assert_safe_request_logging(config)
     for route in ("location = /auth/artifact-handoff", "location = /oauth/artifact-grant"):
         if route not in config:
             raise AssertionError(
@@ -54,5 +72,21 @@ def main() -> None:
             )
 
 
+def _assert_safe_host_log_config() -> None:
+    config = HOST_LOG_CONFIG_PATH.read_text(encoding="utf-8")
+    for required in (
+        "map $args $catsco_safe_args {",
+        '~*(^|&)[^&=]*token= "redacted";',
+        'args="$catsco_safe_args"',
+    ):
+        if required not in config:
+            raise AssertionError(
+                f"host nginx log template must redact token query parameters: missing {required!r}"
+            )
+    if 'args="$args"' in config or '"$request"' in config:
+        raise AssertionError("host nginx log template must not log raw $args or $request")
+
+
 if __name__ == "__main__":
     main()
+    _assert_safe_host_log_config()
