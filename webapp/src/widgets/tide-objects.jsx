@@ -1,6 +1,9 @@
 import { TideFold } from './tide-fold';
 import { useJournal, journalKey, pictureStyle } from './tide-journal';
-import { Download } from 'lucide-react';
+import { Download, Smartphone } from 'lucide-react';
+import QRCode from './qr-code';
+import { findAndroidDownload } from '../utils/qingjian-android';
+import { TideCat } from './tide-cat';
 import { useDeviceAliases } from '../utils/device-aliases';
 import { PaperTabs, SunsetPrint } from './tide-print';
 import React, { useEffect, useId, useState } from 'react';
@@ -109,19 +112,54 @@ function DeviceObject({cloud, online}) {
   </span>;
 }
 
-export function AndroidPass() {
-  if (import.meta.env.VITE_QINGJIAN_ANDROID !== '1' || !['localhost','127.0.0.1'].includes(location.hostname)) return null;
-  return <a className="q-android" href="/downloads/CatsCo-Android-Preview-44.apk" download="CatsCo-Android-Preview-44.apk">
-    <svg viewBox="0 0 440 140" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
-      <circle cx="330" cy="46" r="25" fill="#fff6cd"/>
-      {Array.from({length:36}, (_,n) => <path key={n}
-        d={`M0 ${134+n} Q125 ${166+n} 238 ${90+n*2} T460 ${67+n*2}`} fill="none" stroke="currentColor" strokeWidth=".75" opacity=".34"/>)}
-      <path d="M257 42q7-4 10 2q3-8 11-8m-39 22q6-4 10 1q3-6 9-6" stroke="currentColor" fill="none"/>
-    </svg>
-    <div><span>CATSCO　/　MOBILE　44</span><b>Android 预览版</b>
-      <small>Android 8.0+ · 44.5 MB · 调试包</small></div>
-    <strong><Download size={21} strokeWidth={1.6}/>下载 APK</strong>
-  </a>;
+const androidFile = 'CatsCo-Qingjian-46.apk';
+const previousFile = 'CatsCo-Qingjian-45.apk';
+
+function useAndroidLink(file, bytes, attempt) {
+  const [link, setLink] = useState();
+  useEffect(() => {
+    const controller = new AbortController();
+    setLink(undefined);
+    findAndroidDownload(file, bytes, controller.signal).then(url => {
+      if (!controller.signal.aborted) setLink(url);
+    });
+    return () => controller.abort();
+  }, [file, bytes, attempt]);
+  return link;
+}
+
+function AndroidPackage() {
+  const onAndroid = /Android/i.test(navigator.userAgent);
+  const [attempt, retry] = useState(0);
+  const url = useAndroidLink(androidFile, 10239503, attempt);
+  const previousUrl = useAndroidLink(previousFile, 41840479, attempt);
+
+  return <div className="q-android">
+    <div className="q-android-copy">
+      <b><TideCat size={32}/>晴间手机版</b>
+      <small>Android 8.0 及以上 · 内测 46 · 9.8 MB</small>
+      {url ? <>
+        <span>{onAndroid ? '下载后打开安装包，按提示确认安装。' : '用安卓手机扫码下载，打开安装包即可安装。'}</span>
+        <a href={url} download={androidFile} referrerPolicy="no-referrer"><Download size={15} aria-hidden="true"/>下载安卓安装包</a>
+      </> : url === undefined ? <span role="status">正在检查下载地址…</span> : <>
+        <span role="status">安装包暂时无法下载。</span>
+        <button type="button" onClick={() => retry(n => n + 1)}>重新检查</button>
+      </>}
+      {previousUrl && <a className="q-android-previous" href={previousUrl} download={previousFile} referrerPolicy="no-referrer">下载旧版 45 · 39.9 MB</a>}
+    </div>
+    {url && !onAndroid && <QRCode value={url} size={147}/>}
+  </div>;
+}
+
+export function AndroidPass({ compact = false }) {
+  const [open, setOpen] = useState(false);
+  if (compact) return <div className="q-android-toggle">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <Smartphone size={16} aria-hidden="true"/>下载手机版<ChevronRight size={15} aria-hidden="true"/>
+    </button>
+    {open && <AndroidPackage/>}
+  </div>;
+  return <AndroidPackage/>;
 }
 
 export function TideDevices({user, sample, edit, connect, upgrade, accountPicker}) {
@@ -150,6 +188,7 @@ export function TideDevices({user, sample, edit, connect, upgrade, accountPicker
     {accountPicker && <TideQuickAccounts key={user.uid} {...accountPicker}/>}
     <header><strong>我的设备</strong>{sample && <small>本地示例</small>}
       {!sample && <button onClick={connect}><Plus size={15}/> 连接与管理</button>}</header>
+    {!sample && <AndroidPass/>}
     {error ? <button onClick={() => { fail(false); retry(attempt+1); }}>未能读取设备，重新加载</button>
       : !list ? <p>正在读取设备…</p> : !list.length ? <p>还没有连接设备。</p> : list.map(d => {
         const cloud = deviceRuntimeRole(d) === 'server';
@@ -166,7 +205,6 @@ export function TideDevices({user, sample, edit, connect, upgrade, accountPicker
           </div></TideFold>
         </section>;
       })}
-    <AndroidPass/>
     <p><ShieldCheck size={15}/> {sample ? '预览环境不连接或解绑真实设备。' : '设备共享仅在已授权的群组中生效。'}</p>
   </div>;
 }

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowLeft, Check, CheckCircle2, ChevronDown, ChevronUp, Cloud, Download, Laptop, Loader2, Monitor, RefreshCw, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import PwaDownloadLink from './pwa-download-link';
+import { AndroidPass } from './tide-lazy';
 import LoadingState from './loading-state';
 import useDialogBehavior from '../utils/use-dialog-behavior';
 import ConversationDevicePicker from './conversation-device-picker';
@@ -127,6 +128,7 @@ export default function DesktopConnectModal({
               guidedVisit={guidedVisit && connecting && deviceTourStep !== 'skipped'}
               onTourFinish={onClose}
               onConnected={task ? (device) => { setConnecting(false); onConnected?.(device); } : onConnected} />}
+          {!group && !connecting && document.documentElement.dataset.theme === 'tide' && <AndroidPass compact/>}
         </div>
       </div>
     </div>

@@ -1076,24 +1076,35 @@ html[data-theme="tide"] .tide-hardware .tide-id {
 :where(html[data-theme="tide"]) .tide-id > div strong:before {content:'CATSCO    /    MEMBER'; display:block; font:10px/2 system-ui;letter-spacing:.17em;}
 html[data-theme="tide"] .tide-hardware .tide-id :is(small,button) {color:#4b4866}
 html[data-theme="tide"] .tide-hardware .tide-id button {background:#ffffff70; border-radius:20px}
-html[data-theme="tide"] a.q-android {
-  color:#254a43; display:flex; position:relative; overflow:hidden; isolation:isolate; align-items:stretch;
-  background:linear-gradient(110deg,#eaf2e4,#b3dbce 68%,#cce5d9); text-decoration:none;
-  border-radius:18px; margin:16px 0; box-shadow:0 8px 24px -17px #20483888; text-align:left;
+html[data-theme="tide"] .q-android {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
+  gap:14px; margin:12px 0 16px; padding:16px; border-radius:18px; text-align:left;
+  background:radial-gradient(circle at 85% 24%,#fff3bd 0 16px,transparent 17px),
+    linear-gradient(155deg,#cee8ed,#f3f6e8 66%,#dae9d4); color:#213f3e;
 }
-:where(html[data-theme="tide"]) .q-android svg:first-child:not(.lucide) {height:100%;width:100%;position:absolute;inset:0;z-index:-1;transition:transform .5s;}
-:where(html[data-theme="tide"]) .q-android > div {display:grid; gap:6px;padding:22px; flex:1}
-:where(html[data-theme="tide"]) .q-android > div span {font:10px/1.4 system-ui;letter-spacing:.18em;}
-:where(html[data-theme="tide"]) .q-android > div b {font:500 21px/1.5 Georgia,serif;}
-html[data-theme="tide"] .q-android > div small {font-size:12px;color:#385d54}
-:where(html[data-theme="tide"]) .q-android strong {display:grid;place-content:center;justify-items:center;gap:7px;border-left:1px dashed #436b615c;
-  padding:12px 22px;background:#f9fcef66;font-size:13px;white-space:nowrap}
-@media(prefers-reduced-motion:no-preference){
-  :where(html[data-theme="tide"]) .q-android:hover > svg {transform:scale(1.06)}
-  :where(html[data-theme="tide"]) .q-android:hover strong svg {transform:translateY(3px)}
-  :where(html[data-theme="tide"]) .q-android strong svg {transition:transform .24s}
+html[data-theme="tide"] .q-android-copy {
+  display:grid; flex:1 1 184px; min-width:0; gap:6px; justify-items:start; font-size:13px; line-height:1.55;
 }
-@media(max-width:500px){:where(html[data-theme="tide"]) .q-android > div{padding:14px}:where(html[data-theme="tide"]) .q-android strong{padding:9px}:where(html[data-theme="tide"]) .q-android > div b{font-size:17px}}
+html[data-theme="tide"] .q-android-copy b {display:flex; align-items:center; gap:8px; font-size:18px; font-weight:600}
+html[data-theme="tide"] .q-android-copy small {margin:0; color:#46625a; font-size:12px}
+html[data-theme="tide"] .q-android-copy :is(a,button) {
+  display:inline-flex; align-items:center; gap:6px; min-height:40px; margin:6px 0 0;
+  padding:6px 14px; color:#fff; background:#315e4a; border:0; border-radius:24px; text-decoration:none;
+  font:inherit; box-sizing:border-box; cursor:pointer;
+}
+html[data-theme="tide"] .q-android-copy :is(a,button):hover {background:#244839}
+html[data-theme="tide"] .q-android-copy a.q-android-previous {
+  min-height:32px; margin:0; padding:0; background:transparent; color:#36584b; font-size:12px;
+}
+html[data-theme="tide"] .q-android-copy a.q-android-previous:hover {background:transparent; text-decoration:underline}
+html[data-theme="tide"] .q-android > [role="img"] {flex:none; margin:auto}
+html[data-theme="tide"] .q-android-toggle {margin-top:12px; min-width:0}
+html[data-theme="tide"] .q-android-toggle > button {
+  display:flex; gap:8px; align-items:center; color:var(--cc-text); min-height:40px;
+  border:0; background:transparent; font:inherit; font-size:14px; cursor:pointer;
+}
+html[data-theme="tide"] .q-android-toggle > button:hover {color:var(--cc-accent)}
+html[data-theme="tide"] .q-android-toggle > button[aria-expanded=true] svg:last-child {transform:rotate(90deg)}
 
 :where(html[data-theme="tide"]) .tide-folders .q-folder {position:relative;flex:0 1 212px;min-width:0}
 :where(html[data-theme="tide"]) .tide-folders .q-folder button:first-child {width:100%;padding-right:42px;flex-wrap:nowrap}

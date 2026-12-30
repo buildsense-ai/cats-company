@@ -77,7 +77,7 @@ describe('service worker API routing', () => {
     expect(registeredMethods).toEqual(['GET']);
   });
 
-  test('leaves authentication navigations out of service worker navigation handling', async () => {
+  test('leaves authentication and APK downloads out of service worker navigation handling', async () => {
     await import('./sw');
 
     const navigationRoute = registerRoute.mock.calls
@@ -85,6 +85,7 @@ describe('service worker API routing', () => {
       .find((route) => Array.isArray(route?.options?.denylist));
     const denylist = navigationRoute?.options?.denylist || [];
 
+    expect(denylist.some((pattern) => pattern.test('/downloads/CatsCo-Qingjian-45.apk'))).toBe(true);
     expect(denylist.some((pattern) => pattern.test('/login'))).toBe(true);
     expect(denylist.some((pattern) => pattern.test('/login?next=%2Fe%2Finvite-1'))).toBe(true);
     expect(denylist.some((pattern) => pattern.test('/register/'))).toBe(true);
