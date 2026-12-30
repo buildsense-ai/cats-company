@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, RefreshCw, X, Globe, ChevronRight } from 'lucide-react';
 import { getAuthRevision } from '../auth-session';
@@ -32,20 +32,49 @@ function Loading({error,retry}) {
   return error ? <p role="alert">{error} <button onClick={retry}>重试</button></p> : <p role="status">正在读取造物…</p>;
 }
 
-function useList(action,trigger=0) {
+function useList(action) {
   const [state,set]=useState({});
   const [revision,bump]=useState(0);
+  const reading=useRef(false);
+  const lastLoaded=useRef(0);
+  const retry=useCallback(()=>bump(n=>n+1),[]);
+  const refresh=useCallback(()=>{
+    if (!reading.current && Date.now()-lastLoaded.current>=30000) retry();
+  },[retry]);
   useEffect(()=>{
-    let active=true;
+    const controller=new AbortController();
+    const {signal}=controller;
+    const session=getAuthRevision();
+    reading.current=true;
+    const current=()=>!signal.aborted && (action!=='gallery' || session===getAuthRevision());
+    const onPreview=data=>{
+      // A background refresh must not shrink an already visible collection.
+      if(current())set(prev=>prev.data ? prev : {data});
+    };
     if (action !== 'gallery') set({});
-    request(action).then(data=>{if(active)set({data})},e=>{if(active)set({error:e.message})});
-    return ()=>{active=false};
-  },[action,revision,trigger]);
+    else set(prev=>prev.error ? {data:prev.data} : prev);
+    const result=action==='gallery' ? request(action,{}, {signal,onPreview}) : request(action);
+    result.then(data=>{
+      if(!current())return;
+      lastLoaded.current=Date.now();
+      set({data});
+    },e=>{
+      if(!current())return;
+      const keep=action==='gallery' && ![401,403].includes(e?.status);
+      set(prev=>({data:keep ? prev.data : undefined,error:e?.message || '暂时无法加载造物。'}));
+    }).finally(()=>{if(!signal.aborted)reading.current=false});
+    return ()=>controller.abort();
+  },[action,revision]);
   function updateLikes(seq,{likes,liked}){
-    set(prev=>prev.data?{data:{...prev.data,items:prev.data.items.map(row=>
+    set(prev=>prev.data?{...prev,data:{...prev.data,items:prev.data.items.map(row=>
       row.seq===seq?{...row,likes,liked}:row)}}:prev);
   }
-  return {...state,retry:()=>bump(n=>n+1),updateLikes};
+  function invalidate(){
+    // A known removal or moderation change must not survive a failed reload.
+    set({});
+    retry();
+  }
+  return {...state,retry,refresh,invalidate,updateLikes};
 }
 
 function PublicLink({url}) {
@@ -180,24 +209,41 @@ export function PublishButton(){
     {opened&&<MyWorks close={()=>show(false)}/>}</div>;
 }
 
-export function Catalogue({children,tide,onIdea}){
-  const {data,error,retry,updateLikes}=useList('gallery');
+export function Catalogue(props){
+  const [session,change]=useState(getAuthRevision);
+  useEffect(()=>{
+    const reset=()=>change(getAuthRevision());
+    window.addEventListener('cc:auth-changed',reset);
+    return ()=>window.removeEventListener('cc:auth-changed',reset);
+  },[]);
+  return <SessionCatalogue key={session} {...props}/>;
+}
+
+function SessionCatalogue({children,tide,onIdea}){
+  const {data,error,retry,refresh,invalidate,updateLikes}=useList('gallery');
   const [preparing,prepare]=useState(null);
   const [desk,show]=useState(false);
   const [item,select]=useState(null);
   const [message,fail]=useState('');
   useEffect(()=>{
-    const refresh=()=>{if(!document.hidden&&!item&&!desk)retry()};
-    document.addEventListener('visibilitychange',refresh);
-    return ()=>document.removeEventListener('visibilitychange',refresh);
-  },[desk,item]);
+    const resume=()=>{if(!document.hidden&&!item&&!desk)refresh()};
+    document.addEventListener('visibilitychange',resume);
+    return ()=>document.removeEventListener('visibilitychange',resume);
+  },[desk,item,refresh]);
   async function open(r) {
     const tab=window.open('about:blank','_blank');
     if(tab)tab.opener=null;
     try {
       const {url}=await request('open',{seq:r.seq});
       if(tab)tab.location.replace(url);else location.assign(url);
-    } catch(e){tab?.close();fail(e.message);retry()}
+    } catch(e){
+      tab?.close();
+      fail(e.message);
+      if([403,404,409].includes(e.status)){
+        select(null);
+        invalidate();
+      }else retry();
+    }
   }
   async function remix(work) {
     if(preparing)return;
@@ -211,10 +257,12 @@ export function Catalogue({children,tide,onIdea}){
     finally{prepare(null)}
   }
   const works=data?.items || [];
-  const panel=desk ? <ReviewDesk tide={tide} changed={retry} exit={()=>{show(false);retry()}}/> :
-    !data ? <div className="qp"><Loading error={error} retry={retry}/></div> : data.incomplete ? <div className="qp"><p role="status">部分造物暂时无法核对，已隐藏。<button onClick={retry}>重新检查</button></p></div> : null;
+  const panel=desk ? <ReviewDesk tide={tide} changed={invalidate} exit={()=>{show(false);retry()}}/> :
+    !data || error ? <div className="qp"><Loading error={error} retry={retry}/></div> :
+    data.partial ? <div className="qp"><p role="status">正在加载其余造物…</p></div> :
+    data.incomplete ? <div className="qp"><p role="status">部分造物暂时无法核对，已隐藏。<button onClick={retry}>重新检查</button></p></div> : null;
   return <>
-    {children({works,viewer:data?.uid,remix,preparing,ready:!!data,issue:data?.issue,admin:data?.admin,desk,panel,refresh:retry,
+    {children({works,viewer:data?.uid,remix,preparing,ready:!!data && (!data.incomplete || works.length>0),issue:data?.issue,admin:data?.admin,desk,panel,refresh,
       toggleDesk:()=>show(!desk),select:work=>{fail('');select(work)}})}
     {!item&&message&&<div className="qp qp-failure" role="alert">{message}<button onClick={()=>fail('')}>关闭</button></div>}
     {item&&<Sheet name={item.title} busy={!!preparing} close={()=>select(null)}>

@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -78,6 +78,26 @@ class PosterTest(unittest.TestCase):
         self.assertEqual(self.call('gallery',uid='')['issue']['title'],'展览')
         self.call('withdraw',dict(rev=3))
         self.assertIsNone(self.call('gallery',uid='')['issue'])
+
+    def test_preview_omits_exhibition_until_its_own_works_are_verified(self):
+        state = self.call('draft', self.issue)
+        self.call('publish', dict(state['draft'], rev=1))
+        self.db.execute("INSERT INTO submissions(seq,id,state,owner) VALUES(12,'app:other','approved','artist')")
+        release = Event()
+        self.addCleanup(release.set)
+        previews = []
+        def verify(row):
+            if row['seq'] == 11:
+                release.wait(3)
+        def preview(data):
+            previews.append(data)
+            release.set()
+        with patch.object(server, 'PREVIEW_AFTER', .04):
+            result = server.dispatch(self.db, ('', '', ''), {}, 'gallery', SimpleNamespace(verify=verify), preview)
+        self.assertIsNone(previews[0]['issue'])
+        self.assertEqual([r['seq'] for r in previews[0]['items']], [12])
+        self.assertEqual(result['issue']['order'], [11])
+        self.assertEqual([r['seq'] for r in result['items']], [12, 11])
 
     def test_likes_are_public_by_name_only_and_reversible(self):
         value=dict(seq=11,enabled=True)
@@ -257,6 +277,87 @@ def serve_local(test, handler):
     test.addCleanup(httpd.shutdown)
     thread.start()
     return 'http://127.0.0.1:'+str(httpd.server_port)
+
+
+class GalleryLoadingTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / 'db'
+        db = sqlite3.connect(self.path)
+        self.addCleanup(db.close)
+        self.db = db
+        db.row_factory = sqlite3.Row
+        db.executescript(server.SCHEMA)
+        db.executemany("INSERT INTO submissions(seq,id,state,owner) VALUES(?,?,'approved','artist')",
+                       [(1, 'app:quick'), (2, 'app:slow'), (3, 'app:private')])
+        db.commit()
+        config = patch.multiple(server, create=True, admins={'1598'}, args=SimpleNamespace(db=self.path),
+                                origin='https://account.test', registry=None, PREVIEW_AFTER=.04)
+        config.start()
+        self.addCleanup(config.stop)
+        self.release = Event()
+        self.addCleanup(self.release.set)
+
+    def verify(self, row):
+        if row['seq'] == 2:
+            self.release.wait(3)
+        if row['seq'] == 3:
+            raise Problem(403, 'private')
+
+    def test_preview_arrives_before_slow_work_and_rechecks_removal(self):
+        url = serve_local(self, server.Handler) + '/qingjian-review/api/gallery'
+        headers = {'Content-Type': 'application/json', 'Accept': server.STREAM_TYPE}
+        with patch.object(Vault, 'verify', side_effect=self.verify) as verify:
+            with urlopen(Request(url, b'{}', headers), timeout=4) as response:
+                self.assertEqual(response.headers.get_content_type(), server.STREAM_TYPE)
+                self.assertEqual(response.headers['X-Accel-Buffering'], 'no')
+                first = json.loads(response.readline())
+                self.assertTrue(first['partial'])
+                self.assertEqual([r['seq'] for r in first['items']], [1])
+                self.assertNotIn('owner', first['items'][0])
+                with self.db:
+                    self.db.execute("UPDATE submissions SET state='removed' WHERE seq=1")
+                self.release.set()
+                final = json.loads(response.readline())
+                self.assertFalse(final.get('partial'))
+                self.assertFalse(final['incomplete'])
+                self.assertEqual([r['seq'] for r in final['items']], [2])
+                self.assertEqual(verify.call_count, 3)
+            # Old clients still get exactly one ordinary JSON response.
+            del headers['Accept']
+            with urlopen(Request(url, b'{}', headers), timeout=4) as response:
+                self.assertEqual(response.headers.get_content_type(), 'application/json')
+                self.assertEqual(json.load(response), final)
+
+    def test_timeout_keeps_verified_works_and_does_not_wait_for_the_slowest(self):
+        with patch.object(server, 'LISTING_TIMEOUT', .15):
+            result = server.dispatch(self.db, ('', '', ''), {}, 'gallery', SimpleNamespace(verify=self.verify))
+        self.assertTrue(result['incomplete'])
+        self.assertEqual([r['seq'] for r in result['items']], [1])
+
+    def test_only_pinned_editorial_releases_skip_the_queue_during_their_valid_window(self):
+        slug, commit, *_ = server.programme.WORKS[0]
+        key = ('app:' + slug, commit)
+        self.db.execute("UPDATE submissions SET id=?,commit_id=?,owner='editorial' WHERE seq=1", key)
+        with patch.dict(server.verified_until, {key: time.monotonic()+30}), patch.object(Vault, 'verify') as verify:
+            def read():
+                return server.dispatch(self.db, ('', '', ''), {}, 'gallery', Vault('', None, '', ''))
+            self.assertEqual(len(read()['items']), 3)
+            self.assertEqual(verify.call_count, 2)
+            self.db.execute("UPDATE submissions SET owner='artist' WHERE seq=1")
+            self.assertEqual(len(read()['items']), 3)
+            self.assertEqual(verify.call_count, 5)
+            self.db.execute("UPDATE submissions SET state='removed' WHERE seq=1")
+            self.assertEqual(len(read()['items']), 2)
+
+    def test_incomplete_upstream_read_is_isolated(self):
+        def verify(row):
+            if row['seq'] == 2:
+                raise server.HTTPException('connection closed')
+        result = server.dispatch(self.db, ('', '', ''), {}, 'gallery', SimpleNamespace(verify=verify))
+        self.assertTrue(result['incomplete'])
+        self.assertEqual([r['seq'] for r in result['items']], [3, 1])
 
 
 class PilotHTTPTest(unittest.TestCase):

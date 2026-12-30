@@ -1,8 +1,9 @@
 """Review queue for existing public Artifact releases. No user-provided code or URLs."""
 import argparse
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import io
 import json
@@ -23,6 +24,9 @@ PUBLIC_READ = ('gallery', 'open', 'cover', 'admirers')
 # Per process, not per visitor. Only the finite, pinned opening programme
 # shares successful checks between page listings. Opening always verifies live.
 checks = ThreadPoolExecutor(max_workers=5)
+PREVIEW_AFTER = 0.6
+LISTING_TIMEOUT = 12
+STREAM_TYPE = "application/x-ndjson"
 editorial_checks = {('app:' + work[0], work[1]): Lock() for work in programme.WORKS}
 verified_until = {}
 
@@ -86,7 +90,74 @@ def reactions(db,seq,uid,cursor=None):
     return dict(likes=total,liked=bool(mine),names=[r[1] for r in records[:24]],
                 next=records[23][0] if len(records)>24 else None)
 
-def dispatch(db,who,body,op,catalogue=None):
+def gallery(db, uid, admin, source, preview):
+    catalog = [dict(r) for r in db.execute("SELECT "+PRIVATE+
+               " FROM submissions WHERE state='approved' ORDER BY decided DESC,seq DESC")]
+    verified = set()
+    unavailable = False
+
+    def snapshot():
+        # Recheck approval for each delivery: a reviewer may have removed a
+        # work while public URLs were being checked. Never send pending rows.
+        approved = {r[0] for r in db.execute("SELECT seq FROM submissions WHERE state='approved'")}
+        stats = {seq: (total, bool(mine)) for seq, total, mine in db.execute(
+            "SELECT seq,COUNT(*),MAX(uid=?) FROM work_likes GROUP BY seq", (uid,))}
+        items = []
+        for r in catalog:
+            if r['seq'] in verified and r['seq'] in approved:
+                item = {k: r[k] for k in PUBLIC.split(',')}
+                item['slug'] = curation.slug(r)
+                item['likes'], item['liked'] = stats.get(r['seq'], (0, False))
+                items.append(item)
+        covers.attach(db, items)
+        issue = curation.board(db)['live']
+        if issue and not set(issue['order']).issubset(r['seq'] for r in items):
+            issue = None
+        return dict(items=items, issue=curation.render_images(db, issue, public=True),
+                    admin=admin, uid=uid, incomplete=unavailable)
+
+    # Prioritize the current exhibition without changing catalogue display order.
+    featured = set((curation.board(db)['live'] or {}).get('order', []))
+    deadline = monotonic() + LISTING_TIMEOUT
+    jobs = {}
+    for r in sorted(catalog, key=lambda row: row['seq'] not in featured):
+        # Warm editorial checks need not queue behind unrelated slow requests.
+        key = (r['id'], r['commit_id'])
+        if r['owner'] == 'editorial' and verified_until.get(key, 0) > monotonic():
+            verified.add(r['seq'])
+        else:
+            jobs[checks.submit(verify_listing, source, r)] = r['seq']
+    pending = set(jobs)
+    try:
+        # At most one preview. Fast requests still return a single JSON document.
+        grace = min(PREVIEW_AFTER, LISTING_TIMEOUT) if preview else LISTING_TIMEOUT
+        done, pending = wait(pending, timeout=grace)
+        while True:
+            for job in done:
+                try:
+                    job.result()
+                    verified.add(jobs[job])
+                except Problem as e:
+                    if e.args[0] not in (403, 404, 409):
+                        unavailable = True
+                except (OSError, HTTPException, ValueError, TypeError, KeyError):
+                    unavailable = True
+            if not pending or monotonic() >= deadline:
+                unavailable |= bool(pending)
+                return snapshot()
+            if preview and verified:
+                first = snapshot()
+                if first['items']:
+                    preview(first)
+                    preview = None
+            done, pending = wait(pending, timeout=max(0, deadline - monotonic()),
+                                 return_when=FIRST_COMPLETED if preview else ALL_COMPLETED)
+    finally:
+        for job in pending:
+            job.cancel()
+
+
+def dispatch(db,who,body,op,catalogue=None,preview=None):
     source = catalogue if catalogue is not None else registry
     uid,author,token=who
     admin=uid in admins
@@ -133,26 +204,7 @@ def dispatch(db,who,body,op,catalogue=None):
         check(record,'找不到该封面',404)
         return dict(cover=covers.encode(record[0]))
     if op=='gallery':
-        catalog=rows("SELECT "+PRIVATE+" FROM submissions WHERE state='approved' ORDER BY decided DESC,seq DESC")
-        unavailable=[]
-        def visible(r):
-            try:
-                verify_listing(source,r)
-                return dict({k:r[k] for k in PUBLIC.split(',')},slug=curation.slug(r))
-            except Problem as e:
-                if e.args[0] not in (403,404,409): unavailable.append(r['seq'])
-                return None
-        items=list(filter(None,checks.map(visible,catalog)))
-        approved={r['seq'] for r in rows("SELECT seq FROM submissions WHERE state='approved'")}
-        items=[r for r in items if r['seq'] in approved]
-        stats={seq:(total,bool(mine)) for seq,total,mine in db.execute(
-            "SELECT seq,COUNT(*),MAX(uid=?) FROM work_likes GROUP BY seq",(uid,))}
-        for item in items:
-            item['likes'],item['liked']=stats.get(item['seq'],(0,False))
-        covers.attach(db,items)
-        issue=curation.board(db)['live']
-        if issue and not set(issue['order']).issubset(r['seq'] for r in items): issue=None
-        return dict(items=items,issue=curation.render_images(db,issue,public=True),admin=admin,uid=uid,incomplete=bool(unavailable))
+        return gallery(db,uid,admin,source,preview)
     if op in ('draft','publish','withdraw'):
         check(admin,'仅限审核员',403)
         return curation.editor_view(db,curation.edit(db,uid,op,body,source.verify,field))
@@ -267,11 +319,26 @@ class Handler(BaseHTTPRequestHandler):
         # Never log a client-controlled path, payload, or credentials.
         return
 
+    streaming = False
+
+    def preview(self, data):
+        self.streaming = True
+        self.reply(dict(data, partial=True), mime=STREAM_TYPE)
+
     def reply(self,data,status=200,mime='application/json'):
         if not isinstance(data,bytes): data=json.dumps(data,ensure_ascii=False).encode()
+        if self.streaming and mime != STREAM_TYPE:
+            self.wfile.write(data + b'\n')
+            return
         self.send_response(status)
+        # HTTP/1.0 streams end on close. Forward the preview without proxy buffering.
+        if self.streaming:
+            self.send_header('X-Accel-Buffering', 'no')
+            data += b'\n'
+        else:
+            self.send_header('Content-Length',str(len(data)))
         for key,value in [('Content-Type',mime+'; charset=utf-8'),('Cache-Control','no-store'),
-                          ('Content-Length',str(len(data))),('X-Content-Type-Options','nosniff'),
+                          ('X-Content-Type-Options','nosniff'),
                           ('Referrer-Policy','no-referrer'),('X-Frame-Options','SAMEORIGIN')]:
             self.send_header(key,value)
         self.end_headers()
@@ -302,8 +369,11 @@ class Handler(BaseHTTPRequestHandler):
             with closing(sqlite3.connect(args.db,timeout=10)) as db,db:
                 db.row_factory=sqlite3.Row
                 vault=Vault(origin,registry,who[0],who[2])
-                data=dispatch(db,who,body,op,vault)
+                preview = self.preview if op == 'gallery' and self.headers.get('Accept') == STREAM_TYPE else None
+                data=dispatch(db,who,body,op,vault,preview)
             self.reply(data)
+        except (BrokenPipeError, ConnectionResetError):
+            return
         except Problem as e:
             self.reply(dict(error=e.args[1]),e.args[0])
         except (ValueError,RecursionError,TypeError,KeyError):
