@@ -381,6 +381,7 @@ html[data-theme="tide"] .tide-model .v3-current-model-name { min-width:2.1em; wh
 .q-model-panel .v3-model-menu-item { min-width:0; border-radius:10px; }
 .q-model-panel .v3-model-reasoning-menu {
   grid-column:1/-1; box-sizing:border-box; position:static; min-width:0; width:100%;
+  max-height:none; overflow:visible;
   background:var(--cc-accent-soft); border:none; box-shadow:none; margin:3px 0 8px;
 }
 .q-model-panel .v3-model-reasoning-title { padding:3px 9px; }
