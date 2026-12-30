@@ -1413,11 +1413,19 @@ export default function AgentStoreModal({
         setBots((current) => mergeCloudWorkerFacts(current, cloudRes?.workers || []));
         const running = (cloudRes?.workers || []).find((worker) => worker?.operation_status === 'running');
         if (running?.tenant_name) {
-          setCloudActioning({
-            name: running.tenant_name,
-            action: running.operation_action || 'update',
-            source: 'remote',
-            startedAt: Date.now(),
+          // A background roster refresh can race the local update/rollback
+          // handler while the provider operation is running. Never downgrade
+          // a local action to remote: otherwise a later refresh clears the
+          // remote lock and drops the loading state before waitForCloudWorkerVersion
+          // confirms the target app version.
+          setCloudActioning((current) => {
+            if (current?.source === 'local') return current;
+            return {
+              name: running.tenant_name,
+              action: running.operation_action || 'update',
+              source: 'remote',
+              startedAt: Date.now(),
+            };
           });
         } else {
           // Preserve the local action while its initial POST or operation
