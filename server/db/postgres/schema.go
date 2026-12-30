@@ -3,17 +3,32 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/openchat/openchat/server/db/artifactreview"
+)
+
+const (
+	// schemaMigrationTimeout bounds one full idempotent schema pass. Individual
+	// DDL statements keep the short 1s lock_timeout below so a blocked ALTER
+	// never queues every later query on the table behind it; instead they are
+	// retried until the transient blocker goes away or the per-statement budget
+	// runs out.
+	schemaMigrationTimeout         = 180 * time.Second
+	defaultSchemaLockRetryBudget   = 45 * time.Second
+	defaultSchemaLockRetryInterval = 1500 * time.Millisecond
 )
 
 // CreateSchema creates all required database tables and idempotent indexes.
 func (a *Adapter) CreateSchema() error {
 	// A separate pool keeps migration settings out of request connections.
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), schemaMigrationTimeout)
 	defer cancel()
 	db, err := sql.Open("pgx", a.dsn)
 	if err != nil {
@@ -322,6 +337,11 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		createSchemaMigrationsTable,
 		createSchemaMigrationsBaseline,
 	}
+	groupsColumnMigrations := map[string]string{
+		migrateGroupsAddKind:            "group_kind",
+		migrateGroupsAddCreatedAtColumn: "created_at",
+		migrateGroupsAddAnnouncement:    "announcement",
+	}
 	for _, statement := range statements {
 		if statement == migrateUsersAddBotDisclose {
 			// IF NOT EXISTS on ALTER still requests ACCESS EXCLUSIVE.
@@ -350,14 +370,25 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 				continue
 			}
 		}
-		if _, err := conn.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("postgres schema statement %.80q failed: %w", strings.TrimSpace(statement), err)
+		if column, ok := groupsColumnMigrations[statement]; ok {
+			// "groups" is a hot table: skip ADD COLUMN IF NOT EXISTS once the
+			// column exists instead of taking ACCESS EXCLUSIVE on every boot.
+			exists, err := schemaColumnExists(ctx, conn, "groups", column)
+			if err != nil {
+				return fmt.Errorf("inspect groups.%s: %w", column, err)
+			}
+			if exists {
+				continue
+			}
+		}
+		if err := a.execSchemaStatement(ctx, conn, statement); err != nil {
+			return err
 		}
 	}
 	if err := ensureChannelAgentBindingUniqueIncludesAgent(ctx, conn); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, migrateSessionForks); err != nil {
+	if err := a.execSchemaStatement(ctx, conn, migrateSessionForks); err != nil {
 		return fmt.Errorf("session fork schema: %w", err)
 	}
 	// Concurrent index builds can wait for old snapshots, even when those
@@ -375,6 +406,119 @@ func (a *Adapter) createSchema(ctx context.Context, conn *sql.Conn) error {
 		return fmt.Errorf("message search index: %w", err)
 	}
 	return nil
+}
+
+func schemaColumnExists(ctx context.Context, conn *sql.Conn, table, column string) (bool, error) {
+	var exists bool
+	err := conn.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_catalog.pg_attribute
+		WHERE attrelid = to_regclass($1)::oid AND attname = $2
+		  AND attnum > 0 AND NOT attisdropped)`, table, column).Scan(&exists)
+	return exists, err
+}
+
+func (a *Adapter) execSchemaStatement(ctx context.Context, conn *sql.Conn, statement string) error {
+	budget := a.schemaLockRetryBudget
+	if budget <= 0 {
+		budget = defaultSchemaLockRetryBudget
+	}
+	interval := a.schemaLockRetryInterval
+	if interval <= 0 {
+		interval = defaultSchemaLockRetryInterval
+	}
+	attempts, err := retrySchemaLockTimeout(ctx, func(ctx context.Context) error {
+		_, err := conn.ExecContext(ctx, statement)
+		return err
+	}, budget, interval)
+	if err == nil {
+		return nil
+	}
+	if !isSchemaLockTimeout(err) {
+		return fmt.Errorf("postgres schema statement %.80q failed: %w", strings.TrimSpace(statement), err)
+	}
+	return fmt.Errorf("postgres schema statement %.80q failed (attempts=%d): %w (lock blockers: %s)",
+		strings.TrimSpace(statement), attempts, err, describeSchemaLockBlockers(conn))
+}
+
+func isSchemaLockTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
+}
+
+func retrySchemaLockTimeout(ctx context.Context, exec func(context.Context) error, budget, interval time.Duration) (int, error) {
+	if interval <= 0 {
+		interval = defaultSchemaLockRetryInterval
+	}
+	started := time.Now()
+	attempts := 0
+	for {
+		attempts++
+		err := exec(ctx)
+		if err == nil {
+			return attempts, nil
+		}
+		if !isSchemaLockTimeout(err) {
+			return attempts, err
+		}
+		if time.Since(started) >= budget {
+			return attempts, err
+		}
+		if attempts == 1 || attempts%5 == 0 {
+			log.Printf("postgres schema lock timeout (attempt %d, waited %s); retrying in %s",
+				attempts, time.Since(started).Round(time.Millisecond), interval)
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return attempts, fmt.Errorf("%w (context: %w)", err, ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+func describeSchemaLockBlockers(conn *sql.Conn) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := conn.QueryContext(ctx, `SELECT pid, COALESCE(usename, ''), COALESCE(application_name, ''),
+		COALESCE(state, ''), COALESCE(wait_event_type, ''), COALESCE(wait_event, ''),
+		COALESCE(GREATEST(0, EXTRACT(EPOCH FROM (now() - xact_start))::bigint), 0),
+		COALESCE(GREATEST(0, EXTRACT(EPOCH FROM (now() - query_start))::bigint), 0),
+		COALESCE(left(query, 120), '')
+		FROM pg_stat_activity
+		WHERE datname = current_database() AND pid <> pg_backend_pid()
+		  AND (state LIKE 'idle in transaction%'
+		       OR (state = 'active' AND wait_event_type = 'Lock')
+		       OR (xact_start IS NOT NULL AND now() - xact_start > interval '3 seconds')
+		       OR (query_start IS NOT NULL AND now() - query_start > interval '3 seconds'))
+		ORDER BY xact_start NULLS LAST
+		LIMIT 5`)
+	if err != nil {
+		return fmt.Sprintf("diagnostics unavailable: %v", err)
+	}
+	defer rows.Close()
+	var entries []string
+	for rows.Next() {
+		var pid int
+		var user, app, state, waitType, waitEvent, query string
+		var xactAge, queryAge int64
+		if err := rows.Scan(&pid, &user, &app, &state, &waitType, &waitEvent, &xactAge, &queryAge, &query); err != nil {
+			return fmt.Sprintf("diagnostics scan failed: %v", err)
+		}
+		query = strings.Join(strings.Fields(query), " ")
+		if len(query) > 120 {
+			query = query[:120] + "..."
+		}
+		entries = append(entries, fmt.Sprintf("pid=%d user=%s app=%s state=%s wait=%s/%s xact_age=%ds query_age=%ds query=%q",
+			pid, user, app, state, waitType, waitEvent, xactAge, queryAge, query))
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Sprintf("diagnostics read failed: %v", err)
+	}
+	if len(entries) == 0 {
+		return "none (no idle-in-transaction or >3s sessions in current database)"
+	}
+	return strings.Join(entries, " | ")
 }
 
 func ensureChannelAgentBindingUniqueIncludesAgent(ctx context.Context, conn *sql.Conn) error {
