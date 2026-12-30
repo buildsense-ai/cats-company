@@ -143,6 +143,9 @@ export function describeModelConfigRequestError(error, action = '切换') {
   if (status === 409 && error?.data?.code === 'conversation_model_runtime_unsupported') {
     return '当前 XiaoBa 版本不支持按会话切换模型，请升级客户端后重试。';
   }
+  if (status === 400 && error?.data?.code === 'conversation_model_unsupported') {
+    return '会话级切换暂只支持 OpenAI Responses 模型；MiniMax、GLM 等请在下方设为员工默认。';
+  }
   if (status === 400) {
     if (/api key|required|custom model|自定义/i.test(detail)) return '请完整填写自定义模型地址、模型名称和 API Key。';
     return '该模型或推理强度暂不受支持，请刷新列表后重试。';
@@ -810,7 +813,7 @@ export default function BotModelSelector({ currentModelName, agentModelState, ac
           </div>}
           {isConversationMode && !customEditorOpen && (
             <div className="v3-model-scope-note" role="note">
-              仅作用于当前会话；其他会话继续使用各自的模型设置。
+              仅作用于当前会话；其他会话继续使用各自的模型设置。会话级暂支持 OpenAI Responses 模型，MiniMax、GLM 等请在下方设为员工默认。
             </div>
           )}
           {conversationFallbackHint && !loading && !customEditorOpen && (

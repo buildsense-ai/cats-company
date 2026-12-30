@@ -1,7 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import BotModelSelector from './bot-model-selector';
+import BotModelSelector, { describeModelConfigRequestError } from './bot-model-selector';
 import { api } from '../api';
 
 vi.mock('../api', () => ({ api: {
@@ -271,4 +271,79 @@ test('choosing a legacy model while a conversation override is active returns th
     reasoning_effort: 'high',
   });
   expect(api.updateConversationModelConfig).toHaveBeenCalledWith(43, 'p2p_7_43', { kind: 'inherit' });
+});
+
+const legacyConversationConfig = {
+  ...conversationConfig,
+  configured: true,
+  bot_desired: { kind: 'catalog', model_id: 'minimax-m3', reasoning_effort: 'high', revision: 4 },
+  models: [
+    {
+      id: 'deepseek-flash', label: 'DeepSeek Flash', billing_mode: 'legacy', available: true,
+      quota: { quota_configured: true, remaining_percent: 75, status: 'normal' },
+      reasoning_efforts: ['medium', 'high'], default_reasoning_effort: 'high',
+    },
+    {
+      id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', billing_mode: 'legacy', available: true,
+      quota: { quota_configured: true, remaining_percent: 75, status: 'normal' },
+      reasoning_efforts: ['medium', 'high'], default_reasoning_effort: 'medium',
+    },
+  ],
+  bot_models: [
+    {
+      id: 'minimax-m3', label: 'MiniMax M3', billing_mode: 'legacy', available: true,
+      quota: { quota_configured: true, remaining_percent: 75, status: 'normal' },
+      reasoning_efforts: ['medium', 'high'], default_reasoning_effort: 'high',
+    },
+    {
+      id: 'deepseek-flash', label: 'DeepSeek Flash', billing_mode: 'legacy', available: true,
+      quota: { quota_configured: true, remaining_percent: 75, status: 'normal' },
+      reasoning_efforts: ['medium', 'high'], default_reasoning_effort: 'high',
+    },
+    {
+      id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', billing_mode: 'legacy', available: true,
+      quota: { quota_configured: true, remaining_percent: 75, status: 'normal' },
+      reasoning_efforts: ['medium', 'high'], default_reasoning_effort: 'medium',
+    },
+  ],
+};
+
+test('legacy and mixed accounts switch Responses models per conversation without changing the bot default', async () => {
+  const overridden = {
+    ...legacyConversationConfig,
+    source: 'conversation',
+    conversation_override: true,
+    conversation_revision: 1,
+    desired: { kind: 'catalog', model_id: 'gpt-6.1-sol', reasoning_effort: 'medium', revision: 1 },
+    applied: { kind: 'catalog', model_id: 'gpt-6.1-sol', reasoning_effort: 'medium', revision: 1 },
+  };
+  api.getConversationModelConfig.mockResolvedValue(legacyConversationConfig);
+  api.updateConversationModelConfig.mockResolvedValue(overridden);
+  await renderConversation();
+  await click(trigger);
+  const menuText = document.querySelector(menu).textContent;
+  expect(menuText).toContain('仅作用于当前会话');
+  expect(menuText).toContain('OpenAI Responses');
+  expect(menuText).toContain('MiniMax M3');
+  expect(menuText).toContain('GPT-6.1 Sol');
+
+  const topGPT = [...document.querySelectorAll('.q-model-panel .v3-model-menu-item')]
+    .filter((item) => item.textContent.includes('GPT-6.1 Sol'))[0];
+  expect(topGPT).toBeTruthy();
+  await act(async () => topGPT.click());
+  expect(api.updateConversationModelConfig).toHaveBeenCalledWith(43, 'p2p_7_43', {
+    kind: 'catalog',
+    model_id: 'gpt-6.1-sol',
+    reasoning_effort: 'medium',
+  });
+  expect(api.updateBotModelConfig).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('GPT-6.1 Sol');
+  expect(host.textContent).toContain('本会话');
+});
+
+test('explains that non-Responses models stay at the employee default level', () => {
+  expect(describeModelConfigRequestError({
+    status: 400,
+    data: { code: 'conversation_model_unsupported' },
+  })).toContain('OpenAI Responses');
 });

@@ -833,6 +833,41 @@ func (h *BotModelConfigHandler) creditModelCatalogItems(ctx context.Context) []b
 	return items
 }
 
+// conversationModelCatalogItems narrows the full bot catalog to models that
+// can be selected per conversation. XiaoBa 1.8.5 applies conversation
+// overrides only for OpenAI Responses models, so legacy Anthropic entries stay
+// in the bot-level catalog instead of becoming silent no-ops.
+func conversationModelCatalogItems(catalog []botModelCatalogItem) []botModelCatalogItem {
+	items := make([]botModelCatalogItem, 0, len(catalog))
+	for _, item := range catalog {
+		runtime := item.Runtime
+		if runtime == nil {
+			runtime = catalogRuntimeDescriptor(item)
+		}
+		if runtime == nil ||
+			!strings.EqualFold(strings.TrimSpace(runtime.Provider), "openai") ||
+			!strings.EqualFold(strings.TrimSpace(runtime.OpenAIAPIMode), "responses") {
+			continue
+		}
+		item.Runtime = runtime
+		items = append(items, item)
+	}
+	return items
+}
+
+// botModelCurrentCatalogModelID resolves the configured bot-level catalog
+// selection used to keep the current model visible when entitlement changes.
+func botModelCurrentCatalogModelID(config *types.BotModelConfig) string {
+	if !botModelConfigIsConfigured(config) {
+		return ""
+	}
+	normalized := botModelConfigWithDefaults(config)
+	if normalized.Kind != botModelKindCatalog {
+		return ""
+	}
+	return normalized.ModelID
+}
+
 // catalogContextWindowTokens returns the standard context window for a catalog
 // model id. It is the authoritative cloud-side value so devices never need to
 // guess it from a local profile; catalog ids that are not in the catalog (e.g.

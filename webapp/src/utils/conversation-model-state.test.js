@@ -84,7 +84,7 @@ describe('conversation model switching capability', () => {
     runtime_conversation_model_min_version: '1.8.5',
   };
 
-  test('requires both the credit plan and a XiaoBa 1.8.5+ runtime', () => {
+  test('requires both session switching support and a XiaoBa 1.8.5+ runtime', () => {
     expect(conversationModelSwitchingAvailable(supported)).toBe(true);
     expect(conversationModelSwitchingAvailable({
       ...supported,

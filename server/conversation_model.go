@@ -35,10 +35,10 @@ type conversationRuntimeVersionReader interface {
 	GetBotDefinition(botUID int64) (*types.BotDefinitionRecord, error)
 }
 
-// ConversationModelHandler manages per-(bot, topic) model overrides. Only
-// Responses models approved in the credit catalog can be selected; older plans,
-// non-Responses models and runtimes predating per-conversation support stay on
-// the legacy bot-level path.
+// ConversationModelHandler manages per-(bot, topic) model overrides. Any
+// account whose bot catalog contains OpenAI Responses models can select them
+// per conversation. Non-Responses models and runtimes predating per-
+// conversation support stay on the legacy bot-level path.
 type ConversationModelHandler struct {
 	owners   botModelOwnershipStore
 	models   store.BotModelConfigStore
@@ -217,25 +217,10 @@ func (h *ConversationModelHandler) handleOwnerPatch(
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported model kind"})
 		return
 	}
-	credit, err := h.config.creditPermission(r.Context(), ownerUID)
-	if err != nil {
+	if _, err := h.config.creditPermission(r.Context(), ownerUID); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "model permission is unavailable",
 			"code":  "model_entitlement_unavailable",
-		})
-		return
-	}
-	if !credit.known || !credit.enabled {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "conversation model switching requires a credit plan",
-			"code":  "model_not_in_plan",
-		})
-		return
-	}
-	if !credit.spendable() {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "current account has no available model quota",
-			"code":  "model_not_in_plan",
 		})
 		return
 	}
@@ -249,9 +234,24 @@ func (h *ConversationModelHandler) handleOwnerPatch(
 		})
 		return
 	}
-	creditItems := h.config.creditModelCatalogItems(r.Context())
-	item, reasoning, ok := normalizeModelSelectionFromItems(creditItems, modelID, req.ReasoningEffort)
-	if !ok {
+	storedConfig, err := h.models.GetBotModelConfig(botUID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load bot model configuration"})
+		return
+	}
+	catalog, _ := h.config.catalogWithUsageForCurrent(
+		r.Context(), ownerUID, botUID, false, botModelCurrentCatalogModelID(storedConfig),
+	)
+	conversationItems := conversationModelCatalogItems(catalog)
+	item, found := findCatalogItemIn(conversationItems, modelID)
+	if !found {
+		if _, inCatalog := findCatalogItemIn(catalog, modelID); inCatalog {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "model does not support per-conversation switching; only OpenAI Responses models can be selected per conversation",
+				"code":  "conversation_model_unsupported",
+			})
+			return
+		}
 		if _, _, staticOK := normalizeBotModelSelection(modelID, req.ReasoningEffort); staticOK {
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error": "model is not included in the current plan",
@@ -259,6 +259,18 @@ func (h *ConversationModelHandler) handleOwnerPatch(
 			})
 			return
 		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported model or reasoning effort"})
+		return
+	}
+	if !item.Available {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "model is not included in the current plan",
+			"code":  "model_not_in_plan",
+		})
+		return
+	}
+	reasoning, ok := normalizeCatalogItemSelection(item, req.ReasoningEffort)
+	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported model or reasoning effort"})
 		return
 	}
@@ -326,6 +338,7 @@ func (h *ConversationModelHandler) buildResponse(
 	}
 	managementEnabled := h.config.managementEnabled(ownerUID)
 	var response map[string]interface{}
+	var conversationItems []botModelCatalogItem
 	if forRuntime {
 		if !managementEnabled {
 			response = botModelConfigResponse(botUID, nil)
@@ -335,6 +348,12 @@ func (h *ConversationModelHandler) buildResponse(
 			if err != nil {
 				return nil, nil, err
 			}
+			// Runtime reads need the same catalog authority as owner reads so a
+			// revoked model or expired plan never runs through a stored override.
+			catalog, _ := h.config.catalogWithUsageForCurrent(
+				ctx, ownerUID, botUID, false, botModelCurrentCatalogModelID(config),
+			)
+			conversationItems = conversationModelCatalogItems(catalog)
 		}
 	} else {
 		response = h.config.ownerConfigResponse(ctx, ownerUID, botUID, config, true)
@@ -342,10 +361,13 @@ func (h *ConversationModelHandler) buildResponse(
 		// conversation branch replaces models/desired with its override.
 		response["bot_models"] = response["models"]
 		response["bot_desired"] = response["desired"]
+		if fullCatalog, ok := response["models"].([]botModelCatalogItem); ok {
+			conversationItems = conversationModelCatalogItems(fullCatalog)
+		}
 	}
 
 	credit, creditErr := h.config.creditPermission(ctx, ownerUID)
-	switchingEnabled := creditErr == nil && credit.known && credit.enabled && managementEnabled
+	switchingEnabled := managementEnabled && creditErr == nil && len(conversationItems) > 0
 	runtimeVersion := h.runtimeVersionForBot(botUID)
 	runtimeSupported := conversationModelRuntimeSupported(runtimeVersion)
 	response["topic_id"] = topicID
@@ -361,75 +383,66 @@ func (h *ConversationModelHandler) buildResponse(
 	}
 	if !forRuntime {
 		response["management_enabled"] = managementEnabled
+		if switchingEnabled {
+			response["models"] = conversationItems
+		}
 	}
 
-	var creditItems []botModelCatalogItem
-	if switchingEnabled {
-		creditItems = h.config.creditModelCatalogItems(ctx)
-		if !forRuntime {
-			models := make([]botModelCatalogItem, 0, len(creditItems))
-			spendable := credit.spendable()
-			for _, item := range creditItems {
-				if !spendable {
-					item.Available = false
-					item.UnavailableReason = botModelCreditNoPermissionReason
-				}
-				models = append(models, item)
-			}
-			response["models"] = models
+	if switchingEnabled && h.bindings != nil {
+		binding, err := h.bindings.GetConversationModelBinding(botUID, topicID)
+		if err != nil {
+			return nil, nil, err
 		}
-		if h.bindings != nil {
-			binding, err := h.bindings.GetConversationModelBinding(botUID, topicID)
-			if err != nil {
-				return nil, nil, err
-			}
-			if binding != nil && strings.TrimSpace(binding.ModelID) != "" {
-				if !runtimeSupported {
-					// Keep the saved binding for a future runtime upgrade, but
-					// report the bot-level selection as the effective model.
-					response["conversation_binding_runtime_pending"] = true
+		if binding != nil && strings.TrimSpace(binding.ModelID) != "" {
+			if !runtimeSupported {
+				// Keep the saved binding for a future runtime upgrade, but
+				// report the bot-level selection as the effective model.
+				response["conversation_binding_runtime_pending"] = true
+			} else {
+				item, ok := findCatalogItemIn(conversationItems, binding.ModelID)
+				if !ok || !item.Available {
+					// The model was retired, its plan entitlement ended, or its
+					// credit pricing was revoked. Fall back to the bot-level
+					// selection instead of running an unapproved model.
+					response["conversation_binding_unavailable"] = true
 				} else {
-					item, ok := findCatalogItemIn(creditItems, binding.ModelID)
-					if !ok {
-						// The model was retired or its credit pricing was revoked.
-						// Fall back to the bot-level selection instead of running an
-						// unapproved model.
-						response["conversation_binding_unavailable"] = true
-					} else {
-						desired := map[string]interface{}{
-							"kind":             botModelKindCatalog,
-							"model_id":         item.ID,
-							"reasoning_effort": binding.ReasoningEffort,
-							"revision":         binding.Revision,
-							"updated_at":       binding.UpdatedAt,
-						}
-						if item.ContextWindowTokens > 0 {
-							desired["context_window_tokens"] = item.ContextWindowTokens
-						}
-						if runtime := catalogRuntimeDescriptor(item); runtime != nil {
-							desired["runtime"] = runtime
-						}
-						response["desired"] = desired
-						response["applied"] = map[string]interface{}{
-							"kind":             botModelKindCatalog,
-							"model_id":         item.ID,
-							"reasoning_effort": binding.ReasoningEffort,
-							"revision":         binding.Revision,
-							"applied_at":       binding.UpdatedAt,
-						}
-						response["status"] = "applied"
-						response["source"] = conversationModelSourceConversation
-						response["conversation_override"] = true
-						response["conversation_revision"] = binding.Revision
-						response["conversation_binding"] = map[string]interface{}{
-							"kind":             binding.Kind,
-							"model_id":         binding.ModelID,
-							"reasoning_effort": binding.ReasoningEffort,
-							"revision":         binding.Revision,
-							"updated_at":       binding.UpdatedAt,
-						}
-						delete(response, "conversation_binding_unavailable")
+					desired := map[string]interface{}{
+						"kind":             botModelKindCatalog,
+						"model_id":         item.ID,
+						"reasoning_effort": binding.ReasoningEffort,
+						"revision":         binding.Revision,
+						"updated_at":       binding.UpdatedAt,
 					}
+					if item.ContextWindowTokens > 0 {
+						desired["context_window_tokens"] = item.ContextWindowTokens
+					}
+					runtime := item.Runtime
+					if runtime == nil {
+						runtime = catalogRuntimeDescriptor(item)
+					}
+					if runtime != nil {
+						desired["runtime"] = runtime
+					}
+					response["desired"] = desired
+					response["applied"] = map[string]interface{}{
+						"kind":             botModelKindCatalog,
+						"model_id":         item.ID,
+						"reasoning_effort": binding.ReasoningEffort,
+						"revision":         binding.Revision,
+						"applied_at":       binding.UpdatedAt,
+					}
+					response["status"] = "applied"
+					response["source"] = conversationModelSourceConversation
+					response["conversation_override"] = true
+					response["conversation_revision"] = binding.Revision
+					response["conversation_binding"] = map[string]interface{}{
+						"kind":             binding.Kind,
+						"model_id":         binding.ModelID,
+						"reasoning_effort": binding.ReasoningEffort,
+						"revision":         binding.Revision,
+						"updated_at":       binding.UpdatedAt,
+					}
+					delete(response, "conversation_binding_unavailable")
 				}
 			}
 		}
