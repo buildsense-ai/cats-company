@@ -36,6 +36,8 @@ test('a local edit cannot change surrounding text, other work ids or layout',()=
   expect(next).toEqual({...show,notes:{11:'新短评'},exhibit:{...show.exhibit,features:{13:true,11:true}}});
   expect(answer({patch},{scope:{layer:'title'}}).next).toEqual({...show,title:'保留'});
   expect(()=>answer({patch},{scope:{layer:'photo'}})).toThrow();
+  expect(answer({patch:{story:'到这里坐坐',title:'不动'}},{scope:{layer:'story'}}).next)
+    .toEqual({...show,exhibit:{...show.exhibit,story:'到这里坐坐'}});
 });
 
 test('rejects unknown exhibit settings, overflowing chapters and unselected ids',()=>{

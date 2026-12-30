@@ -131,7 +131,7 @@ export default function ReviewDesk({changed,exit,tide:parentScene}){
       </header>
       {error&&<div className="ed-warning" role="alert">{error} <button onClick={()=>run('queue')}>刷新列表</button><button onClick={()=>fail('')}>关闭</button></div>}
       {!snapshot?<div className="ib-empty">{!error&&'正在加载投稿…'}</div>:page===nav[0]?
-        <Curator {...{entries,board,busy,run,details,buffer,update}}/>:page===nav[1]?<div className="ib-inbox">
+        <Curator key={uid} owner={uid} {...{entries,board,busy,run,details,buffer,update}}/>:page===nav[1]?<div className="ib-inbox">
         <Queue {...{entries,item,rows,filters,filter,select,drafts}} reset={()=>run('queue')}/>
         {item?<Inspector key={item.seq} {...{entries,rows,select,edit,decide,toggle,uid,busy}} item={{...item,exhibited:board.live?.order.includes(item.seq)}}
           draft={drafts[item.seq]||{}} back={()=>show(false)}/>:
