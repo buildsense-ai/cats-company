@@ -1561,4 +1561,73 @@ describe('YearReviewModal', () => {
       window.AudioContext = originalAudioContext;
     }
   });
+
+  it('wires Nowledge-style flowing strokes, interactive Sankey ribbon selection, and Atlas reading traces', async () => {
+    const richWithJourney = {
+      ...fullFixture,
+      revisit: {
+        label: '年度架构演进',
+        gap_days: 99,
+        start_day: 40,
+        end_day: 139,
+        start_date: '2026-02-10',
+        end_date: '2026-05-20',
+        before_title: '起草架构基线与多端接口契约',
+        after_title: '压测网关连接池与同步回归',
+        active_days: [40, 68, 74, 139, 196, 251, 288, 316],
+      },
+      journey: [
+        { date: '02/10', day: 40, title: '起草架构基线与接口契约', project: '年度架构演进' },
+        { date: '05/20', day: 139, title: '压测网关连接池与多端回归', project: '年度架构演进' },
+        { date: '11/15', day: 318, title: '完成 Q4 财报自动化核对交付', project: 'Q4 财报自动化' },
+      ],
+      cross_month_links: 2,
+    };
+
+    api.getYearReview.mockResolvedValueOnce(richWithJourney);
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    // 1. Cover envelope choreographs sealed-flap fold + top-flap unseal + rising letter sheet
+    expect(container.querySelector('.cc-yr-env-sealed-flap')).toBeTruthy();
+    expect(container.querySelector('.cc-yr-env-topflap')).toBeTruthy();
+
+    // 2. Ring, Revisit, and Chain render pathLength="1" flowing ink traces
+    expect(container.querySelector('[data-yr-spread="ring"] .cc-yr-orbit-stroke[pathLength="1"]')).toBeTruthy();
+    expect(container.querySelector('[data-yr-spread="revisit"] .cc-yr-trace-gap[pathLength="1"]')).toBeTruthy();
+    expect(container.querySelector('[data-yr-spread="chain"] .cc-yr-live-stroke[pathLength="1"]')).toBeTruthy();
+
+    // 3. Execution Sankey streams render flowing courier paths AND clicking ribbon #1 selects that lane
+    await act(async () => {
+      container.querySelector('button[data-yr-tab="execution"]').click();
+    });
+    const execSpread = container.querySelector('[data-yr-spread="execution"]');
+    expect(execSpread.querySelectorAll('.cc-yr-flow-stream[pathLength="1"]').length).toBeGreaterThan(0);
+    const secondRibbon = execSpread.querySelector('[data-sankey-lane="1"]');
+    expect(secondRibbon).toBeTruthy();
+    await act(async () => {
+      secondRibbon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const laneButtons = execSpread.querySelectorAll('.cc-yr-lane-row');
+    expect(laneButtons[1]?.getAttribute('aria-pressed')).toBe('true');
+
+    // 4. Annual Atlas renders live strokes on miniature engravings and toggles .is-reading on focus/blur
+    await act(async () => {
+      container.querySelector('button[data-yr-tab="atlas"]').click();
+    });
+    const atlasSpread = container.querySelector('[data-yr-spread="atlas"]');
+    expect(atlasSpread.querySelectorAll('.cc-yr-live-stroke[pathLength="1"]').length).toBeGreaterThanOrEqual(3);
+    const execTile = atlasSpread.querySelector('button[data-atlas-jump="execution"]');
+    expect(execTile.classList.contains('is-reading')).toBe(false);
+    await act(async () => {
+      execTile.focus();
+    });
+    expect(execTile.classList.contains('is-reading')).toBe(true);
+    await act(async () => {
+      execTile.blur();
+    });
+    expect(execTile.classList.contains('is-reading')).toBe(false);
+  });
 });
