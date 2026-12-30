@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openchat/openchat/server/store"
 	"github.com/openchat/openchat/server/store/types"
@@ -162,6 +163,21 @@ func TestModelCreditTaskHandlerRejectsBadRequests(t *testing.T) {
 func TestModelCreditTaskHandlerLegacyPreference(t *testing.T) {
 	t.Setenv("CATSCO_RELAY_CREDIT_PEER_SECRET", modelCreditTaskTestSecret)
 	quota := &types.CommercialSummary{TotalsByModel: map[string]float64{"*": 10}}
+	restrictedLegacy := &types.CommercialSummary{
+		TotalsByModel: map[string]float64{"gpt-6.2-sol": 10},
+		Plans: []*types.CommercialPlan{{
+			ID: 9, Slug: "catsco-pro", State: 0, ModelCreditUnits: 0,
+			ModelBudgets: map[string]float64{"gpt-6.2-sol": 10},
+		}},
+		Grants: []*types.CommercialQuotaGrant{{
+			PlanID: 9, Model: "gpt-6.2-sol", AmountCNY: 10, GrantType: "operator_plan",
+			EffectiveAt: time.Now().UTC().Add(-time.Hour),
+		}},
+		Entitlements: []*types.CommercialEntitlement{{
+			PlanID: 9, PlanSlug: "catsco-pro", Source: "operator",
+			State: "active", StartsAt: time.Now().UTC().Add(-time.Hour),
+		}},
+	}
 	for _, tc := range []struct {
 		name       string
 		modelField string
@@ -178,7 +194,14 @@ func TestModelCreditTaskHandlerLegacyPreference(t *testing.T) {
 			TotalsByModel: map[string]float64{"*": 10},
 			Grants:        []*types.CommercialQuotaGrant{{GrantType: "free", Model: "*", AmountCNY: 10}},
 		}, false, 1},
-		{"restricted GPT", `,"model":"gpt-6.2-sol"`, quota, false, 0},
+		{"legacy GPT-6.1", `,"model":"gpt-6.1-sol"`, &types.CommercialSummary{TotalsByModel: map[string]float64{"gpt-6.1-sol": 10}}, true, 1},
+		{"legacy GPT-6.1 shared pool", `,"model":"gpt-6.1-sol"`, quota, true, 1},
+		{"credit-only GPT-6.1", `,"model":"gpt-6.1-sol"`, &types.CommercialSummary{}, false, 1},
+		{"legacy MiniMax", `,"model":"MiniMax-M3"`, &types.CommercialSummary{TotalsByModel: map[string]float64{"MiniMax-M3": 10}}, true, 1},
+		{"restricted GPT without grant", `,"model":"gpt-6.2-sol"`, quota, false, 1},
+		{"restricted GPT with legacy grant", `,"model":"gpt-6.2-sol"`, restrictedLegacy, true, 1},
+		{"restricted GPT credit-only", `,"model":"gpt-6.2-sol"`, &types.CommercialSummary{}, false, 1},
+		{"dynamic credit model stays on credit gate", `,"model":"gpt-6.3-dynamic"`, quota, false, 0},
 		{"unrecognized spelling", `,"model":"deepseekflash"`, quota, false, 0},
 		{"128-byte model", `,"model":"` + strings.Repeat("a", 128) + `"`, quota, false, 0},
 	} {
@@ -196,19 +219,23 @@ func TestModelCreditTaskHandlerLegacyPreference(t *testing.T) {
 
 func TestModelCreditTaskHandlerLegacySummaryFailure(t *testing.T) {
 	t.Setenv("CATSCO_RELAY_CREDIT_PEER_SECRET", modelCreditTaskTestSecret)
-	stub := &modelCreditTaskStub{summaryErr: errors.New("summary unavailable"), decision: &store.ModelCreditTaskDecision{}}
-	handler := NewModelCreditTaskHandler(stub)
-	const body = `{"uid":42,"action":"start","task_id":"root","model":"deepseek-flash"}`
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, modelCreditTaskHTTPRequest(body))
-	if response.Code != http.StatusInternalServerError || stub.input.TaskID != "" {
-		t.Fatalf("new root after summary failure: status=%d input=%+v", response.Code, stub.input)
-	}
-	stub.existingTask = &store.ModelCreditTask{TaskID: "root"}
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, modelCreditTaskHTTPRequest(body))
-	if response.Code != http.StatusOK || stub.input.TaskID != "root" || stub.input.PreferLegacy {
-		t.Fatalf("existing root after summary failure: status=%d input=%+v", response.Code, stub.input)
+	for _, model := range []string{"deepseek-flash", "gpt-6.1-sol"} {
+		t.Run(model, func(t *testing.T) {
+			stub := &modelCreditTaskStub{summaryErr: errors.New("summary unavailable"), decision: &store.ModelCreditTaskDecision{}}
+			handler := NewModelCreditTaskHandler(stub)
+			body := `{"uid":42,"action":"start","task_id":"root","model":"` + model + `"}`
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, modelCreditTaskHTTPRequest(body))
+			if response.Code != http.StatusInternalServerError || stub.input.TaskID != "" {
+				t.Fatalf("new root after summary failure: status=%d input=%+v", response.Code, stub.input)
+			}
+			stub.existingTask = &store.ModelCreditTask{TaskID: "root"}
+			response = httptest.NewRecorder()
+			handler.ServeHTTP(response, modelCreditTaskHTTPRequest(body))
+			if response.Code != http.StatusOK || stub.input.TaskID != "root" || stub.input.PreferLegacy {
+				t.Fatalf("existing root after summary failure: status=%d input=%+v", response.Code, stub.input)
+			}
+		})
 	}
 }
 

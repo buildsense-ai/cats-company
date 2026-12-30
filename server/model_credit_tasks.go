@@ -109,8 +109,10 @@ func (h *modelCreditTaskHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 			return
 		}
-		// Only DeepSeek Flash and its catalog aliases overlap with credit billing.
-		if strings.EqualFold(resolveLegacyCatalogModelID(strings.TrimSpace(model)), deepSeekPublicModelID) {
+		// Every legacy catalog model can take the legacy quota lane when the
+		// account still has an effective grant. Dynamic credit-only ids stay on
+		// the credit gate because they are not part of the legacy catalog.
+		if _, knownLegacy := findBotModelCatalogItem(model); knownLegacy {
 			summary, err := readLegacyModelSummary(h.tasks, input.UID)
 			if err != nil {
 				// Replays still use the credit gate if legacy eligibility is unavailable.
