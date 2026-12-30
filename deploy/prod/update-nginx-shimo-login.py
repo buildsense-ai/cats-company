@@ -81,6 +81,7 @@ def proxy_pass(server: str) -> str:
 def route_block(indent: str, path: str, upstream: str) -> str:
     child = f"{indent}    "
     directives = [
+        'add_header Strict-Transport-Security "max-age=31536000" always;',
         f"proxy_pass {upstream};",
         "proxy_http_version 1.1;",
         "proxy_set_header Host $host;",
@@ -96,7 +97,8 @@ def route_block(indent: str, path: str, upstream: str) -> str:
         'add_header Cache-Control "no-store" always;',
     ]
     if path == "/shimo-login/":
-        directives[2:2] = [
+        upgrade_at = directives.index("proxy_http_version 1.1;") + 1
+        directives[upgrade_at:upgrade_at] = [
             "proxy_set_header Upgrade $http_upgrade;",
             'proxy_set_header Connection "upgrade";',
         ]

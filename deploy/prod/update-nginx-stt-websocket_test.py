@@ -43,6 +43,7 @@ class UpdateNginxSTTWebSocketTest(unittest.TestCase):
         rendered = self.renderer.render(source)
 
         stt_location = """    location /api/stt/realtime {
+        add_header Strict-Transport-Security \"max-age=31536000\" always;
         access_log off;
         proxy_pass http://127.0.0.1:28080;
         proxy_http_version 1.1;

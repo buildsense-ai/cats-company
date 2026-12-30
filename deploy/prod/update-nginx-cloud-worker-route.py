@@ -79,6 +79,7 @@ def render_route(source: str, server_name: str, route_path: str, *, exact: bool 
     indent = re.match(r"^[ \t]*", api_block).group(0)
     route = (
         f"{indent}location {modifier} {route_path} {{\n"
+        f'{indent}    add_header Strict-Transport-Security "max-age=31536000" always;\n'
         f"{indent}    proxy_pass {proxy.group(1)};\n"
         f"{indent}    proxy_http_version 1.1;\n"
         f"{indent}    proxy_set_header Host $host;\n"
@@ -104,6 +105,7 @@ def render_route(source: str, server_name: str, route_path: str, *, exact: bool 
         expected_proxy = proxy.group(1).strip()
         valid = (
             re.search(rf"^[ \t]*proxy_pass[ \t]+{re.escape(expected_proxy)};", worker_block, re.MULTILINE)
+            and has_directive(worker_block, r'add_header[ \t]+Strict-Transport-Security[ \t]+"max-age=31536000"[ \t]+always')
             and has_directive(worker_block, r"proxy_http_version[ \t]+1\.1")
             and has_directive(worker_block, r"proxy_read_timeout[ \t]+660s")
             and has_directive(worker_block, r"proxy_send_timeout[ \t]+660s")
