@@ -63,6 +63,7 @@ registerRoute(new NavigationRoute(navigationHandler, {
     /^\/v1(?:\/|$)/,
     /^\/local(?:\/|$)/,
     /^\/uploads(?:\/|$)/,
+    /^\/downloads\/.*\.apk$/i,
     /^\/auth(?:\/|$)/,
     /^\/oauth(?:\/|$)/,
     authenticationNavigation,
