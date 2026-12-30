@@ -2,6 +2,7 @@ import { TideFold } from './tide-fold';
 import { useJournal, journalKey, pictureStyle } from './tide-journal';
 import { Download, Smartphone } from 'lucide-react';
 import QRCode from './qr-code';
+import { findAndroidDownload } from '../utils/qingjian-android';
 import { TideCat } from './tide-cat';
 import { useDeviceAliases } from '../utils/device-aliases';
 import { PaperTabs, SunsetPrint } from './tide-print';
@@ -111,55 +112,42 @@ function DeviceObject({cloud, online}) {
   </span>;
 }
 
-const androidFile = 'CatsCo-Qingjian-45.apk';
-const androidSize = 41840479;
+const androidFile = 'CatsCo-Qingjian-46.apk';
+const previousFile = 'CatsCo-Qingjian-45.apk';
 
-function AndroidPackage() {
-  // The QR and the link always refer to the same local public asset. Never
-  // include the current page's query string, session or invitation details.
-  const url = new URL('/downloads/' + androidFile, window.location.origin).href;
-  const onAndroid = /Android/i.test(navigator.userAgent);
-  const [status, setStatus] = useState('checking');
-  const [attempt, retry] = useState(0);
+function useAndroidLink(file, bytes, attempt) {
+  const [link, setLink] = useState();
   useEffect(() => {
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      controller.abort();
-      setStatus('unavailable');
-    }, 10000);
-    async function check() {
-      try {
-        const res = await fetch(url, {
-          method: 'HEAD', credentials: 'omit', redirect: 'error', cache: 'no-store', signal: controller.signal,
-        });
-        const type = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-        const size = res.headers.get('content-length');
-        const isPackage = res.ok && ['application/vnd.android.package-archive', 'application/octet-stream'].includes(type)
-          && (size == null || Number(size) === androidSize);
-        if (!controller.signal.aborted) setStatus(isPackage ? 'ready' : 'unavailable');
-      } catch {
-        if (!controller.signal.aborted) setStatus('unavailable');
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    check();
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [attempt, url]);
+    setLink(undefined);
+    findAndroidDownload(file, bytes, controller.signal).then(url => {
+      if (!controller.signal.aborted) setLink(url);
+    });
+    return () => controller.abort();
+  }, [file, bytes, attempt]);
+  return link;
+}
+
+function AndroidPackage() {
+  const onAndroid = /Android/i.test(navigator.userAgent);
+  const [attempt, retry] = useState(0);
+  const url = useAndroidLink(androidFile, 10239503, attempt);
+  const previousUrl = useAndroidLink(previousFile, 41840479, attempt);
 
   return <div className="q-android">
     <div className="q-android-copy">
       <b><TideCat size={32}/>晴间手机版</b>
-      <small>Android 8.0 及以上 · 内测 45 · 39.9 MB</small>
-      {status === 'ready' ? <>
+      <small>Android 8.0 及以上 · 内测 46 · 9.8 MB</small>
+      {url ? <>
         <span>{onAndroid ? '下载后打开安装包，按提示确认安装。' : '用安卓手机扫码下载，打开安装包即可安装。'}</span>
         <a href={url} download={androidFile} referrerPolicy="no-referrer"><Download size={15} aria-hidden="true"/>下载安卓安装包</a>
-      </> : status === 'checking' ? <span role="status">正在检查下载地址…</span> : <>
+      </> : url === undefined ? <span role="status">正在检查下载地址…</span> : <>
         <span role="status">安装包暂时无法下载。</span>
-        <button type="button" onClick={() => { setStatus('checking'); retry(n => n + 1); }}>重新检查</button>
+        <button type="button" onClick={() => retry(n => n + 1)}>重新检查</button>
       </>}
+      {previousUrl && <a className="q-android-previous" href={previousUrl} download={previousFile} referrerPolicy="no-referrer">下载旧版 45 · 39.9 MB</a>}
     </div>
-    {status === 'ready' && !onAndroid && <QRCode value={url} size={147}/>}
+    {url && !onAndroid && <QRCode value={url} size={147}/>}
   </div>;
 }
 

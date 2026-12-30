@@ -1093,6 +1093,10 @@ html[data-theme="tide"] .q-android-copy :is(a,button) {
   font:inherit; box-sizing:border-box; cursor:pointer;
 }
 html[data-theme="tide"] .q-android-copy :is(a,button):hover {background:#244839}
+html[data-theme="tide"] .q-android-copy a.q-android-previous {
+  min-height:32px; margin:0; padding:0; background:transparent; color:#36584b; font-size:12px;
+}
+html[data-theme="tide"] .q-android-copy a.q-android-previous:hover {background:transparent; text-decoration:underline}
 html[data-theme="tide"] .q-android > [role="img"] {flex:none; margin:auto}
 html[data-theme="tide"] .q-android-toggle {margin-top:12px; min-width:0}
 html[data-theme="tide"] .q-android-toggle > button {

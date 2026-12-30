@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { findAndroidDownload } from '../utils/qingjian-android';
 import { AndroidPass, TideDevices } from './tide-objects';
 
 vi.mock('../utils/device-aliases', () => ({ useDeviceAliases: () => ({names:{}}) }));
@@ -10,10 +11,11 @@ vi.mock('../api', () => ({
   resolveMediaURL: url => url,
 }));
 
-const file = 'CatsCo-Qingjian-45.apk';
+const previous = 'CatsCo-Qingjian-45.apk';
+const file = 'CatsCo-Qingjian-46.apk';
 const url = location.origin + '/downloads/' + file;
 const apk = 'application/vnd.android.package-archive';
-const response = (type = apk, size = '41840479') => ({
+const response = (type = apk, size = '10239503') => ({
   ok: true, headers: new Headers({'Content-Type':type, 'Content-Length':size}),
 });
 let host, root;
@@ -33,7 +35,11 @@ afterEach(async () => {
 });
 
 test('ships the verified Android preview, not a pointer or the SPA', () => {
-  const bytes = readFileSync('public/downloads/' + file);
+  const light = readFileSync('public/downloads/' + file);
+  expect(light.length).toBe(10239503);
+  expect(createHash('sha256').update(light).digest('hex')).toBe(
+    '611521e5ad039323556d6538b1134ba0419614a85aa68e9c5ce6882ad0202054');
+  const bytes = readFileSync('public/downloads/' + previous);
   expect(bytes.length).toBe(41840479);
   expect(createHash('sha256').update(bytes).digest('hex')).toBe(
     '09a948d000f7e16f6431314f15e8d79d84caf4b1c289916a75c194052521e529');
@@ -78,3 +84,46 @@ test.each([['text/html','1162'], [apk, '20'], ['application/json','41840479']])(
     await act(async () => host.querySelector('button').click());
     expect(host.querySelector('a[download]').href).toBe(url);
   });
+
+test('keeps a separate verified 45 link without replacing the primary download', async () => {
+  fetch.mockImplementation(async href => href.endsWith(previous) ? response(apk, '41840479') : response());
+  await act(async () => root.render(<AndroidPass/>));
+  expect([...host.querySelectorAll('a[download]')].map(a => a.download)).toEqual([file, previous]);
+  expect(host.textContent).toContain('内测 46');
+});
+
+const cc = 'https://app.catsco.cc';
+const cn = 'https://app.catsco.cn';
+test('checks the official .cn package first without cookies or referrer', async () => {
+  const link = await findAndroidDownload(file, 10239503, new AbortController().signal, cc);
+  expect(link).toBe(cn + '/downloads/' + file);
+  expect(fetch).toHaveBeenCalledWith(link, expect.objectContaining({
+    credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', method: 'HEAD',
+  }));
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+test('falls back when the other site is serving the app shell', async () => {
+  fetch.mockResolvedValueOnce(response('text/html'));
+  const link = await findAndroidDownload(file, 10239503, new AbortController().signal, cc);
+  expect(link).toBe(cc + '/downloads/' + file);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+test('falls back on timeout and stops on unmount', async () => {
+  vi.useFakeTimers();
+  try {
+    const stalled = (_, {signal}) => new Promise((_, reject) =>
+      signal.addEventListener('abort', () => reject(new Error('aborted'))));
+    fetch.mockImplementationOnce(stalled);
+    const controller = new AbortController();
+    const link = findAndroidDownload(file, 10239503, controller.signal, cc);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await link).toBe(cc + '/downloads/' + file);
+    fetch.mockImplementationOnce(stalled);
+    const next = findAndroidDownload(file, 10239503, controller.signal, cc);
+    controller.abort();
+    expect(await next).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
