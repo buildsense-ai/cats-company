@@ -162,13 +162,13 @@ function OdometerReel({ value, grouped = true, active = true, className = '' }) 
   );
 }
 
-function CatsCoFolioMark({ className = '', size = 28 }) {
+function CatsCoFolioMark({ className = '', size = 28, unfold = false }) {
   return (
     <svg
       viewBox="0 0 64 44"
       width={size}
       height={Math.round((size * 44) / 64)}
-      className={`cc-yr-folio-mark ${className}`.trim()}
+      className={`cc-yr-folio-mark ${unfold ? 'is-unfolding' : ''} ${className}`.trim()}
       aria-hidden="true"
     >
       <path d="M32 31 L8 21 L12 13 L32 27 Z" className="is-ray is-ray-l2" />
@@ -253,7 +253,7 @@ function CoverEnvelopeSheet({
           {/* Back envelope board */}
           <rect x="52" y="252" width="416" height="398" rx="10" fill="url(#yr-env-body)" stroke="var(--yr-env-stroke)" strokeWidth="1" />
 
-          {/* Open top flap behind extracted letter */}
+          {/* Open top flap behind extracted letter (unfolds upward on unseal) */}
           <path
             d="M52 256 L246 82 Q260 69 274 82 L468 256 Z"
             className="cc-yr-env-topflap"
@@ -266,8 +266,28 @@ function CoverEnvelopeSheet({
           <g clipPath="url(#yr-env-slot)">
             <g className="cc-yr-env-slip">
               <rect x="82" y="102" width="356" height="430" rx="4" fill="url(#yr-env-letter)" stroke="var(--yr-env-letter-stroke)" strokeWidth="0.9" />
-              <circle cx="394" cy="144" r="17" fill="none" stroke={PAPER_BLUE} strokeWidth="0.8" strokeDasharray="2 2.5" opacity="0.65" />
-              <circle cx="394" cy="144" r="11.5" fill="none" stroke={PAPER_BLUE} strokeWidth="0.7" opacity="0.5" />
+              <circle
+                cx="394"
+                cy="144"
+                r="17"
+                fill="none"
+                stroke={PAPER_BLUE}
+                strokeWidth="0.8"
+                strokeDasharray="2 2.5"
+                opacity="0.65"
+                className="cc-yr-env-postmark"
+              />
+              <circle
+                cx="394"
+                cy="144"
+                r="11.5"
+                pathLength="1"
+                fill="none"
+                stroke={PAPER_BLUE}
+                strokeWidth="0.8"
+                opacity="0.55"
+                className="cc-yr-env-postmark-ring"
+              />
             </g>
           </g>
 
@@ -281,47 +301,62 @@ function CoverEnvelopeSheet({
             strokeWidth="1"
           />
 
+          {/* Closed front flap before unsealing (folds open at hinge y=256) */}
+          <path
+            d="M52 256 L246 426 Q260 439 274 426 L468 256 Z"
+            className="cc-yr-env-sealed-flap"
+            fill="var(--yr-env-flap)"
+            stroke="var(--yr-env-stroke)"
+            strokeWidth="1"
+          />
+
           {/* Wax seal impression on envelope */}
-          <g transform="translate(260 432)" className="cc-yr-env-wax">
-            <circle r="23" fill="var(--yr-wax-fill)" />
-            <circle r="19" fill="none" stroke="var(--yr-wax-ring)" strokeWidth="0.8" strokeOpacity="0.7" />
-            <path d="M-8 5 L-6 -7 L-1 -2 L0 -2 L1 -2 L6 -7 L8 5 Z" fill="var(--yr-wax-emblem)" />
+          <g transform="translate(260 432)">
+            <g className="cc-yr-env-wax">
+              <circle r="23" fill="var(--yr-wax-fill)" />
+              <circle r="19" fill="none" stroke="var(--yr-wax-ring)" strokeWidth="0.8" strokeOpacity="0.7" />
+              <path d="M-8 5 L-6 -7 L-1 -2 L0 -2 L1 -2 L6 -7 L8 5 Z" fill="var(--yr-wax-emblem)" />
+            </g>
           </g>
         </svg>
 
-        {/* Crisp accessible HTML typography layered directly on the letter & envelope face */}
-        <div className="cc-yr-env-letter-text">
-          <p className="cc-yr-cue-line is-salutation" style={{ '--cue-delay': '180ms' }}>
-            展信佳，{review.displayName}。
-          </p>
-          {isStarter ? (
-            <>
-              <p className="cc-yr-cue-line" style={{ '--cue-delay': '340ms' }}>
-                这是与 {partnerName} 相识的第 {review.companionDays} 天。
+        {/* Crisp accessible HTML typography rising out of the envelope pocket in lockstep with the letter slip */}
+        <div className="cc-yr-env-letter-window">
+          <div className="cc-yr-env-letter-rise">
+            <div className="cc-yr-env-letter-text">
+              <p className="cc-yr-cue-line is-salutation" style={{ '--cue-delay': '340ms' }}>
+                展信佳，{review.displayName}。
               </p>
-              <p className="cc-yr-cue-line" style={{ '--cue-delay': '480ms' }}>
-                {review.partnerNote || review.archetype.summary}
-              </p>
-            </>
-          ) : (
-            <>
-              <p className="cc-yr-cue-line" style={{ '--cue-delay': '340ms' }}>
-                还记得年初刚坐到工作台前吗？
-              </p>
-              <p className="cc-yr-cue-line" style={{ '--cue-delay': '500ms' }}>
-                那时还不知道，你与 {partnerName}
-              </p>
-              <p className="cc-yr-cue-line" style={{ '--cue-delay': '660ms' }}>
-                会在这一年里写下怎样的故事……
-              </p>
-            </>
-          )}
+              {isStarter ? (
+                <>
+                  <p className="cc-yr-cue-line" style={{ '--cue-delay': '460ms' }}>
+                    这是与 {partnerName} 相识的第 {review.companionDays} 天。
+                  </p>
+                  <p className="cc-yr-cue-line" style={{ '--cue-delay': '580ms' }}>
+                    {review.partnerNote || review.archetype.summary}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="cc-yr-cue-line" style={{ '--cue-delay': '450ms' }}>
+                    还记得年初刚坐到工作台前吗？
+                  </p>
+                  <p className="cc-yr-cue-line" style={{ '--cue-delay': '560ms' }}>
+                    那时还不知道，你与 {partnerName}
+                  </p>
+                  <p className="cc-yr-cue-line" style={{ '--cue-delay': '670ms' }}>
+                    会在这一年里写下怎样的故事……
+                  </p>
+                </>
+              )}
+            </div>
+          </div>
         </div>
 
         <div className="cc-yr-env-imprint">
           <div className="cc-yr-env-year-row">
             <span className="cc-yr-env-brand">
-              <CatsCoFolioMark size={22} />
+              <CatsCoFolioMark size={22} unfold />
               <span>CatsCo Annual Letter</span>
             </span>
             <OdometerReel value={review.year} grouped={false} active={active} className="cc-yr-env-year" />
@@ -417,6 +452,10 @@ function DaysStationerySheet({ review, active }) {
 
 function DailyRingSheet({ review }) {
   const strands = useMemo(() => buildGuillocheStrands(68, 260, 214), []);
+  const orbitStrands = useMemo(
+    () => [0, 22, 45].map((idx) => strands[idx]).filter(Boolean),
+    [strands],
+  );
   const totalDays = review.dailyTurns.length;
   const maxDayTurns = Math.max(1, ...review.dailyTurns);
   const tau = Math.PI * 2;
@@ -429,6 +468,7 @@ function DailyRingSheet({ review }) {
       key: idx,
       active: n > 0,
       isPeak: n > 0 && n === maxDayTurns,
+      delayMs: 140 + Math.round((680 * idx) / Math.max(1, totalDays)),
       x1: Number((Math.sin(angle) * inner).toFixed(2)),
       y1: Number((-Math.cos(angle) * inner).toFixed(2)),
       x2: Number((Math.sin(angle) * outer).toFixed(2)),
@@ -451,52 +491,82 @@ function DailyRingSheet({ review }) {
               </linearGradient>
             </defs>
             <g className="cc-yr-turn-etching" fill="none" stroke="url(#yr-ring-spectrum)">
-              {strands.map((s) => (
+              {strands.map((s, idx) => (
                 <path
                   key={s.key}
                   d={s.d}
+                  className="cc-yr-ring-strand"
+                  style={{ '--strand-delay': `${40 + idx * 8}ms` }}
                   strokeWidth={s.major ? 0.95 : 0.56}
                   opacity={s.opacity}
+                />
+              ))}
+              {orbitStrands.map((s, oIdx) => (
+                <path
+                  key={`orbit-${s.key}`}
+                  d={s.d}
+                  pathLength="1"
+                  className="cc-yr-orbit-stroke"
+                  style={{ '--orbit-delay': `${420 + oIdx * 920}ms` }}
+                  stroke={oIdx === 0 ? CINNABAR : PAPER_BLUE}
+                  strokeWidth="1.4"
                 />
               ))}
               <circle r="154" strokeWidth="0.55" opacity="0.45" />
               <circle r="273" strokeWidth="0.55" opacity="0.45" />
             </g>
-            <g>
+            <g className="cc-yr-ring-ticks">
               {ticks.map((t) => (
-                <line
-                  key={t.key}
-                  x1={t.x1}
-                  y1={t.y1}
-                  x2={t.x2}
-                  y2={t.y2}
-                  stroke={t.isPeak ? CINNABAR : (t.active ? INK : TICK_MUTED)}
-                  strokeWidth={t.active ? 1.85 : 0.9}
-                  strokeLinecap="round"
-                />
+                <g key={t.key}>
+                  <line
+                    x1={t.x1}
+                    y1={t.y1}
+                    x2={t.x2}
+                    y2={t.y2}
+                    className={`cc-yr-ring-tick ${t.active ? 'is-active' : ''} ${t.isPeak ? 'is-peak' : ''}`}
+                    style={{ '--tick-delay': `${t.delayMs}ms` }}
+                    stroke={t.isPeak ? CINNABAR : (t.active ? INK : TICK_MUTED)}
+                    strokeWidth={t.active ? 1.85 : 0.9}
+                    strokeLinecap="round"
+                  />
+                  {t.isPeak && (
+                    <circle
+                      cx={t.x2}
+                      cy={t.y2}
+                      r="3.1"
+                      fill={CINNABAR}
+                      className="cc-yr-ink-point"
+                      style={{ '--point-delay': `${t.delayMs + 180}ms` }}
+                    />
+                  )}
+                </g>
               ))}
             </g>
           </svg>
           <div className="cc-yr-ring-center">
-            <strong className="cc-yr-ring-count">{review.activeDays}</strong>
-            <span className="cc-yr-ring-unit">全年并肩天数</span>
+            <strong className="cc-yr-ring-count cc-yr-cue-line" style={{ '--cue-delay': '220ms' }}>
+              {review.activeDays}
+            </strong>
+            <span className="cc-yr-ring-unit cc-yr-cue-line" style={{ '--cue-delay': '320ms' }}>
+              全年并肩天数
+            </span>
           </div>
         </div>
 
         <div className="cc-yr-ring-footer">
-          <h3 className="cc-yr-serif-headline">
+          <h3 className="cc-yr-serif-headline cc-yr-cue-line" style={{ '--cue-delay': '420ms' }}>
             {review.longestStreakDays > 1
               ? `最长连续 ${review.longestStreakDays} 天，未曾中断。`
               : '每一个并肩推进的日子，都留下了刻度。'}
           </h3>
           {(review.streakStartDate && review.streakEndDate) && (
-            <p className="cc-yr-mono-meta">
+            <p className="cc-yr-mono-meta cc-yr-cue-line" style={{ '--cue-delay': '580ms' }}>
               从 {review.streakStartDate} 到 {review.streakEndDate}
               {review.peakWindow ? ` · 常在${review.peakWindow}` : ''}
               {review.lateNightDays > 0 ? ` · ${review.lateNightDays} 个深夜仍在守候` : ''}
             </p>
           )}
-          <p className="cc-yr-plate-caption">
+          <p className="cc-yr-plate-caption cc-yr-cue-line" style={{ '--cue-delay': '720ms' }}>
             外圈 {totalDays} 条刻度，一天一条。深色刻度代表当天与 AI 员工真实推进过工作。
           </p>
         </div>
@@ -575,7 +645,7 @@ function MonthlyAlmanacTrifold({
             </div>
 
             {review.hasDailyTurns ? (
-              <div className="cc-yr-pinned-calendar" aria-hidden="true">
+              <div key={`cal-${current.month}`} className="cc-yr-pinned-calendar" aria-hidden="true">
                 <span className="cc-yr-paper-sticker" />
                 <div className="cc-yr-cal-weekdays">
                   {['一', '二', '三', '四', '五', '六', '日'].map((w) => (
@@ -593,7 +663,9 @@ function MonthlyAlmanacTrifold({
                       <span
                         key={idx + 1}
                         className={`cc-yr-cal-cell ${val > 0 ? 'is-active' : ''} ${isDayPeak ? 'is-peak' : ''}`}
-                        style={val > 0 ? { '--dot-scale': ratio.toFixed(2) } : undefined}
+                        style={val > 0
+                          ? { '--dot-scale': ratio.toFixed(2), '--dot-delay': `${140 + idx * 12}ms` }
+                          : undefined}
                       >
                         <span className="cc-yr-cal-dot" />
                         <span className="cc-yr-cal-num">{idx + 1}</span>
@@ -603,7 +675,7 @@ function MonthlyAlmanacTrifold({
                 </div>
               </div>
             ) : (
-              <div className="cc-yr-pinned-calendar" aria-hidden="true">
+              <div key={`agg-${current.month}`} className="cc-yr-pinned-calendar" aria-hidden="true">
                 <span className="cc-yr-paper-sticker" />
                 <p className="cc-yr-mono-meta">已知年度节律摘要</p>
                 <p className="cc-yr-plate-caption">
@@ -618,7 +690,7 @@ function MonthlyAlmanacTrifold({
           {/* Right Two Panels: 12 Monthly Contour Engraving Seals */}
           <div className="cc-yr-almanac-right">
             <div className="cc-yr-month-chart" role="group" aria-label="全年十二个月协作等高线印章">
-              {monthSeals.map((item) => {
+              {monthSeals.map((item, mIdx) => {
                 const isSelected = item.month === current.month;
                 const isPeak = item.turns > 0 && item.month === peakMonth;
                 const inkColor = isPeak ? CINNABAR : PAPER_BLUE;
@@ -628,6 +700,7 @@ function MonthlyAlmanacTrifold({
                     type="button"
                     data-month={item.month}
                     className={`cc-yr-month-col ${isSelected ? 'is-selected' : ''} ${isPeak ? 'is-peak' : ''}`}
+                    style={{ '--seal-delay': `${110 + mIdx * 48}ms` }}
                     aria-pressed={isSelected ? 'true' : 'false'}
                     aria-label={`${item.month} 月：活跃 ${item.days} 天，共 ${item.turns} 回合`}
                     onClick={(e) => {
@@ -639,16 +712,28 @@ function MonthlyAlmanacTrifold({
                       {isSelected && (
                         <circle
                           r="68"
+                          pathLength="1"
                           fill="none"
                           stroke={INK}
                           strokeWidth="1.25"
                           strokeOpacity="0.72"
+                          className="cc-yr-seal-select-ring"
                         />
                       )}
-                      <g fill="none" stroke={inkColor}>
+                      <g className="cc-yr-month-seal-ink" fill="none" stroke={inkColor}>
                         {item.seal.rings.map((d, rIdx) => (
                           <path key={rIdx} d={d} strokeWidth="0.52" opacity="0.56" />
                         ))}
+                        {(isSelected || isPeak) && item.seal.rings[0] && (
+                          <path
+                            d={item.seal.rings[0]}
+                            pathLength="1"
+                            className="cc-yr-orbit-stroke"
+                            style={{ '--orbit-delay': `${360 + mIdx * 90}ms` }}
+                            stroke={isPeak ? CINNABAR : inkColor}
+                            strokeWidth="1.15"
+                          />
+                        )}
                         {item.seal.ticks.map((tk) => (
                           <line
                             key={tk.day}
@@ -773,18 +858,31 @@ function ExecutionRibbonsTrifold({
                   </span>
                 </div>
                 {currentRidge && (
-                  <svg viewBox="-16 -68 296 96" className="cc-yr-ridge-svg" aria-hidden="true">
+                  <svg key={`ridge-${safeIndex}`} viewBox="-16 -68 296 96" className="cc-yr-ridge-svg" aria-hidden="true">
                     <line x1="-10" y1="0" x2="274" y2="0" stroke={INK_MUTED} strokeOpacity="0.3" strokeWidth="0.8" />
-                    {currentRidge.paths.map((p) => (
-                      <path
-                        key={p.key}
-                        d={p.d}
-                        fill="none"
-                        stroke={RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
-                        strokeWidth={p.lead ? 1.35 : 0.65}
-                        opacity={p.lead ? 0.88 : 0.38}
-                      />
-                    ))}
+                    <g className="cc-yr-flow-reveal" style={{ '--flow-delay': '40ms' }}>
+                      {currentRidge.paths.map((p) => (
+                        <path
+                          key={p.key}
+                          d={p.d}
+                          fill="none"
+                          stroke={RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
+                          strokeWidth={p.lead ? 1.35 : 0.65}
+                          opacity={p.lead ? 0.88 : 0.38}
+                        />
+                      ))}
+                      {currentRidge.paths[0] && (
+                        <path
+                          d={currentRidge.paths[0].d}
+                          pathLength="1"
+                          fill="none"
+                          stroke={RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
+                          strokeWidth="1.9"
+                          className="cc-yr-live-stroke is-auto"
+                          style={{ '--trace-delay': '180ms' }}
+                        />
+                      )}
+                    </g>
                     {currentRidge.dots.map((d) => (
                       <g key={d.month}>
                         <circle
@@ -792,6 +890,8 @@ function ExecutionRibbonsTrifold({
                           cy={d.y}
                           r={d.value > 0 ? (d.isPeak ? 3 : 2) : 1}
                           fill={d.isPeak ? CINNABAR : RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
+                          className={d.isPeak ? 'cc-yr-ink-point' : undefined}
+                          style={d.isPeak ? { '--point-delay': '480ms' } : undefined}
                         />
                         <text x={d.x} y="16" textAnchor="middle" className="cc-yr-ridge-month">
                           {String(d.month).padStart(2, '0')}
@@ -822,9 +922,21 @@ function ExecutionRibbonsTrifold({
                   {ribbons.map((rb, idx) => {
                     const color = RIBBON_INKS[idx % RIBBON_INKS.length];
                     const isFocused = idx === safeIndex;
+                    const midFilament = rb.filaments[Math.floor(rb.filaments.length / 2)] || rb.filaments[0];
+                    const upperFilament = rb.filaments[Math.max(0, Math.floor(rb.filaments.length / 3))] || midFilament;
                     return (
-                      <g key={rb.index} opacity={isFocused ? 1 : 0.56}>
-                        <path d={rb.areaD} fill={color} fillOpacity={isFocused ? 0.17 : 0.09} />
+                      <g
+                        key={rb.index}
+                        data-sankey-lane={idx}
+                        className={`cc-yr-sankey-band ${isFocused ? 'is-focused' : ''}`}
+                        style={{ '--flow-delay': `${110 + idx * 68}ms` }}
+                        opacity={isFocused ? 1 : 0.56}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectLane(idx);
+                        }}
+                      >
+                        <path d={rb.areaD} fill={color} fillOpacity={isFocused ? 0.19 : 0.09} />
                         {rb.filaments.map((fl, fIdx) => (
                           <path
                             key={fIdx}
@@ -835,6 +947,28 @@ function ExecutionRibbonsTrifold({
                             opacity={fl.edge ? 0.78 : 0.42}
                           />
                         ))}
+                        {midFilament && (
+                          <path
+                            d={midFilament.d}
+                            pathLength="1"
+                            fill="none"
+                            stroke={color}
+                            strokeWidth={isFocused ? 1.75 : 1.15}
+                            className="cc-yr-flow-stream"
+                            style={{ '--stream-delay': `${360 + idx * 210}ms` }}
+                          />
+                        )}
+                        {isFocused && upperFilament && upperFilament !== midFilament && (
+                          <path
+                            d={upperFilament.d}
+                            pathLength="1"
+                            fill="none"
+                            stroke={CINNABAR}
+                            strokeWidth="1.2"
+                            className="cc-yr-flow-stream is-secondary"
+                            style={{ '--stream-delay': '980ms' }}
+                          />
+                        )}
                       </g>
                     );
                   })}
@@ -850,6 +984,7 @@ function ExecutionRibbonsTrifold({
                         key={lane.key || lane.label}
                         type="button"
                         className={`cc-yr-lane-row ${isSelected ? 'is-selected' : ''}`}
+                        style={{ '--cue-delay': `${150 + idx * 55}ms` }}
                         aria-pressed={isSelected ? 'true' : 'false'}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -865,10 +1000,12 @@ function ExecutionRibbonsTrifold({
                                 return (
                                   <i
                                     key={mIdx}
+                                    className="cc-yr-spark-bar"
                                     style={{
                                       height: `${h}px`,
                                       backgroundColor: color,
                                       opacity: v > 0 ? 0.75 : 0.18,
+                                      '--spark-delay': `${240 + idx * 45 + mIdx * 18}ms`,
                                     }}
                                   />
                                 );
@@ -930,16 +1067,29 @@ function ArchiveManuscriptSheet({ review, isRedacted }) {
                     <span>跨越 {proj.months} 个月 · {proj.count} 回合</span>
                   </div>
                   <svg viewBox="-12 -38 268 46" className="cc-yr-mini-ridge" aria-hidden="true">
-                    {ridge.paths.map((p) => (
-                      <path
-                        key={p.key}
-                        d={p.d}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth={p.lead ? 1.2 : 0.55}
-                        opacity={p.lead ? 0.85 : 0.35}
-                      />
-                    ))}
+                    <g className="cc-yr-flow-reveal" style={{ '--flow-delay': `${180 + idx * 120}ms` }}>
+                      {ridge.paths.map((p) => (
+                        <path
+                          key={p.key}
+                          d={p.d}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={p.lead ? 1.2 : 0.55}
+                          opacity={p.lead ? 0.85 : 0.35}
+                        />
+                      ))}
+                      {ridge.paths[0] && (
+                        <path
+                          d={ridge.paths[0].d}
+                          pathLength="1"
+                          fill="none"
+                          stroke={color}
+                          strokeWidth="1.75"
+                          className="cc-yr-live-stroke is-auto"
+                          style={{ '--trace-delay': `${380 + idx * 140}ms` }}
+                        />
+                      )}
+                    </g>
                   </svg>
                 </div>
               );
@@ -1018,7 +1168,7 @@ function ArchiveManuscriptSheet({ review, isRedacted }) {
 function RevisitDialSheet({ review, isRedacted }) {
   const rev = review.revisit;
   if (!rev) return null;
-  const totalDays = review.dailyTurns.length;
+  const totalDays = review.dailyTurns.length || 365;
   const gapRatio = Math.min(0.92, Math.max(0.04, rev.gapDays / totalDays));
   const tau = Math.PI * 2;
   const polar = (u, r) => [
@@ -1042,6 +1192,25 @@ function RevisitDialSheet({ review, isRedacted }) {
     strands.push({ key: j, d, inner: j < 10 });
   }
 
+  const seenDays = new Set(Array.isArray(rev.activeDays) ? rev.activeDays : []);
+  const rimTicks = [];
+  for (let i = 0; i < totalDays; i += 1) {
+    const d = (i + (rev.startDay || 0)) % totalDays;
+    const q = (d - (rev.startDay || 0)) / totalDays - gapRatio / 2;
+    const on = seenDays.has(d);
+    const [x1, y1] = polar(q, on ? 158 : 162);
+    const [x2, y2] = polar(q, on ? 171 : 165.5);
+    rimTicks.push({
+      key: i,
+      on,
+      delayMs: 90 + Math.round((520 * i) / totalDays),
+      x1,
+      y1,
+      x2,
+      y2,
+    });
+  }
+
   const startPt = polar(-gapRatio / 2, 144);
   const endPt = polar(gapRatio / 2, 144);
   const largeArc = gapRatio > 0.5 ? 1 : 0;
@@ -1049,45 +1218,110 @@ function RevisitDialSheet({ review, isRedacted }) {
   return (
     <figure className="cc-yr-sheet cc-yr-sheet--plate">
       <div className="cc-yr-paper-plate">
-        <h3 className="cc-yr-serif-headline">
+        <h3 className="cc-yr-serif-headline cc-yr-cue-line" style={{ '--cue-delay': '120ms' }}>
           {isRedacted ? '长线工作主题的再次拾起' : rev.label}
         </h3>
         <div className="cc-yr-ring-visual">
           <svg viewBox="-210 -210 420 420" className="cc-yr-revisit-svg" aria-hidden="true">
-            {strands.map((s) => (
-              <path
-                key={s.key}
-                d={s.d}
-                fill="none"
-                stroke={s.inner ? SPRUCE : PAPER_BLUE}
-                strokeWidth={s.key % 5 === 0 ? 1.05 : 0.65}
-                opacity="0.58"
-              />
-            ))}
+            <g className="cc-yr-turn-etching">
+              {strands.map((s) => (
+                <path
+                  key={s.key}
+                  d={s.d}
+                  className="cc-yr-ring-strand"
+                  style={{ '--strand-delay': `${140 + s.key * 15}ms` }}
+                  fill="none"
+                  stroke={s.inner ? SPRUCE : PAPER_BLUE}
+                  strokeWidth={s.key % 5 === 0 ? 1.05 : 0.65}
+                  opacity="0.58"
+                />
+              ))}
+            </g>
+            <g className="cc-yr-revisit-rim">
+              {rimTicks.map((tk) => (
+                <line
+                  key={tk.key}
+                  x1={tk.x1}
+                  y1={tk.y1}
+                  x2={tk.x2}
+                  y2={tk.y2}
+                  className="cc-yr-ring-tick"
+                  style={{ '--tick-delay': `${tk.delayMs}ms` }}
+                  stroke={tk.on ? CINNABAR : PAPER_BLUE}
+                  strokeWidth={tk.on ? 1.55 : 0.8}
+                  opacity={tk.on ? 0.92 : 0.36}
+                  strokeLinecap="round"
+                />
+              ))}
+            </g>
             <path
               d={`M${startPt[0]},${startPt[1]} A144,144 0 ${largeArc} 1 ${endPt[0]},${endPt[1]}`}
+              pathLength="1"
+              className="cc-yr-trace-gap"
               fill="none"
               stroke={CINNABAR}
-              strokeWidth="1.8"
+              strokeWidth="1.85"
+              strokeLinecap="round"
             />
-            <circle cx={startPt[0]} cy={startPt[1]} r="4.5" fill={PAPER_BLUE} />
-            <circle cx={endPt[0]} cy={endPt[1]} r="4.5" fill={CINNABAR} />
+            <circle
+              cx={startPt[0]}
+              cy={startPt[1]}
+              r="11"
+              fill="none"
+              stroke={PAPER_BLUE}
+              strokeWidth="1.1"
+              className="cc-yr-pin-ripple"
+              style={{ '--pin-delay': '320ms' }}
+            />
+            <circle
+              cx={endPt[0]}
+              cy={endPt[1]}
+              r="12"
+              fill="none"
+              stroke={CINNABAR}
+              strokeWidth="1.2"
+              className="cc-yr-pin-ripple"
+              style={{ '--pin-delay': '860ms' }}
+            />
+            <circle
+              cx={startPt[0]}
+              cy={startPt[1]}
+              r="4.8"
+              fill={PAPER_BLUE}
+              className="cc-yr-pin-land"
+              style={{ '--pin-delay': '280ms' }}
+            />
+            <circle
+              cx={endPt[0]}
+              cy={endPt[1]}
+              r="5"
+              fill={CINNABAR}
+              className="cc-yr-pin-land"
+              style={{ '--pin-delay': '820ms' }}
+            />
           </svg>
           <div className="cc-yr-ring-center">
-            <span className="cc-yr-ring-sub">时隔</span>
-            <strong className="cc-yr-ring-count">{rev.gapDays}</strong>
-            <span className="cc-yr-ring-unit" style={{ color: CINNABAR }}>天后重拾推进</span>
+            <span className="cc-yr-ring-sub cc-yr-cue-line" style={{ '--cue-delay': '180ms' }}>时隔</span>
+            <strong className="cc-yr-ring-count cc-yr-cue-line" style={{ '--cue-delay': '280ms' }}>
+              {rev.gapDays}
+            </strong>
+            <span
+              className="cc-yr-ring-unit cc-yr-cue-line"
+              style={{ color: CINNABAR, '--cue-delay': '380ms' }}
+            >
+              天后重拾推进
+            </span>
           </div>
         </div>
 
         <div className="cc-yr-revisit-pair">
-          <div>
+          <div className="cc-yr-cue-line" style={{ '--cue-delay': '340ms' }}>
             <span className="cc-yr-mono-meta" style={{ color: PAPER_BLUE }}>
               {formatChineseDate(rev.startDate) || dayIndexToDateLabel(review.year, rev.startDay)}
             </span>
             <p>{isRedacted ? '首次阶段推进记录' : (rev.beforeTitle || rev.label)}</p>
           </div>
-          <div>
+          <div className="cc-yr-cue-line" style={{ '--cue-delay': '680ms' }}>
             <span className="cc-yr-mono-meta" style={{ color: CINNABAR }}>
               {formatChineseDate(rev.endDate) || dayIndexToDateLabel(review.year, rev.endDay)}
             </span>
@@ -1106,6 +1340,8 @@ function CrossMonthChainTrifold({ review, isRedacted }) {
   const count = stops.length;
   const xAt = (i) => 130 + (940 * i) / Math.max(1, count - 1);
   const maxDt = Math.max(1, ...stops.slice(1).map((s, i) => s.day - stops[i].day));
+  const totalYearDays = Math.max(365, review.dailyTurns.length || 365);
+  const dayToAxisX = (dayIdx) => 130 + (940 * Math.max(0, Math.min(totalYearDays - 1, dayIdx))) / (totalYearDays - 1);
 
   const segments = [];
   for (let i = 0; i < count - 1; i += 1) {
@@ -1120,10 +1356,16 @@ function CrossMonthChainTrifold({ review, isRedacted }) {
       const h1 = amp * (1.7 - 2.2 * q + 0.28 * Math.sin(q * 6.28));
       const h2 = amp * (2.25 * q - 1.1 + 0.4 * Math.sin(q * 5.68));
       filaments.push(
-        `M${x0.toFixed(1)},210 C${(x0 + w * dx).toFixed(1)},${(210 + h1).toFixed(1)} ${(x0 + w * (1 - dx)).toFixed(1)},${(210 + h2).toFixed(1)} ${(x0 + w).toFixed(1)},210`,
+        `M${x0.toFixed(1)},196 C${(x0 + w * dx).toFixed(1)},${(196 + h1).toFixed(1)} ${(x0 + w * (1 - dx)).toFixed(1)},${(196 + h2).toFixed(1)} ${(x0 + w).toFixed(1)},196`,
       );
     }
-    segments.push({ key: i, dt, midX: x0 + w / 2, filaments });
+    segments.push({
+      key: i,
+      dt,
+      midX: x0 + w / 2,
+      filaments,
+      leadD: filaments[Math.floor(filaments.length / 2)],
+    });
   }
 
   return (
@@ -1134,54 +1376,157 @@ function CrossMonthChainTrifold({ review, isRedacted }) {
           <span className="is-fold-2" />
         </div>
 
-        <header className="cc-yr-chain-head">
-          <p className="cc-yr-mono-meta">有些工作隔了数月，依然彼此呼应</p>
-          <h3 className="cc-yr-chain-span">跨越 {spanDays} 天</h3>
+        <div className="cc-yr-chain-unfold">
+          <header className="cc-yr-chain-head">
+          <p className="cc-yr-mono-meta cc-yr-cue-line" style={{ '--cue-delay': '140ms' }}>
+            有些工作隔了数月，依然彼此呼应
+          </p>
+          <h3 className="cc-yr-chain-span cc-yr-cue-line" style={{ '--cue-delay': '260ms' }}>
+            跨越 {spanDays} 天
+          </h3>
         </header>
 
         <svg viewBox="0 0 1200 420" className="cc-yr-chain-svg" aria-hidden="true">
-          {segments.map((seg, idx) => (
-            <g key={seg.key}>
-              {seg.filaments.map((d, fIdx) => (
-                <path
-                  key={fIdx}
-                  d={d}
-                  fill="none"
-                  stroke={idx % 2 === 0 ? PAPER_BLUE : CINNABAR}
-                  strokeWidth={fIdx % 7 === 0 ? 1.25 : 0.62}
-                  opacity="0.58"
-                />
-              ))}
-              <text x={seg.midX} y="352" textAnchor="middle" className="cc-yr-chain-gap">
-                + {seg.dt} 天
-              </text>
-            </g>
-          ))}
-          {stops.map((stop, idx) => {
-            const cx = xAt(idx);
-            const color = idx === 0 ? PAPER_BLUE : CINNABAR;
+          <defs>
+            <linearGradient id="yr-chain-axis-grad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" style={{ stopColor: 'var(--yr-spec-1)' }} />
+              <stop offset="50%" style={{ stopColor: 'var(--yr-spec-3)' }} />
+              <stop offset="100%" style={{ stopColor: 'var(--yr-ink-peak)' }} />
+            </linearGradient>
+          </defs>
+          {segments.map((seg, idx) => {
+            const segColor = idx % 2 === 0 ? PAPER_BLUE : CINNABAR;
+            const segDelay = 180 + idx * 180;
             return (
-              <g key={`${stop.day}-${idx}`}>
-                <line x1={cx} y1="210" x2={cx} y2="322" stroke={INK_MUTED} strokeOpacity="0.4" strokeWidth="1" />
-                <circle cx={cx} cy="210" r="11" fill="var(--yr-paper)" stroke={color} strokeWidth="1.4" />
-                <circle cx={cx} cy="210" r="5.5" fill={color} />
+              <g key={seg.key}>
+                <g className="cc-yr-flow-reveal" style={{ '--flow-delay': `${segDelay}ms` }}>
+                  {seg.filaments.map((d, fIdx) => (
+                    <path
+                      key={fIdx}
+                      d={d}
+                      fill="none"
+                      stroke={segColor}
+                      strokeWidth={fIdx % 7 === 0 ? 1.25 : 0.62}
+                      opacity="0.58"
+                    />
+                  ))}
+                  {seg.leadD && (
+                    <path
+                      d={seg.leadD}
+                      pathLength="1"
+                      fill="none"
+                      stroke={segColor}
+                      strokeWidth="2.1"
+                      className="cc-yr-live-stroke is-auto"
+                      style={{ '--trace-delay': `${segDelay + 80}ms` }}
+                    />
+                  )}
+                </g>
+                <text
+                  x={seg.midX}
+                  y="334"
+                  textAnchor="middle"
+                  className="cc-yr-chain-gap cc-yr-cue-line"
+                  style={{ '--cue-delay': `${segDelay + 140}ms` }}
+                >
+                  + {seg.dt} 天
+                </text>
               </g>
             );
           })}
+          {stops.map((stop, idx) => {
+            const cx = xAt(idx);
+            const color = idx === 0 ? PAPER_BLUE : CINNABAR;
+            const pinDelay = 150 + idx * 180;
+            return (
+              <g key={`${stop.day}-${idx}`}>
+                <line
+                  x1={cx}
+                  y1="196"
+                  x2={cx}
+                  y2="306"
+                  stroke={INK_MUTED}
+                  strokeOpacity="0.4"
+                  strokeWidth="1"
+                  className="cc-yr-cue-line"
+                  style={{ '--cue-delay': `${pinDelay + 40}ms` }}
+                />
+                <circle
+                  cx={cx}
+                  cy="196"
+                  r="17"
+                  fill="none"
+                  stroke={color}
+                  strokeWidth="1.25"
+                  className="cc-yr-pin-ripple"
+                  style={{ '--pin-delay': `${pinDelay + 30}ms` }}
+                />
+                <g className="cc-yr-pin-land" style={{ '--pin-delay': `${pinDelay}ms` }}>
+                  <circle cx={cx} cy="196" r="11" fill="var(--yr-paper)" stroke={color} strokeWidth="1.4" />
+                  <circle cx={cx} cy="196" r="5.5" fill={color} />
+                </g>
+              </g>
+            );
+          })}
+
+          {/* Annual timeline register bar along the bottom of the tri-fold */}
+          <g className="cc-yr-chain-register" style={{ '--cue-delay': `${260 + count * 140}ms` }}>
+            <line x1="130" y1="392" x2="1070" y2="392" stroke={INK_MUTED} strokeOpacity="0.35" strokeWidth="1.1" />
+            <line
+              x1={dayToAxisX(stops[0].day)}
+              y1="392"
+              x2={dayToAxisX(stops[stops.length - 1].day)}
+              y2="392"
+              stroke="url(#yr-chain-axis-grad)"
+              strokeWidth="3.4"
+              strokeLinecap="round"
+              className="cc-yr-rule-draw"
+            />
+            {review.hasDailyTurns && review.dailyTurns.map((turns, dIdx) => {
+              if (turns <= 0 && dIdx % 7 !== 0) return null;
+              const ux = dayToAxisX(dIdx);
+              return (
+                <line
+                  key={dIdx}
+                  x1={ux}
+                  y1="388"
+                  x2={ux}
+                  y2={turns > 0 ? 376 : 384}
+                  stroke={turns > 0 ? PAPER_BLUE : TICK_MUTED}
+                  strokeWidth={turns > 0 ? 1.2 : 0.8}
+                  opacity={turns > 0 ? 0.78 : 0.4}
+                />
+              );
+            })}
+            {stops.map((s, idx) => (
+              <circle
+                key={`reg-${s.day}-${idx}`}
+                cx={dayToAxisX(s.day)}
+                cy="392"
+                r="4.5"
+                fill={idx === 0 ? PAPER_BLUE : CINNABAR}
+              />
+            ))}
+          </g>
         </svg>
 
         <div className="cc-yr-chain-stops">
           {stops.map((stop, idx) => (
-            <div key={`${stop.date}-${idx}`} className="cc-yr-chain-stop">
+            <div
+              key={`${stop.date}-${idx}`}
+              className="cc-yr-chain-stop cc-yr-cue-line"
+              style={{ '--cue-delay': `${210 + idx * 180}ms` }}
+            >
               <span className="cc-yr-mono-meta">{stop.date}</span>
               <strong>{isRedacted ? `阶段里程碑 #${idx + 1}` : stop.title}</strong>
             </div>
           ))}
         </div>
 
-        <p className="cc-yr-trifold-hint">
+        <p className="cc-yr-trifold-hint cc-yr-cue-line" style={{ '--cue-delay': `${340 + count * 150}ms` }}>
           {stops.length} 个阶段节点相连 · 全年共有 {Math.max(1, review.crossMonthLinks)} 条跨月持续推进的主线
         </p>
+        </div>
       </div>
     </figure>
   );
@@ -1242,11 +1587,16 @@ function AtlasMapTrifold({
   onJumpToAct,
   onHoverDetail,
 }) {
+  const atlasRootRef = useRef(null);
   const heatmap = useMemo(
     () => (review.hasDailyTurns ? buildActivityHeatmapMatrix(review.year, review.dailyTurns) : null),
     [review.dailyTurns, review.hasDailyTurns, review.year],
   );
   const strands = useMemo(() => buildGuillocheStrands(52, 200, 142), []);
+  const orbitStrands = useMemo(
+    () => [0, 13, 26, 39].map((idx) => strands[idx]).filter(Boolean),
+    [strands],
+  );
   const atlasModel = useMemo(() => buildYearReviewAtlasModel(review, acts), [acts, review]);
   const monthSeries = atlasModel.monthSeries;
   const peakVal = Math.max(1, ...monthSeries);
@@ -1261,40 +1611,50 @@ function AtlasMapTrifold({
       case 'heatmap':
         return (
           <svg viewBox="0 0 248 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
-            {activeHeatCells.map((cell, idx) => (
-              <rect
-                key={cell.key ?? cell.day ?? idx}
-                x={4 + cell.col * 4.45}
-                y={3 + cell.row * 5.2}
-                width="3.65"
-                height="4.2"
-                rx="0.7"
-                fill={HEAT_COLORS[cell.level] || HEAT_COLORS[0]}
-              />
-            ))}
+            <g className="cc-yr-atlas-heatmap-reveal">
+              {activeHeatCells.map((cell, idx) => (
+                <rect
+                  key={cell.key ?? cell.day ?? idx}
+                  x={4 + cell.col * 4.45}
+                  y={3 + cell.row * 5.2}
+                  width="3.65"
+                  height="4.2"
+                  rx="0.7"
+                  className={cell.level > 0 ? 'cc-yr-week-ink' : undefined}
+                  style={cell.level > 0 ? { '--week-delay': `${cell.col * 11}ms` } : undefined}
+                  fill={HEAT_COLORS[cell.level] || HEAT_COLORS[0]}
+                />
+              ))}
+            </g>
           </svg>
         );
       case 'monthly-strip':
         return (
           <svg viewBox="0 0 228 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
-            {review.monthlyActiveDays.map((days, mIdx) => {
-              const level = days > 0 ? Math.max(1, Math.min(5, Math.ceil((days * 5) / maxMonthActive))) : 0;
-              return (
-                <rect
-                  key={mIdx}
-                  x={8 + mIdx * 18}
-                  y="13"
-                  width="14"
-                  height="18"
-                  rx="2.5"
-                  fill={HEAT_COLORS[level] || HEAT_COLORS[0]}
-                />
-              );
-            })}
+            <g className="cc-yr-atlas-heatmap-reveal">
+              {review.monthlyActiveDays.map((days, mIdx) => {
+                const level = days > 0 ? Math.max(1, Math.min(5, Math.ceil((days * 5) / maxMonthActive))) : 0;
+                return (
+                  <rect
+                    key={mIdx}
+                    x={8 + mIdx * 18}
+                    y="13"
+                    width="14"
+                    height="18"
+                    rx="2.5"
+                    className={level > 0 ? 'cc-yr-week-ink' : undefined}
+                    style={level > 0 ? { '--week-delay': `${mIdx * 36}ms` } : undefined}
+                    fill={HEAT_COLORS[level] || HEAT_COLORS[0]}
+                  />
+                );
+              })}
+            </g>
           </svg>
         );
       case 'ridge': {
         const ridge = buildRidgeStrands(monthSeries, 32, 19, 4);
+        const peakIdx = Math.max(0, (review.busiestMonth || 1) - 1);
+        const peakDot = ridge.dots[peakIdx];
         return (
           <svg viewBox="-10 -38 232 46" className="cc-yr-atlas-mini-svg" aria-hidden="true">
             {ridge.paths.map((p) => (
@@ -1307,6 +1667,27 @@ function AtlasMapTrifold({
                 opacity={p.lead ? 0.85 : 0.36}
               />
             ))}
+            {ridge.paths[0] && (
+              <path
+                d={ridge.paths[0].d}
+                pathLength="1"
+                fill="none"
+                stroke={CINNABAR}
+                strokeWidth="1.9"
+                className="cc-yr-live-stroke"
+                style={{ '--trace-delay': '0ms' }}
+              />
+            )}
+            {peakDot && (
+              <circle
+                cx={peakDot.x}
+                cy={peakDot.y}
+                r="3.2"
+                fill={CINNABAR}
+                className="cc-yr-ink-point"
+                style={{ '--point-delay': `${peakIdx * 45}ms` }}
+              />
+            )}
           </svg>
         );
       }
@@ -1321,27 +1702,51 @@ function AtlasMapTrifold({
         );
         return (
           <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
-            {miniRibbons.map((rb, idx) => (
-              <g key={rb.index}>
-                <path d={rb.areaD} fill={RIBBON_INKS[idx % RIBBON_INKS.length]} fillOpacity="0.18" />
-                {rb.filaments.map((fl, fIdx) => (
-                  <path
-                    key={fIdx}
-                    d={fl.d}
-                    fill="none"
-                    stroke={RIBBON_INKS[idx % RIBBON_INKS.length]}
-                    strokeWidth="0.6"
-                    opacity="0.7"
-                  />
-                ))}
-              </g>
-            ))}
+            {miniRibbons.map((rb, idx) => {
+              const color = RIBBON_INKS[idx % RIBBON_INKS.length];
+              const traceFilament = rb.filaments[Math.floor(rb.filaments.length / 2)] || rb.filaments[0];
+              return (
+                <g key={rb.index}>
+                  <path d={rb.areaD} fill={color} fillOpacity="0.18" />
+                  {rb.filaments.map((fl, fIdx) => (
+                    <path
+                      key={fIdx}
+                      d={fl.d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth="0.6"
+                      opacity="0.7"
+                    />
+                  ))}
+                  {traceFilament && (
+                    <path
+                      d={traceFilament.d}
+                      pathLength="1"
+                      fill="none"
+                      stroke={color}
+                      strokeWidth="1.6"
+                      className="cc-yr-live-stroke"
+                      style={{ '--trace-delay': `${idx * 75}ms` }}
+                    />
+                  )}
+                </g>
+              );
+            })}
           </svg>
         );
       }
       case 'deliverables':
         return (
           <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            <path
+              d="M22,13 L204,13 M22,31 L204,31"
+              pathLength="1"
+              fill="none"
+              stroke={PAPER_BLUE}
+              strokeWidth="1.1"
+              className="cc-yr-live-stroke"
+              style={{ '--trace-delay': '60ms' }}
+            />
             {Array.from({ length: 16 }, (_, idx) => {
               const col = idx % 8;
               const row = Math.floor(idx / 8);
@@ -1353,6 +1758,8 @@ function AtlasMapTrifold({
                   cy={13 + row * 18}
                   r={active ? 4.2 : 2}
                   fill={idx === 5 ? CINNABAR : (active ? PAPER_BLUE : TICK_MUTED)}
+                  className={active ? 'cc-yr-ink-point' : undefined}
+                  style={active ? { '--point-delay': `${col * 55 + row * 40}ms` } : undefined}
                 />
               );
             })}
@@ -1361,6 +1768,15 @@ function AtlasMapTrifold({
       case 'memory':
         return (
           <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            <path
+              d="M28,22 C74,8 150,36 196,22"
+              pathLength="1"
+              fill="none"
+              stroke={SPRUCE}
+              strokeWidth="1.25"
+              className="cc-yr-live-stroke"
+              style={{ '--trace-delay': '80ms' }}
+            />
             {Array.from({ length: 24 }, (_, idx) => {
               const col = idx % 8;
               const row = Math.floor(idx / 8);
@@ -1372,26 +1788,83 @@ function AtlasMapTrifold({
                   cy={9 + row * 13}
                   r={active ? 3.4 : 1.8}
                   fill={active ? PAPER_BLUE : TICK_MUTED}
+                  className={active ? 'cc-yr-ink-point' : undefined}
+                  style={active ? { '--point-delay': `${col * 60 + row * 25}ms` } : undefined}
                 />
               );
             })}
           </svg>
         );
+      case 'revisit': {
+        const gapDays = review.revisit?.gapDays || 90;
+        const gap = Math.min(0.9, Math.max(0.08, gapDays / 365));
+        const tauLocal = Math.PI * 2;
+        const pMark = (u, rad) => [
+          Number((112 + Math.sin(u * tauLocal) * rad).toFixed(1)),
+          Number((24 - Math.cos(u * tauLocal) * rad * 0.52).toFixed(1)),
+        ];
+        const aPt = pMark(-gap / 2, 34);
+        const bPt = pMark(gap / 2, 34);
+        const arcD = `M${aPt[0]},${aPt[1]} Q112,3 ${bPt[0]},${bPt[1]}`;
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            <path d="M40,28 Q112,42 184,28" fill="none" stroke={PAPER_BLUE} strokeWidth="0.75" opacity="0.55" />
+            <path d={arcD} fill="none" stroke={INK_MUTED} strokeWidth="0.9" opacity="0.55" />
+            <path
+              d={arcD}
+              pathLength="1"
+              fill="none"
+              stroke={CINNABAR}
+              strokeWidth="1.8"
+              className="cc-yr-live-stroke"
+              style={{ '--trace-delay': '110ms' }}
+            />
+            <circle cx={aPt[0]} cy={aPt[1]} r="3.4" fill={PAPER_BLUE} className="cc-yr-ink-point" style={{ '--point-delay': '0ms' }} />
+            <circle cx={bPt[0]} cy={bPt[1]} r="3.6" fill={CINNABAR} className="cc-yr-ink-point" style={{ '--point-delay': '520ms' }} />
+          </svg>
+        );
+      }
       case 'chain':
         return (
           <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
-            <path d="M18,26 C68,6 108,42 156,14 C182,4 196,26 208,22" fill="none" stroke={CINNABAR} strokeWidth="1.2" />
-            <circle cx="18" cy="26" r="3.5" fill={PAPER_BLUE} />
-            <circle cx="114" cy="24" r="3.5" fill={PAPER_BLUE} />
-            <circle cx="208" cy="22" r="3.5" fill={CINNABAR} />
+            {[-8, -4, 0, 4, 8].map((offset, idx) => (
+              <path
+                key={idx}
+                d={`M18,26 C68,${6 + offset} 108,${40 - offset} 156,${14 + offset * 0.6} C182,${6 - offset * 0.5} 196,26 208,22`}
+                fill="none"
+                stroke={idx % 2 === 0 ? PAPER_BLUE : CINNABAR}
+                strokeWidth="0.65"
+                opacity="0.52"
+              />
+            ))}
+            <path
+              d="M18,26 C68,6 108,42 156,14 C182,4 196,26 208,22"
+              pathLength="1"
+              fill="none"
+              stroke={CINNABAR}
+              strokeWidth="1.8"
+              className="cc-yr-live-stroke"
+              style={{ '--trace-delay': '40ms' }}
+            />
+            <circle cx="18" cy="26" r="3.5" fill={PAPER_BLUE} className="cc-yr-ink-point" style={{ '--point-delay': '0ms' }} />
+            <circle cx="114" cy="24" r="3.5" fill={PAPER_BLUE} className="cc-yr-ink-point" style={{ '--point-delay': '340ms' }} />
+            <circle cx="208" cy="22" r="3.5" fill={CINNABAR} className="cc-yr-ink-point" style={{ '--point-delay': '680ms' }} />
           </svg>
         );
       default:
         return (
           <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
             <line x1="22" y1="24" x2="202" y2="24" stroke={INK_MUTED} strokeWidth="0.9" />
-            <circle cx="22" cy="24" r="4" fill={PAPER_BLUE} />
-            <circle cx="202" cy="24" r="4" fill={CINNABAR} />
+            <path
+              d="M22,24 L202,24"
+              pathLength="1"
+              fill="none"
+              stroke={CINNABAR}
+              strokeWidth="1.7"
+              className="cc-yr-live-stroke"
+            />
+            <circle cx="22" cy="24" r="4" fill={PAPER_BLUE} className="cc-yr-ink-point" style={{ '--point-delay': '0ms' }} />
+            <circle cx="202" cy="24" r="4" fill={CINNABAR} className="cc-yr-ink-point" style={{ '--point-delay': '520ms' }} />
           </svg>
         );
     }
@@ -1403,8 +1876,24 @@ function AtlasMapTrifold({
   const rightTiles = tiles.slice(half);
   const tau = Math.PI * 2;
 
+  const activateTileReading = (event, pitch) => {
+    if (previewExport) return;
+    const target = event.currentTarget;
+    if (atlasRootRef.current) {
+      atlasRootRef.current.querySelectorAll('.is-reading').forEach((node) => {
+        if (node !== target) node.classList.remove('is-reading');
+      });
+    }
+    target?.classList.add('is-reading');
+    onHoverDetail(pitch);
+  };
+
+  const clearTileReading = (event) => {
+    event.currentTarget?.classList.remove('is-reading');
+  };
+
   return (
-    <figure className={`cc-yr-sheet cc-yr-sheet--trifold cc-yr-sheet--atlas ${portrait ? 'is-portrait' : ''}`}>
+    <figure ref={atlasRootRef} className={`cc-yr-sheet cc-yr-sheet--trifold cc-yr-sheet--atlas ${portrait ? 'is-portrait' : ''}`}>
       <div className="cc-yr-trifold-paper cc-yr-atlas-paper">
         <div className="cc-yr-trifold-creases" aria-hidden="true">
           <span className="is-fold-1" />
@@ -1421,10 +1910,14 @@ function AtlasMapTrifold({
               <button
                 key={tile.id}
                 type="button"
-                className="cc-yr-atlas-tile"
+                className="cc-yr-atlas-tile is-west"
+                style={{ '--leaf-lag': `${220 + idx * 80}ms` }}
                 data-atlas-jump={tile.target}
                 disabled={previewExport}
-                onMouseEnter={() => onHoverDetail(idx)}
+                onMouseEnter={(e) => activateTileReading(e, idx)}
+                onMouseLeave={clearTileReading}
+                onFocus={(e) => activateTileReading(e, idx)}
+                onBlur={clearTileReading}
                 onClick={(e) => {
                   e.stopPropagation();
                   onJumpToAct(tile.target, e.currentTarget);
@@ -1444,7 +1937,10 @@ function AtlasMapTrifold({
               data-atlas-jump="poster"
               disabled={previewExport}
               aria-label="查看年度海报"
-              onMouseEnter={() => onHoverDetail(5)}
+              onMouseEnter={(e) => activateTileReading(e, 5)}
+              onMouseLeave={clearTileReading}
+              onFocus={(e) => activateTileReading(e, 5)}
+              onBlur={clearTileReading}
               onClick={(e) => {
                 e.stopPropagation();
                 onJumpToAct('poster', e.currentTarget);
@@ -1462,16 +1958,31 @@ function AtlasMapTrifold({
                 {[106, 112, 184, 202].map((rad) => (
                   <circle key={rad} r={rad} fill="none" stroke={INK_MUTED} strokeWidth="0.65" opacity="0.38" />
                 ))}
-                <g fill="none" stroke="url(#yr-atlas-spectrum)">
+                <g fill="none" stroke="url(#yr-atlas-spectrum)" className="cc-yr-foil-weave">
                   {strands.map((s) => (
                     <path key={s.key} d={s.d} strokeWidth={s.major ? 0.95 : 0.58} opacity={s.opacity} />
+                  ))}
+                  {orbitStrands.map((s, oIdx) => (
+                    <path
+                      key={`atlas-orbit-${s.key}`}
+                      d={s.d}
+                      pathLength="1"
+                      stroke={oIdx < 2 ? CINNABAR : PAPER_BLUE}
+                      strokeWidth="1.5"
+                      className="cc-yr-live-stroke is-orbit"
+                      style={{ '--trace-delay': `${oIdx * 140}ms` }}
+                    />
                   ))}
                 </g>
                 {monthSeries.map((val, m) => {
                   const isTop = val > 0 && m + 1 === review.busiestMonth;
                   const labelA = ((m + 0.5) / 12) * tau;
                   return (
-                    <g key={m}>
+                    <g
+                      key={m}
+                      className="cc-yr-atlas-month-stamp"
+                      style={{ '--stamp-delay': `${240 + m * 46}ms` }}
+                    >
                       {Array.from({ length: 14 }, (_, k) => {
                         const q = (m + (k + 0.5) / 14) / 12;
                         const h = 3 + (15 * val) / peakVal;
@@ -1502,7 +2013,7 @@ function AtlasMapTrifold({
                 })}
               </svg>
               <div className="cc-yr-atlas-seal-core">
-                <CatsCoFolioMark size={24} />
+                <CatsCoFolioMark size={24} unfold />
                 <strong className="cc-yr-atlas-hero">{totalTurns.toLocaleString('en-US')}</strong>
                 <span className="cc-yr-atlas-unit">年度协作回合</span>
                 <span className="cc-yr-atlas-archetype">{review.archetype.title}</span>
@@ -1515,10 +2026,14 @@ function AtlasMapTrifold({
               <button
                 key={tile.id}
                 type="button"
-                className="cc-yr-atlas-tile"
+                className="cc-yr-atlas-tile is-east"
+                style={{ '--leaf-lag': `${260 + idx * 80}ms` }}
                 data-atlas-jump={tile.target}
                 disabled={previewExport}
-                onMouseEnter={() => onHoverDetail(idx + 3)}
+                onMouseEnter={(e) => activateTileReading(e, idx + 3)}
+                onMouseLeave={clearTileReading}
+                onFocus={(e) => activateTileReading(e, idx + 3)}
+                onBlur={clearTileReading}
                 onClick={(e) => {
                   e.stopPropagation();
                   onJumpToAct(tile.target, e.currentTarget);
@@ -1640,7 +2155,7 @@ export default function YearReviewModal({
         setTurnDirection(step > 0 ? 'forward' : 'backward');
         if (!muted) {
           const beats = nextId === 'chain' && review?.journey?.length
-            ? review.journey.map((_, idx) => 0.55 + idx * 0.42)
+            ? review.journey.map((_, idx) => 0.22 + idx * 0.22)
             : undefined;
           soundRef.current?.playTurn(step, volume, nextId, beats);
         }
