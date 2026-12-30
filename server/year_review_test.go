@@ -391,6 +391,70 @@ func TestYearReviewServesPrecomputedSnapshotWithoutDatabaseLoad(t *testing.T) {
 	if got.ActiveDays != 120 || got.Archetype.ID != "cross_device_commander" {
 		t.Fatalf("unexpected snapshot payload: %+v", got)
 	}
+	if len(got.DailyTurns) != 0 {
+		t.Fatalf("legacy snapshot without daily_turns must omit DailyTurns rather than zero-filling %d days", len(got.DailyTurns))
+	}
+	var rawMap map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawMap); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := rawMap["daily_turns"]; present {
+		t.Fatalf("legacy snapshot JSON should omit daily_turns when absent, got %v", rawMap["daily_turns"])
+	}
+}
+
+func TestYearReviewMultiBotToolAttributionDoesNotCreditReplyWinnerOnly(t *testing.T) {
+	toolBlocks, _ := json.Marshal([]types.ContentBlock{
+		{Type: "tool_use", ID: "t1", Name: "execute_shell", Input: map[string]interface{}{"command": "go test ./..."}},
+		{Type: "tool_use", ID: "t2", Name: "read_file", Input: map[string]interface{}{"file_path": "main.go"}},
+		{Type: "tool_use", ID: "t3", Name: "edit_file", Input: map[string]interface{}{"file_path": "main.go"}},
+		{Type: "tool_use", ID: "t4", Name: "execute_shell", Input: map[string]interface{}{"command": "pnpm test"}},
+	})
+	db := &fakeYearReviewStore{
+		users: map[int64]*types.User{
+			7: {ID: 7, Username: "chen", DisplayName: "陈默", AccountType: types.AccountHuman, CreatedAt: mustShanghaiTime(t, "2026-01-10 09:00:00")},
+		},
+		rawByUser: map[int64]*store.YearReviewRawFacts{
+			7: {
+				OwnedBots: []store.YearReviewPartnerBot{
+					{UID: 42, DisplayName: "顾问小八", Role: "general", IsOwned: true},
+					{UID: 43, DisplayName: "执行工匠", Role: "coder", IsOwned: true},
+				},
+				Messages: []store.YearReviewMessageFact{
+					{ID: 1, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-03-01 10:00:00")},
+					{ID: 2, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a1", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-03-01 10:01:00")},
+					{ID: 3, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-03-02 10:00:00")},
+					{ID: 4, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a2", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-03-02 10:01:00")},
+					{ID: 5, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 7, Content: "q3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-03-03 10:00:00")},
+					{ID: 6, TopicID: "p2p_7_42", IsPrivateTask: true, FromUID: 42, IsBotSender: true, Content: "a3", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-03-03 10:01:00")},
+					// Bot 43 executes all 4 tool calls on an internal row + 1 visible reply
+					{ID: 7, TopicID: "p2p_7_43", IsPrivateTask: true, FromUID: 43, IsBotSender: true, Content: "", MsgType: "text", ContentBlocks: toolBlocks, CreatedAt: mustShanghaiTime(t, "2026-03-03 11:00:00")},
+					{ID: 8, TopicID: "p2p_7_43", IsPrivateTask: true, FromUID: 43, IsBotSender: true, Content: "done", MsgType: "text", CreatedAt: mustShanghaiTime(t, "2026-03-03 11:01:00")},
+				},
+			},
+		},
+	}
+
+	handler := NewYearReviewHandler(db)
+	handler.now = func() time.Time { return mustShanghaiTime(t, "2026-12-28 20:00:00") }
+	rec := httptest.NewRecorder()
+	handler.HandleMyYearReview(rec, yearReviewReq(http.MethodGet, "/api/me/year-review?year=2026", 7))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var got types.YearReview
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.TopPartner == nil || got.TopPartner.UID != 42 {
+		t.Fatalf("expected top_partner UID 42 by visible replies, got %+v", got.TopPartner)
+	}
+	if got.Archetype.ID != "execution_director" {
+		t.Fatalf("expected execution_director archetype, got %s", got.Archetype.ID)
+	}
+	if containsSubstring(got.PartnerNote, "顾问小八 在后台为你动手执行了 4 次") {
+		t.Fatalf("partner_note falsely credited reply-only bot 42 with bot 43's tool calls: %q", got.PartnerNote)
+	}
 }
 
 func TestYearReviewEndToEndWithJWTMiddleware(t *testing.T) {

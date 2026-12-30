@@ -239,11 +239,13 @@ export function createLetterSoundEngine() {
     }
   };
 
-  const playDetail = (pitchIndex = 0, volume = 0.45) => {
-    if (!volume || !ctx || !graph || ctx.state !== 'running') return;
+  const playDetail = (pitchIndex = 0, volume = 0.45, { unlock = false } = {}) => {
+    if (!volume) return;
     if (typeof document !== 'undefined' && document.hidden) return;
-    const now = ctx.currentTime;
-    if (now - lastDetailAt < 0.18 || now - lastTurnAt < 0.2) return;
+    const audio = unlock ? ensureContext() : ctx;
+    if (!audio || !graph || (!unlock && audio.state !== 'running')) return;
+    const now = audio.currentTime;
+    if (!unlock && (now - lastDetailAt < 0.18 || now - lastTurnAt < 0.2)) return;
     lastDetailAt = now;
     setVolume(volume);
 
@@ -251,21 +253,21 @@ export function createLetterSoundEngine() {
     const hz = DETAIL_HZ[idx];
 
     let dest = graph.master;
-    if (typeof ctx.createStereoPanner === 'function') {
-      const panner = ctx.createStereoPanner();
+    if (typeof audio.createStereoPanner === 'function') {
+      const panner = audio.createStereoPanner();
       panner.pan.value = idx === 0 ? 0 : (idx <= 3 ? -0.22 : 0.22);
       panner.connect(graph.master);
       panner.connect(graph.room);
       dest = panner;
     }
 
-    const noise = ctx.createBufferSource();
+    const noise = audio.createBufferSource();
     noise.buffer = graph.air;
-    const filter = ctx.createBiquadFilter();
+    const filter = audio.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.setValueAtTime(hz * 3.8, now);
     filter.frequency.exponentialRampToValueAtTime(hz * 1.65, now + 0.15);
-    const nGain = ctx.createGain();
+    const nGain = audio.createGain();
     nGain.gain.setValueAtTime(0.00001, now);
     nGain.gain.linearRampToValueAtTime(0.028, now + 0.03);
     nGain.gain.exponentialRampToValueAtTime(0.00001, now + 0.22);
@@ -275,10 +277,10 @@ export function createLetterSoundEngine() {
     noise.start(now);
     noise.stop(now + 0.24);
 
-    const osc = ctx.createOscillator();
+    const osc = audio.createOscillator();
     osc.type = 'sine';
     osc.frequency.value = hz;
-    const oGain = ctx.createGain();
+    const oGain = audio.createGain();
     oGain.gain.setValueAtTime(0.00001, now);
     oGain.gain.linearRampToValueAtTime(0.021, now + 0.05);
     oGain.gain.exponentialRampToValueAtTime(0.00001, now + 0.48);

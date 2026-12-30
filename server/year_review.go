@@ -261,8 +261,17 @@ func (h *YearReviewHandler) readSnapshot(uid int64, year int) (types.YearReview,
 	if snap.MonthlyTurns == nil {
 		snap.MonthlyTurns = make([]int, 12)
 	}
-	if snap.DailyTurns == nil {
-		snap.DailyTurns = make([]int, daysInYearReviewYear(year))
+	if len(snap.DailyTurns) > 0 && snap.ActiveDays > 0 {
+		hasNonZeroDay := false
+		for _, v := range snap.DailyTurns {
+			if v > 0 {
+				hasNonZeroDay = true
+				break
+			}
+		}
+		if !hasNonZeroDay {
+			snap.DailyTurns = nil
+		}
 	}
 	if snap.Chapters == nil {
 		snap.Chapters = []string{}
@@ -374,6 +383,7 @@ type yearReviewAccumulator struct {
 	windowCounts          []int
 	partnerTurns          map[int64]int
 	partnerMonthly        map[int64]*[12]int
+	partnerToolCalls      map[int64]int
 	toolMonthly           [6][12]int
 	privateTopicTopics    map[string]*privateTopicActivity
 	privateTaskTopicsSeen map[string]bool
@@ -405,6 +415,7 @@ func newYearReviewAccumulator(uid int64, year int) *yearReviewAccumulator {
 		windowCounts:          make([]int, 5), // 0:清晨 05-09, 1:上午 09-12, 2:午后 12-18, 3:夜晚 18-23, 4:深夜 23-05
 		partnerTurns:          make(map[int64]int),
 		partnerMonthly:        make(map[int64]*[12]int),
+		partnerToolCalls:      make(map[int64]int),
 		privateTopicTopics:    make(map[string]*privateTopicActivity),
 		privateTaskTopicsSeen: make(map[string]bool),
 	}
@@ -503,7 +514,9 @@ func (a *yearReviewAccumulator) ingestMessage(
 	// Tool blocks on internal runtime rows still represent work executed for this user,
 	// whereas only user-visible replies count toward reply, monthly, and partner turn metrics.
 	// Historical remote target calls are counted without overriding current active device authorizations.
-	accumulateToolExecutionBlocks(&a.execStats, &a.toolMonthly, monthIdx, blocks)
+	if addedTools := accumulateToolExecutionBlocks(&a.execStats, &a.toolMonthly, monthIdx, blocks); addedTools > 0 && m.FromUID > 0 {
+		a.partnerToolCalls[m.FromUID] += addedTools
+	}
 	if !isVisibleYearReviewTurn(m.MsgType, m.Content, blocks) {
 		return
 	}
@@ -655,8 +668,9 @@ func (a *yearReviewAccumulator) Finalize(user *types.User, raw *store.YearReview
 		mode = "full"
 	}
 
+	singlePartnerTools := topPartner != nil && a.execStats.TotalToolCalls > 0 && a.partnerToolCalls[topPartner.UID] == a.execStats.TotalToolCalls
 	chapters := buildAdaptiveChapters(mode, len(a.activeDaySet), a.userMessages, a.execStats, len(channels), deliverables, memory, evolution, raw.CollaborativeGroups)
-	archetype, partnerNote := deriveArchetypeAndNote(mode, displayName, companionDays, len(a.activeDaySet), topPartner, a.execStats, deliverables, memory, evolution, channels)
+	archetype, partnerNote := deriveArchetypeAndNote(mode, displayName, companionDays, len(a.activeDaySet), topPartner, singlePartnerTools, a.execStats, deliverables, memory, evolution, channels)
 
 	return types.YearReview{
 		Year:                a.year,
@@ -824,12 +838,14 @@ func isVisibleYearReviewTurn(msgType, content string, blocks []types.ContentBloc
 	return !isInternalAgentWorkingMessage(displayType, content, blocks)
 }
 
-func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, monthly *[6][12]int, monthIdx int, blocks []types.ContentBlock) {
+func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, monthly *[6][12]int, monthIdx int, blocks []types.ContentBlock) int {
 	inMonth := monthly != nil && monthIdx >= 0 && monthIdx < 12
+	added := 0
 	for _, block := range blocks {
 		if block.Type != "tool_use" {
 			continue
 		}
+		added++
 		stats.TotalToolCalls++
 		name := strings.ToLower(strings.TrimSpace(block.Name))
 		switch {
@@ -871,6 +887,7 @@ func accumulateToolExecutionBlocks(stats *types.YearReviewExecution, monthly *[6
 			stats.RemoteTargetCalls++
 		}
 	}
+	return added
 }
 
 func countNonZeroMonths(m [12]int) int {
@@ -1441,6 +1458,7 @@ func deriveArchetypeAndNote(
 	companionDays int,
 	activeDays int,
 	topPartner *types.YearReviewPartner,
+	singlePartnerTools bool,
 	exec types.YearReviewExecution,
 	deliverables types.YearReviewDeliverables,
 	memory types.YearReviewMemory,
@@ -1465,14 +1483,21 @@ func deriveArchetypeAndNote(
 
 	switch {
 	case exec.TotalToolCalls > 0 && exec.AuthorizedDevices >= 2:
-		return types.YearReviewArchetype{
-				ID:      "cross_device_commander",
-				Title:   "跨端调度指挥官",
-				Summary: "让工作在最合适的授权电脑间无缝流转，不再被单一屏幕束缚。",
-			}, fmt.Sprintf(
+		note := fmt.Sprintf(
+			"这一年你与 %s 等 AI 搭档并肩工作了 %d 天，跨越 %d 个授权环境完成了 %d 次工具执行。你只管交代目标，剩下的路交由搭档们跑通。",
+			partnerName, activeDays, exec.AuthorizedDevices, exec.TotalToolCalls,
+		)
+		if singlePartnerTools {
+			note = fmt.Sprintf(
 				"这一年你与 %s 并肩工作了 %d 天，跨越 %d 个授权环境完成了 %d 次工具执行。你只管交代目标，剩下的路它替你跑通。",
 				partnerName, activeDays, exec.AuthorizedDevices, exec.TotalToolCalls,
 			)
+		}
+		return types.YearReviewArchetype{
+			ID:      "cross_device_commander",
+			Title:   "跨端调度指挥官",
+			Summary: "让工作在最合适的授权电脑间无缝流转，不再被单一屏幕束缚。",
+		}, note
 	case evolution.SkillEvolutions > 0 || evolution.SkillPublications > 0:
 		return types.YearReviewArchetype{
 				ID:      "skill_architect",
@@ -1501,14 +1526,21 @@ func deriveArchetypeAndNote(
 				partnerName,
 			)
 	case exec.TotalToolCalls >= 3:
-		return types.YearReviewArchetype{
-				ID:      "execution_director",
-				Title:   "任务编排主理人",
-				Summary: "擅长把多步骤工程与检索交给搭档动手查证，自己专注关键判断。",
-			}, fmt.Sprintf(
+		note := fmt.Sprintf(
+			"这一年 AI 员工团队在后台为你动手执行了 %d 次文件、命令与子任务操作。你握住方向盘，繁琐的过程交由搭档们落地。",
+			exec.TotalToolCalls,
+		)
+		if singlePartnerTools {
+			note = fmt.Sprintf(
 				"这一年 %s 在后台为你动手执行了 %d 次文件、命令与子任务操作。你握住方向盘，繁琐的过程交由它落地。",
 				partnerName, exec.TotalToolCalls,
 			)
+		}
+		return types.YearReviewArchetype{
+			ID:      "execution_director",
+			Title:   "任务编排主理人",
+			Summary: "擅长把多步骤工程与检索交给搭档动手查证，自己专注关键判断。",
+		}, note
 	default:
 		channelSuffix := ""
 		if len(channels) > 0 {

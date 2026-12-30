@@ -45,64 +45,15 @@ export function formatChineseDate(raw) {
   return s;
 }
 
-function synthesizeDailyTurnsFromMonthly(year, monthlyActiveDays, monthlyTurns, longestStreak, busiestMonth) {
-  const totalDays = daysInYear(year);
-  const daily = Array(totalDays).fill(0);
-  const peakMonthIdx = busiestMonth >= 1 && busiestMonth <= 12 ? busiestMonth - 1 : -1;
-
-  for (let m = 0; m < 12; m += 1) {
-    const mDays = monthDaysInYear(year, m);
-    const offset = monthOffsetInYear(year, m);
-    const active = Math.min(mDays, Math.max(0, Number(monthlyActiveDays[m]) || 0));
-    const turns = Math.max(active, Number(monthlyTurns[m]) || 0);
-    if (active <= 0) continue;
-
-    if (m === peakMonthIdx && longestStreak > 1 && longestStreak <= active) {
-      const startDay = Math.max(0, Math.min(mDays - longestStreak, 2));
-      const baseTurn = Math.max(1, Math.floor(turns / active));
-      let remainingTurns = turns;
-      for (let k = 0; k < longestStreak; k += 1) {
-        const val = k === Math.floor(longestStreak / 2)
-          ? Math.max(baseTurn + 2, Math.ceil(baseTurn * 1.45))
-          : baseTurn;
-        daily[offset + startDay + k] = val;
-        remainingTurns = Math.max(0, remainingTurns - val);
-      }
-      const leftSlots = active - longestStreak;
-      if (leftSlots > 0) {
-        const spanStart = startDay + longestStreak + 2;
-        const avail = Math.max(1, mDays - spanStart);
-        for (let j = 0; j < leftSlots; j += 1) {
-          const d = Math.min(mDays - 1, spanStart + Math.floor(((j + 0.5) * avail) / leftSlots));
-          const slotIdx = daily[offset + d] > 0 ? Math.min(mDays - 1, d + 1) : d;
-          daily[offset + slotIdx] += Math.max(1, Math.round(remainingTurns / leftSlots));
-        }
-      }
-      continue;
-    }
-
-    let remaining = turns;
-    for (let j = 0; j < active; j += 1) {
-      const pos = Math.min(mDays - 1, Math.floor(((j + 0.5) * mDays) / active));
-      const weight = 0.75 + 0.5 * Math.sin(((j + 1) / (active + 1)) * Math.PI);
-      const val = j === active - 1
-        ? Math.max(1, remaining)
-        : Math.max(1, Math.min(remaining - (active - 1 - j), Math.round((turns / active) * weight)));
-      daily[offset + pos] = val;
-      remaining = Math.max(active - 1 - j, remaining - val);
-    }
-  }
-  return daily;
-}
-
 function normalizeSeriesList(rawList) {
   if (!Array.isArray(rawList)) return [];
   return rawList
     .filter((item) => item && typeof item === 'object')
     .map((item) => {
-      const monthly = Array.isArray(item.monthly) && item.monthly.length === 12
+      const hasMonthly = Array.isArray(item.monthly) && item.monthly.length === 12;
+      const monthly = hasMonthly
         ? item.monthly.map((v) => Math.max(0, Number(v) || 0))
-        : Array(12).fill(0);
+        : [];
       const months = Number(item.months) || monthly.filter((v) => v > 0).length;
       const count = Math.max(0, Number(item.count) || monthly.reduce((a, b) => a + b, 0));
       return {
@@ -130,27 +81,33 @@ export function normalizeYearReview(raw) {
     ? source.monthly_turns.map((v) => Math.max(0, Number(v) || 0))
     : Array(12).fill(0);
 
+  const activeDays = Math.max(0, Number(source.active_days) || 0);
   const longestStreakDays = Math.max(0, Number(source.longest_streak_days) || 0);
   const busiestMonth = Math.max(0, Math.min(12, Number(source.busiest_month) || 0));
 
-  const hasValidDaily = Array.isArray(source.daily_turns)
+  const rawDailyProvided = Array.isArray(source.daily_turns)
     && (source.daily_turns.length === 365 || source.daily_turns.length === 366);
-  const dailyTurns = hasValidDaily
+  const parsedDaily = rawDailyProvided
     ? Array.from({ length: totalYearDays }, (_, i) => Math.max(0, Number(source.daily_turns[i]) || 0))
-    : synthesizeDailyTurnsFromMonthly(year, monthlyActive, monthlyTurns, longestStreakDays, busiestMonth);
+    : [];
+  const hasNonZeroDaily = parsedDaily.some((v) => v > 0);
+  const hasDailyTurns = rawDailyProvided && (activeDays === 0 || hasNonZeroDaily);
+  const dailyTurns = hasDailyTurns ? parsedDaily : [];
 
   let firstActiveIdx = -1;
   let lastActiveIdx = -1;
-  for (let d = 0; d < dailyTurns.length; d += 1) {
-    if (dailyTurns[d] > 0) {
-      if (firstActiveIdx < 0) firstActiveIdx = d;
-      lastActiveIdx = d;
+  if (hasDailyTurns) {
+    for (let d = 0; d < dailyTurns.length; d += 1) {
+      if (dailyTurns[d] > 0) {
+        if (firstActiveIdx < 0) firstActiveIdx = d;
+        lastActiveIdx = d;
+      }
     }
   }
 
   let derivedStreakStart = '';
   let derivedStreakEnd = '';
-  if (!source.streak_start_date && longestStreakDays > 1) {
+  if (hasDailyTurns && !source.streak_start_date && longestStreakDays > 1) {
     let bestLen = 0;
     let bestEnd = -1;
     let curLen = 0;
@@ -191,22 +148,16 @@ export function normalizeYearReview(raw) {
 
   let toolSeries = normalizeSeriesList(source.tool_series);
   if (toolSeries.length === 0 && normalizedExecution.totalToolCalls > 0) {
-    const turnSum = Math.max(1, monthlyTurns.reduce((a, b) => a + b, 0));
-    toolSeries = buildExecutionBreakdown(normalizedExecution).map((item) => {
-      const monthly = monthlyTurns.map((t) => (
-        t > 0 ? Math.max(1, Math.round((item.count * t) / turnSum)) : 0
-      ));
-      return {
-        key: item.id,
-        label: item.label,
-        role: '',
-        avatarUrl: '',
-        isOwned: false,
-        count: item.count,
-        months: monthly.filter((v) => v > 0).length,
-        monthly,
-      };
-    });
+    toolSeries = buildExecutionBreakdown(normalizedExecution).map((item) => ({
+      key: item.id,
+      label: item.label,
+      role: '',
+      avatarUrl: '',
+      isOwned: false,
+      count: item.count,
+      months: 0,
+      monthly: [],
+    }));
   }
 
   const rawRevisit = source.revisit && typeof source.revisit === 'object' ? source.revisit : null;
@@ -245,7 +196,7 @@ export function normalizeYearReview(raw) {
     avatarUrl: String(source.avatar_url || ''),
     joinedAt: String(source.joined_at || ''),
     companionDays: Math.max(1, Number(source.companion_days) || 1),
-    activeDays: Math.max(0, Number(source.active_days) || 0),
+    activeDays,
     longestStreakDays,
     lateNightDays: Math.max(0, Number(source.late_night_days) || 0),
     userMessages: Math.max(0, Number(source.user_messages) || 0),
@@ -256,6 +207,7 @@ export function normalizeYearReview(raw) {
     busiestMonth,
     monthlyActiveDays: monthlyActive,
     monthlyTurns,
+    hasDailyTurns,
     dailyTurns,
     firstActiveDate: source.first_active_date
       ? formatChineseDate(source.first_active_date)
@@ -364,7 +316,7 @@ export function buildYearReviewActs(review) {
     { id: 'cover', label: '序章' },
     { id: 'days', label: '落笔的日子' },
   ];
-  if (review.activeDays >= 2) {
+  if (review.hasDailyTurns && review.activeDays >= 2) {
     acts.push({ id: 'ring', label: '日常印记' });
   }
   if (review.chapters.has('rhythm')) {
@@ -532,6 +484,145 @@ export function buildMonthContourSeal(dayValues, globalMax = 1) {
   });
 
   return { rings, ticks };
+}
+
+export function buildMonthAggregateSeal(monthTurns, maxMonthTurns) {
+  const safeMax = Math.max(1, maxMonthTurns || 1);
+  const ratio = monthTurns > 0 ? Math.sqrt(Math.min(1, monthTurns / safeMax)) : 0;
+  const rings = [];
+  if (ratio > 0) {
+    const tau = Math.PI * 2;
+    const knots = 24;
+    for (let k = 0; k < 12; k += 1) {
+      const phase = (tau * k) / 12;
+      const pts = Array.from({ length: knots }, (_, idx) => {
+        const u = (tau * idx) / knots;
+        const fold = 0.55 * Math.cos(phase + 3 * u) + 0.45 * Math.cos(phase - 2 * u);
+        const rad = 31 + ratio * 10 + (7 + ratio * 3.2) * fold;
+        return [Number((rad * Math.sin(u)).toFixed(2)), Number((-rad * Math.cos(u)).toFixed(2))];
+      });
+      const at = (i) => pts[(i + knots) % knots];
+      const ctrl = (i, sign) => at(i).map((val, idx) => (
+        Number((val + (sign * (at(i + 1)[idx] - at(i - 1)[idx])) / 6).toFixed(2))
+      ));
+      let d = `M${pts[0][0]},${pts[0][1]}`;
+      for (let i = 0; i < knots; i += 1) {
+        const c1 = ctrl(i, 1);
+        const c2 = ctrl(i + 1, -1);
+        const end = at(i + 1);
+        d += `C${c1[0]},${c1[1]} ${c2[0]},${c2[1]} ${end[0]},${end[1]}`;
+      }
+      rings.push(`${d}Z`);
+    }
+  }
+  return { rings, ticks: [] };
+}
+
+export function buildYearReviewAtlasModel(review, actsInput) {
+  const r = review?.chapters instanceof Set ? review : normalizeYearReview(review);
+  const acts = Array.isArray(actsInput) ? actsInput : buildYearReviewActs(r);
+  const actIdSet = new Set(acts.map((a) => a.id));
+  const monthSeries = r.monthlyTurns.some((v) => v > 0) ? r.monthlyTurns : r.monthlyActiveDays;
+  const activeMonthCount = r.monthlyActiveDays.filter((v) => v > 0).length;
+  const deliverableTotal = r.deliverables.filesCount
+    + r.deliverables.officeRevisions
+    + r.deliverables.annotatedReviews;
+
+  let rhythmTitle = '全年协作节律';
+  let rhythmCaption = `活跃 ${activeMonthCount} 个月`;
+  if (r.busiestMonth >= 1 && r.busiestMonth <= 12) {
+    const bmIdx = r.busiestMonth - 1;
+    const bmTurns = r.monthlyTurns[bmIdx] || 0;
+    const bmDays = r.monthlyActiveDays[bmIdx] || 0;
+    rhythmTitle = `${r.busiestMonth} 月达峰值`;
+    rhythmCaption = bmTurns > 0
+      ? `当月 ${bmTurns} 回合（活跃 ${bmDays} 天）· 全年活跃 ${activeMonthCount} 个月`
+      : `当月活跃 ${bmDays} 天 · 全年活跃 ${activeMonthCount} 个月`;
+  }
+
+  const tiles = [
+    {
+      id: 'ring',
+      target: actIdSet.has('ring') ? 'ring' : 'days',
+      kind: r.hasDailyTurns ? 'heatmap' : 'monthly-strip',
+      title: `${r.activeDays} 天并肩`,
+      caption: `最长连续 ${r.longestStreakDays} 天 · 相识 ${r.companionDays} 天`,
+    },
+    {
+      id: 'rhythm',
+      target: actIdSet.has('rhythm') ? 'rhythm' : 'days',
+      kind: 'ridge',
+      title: rhythmTitle,
+      caption: rhythmCaption,
+    },
+  ];
+
+  if (r.execution.totalToolCalls > 0 || r.execution.authorizedDevices > 0 || r.execution.remoteTargetCalls > 0) {
+    tiles.push({
+      id: 'execution',
+      target: actIdSet.has('execution') ? 'execution' : 'days',
+      kind: 'sankey',
+      title: `${r.execution.totalToolCalls} 次工具执行`,
+      caption: r.execution.authorizedDevices > 0
+        ? `当前授权 ${r.execution.authorizedDevices} 台 · 跨端调度 ${r.execution.remoteTargetCalls} 次`
+        : (r.execution.remoteTargetCalls > 0 ? `历史跨端调度 ${r.execution.remoteTargetCalls} 次` : '多端工作席位实时响应'),
+    });
+  }
+
+  if (deliverableTotal > 0 || r.deliverables.imagesCount > 0 || r.deliverables.voiceCount > 0) {
+    tiles.push({
+      id: 'archive',
+      target: actIdSet.has('archive') ? 'archive' : 'poster',
+      kind: 'deliverables',
+      title: `${deliverableTotal} 项交付与修订`,
+      caption: r.deliverables.officeRevisions > 0
+        ? `含最后在线修订 Office 附件 ${r.deliverables.officeRevisions} 份`
+        : `文件交付 ${r.deliverables.filesCount} 份 · 视觉 ${r.deliverables.imagesCount} 张`,
+    });
+  }
+
+  if (r.memory.wikiCount > 0 || r.evolution.skillEvolutions > 0 || r.deliverables.projectsCount > 0) {
+    tiles.push({
+      id: 'memory',
+      target: actIdSet.has('archive') ? 'archive' : 'poster',
+      kind: 'memory',
+      title: `${r.memory.wikiCount} 篇长期记忆`,
+      caption: `推进 ${r.deliverables.projectsCount} 个项目 · 技能进化 ${r.evolution.skillEvolutions} 次`,
+    });
+  }
+
+  if (r.revisit) {
+    tiles.push({
+      id: 'revisit',
+      target: actIdSet.has('revisit') ? 'revisit' : (actIdSet.has('archive') ? 'archive' : 'days'),
+      kind: 'revisit',
+      title: `时隔 ${r.revisit.gapDays} 天重拾`,
+      caption: '长线主题跨月接续推进',
+    });
+  } else if (r.journey.length >= 2) {
+    const span = Math.max(1, r.journey[r.journey.length - 1].day - r.journey[0].day);
+    tiles.push({
+      id: 'chain',
+      target: actIdSet.has('chain') ? 'chain' : (actIdSet.has('archive') ? 'archive' : 'days'),
+      kind: 'chain',
+      title: `跨越 ${span} 天`,
+      caption: `${r.journey.length} 个阶段节点彼此呼应`,
+    });
+  } else if (r.crossMonthLinks > 0) {
+    tiles.push({
+      id: 'chain',
+      target: actIdSet.has('chain') ? 'chain' : (actIdSet.has('archive') ? 'archive' : 'days'),
+      kind: 'chain',
+      title: `${r.crossMonthLinks} 条跨月脉络`,
+      caption: '多月持续演进的工作主线',
+    });
+  }
+
+  return {
+    monthSeries,
+    deliverableTotal,
+    tiles,
+  };
 }
 
 export function buildSankeyRibbons(rows, width = 520, originY = 360, topY = 90, totalH = 540, fullDepth = 200) {
@@ -1238,7 +1329,9 @@ export function drawYearReviewAtlasOnCanvas(
   const brandTitle = `CatsCo · ${r.year} 年度全景`;
   ctx.fillText(brandTitle, centerX - ctx.measureText(brandTitle).width / 2, portrait ? 54 : 68);
 
-  const activityCaption = showDaily ? '逐日活跃分布' : '仅显示每周活跃天数';
+  const activityCaption = r.hasDailyTurns
+    ? (showDaily ? '逐日活跃分布' : '仅显示每周活跃天数')
+    : '按各月已知活跃统计汇总';
   const coda = `写下时是寻常的一天，翻开时已是一年 · ${activityCaption} · 脱敏分享视图`;
   ctx.fillStyle = softInk;
   ctx.font = `400 16px ${fontSans}`;
@@ -1320,16 +1413,15 @@ export function drawYearReviewAtlasOnCanvas(
   ctx.fillText(archStr, -ctx.measureText(archStr).width / 2, 78);
   ctx.restore();
 
-  // 4. Six Miniature Aggregate Plates on Left & Right Wings
-  const heatmap = buildActivityHeatmapMatrix(r.year, r.dailyTurns);
+  // 4. Shared Canonical Aggregate Plates on Left & Right Wings
+  const atlasModel = buildYearReviewAtlasModel(r);
+  const heatmap = r.hasDailyTurns ? buildActivityHeatmapMatrix(r.year, r.dailyTurns) : null;
   const heatColors = p.heatColors;
-  const deliverableTotal = r.deliverables.filesCount + r.deliverables.officeRevisions + r.deliverables.annotatedReviews;
+  const maxMonthActive = Math.max(1, ...r.monthlyActiveDays);
 
-  const tiles = [
-    {
-      title: `${r.activeDays} 天并肩`,
-      caption: `最长连续 ${r.longestStreakDays} 天 · 相识 ${r.companionDays} 天`,
-      draw: (gx, gy) => {
+  const drawTileArt = (tile, gx, gy) => {
+    switch (tile.kind) {
+      case 'heatmap': {
         const cells = showDaily ? heatmap.dailyCells : heatmap.weeklyCells;
         const step = 4.6;
         const box = 3.8;
@@ -1339,12 +1431,19 @@ export function drawYearReviewAtlasOnCanvas(
           ctx.fillStyle = heatColors[cell.level] || heatColors[0];
           ctx.fillRect(startX + cell.col * step, startY + cell.row * step, box, box);
         });
-      },
-    },
-    {
-      title: r.busiestMonth ? `${r.busiestMonth} 月达峰值` : '全年协作节律',
-      caption: `${Math.max(...monthVals)} 回合 · 活跃 ${r.monthlyActiveDays.filter(Boolean).length} 个月`,
-      draw: (gx, gy) => {
+        break;
+      }
+      case 'monthly-strip': {
+        const startX = gx - 106;
+        r.monthlyActiveDays.forEach((days, mIdx) => {
+          const level = days > 0 ? Math.max(1, Math.min(5, Math.ceil((days * 5) / maxMonthActive))) : 0;
+          ctx.fillStyle = heatColors[level] || heatColors[0];
+          roundRect(ctx, startX + mIdx * 18, gy - 16, 14, 18, 3);
+          ctx.fill();
+        });
+        break;
+      }
+      case 'ridge': {
         const startX = gx - 104;
         const baseY = gy + 10;
         ctx.beginPath();
@@ -1357,14 +1456,9 @@ export function drawYearReviewAtlasOnCanvas(
         ctx.strokeStyle = sea;
         ctx.lineWidth = 1.6;
         ctx.stroke();
-      },
-    },
-    {
-      title: `${r.execution.totalToolCalls} 次工具执行`,
-      caption: r.execution.authorizedDevices > 0
-        ? `当前授权 ${r.execution.authorizedDevices} 台 · 跨端调度 ${r.execution.remoteTargetCalls} 次`
-        : (r.execution.remoteTargetCalls > 0 ? `历史跨端调度 ${r.execution.remoteTargetCalls} 次` : '主力搭档实时响应'),
-      draw: (gx, gy) => {
+        break;
+      }
+      case 'sankey': {
         const bars = buildExecutionBreakdown(r.execution).slice(0, 4);
         const sum = Math.max(1, bars.reduce((a, b) => a + b.count, 0));
         let curX = gx - 105;
@@ -1376,14 +1470,9 @@ export function drawYearReviewAtlasOnCanvas(
           ctx.fill();
           curX += bw + 4;
         });
-      },
-    },
-    {
-      title: `${deliverableTotal} 项交付与修订`,
-      caption: r.deliverables.officeRevisions > 0
-        ? `含最后在线修订 Office 附件 ${r.deliverables.officeRevisions} 份`
-        : `文件交付 ${r.deliverables.filesCount} 份 · 视觉 ${r.deliverables.imagesCount} 张`,
-      draw: (gx, gy) => {
+        break;
+      }
+      case 'deliverables': {
         for (let k = 0; k < 5; k += 1) {
           ctx.beginPath();
           ctx.arc(gx - 64 + k * 32, gy - 6, 8 + (k % 2) * 3, 0, tau);
@@ -1391,15 +1480,9 @@ export function drawYearReviewAtlasOnCanvas(
           ctx.lineWidth = 1.3;
           ctx.stroke();
         }
-      },
-    },
-  ];
-
-  if (r.memory.wikiCount > 0 || r.evolution.skillEvolutions > 0 || r.deliverables.projectsCount > 0) {
-    tiles.push({
-      title: `${r.memory.wikiCount} 篇长期记忆`,
-      caption: `推进 ${r.deliverables.projectsCount} 个项目 · 技能进化 ${r.evolution.skillEvolutions} 次`,
-      draw: (gx, gy) => {
+        break;
+      }
+      case 'memory': {
         for (let row = 0; row < 3; row += 1) {
           for (let col = 0; col < 8; col += 1) {
             ctx.beginPath();
@@ -1408,15 +1491,26 @@ export function drawYearReviewAtlasOnCanvas(
             ctx.fill();
           }
         }
-      },
-    });
-  }
-
-  if (r.revisit || r.crossMonthLinks > 0) {
-    tiles.push({
-      title: r.revisit ? `时隔 ${r.revisit.gapDays} 天重拾` : `${r.crossMonthLinks} 条跨月脉络`,
-      caption: r.revisit ? '长线主题跨月接续推进' : '多月持续演进的工作主线',
-      draw: (gx, gy) => {
+        break;
+      }
+      case 'chain': {
+        ctx.beginPath();
+        ctx.moveTo(gx - 90, gy);
+        ctx.bezierCurveTo(gx - 40, gy - 18, gx + 10, gy + 16, gx + 90, gy - 6);
+        ctx.strokeStyle = copper;
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(gx - 90, gy, 4, 0, tau);
+        ctx.fillStyle = sea;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(gx + 90, gy - 6, 4, 0, tau);
+        ctx.fillStyle = copper;
+        ctx.fill();
+        break;
+      }
+      default: {
         drawRule(ctx, gx - 88, gy - 4, gx + 88, softInk);
         ctx.beginPath();
         ctx.arc(gx - 88, gy - 4, 4, 0, tau);
@@ -1426,10 +1520,12 @@ export function drawYearReviewAtlasOnCanvas(
         ctx.arc(gx + 88, gy - 4, 4, 0, tau);
         ctx.fillStyle = copper;
         ctx.fill();
-      },
-    });
-  }
+        break;
+      }
+    }
+  };
 
+  const tiles = atlasModel.tiles;
   const half = Math.ceil(tiles.length / 2);
   const wings = [tiles.slice(0, half), tiles.slice(half)];
   wings.forEach((list, side) => {
@@ -1441,7 +1537,7 @@ export function drawYearReviewAtlasOnCanvas(
         ? 620 + idx * (510 / Math.max(1, list.length))
         : 145 + idx * (640 / Math.max(1, list.length));
 
-      tile.draw(x, y);
+      drawTileArt(tile, x, y);
       ctx.fillStyle = printInk;
       ctx.font = `500 22px ${fontDisplay}`;
       ctx.fillText(tile.title, x - 125, y + 42);

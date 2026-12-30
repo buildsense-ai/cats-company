@@ -35,11 +35,13 @@ import {
   buildActivityHeatmapMatrix,
   buildExecutionBreakdown,
   buildGuillocheStrands,
+  buildMonthAggregateSeal,
   buildMonthContourSeal,
   buildRidgeStrands,
   buildSankeyRibbons,
   buildShareSummaryText,
   buildYearReviewActs,
+  buildYearReviewAtlasModel,
   countRedactedTitles,
   dayIndexToDateLabel,
   drawYearReviewAtlasOnCanvas,
@@ -508,29 +510,41 @@ function MonthlyAlmanacTrifold({
   selectedMonth,
   onSelectMonth,
 }) {
-  const globalMaxDay = Math.max(1, ...review.dailyTurns);
+  const globalMaxDay = review.hasDailyTurns ? Math.max(1, ...review.dailyTurns) : 1;
+  const maxMonthTurns = Math.max(1, ...review.monthlyTurns);
   const peakMonth = review.busiestMonth || 1;
   const totalYearTurns = Math.max(1, review.monthlyTurns.reduce((a, b) => a + b, 0));
 
   const monthSeals = useMemo(() => Array.from({ length: 12 }, (_, mIdx) => {
+    const days = review.monthlyActiveDays[mIdx] || 0;
+    const turns = review.monthlyTurns[mIdx] || 0;
+    if (!review.hasDailyTurns) {
+      return {
+        month: mIdx + 1,
+        days,
+        turns,
+        seal: buildMonthAggregateSeal(turns || days, maxMonthTurns),
+        dayValues: [],
+      };
+    }
     const offset = monthOffsetInYear(review.year, mIdx);
     const len = monthDaysInYear(review.year, mIdx);
     const slice = review.dailyTurns.slice(offset, offset + len);
     return {
       month: mIdx + 1,
-      days: review.monthlyActiveDays[mIdx] || 0,
-      turns: review.monthlyTurns[mIdx] || 0,
+      days,
+      turns,
       seal: buildMonthContourSeal(slice, globalMaxDay),
       dayValues: slice,
     };
-  }), [globalMaxDay, review.dailyTurns, review.monthlyActiveDays, review.monthlyTurns, review.year]);
+  }), [globalMaxDay, maxMonthTurns, review.dailyTurns, review.hasDailyTurns, review.monthlyActiveDays, review.monthlyTurns, review.year]);
 
   const current = monthSeals[Math.max(0, Math.min(11, selectedMonth - 1))];
   const sharePct = current.turns > 0
     ? Math.max(1, Math.round((current.turns * 100) / totalYearTurns))
     : 0;
   const firstWeekday = (new Date(Date.UTC(review.year, current.month - 1, 1)).getUTCDay() + 6) % 7;
-  const monthDayMax = Math.max(1, ...current.dayValues);
+  const monthDayMax = current.dayValues.length > 0 ? Math.max(1, ...current.dayValues) : 1;
 
   return (
     <figure className="cc-yr-sheet cc-yr-sheet--trifold" data-chapter="rhythm">
@@ -541,11 +555,11 @@ function MonthlyAlmanacTrifold({
         </div>
 
         <div className="cc-yr-almanac-layout">
-          {/* Left Panel: Selected Month Readout + Tilted Pinned 31-Day Calendar Slip */}
+          {/* Left Panel: Selected Month Readout + Pinned 31-Day Calendar Slip (only when daily evidence exists) */}
           <div className="cc-yr-almanac-left">
             <div className="cc-yr-almanac-Summary">
               <p className="cc-yr-almanac-lead">
-                {current.month === peakMonth && current.turns > 0 ? '最充实的一个月' : '逐月协作日历'}
+                {current.month === peakMonth && current.turns > 0 ? '最充实的一个月' : '逐月协作回望'}
               </p>
               <h3 className="cc-yr-almanac-month">{current.month} 月</h3>
               <p className="cc-yr-month-readout" aria-live="polite">
@@ -560,33 +574,45 @@ function MonthlyAlmanacTrifold({
               </p>
             </div>
 
-            <div className="cc-yr-pinned-calendar" aria-hidden="true">
-              <span className="cc-yr-paper-sticker" />
-              <div className="cc-yr-cal-weekdays">
-                {['一', '二', '三', '四', '五', '六', '日'].map((w) => (
-                  <span key={w}>{w}</span>
-                ))}
+            {review.hasDailyTurns ? (
+              <div className="cc-yr-pinned-calendar" aria-hidden="true">
+                <span className="cc-yr-paper-sticker" />
+                <div className="cc-yr-cal-weekdays">
+                  {['一', '二', '三', '四', '五', '六', '日'].map((w) => (
+                    <span key={w}>{w}</span>
+                  ))}
+                </div>
+                <div className="cc-yr-cal-grid">
+                  {Array.from({ length: firstWeekday }, (_, k) => (
+                    <span key={`pad-${k}`} className="cc-yr-cal-cell is-empty" />
+                  ))}
+                  {current.dayValues.map((val, idx) => {
+                    const isDayPeak = val > 0 && val === monthDayMax;
+                    const ratio = val > 0 ? 0.54 + 0.46 * Math.sqrt(val / monthDayMax) : 0;
+                    return (
+                      <span
+                        key={idx + 1}
+                        className={`cc-yr-cal-cell ${val > 0 ? 'is-active' : ''} ${isDayPeak ? 'is-peak' : ''}`}
+                        style={val > 0 ? { '--dot-scale': ratio.toFixed(2) } : undefined}
+                      >
+                        <span className="cc-yr-cal-dot" />
+                        <span className="cc-yr-cal-num">{idx + 1}</span>
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="cc-yr-cal-grid">
-                {Array.from({ length: firstWeekday }, (_, k) => (
-                  <span key={`pad-${k}`} className="cc-yr-cal-cell is-empty" />
-                ))}
-                {current.dayValues.map((val, idx) => {
-                  const isDayPeak = val > 0 && val === monthDayMax;
-                  const ratio = val > 0 ? 0.54 + 0.46 * Math.sqrt(val / monthDayMax) : 0;
-                  return (
-                    <span
-                      key={idx + 1}
-                      className={`cc-yr-cal-cell ${val > 0 ? 'is-active' : ''} ${isDayPeak ? 'is-peak' : ''}`}
-                      style={val > 0 ? { '--dot-scale': ratio.toFixed(2) } : undefined}
-                    >
-                      <span className="cc-yr-cal-dot" />
-                      <span className="cc-yr-cal-num">{idx + 1}</span>
-                    </span>
-                  );
-                })}
+            ) : (
+              <div className="cc-yr-pinned-calendar" aria-hidden="true">
+                <span className="cc-yr-paper-sticker" />
+                <p className="cc-yr-mono-meta">已知年度节律摘要</p>
+                <p className="cc-yr-plate-caption">
+                  全年并肩活跃 {review.activeDays} 天
+                  {review.longestStreakDays > 1 ? ` · 最长连续 ${review.longestStreakDays} 天` : ''}
+                  {review.peakWindow ? ` · 常在${review.peakWindow}` : ''}
+                </p>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Right Two Panels: 12 Monthly Contour Engraving Seals */}
@@ -661,7 +687,9 @@ function MonthlyAlmanacTrifold({
               })}
             </div>
             <p className="cc-yr-trifold-hint">
-              外圈一格一天，刻度越长代表当日协作越深 · 点击任意月份切换左侧日历
+              {review.hasDailyTurns
+                ? '外圈一格一天，刻度越长代表当日协作越深 · 点击任意月份切换左侧日历'
+                : '按各月已知活跃天数与协作回合绘制 · 点击任意月份查看当月汇总'}
             </p>
           </div>
         </div>
@@ -705,13 +733,13 @@ function ExecutionRibbonsTrifold({
   const safeIndex = Math.max(0, Math.min(Math.max(0, lanes.length - 1), selectedLane));
   const currentLane = lanes[safeIndex] || null;
   const totalCount = Math.max(1, lanes.reduce((acc, item) => acc + item.count, 0));
-  const monthlyMax = Math.max(1, ...lanes.flatMap((item) => item.monthly || [0]));
+  const monthlyMax = Math.max(1, ...lanes.flatMap((item) => (item.monthly && item.monthly.length === 12 ? item.monthly : [0])));
   const ribbons = useMemo(() => buildSankeyRibbons(lanes, 340, 220, 44, 360, 150), [lanes]);
+  const currentHasMonthly = Boolean(currentLane && Array.isArray(currentLane.monthly) && currentLane.monthly.length === 12);
   const currentRidge = useMemo(
-    () => (currentLane ? buildRidgeStrands(currentLane.monthly, 54, 24, 5) : null),
-    [currentLane],
+    () => (currentHasMonthly ? buildRidgeStrands(currentLane.monthly, 54, 24, 5) : null),
+    [currentHasMonthly, currentLane],
   );
-  const partnerName = review.topPartner?.displayName || 'AI 员工';
   const topologyLine = formatTopologySummary(review.execution, review.connectedChannels);
 
   return (
@@ -727,48 +755,51 @@ function ExecutionRibbonsTrifold({
             <div className="cc-yr-exec-summary">
               <h3 className="cc-yr-serif-headline">
                 {review.execution.totalToolCalls > 0
-                  ? `${partnerName} 为你动手执行了 ${review.execution.totalToolCalls.toLocaleString('en-US')} 次操作`
-                  : `${partnerName} 已连通多端渠道随时响应`}
+                  ? `AI 员工团队共为你动手执行了 ${review.execution.totalToolCalls.toLocaleString('en-US')} 次操作`
+                  : '已连通多端渠道，AI 员工随时待命响应'}
               </h3>
               <p className="cc-yr-exec-topology">{topologyLine}</p>
             </div>
 
-            {currentLane && currentRidge && (
+            {currentLane && (
               <div className="cc-yr-exec-selected-card" aria-live="polite">
                 <div className="cc-yr-exec-selected-head">
                   <strong style={{ color: RIBBON_INKS[safeIndex % RIBBON_INKS.length] }}>
                     {currentLane.label}
                   </strong>
                   <span>
-                    {currentLane.count.toLocaleString('en-US')} 次 · 覆盖 {currentLane.months} 个月
+                    {currentLane.count.toLocaleString('en-US')} 次
+                    {currentHasMonthly ? ` · 覆盖 ${currentLane.months} 个月` : ' · 全年累计'}
                   </span>
                 </div>
-                <svg viewBox="-16 -68 296 96" className="cc-yr-ridge-svg" aria-hidden="true">
-                  <line x1="-10" y1="0" x2="274" y2="0" stroke={INK_MUTED} strokeOpacity="0.3" strokeWidth="0.8" />
-                  {currentRidge.paths.map((p) => (
-                    <path
-                      key={p.key}
-                      d={p.d}
-                      fill="none"
-                      stroke={RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
-                      strokeWidth={p.lead ? 1.35 : 0.65}
-                      opacity={p.lead ? 0.88 : 0.38}
-                    />
-                  ))}
-                  {currentRidge.dots.map((d) => (
-                    <g key={d.month}>
-                      <circle
-                        cx={d.x}
-                        cy={d.y}
-                        r={d.value > 0 ? (d.isPeak ? 3 : 2) : 1}
-                        fill={d.isPeak ? CINNABAR : RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
+                {currentRidge && (
+                  <svg viewBox="-16 -68 296 96" className="cc-yr-ridge-svg" aria-hidden="true">
+                    <line x1="-10" y1="0" x2="274" y2="0" stroke={INK_MUTED} strokeOpacity="0.3" strokeWidth="0.8" />
+                    {currentRidge.paths.map((p) => (
+                      <path
+                        key={p.key}
+                        d={p.d}
+                        fill="none"
+                        stroke={RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
+                        strokeWidth={p.lead ? 1.35 : 0.65}
+                        opacity={p.lead ? 0.88 : 0.38}
                       />
-                      <text x={d.x} y="16" textAnchor="middle" className="cc-yr-ridge-month">
-                        {String(d.month).padStart(2, '0')}
-                      </text>
-                    </g>
-                  ))}
-                </svg>
+                    ))}
+                    {currentRidge.dots.map((d) => (
+                      <g key={d.month}>
+                        <circle
+                          cx={d.x}
+                          cy={d.y}
+                          r={d.value > 0 ? (d.isPeak ? 3 : 2) : 1}
+                          fill={d.isPeak ? CINNABAR : RIBBON_INKS[safeIndex % RIBBON_INKS.length]}
+                        />
+                        <text x={d.x} y="16" textAnchor="middle" className="cc-yr-ridge-month">
+                          {String(d.month).padStart(2, '0')}
+                        </text>
+                      </g>
+                    ))}
+                  </svg>
+                )}
               </div>
             )}
 
@@ -828,19 +859,21 @@ function ExecutionRibbonsTrifold({
                         <span className="cc-yr-lane-indicator" style={{ backgroundColor: color }} aria-hidden="true" />
                         <span className="cc-yr-lane-name" style={{ color }}>{lane.label}</span>
                         <span className="cc-yr-lane-spark" aria-hidden="true">
-                          {lane.monthly.map((v, mIdx) => {
-                            const h = v > 0 ? Math.max(3, Math.round(20 * Math.sqrt(v / monthlyMax))) : 2;
-                            return (
-                              <i
-                                key={mIdx}
-                                style={{
-                                  height: `${h}px`,
-                                  backgroundColor: color,
-                                  opacity: v > 0 ? 0.75 : 0.18,
-                                }}
-                              />
-                            );
-                          })}
+                          {Array.isArray(lane.monthly) && lane.monthly.length === 12
+                            ? lane.monthly.map((v, mIdx) => {
+                                const h = v > 0 ? Math.max(3, Math.round(20 * Math.sqrt(v / monthlyMax))) : 2;
+                                return (
+                                  <i
+                                    key={mIdx}
+                                    style={{
+                                      height: `${h}px`,
+                                      backgroundColor: color,
+                                      opacity: v > 0 ? 0.75 : 0.18,
+                                    }}
+                                  />
+                                );
+                              })
+                            : null}
                         </span>
                         <span className="cc-yr-lane-count">{lane.count.toLocaleString('en-US')}</span>
                         <span className="cc-yr-lane-share" style={{ color }}>{pct}%</span>
@@ -1210,50 +1243,57 @@ function AtlasMapTrifold({
   onHoverDetail,
 }) {
   const heatmap = useMemo(
-    () => buildActivityHeatmapMatrix(review.year, review.dailyTurns),
-    [review.dailyTurns, review.year],
+    () => (review.hasDailyTurns ? buildActivityHeatmapMatrix(review.year, review.dailyTurns) : null),
+    [review.dailyTurns, review.hasDailyTurns, review.year],
   );
   const strands = useMemo(() => buildGuillocheStrands(52, 200, 142), []);
-  const monthSeries = review.monthlyTurns.some((v) => v > 0)
-    ? review.monthlyTurns
-    : review.monthlyActiveDays;
+  const atlasModel = useMemo(() => buildYearReviewAtlasModel(review, acts), [acts, review]);
+  const monthSeries = atlasModel.monthSeries;
   const peakVal = Math.max(1, ...monthSeries);
   const totalTurns = review.userMessages + review.partnerReplies;
-  const deliverableTotal = review.deliverables.filesCount
-    + review.deliverables.officeRevisions
-    + review.deliverables.annotatedReviews;
+  const maxMonthActive = Math.max(1, ...review.monthlyActiveDays);
+  const activeHeatCells = heatmap
+    ? ((!previewExport || showDaily) ? heatmap.dailyCells : heatmap.weeklyCells)
+    : [];
 
-  const actIdSet = useMemo(() => new Set(acts.map((a) => a.id)), [acts]);
-  const activeHeatCells = (!previewExport || showDaily) ? heatmap.dailyCells : heatmap.weeklyCells;
-
-  const tiles = [
-    {
-      id: 'ring',
-      target: actIdSet.has('ring') ? 'ring' : 'days',
-      value: `${review.activeDays} 天并肩`,
-      caption: `最长连续 ${review.longestStreakDays} 天 · 相识 ${review.companionDays} 天`,
-      visual: (
-        <svg viewBox="0 0 248 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
-          {activeHeatCells.map((cell, idx) => (
-            <rect
-              key={cell.key ?? cell.day ?? idx}
-              x={4 + cell.col * 4.45}
-              y={3 + cell.row * 5.2}
-              width="3.65"
-              height="4.2"
-              rx="0.7"
-              fill={HEAT_COLORS[cell.level] || HEAT_COLORS[0]}
-            />
-          ))}
-        </svg>
-      ),
-    },
-    {
-      id: 'rhythm',
-      target: actIdSet.has('rhythm') ? 'rhythm' : 'days',
-      value: review.busiestMonth ? `${review.busiestMonth} 月达峰值` : '逐月回望',
-      caption: `${Math.max(...monthSeries)} 回合 · 活跃 ${review.monthlyActiveDays.filter(Boolean).length} 个月`,
-      visual: (() => {
+  const renderTileVisual = (tile) => {
+    switch (tile.kind) {
+      case 'heatmap':
+        return (
+          <svg viewBox="0 0 248 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {activeHeatCells.map((cell, idx) => (
+              <rect
+                key={cell.key ?? cell.day ?? idx}
+                x={4 + cell.col * 4.45}
+                y={3 + cell.row * 5.2}
+                width="3.65"
+                height="4.2"
+                rx="0.7"
+                fill={HEAT_COLORS[cell.level] || HEAT_COLORS[0]}
+              />
+            ))}
+          </svg>
+        );
+      case 'monthly-strip':
+        return (
+          <svg viewBox="0 0 228 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {review.monthlyActiveDays.map((days, mIdx) => {
+              const level = days > 0 ? Math.max(1, Math.min(5, Math.ceil((days * 5) / maxMonthActive))) : 0;
+              return (
+                <rect
+                  key={mIdx}
+                  x={8 + mIdx * 18}
+                  y="13"
+                  width="14"
+                  height="18"
+                  rx="2.5"
+                  fill={HEAT_COLORS[level] || HEAT_COLORS[0]}
+                />
+              );
+            })}
+          </svg>
+        );
+      case 'ridge': {
         const ridge = buildRidgeStrands(monthSeries, 32, 19, 4);
         return (
           <svg viewBox="-10 -38 232 46" className="cc-yr-atlas-mini-svg" aria-hidden="true">
@@ -1269,16 +1309,8 @@ function AtlasMapTrifold({
             ))}
           </svg>
         );
-      })(),
-    },
-    {
-      id: 'execution',
-      target: actIdSet.has('execution') ? 'execution' : 'days',
-      value: `${review.execution.totalToolCalls} 次工具执行`,
-      caption: review.execution.authorizedDevices > 0
-        ? `当前授权 ${review.execution.authorizedDevices} 台 · 跨端调度 ${review.execution.remoteTargetCalls} 次`
-        : (review.execution.remoteTargetCalls > 0 ? `历史跨端调度 ${review.execution.remoteTargetCalls} 次` : '主力搭档实时响应'),
-      visual: (() => {
+      }
+      case 'sankey': {
         const miniRibbons = buildSankeyRibbons(
           review.toolSeries.length > 0 ? review.toolSeries.slice(0, 4) : [{ count: 1 }],
           220,
@@ -1306,68 +1338,66 @@ function AtlasMapTrifold({
             ))}
           </svg>
         );
-      })(),
-    },
-    {
-      id: 'archive',
-      target: actIdSet.has('archive') ? 'archive' : 'poster',
-      value: `${deliverableTotal} 项交付修订`,
-      caption: review.deliverables.officeRevisions > 0
-        ? `含最后在线修订 Office 附件 ${review.deliverables.officeRevisions} 份`
-        : `文件交付 ${review.deliverables.filesCount} 份 · 记忆 ${review.memory.wikiCount} 篇`,
-      visual: (
-        <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
-          {Array.from({ length: 16 }, (_, idx) => {
-            const col = idx % 8;
-            const row = Math.floor(idx / 8);
-            const active = (idx % 3 === 0) || idx < Math.min(16, deliverableTotal);
-            return (
-              <circle
-                key={idx}
-                cx={22 + col * 26}
-                cy={13 + row * 18}
-                r={active ? 4.2 : 2}
-                fill={idx === 5 ? CINNABAR : (active ? PAPER_BLUE : TICK_MUTED)}
-              />
-            );
-          })}
-        </svg>
-      ),
-    },
-  ];
+      }
+      case 'deliverables':
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {Array.from({ length: 16 }, (_, idx) => {
+              const col = idx % 8;
+              const row = Math.floor(idx / 8);
+              const active = (idx % 3 === 0) || idx < Math.min(16, atlasModel.deliverableTotal);
+              return (
+                <circle
+                  key={idx}
+                  cx={22 + col * 26}
+                  cy={13 + row * 18}
+                  r={active ? 4.2 : 2}
+                  fill={idx === 5 ? CINNABAR : (active ? PAPER_BLUE : TICK_MUTED)}
+                />
+              );
+            })}
+          </svg>
+        );
+      case 'memory':
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            {Array.from({ length: 24 }, (_, idx) => {
+              const col = idx % 8;
+              const row = Math.floor(idx / 8);
+              const active = (row + col) % 3 === 0;
+              return (
+                <circle
+                  key={idx}
+                  cx={28 + col * 24}
+                  cy={9 + row * 13}
+                  r={active ? 3.4 : 1.8}
+                  fill={active ? PAPER_BLUE : TICK_MUTED}
+                />
+              );
+            })}
+          </svg>
+        );
+      case 'chain':
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            <path d="M18,26 C68,6 108,42 156,14 C182,4 196,26 208,22" fill="none" stroke={CINNABAR} strokeWidth="1.2" />
+            <circle cx="18" cy="26" r="3.5" fill={PAPER_BLUE} />
+            <circle cx="114" cy="24" r="3.5" fill={PAPER_BLUE} />
+            <circle cx="208" cy="22" r="3.5" fill={CINNABAR} />
+          </svg>
+        );
+      default:
+        return (
+          <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
+            <line x1="22" y1="24" x2="202" y2="24" stroke={INK_MUTED} strokeWidth="0.9" />
+            <circle cx="22" cy="24" r="4" fill={PAPER_BLUE} />
+            <circle cx="202" cy="24" r="4" fill={CINNABAR} />
+          </svg>
+        );
+    }
+  };
 
-  if (review.revisit && actIdSet.has('revisit')) {
-    tiles.push({
-      id: 'revisit',
-      target: 'revisit',
-      value: `时隔 ${review.revisit.gapDays} 天`,
-      caption: '再次拾起同一长线主题',
-      visual: (
-        <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
-          <line x1="22" y1="24" x2="202" y2="24" stroke={INK_MUTED} strokeWidth="0.9" />
-          <circle cx="22" cy="24" r="4" fill={PAPER_BLUE} />
-          <circle cx="202" cy="24" r="4" fill={CINNABAR} />
-        </svg>
-      ),
-    });
-  } else if (review.journey.length >= 2 && actIdSet.has('chain')) {
-    const span = Math.max(1, review.journey[review.journey.length - 1].day - review.journey[0].day);
-    tiles.push({
-      id: 'chain',
-      target: 'chain',
-      value: `跨越 ${span} 天`,
-      caption: `${review.journey.length} 个阶段节点彼此呼应`,
-      visual: (
-        <svg viewBox="0 0 224 44" className="cc-yr-atlas-mini-svg" aria-hidden="true">
-          <path d="M18,26 C68,6 108,42 156,14 C182,4 196,26 208,22" fill="none" stroke={CINNABAR} strokeWidth="1.2" />
-          <circle cx="18" cy="26" r="3.5" fill={PAPER_BLUE} />
-          <circle cx="114" cy="24" r="3.5" fill={PAPER_BLUE} />
-          <circle cx="208" cy="22" r="3.5" fill={CINNABAR} />
-        </svg>
-      ),
-    });
-  }
-
+  const tiles = atlasModel.tiles;
   const half = Math.ceil(tiles.length / 2);
   const leftTiles = tiles.slice(0, half);
   const rightTiles = tiles.slice(half);
@@ -1400,8 +1430,8 @@ function AtlasMapTrifold({
                   onJumpToAct(tile.target, e.currentTarget);
                 }}
               >
-                <div className="cc-yr-atlas-tile-art">{tile.visual}</div>
-                <strong className="cc-yr-atlas-tile-val">{tile.value}</strong>
+                <div className="cc-yr-atlas-tile-art">{renderTileVisual(tile)}</div>
+                <strong className="cc-yr-atlas-tile-val">{tile.title}</strong>
                 <span className="cc-yr-atlas-tile-cap">{tile.caption}</span>
               </button>
             ))}
@@ -1494,8 +1524,8 @@ function AtlasMapTrifold({
                   onJumpToAct(tile.target, e.currentTarget);
                 }}
               >
-                <div className="cc-yr-atlas-tile-art">{tile.visual}</div>
-                <strong className="cc-yr-atlas-tile-val">{tile.value}</strong>
+                <div className="cc-yr-atlas-tile-art">{renderTileVisual(tile)}</div>
+                <strong className="cc-yr-atlas-tile-val">{tile.title}</strong>
                 <span className="cc-yr-atlas-tile-cap">{tile.caption}</span>
               </button>
             ))}
@@ -1504,7 +1534,9 @@ function AtlasMapTrifold({
 
         <footer className="cc-yr-atlas-coda">
           {previewExport
-            ? (showDaily ? '逐日显示 · 颜色越深代表当日协作越密集 · 零私密标题' : '仅显示每周活跃天数 · 隐藏具体日期分布 · 零私密标题')
+            ? (review.hasDailyTurns
+              ? (showDaily ? '逐日活跃分布 · 颜色越深代表当日协作越密集 · 脱敏分享视图' : '仅显示每周活跃天数 · 隐藏具体日期分布 · 脱敏分享视图')
+              : '按各月已知活跃统计汇总 · 零私密标题 · 脱敏分享视图')
             : '写下时是寻常的一天，翻开时已是一年 · 点击任意版画章节可回翻细读'}
         </footer>
       </div>
@@ -1606,7 +1638,7 @@ export default function YearReviewModal({
       if (nextIdx >= 0 && prevIdx >= 0 && nextIdx !== prevIdx) {
         const step = nextIdx > prevIdx ? 1 : -1;
         setTurnDirection(step > 0 ? 'forward' : 'backward');
-        if (!muted && prefersMotion()) {
+        if (!muted) {
           const beats = nextId === 'chain' && review?.journey?.length
             ? review.journey.map((_, idx) => 0.55 + idx * 0.42)
             : undefined;
@@ -1713,7 +1745,7 @@ export default function YearReviewModal({
   };
 
   const playDetailNote = useCallback((pitchIdx) => {
-    if (!muted && prefersMotion()) {
+    if (!muted) {
       soundRef.current?.playDetail(pitchIdx, volume);
     }
   }, [muted, volume]);
@@ -1723,7 +1755,7 @@ export default function YearReviewModal({
       const next = !prev;
       soundRef.current?.setVolume(next ? 0 : volume);
       if (!next) {
-        soundRef.current?.playDetail(0, volume);
+        soundRef.current?.playDetail(0, volume, { unlock: true });
       }
       return next;
     });
@@ -1972,7 +2004,7 @@ export default function YearReviewModal({
                   type="button"
                   className="cc-yr-icon-btn"
                   data-action="toggle-letter-sound"
-                  aria-label={muted ? '开启来信声音' : '静音'}
+                  aria-label="来信声音"
                   aria-pressed={!muted}
                   onClick={handleToggleMute}
                 >
@@ -2113,19 +2145,21 @@ export default function YearReviewModal({
                             <ArrowLeft size={14} strokeWidth={1.8} aria-hidden="true" />
                             <span>返回浏览</span>
                           </button>
-                          <button
-                            type="button"
-                            className="cc-yr-btn cc-yr-btn-ghost"
-                            data-action="toggle-atlas-daily"
-                            aria-pressed={atlasShowDaily}
-                            onClick={() => {
-                              setAtlasShowDaily((v) => !v);
-                              playDetailNote(2);
-                            }}
-                          >
-                            <Calendar size={14} strokeWidth={1.8} aria-hidden="true" />
-                            <span>显示逐日分布</span>
-                          </button>
+                          {review.hasDailyTurns && (
+                            <button
+                              type="button"
+                              className="cc-yr-btn cc-yr-btn-ghost"
+                              data-action="toggle-atlas-daily"
+                              aria-pressed={atlasShowDaily}
+                              onClick={() => {
+                                setAtlasShowDaily((v) => !v);
+                                playDetailNote(2);
+                              }}
+                            >
+                              <Calendar size={14} strokeWidth={1.8} aria-hidden="true" />
+                              <span>显示逐日分布</span>
+                            </button>
+                          )}
                         </>
                       ) : (
                         <button

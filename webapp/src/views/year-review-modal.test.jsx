@@ -14,12 +14,34 @@ import { api } from '../api';
 import YearReviewModal from './year-review-modal';
 import YearReviewInvitation from '../widgets/year-review-invitation';
 import {
+  buildActivityHeatmapMatrix,
   buildShareSummaryText,
+  buildYearReviewActs,
   drawYearReviewAtlasOnCanvas,
   drawYearReviewPosterOnCanvas,
+  monthOffsetInYear,
+  normalizeYearReview,
   resolveYearReviewPosterPalette,
 } from '../utils/year-review';
 import { shouldDeferWorkspaceOnboarding } from './tinode-web';
+
+function buildFixtureDailyTurns(year, monthlyDays, monthlyTurns) {
+  const out = Array(365).fill(0);
+  for (let m = 0; m < 12; m += 1) {
+    const days = monthlyDays[m] || 0;
+    const turns = monthlyTurns[m] || 0;
+    if (days <= 0 || turns <= 0) continue;
+    const offset = monthOffsetInYear(year, m);
+    const base = Math.max(1, Math.floor(turns / days));
+    let rem = Math.max(0, turns - base * days);
+    for (let k = 0; k < days; k += 1) {
+      const add = rem > 0 ? 1 : 0;
+      if (rem > 0) rem -= 1;
+      out[offset + 2 + k] = base + add;
+    }
+  }
+  return out;
+}
 
 const fullFixture = {
   year: 2026,
@@ -44,6 +66,11 @@ const fullFixture = {
   busiest_month: 11,
   monthly_active_days: [0, 4, 9, 8, 10, 7, 11, 9, 8, 10, 14, 6],
   monthly_turns: [0, 22, 65, 58, 74, 49, 92, 81, 70, 96, 185, 148],
+  daily_turns: buildFixtureDailyTurns(
+    2026,
+    [0, 4, 9, 8, 10, 7, 11, 9, 8, 10, 14, 6],
+    [0, 22, 65, 58, 74, 49, 92, 81, 70, 96, 185, 148],
+  ),
   connected_channels: ['微信', '飞书'],
   top_partner: {
     uid: 42,
@@ -1204,5 +1231,334 @@ describe('YearReviewModal', () => {
       expect(contrastHex(primary, paper), `${name} ink-primary`).toBeGreaterThanOrEqual(4.5);
       expect(contrastHex(peak, paper), `${name} ink-peak`).toBeGreaterThanOrEqual(4.5);
     });
+  });
+
+  it('never fabricates daily dates, daily counts, blank zero-filled heatmaps, or monthly tool spreads when granular series are absent', async () => {
+    // 1. Legacy monthly-only payload: 3 Jan turns on 3 active days, 3-day streak, 1 file action across 2 active months
+    const legacyMonthlyOnly = {
+      year: 2026,
+      mode: 'full',
+      display_name: '旧版用户',
+      companion_days: 90,
+      active_days: 4,
+      longest_streak_days: 3,
+      user_messages: 2,
+      partner_replies: 2,
+      busiest_month: 1,
+      monthly_active_days: [3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      monthly_turns: [3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      chapters: ['rhythm', 'execution'],
+      execution: {
+        total_tool_calls: 1,
+        file_actions: 1,
+      },
+      deliverables: {},
+      memory: {},
+      evolution: {},
+    };
+
+    const normLegacy = normalizeYearReview(legacyMonthlyOnly);
+    expect(normLegacy.hasDailyTurns).toBe(false);
+    expect(normLegacy.dailyTurns).toEqual([]);
+    expect(normLegacy.firstActiveDate).toBe('');
+    expect(normLegacy.lastActiveDate).toBe('');
+    expect(normLegacy.streakStartDate).toBe('');
+    expect(normLegacy.streakEndDate).toBe('');
+
+    // 1 file action must stay count=1 with no invented per-month [1, 1] distribution
+    expect(normLegacy.toolSeries).toHaveLength(1);
+    expect(normLegacy.toolSeries[0].count).toBe(1);
+    expect(normLegacy.toolSeries[0].monthly).toEqual([]);
+    expect(normLegacy.toolSeries[0].months).toBe(0);
+
+    // Without daily_turns, the 365-day ring chapter is omitted rather than drawn blank or fabricated
+    const legacyActIds = buildYearReviewActs(normLegacy).map((a) => a.id);
+    expect(legacyActIds).not.toContain('ring');
+
+    // 2. Older zero-filled snapshot payload (active_days=120, daily_turns=[0 x 365]) also marks hasDailyTurns=false
+    const zeroFilledSnapshot = {
+      ...legacyMonthlyOnly,
+      active_days: 120,
+      daily_turns: Array(365).fill(0),
+    };
+    const normSnap = normalizeYearReview(zeroFilledSnapshot);
+    expect(normSnap.hasDailyTurns).toBe(false);
+    expect(normSnap.dailyTurns).toEqual([]);
+
+    api.getYearReview.mockResolvedValueOnce(zeroFilledSnapshot);
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    const daysText = container.querySelector('[data-yr-spread="days"]')?.textContent || '';
+    expect(daysText).not.toContain('年的第一次协作，始于');
+    expect(daysText).not.toContain('最近一次落笔');
+    expect(container.querySelector('[data-yr-spread="ring"]')).toBeNull();
+
+    // Atlas export preview does not offer misleading daily disclosure toggle when daily_turns is absent
+    await act(async () => {
+      container.querySelector('button[data-yr-tab="atlas"]').click();
+    });
+    await act(async () => {
+      container.querySelector('button[data-action="toggle-atlas-export"]').click();
+    });
+    expect(container.querySelector('button[data-action="toggle-atlas-daily"]')).toBeNull();
+  });
+
+  it('keeps Annual Atlas export preview and exported PNG statistics identical across Office, memory, skills, and journey in both orientations, and pairs busiestMonth with its own turns', async () => {
+    // Jan: 2 days & 2 turns (higher day-weighted score 2002 -> busiest_month = 1)
+    // Feb: 1 day & 10 turns (higher turn count, must NOT be paired with "1 月")
+    const parityFixture = {
+      ...fullFixture,
+      busiest_month: 1,
+      monthly_active_days: [2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      monthly_turns: [2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      daily_turns: buildFixtureDailyTurns(
+        2026,
+        [2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      ),
+      deliverables: {
+        ...fullFixture.deliverables,
+        files_count: 5,
+        office_revisions: 4,
+        annotated_reviews: 2,
+        projects_count: 0,
+      },
+      memory: {
+        wiki_count: 12,
+        wiki_titles: ['私有知识条目'],
+      },
+      evolution: {
+        owned_bots_count: 2,
+        skill_evolutions: 3,
+        skill_publications: 1,
+      },
+      revisit: {
+        label: '私有长线课题',
+        gap_days: 45,
+        start_day: 5,
+        end_day: 50,
+        start_date: '2026-01-06',
+        end_date: '2026-02-20',
+      },
+    };
+
+    const recordAtlasTexts = (opts) => {
+      const texts = [];
+      const gradientStub = { addColorStop: () => {} };
+      const ctxStub = {
+        save: () => {},
+        restore: () => {},
+        scale: () => {},
+        translate: () => {},
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        arc: () => {},
+        arcTo: () => {},
+        bezierCurveTo: () => {},
+        fill: () => {},
+        stroke: () => {},
+        fillRect: () => {},
+        setLineDash: () => {},
+        createRadialGradient: () => gradientStub,
+        createLinearGradient: () => gradientStub,
+        measureText: (t) => ({ width: String(t || '').length * 8 }),
+        fillText: (t) => { texts.push(String(t)); },
+      };
+      const canvas = { width: 0, height: 0, getContext: () => ctxStub };
+      expect(drawYearReviewAtlasOnCanvas(canvas, parityFixture, opts)).toBe(true);
+      return texts;
+    };
+
+    const landscapePngTexts = recordAtlasTexts({ scale: 2, portrait: false, showDaily: false });
+    const portraitPngTexts = recordAtlasTexts({ scale: 2, portrait: true, showDaily: true });
+
+    // P2 #4: 1 月 must NEVER be paired with 10 回合 (February's turns)!
+    expect(landscapePngTexts.join(' | ')).not.toMatch(/1 月[^|]*10 回合|10 回合[^|]*活跃/);
+    expect(landscapePngTexts.join(' | ')).toContain('2 回合');
+
+    api.getYearReview.mockResolvedValueOnce(parityFixture);
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    // P2 #5: Execution headline does not credit top reply partner alone for every bot's tool calls
+    const execSpreadText = container.querySelector('[data-yr-spread="execution"]')?.textContent || '';
+    expect(execSpreadText).not.toContain('小八 为你动手执行了');
+
+    await act(async () => {
+      container.querySelector('button[data-yr-tab="atlas"]').click();
+    });
+
+    const atlasSpread = container.querySelector('[data-yr-spread="atlas"]');
+    const interactiveText = atlasSpread?.textContent || '';
+
+    // Every statistic drawn into the PNG (Office 4 份, Wiki 12 篇, 技能进化 3 次, 时隔 45 天) is visible in the Atlas view
+    expect(interactiveText).toContain('Office 附件 4 份');
+    expect(interactiveText).toContain('12 篇长期记忆');
+    expect(interactiveText).toContain('技能进化 3 次');
+    expect(interactiveText).toContain('45 天');
+    expect(interactiveText).not.toContain('10 回合');
+    expect(interactiveText).toContain('2 回合');
+
+    // Enter export preview in both landscape & portrait and verify exact figure parity with PNG texts
+    await act(async () => {
+      container.querySelector('button[data-action="toggle-atlas-export"]').click();
+    });
+    const previewLandscapeText = atlasSpread?.textContent || '';
+    ['Office 附件 4 份', '12 篇长期记忆', '技能进化 3 次', '45 天', '2 回合'].forEach((needle) => {
+      expect(landscapePngTexts.join('\n')).toContain(needle);
+      expect(previewLandscapeText).toContain(needle);
+    });
+
+    await act(async () => {
+      container.querySelector('button[data-action="toggle-atlas-orientation"]').click();
+    });
+    const previewPortraitText = atlasSpread?.textContent || '';
+    ['Office 附件 4 份', '12 篇长期记忆', '技能进化 3 次', '45 天', '2 回合'].forEach((needle) => {
+      expect(portraitPngTexts.join('\n')).toContain(needle);
+      expect(previewPortraitText).toContain(needle);
+    });
+  });
+
+  it('starts muted under prefers-reduced-motion: reduce, then honors explicit unmute for both the unmute cue and subsequent page turns', async () => {
+    const originalMatchMedia = window.matchMedia;
+    const originalAudioContext = window.AudioContext;
+
+    let audioCtxInstances = 0;
+    let oscStarts = 0;
+    class FakeAudioContext {
+      constructor() {
+        audioCtxInstances += 1;
+        this.state = 'suspended';
+        this.currentTime = 0;
+        this.sampleRate = 44100;
+        this.destination = {};
+      }
+
+      resume() {
+        this.state = 'running';
+        return Promise.resolve();
+      }
+
+      close() {
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+
+      createBuffer(ch, len) {
+        return { numberOfChannels: ch, getChannelData: () => new Float32Array(len) };
+      }
+
+      createConvolver() {
+        return { buffer: null, connect: () => {} };
+      }
+
+      createDynamicsCompressor() {
+        return {
+          threshold: { value: 0 },
+          ratio: { value: 1 },
+          knee: { value: 0 },
+          connect: () => {},
+        };
+      }
+
+      createGain() {
+        return {
+          gain: {
+            value: 1,
+            setValueAtTime: () => {},
+            linearRampToValueAtTime: () => {},
+            exponentialRampToValueAtTime: () => {},
+            setTargetAtTime: () => {},
+            cancelScheduledValues: () => {},
+          },
+          connect: () => {},
+        };
+      }
+
+      createBiquadFilter() {
+        return {
+          type: 'lowpass',
+          frequency: { value: 400, setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+          Q: { value: 1 },
+          connect: () => {},
+        };
+      }
+
+      createStereoPanner() {
+        return { pan: { value: 0 }, connect: () => {} };
+      }
+
+      createOscillator() {
+        return {
+          type: 'sine',
+          frequency: { value: 440, setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+          connect: () => {},
+          start: () => { oscStarts += 1; },
+          stop: () => {},
+          disconnect: () => {},
+        };
+      }
+
+      createBufferSource() {
+        return {
+          buffer: null,
+          connect: () => {},
+          start: () => {},
+          stop: () => {},
+          disconnect: () => {},
+        };
+      }
+    }
+
+    window.matchMedia = vi.fn().mockImplementation((query) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    window.AudioContext = FakeAudioContext;
+
+    try {
+      api.getYearReview.mockResolvedValueOnce(fullFixture);
+      await act(async () => {
+        root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+      });
+      await flush();
+
+      const soundBtn = container.querySelector('button[data-action="toggle-letter-sound"]');
+      expect(soundBtn?.getAttribute('aria-pressed')).toBe('false'); // starts muted (sound not pressed)
+
+      // Turning page while muted creates no AudioContext and plays nothing
+      await act(async () => {
+        container.querySelector('button[data-yr-tab="days"]').click();
+      });
+      expect(audioCtxInstances).toBe(0);
+      expect(oscStarts).toBe(0);
+
+      // Explicitly unmuting under reduced motion unlocks AudioContext and plays the unmute cue
+      await act(async () => {
+        soundBtn.click();
+      });
+      expect(soundBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(audioCtxInstances).toBe(1);
+      const afterUnmuteOscStarts = oscStarts;
+      expect(afterUnmuteOscStarts).toBeGreaterThan(0);
+
+      // Turning to the next chapter under reduced motion now plays turn audio
+      await act(async () => {
+        container.querySelector('button[data-yr-tab="rhythm"]').click();
+      });
+      expect(oscStarts).toBeGreaterThan(afterUnmuteOscStarts);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      window.AudioContext = originalAudioContext;
+    }
   });
 });
