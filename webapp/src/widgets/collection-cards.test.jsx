@@ -50,3 +50,61 @@ test('standalone handoff is single-use, expires, and respects account changes',(
   save('',Date.now()-16*60*1000);
   expect(takeSelection(85)).toBeUndefined();
 });
+
+test('tabs share an in-flight gallery and show verified works before the final result',async()=>{
+  const home=document.createElement('div');
+  const root=createRoot(home);
+  let finish, preview;
+  reviewRequest.mockImplementationOnce((_action,_body,options)=>{
+    preview=options.onPreview;
+    return new Promise(resolve=>{finish=resolve});
+  });
+  try{
+    await act(async()=>root.render(<ReviewExhibition uid={85}/>));
+    const [hall,all]=home.querySelectorAll('nav button');
+    for(const tab of [all,hall,all]){
+      await act(async()=>tab.click());
+      await act(async()=>document.dispatchEvent(new Event('visibilitychange')));
+    }
+    expect(reviewRequest).toHaveBeenCalledOnce();
+    await act(async()=>preview({items:[work],partial:true,uid:'85'}));
+    expect(home.textContent).toContain(work.title);
+    expect(home.textContent).not.toContain('正在读取造物');
+    await act(async()=>hall.click());
+    expect(home.textContent).toContain(work.title);
+    await act(async()=>finish({items:[work,{...work,seq:42,id:'app:other',title:'另一件'}],uid:'85'}));
+    await act(async()=>all.click());
+    expect(home.querySelectorAll('.qc-piece')).toHaveLength(2);
+    expect(home.textContent).not.toContain('正在加载其余造物');
+    expect(reviewRequest).toHaveBeenCalledOnce();
+  }finally{await act(async()=>root.unmount())}
+});
+
+test('failed background refresh keeps the cards, retry works and auth changes clear them',async()=>{
+  const home=document.createElement('div');
+  const root=createRoot(home);
+  const clock=vi.spyOn(Date,'now');
+  reviewRequest.mockResolvedValueOnce({items:[work],uid:'85',admin:true})
+    .mockRejectedValueOnce(Error('暂时无法加载造物。'))
+    .mockResolvedValueOnce({items:[{...work,title:'已更新'}],uid:'85',admin:true})
+    .mockResolvedValueOnce({items:[],uid:'2'});
+  try{
+    await act(async()=>root.render(<ReviewExhibition standalone/>));
+    clock.mockReturnValue(Date.now()+31000);
+    await act(async()=>document.dispatchEvent(new Event('visibilitychange')));
+    expect(home.textContent).toContain(work.title);
+    expect(home.querySelector('[role="alert"]').textContent).toContain('暂时无法加载造物');
+    await act(async()=>home.querySelector('[role="alert"] button').click());
+    expect(home.textContent).toContain('已更新');
+    expect(home.querySelector('[role="alert"]')).toBeNull();
+    const {setToken}=await import('../auth-session');
+    await act(async()=>setToken('another-test-session'));
+    expect(home.textContent).not.toContain('已更新');
+    expect(home.textContent).not.toContain('审核后台');
+    expect(reviewRequest).toHaveBeenCalledTimes(4);
+  }finally{
+    await act(async()=>root.unmount());
+    clock.mockRestore();
+    (await import('../auth-session')).setToken('');
+  }
+});
