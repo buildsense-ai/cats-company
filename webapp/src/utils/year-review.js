@@ -738,6 +738,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
       isDark: true,
       useSerifDisplay: false,
       surface: '#232325',
+      atlasSurface: '#232325',
       surfaceGlow: 'rgba(41, 188, 149, 0.12)',
       surfaceInset: '#2A2A2D',
       ink: '#ECECEC',
@@ -749,8 +750,14 @@ export function resolveYearReviewPosterPalette(rootEl) {
       accentText: '#7BE0C1',
       accentSoft: 'rgba(41, 188, 149, 0.15)',
       secondaryAccent: '#52A896',
+      peakDot: '#7BE0C1',
       barMuted: '#323236',
       barActive: '#218C70',
+      waveColors: ['#29bc95', '#52B8A6', '#5BA4C7', '#7BE0C1', '#69B5C2', '#8BB5AE'],
+      ribbonColors: ['#29bc95', '#58C7B7', '#5BA4C7', '#8BA89E'],
+      heatColors: ['#2F3035', '#1E463C', '#1E6352', '#21876D', '#29BC95', '#8CEAD0'],
+      creaseShadow: 'rgba(0, 0, 0, 0.36)',
+      creaseHighlight: 'rgba(255, 255, 255, 0.055)',
     };
   }
 
@@ -760,6 +767,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
       isDark: true,
       useSerifDisplay: false,
       surface: '#1A1C1D',
+      atlasSurface: '#1B201F',
       surfaceGlow: 'rgba(41, 188, 149, 0.15)',
       surfaceInset: '#222626',
       ink: '#F2F5F3',
@@ -771,8 +779,14 @@ export function resolveYearReviewPosterPalette(rootEl) {
       accentText: '#7BE0C1',
       accentSoft: 'rgba(41, 188, 149, 0.15)',
       secondaryAccent: '#5ECFB1',
+      peakDot: '#8AEBD0',
       barMuted: '#27302E',
       barActive: '#208A6E',
+      waveColors: ['#29bc95', '#5ECFB1', '#4BA8A4', '#7BE0C1', '#84BFA6', '#D9B668'],
+      ribbonColors: ['#29bc95', '#68D7B8', '#4BA8A4', '#D9B668'],
+      heatColors: ['#262F2D', '#1A453B', '#1B6453', '#1F8C71', '#29BC95', '#97F0D6'],
+      creaseShadow: 'rgba(0, 8, 6, 0.44)',
+      creaseHighlight: 'rgba(198, 240, 228, 0.065)',
     };
   }
 
@@ -782,6 +796,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
       isDark: false,
       useSerifDisplay: false,
       surface: '#F7F9FE',
+      atlasSurface: '#F7F9FE',
       surfaceGlow: 'rgba(86, 98, 217, 0.11)',
       surfaceInset: '#FFFFFF',
       ink: '#111827',
@@ -793,8 +808,14 @@ export function resolveYearReviewPosterPalette(rootEl) {
       accentText: '#4652C5',
       accentSoft: 'rgba(86, 98, 217, 0.12)',
       secondaryAccent: '#7548cf',
+      peakDot: '#7548cf',
       barMuted: '#E2E7FA',
       barActive: '#8D96EA',
+      waveColors: ['#5662d9', '#4A74CE', '#6852D6', '#7548cf', '#3F86B8', '#8F63D8'],
+      ribbonColors: ['#4652C5', '#6852D6', '#3875B8', '#7548cf'],
+      heatColors: ['#E6EAF6', '#CBD3F8', '#A8B5F3', '#7E8FE9', '#5662D9', '#363F9E'],
+      creaseShadow: 'rgba(42, 52, 112, 0.08)',
+      creaseHighlight: 'rgba(255, 255, 255, 0.85)',
     };
   }
 
@@ -805,6 +826,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
         isDark: true,
         useSerifDisplay: true,
         surface: '#15273B',
+        atlasSurface: '#172B40',
         surfaceGlow: 'rgba(171, 217, 229, 0.13)',
         surfaceInset: '#1B3045',
         ink: '#F6F4EA',
@@ -816,14 +838,21 @@ export function resolveYearReviewPosterPalette(rootEl) {
         accentText: '#ABD9E5',
         accentSoft: 'rgba(171, 217, 229, 0.15)',
         secondaryAccent: '#76AFC2',
+        peakDot: '#E8C37D',
         barMuted: '#253D52',
         barActive: '#5B8FA3',
+        waveColors: ['#abd9e5', '#76AFC2', '#68B4A8', '#90C4D8', '#C6BA83', '#E8C37D'],
+        ribbonColors: ['#ABD9E5', '#75B8C8', '#73B5A4', '#E0BC75'],
+        heatColors: ['#223A52', '#1F4E63', '#25687E', '#35889E', '#63B6CC', '#BCE8F2'],
+        creaseShadow: 'rgba(3, 10, 18, 0.45)',
+        creaseHighlight: 'rgba(171, 217, 229, 0.07)',
       };
     }
     const isCoolWeather = tideMode === 'rain' || tideMode === 'shower' || tideMode === 'snow';
     const tideAccent = tideMode === 'sun'
       ? '#885b19'
       : (tideMode === 'dusk' ? '#914f37' : (isCoolWeather ? '#365f76' : '#795732'));
+    const tidePeak = isCoolWeather ? '#8C583A' : tideAccent;
     const tideAccentSoft = tideMode === 'sun'
       ? 'rgba(136, 91, 25, 0.14)'
       : (tideMode === 'dusk'
@@ -834,6 +863,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
       isDark: false,
       useSerifDisplay: true,
       surface: '#FAF8F2',
+      atlasSurface: '#FFFDF8',
       surfaceGlow: isCoolWeather ? 'rgba(169, 197, 211, 0.26)' : 'rgba(246, 234, 213, 0.55)',
       surfaceInset: '#FFFDF8',
       ink: '#39352E',
@@ -845,8 +875,14 @@ export function resolveYearReviewPosterPalette(rootEl) {
       accentText: tideAccent,
       accentSoft: tideAccentSoft,
       secondaryAccent: isCoolWeather ? '#648CA3' : '#A67C52',
+      peakDot: tidePeak,
       barMuted: '#E6E0D3',
       barActive: isCoolWeather ? '#7B9EB2' : '#B59878',
+      waveColors: [tideAccent, '#365f76', '#538D84', '#859668', '#B5945B', tidePeak],
+      ribbonColors: ['#2E566E', '#3D7375', '#647447', tidePeak],
+      heatColors: ['#E5E1D6', '#C9D8BE', '#9EC29E', '#67A587', '#387C73', '#204B4B'],
+      creaseShadow: 'rgba(86, 73, 54, 0.11)',
+      creaseHighlight: 'rgba(255, 255, 248, 0.72)',
     };
   }
 
@@ -855,6 +891,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
     isDark: false,
     useSerifDisplay: false,
     surface: '#FFFFFF',
+    atlasSurface: '#FFFFFF',
     surfaceGlow: 'rgba(41, 188, 149, 0.10)',
     surfaceInset: '#F7F7F8',
     ink: '#1F1F1F',
@@ -865,9 +902,15 @@ export function resolveYearReviewPosterPalette(rootEl) {
     accent: '#29bc95',
     accentText: '#147C65',
     accentSoft: 'rgba(41, 188, 149, 0.13)',
-    secondaryAccent: '#147C65',
+    secondaryAccent: '#2B6478',
+    peakDot: '#147C65',
     barMuted: '#ECECEF',
     barActive: '#7FD8BF',
+    waveColors: ['#29bc95', '#1E8E79', '#246B82', '#3A6685', '#4E7D73', '#147C65'],
+    ribbonColors: ['#147C65', '#1E8E79', '#257386', '#3A6685'],
+    heatColors: ['#EBEEF0', '#C7EFE3', '#96E2CC', '#4FD0AD', '#22AD88', '#116B56'],
+    creaseShadow: 'rgba(24, 38, 34, 0.065)',
+    creaseHighlight: 'rgba(255, 255, 255, 0.86)',
   };
 }
 
@@ -884,13 +927,13 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   ctx.save();
   ctx.scale(scale, scale);
 
-  const fontSerif = 'Baskerville, Georgia, "Songti SC", "STSong", "Noto Serif SC", SimSun, serif';
+  const fontSerif = 'Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", SimSun, serif';
   const fontSans = '"Inter Variable", "Noto Sans SC Variable", "Inter", "PingFang SC", "Noto Sans SC", sans-serif';
   const fontMono = '"JetBrains Mono Variable", "JetBrains Mono", "SFMono-Regular", Menlo, monospace';
-  const fontDisplay = fontSerif;
+  const fontDisplay = p.useSerifDisplay ? fontSerif : fontSans;
 
-  // 1. Printmaking stock surface & ambient illumination
-  ctx.fillStyle = p.isDark ? p.surface : '#F6F3EA';
+  // 1. Theme-aligned stock surface & ambient illumination
+  ctx.fillStyle = p.surface;
   ctx.fillRect(0, 0, width, height);
 
   const glowGrad = ctx.createRadialGradient(width - 130, 110, 20, width - 130, 110, 440);
@@ -936,7 +979,7 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   drawArchetypePill(ctx, Math.min(width - 224, 58 + titleW + 16), 143, motto, p, fontSans);
 
   const quoteTop = 204;
-  ctx.fillStyle = p.isDark ? p.surfaceInset : 'rgba(255, 253, 247, 0.78)';
+  ctx.fillStyle = p.surfaceInset;
   roundRect(ctx, 58, quoteTop, width - 116, 86, 10);
   ctx.fill();
   ctx.strokeStyle = p.borderSubtle;
@@ -944,7 +987,7 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   ctx.stroke();
 
   ctx.fillStyle = p.inkSecondary;
-  ctx.font = `400 14px ${fontSerif}`;
+  ctx.font = `400 14px ${fontDisplay}`;
   drawWrappedText(ctx, r.partnerNote || r.archetype.summary, 78, quoteTop + 30, width - 156, 22, 3);
 
   drawRule(ctx, 58, 314, width - 58, p.borderSubtle);
@@ -1014,15 +1057,7 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
     ctx.stroke();
   }
 
-  const waveColors = [
-    p.accent,
-    '#2e6f94',
-    '#43919b',
-    '#699383',
-    '#bca96c',
-    '#de8a4e',
-    '#c8583c',
-  ];
+  const waveColors = p.waveColors;
   const strandTotal = 46;
   for (let j = 0; j <= strandTotal; j += 1) {
     const q = j / strandTotal;
@@ -1053,7 +1088,7 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
     const isPeak = val > 0 && i + 1 === r.busiestMonth;
     ctx.beginPath();
     ctx.arc(mx, my, val > 0 ? (isPeak ? 3.8 : 2.6) : 2, 0, Math.PI * 2);
-    ctx.fillStyle = val > 0 ? (isPeak ? '#c8583c' : p.accent) : p.surface;
+    ctx.fillStyle = val > 0 ? (isPeak ? p.peakDot : p.accent) : p.surface;
     ctx.fill();
     if (val === 0) {
       ctx.strokeStyle = p.inkMuted;
@@ -1149,9 +1184,10 @@ export function renderYearReviewPosterBlob(review) {
 export function drawYearReviewAtlasOnCanvas(
   canvas,
   review,
-  { scale = 2, portrait = false, showDaily = false } = {},
+  { scale = 2, portrait = false, showDaily = false, rootEl } = {},
 ) {
   const r = review?.chapters instanceof Set ? review : normalizeYearReview(review);
+  const p = resolveYearReviewPosterPalette(rootEl);
   const width = portrait ? 720 : 1440;
   const height = portrait ? 1200 : 860;
   canvas.width = width * scale;
@@ -1162,34 +1198,35 @@ export function drawYearReviewAtlasOnCanvas(
   ctx.save();
   ctx.scale(scale, scale);
 
-  const printInk = '#1d2624';
-  const softInk = '#485854';
-  const sea = '#2e7d9b';
-  const copper = '#cf5a32';
-  const fontSerif = 'Baskerville, Georgia, "Songti SC", "STSong", "Noto Serif SC", serif';
+  const printInk = p.ink;
+  const softInk = p.inkSecondary;
+  const sea = p.secondaryAccent;
+  const copper = p.peakDot;
+  const fontSerif = 'Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", serif';
   const fontSans = '"Inter Variable", "Noto Sans SC Variable", "PingFang SC", sans-serif';
   const fontMono = '"JetBrains Mono Variable", "SFMono-Regular", Menlo, monospace';
+  const fontDisplay = p.useSerifDisplay ? fontSerif : fontSans;
 
-  // 1. Warm cotton tri-fold sheet stock
-  ctx.fillStyle = '#FFF9EB';
+  // 1. Theme-aligned tri-fold sheet stock
+  ctx.fillStyle = p.atlasSurface;
   ctx.fillRect(0, 0, width, height);
 
   if (!portrait) {
     [364, 1076].forEach((foldX) => {
       const foldGrad = ctx.createLinearGradient(foldX - 24, 0, foldX + 24, 0);
-      foldGrad.addColorStop(0, 'rgba(86, 73, 54, 0)');
-      foldGrad.addColorStop(0.48, 'rgba(86, 73, 54, 0.11)');
-      foldGrad.addColorStop(0.52, 'rgba(255, 255, 248, 0.72)');
-      foldGrad.addColorStop(1, 'rgba(255, 255, 248, 0)');
+      foldGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      foldGrad.addColorStop(0.48, p.creaseShadow);
+      foldGrad.addColorStop(0.52, p.creaseHighlight);
+      foldGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
       ctx.fillStyle = foldGrad;
       ctx.fillRect(foldX - 24, 0, 48, height);
     });
   } else {
     const foldGrad = ctx.createLinearGradient(0, 540, 0, 576);
-    foldGrad.addColorStop(0, 'rgba(86, 73, 54, 0)');
-    foldGrad.addColorStop(0.48, 'rgba(86, 73, 54, 0.11)');
-    foldGrad.addColorStop(0.53, 'rgba(255, 255, 248, 0.7)');
-    foldGrad.addColorStop(1, 'rgba(255, 255, 248, 0)');
+    foldGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    foldGrad.addColorStop(0.48, p.creaseShadow);
+    foldGrad.addColorStop(0.53, p.creaseHighlight);
+    foldGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = foldGrad;
     ctx.fillRect(0, 540, width, 36);
   }
@@ -1197,7 +1234,7 @@ export function drawYearReviewAtlasOnCanvas(
   // 2. Header & Poetic Coda
   const centerX = width / 2;
   ctx.fillStyle = printInk;
-  ctx.font = `400 26px ${fontSerif}`;
+  ctx.font = `500 26px ${fontDisplay}`;
   const brandTitle = `CatsCo · ${r.year} 年度全景`;
   ctx.fillText(brandTitle, centerX - ctx.measureText(brandTitle).width / 2, portrait ? 54 : 68);
 
@@ -1219,12 +1256,12 @@ export function drawYearReviewAtlasOnCanvas(
   [152, 160, 268, 296].forEach((rad) => {
     ctx.beginPath();
     ctx.arc(0, 0, rad, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(72, 88, 84, 0.34)';
-    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = p.border;
+    ctx.lineWidth = 0.9;
     ctx.stroke();
   });
 
-  const weaveColors = ['#1c5a85', '#2f86a3', '#53a091', '#bfa05e', '#d7794a', '#c23821'];
+  const weaveColors = p.waveColors;
   const tau = Math.PI * 2;
   for (let j = 0; j < 48; j += 1) {
     const f = (tau * j) / 48;
@@ -1270,22 +1307,22 @@ export function drawYearReviewAtlasOnCanvas(
   const totalTurns = r.userMessages + r.partnerReplies;
   const heroStr = `${totalTurns}`;
   ctx.fillStyle = printInk;
-  ctx.font = `400 76px ${fontSerif}`;
+  ctx.font = `500 72px ${fontDisplay}`;
   ctx.fillText(heroStr, -ctx.measureText(heroStr).width / 2, 8);
 
   const unitStr = '年度协作回合';
-  ctx.font = `400 21px ${fontSerif}`;
+  ctx.font = `400 20px ${fontDisplay}`;
   ctx.fillText(unitStr, -ctx.measureText(unitStr).width / 2, 46);
 
-  ctx.fillStyle = softInk;
-  ctx.font = `500 15px ${fontMono}`;
+  ctx.fillStyle = p.accentText;
+  ctx.font = `500 15px ${fontDisplay}`;
   const archStr = r.archetype.title;
-  ctx.fillText(archStr, -ctx.measureText(archStr).width / 2, 80);
+  ctx.fillText(archStr, -ctx.measureText(archStr).width / 2, 78);
   ctx.restore();
 
   // 4. Six Miniature Aggregate Plates on Left & Right Wings
   const heatmap = buildActivityHeatmapMatrix(r.year, r.dailyTurns);
-  const heatColors = ['#dedfd6', '#b0d8aa', '#96cfa2', '#4cbf81', '#1b9c72', '#073f35'];
+  const heatColors = p.heatColors;
   const deliverableTotal = r.deliverables.filesCount + r.deliverables.officeRevisions + r.deliverables.annotatedReviews;
 
   const tiles = [
@@ -1331,7 +1368,7 @@ export function drawYearReviewAtlasOnCanvas(
         const bars = buildExecutionBreakdown(r.execution).slice(0, 4);
         const sum = Math.max(1, bars.reduce((a, b) => a + b.count, 0));
         let curX = gx - 105;
-        const palette = ['#244963', '#267276', '#8e9a5a', '#cb7e2e'];
+        const palette = p.ribbonColors;
         bars.forEach((b, idx) => {
           const bw = Math.max(12, (210 * b.count) / sum - 4);
           ctx.fillStyle = palette[idx % palette.length];
@@ -1367,7 +1404,7 @@ export function drawYearReviewAtlasOnCanvas(
           for (let col = 0; col < 8; col += 1) {
             ctx.beginPath();
             ctx.arc(gx - 84 + col * 24, gy - 20 + row * 14, (row + col) % 3 === 0 ? 3.5 : 1.8, 0, tau);
-            ctx.fillStyle = (row + col) % 3 === 0 ? sea : '#c5c7bd';
+            ctx.fillStyle = (row + col) % 3 === 0 ? sea : p.barMuted;
             ctx.fill();
           }
         }
@@ -1406,7 +1443,7 @@ export function drawYearReviewAtlasOnCanvas(
 
       tile.draw(x, y);
       ctx.fillStyle = printInk;
-      ctx.font = `400 24px ${fontSerif}`;
+      ctx.font = `500 22px ${fontDisplay}`;
       ctx.fillText(tile.title, x - 125, y + 42);
 
       ctx.fillStyle = softInk;

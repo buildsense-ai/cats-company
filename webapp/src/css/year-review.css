@@ -1,90 +1,613 @@
 /* ==========================================================================
    CatsCo 2026 Annual Letter (年度来信)
-   Quiet host-themed desk + tactile printmaking paper sheets & tri-fold folios.
+   Tactile envelopes, stationery sheets, and tri-fold copperplate folios
+   natively harmonized across light, dark, liquid, liquid-green, and tide.
    ========================================================================== */
 
 .cc-yr-overlay,
 .cc-yr-empty-banner {
-  --yr-desk: #F4F2EC;
-  --yr-desk-chrome: rgba(244, 242, 236, 0.92);
+  --yr-desk: #F4F5F6;
+  --yr-desk-bg: #F4F5F6;
+  --yr-desk-chrome: rgba(244, 245, 246, 0.92);
   --yr-ink: var(--cc-text, #1F1F1F);
   --yr-ink-secondary: var(--cc-text-secondary, #454549);
-  --yr-ink-tertiary: var(--cc-text-tertiary, #6E6E74);
-  --yr-border: var(--cc-border, #DEDEE2);
-  --yr-border-subtle: var(--cc-border-subtle, #E8E6DF);
-  --yr-control-bg: var(--cc-control-surface, #EAE8E1);
+  --yr-ink-tertiary: var(--cc-muted, #6E6E74);
+  --yr-border: var(--cc-border-strong, #DEDEE2);
+  --yr-border-subtle: var(--cc-border, #ECECEF);
+  --yr-control-bg: var(--cc-control-surface, #EEF0F2);
+  --yr-active-pill-bg: #FFFFFF;
+  --yr-action-bg: var(--cc-action-bg, #454549);
+  --yr-on-action: var(--cc-on-action, #FFFFFF);
   --yr-accent: var(--cc-accent, #29bc95);
-  --yr-accent-ink: #147C65;
+  --yr-accent-ink: var(--cc-accent-text, #147C65);
   --yr-focus-ring: var(--cc-focus-ring, #585E6A);
 
-  /* Authentic cotton paper & copperplate inks (stay physical across themes) */
-  --yr-paper: #FAF7EF;
-  --yr-paper-warm: #FFF9EB;
-  --yr-paper-ink: #22231F;
-  --yr-paper-muted: #4A5651;
-  --yr-paper-line: rgba(58, 48, 32, 0.14);
-  --yr-blue: #2A6280;
-  --yr-cinnabar: #B44420;
-  --yr-spruce: #2D6B60;
+  /* Light Theme Stationery, Envelope & Emerald-Teal Engraving Palette */
+  --yr-paper: #FFFFFF;
+  --yr-paper-warm: #FAFDFC;
+  --yr-paper-border: #E3E7EB;
+  --yr-paper-sheen: rgba(255, 255, 255, 0.78);
+  --yr-paper-shade: rgba(18, 32, 28, 0.025);
+  --yr-paper-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 18px 38px -18px rgba(15, 23, 42, 0.16);
+  --yr-paper-ink: #1F1F1F;
+  --yr-paper-muted: #52555C;
+  --yr-paper-line: rgba(31, 31, 31, 0.10);
+  --yr-paper-hover: rgba(20, 124, 101, 0.08);
+  --yr-backing-start: #DCF2EC;
+  --yr-backing-end: #C7E8DF;
+  --yr-crease-shadow: rgba(22, 36, 32, 0.055);
+  --yr-crease-highlight: rgba(255, 255, 255, 0.88);
+  --yr-trifold-drop: rgba(18, 30, 26, 0.15);
 
-  --yr-font-serif: Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", SimSun, serif;
+  --yr-calendar-bg: #F5F8F7;
+  --yr-calendar-border: rgba(20, 44, 38, 0.10);
+  --yr-sticker: #BEE8DC;
+  --yr-cal-dot-fill: #246A7D;
+  --yr-cal-peak-fill: #147C65;
+  --yr-cal-dot-ink: #FFFFFF;
+
+  --yr-env-body-1: #EFF3F2;
+  --yr-env-body-2: #E6ECEB;
+  --yr-env-body-3: #DCE4E2;
+  --yr-env-pocket-1: #F5F8F7;
+  --yr-env-pocket-2: #E5ECEA;
+  --yr-env-flap: #E9EFEF;
+  --yr-env-fold-left: #ECF1F0;
+  --yr-env-fold-right: #E4EBEA;
+  --yr-env-stroke: #C6D2CF;
+  --yr-env-letter-1: #FFFFFF;
+  --yr-env-letter-2: #F8FBFA;
+  --yr-env-letter-stroke: #DCE5E3;
+  --yr-env-shadow: rgba(15, 28, 24, 0.13);
+  --yr-wax-fill: #147C65;
+  --yr-wax-ring: #BFEEE1;
+  --yr-wax-emblem: #F3FCF9;
+
+  --yr-ink-primary: #2B6478;
+  --yr-ink-secondary-plate: #1E7568;
+  --yr-ink-peak: #147C65;
+  --yr-peak-soft: rgba(41, 188, 149, 0.14);
+  --yr-tick-muted: #D3D8DE;
+
+  --yr-spec-1: #29BC95;
+  --yr-spec-2: #198972;
+  --yr-spec-3: #247285;
+  --yr-spec-4: #3D6786;
+  --yr-spec-5: #147C65;
+
+  --yr-ribbon-1: #147C65;
+  --yr-ribbon-2: #1E8A78;
+  --yr-ribbon-3: #257285;
+  --yr-ribbon-4: #3C6785;
+  --yr-ribbon-5: #4F716B;
+  --yr-ribbon-6: #637081;
+
+  --yr-heat-0: #EBEEF0;
+  --yr-heat-1: #C7EFE3;
+  --yr-heat-2: #96E2CC;
+  --yr-heat-3: #4FD0AD;
+  --yr-heat-4: #22AD88;
+  --yr-heat-5: #116B56;
+
+  --yr-tag-bg: #F1F3F5;
+  --yr-tag-ink: #1F1F1F;
+  --yr-tag-proj-bg: #E4F6F0;
+  --yr-tag-proj-ink: #0F6250;
+  --yr-tag-mem-bg: #E7F1F6;
+  --yr-tag-mem-ink: #1D546B;
+
+  --yr-blue: var(--yr-ink-primary);
+  --yr-cinnabar: var(--yr-ink-peak);
+  --yr-spruce: var(--yr-ink-secondary-plate);
+
+  --yr-font-display: var(--cc-font-sans, "Inter Variable", "Noto Sans SC Variable", "PingFang SC", system-ui, sans-serif);
+  --yr-font-prose: var(--cc-font-sans, "Inter Variable", "Noto Sans SC Variable", "PingFang SC", system-ui, sans-serif);
+  --yr-font-numeral: var(--cc-font-sans, "Inter Variable", "Noto Sans SC Variable", system-ui, sans-serif);
+  --yr-font-serif: var(--yr-font-display);
   --yr-font-sans: var(--cc-font-sans, "Inter Variable", "Noto Sans SC Variable", "PingFang SC", system-ui, sans-serif);
-  --yr-font-mono: var(--cc-font-mono, "JetBrains Mono Variable", "SFMono-Regular", Menlo, monospace);
+  --yr-font-mono: var(--cc-font-mono, "JetBrains Mono Variable", "JetBrains Mono", monospace);
 }
 
 .cc-yr-overlay ::selection,
 .cc-yr-empty-banner ::selection {
-  background: rgba(42, 98, 128, 0.22);
+  background: var(--yr-peak-soft);
   color: inherit;
 }
 
 .cc-yr-sheet ::selection {
-  background: rgba(180, 68, 32, 0.18);
-  color: #22231F;
+  background: var(--yr-peak-soft);
+  color: var(--yr-paper-ink);
 }
 
 :root[data-theme="dark"] .cc-yr-overlay,
 :root[data-theme="dark"] .cc-yr-empty-banner {
-  --yr-desk: #1C1C1E;
-  --yr-desk-chrome: rgba(28, 28, 30, 0.94);
+  --yr-desk: #121214;
+  --yr-desk-bg: #121214;
+  --yr-desk-chrome: rgba(18, 18, 20, 0.92);
   --yr-control-bg: #2A2A2E;
+  --yr-active-pill-bg: #1C1C1F;
+  --yr-border: #3A3A3E;
   --yr-border-subtle: #2F2F34;
+  --yr-action-bg: var(--cc-action-bg, #D8D8DC);
+  --yr-on-action: var(--cc-on-action, #202022);
   --yr-accent-ink: #7BE0C1;
+
+  /* Dark Obsidian Press Stock & Luminous Mint/Silver Foil Inks */
+  --yr-paper: #232326;
+  --yr-paper-warm: #252528;
+  --yr-paper-border: #36363C;
+  --yr-paper-sheen: rgba(255, 255, 255, 0.035);
+  --yr-paper-shade: rgba(0, 0, 0, 0.18);
+  --yr-paper-shadow: 0 1px 0 rgba(255, 255, 255, 0.05), 0 22px 44px -18px rgba(0, 0, 0, 0.62);
+  --yr-paper-ink: #ECECEC;
+  --yr-paper-muted: #A8A8B0;
+  --yr-paper-line: rgba(255, 255, 255, 0.09);
+  --yr-paper-hover: rgba(41, 188, 149, 0.12);
+  --yr-backing-start: #1B302B;
+  --yr-backing-end: #152420;
+  --yr-crease-shadow: rgba(0, 0, 0, 0.38);
+  --yr-crease-highlight: rgba(255, 255, 255, 0.055);
+  --yr-trifold-drop: rgba(0, 0, 0, 0.55);
+
+  --yr-calendar-bg: #2A2A2F;
+  --yr-calendar-border: rgba(255, 255, 255, 0.09);
+  --yr-sticker: #264A41;
+  --yr-cal-dot-fill: #246878;
+  --yr-cal-peak-fill: #1A886D;
+  --yr-cal-dot-ink: #F5FCF9;
+
+  --yr-env-body-1: #2B2B30;
+  --yr-env-body-2: #242429;
+  --yr-env-body-3: #1E1E23;
+  --yr-env-pocket-1: #2E2E34;
+  --yr-env-pocket-2: #232328;
+  --yr-env-flap: #27272C;
+  --yr-env-fold-left: #29292E;
+  --yr-env-fold-right: #232328;
+  --yr-env-stroke: #3E3E45;
+  --yr-env-letter-1: #303036;
+  --yr-env-letter-2: #29292E;
+  --yr-env-letter-stroke: #43434B;
+  --yr-env-shadow: rgba(0, 0, 0, 0.48);
+  --yr-wax-fill: #1E9E7B;
+  --yr-wax-ring: #B6EFE0;
+  --yr-wax-emblem: #F3FCF9;
+
+  --yr-ink-primary: #66B8C9;
+  --yr-ink-secondary-plate: #5AC8AE;
+  --yr-ink-peak: #7BE0C1;
+  --yr-peak-soft: rgba(41, 188, 149, 0.18);
+  --yr-tick-muted: #3D3E45;
+
+  --yr-spec-1: #29BC95;
+  --yr-spec-2: #7BE0C1;
+  --yr-spec-3: #63B3CC;
+  --yr-spec-4: #8AB5AE;
+  --yr-spec-5: #52C7A6;
+
+  --yr-ribbon-1: #5FD8B6;
+  --yr-ribbon-2: #66C2CE;
+  --yr-ribbon-3: #7BA8D4;
+  --yr-ribbon-4: #91C4AE;
+  --yr-ribbon-5: #D8B872;
+  --yr-ribbon-6: #9BA3B4;
+
+  --yr-heat-0: #2F3036;
+  --yr-heat-1: #1E463C;
+  --yr-heat-2: #1E6352;
+  --yr-heat-3: #21876D;
+  --yr-heat-4: #29BC95;
+  --yr-heat-5: #8CEAD0;
+
+  --yr-tag-bg: #2E2E34;
+  --yr-tag-ink: #ECECEC;
+  --yr-tag-proj-bg: #1C3630;
+  --yr-tag-proj-ink: #8CE6CC;
+  --yr-tag-mem-bg: #1E323C;
+  --yr-tag-mem-ink: #9AD2EC;
 }
 
 :root[data-theme="liquid"] .cc-yr-overlay,
 :root[data-theme="liquid"] .cc-yr-empty-banner {
-  --yr-desk: #EEF2FA;
-  --yr-desk-chrome: rgba(238, 242, 250, 0.94);
-  --yr-control-bg: #E2E8F6;
+  --yr-desk: #EEF2FB;
+  --yr-desk-bg: radial-gradient(circle at 18% 14%, rgba(86, 98, 217, 0.10), transparent 46%), #EEF2FB;
+  --yr-desk-chrome: rgba(238, 242, 251, 0.90);
+  --yr-ink: #111827;
+  --yr-ink-secondary: #36425B;
+  --yr-border: rgba(86, 98, 217, 0.22);
+  --yr-border-subtle: rgba(73, 86, 168, 0.12);
+  --yr-control-bg: rgba(224, 230, 255, 0.72);
+  --yr-active-pill-bg: #FFFFFF;
+  --yr-action-bg: #4652C5;
+  --yr-on-action: #FFFFFF;
+  --yr-accent: #5662D9;
   --yr-accent-ink: #4652C5;
+
+  /* Liquid Iris-Violet Frosted Alabaster Vellum */
+  --yr-paper: #F8FAFF;
+  --yr-paper-warm: #F5F8FF;
+  --yr-paper-border: rgba(86, 98, 217, 0.18);
+  --yr-paper-sheen: rgba(255, 255, 255, 0.85);
+  --yr-paper-shade: rgba(64, 72, 168, 0.03);
+  --yr-paper-shadow: 0 1px 2px rgba(48, 58, 128, 0.08), 0 20px 40px -18px rgba(56, 66, 148, 0.20);
+  --yr-paper-ink: #111827;
+  --yr-paper-muted: #47546D;
+  --yr-paper-line: rgba(73, 86, 168, 0.12);
+  --yr-paper-hover: rgba(86, 98, 217, 0.09);
+  --yr-backing-start: #DCE2FA;
+  --yr-backing-end: #C9D3F6;
+  --yr-crease-shadow: rgba(42, 52, 112, 0.075);
+  --yr-crease-highlight: rgba(255, 255, 255, 0.88);
+  --yr-trifold-drop: rgba(44, 54, 120, 0.18);
+
+  --yr-calendar-bg: #F0F4FE;
+  --yr-calendar-border: rgba(86, 98, 217, 0.14);
+  --yr-sticker: #C5CFF7;
+  --yr-cal-dot-fill: #4652C5;
+  --yr-cal-peak-fill: #7548CF;
+  --yr-cal-dot-ink: #FFFFFF;
+
+  --yr-env-body-1: #EAEFFD;
+  --yr-env-body-2: #E0E7FA;
+  --yr-env-body-3: #D5DEF6;
+  --yr-env-pocket-1: #F2F5FE;
+  --yr-env-pocket-2: #E1E8FA;
+  --yr-env-flap: #E4EAF9;
+  --yr-env-fold-left: #E8EEFC;
+  --yr-env-fold-right: #DFE6F9;
+  --yr-env-stroke: #BEC9EC;
+  --yr-env-letter-1: #FFFFFF;
+  --yr-env-letter-2: #F6F8FF;
+  --yr-env-letter-stroke: #D5DDF5;
+  --yr-env-shadow: rgba(46, 56, 132, 0.16);
+  --yr-wax-fill: #5662D9;
+  --yr-wax-ring: #D9DEFC;
+  --yr-wax-emblem: #F7F8FF;
+
+  --yr-ink-primary: #3D52B5;
+  --yr-ink-secondary-plate: #336BA8;
+  --yr-ink-peak: #7548CF;
+  --yr-peak-soft: rgba(117, 72, 207, 0.13);
+  --yr-tick-muted: #D1D8EE;
+
+  --yr-spec-1: #5662D9;
+  --yr-spec-2: #7548CF;
+  --yr-spec-3: #3B82C4;
+  --yr-spec-4: #6852D6;
+  --yr-spec-5: #8A50D4;
+
+  --yr-ribbon-1: #4652C5;
+  --yr-ribbon-2: #7548CF;
+  --yr-ribbon-3: #3570B4;
+  --yr-ribbon-4: #625AD1;
+  --yr-ribbon-5: #437B9E;
+  --yr-ribbon-6: #5C688A;
+
+  --yr-heat-0: #E5E9F6;
+  --yr-heat-1: #CBD3F8;
+  --yr-heat-2: #A8B5F3;
+  --yr-heat-3: #7E8FE9;
+  --yr-heat-4: #5662D9;
+  --yr-heat-5: #363F9E;
+
+  --yr-tag-bg: #EDF0FA;
+  --yr-tag-ink: #111827;
+  --yr-tag-proj-bg: #E5EAFC;
+  --yr-tag-proj-ink: #3541A4;
+  --yr-tag-mem-bg: #EFE7FC;
+  --yr-tag-mem-ink: #5D35A8;
 }
 
 :root[data-theme="liquid"][data-liquid-variant="green"] .cc-yr-overlay,
 :root[data-theme="liquid"][data-liquid-variant="green"] .cc-yr-empty-banner {
-  --yr-desk: #161A19;
-  --yr-desk-chrome: rgba(22, 26, 25, 0.94);
-  --yr-control-bg: #222826;
-  --yr-border-subtle: rgba(184, 229, 216, 0.14);
+  --yr-desk: #111615;
+  --yr-desk-bg: radial-gradient(circle at 22% 18%, rgba(21, 155, 120, 0.16), transparent 48%), #111615;
+  --yr-desk-chrome: rgba(17, 22, 21, 0.92);
+  --yr-ink: #F2F5F3;
+  --yr-ink-secondary: #C7D1CD;
+  --yr-border: rgba(198, 240, 228, 0.22);
+  --yr-border-subtle: rgba(184, 229, 216, 0.12);
+  --yr-control-bg: #232828;
+  --yr-active-pill-bg: #171C1B;
+  --yr-action-bg: #D8DEDB;
+  --yr-on-action: #1A1C1D;
+  --yr-accent: #29BC95;
   --yr-accent-ink: #7BE0C1;
+
+  /* Deep Mineral Jade Folio & Celadon Etching Inks */
+  --yr-paper: #1B201F;
+  --yr-paper-warm: #1E2423;
+  --yr-paper-border: rgba(184, 229, 216, 0.16);
+  --yr-paper-sheen: rgba(198, 240, 228, 0.045);
+  --yr-paper-shade: rgba(0, 10, 8, 0.24);
+  --yr-paper-shadow: inset 0 1px 0 rgba(198, 240, 228, 0.12), 0 22px 44px -18px rgba(0, 10, 8, 0.65);
+  --yr-paper-ink: #F2F5F3;
+  --yr-paper-muted: #A0B2AA;
+  --yr-paper-line: rgba(184, 229, 216, 0.11);
+  --yr-paper-hover: rgba(41, 188, 149, 0.14);
+  --yr-backing-start: #17332C;
+  --yr-backing-end: #112621;
+  --yr-crease-shadow: rgba(0, 8, 6, 0.44);
+  --yr-crease-highlight: rgba(198, 240, 228, 0.065);
+  --yr-trifold-drop: rgba(0, 10, 8, 0.62);
+
+  --yr-calendar-bg: #222A28;
+  --yr-calendar-border: rgba(184, 229, 216, 0.12);
+  --yr-sticker: #264D43;
+  --yr-cal-dot-fill: #1F6B66;
+  --yr-cal-peak-fill: #1E8E72;
+  --yr-cal-dot-ink: #F4FCF9;
+
+  --yr-env-body-1: #232B29;
+  --yr-env-body-2: #1D2423;
+  --yr-env-body-3: #171E1D;
+  --yr-env-pocket-1: #262F2D;
+  --yr-env-pocket-2: #1B2322;
+  --yr-env-flap: #202826;
+  --yr-env-fold-left: #222A28;
+  --yr-env-fold-right: #1C2322;
+  --yr-env-stroke: rgba(184, 229, 216, 0.20);
+  --yr-env-letter-1: #26302E;
+  --yr-env-letter-2: #1F2826;
+  --yr-env-letter-stroke: rgba(198, 240, 228, 0.20);
+  --yr-env-shadow: rgba(0, 10, 8, 0.52);
+  --yr-wax-fill: #219F7E;
+  --yr-wax-ring: #B9EFE0;
+  --yr-wax-emblem: #F3FCF9;
+
+  --yr-ink-primary: #62C2B0;
+  --yr-ink-secondary-plate: #5BB5BE;
+  --yr-ink-peak: #8AEBD0;
+  --yr-peak-soft: rgba(41, 188, 149, 0.18);
+  --yr-tick-muted: #2F3B38;
+
+  --yr-spec-1: #29BC95;
+  --yr-spec-2: #7BE0C1;
+  --yr-spec-3: #4EA8A6;
+  --yr-spec-4: #84BFA6;
+  --yr-spec-5: #D9B668;
+
+  --yr-ribbon-1: #68D7B8;
+  --yr-ribbon-2: #54BEB6;
+  --yr-ribbon-3: #84C7A8;
+  --yr-ribbon-4: #6BA8BC;
+  --yr-ribbon-5: #DDBB72;
+  --yr-ribbon-6: #8CAEA5;
+
+  --yr-heat-0: #262F2D;
+  --yr-heat-1: #1A453B;
+  --yr-heat-2: #1B6453;
+  --yr-heat-3: #1F8C71;
+  --yr-heat-4: #29BC95;
+  --yr-heat-5: #97F0D6;
+
+  --yr-tag-bg: #252E2C;
+  --yr-tag-ink: #F2F5F3;
+  --yr-tag-proj-bg: #1A3831;
+  --yr-tag-proj-ink: #8EE8CE;
+  --yr-tag-mem-bg: #1E3538;
+  --yr-tag-mem-ink: #9CD8DC;
 }
 
 :root[data-theme="tide"] .cc-yr-overlay,
 :root[data-theme="tide"] .cc-yr-empty-banner {
+  --yr-tide-accent: #795732;
+  --yr-tide-sky: var(--sky, #C9DFE4);
+  --yr-tide-horizon: var(--horizon, #F6EAD5);
+
   --yr-desk: #EFEAE0;
-  --yr-desk-chrome: rgba(239, 234, 224, 0.94);
-  --yr-control-bg: #E4DDD0;
-  --yr-border-subtle: #DDD5C6;
-  --yr-accent-ink: var(--cc-accent, #795732);
+  --yr-desk-bg: linear-gradient(
+    175deg,
+    color-mix(in srgb, var(--yr-tide-sky) 40%, #FAF8F2),
+    #FAF8F2 56%,
+    color-mix(in srgb, var(--yr-tide-horizon) 48%, #FAF8F2) 115%
+  );
+  --yr-desk-chrome: rgba(250, 248, 242, 0.88);
+  --yr-ink: #39352E;
+  --yr-ink-secondary: #534E45;
+  --yr-border: #D1C9BA;
+  --yr-border-subtle: #E5E0D5;
+  --yr-control-bg: #EFECE3;
+  --yr-active-pill-bg: #FFFDF8;
+  --yr-action-bg: var(--yr-tide-accent);
+  --yr-on-action: #FFFDF8;
+  --yr-accent: var(--yr-tide-accent);
+  --yr-accent-ink: var(--yr-tide-accent);
+  --yr-focus-ring: var(--yr-tide-accent);
+
+  /* Tide (晴间) Warm Coastal Cotton Paper & Literary Songti Serif */
+  --yr-paper: #FAF7EF;
+  --yr-paper-warm: #FFF9EB;
+  --yr-paper-border: #E2DACB;
+  --yr-paper-sheen: rgba(255, 253, 247, 0.76);
+  --yr-paper-shade: rgba(88, 70, 46, 0.04);
+  --yr-paper-shadow: 0 1px 2px rgba(58, 45, 26, 0.10), 0 18px 36px -18px rgba(54, 42, 24, 0.25);
+  --yr-paper-ink: #2A2620;
+  --yr-paper-muted: #575146;
+  --yr-paper-line: rgba(58, 48, 32, 0.13);
+  --yr-paper-hover: rgba(54, 95, 118, 0.08);
+  --yr-backing-start: color-mix(in srgb, var(--yr-tide-sky) 55%, #E6E1D5);
+  --yr-backing-end: color-mix(in srgb, var(--yr-tide-sky) 72%, #D5CFC1);
+  --yr-crease-shadow: rgba(69, 48, 24, 0.07);
+  --yr-crease-highlight: rgba(255, 255, 255, 0.68);
+  --yr-trifold-drop: rgba(56, 42, 24, 0.20);
+
+  --yr-calendar-bg: #F4EFE3;
+  --yr-calendar-border: rgba(74, 62, 42, 0.14);
+  --yr-sticker: color-mix(in srgb, var(--yr-tide-sky) 68%, #D8D2C5);
+  --yr-cal-dot-fill: #365F76;
+  --yr-cal-peak-fill: var(--yr-tide-accent);
+  --yr-cal-dot-ink: #FFFAF1;
+
+  --yr-env-body-1: #EFE9DC;
+  --yr-env-body-2: #E6DFCF;
+  --yr-env-body-3: #DDD4C1;
+  --yr-env-pocket-1: #F3EEE3;
+  --yr-env-pocket-2: #E4DCCB;
+  --yr-env-flap: #EAE3D3;
+  --yr-env-fold-left: #EAE2D2;
+  --yr-env-fold-right: #E4DCCB;
+  --yr-env-stroke: #C9BFA9;
+  --yr-env-letter-1: #FFFDF8;
+  --yr-env-letter-2: #F8F4EA;
+  --yr-env-letter-stroke: #DDD5C4;
+  --yr-env-shadow: rgba(48, 36, 20, 0.16);
+  --yr-wax-fill: var(--yr-tide-accent);
+  --yr-wax-ring: #F6DEC9;
+  --yr-wax-emblem: #FCEEE2;
+
+  --yr-ink-primary: #365F76;
+  --yr-ink-secondary-plate: #3B7066;
+  --yr-ink-peak: var(--yr-tide-accent);
+  --yr-peak-soft: color-mix(in srgb, var(--yr-tide-accent) 14%, transparent);
+  --yr-tick-muted: #C9C2B3;
+
+  --yr-spec-1: #365F76;
+  --yr-spec-2: #538D84;
+  --yr-spec-3: #859668;
+  --yr-spec-4: #B5945B;
+  --yr-spec-5: var(--yr-tide-accent);
+
+  --yr-ribbon-1: #2E566E;
+  --yr-ribbon-2: #3D7375;
+  --yr-ribbon-3: #647447;
+  --yr-ribbon-4: #946534;
+  --yr-ribbon-5: var(--yr-tide-accent);
+  --yr-ribbon-6: #6D5868;
+
+  --yr-heat-0: #E5E1D6;
+  --yr-heat-1: #C9D8BE;
+  --yr-heat-2: #9EC29E;
+  --yr-heat-3: #67A587;
+  --yr-heat-4: #387C73;
+  --yr-heat-5: #204B4B;
+
+  --yr-tag-bg: #EFECE2;
+  --yr-tag-ink: #2A2620;
+  --yr-tag-proj-bg: #E3ECF0;
+  --yr-tag-proj-ink: #244F67;
+  --yr-tag-mem-bg: #E6EFEA;
+  --yr-tag-mem-ink: #23584D;
+
+  --yr-font-display: Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", SimSun, serif;
+  --yr-font-prose: Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", SimSun, serif;
+  --yr-font-numeral: Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", serif;
+}
+
+:root[data-theme="tide"][data-tide="sun"] .cc-yr-overlay,
+:root[data-theme="tide"][data-tide="sun"] .cc-yr-empty-banner {
+  --yr-tide-accent: #885B19;
+  --yr-tide-sky: #A7D3E6;
+  --yr-tide-horizon: #FFF6E4;
+}
+
+:root[data-theme="tide"][data-tide="dusk"] .cc-yr-overlay,
+:root[data-theme="tide"][data-tide="dusk"] .cc-yr-empty-banner {
+  --yr-tide-accent: #914F37;
+  --yr-tide-sky: #DCCBD0;
+  --yr-tide-horizon: #FFCA9F;
+}
+
+:root[data-theme="tide"]:is([data-tide="rain"], [data-tide="shower"], [data-tide="snow"]) .cc-yr-overlay,
+:root[data-theme="tide"]:is([data-tide="rain"], [data-tide="shower"], [data-tide="snow"]) .cc-yr-empty-banner {
+  --yr-tide-accent: #365F76;
+  --yr-tide-sky: #A9C5D3;
+  --yr-tide-horizon: #D8E4E6;
+  --yr-ink-peak: #8C583A;
+  --yr-cal-peak-fill: #8C583A;
+  --yr-spec-5: #8C583A;
 }
 
 :root[data-theme="tide"][data-tide="night"] .cc-yr-overlay,
 :root[data-theme="tide"][data-tide="night"] .cc-yr-empty-banner {
-  --yr-desk: #122131;
-  --yr-desk-chrome: rgba(18, 33, 49, 0.95);
-  --yr-control-bg: #1B3045;
+  --yr-desk: #0E1D2E;
+  --yr-desk-bg: linear-gradient(175deg, #0A1727 0%, #112337 58%, #1A354E 100%);
+  --yr-desk-chrome: rgba(14, 28, 44, 0.92);
+  --yr-ink: #F6F4EA;
+  --yr-ink-secondary: #D8E2EC;
+  --yr-border: #38526B;
   --yr-border-subtle: #284057;
+  --yr-control-bg: #1D344B;
+  --yr-active-pill-bg: #274460;
+  --yr-action-bg: #ABD9E5;
+  --yr-on-action: #102436;
+  --yr-accent: #ABD9E5;
   --yr-accent-ink: #ABD9E5;
+  --yr-focus-ring: #ABD9E5;
+
+  /* Tide Night Maritime Midnight Stock & Sea-Mist / Lighthouse Foil */
+  --yr-paper: #172B40;
+  --yr-paper-warm: #1A3046;
+  --yr-paper-border: #2E4A65;
+  --yr-paper-sheen: rgba(171, 217, 229, 0.045);
+  --yr-paper-shade: rgba(3, 10, 18, 0.25);
+  --yr-paper-shadow: inset 0 1px 0 rgba(171, 217, 229, 0.12), 0 22px 44px -18px rgba(3, 10, 18, 0.65);
+  --yr-paper-ink: #F6F4EA;
+  --yr-paper-muted: #B0C1CF;
+  --yr-paper-line: rgba(171, 217, 229, 0.13);
+  --yr-paper-hover: rgba(171, 217, 229, 0.11);
+  --yr-backing-start: #14364F;
+  --yr-backing-end: #0F273B;
+  --yr-crease-shadow: rgba(3, 10, 18, 0.45);
+  --yr-crease-highlight: rgba(171, 217, 229, 0.07);
+  --yr-trifold-drop: rgba(2, 8, 16, 0.62);
+
+  --yr-calendar-bg: #203850;
+  --yr-calendar-border: rgba(171, 217, 229, 0.14);
+  --yr-sticker: #2B4F6B;
+  --yr-cal-dot-fill: #326C86;
+  --yr-cal-peak-fill: #9D722A;
+  --yr-cal-dot-ink: #F9FBFD;
+
+  --yr-env-body-1: #1E354D;
+  --yr-env-body-2: #192E43;
+  --yr-env-body-3: #142638;
+  --yr-env-pocket-1: #213A53;
+  --yr-env-pocket-2: #182C40;
+  --yr-env-flap: #1C3249;
+  --yr-env-fold-left: #1E354D;
+  --yr-env-fold-right: #182D42;
+  --yr-env-stroke: #35526D;
+  --yr-env-letter-1: #223B54;
+  --yr-env-letter-2: #1B3248;
+  --yr-env-letter-stroke: #3A5975;
+  --yr-env-shadow: rgba(2, 8, 16, 0.52);
+  --yr-wax-fill: #5296AD;
+  --yr-wax-ring: #D7EFF6;
+  --yr-wax-emblem: #F6FBFD;
+
+  --yr-ink-primary: #ABD9E5;
+  --yr-ink-secondary-plate: #7EC5B8;
+  --yr-ink-peak: #E8C37D;
+  --yr-peak-soft: rgba(232, 195, 125, 0.16);
+  --yr-tick-muted: #2B465F;
+
+  --yr-spec-1: #66B3CC;
+  --yr-spec-2: #ABD9E5;
+  --yr-spec-3: #7BC4B4;
+  --yr-spec-4: #B9C49B;
+  --yr-spec-5: #E8C37D;
+
+  --yr-ribbon-1: #ABD9E5;
+  --yr-ribbon-2: #75B8C8;
+  --yr-ribbon-3: #74B8A7;
+  --yr-ribbon-4: #96B8D6;
+  --yr-ribbon-5: #E2BE78;
+  --yr-ribbon-6: #8BA4BF;
+
+  --yr-heat-0: #223A52;
+  --yr-heat-1: #1F4E63;
+  --yr-heat-2: #25687E;
+  --yr-heat-3: #35889E;
+  --yr-heat-4: #63B6CC;
+  --yr-heat-5: #BCE8F2;
+
+  --yr-tag-bg: #213950;
+  --yr-tag-ink: #F6F4EA;
+  --yr-tag-proj-bg: #1D4258;
+  --yr-tag-proj-ink: #BCE8F2;
+  --yr-tag-mem-bg: #1E434B;
+  --yr-tag-mem-ink: #A9E4D7;
 }
 
 /* 1. Miniature Tactile Envelope Workspace Invitation */
@@ -125,43 +648,44 @@
 }
 
 .cc-yr-mini-envelope-svg .is-back {
-  fill: #E6DFCF;
-  stroke: #C8BEA8;
+  fill: var(--yr-env-body-2);
+  stroke: var(--yr-env-stroke);
   stroke-width: 1;
 }
 
 .cc-yr-mini-envelope-svg .is-paper {
-  fill: #FFFDF8;
-  stroke: #DAD2C0;
+  fill: var(--yr-env-letter-1);
+  stroke: var(--yr-env-letter-stroke);
   stroke-width: 0.9;
 }
 
 .cc-yr-mini-envelope-svg .is-ink-line {
-  stroke: var(--yr-cinnabar);
+  stroke: var(--yr-ink-peak);
   stroke-width: 1.4;
   stroke-linecap: round;
 }
 
 .cc-yr-mini-envelope-svg .is-ink-faint {
-  stroke: #9A9589;
+  stroke: var(--yr-paper-muted);
+  stroke-opacity: 0.55;
   stroke-width: 1.1;
   stroke-linecap: round;
 }
 
 .cc-yr-mini-envelope-svg .is-pocket {
-  fill: #F2ECE0;
-  stroke: #C8BEA8;
+  fill: var(--yr-env-pocket-1);
+  stroke: var(--yr-env-stroke);
   stroke-width: 1;
 }
 
 .cc-yr-mini-envelope-svg .is-fold {
   fill: none;
-  stroke: #BFB49D;
+  stroke: var(--yr-env-stroke);
   stroke-width: 0.95;
 }
 
 .cc-yr-mini-envelope-svg .is-wax {
-  fill: #B64928;
+  fill: var(--yr-wax-fill);
 }
 
 .cc-yr-mini-slip {
@@ -245,13 +769,13 @@
   position: fixed;
   inset: 0;
   z-index: 1200;
-  background: var(--yr-desk);
+  background: var(--yr-desk-bg, var(--yr-desk));
   color: var(--yr-ink);
   font-family: var(--yr-font-sans);
 }
 
 .cc-yr-overlay.is-redacted {
-  background: var(--yr-desk);
+  background: var(--yr-desk-bg, var(--yr-desk));
 }
 
 html body #year-review-dialog-title:is(:focus, :focus-visible),
@@ -265,7 +789,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
-  background: var(--yr-desk);
+  background: var(--yr-desk-bg, var(--yr-desk));
   overflow: hidden;
   padding:
     env(safe-area-inset-top, 0px)
@@ -356,9 +880,9 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 }
 
 .cc-yr-privacy-btn.is-active {
-  background: var(--cc-panel, #FFFFFF);
+  background: var(--yr-active-pill-bg);
   color: var(--yr-ink);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.10);
 }
 
 .cc-yr-audio {
@@ -462,7 +986,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 .cc-yr-reel {
   display: inline-flex;
   align-items: baseline;
-  font-family: Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", serif;
+  font-family: var(--yr-font-numeral);
   font-variant-numeric: lining-nums tabular-nums;
   line-height: 1.18;
 }
@@ -518,7 +1042,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   position: relative;
   width: min(86vw, 410px, 56dvh);
   aspect-ratio: 520 / 710;
-  filter: drop-shadow(0 18px 30px rgba(48, 36, 20, 0.16));
+  filter: drop-shadow(0 18px 30px var(--yr-env-shadow));
 }
 
 .cc-yr-envelope-svg {
@@ -599,7 +1123,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  border-bottom: 1px solid rgba(58, 46, 28, 0.16);
+  border-bottom: 1px solid var(--yr-paper-line);
   padding-bottom: 5px;
 }
 
@@ -633,9 +1157,10 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 .cc-yr-env-seal-tag {
   font-family: var(--yr-font-serif);
   font-size: 11.5px;
-  color: var(--yr-cinnabar);
-  padding: 1px 7px;
-  border: 1px solid rgba(180, 68, 32, 0.36);
+  color: var(--yr-ink-peak);
+  background: var(--yr-peak-soft);
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--yr-ink-peak) 34%, transparent);
   border-radius: 999px;
 }
 
@@ -647,21 +1172,15 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   padding: 0 20px;
   border-radius: 999px;
   border: 0;
-  background: var(--yr-paper-ink);
-  color: #FAF7EF;
+  background: var(--yr-action-bg);
+  color: var(--yr-on-action);
   font-family: var(--yr-font-serif);
-  font-size: 14.5px;
+  font-size: 14px;
+  font-weight: 500;
   letter-spacing: 0.02em;
   cursor: pointer;
-  box-shadow: 0 8px 20px -8px rgba(24, 20, 14, 0.38);
+  box-shadow: 0 8px 20px -8px var(--yr-env-shadow);
   transition: transform 180ms ease, opacity 180ms ease;
-}
-
-:root[data-theme="dark"] .cc-yr-open-letter-btn,
-:root[data-theme="liquid"][data-liquid-variant="green"] .cc-yr-open-letter-btn,
-:root[data-theme="tide"][data-tide="night"] .cc-yr-open-letter-btn {
-  background: #F4EFE3;
-  color: #1E1F1B;
 }
 
 .cc-yr-open-letter-btn:hover {
@@ -683,10 +1202,10 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 .cc-yr-backing-leaf {
   position: absolute;
   inset: 4px -4px -4px 4px;
-  border-radius: 3px;
-  background: linear-gradient(155deg, #DCE4EA 0%, #CBD5DC 100%);
+  border-radius: 6px;
+  background: linear-gradient(155deg, var(--yr-backing-start) 0%, var(--yr-backing-end) 100%);
   transform: rotate(-1.6deg);
-  box-shadow: 0 8px 22px -12px rgba(34, 28, 18, 0.22);
+  box-shadow: 0 8px 22px -12px var(--yr-env-shadow);
   z-index: -1;
 }
 
@@ -695,12 +1214,11 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 .cc-yr-trifold-paper {
   position: relative;
   background:
-    linear-gradient(135deg, rgba(255, 253, 247, 0.72) 0%, rgba(255, 253, 247, 0) 46%, rgba(88, 70, 46, 0.04) 100%),
+    linear-gradient(135deg, var(--yr-paper-sheen) 0%, transparent 46%, var(--yr-paper-shade) 100%),
     var(--yr-paper);
-  border-radius: 2px;
-  box-shadow:
-    0 1px 2px rgba(58, 45, 26, 0.10),
-    0 18px 36px -18px rgba(54, 42, 24, 0.26);
+  border: 1px solid var(--yr-paper-border);
+  border-radius: 6px;
+  box-shadow: var(--yr-paper-shadow);
 }
 
 .cc-yr-paper-leaf {
@@ -908,8 +1426,8 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   z-index: -1;
   inset: 88% 2% -14px;
   background:
-    radial-gradient(ellipse 28% 36% at 18% 50%, rgba(56, 42, 24, 0.22), transparent),
-    radial-gradient(ellipse 28% 36% at 82% 50%, rgba(56, 42, 24, 0.18), transparent);
+    radial-gradient(ellipse 28% 36% at 18% 50%, var(--yr-trifold-drop), transparent),
+    radial-gradient(ellipse 28% 36% at 82% 50%, var(--yr-trifold-drop), transparent);
   filter: blur(6px);
   pointer-events: none;
 }
@@ -928,10 +1446,10 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   width: 40px;
   background: linear-gradient(
     90deg,
-    rgba(69, 48, 24, 0) 0%,
-    rgba(69, 48, 24, 0.065) 48%,
-    rgba(255, 255, 255, 0.62) 52%,
-    rgba(255, 255, 255, 0) 100%
+    transparent 0%,
+    var(--yr-crease-shadow) 48%,
+    var(--yr-crease-highlight) 52%,
+    transparent 100%
   );
 }
 
@@ -986,18 +1504,19 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(180, 68, 32, 0.12);
-  color: var(--yr-cinnabar);
+  background: var(--yr-peak-soft);
+  color: var(--yr-ink-peak);
 }
 
 .cc-yr-pinned-calendar {
   position: relative;
   max-width: 268px;
   padding: 16px 14px 14px;
-  background: #F4EFE3;
-  border: 1px solid rgba(74, 62, 42, 0.14);
+  background: var(--yr-calendar-bg);
+  border: 1px solid var(--yr-calendar-border);
+  border-radius: 6px;
   transform: rotate(-2.6deg);
-  box-shadow: 0 8px 18px -10px rgba(48, 38, 22, 0.22);
+  box-shadow: 0 8px 18px -10px var(--yr-env-shadow);
 }
 
 .cc-yr-paper-sticker {
@@ -1007,8 +1526,8 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: #BFD2DE;
-  box-shadow: 0 1px 2px rgba(34, 42, 48, 0.18);
+  background: var(--yr-sticker);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .cc-yr-cal-weekdays,
@@ -1046,17 +1565,17 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 }
 
 .cc-yr-cal-cell.is-active .cc-yr-cal-dot {
-  background: var(--yr-blue);
+  background: var(--yr-cal-dot-fill);
   transform: scale(var(--dot-scale, 0.78));
 }
 
 .cc-yr-cal-cell.is-peak .cc-yr-cal-dot {
-  background: var(--yr-cinnabar);
+  background: var(--yr-cal-peak-fill);
 }
 
 .cc-yr-cal-cell.is-active .cc-yr-cal-num {
   position: relative;
-  color: #FFFAF1;
+  color: var(--yr-cal-dot-ink);
   font-weight: 600;
 }
 
@@ -1188,7 +1707,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   gap: 6px;
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(42, 98, 128, 0.08);
+  background: var(--yr-paper-hover);
   font-size: 12px;
   color: var(--yr-paper-ink);
 }
@@ -1233,7 +1752,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 
 .cc-yr-lane-row:hover,
 .cc-yr-lane-row.is-selected {
-  background: rgba(42, 98, 128, 0.08);
+  background: var(--yr-paper-hover);
 }
 
 .cc-yr-lane-indicator {
@@ -1390,20 +1909,20 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 
 .cc-yr-manuscript-tag {
   padding: 3px 9px;
-  border-radius: 4px;
-  background: #EFECE2;
-  color: var(--yr-paper-ink);
+  border-radius: 5px;
+  background: var(--yr-tag-bg);
+  color: var(--yr-tag-ink);
   font-size: 12px;
 }
 
 .cc-yr-manuscript-tag.is-project {
-  background: #E3ECF0;
-  color: #1F4E68;
+  background: var(--yr-tag-proj-bg);
+  color: var(--yr-tag-proj-ink);
 }
 
 .cc-yr-manuscript-tag.is-memory {
-  background: #E5EFEA;
-  color: #21594E;
+  background: var(--yr-tag-mem-bg);
+  color: var(--yr-tag-mem-ink);
 }
 
 .cc-yr-redacted-note {
@@ -1502,7 +2021,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 /* 12. Annual Map (Atlas) Tri-Fold */
 .cc-yr-atlas-paper {
   background:
-    radial-gradient(circle at 50% 48%, rgba(255, 253, 246, 0.72), transparent 56%),
+    radial-gradient(circle at 50% 48%, var(--yr-paper-sheen), transparent 56%),
     var(--yr-paper-warm);
 }
 
@@ -1514,7 +2033,8 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   text-align: center;
   font-family: var(--yr-font-serif);
   font-size: 18px;
-  color: #1D2624;
+  font-weight: 500;
+  color: var(--yr-paper-ink);
   margin-bottom: 10px;
 }
 
@@ -1550,14 +2070,14 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: #1D2624;
+  color: var(--yr-paper-ink);
   text-align: left;
   cursor: pointer;
   transition: background-color 180ms ease;
 }
 
 .cc-yr-atlas-tile:not(:disabled):hover {
-  background: rgba(42, 98, 128, 0.08);
+  background: var(--yr-paper-hover);
 }
 
 .cc-yr-atlas-tile:disabled {
@@ -1588,7 +2108,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 
 .cc-yr-atlas-tile-cap {
   font-size: 11.5px;
-  color: #485854;
+  color: var(--yr-paper-muted);
 }
 
 .cc-yr-atlas-center {
@@ -1603,7 +2123,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: #1D2624;
+  color: var(--yr-paper-ink);
   cursor: pointer;
   padding: 0;
 }
@@ -1648,7 +2168,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 
 .cc-yr-atlas-unit {
   font-size: 11px;
-  color: #485854;
+  color: var(--yr-paper-muted);
   line-height: 1.2;
 }
 
@@ -1656,7 +2176,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   font-family: var(--yr-font-serif);
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--yr-blue);
+  color: var(--yr-ink-peak);
   line-height: 1.2;
 }
 
@@ -1664,7 +2184,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   margin-top: 18px;
   text-align: center;
   font-size: 12.5px;
-  color: #485854;
+  color: var(--yr-paper-muted);
 }
 
 /* 13. Quiet Sheet-Aligned Desk Footer & Controls */
@@ -1815,8 +2335,8 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 }
 
 .cc-yr-btn-primary {
-  background: var(--yr-ink);
-  color: var(--cc-panel, #FFFFFF);
+  background: var(--yr-action-bg);
+  color: var(--yr-on-action);
 }
 
 /* Screen-reader only table */

@@ -53,12 +53,28 @@ import {
 } from '../utils/year-review';
 import '../css/year-review.css';
 
-const INK = '#22231F';
-const INK_MUTED = '#4A5651';
-const PAPER_BLUE = '#2A6280';
-const CINNABAR = '#B44420';
-const SPRUCE = '#2D6B60';
-const RIBBON_INKS = ['#244963', '#267276', '#5F6E3D', '#9A5F24', '#B44420', '#654969'];
+const INK = 'var(--yr-paper-ink)';
+const INK_MUTED = 'var(--yr-paper-muted)';
+const PAPER_BLUE = 'var(--yr-ink-primary)';
+const CINNABAR = 'var(--yr-ink-peak)';
+const SPRUCE = 'var(--yr-ink-secondary-plate)';
+const TICK_MUTED = 'var(--yr-tick-muted)';
+const RIBBON_INKS = [
+  'var(--yr-ribbon-1)',
+  'var(--yr-ribbon-2)',
+  'var(--yr-ribbon-3)',
+  'var(--yr-ribbon-4)',
+  'var(--yr-ribbon-5)',
+  'var(--yr-ribbon-6)',
+];
+const HEAT_COLORS = [
+  'var(--yr-heat-0)',
+  'var(--yr-heat-1)',
+  'var(--yr-heat-2)',
+  'var(--yr-heat-3)',
+  'var(--yr-heat-4)',
+  'var(--yr-heat-5)',
+];
 
 function prefersMotion() {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -215,17 +231,17 @@ function CoverEnvelopeSheet({
         <svg viewBox="0 0 520 710" className="cc-yr-envelope-svg" aria-hidden="true">
           <defs>
             <linearGradient id="yr-env-body" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor="#EFE9DC" />
-              <stop offset="55%" stopColor="#E6DFCF" />
-              <stop offset="100%" stopColor="#DDD4C1" />
+              <stop offset="0%" style={{ stopColor: 'var(--yr-env-body-1)' }} />
+              <stop offset="55%" style={{ stopColor: 'var(--yr-env-body-2)' }} />
+              <stop offset="100%" style={{ stopColor: 'var(--yr-env-body-3)' }} />
             </linearGradient>
             <linearGradient id="yr-env-pocket" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#F3EEE3" />
-              <stop offset="100%" stopColor="#E4DCCB" />
+              <stop offset="0%" style={{ stopColor: 'var(--yr-env-pocket-1)' }} />
+              <stop offset="100%" style={{ stopColor: 'var(--yr-env-pocket-2)' }} />
             </linearGradient>
             <linearGradient id="yr-env-letter" x1="0" y1="0" x2="0.8" y2="1">
-              <stop offset="0%" stopColor="#FFFDF8" />
-              <stop offset="100%" stopColor="#F8F4EA" />
+              <stop offset="0%" style={{ stopColor: 'var(--yr-env-letter-1)' }} />
+              <stop offset="100%" style={{ stopColor: 'var(--yr-env-letter-2)' }} />
             </linearGradient>
             <clipPath id="yr-env-slot">
               <path d="M52 36 H468 V338 L280 492 H240 L52 338 Z" />
@@ -233,41 +249,41 @@ function CoverEnvelopeSheet({
           </defs>
 
           {/* Back envelope board */}
-          <rect x="52" y="252" width="416" height="398" rx="10" fill="url(#yr-env-body)" stroke="#C9BFA9" strokeWidth="1" />
+          <rect x="52" y="252" width="416" height="398" rx="10" fill="url(#yr-env-body)" stroke="var(--yr-env-stroke)" strokeWidth="1" />
 
           {/* Open top flap behind extracted letter */}
           <path
             d="M52 256 L246 82 Q260 69 274 82 L468 256 Z"
             className="cc-yr-env-topflap"
-            fill="#EAE3D3"
-            stroke="#C9BFA9"
+            fill="var(--yr-env-flap)"
+            stroke="var(--yr-env-stroke)"
             strokeWidth="1"
           />
 
           {/* Extracted inner letter sheet */}
           <g clipPath="url(#yr-env-slot)">
             <g className="cc-yr-env-slip">
-              <rect x="82" y="102" width="356" height="430" rx="4" fill="url(#yr-env-letter)" stroke="#DDD5C4" strokeWidth="0.9" />
+              <rect x="82" y="102" width="356" height="430" rx="4" fill="url(#yr-env-letter)" stroke="var(--yr-env-letter-stroke)" strokeWidth="0.9" />
               <circle cx="394" cy="144" r="17" fill="none" stroke={PAPER_BLUE} strokeWidth="0.8" strokeDasharray="2 2.5" opacity="0.65" />
               <circle cx="394" cy="144" r="11.5" fill="none" stroke={PAPER_BLUE} strokeWidth="0.7" opacity="0.5" />
             </g>
           </g>
 
           {/* Front envelope pocket folds */}
-          <path d="M52 256 L260 442 L52 642 Z" fill="#EAE2D2" stroke="#CFC5B0" strokeWidth="0.8" />
-          <path d="M468 256 L260 442 L468 642 Z" fill="#E4DCCB" stroke="#CFC5B0" strokeWidth="0.8" />
+          <path d="M52 256 L260 442 L52 642 Z" fill="var(--yr-env-fold-left)" stroke="var(--yr-env-stroke)" strokeWidth="0.8" />
+          <path d="M468 256 L260 442 L468 642 Z" fill="var(--yr-env-fold-right)" stroke="var(--yr-env-stroke)" strokeWidth="0.8" />
           <path
             d="M52 642 L244 434 Q260 420 276 434 L468 642 Q468 650 458 650 H62 Q52 650 52 642 Z"
             fill="url(#yr-env-pocket)"
-            stroke="#C8BEA8"
+            stroke="var(--yr-env-stroke)"
             strokeWidth="1"
           />
 
           {/* Wax seal impression on envelope */}
           <g transform="translate(260 432)" className="cc-yr-env-wax">
-            <circle r="23" fill="#B64928" />
-            <circle r="19" fill="none" stroke="#F6DEC9" strokeWidth="0.8" strokeOpacity="0.65" />
-            <path d="M-8 5 L-6 -7 L-1 -2 L0 -2 L1 -2 L6 -7 L8 5 Z" fill="#FCEEE2" />
+            <circle r="23" fill="var(--yr-wax-fill)" />
+            <circle r="19" fill="none" stroke="var(--yr-wax-ring)" strokeWidth="0.8" strokeOpacity="0.7" />
+            <path d="M-8 5 L-6 -7 L-1 -2 L0 -2 L1 -2 L6 -7 L8 5 Z" fill="var(--yr-wax-emblem)" />
           </g>
         </svg>
 
@@ -425,11 +441,11 @@ function DailyRingSheet({ review }) {
           <svg viewBox="-325 -325 650 650" className="cc-yr-ring-svg" aria-hidden="true">
             <defs>
               <linearGradient id="yr-ring-spectrum" x1="0.08" y1="0.74" x2="0.94" y2="0.18">
-                <stop offset="0%" stopColor="#C56333" />
-                <stop offset="22%" stopColor="#CEB175" />
-                <stop offset="48%" stopColor="#9E80AB" />
-                <stop offset="74%" stopColor="#3B82A6" />
-                <stop offset="100%" stopColor="#439A86" />
+                <stop offset="0%" style={{ stopColor: 'var(--yr-spec-1)' }} />
+                <stop offset="26%" style={{ stopColor: 'var(--yr-spec-2)' }} />
+                <stop offset="52%" style={{ stopColor: 'var(--yr-spec-3)' }} />
+                <stop offset="76%" style={{ stopColor: 'var(--yr-spec-4)' }} />
+                <stop offset="100%" style={{ stopColor: 'var(--yr-spec-5)' }} />
               </linearGradient>
             </defs>
             <g className="cc-yr-turn-etching" fill="none" stroke="url(#yr-ring-spectrum)">
@@ -452,7 +468,7 @@ function DailyRingSheet({ review }) {
                   y1={t.y1}
                   x2={t.x2}
                   y2={t.y2}
-                  stroke={t.isPeak ? CINNABAR : (t.active ? INK : '#BEB9AC')}
+                  stroke={t.isPeak ? CINNABAR : (t.active ? INK : TICK_MUTED)}
                   strokeWidth={t.active ? 1.85 : 0.9}
                   strokeLinecap="round"
                 />
@@ -1114,7 +1130,7 @@ function CrossMonthChainTrifold({ review, isRedacted }) {
             return (
               <g key={`${stop.day}-${idx}`}>
                 <line x1={cx} y1="210" x2={cx} y2="322" stroke={INK_MUTED} strokeOpacity="0.4" strokeWidth="1" />
-                <circle cx={cx} cy="210" r="11" fill="#FAF7EF" stroke={color} strokeWidth="1.4" />
+                <circle cx={cx} cy="210" r="11" fill="var(--yr-paper)" stroke={color} strokeWidth="1.4" />
                 <circle cx={cx} cy="210" r="5.5" fill={color} />
               </g>
             );
@@ -1208,7 +1224,6 @@ function AtlasMapTrifold({
     + review.deliverables.annotatedReviews;
 
   const actIdSet = useMemo(() => new Set(acts.map((a) => a.id)), [acts]);
-  const heatColors = ['#DEDFD6', '#B0D8AA', '#96CFA2', '#4CBF81', '#1B9C72', '#073F35'];
   const activeHeatCells = (!previewExport || showDaily) ? heatmap.dailyCells : heatmap.weeklyCells;
 
   const tiles = [
@@ -1227,7 +1242,7 @@ function AtlasMapTrifold({
               width="3.65"
               height="4.2"
               rx="0.7"
-              fill={heatColors[cell.level] || heatColors[0]}
+              fill={HEAT_COLORS[cell.level] || HEAT_COLORS[0]}
             />
           ))}
         </svg>
@@ -1312,7 +1327,7 @@ function AtlasMapTrifold({
                 cx={22 + col * 26}
                 cy={13 + row * 18}
                 r={active ? 4.2 : 2}
-                fill={idx === 5 ? CINNABAR : (active ? PAPER_BLUE : '#C7C9BF')}
+                fill={idx === 5 ? CINNABAR : (active ? PAPER_BLUE : TICK_MUTED)}
               />
             );
           })}
@@ -1408,14 +1423,14 @@ function AtlasMapTrifold({
               <svg viewBox="-235 -235 470 470" className="cc-yr-atlas-seal-svg" aria-hidden="true">
                 <defs>
                   <linearGradient id="yr-atlas-spectrum" x1="0" y1="0.8" x2="1" y2="0.2">
-                    <stop offset="0%" stopColor="#1C5A85" />
-                    <stop offset="34%" stopColor="#53A091" />
-                    <stop offset="68%" stopColor="#BFA05E" />
-                    <stop offset="100%" stopColor="#C23821" />
+                    <stop offset="0%" style={{ stopColor: 'var(--yr-spec-1)' }} />
+                    <stop offset="34%" style={{ stopColor: 'var(--yr-spec-2)' }} />
+                    <stop offset="68%" style={{ stopColor: 'var(--yr-spec-4)' }} />
+                    <stop offset="100%" style={{ stopColor: 'var(--yr-spec-5)' }} />
                   </linearGradient>
                 </defs>
                 {[106, 112, 184, 202].map((rad) => (
-                  <circle key={rad} r={rad} fill="none" stroke="#435450" strokeWidth="0.65" opacity="0.4" />
+                  <circle key={rad} r={rad} fill="none" stroke={INK_MUTED} strokeWidth="0.65" opacity="0.38" />
                 ))}
                 <g fill="none" stroke="url(#yr-atlas-spectrum)">
                   {strands.map((s) => (
@@ -1448,7 +1463,7 @@ function AtlasMapTrifold({
                         y={(-Math.cos(labelA) * 216 + 4).toFixed(1)}
                         textAnchor="middle"
                         className="cc-yr-atlas-month-num"
-                        fill={isTop ? CINNABAR : '#435450'}
+                        fill={isTop ? CINNABAR : INK_MUTED}
                       >
                         {String(m + 1).padStart(2, '0')}
                       </text>

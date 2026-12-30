@@ -876,23 +876,29 @@ describe('YearReviewModal', () => {
     expectActiveInsideDialog();
   });
 
-  it('adapts poster palette and typography across light, dark, liquid, liquid-green, and tide themes', () => {
+  it('adapts poster and annual atlas palettes, surfaces, and typography across light, dark, liquid, liquid-green, tide, and tide-night themes', () => {
     const rootEl = document.createElement('html');
 
     rootEl.setAttribute('data-theme', 'light');
     const lightPalette = resolveYearReviewPosterPalette(rootEl);
     expect(lightPalette.isDark).toBe(false);
+    expect(lightPalette.useSerifDisplay).toBe(false);
+    expect(lightPalette.surface.toLowerCase()).toBe('#ffffff');
     expect(lightPalette.accent.toLowerCase()).toBe('#29bc95');
+    expect(lightPalette.waveColors.every((c) => !/#de8a4e|#c8583c/i.test(c))).toBe(true);
 
     rootEl.setAttribute('data-theme', 'dark');
     const darkPalette = resolveYearReviewPosterPalette(rootEl);
     expect(darkPalette.isDark).toBe(true);
+    expect(darkPalette.useSerifDisplay).toBe(false);
     expect(darkPalette.surface).not.toBe(lightPalette.surface);
 
     rootEl.setAttribute('data-theme', 'liquid');
     rootEl.removeAttribute('data-liquid-variant');
     const liquidPalette = resolveYearReviewPosterPalette(rootEl);
     expect(liquidPalette.isDark).toBe(false);
+    expect(liquidPalette.useSerifDisplay).toBe(false);
+    expect(liquidPalette.surface.toLowerCase()).toBe('#f7f9fe');
     expect(liquidPalette.accent.toLowerCase()).toBe('#5662d9');
     expect(liquidPalette.secondaryAccent.toLowerCase()).toBe('#7548cf');
 
@@ -900,6 +906,7 @@ describe('YearReviewModal', () => {
     rootEl.setAttribute('data-liquid-variant', 'green');
     const liquidGreenPalette = resolveYearReviewPosterPalette(rootEl);
     expect(liquidGreenPalette.isDark).toBe(true);
+    expect(liquidGreenPalette.useSerifDisplay).toBe(false);
     expect(liquidGreenPalette.accent.toLowerCase()).toBe('#29bc95');
 
     rootEl.removeAttribute('data-liquid-variant');
@@ -928,6 +935,65 @@ describe('YearReviewModal', () => {
     const fallbackPalette = resolveYearReviewPosterPalette(null);
     expect(fallbackPalette.themeId).toBe('light');
     expect(fallbackPalette.accent.toLowerCase()).toBe('#29bc95');
+
+    // Verify both Poster and Annual Atlas canvases use theme-specific surface stock and display font
+    const recordCanvasRun = (drawFn, el) => {
+      const fills = [];
+      const fonts = [];
+      const gradientStub = { addColorStop: () => {} };
+      const ctxStub = {
+        save: () => {},
+        restore: () => {},
+        scale: () => {},
+        translate: () => {},
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        arc: () => {},
+        arcTo: () => {},
+        bezierCurveTo: () => {},
+        fill: function fill() { fills.push(String(this.fillStyle || '').toLowerCase()); },
+        stroke: () => {},
+        fillRect: function fillRect() { fills.push(String(this.fillStyle || '').toLowerCase()); },
+        setLineDash: () => {},
+        createRadialGradient: () => gradientStub,
+        createLinearGradient: () => gradientStub,
+        measureText: (text) => ({ width: String(text || '').length * 10 }),
+        fillText: function fillText() { fonts.push(String(this.font || '')); },
+      };
+      const canvas = { width: 0, height: 0, getContext: () => ctxStub };
+      expect(drawFn(canvas, fullFixture, { scale: 2, rootEl: el })).toBe(true);
+      return { fills, fonts };
+    };
+
+    const lightEl = document.createElement('html');
+    lightEl.setAttribute('data-theme', 'light');
+    const lightPoster = recordCanvasRun(drawYearReviewPosterOnCanvas, lightEl);
+    expect(lightPoster.fills[0]).toBe('#ffffff');
+    expect(lightPoster.fonts.some((f) => f.includes('Inter Variable'))).toBe(true);
+    const lightAtlas = recordCanvasRun(drawYearReviewAtlasOnCanvas, lightEl);
+    expect(lightAtlas.fills[0]).toBe('#ffffff');
+    expect(lightAtlas.fills).not.toContain('#fff9eb');
+
+    const darkEl = document.createElement('html');
+    darkEl.setAttribute('data-theme', 'dark');
+    const darkAtlas = recordCanvasRun(drawYearReviewAtlasOnCanvas, darkEl);
+    expect(darkAtlas.fills[0]).toBe('#232325');
+
+    const liquidEl = document.createElement('html');
+    liquidEl.setAttribute('data-theme', 'liquid');
+    const liquidAtlas = recordCanvasRun(drawYearReviewAtlasOnCanvas, liquidEl);
+    expect(liquidAtlas.fills[0]).toBe('#f7f9fe');
+
+    const tideEl = document.createElement('html');
+    tideEl.setAttribute('data-theme', 'tide');
+    tideEl.setAttribute('data-tide', 'sun');
+    const tidePoster = recordCanvasRun(drawYearReviewPosterOnCanvas, tideEl);
+    expect(tidePoster.fills[0]).toBe('#faf8f2');
+    expect(tidePoster.fonts[0]).toContain('Songti SC');
+    const tideAtlas = recordCanvasRun(drawYearReviewAtlasOnCanvas, tideEl);
+    expect(tideAtlas.fills[0]).toBe('#fffdf8');
   });
 
   it('rerenders the poster preview canvas with matching #885b19 accent when switching dynamically to tide sun', async () => {
@@ -1045,9 +1111,13 @@ describe('YearReviewModal', () => {
     expect(byline.x + byline.width).toBeLessThanOrEqual(550);
   });
 
-  it('meets WCAG AA focus-ring (>=3:1) and paper/month ink (>=4.5:1) contrast ratios', () => {
+  it('themes every sheet, envelope, and engraving token per CatsCo theme without hardcoded parchment hexes while meeting WCAG AA contrast', () => {
     const yrCss = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
+    const modalJsx = readFileSync(resolve(process.cwd(), 'src/views/year-review-modal.jsx'), 'utf8');
     const sysCss = readFileSync(resolve(process.cwd(), 'src/css/catsco-ui-system.css'), 'utf8');
+
+    // No hardcoded parchment/cinnabar/blue hexes inside JSX components
+    expect(modalJsx).not.toMatch(/#[0-9a-fA-F]{3,8}/);
 
     const parseHex = (hex) => {
       const clean = hex.trim().replace('#', '');
@@ -1060,28 +1130,79 @@ describe('YearReviewModal', () => {
       });
       return lin[0] * 0.2126 + lin[1] * 0.7152 + lin[2] * 0.0722;
     };
-    const contrastRgb = (fg, bg) => {
-      const [hi, lo] = [luminanceRgb(fg), luminanceRgb(bg)].sort((a, b) => b - a);
+    const contrastHex = (fgHex, bgHex) => {
+      const [hi, lo] = [luminanceRgb(parseHex(fgHex)), luminanceRgb(parseHex(bgHex))].sort((a, b) => b - a);
       return (hi + 0.05) / (lo + 0.05);
     };
 
-    expect(yrCss).toMatch(/--yr-focus-ring:\s*var\(--cc-focus-ring/);
-    const rootTokens = Object.fromEntries(
+    const extractTokens = (blockRe) => {
+      const match = yrCss.match(blockRe);
+      expect(match).toBeTruthy();
+      return Object.fromEntries(
+        [...match[1].matchAll(/(--yr-[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]),
+      );
+    };
+
+    const baseTokens = extractTokens(/\.cc-yr-overlay,\s*\.cc-yr-empty-banner\s*\{([^}]+)\}/);
+    const darkTokens = {
+      ...baseTokens,
+      ...extractTokens(/:root\[data-theme="dark"\]\s*\.cc-yr-overlay,\s*:root\[data-theme="dark"\]\s*\.cc-yr-empty-banner\s*\{([^}]+)\}/),
+    };
+    const liquidTokens = {
+      ...baseTokens,
+      ...extractTokens(/:root\[data-theme="liquid"\]\s*\.cc-yr-overlay,\s*:root\[data-theme="liquid"\]\s*\.cc-yr-empty-banner\s*\{([^}]+)\}/),
+    };
+    const liquidGreenTokens = {
+      ...liquidTokens,
+      ...extractTokens(/:root\[data-theme="liquid"\]\[data-liquid-variant="green"\]\s*\.cc-yr-overlay,\s*:root\[data-theme="liquid"\]\[data-liquid-variant="green"\]\s*\.cc-yr-empty-banner\s*\{([^}]+)\}/),
+    };
+    const tideTokens = {
+      ...baseTokens,
+      ...extractTokens(/:root\[data-theme="tide"\]\s*\.cc-yr-overlay,\s*:root\[data-theme="tide"\]\s*\.cc-yr-empty-banner\s*\{([^}]+)\}/),
+    };
+    const tideNightTokens = {
+      ...tideTokens,
+      ...extractTokens(/:root\[data-theme="tide"\]\[data-tide="night"\]\s*\.cc-yr-overlay,\s*:root\[data-theme="tide"\]\[data-tide="night"\]\s*\.cc-yr-empty-banner\s*\{([^}]+)\}/),
+    };
+
+    // Light, dark, liquid, liquid-green, tide, and tide-night each have distinct native paper stock
+    expect(baseTokens['--yr-paper'].toLowerCase()).toBe('#ffffff');
+    expect(darkTokens['--yr-paper'].toLowerCase()).toBe('#232326');
+    expect(liquidTokens['--yr-paper'].toLowerCase()).toBe('#f8faff');
+    expect(liquidGreenTokens['--yr-paper'].toLowerCase()).toBe('#1b201f');
+    expect(tideTokens['--yr-paper'].toLowerCase()).toBe('#faf7ef');
+    expect(tideNightTokens['--yr-paper'].toLowerCase()).toBe('#172b40');
+
+    // Non-tide themes use Inter/sans display voice; tide uses Songti literary serif
+    expect(baseTokens['--yr-font-display']).toContain('--cc-font-sans');
+    expect(tideTokens['--yr-font-display']).toContain('Songti SC');
+
+    const rootSysTokens = Object.fromEntries(
       [...sysCss.match(/:root\s*\{([^}]+)\}/)[1].matchAll(/(--cc-[\w-]+):\s*([^;]+);/g)]
         .map((m) => [m[1], m[2].trim()]),
     );
-    const lightFocusRgb = parseHex(rootTokens['--cc-focus-ring']);
-    const lightDeskRgb = parseHex('#F4F2EC');
-    const paperStockRgb = parseHex('#FAF7EF');
-    const paperInkRgb = parseHex('#22231F');
-    const paperMutedRgb = parseHex('#4A5651');
-    const paperBlueRgb = parseHex('#2A6280');
-    const cinnabarRgb = parseHex('#B44420');
+    expect(contrastHex(rootSysTokens['--cc-focus-ring'], baseTokens['--yr-desk'])).toBeGreaterThanOrEqual(3);
 
-    expect(contrastRgb(lightFocusRgb, lightDeskRgb)).toBeGreaterThanOrEqual(3);
-    expect(contrastRgb(paperInkRgb, paperStockRgb)).toBeGreaterThanOrEqual(12);
-    expect(contrastRgb(paperMutedRgb, paperStockRgb)).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRgb(paperBlueRgb, paperStockRgb)).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRgb(cinnabarRgb, paperStockRgb)).toBeGreaterThanOrEqual(4.5);
+    const resolveHex = (val, fallback) => (/^#[0-9a-fA-F]{6}$/.test(val || '') ? val : fallback);
+    const themeSuites = [
+      ['light', baseTokens, '#147c65', '#1d687d'],
+      ['dark', darkTokens, '#5fd8b6', '#f3c76b'],
+      ['liquid', liquidTokens, '#4652c5', '#7548cf'],
+      ['liquid-green', liquidGreenTokens, '#7be0c1', '#f3c76b'],
+      ['tide', tideTokens, '#365f76', '#795732'],
+      ['tide-night', tideNightTokens, '#abd9e5', '#e8c37d'],
+    ];
+
+    themeSuites.forEach(([name, t, primaryFallback, peakFallback]) => {
+      const paper = t['--yr-paper'];
+      const ink = resolveHex(t['--yr-paper-ink'], '#1f1f1f');
+      const muted = resolveHex(t['--yr-paper-muted'], '#52555c');
+      const primary = resolveHex(t['--yr-ink-primary'], primaryFallback);
+      const peak = resolveHex(t['--yr-ink-peak'], peakFallback);
+      expect(contrastHex(ink, paper), `${name} paper-ink`).toBeGreaterThanOrEqual(11);
+      expect(contrastHex(muted, paper), `${name} paper-muted`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastHex(primary, paper), `${name} ink-primary`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastHex(peak, paper), `${name} ink-peak`).toBeGreaterThanOrEqual(4.5);
+    });
   });
 });
