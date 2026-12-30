@@ -39,6 +39,7 @@ def leading_indent(text: str, index: int) -> str:
 def stt_location_block(indent: str) -> str:
     child_indent = f"{indent}    "
     directives = (
+        'add_header Strict-Transport-Security "max-age=31536000" always;',
         "access_log off;",
         "proxy_pass http://127.0.0.1:28080;",
         "proxy_http_version 1.1;",

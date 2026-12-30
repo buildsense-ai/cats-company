@@ -89,6 +89,7 @@ def render(source: str, server_name: str) -> str:
         f"{indent}# MCP streamable HTTP keeps a GET open as an SSE stream; the\n"
         f"{indent}# TLS hop must not buffer it and must outlive the default 60s.\n"
         f"{indent}location ^~ {ROUTE_PATH} {{\n"
+        f'{indent}    add_header Strict-Transport-Security "max-age=31536000" always;\n'
         f"{indent}    proxy_pass {proxy.group(1)};\n"
         f"{indent}    proxy_http_version 1.1;\n"
         f'{indent}    proxy_set_header Connection "";\n'
@@ -113,6 +114,7 @@ def render(source: str, server_name: str) -> str:
         expected_proxy = proxy.group(1).strip()
         valid = (
             re.search(rf"^[ \t]*proxy_pass[ \t]+{re.escape(expected_proxy)};", mcp_block, re.MULTILINE)
+            and has_directive(mcp_block, r'add_header[ \t]+Strict-Transport-Security[ \t]+"max-age=31536000"[ \t]+always')
             and has_directive(mcp_block, r"proxy_buffering[ \t]+off")
             and has_directive(mcp_block, r"proxy_http_version[ \t]+1\.1")
             and has_directive(mcp_block, rf"proxy_read_timeout[ \t]+{STREAM_TIMEOUT}")
