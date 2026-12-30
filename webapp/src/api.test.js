@@ -58,14 +58,15 @@ describe('WebSocket connection recovery', () => {
     const fetch = vi.fn(async () => new Response('{"answer":"ok"}'));
     vi.stubGlobal('fetch', fetch);
     const call = options => api.api.previewBotPrompt(43, 'setting', 'question', undefined, options);
-    await call({ searchQuery: 'not a curator' });
+    await call({ searchQuery: 'not a curator', posterJPEG: 'ignored' });
     await call({ curation: true, searchQuery: '' });
     await call({ curation: true, searchQuery: '艺术展' });
+    await call({ curation: true, posterJPEG: 'compressed' });
     expect(fetch.mock.calls[0][0]).toMatch(/prompt-preview\?uid=43$/);
     expect(fetch.mock.calls[2][0]).toMatch(/prompt-preview\?uid=43&purpose=curation$/);
     const regular = { prompt: 'setting', question: 'question' };
     expect(fetch.mock.calls.map(([, opts]) => JSON.parse(opts.body))).toEqual([
-      regular, regular, { ...regular, search_query: '艺术展' },
+      regular, regular, { ...regular, search_query: '艺术展' }, { ...regular, poster_jpeg: 'compressed' },
     ]);
   });
 

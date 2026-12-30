@@ -34,7 +34,7 @@ export function Curator(props){
   return <CanvasScope entries={entries}><Editor {...props}/></CanvasScope>;
 }
 
-function Editor({board,run,busy,details,buffer,update,studio}){
+function Editor({board,run,busy,details,buffer,update,studio,owner}){
   const [free,switchStudio]=useState(studio?.initial||null);
   const {data,lookup}=useCollection();
   const draft=board.draft||board.live||initial;
@@ -55,6 +55,9 @@ function Editor({board,run,busy,details,buffer,update,studio}){
   const control=useRef(null),imageTarget=useRef(false);
   const [tab,setTab]=useState(4), [preview,showPage]=useState(false), [phone,small]=useState(false);
   const [targetPart,aim]=useState(null);
+  useEffect(()=>{
+    if(targetPart?.layer==='photo'&&s.fit==='hidden')aim(null);
+  },[targetPart,s.fit]);
   const [wide,expand]=useState(false);
   const [modal,open]=useState(null),[selected,select]=useState(0),[text,tell]=useState('');
   const [undo,past]=useState([]),[redo,future]=useState([]);
@@ -71,7 +74,7 @@ function Editor({board,run,busy,details,buffer,update,studio}){
   const talking=tab===4;
   const focus=manual.current===2?{work:id}:manual.current===1?{layer}:manual.current===5?undefined:{layer:manual.current===0?'photo':'bg'};
   const scope=targetPart?.work&&!order.includes(targetPart.work)?null:targetPart;
-  const chat=useCuratorChat({s,candidates:data,board,buffer,edit,pane,focus:scope||focus,scope,
+  const chat=useCuratorChat({s,candidates:data,board,buffer,edit,pane,focus:scope||focus,scope,local:studio?.local,owner,
     enabled:!free&&talking&&!busy&&!fileBusy&&!preview&&!modal&&!stale});
   function selectLayer(key){
     expand(false);

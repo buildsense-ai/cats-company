@@ -66,6 +66,17 @@
 .talk .web-search-row input{min-width:0;flex:1;width:0;font:inherit;font-size:12px;padding:6px 8px;border-radius:8px;border:1px solid #d4dfcf;background:#fff;color:#304433}
 .talk .web-search-row input:focus-visible{outline:2px solid #49703a88}
 .talk .web-search-row small{margin:0 0 0 auto;line-height:1.4;text-align:right}
+.talk .plan-note{margin-top:5px;font-size:12px;color:#81502a;line-height:1.6}
+.desk-tools{display:flex;gap:6px;align-items:center;padding:9px 14px 0;color:#375c49;font-size:12px;min-width:0}
+.desk-tools label,.desk-tools button{position:relative;border-radius:10px;background:#eef3e9;min-width:0;max-width:50%;flex:1}
+.desk-tools label>svg{position:absolute;right:6px;top:50%;transform:translateY(-50%);pointer-events:none}
+.desk-tools select,.desk-tools button{color:inherit;font:inherit;padding:6px;border:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.desk-tools select{appearance:none;border-radius:10px;width:100%;background:transparent;padding-right:20px}
+.desk-tools .desk-skills{max-width:27%}
+.desk-tools button{padding-inline:4px}
+.talk .target-chip button[aria-pressed=true]{background:#315641;color:white;border-radius:7px;padding-inline:5px}
+.talk .desk-warning{margin:5px 14px 0;font-size:12px;color:#81502a}
+.talk.folded .desk-tools,.talk.folded .desk-warning{display:none}
 .talk .web-results>span{display:flex;align-items:center;gap:5px;font-size:12px;color:#526654}
 .talk .web-results a>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .talk .web-results a>b{font:italic 17px Georgia,serif}
@@ -86,6 +97,10 @@
   .talk .ideas button{padding-block:8px}
   .talk-log>p:not(.working){display:none}
   .talk-head h3{display:inline;font-size:14px;margin-right:10px}
+  .talk-head small{display:none}
+  .talk:has(.desk-tools):not(.folded){height:clamp(288px,48dvh,440px)}
+  .desk-tools{padding:5px 11px 0}
+  .desk-tools label,.desk-tools button{max-width:55%}
   .talk-log{padding:12px 15px}
   .talk-log h3{font-size:17px;margin-top:0}
   .talk-log .turn{margin-bottom:12px}

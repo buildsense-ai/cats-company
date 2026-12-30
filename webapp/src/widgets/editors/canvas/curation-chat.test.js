@@ -33,15 +33,38 @@ test('no-op, discussion and clarification do not create a new draft',()=>{
   expect(readPlan('\x60\x60\x60json\n{"reply":"好","patch":{"title":"在路上"}}\n\x60\x60\x60',draft,works).next.title).toBe('在路上');
 });
 
-test('rejects the entire edit if one field is invalid or references an unapproved work',()=>{
+test('keeps independent edits but never accepts invalid settings or unapproved works',()=>{
   for(const patch of [{order:[2,2]},{order:[2,8]},{order:['2']},{notes:{3:'没选中'}},{photo:3},
-    {photo:'https://invalid.example'},{bg:{upload:'x'}},{bg:{kind:'other'}},{size:300},
-    {positions:{phone:{title:{x:105}}}},{font:'楷体'},{colors:{title:'red'}},{button:'a'.repeat(11)},
-    {live:true},{publish:true},{rev:23},JSON.parse('{"__proto__":{"test":true}}')]){
+    {photo:'https://invalid.example'},{bg:{upload:'x'}},{bg:{kind:'other'}},
+    {colors:{title:'red'}},{button:'a'.repeat(11)},{exhibit:{chapters:{9:'未选'}}}]){
+    const partial=plan({title:'去玩吧',...patch});
+    expect(partial.next).toEqual({...draft,title:'去玩吧'});
+    expect(partial.notice).toContain('保留了原来的设置');
+    expect(()=>plan(patch)).toThrow(/画布保持原样/);
+  }
+  for(const patch of [{live:true},{publish:true},{rev:23},JSON.parse('{"__proto__":{"test":true}}')]){
     expect(()=>plan({title:'别改了一半',...patch})).toThrow();
   }
   expect(()=>readPlan('{"reply":"oops","patch":',draft,works)).toThrow();
   expect(()=>readPlan('{"reply":"ok","publish":true}',draft,works)).toThrow();
+});
+
+test('recovers shorthand and trailing commas without touching literal text or missing braces',()=>{
+  const plan=readPlan('{"reply":"来,}玩","patch":{"story":"试试这家小店！","font":"楷体","ink":"#abc","size":"170","bg":{"veil":-4,},},}',draft,works);
+  expect(plan.reply).toBe('来,}玩');
+  expect(plan.next).toMatchObject({exhibit:{story:'试试这家小店！'},font:2,ink:'#aabbcc',size:150,bg:{veil:0,upload:draft.bg.upload}});
+  expect(plan.notice).toContain('已自动修正');
+  expect(readPlan('{"patch":{"story":"来玩吧"}}',draft,works).next.exhibit.story).toBe('来玩吧');
+  expect(()=>readPlan('{"reply":"好","patch":{"story":"没写完"}',draft,works)).toThrow(/回复不完整/);
+});
+
+test('retains valid siblings, ignores invalid work IDs and reports exactly which copy was too long',()=>{
+  const edit=plan({order:[2,7],notes:{2:'来玩！',7:'未上架'},exhibit:{story:'进来玩一局',motion:'x',closing:'长'.repeat(101)}});
+  expect(edit.next.exhibit).toEqual({story:'进来玩一局'});
+  expect(edit.next.notes).toEqual({...draft.notes,2:'来玩！'});
+  expect(edit.changes).toEqual(['短评','策展手记']);
+  expect(edit.notice).toContain('结语（最多100字）');
+  expect(edit.notice).toContain('动效');
 });
 
 test('bounds context, prioritizes selected works and excludes images and review metadata',()=>{
@@ -78,6 +101,26 @@ function curatorAPI(){
   };
 }
 const ask=(api,signal=new AbortController().signal)=>askCurator(api,draft,works,'phone',[],referenceQuestion,signal);
+
+test('sends only the current preview to the model once, never for reference-only turns',async()=>{
+  const api=curatorAPI(),capture=vi.fn(()=>'compressed-thumbnail');
+  const send=text=>askCurator(api,draft,works,'desktop',[],text,new AbortController().signal,draft,'',capture);
+  await send(referenceQuestion);
+  expect(capture).not.toHaveBeenCalled();
+  api.previewBotPrompt.mockResolvedValueOnce({answer:'{"reply":"来玩吧","patch":{"exhibit":{"story":"灯亮啦，进店刮一张试试！"},"photo":"plane","bg":{"kind":"paper","photo":"shop"},"colors":{"title":"blue"}}}'});
+  const plan=await send('策展手记有点怪，应该简单活泼些，邀请人来玩。然后文案和背景也没有关系');
+  expect(capture).toHaveBeenCalledTimes(1);
+  const [,prompt,question,,options]=api.previewBotPrompt.mock.calls[1];
+  expect(options.posterJPEG).toBe('compressed-thumbnail');
+  expect(prompt+question).not.toMatch(/compressed-thumbnail|sensitive-image/);
+  expect(prompt).toContain('策展手记');
+  expect(plan.next.exhibit.story).toContain('灯亮');
+  expect(plan.next.bg).toEqual(draft.bg);
+  expect(plan.next.upload).toEqual(draft.upload);
+  expect(plan.changes).toEqual(['策展手记']);
+  expect(plan.notice).toContain('配色');
+  expect(api.previewBotPrompt).toHaveBeenCalledTimes(2);
+});
 
 test('reference questions use a small read-only context with curated links, not the editing schema',async()=>{
   const api=curatorAPI();

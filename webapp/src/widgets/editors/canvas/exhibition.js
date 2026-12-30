@@ -30,7 +30,7 @@ export function sections(rows,exhibit){
   return groups;
 }
 
-export const focusNames={title:'标题',intro:'导语',tagline:'短签',button:'按钮',photo:'封面配图',bg:'背景',story:'策展前言',closing:'结语',all:'海报文字'};
+export const focusNames={title:'标题',intro:'导语',tagline:'短签',button:'按钮',photo:'封面配图',bg:'背景',story:'策展手记',closing:'结语',all:'海报文字'};
 export const directionText=d=>[d.title,layouts[d.layout],d.concept,d.paper,d.ink,d.accent].join(' · ');
 
 // A scoped request cannot move other works or accidentally replace the cover.

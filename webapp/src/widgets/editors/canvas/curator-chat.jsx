@@ -1,8 +1,10 @@
 import React,{useLayoutEffect,useRef,useState} from 'react';
-import {Globe,Send,Square,Undo2,Check,RotateCcw,X,ArrowUpRight,ChevronDown,ChevronUp,ArrowRight,SlidersHorizontal} from 'lucide-react';
+import {Globe,Image,Send,Square,Undo2,Check,RotateCcw,X,ArrowUpRight,ChevronDown,ChevronUp,ArrowRight,SlidersHorizontal} from 'lucide-react';
 import {api,getAuthRevision} from '../../../api';
 import {askCurator,references,suggestedQuery,wantsSearch} from './curation-chat';
 import {background} from './poster';
+import {posterJPEG} from './poster-preview';
+import {useCuratorWorkbench,WorkbenchControls} from './curator-workbench';
 import {layouts} from './exhibition';
 import {Mark} from './exhibition-view';
 import styles from './curator-chat.css?inline';
@@ -20,13 +22,18 @@ export function ChatButton({open,toggle}){
   </>;
 }
 
-export function useCuratorChat({s,candidates,enabled,board,buffer,edit,pane,focus,scope}){
+export function useCuratorChat({s,candidates,enabled,board,buffer,edit,pane,focus,scope,local,owner}){
+  const bench=useCuratorWorkbench(!local&&owner,enabled,s.title);
+  const [locked,lock]=useState(false);
+  useLayoutEffect(()=>lock(false),[scope?.layer,scope?.work]);
+  const [attach,setAttach]=useState(true);
   const [thread,write]=useState([]),[text,type]=useState(''),[pending,waiting]=useState(false);
   const request=useRef(null),seq=useRef(0);
   const session=useRef(getAuthRevision());
-  function stop(message='已停止，画布没有改动。'){
+  function stop(message){
     const task=request.current;
     if(!task)return;
+    message||=task.real?'已停止等待。工作台任务可能仍在运行，画布未改动。':'已停止，画布没有改动。';
     request.current=null;task.controller.abort();clearTimeout(task.timer);
     waiting(false);type(task.direction?'':task.text);
     write(old=>[...old,{role:'assistant',text:message,error:true}]);
@@ -34,16 +41,19 @@ export function useCuratorChat({s,candidates,enabled,board,buffer,edit,pane,focu
   // Invalidate the old response even if the provider ignores cancellation.
   useLayoutEffect(()=>{
     if(request.current)stop('画布或编辑状态变了，已保留你的修改。可以重新发送。');
-  },[board,buffer,enabled,scope?.layer,scope?.work]);
+  },[board,buffer,enabled,scope?.layer,scope?.work,locked]);
   useLayoutEffect(()=>()=>{const task=request.current;request.current=null;task?.controller.abort();clearTimeout(task?.timer)},[]);
-  function clear(){stop();write([]);type('')}
+  function clear(){stop();write([]);type('');bench.reset()}
+  function switchAgent(id){stop();write([]);bench.select(id)}
   async function send(value=text,direction,searchQuery=''){
     const note=value.trim();
-    if(!note||!enabled||request.current)return;
-    const task={controller:new AbortController(),text:note,key:'curate:'+(++seq.current),direction};
+    if(!note||!enabled||request.current||bench.loading||bench.busy)return;
+    const real=bench.active&&!searchQuery;
+    const task={controller:new AbortController(),text:note,key:'curate:'+(++seq.current),direction,real};
     request.current=task;
     const root=pane.current?.getRootNode();
-    const device=root?.querySelector('.poster')?.getBoundingClientRect().width<=500?'phone':'desktop';
+    const poster=root?.querySelector('.poster');
+    const device=poster?.getBoundingClientRect().width<=500?'phone':'desktop';
     const check=()=>{
       if(request.current!==task||task.controller.signal.aborted)return false;
       if(session.current!==getAuthRevision()){
@@ -54,21 +64,24 @@ export function useCuratorChat({s,candidates,enabled,board,buffer,edit,pane,focu
     if(!check())return;
     waiting(searchQuery?'search':direction?'exhibit':'chat');type('');
     write(old=>[...old.slice(-28),{role:'user',text:note}]);
-    task.timer=setTimeout(()=>stop('这次等得有点久，画布未改动。请稍后再试。'),65000);
+    task.timer=setTimeout(()=>stop(real?'工作台还没有返回可用的修改。可以去最近任务查看进度，画布未改动。':'这次等得有点久，画布未改动。请稍后再试。'),real?120000:65000);
     try{
-      const plan=await askCurator({
-        getAgents:(...args)=>check()?api.getAgents(...args):Promise.reject(Error('账号已切换')),
-        previewBotPrompt:(uid,prompt,question,signal,options)=>check()
-          ?api.previewBotPrompt(uid,prompt,question,signal,{curation:true,...options})
-          :Promise.reject(Error('账号已切换')),
-      },s,candidates,device,thread,note,task.controller.signal,{
-        frame:true,decorate:true,prefix:'晴间特展',photoScale:100,angle:7,...s,bg:background(s),focus,scope,direction,
-      },searchQuery);
+      const context={frame:true,decorate:true,prefix:'晴间特展',photoScale:100,angle:7,...s,bg:background(s),
+        focus,scope:locked?scope:undefined,direction};
+      const capture=attach&&!local&&poster?context=>posterJPEG(poster,context):null;
+      const plan=real?await bench.run({show:s,candidates,device,thread,text:note,signal:task.controller.signal,context,capture,check}):
+        await askCurator({
+          getAgents:(...args)=>check()?api.getAgents(...args):Promise.reject(Error('账号已切换')),
+          previewBotPrompt:(uid,prompt,question,signal,options)=>check()
+            ?api.previewBotPrompt(uid,prompt,question,signal,{curation:true,...options})
+            :Promise.reject(Error('账号已切换')),
+        },s,candidates,device,thread,note,task.controller.signal,context,searchQuery,capture);
       if(!check())return;
+      if(real)bench.setSkill('');
       if(plan.next)edit(plan.next,task.key);
       write(old=>[...old,{role:'assistant',text:plan.reply,refs:plan.refs,sources:plan.sources,changes:plan.changes,key:task.key,
-        directions:plan.directions,version:plan.next,
-        works:plan.changes.some(k=>['短评','参展作品','章节','前言','结语','展厅版式','重点作品'].includes(k))}]);
+        directions:plan.directions,version:plan.next,notice:plan.notice,
+        works:plan.changes.some(k=>['短评','参展作品','章节','策展手记','结语','展厅版式','重点作品'].includes(k))}]);
     }catch(error){
       if(!check())return;
       const reason=error.message||'暂时没能和小巴连上。';
@@ -79,7 +92,7 @@ export function useCuratorChat({s,candidates,enabled,board,buffer,edit,pane,focu
       clearTimeout(task.timer);
     }
   }
-  return {thread,text,type,pending:!!pending,searching:pending==='search',generating:pending==='exhibit',stop,clear,send};
+  return {bench,locked,lock,switchAgent,thread,text,type,attach,setAttach,pending:!!pending,searching:pending==='search',generating:pending==='exhibit',stop,clear,send};
 }
 
 function Direction({item,index,choose,disabled}){
@@ -93,13 +106,13 @@ function Direction({item,index,choose,disabled}){
 }
 
 export function CuratorChat({local,chat,show,count,close,undo,lastKey,disabled,scopeName,unselect,tune,restore}){
-  const {thread,text,type,pending,stop,clear,send}=chat;
+  const {thread,text,type,pending,stop,clear,send,bench,locked}=chat;
   const log=useRef(null),input=useRef(null);
   const [folded,fold]=useState(false);
   const [override,setOverride]=useState(null),[customQuery,setQuery]=useState(null);
   const online=!local&&(override??wantsSearch(text));
   const query=online?(customQuery??suggestedQuery(text)).trim():'';
-  const ready=!!text.trim()&&!pending&&!disabled&&(!online||!!query);
+  const ready=!!text.trim()&&!pending&&!disabled&&!bench?.busy&&!bench?.loading&&(!online||!!query);
   function resetSearch(){setOverride(null);setQuery(null)}
   function submit(){
     if(ready)send(text,undefined,query);
@@ -125,28 +138,30 @@ export function CuratorChat({local,chat,show,count,close,undo,lastKey,disabled,s
     });
   }
   const prompts=[
-    '想办一场关于无聊的荒诞展，给我三个方向',
+    show.fit!=='hidden'?'把右边那张方图去掉，标题往中间挪一点':'想办一场关于无聊的荒诞展，给我三个方向',
     '找找高级艺术展览参考，先不改画布',
     count?'直接做一期周末小杂志，挑作品、分章、写前言':'给这期展览想三个标题，先不改画布',
   ];
   return <section className={'talk'+(folded?' folded':'')} aria-label="和小巴一起策展">
     <div className="talk-head">
-      <Buddy/><div><h3>小巴</h3><small>已选 {show.order.length} 件 · 候选 {count} 件</small></div>
-      <button title="清空对话，保留画布" aria-label="清空对话，保留画布" disabled={pending||!thread.length} onClick={clear}><RotateCcw size={15}/></button>
+      <Buddy/><div><h3>{bench?.owner?'小巴工作台':'小巴'}</h3><small>已选 {show.order.length} 件 · 候选 {count} 件</small></div>
+      <button title="清空对话，保留画布" aria-label="清空对话，保留画布" disabled={pending||bench?.busy||(!thread.length&&!bench?.task)} onClick={clear}><RotateCcw size={15}/></button>
       <button className="fold-chat" onClick={()=>fold(!folded)} aria-expanded={!folded} aria-label={folded?'展开对话':'收起对话'}>{folded?<ChevronUp size={18}/>:<ChevronDown size={18}/>}</button>
       <button onClick={close} title="返回手动编辑" aria-label="返回手动编辑"><X size={18}/></button>
     </div>
+    {bench?.owner&&<WorkbenchControls bench={bench} disabled={disabled||pending||bench.busy} online={online} change={chat.switchAgent}/>}
     <div ref={log} role="log" aria-live="polite" className="talk-log" tabIndex={0}>
       {!thread.length&&<>
         <h3>{scopeName?'这一处，想怎么改？':'这次，想办什么展？'}</h3>
-        <p>{scopeName?'我会保留其他内容。点下方的 × 就能回到整场展览。':'先说一个想法，选个方向，我来布展。想改一处，点画布上的文字或作品就好。'}</p>
+        <p>{locked?'只调整选中的内容。':scopeName?'你可以说「这个」，也可以一起调整其他地方。':'点一下画布上的图片、文字或作品，再告诉我想怎么改。'}</p>
         {!!scopeName&&<div className="ideas"><button onClick={unselect}>回到整场展览<ArrowUpRight size={14}/></button></div>}
         {!scopeName&&<div className="ideas">{prompts.map(t=><button key={t} onClick={()=>{type(t);input.current?.focus()}}>{t}<ArrowUpRight size={14}/></button>)}</div>}
       </>}
       {thread.map((msg,i)=><div key={i} className={'turn '+msg.role+(msg.error?' error':'')}>
         <p>{msg.text}</p>
+        {msg.notice&&<p className="plan-note">{msg.notice}</p>}
         {msg.directions&&<div className="directions">{msg.directions.map((d,n)=>
-          <Direction key={d.layout} index={n} item={d} disabled={pending||disabled||!!scopeName||!!text.trim()}
+          <Direction key={d.layout} index={n} item={d} disabled={pending||disabled||bench?.busy||!!scopeName||!!text.trim()}
             choose={()=>send('按《'+d.title+'》的'+layouts[d.layout]+'方向，直接生成整场展览。',d)}/>)}</div>}
         {!!msg.sources?.length&&<div className="art-refs web-results">
           <span><Globe size={13}/>联网找到 {msg.sources.length} 条来源</span>
@@ -159,7 +174,7 @@ export function CuratorChat({local,chat,show,count,close,undo,lastKey,disabled,s
         {!!msg.changes?.length&&<div className="changes">
           <Check size={14}/>{msg.changes.length>6?'整展已更新':msg.changes.join('、')}
           {lastKey!==msg.key&&msg.version&&<button disabled={pending||disabled} onClick={()=>restore(msg.version)}>恢复这版</button>}
-          {lastKey===msg.key&&<div><button onClick={()=>locate(msg.works)}>{msg.works?'看作品':'看海报'}</button>
+          {lastKey===msg.key&&<div><button onClick={()=>locate(msg.works)}>{msg.changes.includes('策展手记')?'看手记':msg.works?'看作品':'看海报'}</button>
             <button onClick={undo} disabled={pending}><Undo2 size={14}/>撤销</button></div>}
         </div>}
       </div>)}
@@ -167,14 +182,16 @@ export function CuratorChat({local,chat,show,count,close,undo,lastKey,disabled,s
     </div>
     <div className="talk-bottom">
       {scopeName&&<div className="target-chip">
-        <span>只改 · {scopeName}</span><button onClick={tune} aria-label="手动微调"><SlidersHorizontal size={13}/>微调</button>
+        <span>{scopeName}</span>
+        <button aria-pressed={locked} disabled={pending} onClick={()=>chat.lock(!locked)}>只改这里</button>
+        <button onClick={tune} aria-label="手动微调"><SlidersHorizontal size={13}/>微调</button>
         <button aria-label="取消局部选择" title="回到整展" onClick={unselect}><X size={15}/></button>
       </div>}
       <form onSubmit={e=>{e.preventDefault();submit()}}>
         <textarea ref={input} disabled={pending||disabled} value={text} rows={2} maxLength={640}
           aria-label="对小巴说" placeholder={disabled?'重新载入后再聊':scopeName?'想怎么改这一处？':'说说你想怎么改…'} onChange={e=>type(e.target.value)}
           onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();submit()}}}/>
-        {pending?<button key="stop" type="button" aria-label="停止生成" title="停止生成" onClick={()=>stop()}><Square size={12} fill="currentColor"/></button>:
+        {pending?<button key="stop" type="button" aria-label={bench?.active&&!chat.searching?'停止等待':'停止生成'} title={bench?.active&&!chat.searching?'停止等待':'停止生成'} onClick={()=>stop()}><Square size={12} fill="currentColor"/></button>:
           <button key="send" type="submit" aria-label="发送给小巴" title="发送给小巴" disabled={!ready}><Send size={16}/></button>}
       </form>
       {local?<small>通过 AnyRouter 生成 · 仅修改本机画布</small>:<div className="web-search-row">
@@ -182,10 +199,15 @@ export function CuratorChat({local,chat,show,count,close,undo,lastKey,disabled,s
           title="联网搜索只发送旁边的搜索词，使用账号额度" onClick={()=>{setOverride(!online);setQuery(null)}}>
           <Globe size={14}/>联网搜索
         </button>
+        <button type="button" aria-pressed={chat.attach} disabled={pending||disabled} onClick={()=>chat.setAttach(!chat.attach)}
+          title="修改时把海报和背景缩略图发给小巴，可能增加额度消耗。只找参考时不附图">
+          <Image size={14}/>附海报
+        </button>
         {online&&!pending?<input aria-label="联网搜索词" placeholder="填写搜索词" maxLength={128}
           title="仅将这些词发送给搜索服务，可修改" value={customQuery??suggestedQuery(text)} onChange={e=>setQuery(e.target.value)}/>:
-          <small>使用账号额度 · 发布由你确认</small>}
+          <small>{bench?.active?(bench.task?'个人任务 · 手动发布':'发送后创建个人任务'):'使用账号额度 · 手动发布'}</small>}
       </div>}
+      {bench?.active&&online&&<small>联网使用轻量对话，本轮不使用所选模型和技能</small>}
     </div>
   </section>;
 }
