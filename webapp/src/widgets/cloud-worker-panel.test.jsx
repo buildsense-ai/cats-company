@@ -712,6 +712,24 @@ describe('CloudWorkerPanel', () => {
     selectors.forEach((select) => expect(select.disabled).toBe(true));
   });
 
+  test('keeps the update banner and disabled actions while the new version is taking effect', async () => {
+    await renderPanel({
+      workers: [worker()],
+      images: [{ version: '1.4.8' }],
+      releases: [{ version: '1.4.9' }],
+      actioning: { name: 'tenant-a', action: 'update', phase: 'confirming' },
+    });
+
+    const status = container.querySelector('.cc-cloud-operation-status');
+    expect(status).toBeTruthy();
+    expect(status.textContent).toContain('更新完成，正在等待新版本生效');
+    expect(status.textContent).toContain('版本号会自动更新');
+    expect(status.querySelector('.cc-cloud-operation-progress')).toBeTruthy();
+    expect(container.textContent).toContain('更新中...');
+    const actionButtons = Array.from(container.querySelectorAll('.cc-cloud-worker-actions button'));
+    actionButtons.forEach((button) => expect(button.disabled).toBe(true));
+  });
+
   test('shows the categorized failure message inline in the create card', async () => {
     // 面板只显示按错误码分类后的提示（不显示后端具体技术原因）
     const onCreate = vi.fn().mockRejectedValue(new Error('云端资源供给失败，请稍后重试或联系管理员'));

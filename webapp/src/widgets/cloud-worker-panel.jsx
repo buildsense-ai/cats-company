@@ -410,6 +410,7 @@ export default function CloudWorkerPanel({
               const managementBlocked = cloudActionsBlocked(worker.cloud_status);
               const remoteActing = worker.cloud_operation_status === 'running';
               const acting = activeAction.name === worker.tenant_name || remoteActing;
+              const confirming = activeAction.name === worker.tenant_name && activeAction.phase === 'confirming';
               const actionName = activeAction.name === worker.tenant_name
                 ? activeAction.action
                 : (remoteActing ? worker.cloud_operation_action : '');
@@ -649,8 +650,12 @@ export default function CloudWorkerPanel({
                     <div className="cc-cloud-operation-status" role="status" aria-live="polite">
                       <RefreshCw size={14} className="cc-spin" />
                       <div className="cc-cloud-operation-status-copy">
-                        <strong>{CLOUD_ACTION_LABELS[actionName] || '云端操作正在执行，请勿重复提交'}</strong>
-                        <span>云端正在处理，请勿重复点击；完成后页面会自动刷新状态。</span>
+                        <strong>{confirming
+                          ? (actionName === 'rollback' ? '回滚完成，正在等待版本生效' : '更新完成，正在等待新版本生效')
+                          : (CLOUD_ACTION_LABELS[actionName] || '云端操作正在执行，请勿重复提交')}</strong>
+                        <span>{confirming
+                          ? '版本号会自动更新，请稍候，不要重复操作。'
+                          : '云端正在处理，请勿重复点击；完成后页面会自动刷新状态。'}</span>
                         <i className="cc-cloud-operation-progress" aria-hidden="true"><b /></i>
                       </div>
                     </div>

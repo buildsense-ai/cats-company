@@ -139,6 +139,9 @@ const cloudWorkerActionMessage = (e, actionLabel) => {
   if (code === 'CLOUD_OPERATION_INVALID_RESPONSE') {
     return `${actionLabel}状态返回异常，请刷新页面后重试；未确认成功前不要重复提交`;
   }
+  if (code === 'CLOUD_VERSION_CONFIRM_TIMEOUT') {
+    return `${actionLabel}脚本已完成，但新版本状态尚未刷新；页面会继续确认，请勿重复${actionLabel}`;
+  }
   if (e?.status === 401) {
     return `${actionLabel}状态查询需要重新登录，请刷新页面后重试`;
   }
@@ -238,10 +241,46 @@ const cloudWorkerActionReachedTarget = (action, worker) => {
   return Boolean(observed) && observed === target;
 };
 
+const CLOUD_VERSION_CONFIRM_TIMEOUT_MS = 60_000;
+
+// The update/rollback operation finishes when the provider script exits, but
+// the roster's app_version comes from a cached cloud status snapshot that can
+// trail by 10-20 seconds while the worker restarts. Poll the roster until it
+// observes the target application version so the loading state and success
+// notice do not clear while the UI still shows the previous version.
+const waitForCloudWorkerVersion = async (name, action, {
+  timeoutMs = CLOUD_VERSION_CONFIRM_TIMEOUT_MS,
+  intervalMs = 2_000,
+} = {}) => {
+  if (!action?.target_version || !action?.previous_version) return false;
+  if (normalizedCloudVersion(action.target_version) === normalizedCloudVersion(action.previous_version)) {
+    return false;
+  }
+  const startedAt = Date.now();
+  let lastError = null;
+  while (Date.now() - startedAt < timeoutMs) {
+    try {
+      const result = await api.getCloudWorkers({ timeoutMs: 20_000 });
+      const worker = (result?.workers || []).find((item) => item?.tenant_name === name);
+      if (cloudWorkerActionReachedTarget(action, worker)) return true;
+      lastError = null;
+    } catch (error) {
+      if ([401, 403].includes(error?.status)) throw error;
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  const error = new Error('新版本状态尚未刷新');
+  error.code = 'CLOUD_VERSION_CONFIRM_TIMEOUT';
+  error.cause = lastError;
+  throw error;
+};
+
 export {
   cloudWorkerActionMayStillRun,
   cloudWorkerActionMessage,
   cloudWorkerActionReachedTarget,
+  waitForCloudWorkerVersion,
 };
 
 const CHANNEL_AGENT_ACCESS_MODES = {
@@ -1668,21 +1707,28 @@ export default function AgentStoreModal({
     });
     if (!confirmed) return;
     let keepActioning = false;
+    const action = {
+      name,
+      action: 'update',
+      source: 'local',
+      target_version: version,
+      previous_version: bot.app_version || bot.cloud_version || bot.version || '',
+      startedAt: Date.now(),
+    };
     try {
-      setCloudActioning({
-        name,
-        action: 'update',
-        source: 'local',
-        target_version: version,
-        previous_version: bot.app_version || bot.cloud_version || bot.version || '',
-        startedAt: Date.now(),
-      });
+      setCloudActioning(action);
       const accepted = await api.updateCloudWorker(name, { version });
       await waitForAcceptedCloudWorkerAction(name, accepted);
+      setCloudActioning((current) => (
+        current?.name === name && current?.source === 'local'
+          ? { ...current, phase: 'confirming' }
+          : current
+      ));
+      await waitForCloudWorkerVersion(name, action);
       await loadBots({ silent: true });
       feedback.notify({ tone: 'success', message: '应用更新完成' });
     } catch (e) {
-      keepActioning = cloudWorkerActionMayStillRun(e);
+      keepActioning = e?.code === 'CLOUD_VERSION_CONFIRM_TIMEOUT' || cloudWorkerActionMayStillRun(e);
       setError(cloudWorkerActionMessage(e, '更新'));
       await loadBots({ silent: true }).catch(() => {});
     } finally {
@@ -1728,20 +1774,27 @@ export default function AgentStoreModal({
         tone: 'default',
       });
       if (!confirmed) return;
-      setCloudActioning({
+      const action = {
         name,
         action: 'rollback',
         source: 'local',
         target_version: version,
         previous_version: bot.app_version || bot.cloud_version || bot.version || '',
         startedAt: Date.now(),
-      });
+      };
+      setCloudActioning(action);
       const accepted = await api.rollbackCloudWorker(name, { version });
       await waitForAcceptedCloudWorkerAction(name, accepted);
+      setCloudActioning((current) => (
+        current?.name === name && current?.source === 'local'
+          ? { ...current, phase: 'confirming' }
+          : current
+      ));
+      await waitForCloudWorkerVersion(name, action);
       await loadBots({ silent: true });
       feedback.notify({ tone: 'success', message: '应用回滚完成' });
     } catch (e) {
-      keepActioning = cloudWorkerActionMayStillRun(e);
+      keepActioning = e?.code === 'CLOUD_VERSION_CONFIRM_TIMEOUT' || cloudWorkerActionMayStillRun(e);
       setError(cloudWorkerActionMessage(e, '回滚'));
       await loadBots({ silent: true }).catch(() => {});
     } finally {

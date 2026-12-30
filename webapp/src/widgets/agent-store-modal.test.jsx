@@ -49,6 +49,7 @@ import AgentStoreModal, {
   cloudWorkerActionMayStillRun,
   cloudWorkerActionMessage,
   cloudWorkerActionReachedTarget,
+  waitForCloudWorkerVersion,
 } from './agent-store-modal';
 
 describe('AgentStoreModal', () => {
@@ -117,6 +118,7 @@ describe('AgentStoreModal', () => {
     api.getMyBots.mockReset().mockResolvedValue({ bots: [] });
     api.generateBotInviteCode.mockReset().mockResolvedValue({ code: 'NEWCODE12345' });
     api.updateCloudWorker.mockReset().mockResolvedValue({});
+    api.getCloudWorkerOperation.mockReset();
     api.resetCloudWorker.mockReset().mockResolvedValue({});
     api.rollbackCloudWorker.mockReset().mockResolvedValue({});
     api.getSkillHubSkill.mockReset().mockResolvedValue({});
@@ -415,6 +417,37 @@ describe('AgentStoreModal', () => {
       .toBe(false);
     expect(cloudWorkerActionReachedTarget(action, { app_version: '1.5.4', cloud_version: '1.5.5' }))
       .toBe(false);
+  });
+
+  test('waits for the roster to observe the target application version', async () => {
+    const action = {
+      target_version: '1.5.5',
+      previous_version: '1.5.4',
+    };
+    api.getCloudWorkers
+      .mockResolvedValueOnce({ workers: [{ tenant_name: 'tenant-a', app_version: '1.5.4' }] })
+      .mockResolvedValueOnce({ workers: [{ tenant_name: 'tenant-a', app_version: '1.5.5' }] });
+
+    await expect(waitForCloudWorkerVersion('tenant-a', action, {
+      timeoutMs: 200,
+      intervalMs: 1,
+    })).resolves.toBe(true);
+    expect(api.getCloudWorkers).toHaveBeenCalledTimes(2);
+  });
+
+  test('reports a version-confirmation timeout when the roster never switches', async () => {
+    const action = {
+      target_version: '1.5.5',
+      previous_version: '1.5.4',
+    };
+    api.getCloudWorkers.mockResolvedValue({
+      workers: [{ tenant_name: 'tenant-a', app_version: '1.5.4' }],
+    });
+
+    await expect(waitForCloudWorkerVersion('tenant-a', action, {
+      timeoutMs: 5,
+      intervalMs: 1,
+    })).rejects.toMatchObject({ code: 'CLOUD_VERSION_CONFIRM_TIMEOUT' });
   });
 
   test('allows creating an assistant without a usage description', async () => {
@@ -1161,6 +1194,94 @@ describe('AgentStoreModal', () => {
       .find((card) => card.textContent.includes('Worker A'));
     expect(dedicatedWorker.textContent).toContain('独享 ECS');
     expect(dedicatedWorker.querySelector('.cloud-upgrade-card')).toBeNull();
+  });
+
+  test('keeps update loading state until the roster reports the target app version', async () => {
+    vi.useFakeTimers();
+    api.getMyBots.mockResolvedValue({
+      bots: [{
+        id: 42,
+        uid: 42,
+        username: 'worker-a',
+        display_name: 'Worker A',
+        tenant_name: 'tenant-worker-a',
+        relation: 'owner',
+        is_owner: true,
+      }],
+    });
+    api.getCloudWorkerMeta.mockResolvedValue({
+      images: [],
+      releases: [{ version: '1.5.0' }],
+      actions: { create: true, update: true, rollback: true, reset: true, delete: true },
+    });
+    let rosterVersion = '1.4.0';
+    api.getCloudWorkers.mockImplementation(async () => ({
+      quota: { enabled: true, total: 3, used: 1, remaining: 2 },
+      workers: [{
+        uid: 42,
+        tenant_name: 'tenant-worker-a',
+        cloud_status: 'running',
+        runtime_status: 'connected',
+        deployment_profile: 'dedicated_ecs',
+        app_version: rosterVersion,
+      }],
+    }));
+    api.updateCloudWorker.mockResolvedValue({
+      status: 'pending',
+      operation_id: 'op-1',
+      action: 'update',
+    });
+    api.getCloudWorkerOperation.mockResolvedValue({
+      operation_id: 'op-1',
+      status: 'succeeded',
+      action: 'update',
+    });
+
+    const settle = async (ticks = 8) => {
+      for (let index = 0; index < ticks; index += 1) await Promise.resolve();
+    };
+    await act(async () => {
+      root.render(<FeedbackProvider><AgentStoreModal
+        initialAgentId={42}
+        initialCloudWorker={{ workerUid: 42, tenantName: 'tenant-worker-a' }}
+        onClose={vi.fn()}
+        user={{ uid: 7 }}
+      /></FeedbackProvider>);
+      await settle();
+    });
+
+    const workerCard = container.querySelector('.cc-cloud-worker');
+    expect(workerCard.textContent).toContain('1.4.0');
+    const updateButton = Array.from(container.querySelectorAll('.cc-cloud-worker-actions button'))
+      .find((button) => button.textContent.includes('更新'));
+    await act(async () => {
+      Simulate.click(updateButton);
+      await settle(2);
+    });
+    const confirm = document.body.querySelector('.cc-confirm-overlay .cc-confirm-submit');
+    expect(confirm).toBeTruthy();
+    await act(async () => {
+      Simulate.click(confirm);
+      await settle();
+    });
+
+    // The provider script finished and the operation is succeeded, but the
+    // cached roster still contains the old version. Keep the spinner/banner up.
+    expect(workerCard.textContent).toContain('1.4.0');
+    expect(container.querySelector('.cc-cloud-operation-status').textContent)
+      .toContain('更新完成，正在等待新版本生效');
+    expect(updateButton.textContent).toContain('更新中...');
+    expect(document.body.textContent).not.toContain('应用更新完成');
+
+    rosterVersion = '1.5.0';
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await settle(12);
+    });
+
+    expect(container.querySelector('.cc-cloud-worker').textContent).toContain('1.5.0');
+    expect(container.querySelector('.cc-cloud-operation-status')).toBeNull();
+    expect(document.body.textContent).toContain('应用更新完成');
   });
 
   test('keeps roster counts and assistant actions without the overview panel', async () => {
