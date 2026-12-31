@@ -560,6 +560,25 @@ function TinodeWebApp({ location }) {
     if (isTablePreview(window.location) || (gallerySkills && view !== 'skillhub')) {
       navigateBrowserPath('/', { replace: true });
     }
+    if (view !== 'apps' && window.location.pathname === '/' && window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      const hadAppsDeepLink = params.get('view') === 'apps'
+        || /^[a-z][a-z0-9_-]{0,47}$/.test(params.get('app_review') || '');
+      if (hadAppsDeepLink) {
+        if (params.get('view') === 'apps') params.delete('view');
+        params.delete('app_review');
+        const nextQuery = params.toString();
+        const nextUrl = `/${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        const nextState = viewerUid && getToken() && !nextQuery
+          ? { ...window.history.state, ccView: { uid: viewerUid, view } }
+          : window.history.state;
+        try {
+          window.history.pushState(nextState, '', nextUrl);
+        } catch { /* history may be unavailable in embedded browsers */ }
+        changeView(view);
+        return;
+      }
+    }
     if (viewerUid && getToken() && window.location.pathname === '/' && !window.location.search) {
       const history = window.history;
       const here = history.state?.ccView;
@@ -573,7 +592,14 @@ function TinodeWebApp({ location }) {
   }, [viewerUid, gallerySkills]);
   useEffect(() => {
     const restore = () => {
-      if (isTablePreview(window.location)) changeView('table-preview');
+      if (isTablePreview(window.location)) { changeView('table-preview'); return; }
+      if (window.location.pathname === '/' && window.location.search) {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('view') === 'apps' || /^[a-z][a-z0-9_-]{0,47}$/.test(params.get('app_review') || '')) {
+          changeView('apps');
+          return;
+        }
+      }
       if (window.location.pathname === '/' && !window.location.search) changeView(restoredView(viewerUid));
     };
     window.addEventListener('popstate', restore);

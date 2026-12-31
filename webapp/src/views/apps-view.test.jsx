@@ -59,6 +59,7 @@ describe('AppsView', () => {
   afterEach(() => {
     root.unmount();
     container.remove();
+    window.history.replaceState(null, '', '/');
     vi.useRealTimers();
     vi.clearAllMocks();
   });
@@ -1039,5 +1040,103 @@ describe('AppsView', () => {
     mocks.getMyBots.mockImplementationOnce(() => new Promise(() => {}));
     await act(async () => { root.render(<AppsView user={{ uid: 7 }} viewStateRef={viewStateRef} />); });
     expect(titles()).toEqual([]);
+  });
+
+  test('reopens the active Artifact across an F5 page reload without storing one-time launch credentials', async () => {
+    const openWindow = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      window.history.replaceState({ ccView: { uid: 7, view: 'apps' } }, '', '/');
+      await act(async () => { root.render(<AppsView user={{ uid: 7 }} />); });
+      await act(async () => { container.querySelector('[aria-label="打开应用 好友应用"]').click(); });
+
+      expect(container.querySelector('iframe')?.src)
+        .toBe('https://artifact.catsco.cc/_launch/saturday-demo?code=one-time');
+      expect(window.history.state.ccView).toEqual({ uid: 7, view: 'apps', app: 'friend-demo' });
+      expect(JSON.stringify(window.history.state)).not.toContain('one-time');
+
+      // Simulate an F5 reload: fresh component tree, empty in-memory cache, preserved history.state.
+      await act(async () => { root.unmount(); });
+      root = createRoot(container);
+      mocks.requestArtifactLaunch.mockResolvedValueOnce({
+        launch_url: 'https://artifact.catsco.cc/_launch/friend-demo?code=reloaded-code',
+      });
+      await act(async () => { root.render(<AppsView user={{ uid: 7 }} />); });
+
+      expect(mocks.requestArtifactLaunch).toHaveBeenLastCalledWith({ app: 'friend-demo' });
+      expect(container.querySelector('iframe')?.src)
+        .toBe('https://artifact.catsco.cc/_launch/friend-demo?code=reloaded-code');
+      expect(container.querySelector('.cc-apps-viewer-title')?.textContent).toBe('好友应用');
+      expect(container.querySelector('[aria-label="刷新应用"]')).not.toBeNull();
+
+      mocks.requestArtifactLaunch.mockResolvedValueOnce({
+        launch_url: 'https://artifact.catsco.cc/_launch/friend-demo?code=window-code',
+      });
+      await act(async () => { container.querySelector('.cc-apps-viewer-external').click(); });
+      const confirmation = document.querySelector('[role="alertdialog"]');
+      await act(async () => {
+        [...confirmation.querySelectorAll('button')].find(node => node.textContent === '仍然打开').click();
+      });
+      expect(openWindow).toHaveBeenCalledWith(
+        'https://artifact.catsco.cc/_launch/friend-demo?code=window-code',
+        '_blank',
+        'noopener,noreferrer',
+      );
+
+      await act(async () => { container.querySelector('[aria-label="返回应用列表"]').click(); });
+      expect(titles()).toEqual(['好友应用', 'Saturday 演示应用']);
+      expect(window.history.state.ccView).toEqual({ uid: 7, view: 'apps' });
+
+      // Reloading again from the catalogue stays on the catalogue.
+      await act(async () => { root.unmount(); });
+      root = createRoot(container);
+      await act(async () => { root.render(<AppsView user={{ uid: 7 }} />); });
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(titles()).toEqual(['好友应用', 'Saturday 演示应用']);
+    } finally {
+      openWindow.mockRestore();
+    }
+  });
+
+  test('navigates between the catalogue and open Artifacts on browser Back/Forward and isolates accounts', async () => {
+    window.history.replaceState({ ccView: { uid: 7, view: 'apps' } }, '', '/');
+    const viewStateRef = { current: null };
+    await act(async () => { root.render(<AppsView user={{ uid: 7 }} viewStateRef={viewStateRef} />); });
+    const list = container.querySelector('[aria-label="共享应用"]');
+    list.scrollTop = 320;
+    await act(async () => { Simulate.scroll(list); });
+
+    await act(async () => { container.querySelector('[aria-label="打开应用 好友应用"]').click(); });
+    expect(container.querySelector('iframe')).not.toBeNull();
+
+    // Browser Back returns to the catalogue and restores scroll position.
+    window.history.replaceState({ ccView: { uid: 7, view: 'apps' } }, '', '/');
+    await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')); });
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(container.querySelector('[aria-label="共享应用"]').scrollTop).toBe(320);
+
+    // Browser Forward mints a fresh launch credential instead of reusing a spent code.
+    // Any slow launch started from the catalogue before Forward must be cancelled.
+    let finishSlowLaunch;
+    mocks.requestArtifactLaunch.mockImplementationOnce(() => new Promise(resolve => { finishSlowLaunch = resolve; }));
+    await act(async () => { container.querySelector('[aria-label="打开应用 Saturday 演示应用"]').click(); });
+
+    mocks.requestArtifactLaunch.mockResolvedValueOnce({
+      launch_url: 'https://artifact.catsco.cc/_launch/friend-demo?code=forward-code',
+    });
+    window.history.replaceState({ ccView: { uid: 7, view: 'apps', app: 'friend-demo' } }, '', '/');
+    await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')); });
+    expect(container.querySelector('iframe')?.src)
+      .toBe('https://artifact.catsco.cc/_launch/friend-demo?code=forward-code');
+
+    await act(async () => {
+      finishSlowLaunch({ launch_url: 'https://artifact.catsco.cc/_launch/saturday-demo?code=stale-slow' });
+    });
+    expect(container.querySelector('iframe')?.src)
+      .toBe('https://artifact.catsco.cc/_launch/friend-demo?code=forward-code');
+    expect(window.history.state.ccView.app).toBe('friend-demo');
+
+    // Another account must never inherit user 7's open Artifact from history.state.
+    await act(async () => { root.render(<AppsView user={{ uid: 8 }} viewStateRef={viewStateRef} />); });
+    expect(container.querySelector('iframe')).toBeNull();
   });
 });

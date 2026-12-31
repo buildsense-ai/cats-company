@@ -74,6 +74,7 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-apps-page {
 
 .cc-apps-refresh,
 .cc-apps-back-button,
+.cc-apps-viewer-refresh,
 .cc-apps-viewer-external,
 .cc-app-card-external {
   display: inline-flex;
@@ -95,6 +96,7 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-apps-page {
 
 .cc-apps-refresh:hover:not(:disabled),
 .cc-apps-back-button:hover,
+.cc-apps-viewer-refresh:hover:not(:disabled),
 .cc-apps-viewer-external:hover:not(:disabled),
 .cc-app-card-external:hover:not(:disabled) {
   border-color: var(--cc-border-strong);
@@ -104,6 +106,7 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-apps-page {
 
 .cc-apps-refresh:focus-visible,
 .cc-apps-back-button:focus-visible,
+.cc-apps-viewer-refresh:focus-visible,
 .cc-apps-viewer-external:focus-visible,
 .cc-app-card-button:focus-visible,
 .cc-app-card-external:focus-visible {
@@ -112,13 +115,15 @@ html[data-theme="liquid"]:not([data-liquid-variant="green"]) .cc-apps-page {
 }
 
 .cc-apps-refresh:disabled,
+.cc-apps-viewer-refresh:disabled,
 .cc-apps-viewer-external:disabled,
 .cc-app-card-external:disabled {
   cursor: wait;
   opacity: 0.65;
 }
 
-.cc-apps-refresh .is-spinning {
+.cc-apps-refresh .is-spinning,
+.cc-apps-viewer-refresh .is-spinning {
   animation: cc-apps-spin var(--cc-control-spin-cycle, 900ms) linear infinite;
 }
 
@@ -743,6 +748,7 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
 }
 
 .cc-apps-back-button,
+.cc-apps-viewer-refresh,
 .cc-apps-viewer-external {
   min-height: 34px;
   gap: 7px;
@@ -955,6 +961,7 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
   }
 
   .cc-apps-back-button span,
+  .cc-apps-viewer-refresh span,
   .cc-apps-viewer-external span {
     display: none;
   }
@@ -972,13 +979,15 @@ html:not([data-theme="dark"]):not([data-theme="liquid"][data-liquid-variant="gre
   .cc-library-search,
   .cc-app-card-favorite,
   .cc-apps-back-button,
+  .cc-apps-viewer-refresh,
   .cc-apps-viewer-external,
   .cc-app-card,
   .cc-app-card-external {
     transition: none;
   }
 
-  .cc-apps-refresh .is-spinning {
+  .cc-apps-refresh .is-spinning,
+  .cc-apps-viewer-refresh .is-spinning {
     animation: none;
   }
 }

@@ -1173,3 +1173,19 @@ test('task creation failure keeps the application and permits retry', async () =
   expect(api.createGroup).toHaveBeenCalledTimes(2);
   expect(mocks.messageProps.topic).toBe('grp_901');
 });
+
+test('clears one-shot apps deep-link query params when switching from Applications to a conversation', async () => {
+  try {
+    window.history.replaceState(null, '', '/?app_review=yunzhun-console');
+    await act(async () => renderWorkspace({ pathname: '/', search: '?app_review=yunzhun-console', hash: '' }));
+    expect(container.querySelector('[data-testid="apps-view"]')).not.toBeNull();
+
+    await selectTestConversation();
+
+    expect(window.location.search).toBe('');
+    expect(window.history.state?.ccView).toMatchObject({ view: 'chats' });
+    expect(mocks.messageProps.topic).toBe('p2p_1_2');
+  } finally {
+    window.history.replaceState(null, '', '/');
+  }
+});
