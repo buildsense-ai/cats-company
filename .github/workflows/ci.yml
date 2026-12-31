@@ -13,18 +13,96 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  xiaoba-client-compatibility:
-    name: XiaoBa client compatibility
+  misc_checks:
+    name: Misc checks, SDK, bot example and SkillHub
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
-      - name: Checkout CatsCompany
+      - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            webapp/package-lock.json
+            bot-sdk/typescript/package-lock.json
+            bots/xiaoba-ts/package-lock.json
+
+      - name: Restore TypeScript SDK dependencies
+        id: sdk-node-modules
+        uses: actions/cache@v4
+        with:
+          path: bot-sdk/typescript/node_modules
+          key: ${{ runner.os }}-node24-sdk-${{ hashFiles('bot-sdk/typescript/package-lock.json') }}
+
+      - name: Install TypeScript SDK dependencies
+        if: steps.sdk-node-modules.outputs.cache-hit != 'true'
+        working-directory: bot-sdk/typescript
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Test TypeScript SDK
+        working-directory: bot-sdk/typescript
+        run: |
+          npm run build
+          npm test
+          npm run test:types
+
+      - name: Restore bot example dependencies
+        id: bot-node-modules
+        uses: actions/cache@v4
+        with:
+          path: bots/xiaoba-ts/node_modules
+          key: ${{ runner.os }}-node24-bot-example-${{ hashFiles('bots/xiaoba-ts/package-lock.json', 'bot-sdk/typescript/package-lock.json') }}
+
+      - name: Install bot example dependencies
+        if: steps.bot-node-modules.outputs.cache-hit != 'true'
+        working-directory: bots/xiaoba-ts
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Build TypeScript bot example
+        working-directory: bots/xiaoba-ts
+        run: npm run build
+
+      - name: Restore webapp dependencies
+        id: webapp-node-modules
+        uses: actions/cache@v4
+        with:
+          path: webapp/node_modules
+          key: ${{ runner.os }}-node24-webapp-${{ hashFiles('webapp/package-lock.json') }}
+
+      - name: Install webapp dependencies
+        if: steps.webapp-node-modules.outputs.cache-hit != 'true'
+        working-directory: webapp
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: SkillHub phase 1 mandatory regression
+        run: npm run test:skillhub-phase1
+
       - name: Check paired XiaoBa mainline
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 deploy/check-xiaoba-client-compat.py --mode main
+
       - name: Test compatibility gate
         run: python3 -m unittest deploy/xiaoba-client-compatibility_test.py
+
+      - name: Review dependency changes
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
 
   # Split into unit/race legs: the unit suite and the -race cases are
   # independent, and serially each costs about 90s of the backend job. The job
@@ -216,7 +294,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [entries-a1, entries-a2, entries-b, entries-c, race]
+        part: [entries-a, entries-b, entries-c, race]
     services:
       postgres:
         image: postgres:18-alpine
@@ -282,17 +360,11 @@ jobs:
           PG_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: docker exec "$PG_CONTAINER_ID" psql -U catsco -d cats_test -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
 
-      - name: Test PostgreSQL SkillHub publication entries (A1 Cancel/CloudStatus)
-        if: matrix.part == 'entries-a1'
+      - name: Test PostgreSQL SkillHub publication entries (A At/Au/Ca/Cl/Id)
+        if: matrix.part == 'entries-a'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: go test ./server/db/postgres -run '^TestPostgresSkillHubPublication(Cancel|CloudStatus)' -count=1
-
-      - name: Test PostgreSQL SkillHub publication entries (A2 Atomic/Authority/Capture/Identity)
-        if: matrix.part == 'entries-a2'
-        env:
-          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: go test ./server/db/postgres -run '^TestPostgresSkillHubPublication(Atomic|Authority|Capture|Identity)' -count=1
+        run: go test ./server/db/postgres -run '^TestPostgresSkillHubPublication(At|Au|Ca|Cl|Id)' -count=1
 
       - name: Test PostgreSQL SkillHub publication entries (B Co/De)
         if: matrix.part == 'entries-b'
@@ -370,7 +442,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [credit-1, credit-2, credit-3, durability, store-beta, store-compute, store-contracts]
+        part: [credit-1, credit-2, durability, store-beta, store-compute, store-contracts]
     services:
       postgres:
         image: postgres:18-alpine
@@ -443,10 +515,16 @@ jobs:
           tests=$(go test -race ./server/db/postgres -list '^Test(PostgresModelCredit|PostgresCommercialSummary|PostgresCommercialTrialDatabaseClock|ModelCreditEligibility|PostgresCreditSubscriptionPaymentGrantsMonthlyOnly|PostgresInviteSnapshot|PostgresInviteTerm|PostgresUserReferral)' | awk -v shard="$CREDIT_SHARD" '/^Test/ { n++; if (n % 2 == shard) print }' | paste -sd'|' -)
           test -n "$tests"
           go test -race ./server/db/postgres -run "^(${tests})$" -parallel=1 -count=1 -v
-
-      - name: Test model credit server and store races
+          if [ "${{ matrix.part }}" = "credit-1" ]; then
+            go test -race ./server/db/postgres -run '^Test(Postgres(CreditTopup|MachineUpgrade|MachinePlanTerm|CommercialRefund)|MachineUpgradeReviewAudit)' -parallel=1 -count=1 -v
+          fi
+      - name: Test model credit server, store and upgrade races
         if: matrix.part == 'credit-2'
-        run: go test -race ./server ./server/cmd ./server/store -run 'Test.*ModelCredit|^TestDeviceAuthorization|^TestUserReferralHTTPAgainstPostgres$' -count=1
+        env:
+          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
+        run: |
+          go test -race ./server ./server/cmd ./server/store -run 'Test.*ModelCredit|^TestDeviceAuthorization|^TestUserReferralHTTPAgainstPostgres$' -count=1
+          go test -race ./server -run '^Test(MachineUpgrade|CommercialTopup|CommercialRefund|AlipayRefund)' -count=1
 
       - name: Test message search and conversation task run durability
         if: matrix.part == 'durability'
@@ -491,15 +569,6 @@ jobs:
           go test -race ./server -run '^TestComputeOps' -count=1 -v
           python3 -B -m unittest discover -s cmd/hpc-task-worker -p test_worker.py
 
-      - name: Test PostgreSQL credit top-up and paid machine upgrades
-        if: matrix.part == 'credit-3'
-        env:
-          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: |
-          test -n "$CATS_PG_TEST_DSN"
-          go test -race ./server/db/postgres -run '^Test(Postgres(CreditTopup|MachineUpgrade|MachinePlanTerm|CommercialRefund)|MachineUpgradeReviewAudit)' -parallel=1 -count=1 -v
-          go test -race ./server -run '^Test(MachineUpgrade|CommercialTopup|CommercialRefund|AlipayRefund)' -count=1
-
       - name: Test PostgreSQL session fork contract
         if: matrix.part == 'store-contracts'
         env:
@@ -533,98 +602,6 @@ jobs:
         run: |
           test -n "$CATS_PG_TEST_DSN"
           go test -race ./server -run '^TestSkillHubPublication(DeliveryPostgres|CaptureTransportPostgres|CaptureDispatcher|PeerCommitPostgres|DescriptionReleaseHistoryPostgres)' -count=1 -v
-  node_sdk:
-    name: TypeScript SDK tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: bot-sdk/typescript/package-lock.json
-
-      - name: Restore TypeScript SDK dependencies
-        id: sdk-node-modules
-        uses: actions/cache@v4
-        with:
-          path: bot-sdk/typescript/node_modules
-          key: ${{ runner.os }}-node24-sdk-${{ hashFiles('bot-sdk/typescript/package-lock.json') }}
-
-      - name: Install TypeScript SDK dependencies
-        if: steps.sdk-node-modules.outputs.cache-hit != 'true'
-        working-directory: bot-sdk/typescript
-        run: npm ci --prefer-offline --no-audit --no-fund
-
-      - name: Test TypeScript SDK
-        working-directory: bot-sdk/typescript
-        run: |
-          npm run build
-          npm test
-          npm run test:types
-
-  bot_example:
-    name: TypeScript bot example
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: |
-            bots/xiaoba-ts/package-lock.json
-            bot-sdk/typescript/package-lock.json
-
-      - name: Restore bot example dependencies
-        id: bot-node-modules
-        uses: actions/cache@v4
-        with:
-          path: bots/xiaoba-ts/node_modules
-          key: ${{ runner.os }}-node24-bot-example-${{ hashFiles('bots/xiaoba-ts/package-lock.json', 'bot-sdk/typescript/package-lock.json') }}
-
-      - name: Install bot example dependencies
-        if: steps.bot-node-modules.outputs.cache-hit != 'true'
-        working-directory: bots/xiaoba-ts
-        run: npm ci --prefer-offline --no-audit --no-fund
-
-      - name: Build TypeScript bot example
-        working-directory: bots/xiaoba-ts
-        run: npm run build
-
-  shimo_worker:
-    name: Shimo browser worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: services/shimo-browser-worker/package-lock.json
-
-      - name: Install dependencies
-        working-directory: services/shimo-browser-worker
-        run: npm ci --prefer-offline --no-audit --no-fund
-
-      - name: Test worker
-        working-directory: services/shimo-browser-worker
-        run: npm test
-
-      - name: Build worker image
-        run: docker build -f services/shimo-browser-worker/Dockerfile -t cats-company-shimo-worker-ci services/shimo-browser-worker
 
   webapp:
     name: Webapp unit tests
@@ -665,30 +642,173 @@ jobs:
       - name: Test webapp
         working-directory: webapp
         run: npm test
-  dependency_review:
-    name: Dependency review
-    if: ${{ github.event_name == 'pull_request' }}
+  docker_images:
+    name: Docker images and Shimo worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: services/shimo-browser-worker/package-lock.json
+
+      - name: Install Shimo worker dependencies
+        working-directory: services/shimo-browser-worker
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Test Shimo worker
+        working-directory: services/shimo-browser-worker
+        run: npm test
+
+      - name: Build server image
+        run: docker build -f deploy/Dockerfile.server -t cats-company-server-ci .
+
+      - name: Build Dreamina worker image
+        run: docker build -f deploy/Dockerfile.dreamina -t cats-company-dreamina-worker-ci .
+
+      - name: Build web image
+        run: docker build --build-arg REACT_APP_API_BASE= -f deploy/Dockerfile.nginx -t cats-company-web-ci .
+
+      - name: Build public website image
+        run: docker build --build-arg VITE_APP_BASE_URL=https://app.catsco.cn -f deploy/Dockerfile.website -t cats-company-website-ci .
+
+      - name: Build Shimo worker image
+        run: docker build -f services/shimo-browser-worker/Dockerfile -t cats-company-shimo-worker-ci services/shimo-browser-worker
+
+  # Keep the historical required check name while the expensive, independent
+  # suites run in parallel above. This gate also turns skipped/cancelled
+  # dependencies into a visible failure instead of a false green check.
+  test-and-validate-docker:
+    name: test-and-validate-docker
+    if: ${{ always() }}
+    needs:
+      - group_device_sharing
+      - backend
+      - backend_db
+      - backend_db_mysql
+      - backend_publication
+      - publication_repair_source_paired
+      - publication_repair_material_paired
+      - misc_checks
+      - webapp
+      - webapp_ux
+      - docker_images
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Review dependency changes
-        uses: actions/dependency-review-action@v4
-        with:
-          fail-on-severity: high
-
-  validation:
-    name: Compose and deploy validation
+      - name: Check parallel job results
+        env:
+          GROUP_SHARING: ${{ needs.group_device_sharing.result }}
+          BACKEND: ${{ needs.backend.result }}
+          BACKEND_DB: ${{ needs.backend_db.result }}
+          BACKEND_DB_MYSQL: ${{ needs.backend_db_mysql.result }}
+          BACKEND_PUBLICATION: ${{ needs.backend_publication.result }}
+          REPAIR_SOURCE_PAIRED: ${{ needs.publication_repair_source_paired.result }}
+          REPAIR_MATERIAL_PAIRED: ${{ needs.publication_repair_material_paired.result }}
+          MISC_CHECKS: ${{ needs.misc_checks.result }}
+          WEBAPP: ${{ needs.webapp.result }}
+          WEBAPP_UX: ${{ needs.webapp_ux.result }}
+          DOCKER_IMAGES: ${{ needs.docker_images.result }}
+        run: |
+          printf 'backend=%s\nbackend-db=%s\nbackend-db-mysql=%s\nbackend-publication=%s\nmisc-checks=%s\nwebapp=%s\nwebapp-ux=%s\ndocker-images=%s\n' \
+            "$BACKEND" "$BACKEND_DB" "$BACKEND_DB_MYSQL" "$BACKEND_PUBLICATION" "$MISC_CHECKS" "$WEBAPP" "$WEBAPP_UX" "$DOCKER_IMAGES"
+          echo "publication-repair-source-paired=$REPAIR_SOURCE_PAIRED"
+          echo "publication-repair-material-paired=$REPAIR_MATERIAL_PAIRED"
+          echo "group-device-sharing=$GROUP_SHARING"
+          if [[ "$GROUP_SHARING" != success || "$BACKEND" != success || "$BACKEND_DB" != success || "$BACKEND_DB_MYSQL" != success || "$BACKEND_PUBLICATION" != success || "$REPAIR_SOURCE_PAIRED" != success || "$REPAIR_MATERIAL_PAIRED" != success || "$MISC_CHECKS" != success || "$WEBAPP" != success || "$WEBAPP_UX" != success || \
+                "$DOCKER_IMAGES" != success ]]; then
+            echo 'One or more CI suites did not succeed.' >&2
+            exit 1
+          fi
+          echo 'All parallel CI suites passed.'
+  backend_db_mysql:
+    name: Backend DB contracts (mysql)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: cats_test
+          MYSQL_USER: catsco
+          MYSQL_PASSWORD: catsco_test
+          MYSQL_ROOT_PASSWORD: catsco_root_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ucatsco -pcatsco_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Cache Go build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-backend-db-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-backend-db-
+
+      - name: Verify restricted MySQL schema failure
+        env:
+          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
+          CATS_SESSION_FORK_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+          CATS_SESSION_FORK_MYSQL_EXPECT_PERMISSION_DENIED: "1"
+        run: |
+          test "$(docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -Nse 'SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators')" = $'1\t0'
+          go test ./server/db/mysql -run '^TestSessionForkMySQLRestrictedSchema$' -count=1 -v
+
+      - name: Configure dedicated CI MySQL trigger prerequisite
+        env:
+          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
+        run: |
+          # Only this disposable service is configured as administrator. All Go
+          # integration tests still connect as the database-scoped catsco user.
+          docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -e 'SET GLOBAL log_bin_trust_function_creators = 1'
+          test "$(docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -Nse 'SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators')" = $'1\t1'
+
+      - name: Test MySQL session fork contract
+        env:
+          CATS_SESSION_FORK_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: |
+          test -n "$CATS_SESSION_FORK_MYSQL_TEST_DSN"
+          go test ./server/db/mysql -run '^TestSessionForkMySQL' -count=1 -v
+
+      - name: Test MySQL message search and conversation task durability
+        env:
+          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: |
+          test -n "$CATS_MYSQL_TEST_DSN"
+          go test ./server/db/mysql -run '^Test(MySQLMessageSearch(VisibleText|NativeIndex|IndexMigration|GramMigration|GramContainment|WithoutExtensionPrivileges)|MySQLConversationTask)' -count=1 -v
+
+      - name: Test MySQL Artifact Runtime and application metadata
+        env:
+          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: go test ./server/db/mysql -run 'TestMySQL(ArtifactRuntimeEventSequenceFollowsCommitOrder|AdminUserSearch|ArtifactAppMetadataPersistence)' -count=1 -v
+
+      - name: Test MySQL service agent store
+        env:
+          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: go test ./server/db/mysql -run '^TestMySQLService' -count=1 -v
+
+      - name: Test MySQL multi-device selection contract
+        env:
+          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: go test ./server/db/mysql -run '^TestDeviceSelection' -count=1 -v
 
       - name: Validate test compose
         run: docker compose -f deploy/test/docker-compose.yml --env-file deploy/test/env.test.example config
@@ -792,215 +912,6 @@ jobs:
           python3 deploy/compose-rollout_test.py
           python3 deploy/runtime-storage_test.py
           python3 deploy/session-fork-config_test.py
-
-  docker_images:
-    name: Docker image (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: server
-            file: deploy/Dockerfile.server
-            tag: cats-company-server-ci
-            build_args: ""
-          - name: Dreamina worker
-            file: deploy/Dockerfile.dreamina
-            tag: cats-company-dreamina-worker-ci
-            build_args: ""
-          - name: web
-            file: deploy/Dockerfile.nginx
-            tag: cats-company-web-ci
-            build_args: "--build-arg REACT_APP_API_BASE="
-          - name: public website without media
-            file: deploy/Dockerfile.website
-            tag: cats-company-website-ci
-            build_args: "--build-arg VITE_APP_BASE_URL=https://app.catsco.cn"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Build image
-        run: docker build -f "${{ matrix.file }}" ${{ matrix.build_args }} -t "${{ matrix.tag }}" .
-
-  # Keep the historical required check name while the expensive, independent
-  # suites run in parallel above. This gate also turns skipped/cancelled
-  # dependencies into a visible failure instead of a false green check.
-  test-and-validate-docker:
-    name: test-and-validate-docker
-    if: ${{ always() }}
-    needs:
-      - group_device_sharing
-      - backend
-      - backend_db
-      - backend_db_mysql
-      - backend_publication
-      - publication_repair_source_paired
-      - publication_repair_material_paired
-      - node_sdk
-      - bot_example
-      - shimo_worker
-      - webapp
-      - webapp_skillhub
-      - webapp_ux
-      - dependency_review
-      - validation
-      - docker_images
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Check parallel job results
-        env:
-          GROUP_SHARING: ${{ needs.group_device_sharing.result }}
-          BACKEND: ${{ needs.backend.result }}
-          BACKEND_DB: ${{ needs.backend_db.result }}
-          BACKEND_DB_MYSQL: ${{ needs.backend_db_mysql.result }}
-          BACKEND_PUBLICATION: ${{ needs.backend_publication.result }}
-          REPAIR_SOURCE_PAIRED: ${{ needs.publication_repair_source_paired.result }}
-          REPAIR_MATERIAL_PAIRED: ${{ needs.publication_repair_material_paired.result }}
-          NODE_SDK: ${{ needs.node_sdk.result }}
-          BOT_EXAMPLE: ${{ needs.bot_example.result }}
-          SHIMO_WORKER: ${{ needs.shimo_worker.result }}
-          WEBAPP: ${{ needs.webapp.result }}
-          WEBAPP_SKILLHUB: ${{ needs.webapp_skillhub.result }}
-          WEBAPP_UX: ${{ needs.webapp_ux.result }}
-          DEPENDENCY_REVIEW: ${{ needs.dependency_review.result }}
-          VALIDATION: ${{ needs.validation.result }}
-          DOCKER_IMAGES: ${{ needs.docker_images.result }}
-        run: |
-          printf 'backend=%s\nbackend-db=%s\nbackend-db-mysql=%s\nbackend-publication=%s\nnode-sdk=%s\nbot-example=%s\nshimo-worker=%s\nwebapp=%s\nwebapp-skillhub=%s\nwebapp-ux=%s\ndependency-review=%s\nvalidation=%s\ndocker-images=%s\n' \
-            "$BACKEND" "$BACKEND_DB" "$BACKEND_DB_MYSQL" "$BACKEND_PUBLICATION" "$NODE_SDK" "$BOT_EXAMPLE" "$SHIMO_WORKER" "$WEBAPP" "$WEBAPP_SKILLHUB" "$WEBAPP_UX" "$DEPENDENCY_REVIEW" "$VALIDATION" "$DOCKER_IMAGES"
-          echo "publication-repair-source-paired=$REPAIR_SOURCE_PAIRED"
-          echo "publication-repair-material-paired=$REPAIR_MATERIAL_PAIRED"
-          echo "group-device-sharing=$GROUP_SHARING"
-          if [[ "$GROUP_SHARING" != success || "$BACKEND" != success || "$BACKEND_DB" != success || "$BACKEND_DB_MYSQL" != success || "$BACKEND_PUBLICATION" != success || "$REPAIR_SOURCE_PAIRED" != success || "$REPAIR_MATERIAL_PAIRED" != success || "$NODE_SDK" != success || "$BOT_EXAMPLE" != success || "$SHIMO_WORKER" != success || "$WEBAPP" != success || "$WEBAPP_SKILLHUB" != success || "$WEBAPP_UX" != success || \
-                "$VALIDATION" != success || "$DOCKER_IMAGES" != success || \
-                ("$DEPENDENCY_REVIEW" != success && "$DEPENDENCY_REVIEW" != skipped) ]]; then
-            echo 'One or more CI suites did not succeed.' >&2
-            exit 1
-          fi
-          echo 'All parallel CI suites passed.'
-
-  backend_db_mysql:
-    name: Backend DB contracts (mysql)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      mysql:
-        image: mysql:8.0
-        env:
-          MYSQL_DATABASE: cats_test
-          MYSQL_USER: catsco
-          MYSQL_PASSWORD: catsco_test
-          MYSQL_ROOT_PASSWORD: catsco_root_test
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -ucatsco -pcatsco_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-
-      - name: Cache Go build
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/go-build
-          key: go-build-${{ runner.os }}-backend-db-${{ hashFiles('go.sum') }}
-          restore-keys: |
-            go-build-${{ runner.os }}-backend-db-
-
-      - name: Verify restricted MySQL schema failure
-        env:
-          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
-          CATS_SESSION_FORK_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-          CATS_SESSION_FORK_MYSQL_EXPECT_PERMISSION_DENIED: "1"
-        run: |
-          test "$(docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -Nse 'SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators')" = $'1\t0'
-          go test ./server/db/mysql -run '^TestSessionForkMySQLRestrictedSchema$' -count=1 -v
-
-      - name: Configure dedicated CI MySQL trigger prerequisite
-        env:
-          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
-        run: |
-          # Only this disposable service is configured as administrator. All Go
-          # integration tests still connect as the database-scoped catsco user.
-          docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -e 'SET GLOBAL log_bin_trust_function_creators = 1'
-          test "$(docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -Nse 'SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators')" = $'1\t1'
-
-      - name: Test MySQL session fork contract
-        env:
-          CATS_SESSION_FORK_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-        run: |
-          test -n "$CATS_SESSION_FORK_MYSQL_TEST_DSN"
-          go test ./server/db/mysql -run '^TestSessionForkMySQL' -count=1 -v
-
-      - name: Test MySQL message search and conversation task durability
-        env:
-          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-        run: |
-          test -n "$CATS_MYSQL_TEST_DSN"
-          go test ./server/db/mysql -run '^Test(MySQLMessageSearch(VisibleText|NativeIndex|IndexMigration|GramMigration|GramContainment|WithoutExtensionPrivileges)|MySQLConversationTask)' -count=1 -v
-
-      - name: Test MySQL Artifact Runtime and application metadata
-        env:
-          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-        run: go test ./server/db/mysql -run 'TestMySQL(ArtifactRuntimeEventSequenceFollowsCommitOrder|AdminUserSearch|ArtifactAppMetadataPersistence)' -count=1 -v
-
-      - name: Test MySQL service agent store
-        env:
-          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-        run: go test ./server/db/mysql -run '^TestMySQLService' -count=1 -v
-
-      - name: Test MySQL multi-device selection contract
-        env:
-          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-        run: go test ./server/db/mysql -run '^TestDeviceSelection' -count=1 -v
-
-  webapp_skillhub:
-    name: Webapp SkillHub phase 1
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-
-      - name: Setup Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: webapp/package-lock.json
-
-      - name: Restore webapp dependencies
-        id: webapp-node-modules
-        uses: actions/cache@v4
-        with:
-          path: webapp/node_modules
-          key: ${{ runner.os }}-node24-webapp-${{ hashFiles('webapp/package-lock.json') }}
-
-      - name: Install webapp dependencies
-        if: steps.webapp-node-modules.outputs.cache-hit != 'true'
-        working-directory: webapp
-        run: npm ci --prefer-offline --no-audit --no-fund
-
-      - name: SkillHub phase 1 mandatory regression
-        run: npm run test:skillhub-phase1
 
   webapp_ux:
     name: Webapp UX and visual stability
