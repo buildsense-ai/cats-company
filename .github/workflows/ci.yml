@@ -216,7 +216,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [entries-a, entries-b, entries-c, race]
+        part: [entries-a1, entries-a2, entries-b, entries-c, race]
     services:
       postgres:
         image: postgres:18-alpine
@@ -282,11 +282,17 @@ jobs:
           PG_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: docker exec "$PG_CONTAINER_ID" psql -U catsco -d cats_test -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
 
-      - name: Test PostgreSQL SkillHub publication entries (A At/Au/Ca/Cl/Id)
-        if: matrix.part == 'entries-a'
+      - name: Test PostgreSQL SkillHub publication entries (A1 Cancel/CloudStatus)
+        if: matrix.part == 'entries-a1'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: go test ./server/db/postgres -run '^TestPostgresSkillHubPublication(At|Au|Ca|Cl|Id)' -count=1
+        run: go test ./server/db/postgres -run '^TestPostgresSkillHubPublication(Cancel|CloudStatus)' -count=1
+
+      - name: Test PostgreSQL SkillHub publication entries (A2 Atomic/Authority/Capture/Identity)
+        if: matrix.part == 'entries-a2'
+        env:
+          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
+        run: go test ./server/db/postgres -run '^TestPostgresSkillHubPublication(Atomic|Authority|Capture|Identity)' -count=1
 
       - name: Test PostgreSQL SkillHub publication entries (B Co/De)
         if: matrix.part == 'entries-b'
@@ -310,11 +316,9 @@ jobs:
         run: |
           test -n "$CATS_PG_TEST_DSN"
           go test -race ./server/db/postgres -count=1 -v -run '^(TestPostgresSkillHubPublication.*(Concurren|Race|Fencing|Atomic|Replay|Recovery)|TestPostgresSkillHubPublicationDescriptionReleaseOutcomeHistoricalRead|TestPostgresSkillHubPublicationRepairModel(Call|Execution)|TestPostgresSkillHubPublicationDescriptionTerminal|TestPostgresSkillHubPublicationDescriptionReconcile)$'
-  # Thirteen contract steps ran serially for 312s, the slowest job in the run.
-  # Split into three legs: credit (model-credit races, 123s), durability
-  # (message search + conversation task durability, 76s) and store (the rest).
-  # The job id stays the same, so the release gate keeps using
-  # needs.backend_db.result (aggregated across legs).
+  # PostgreSQL-only contracts are split into balanced parallel legs and do not
+  # wait for MySQL container startup. MySQL contracts live in backend_db_mysql;
+  # the release gate aggregates needs.backend_db and needs.backend_db_mysql.
   group_device_sharing:
     name: Group sharing PostgreSQL 17 and cross-process RPC
     runs-on: ubuntu-latest
@@ -366,7 +370,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [credit, durability, store]
+        part: [credit-1, credit-2, credit-3, durability, store-beta, store-compute, store-contracts]
     services:
       postgres:
         image: postgres:18-alpine
@@ -378,20 +382,6 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U catsco -d cats_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-      mysql:
-        image: mysql:8.0
-        env:
-          MYSQL_DATABASE: cats_test
-          MYSQL_USER: catsco
-          MYSQL_PASSWORD: catsco_test
-          MYSQL_ROOT_PASSWORD: catsco_root_test
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -ucatsco -pcatsco_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
@@ -441,96 +431,58 @@ jobs:
           PG_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: docker exec "$PG_CONTAINER_ID" psql -U catsco -d cats_test -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
 
-      # The conversation-task durability cases create MySQL triggers, so this leg
-      # needs log_bin_trust_function_creators set before its tests run. The store
-      # leg sets it later on purpose: its restricted-schema case asserts the
-      # default (denied) state first.
-      - name: Configure MySQL trigger prerequisite for durability cases
-        if: matrix.part == 'durability'
-        env:
-          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
-        run: docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -e 'SET GLOBAL log_bin_trust_function_creators = 1'
+      # PostgreSQL-only legs run without MySQL; MySQL contracts live in backend_db_mysql.
 
-      - name: Test PostgreSQL model credit contracts and races
-        if: matrix.part == 'credit'
+      - name: Test PostgreSQL model credit contracts and races (shard ${{ matrix.part }})
+        if: matrix.part == 'credit-1' || matrix.part == 'credit-2'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
+          CREDIT_SHARD: ${{ matrix.part == 'credit-1' && '1' || '0' }}
         run: |
           test -n "$CATS_PG_TEST_DSN"
-          go test -race ./server/db/postgres -run '^Test(PostgresModelCredit|PostgresCommercialSummary|PostgresCommercialTrialDatabaseClock|ModelCreditEligibility|PostgresCreditSubscriptionPaymentGrantsMonthlyOnly|PostgresInviteSnapshot|PostgresInviteTerm|PostgresUserReferral)' -parallel=1 -count=1 -v
-          go test -race ./server ./server/cmd ./server/store -run 'Test.*ModelCredit|^TestDeviceAuthorization|^TestUserReferralHTTPAgainstPostgres$' -count=1
+          tests=$(go test -race ./server/db/postgres -list '^Test(PostgresModelCredit|PostgresCommercialSummary|PostgresCommercialTrialDatabaseClock|ModelCreditEligibility|PostgresCreditSubscriptionPaymentGrantsMonthlyOnly|PostgresInviteSnapshot|PostgresInviteTerm|PostgresUserReferral)' | awk -v shard="$CREDIT_SHARD" '/^Test/ { n++; if (n % 2 == shard) print }' | paste -sd'|' -)
+          test -n "$tests"
+          go test -race ./server/db/postgres -run "^(${tests})$" -parallel=1 -count=1 -v
 
-      - name: Test PostgreSQL beta operations reporting contracts
-        if: matrix.part == 'store'
-        env:
-          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: go test ./server/db/postgres -run '^TestBetaOps' -count=1 -v
+      - name: Test model credit server and store races
+        if: matrix.part == 'credit-2'
+        run: go test -race ./server ./server/cmd ./server/store -run 'Test.*ModelCredit|^TestDeviceAuthorization|^TestUserReferralHTTPAgainstPostgres$' -count=1
 
       - name: Test message search and conversation task run durability
         if: matrix.part == 'durability'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
         run: |
-          go test ./server/db/postgres ./server/db/mysql -run '^Test(Postgres|MySQL)MessageSearch(VisibleText|NativeIndex|IndexMigration|GramMigration|GramContainment|WithoutExtensionPrivileges)$' -count=1 -v
-          go test ./server/db/postgres ./server/db/mysql -run '^Test(PostgresConversationTaskRun|MySQLConversationTask)' -count=1 -v
+          test -n "$CATS_PG_TEST_DSN"
+          go test ./server/db/postgres -run '^Test(PostgresMessageSearch(VisibleText|NativeIndex|IndexMigration|GramMigration|GramContainment|WithoutExtensionPrivileges)|PostgresConversationTaskRun)' -count=1 -v
           go test -race ./server -run '^TestConversationTaskStatus(Delivery|History|Postgres)' -count=1 -v
 
-      - name: Verify restricted MySQL schema failure
-        if: matrix.part == 'store'
-        env:
-          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
-          CATS_SESSION_FORK_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-          CATS_SESSION_FORK_MYSQL_EXPECT_PERMISSION_DENIED: "1"
-        run: |
-          test "$(docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -Nse 'SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators')" = $'1\t0'
-          go test ./server/db/mysql -run '^TestSessionForkMySQLRestrictedSchema$' -count=1 -v
-
-      - name: Configure dedicated CI MySQL trigger prerequisite
-        if: matrix.part == 'store'
-        env:
-          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
-        run: |
-          # Only this disposable service is configured as administrator. All Go
-          # integration tests still connect as the database-scoped catsco user.
-          docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -e 'SET GLOBAL log_bin_trust_function_creators = 1'
-          test "$(docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -Nse 'SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators')" = $'1\t1'
-
-      - name: Test MySQL session fork contract
-        if: matrix.part == 'store'
-        env:
-          CATS_SESSION_FORK_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-        run: |
-          test -n "$CATS_SESSION_FORK_MYSQL_TEST_DSN"
-          go test ./server/db/mysql -run '^TestSessionForkMySQL' -count=1 -v
-
-      - name: Test PostgreSQL session fork contract
-        if: matrix.part == 'store'
-        env:
-          CATS_SESSION_FORK_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: |
-          test -n "$CATS_SESSION_FORK_PG_TEST_DSN"
-          go test ./server/db/postgres -run '^TestSessionForkPostgres' -count=1 -v
-
-      - name: Test ECS coverage, reconciliation and charge guards
-        if: matrix.part == 'store'
+      - name: Test PostgreSQL beta operations reporting contracts
+        if: matrix.part == 'store-beta'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: go test ./server/db/postgres -run '^TestECS' -count=1 -v
+        run: go test ./server/db/postgres -run '^TestBetaOps' -count=1 -v
 
-      - name: Test PostgreSQL store contract
-        if: matrix.part == 'store'
-        env:
-          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: go test ./server/db/postgres -run 'TestPostgres(AdminUserSearch|StoreContract|CloudWorkerDeploymentContract|CloudWorkerRuntimeCreditsContract|CloudWorkerLifecycleTermContract|CloudWorkerPackageTermContract|CommercialActionMachineTermPreview|CommercialRefundSettlesSharedWorkerTerms|CommercialAdjustmentSettlesSharedWorkerTerms|CloudWorkerMachineTermChain|CommercialEarlyRenewalKeepsSharedWorkerTerm|CommercialExtendKeepsSharedWorkerTerm|CommercialInviteRedeemSettlesSharedWorkerTerms|CreditInviteKeepsMachineWindow|CommercialFutureGapDoesNotExtendWorkerTerm|CommercialPlanManagement|CommercialPaymentContract|CommercialAdjustmentContract|CommercialActionsContract|WorkerActionHistorySurvivesRollback|CommercialGLM53MigrationPreservesManualQuotaAndRollsBack|CommercialNativeSearchFlashMigrationPreservesManualQuotaAndRollsBack|CommercialRetireV4FlashMigrationPreservesManualQuotaAndRollsBack|CommercialFreeImageModelsMigrationGrantsAndRollsBack|CommercialAutoRenewConfigAndRuns|CommercialRecordsBeyondFirstHundred|CommercialPublicModelsPreserveRenewalAndCustomQuota|CommercialImageModels|CommercialInviteRedeemerUIDs|ArtifactRuntimeEventSequenceFollowsCommitOrder|ArtifactAppMetadataPersistence)' -count=1 -v
       - name: Verify restricted legacy plan reconcile against PostgreSQL
-        if: matrix.part == 'store'
+        if: matrix.part == 'store-beta'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: go test ./server/db/postgres -run '^TestPostgres(GPT62|MiniMaxM4)' -count=1 -v
 
+      - name: Test PostgreSQL service agent store
+        if: matrix.part == 'store-beta'
+        env:
+          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
+        run: go test ./server/db/postgres -run '^TestService' -count=1 -v
+
+      - name: Test ECS coverage, reconciliation and charge guards
+        if: matrix.part == 'store-compute'
+        env:
+          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
+        run: go test ./server/db/postgres -run '^TestECS' -count=1 -v
+
       - name: Test PostgreSQL compute task and ECS rental lifecycle
-        if: matrix.part == 'store'
+        if: matrix.part == 'store-compute'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: |
@@ -539,14 +491,8 @@ jobs:
           go test -race ./server -run '^TestComputeOps' -count=1 -v
           python3 -B -m unittest discover -s cmd/hpc-task-worker -p test_worker.py
 
-      - name: Test PostgreSQL startup with a long read transaction
-        if: matrix.part == 'store'
-        env:
-          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: go test ./server/db/postgres -run '^TestPostgresStartupSchemaLocks$' -count=1 -v
-
       - name: Test PostgreSQL credit top-up and paid machine upgrades
-        if: matrix.part == 'credit'
+        if: matrix.part == 'credit-3'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: |
@@ -554,44 +500,39 @@ jobs:
           go test -race ./server/db/postgres -run '^Test(Postgres(CreditTopup|MachineUpgrade|MachinePlanTerm|CommercialRefund)|MachineUpgradeReviewAudit)' -parallel=1 -count=1 -v
           go test -race ./server -run '^Test(MachineUpgrade|CommercialTopup|CommercialRefund|AlipayRefund)' -count=1
 
+      - name: Test PostgreSQL session fork contract
+        if: matrix.part == 'store-contracts'
+        env:
+          CATS_SESSION_FORK_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
+        run: |
+          test -n "$CATS_SESSION_FORK_PG_TEST_DSN"
+          go test ./server/db/postgres -run '^TestSessionForkPostgres' -count=1 -v
+
+      - name: Test PostgreSQL store contract
+        if: matrix.part == 'store-contracts'
+        env:
+          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
+        run: go test ./server/db/postgres -run 'TestPostgres(AdminUserSearch|StoreContract|CloudWorkerDeploymentContract|CloudWorkerRuntimeCreditsContract|CloudWorkerLifecycleTermContract|CloudWorkerPackageTermContract|CommercialActionMachineTermPreview|CommercialRefundSettlesSharedWorkerTerms|CommercialAdjustmentSettlesSharedWorkerTerms|CloudWorkerMachineTermChain|CommercialEarlyRenewalKeepsSharedWorkerTerm|CommercialExtendKeepsSharedWorkerTerm|CommercialInviteRedeemSettlesSharedWorkerTerms|CreditInviteKeepsMachineWindow|CommercialFutureGapDoesNotExtendWorkerTerm|CommercialPlanManagement|CommercialPaymentContract|CommercialAdjustmentContract|CommercialActionsContract|WorkerActionHistorySurvivesRollback|CommercialGLM53MigrationPreservesManualQuotaAndRollsBack|CommercialNativeSearchFlashMigrationPreservesManualQuotaAndRollsBack|CommercialRetireV4FlashMigrationPreservesManualQuotaAndRollsBack|CommercialFreeImageModelsMigrationGrantsAndRollsBack|CommercialAutoRenewConfigAndRuns|CommercialRecordsBeyondFirstHundred|CommercialPublicModelsPreserveRenewalAndCustomQuota|CommercialImageModels|CommercialInviteRedeemerUIDs|ArtifactRuntimeEventSequenceFollowsCommitOrder|ArtifactAppMetadataPersistence)' -count=1 -v
+
+      - name: Test PostgreSQL startup with a long read transaction
+        if: matrix.part == 'store-contracts'
+        env:
+          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
+        run: go test ./server/db/postgres -run '^TestPostgresStartupSchemaLocks$' -count=1 -v
+
       - name: Test PostgreSQL multi-device selection contract
-        if: matrix.part == 'store'
+        if: matrix.part == 'store-contracts'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: go test ./server/db/postgres -run '^TestDeviceSelection' -count=1 -v
 
       - name: Test PostgreSQL SkillHub dispatcher recovery
-        if: matrix.part == 'store'
+        if: matrix.part == 'store-contracts'
         env:
           CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
         run: |
           test -n "$CATS_PG_TEST_DSN"
           go test -race ./server -run '^TestSkillHubPublication(DeliveryPostgres|CaptureTransportPostgres|CaptureDispatcher|PeerCommitPostgres|DescriptionReleaseHistoryPostgres)' -count=1 -v
-
-      - name: Test PostgreSQL service agent store
-        if: matrix.part == 'store'
-        env:
-          CATS_PG_TEST_DSN: postgres://catsco:catsco_test@127.0.0.1:5432/cats_test?sslmode=disable
-        run: go test ./server/db/postgres -run '^TestService' -count=1 -v
-
-      - name: Test MySQL Artifact Runtime and application metadata
-        if: matrix.part == 'store'
-        env:
-          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-        run: go test ./server/db/mysql -run 'TestMySQL(ArtifactRuntimeEventSequenceFollowsCommitOrder|AdminUserSearch|ArtifactAppMetadataPersistence)' -count=1 -v
-
-      - name: Test MySQL service agent store
-        if: matrix.part == 'store'
-        env:
-          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-        run: go test ./server/db/mysql -run '^TestMySQLService' -count=1 -v
-
-      - name: Test MySQL multi-device selection contract
-        if: matrix.part == 'store'
-        env:
-          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
-        run: go test ./server/db/mysql -run '^TestDeviceSelection' -count=1 -v
-
   node_sdk:
     name: TypeScript SDK tests
     runs-on: ubuntu-latest
@@ -686,9 +627,9 @@ jobs:
         run: docker build -f services/shimo-browser-worker/Dockerfile -t cats-company-shimo-worker-ci services/shimo-browser-worker
 
   webapp:
-    name: Web and SkillHub tests
+    name: Webapp unit tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -721,54 +662,9 @@ jobs:
       - name: Test local showcase mock, gateway annotation demo and agent-tool verifier
         run: node --test scripts/local-onboarding-mock-server.test.mjs scripts/local-gateway-annotations-demo.test.mjs scripts/verify-agent-tools.test.mjs
 
-      - name: SkillHub phase 1 mandatory regression
-        run: npm run test:skillhub-phase1
-
       - name: Test webapp
         working-directory: webapp
         run: npm test
-
-      - name: Build webapp
-        working-directory: webapp
-        run: npm run build
-
-      # Compare both builds using the same Chromium, runner and fixtures.
-      - name: Checkout the previous webapp for interaction tests
-        id: ux-base
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.created && !github.event.forced && !github.event.deleted)
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
-          path: ux-base
-          sparse-checkout: webapp
-          persist-credentials: false
-
-      - name: Build comparison webapp
-        if: steps.ux-base.outcome == 'success'
-        working-directory: ux-base/webapp
-        run: |
-          npm ci --prefer-offline --no-audit --no-fund
-          npm run build
-
-      - name: Measure interactions and check visual stability
-        id: ux
-        working-directory: webapp
-        run: |
-          if ! command -v google-chrome >/dev/null; then
-            npx --no-install playwright-core install --with-deps chromium
-          fi
-          args=()
-          if [[ -f ../ux-base/webapp/build/index.html ]]; then args+=(--baseline ../ux-base/webapp/build); fi
-          npm run test:ux -- "${args[@]}"
-
-      - name: Keep UX samples and screenshots
-        if: always() && (steps.ux.outcome == 'success' || steps.ux.outcome == 'failure')
-        uses: actions/upload-artifact@v4
-        with:
-          name: webapp-ux
-          path: webapp/ux-results/
-          retention-days: 7
-
   dependency_review:
     name: Dependency review
     if: ${{ github.event_name == 'pull_request' }}
@@ -938,6 +834,7 @@ jobs:
       - group_device_sharing
       - backend
       - backend_db
+      - backend_db_mysql
       - backend_publication
       - publication_repair_source_paired
       - publication_repair_material_paired
@@ -945,6 +842,8 @@ jobs:
       - bot_example
       - shimo_worker
       - webapp
+      - webapp_skillhub
+      - webapp_ux
       - dependency_review
       - validation
       - docker_images
@@ -955,25 +854,218 @@ jobs:
         env:
           GROUP_SHARING: ${{ needs.group_device_sharing.result }}
           BACKEND: ${{ needs.backend.result }}
+          BACKEND_DB: ${{ needs.backend_db.result }}
+          BACKEND_DB_MYSQL: ${{ needs.backend_db_mysql.result }}
+          BACKEND_PUBLICATION: ${{ needs.backend_publication.result }}
           REPAIR_SOURCE_PAIRED: ${{ needs.publication_repair_source_paired.result }}
           REPAIR_MATERIAL_PAIRED: ${{ needs.publication_repair_material_paired.result }}
           NODE_SDK: ${{ needs.node_sdk.result }}
           BOT_EXAMPLE: ${{ needs.bot_example.result }}
           SHIMO_WORKER: ${{ needs.shimo_worker.result }}
           WEBAPP: ${{ needs.webapp.result }}
+          WEBAPP_SKILLHUB: ${{ needs.webapp_skillhub.result }}
+          WEBAPP_UX: ${{ needs.webapp_ux.result }}
           DEPENDENCY_REVIEW: ${{ needs.dependency_review.result }}
           VALIDATION: ${{ needs.validation.result }}
           DOCKER_IMAGES: ${{ needs.docker_images.result }}
         run: |
-          printf 'backend=%s\nnode-sdk=%s\nbot-example=%s\nshimo-worker=%s\nwebapp=%s\ndependency-review=%s\nvalidation=%s\ndocker-images=%s\n' \
-            "$BACKEND" "$NODE_SDK" "$BOT_EXAMPLE" "$SHIMO_WORKER" "$WEBAPP" "$DEPENDENCY_REVIEW" "$VALIDATION" "$DOCKER_IMAGES"
+          printf 'backend=%s\nbackend-db=%s\nbackend-db-mysql=%s\nbackend-publication=%s\nnode-sdk=%s\nbot-example=%s\nshimo-worker=%s\nwebapp=%s\nwebapp-skillhub=%s\nwebapp-ux=%s\ndependency-review=%s\nvalidation=%s\ndocker-images=%s\n' \
+            "$BACKEND" "$BACKEND_DB" "$BACKEND_DB_MYSQL" "$BACKEND_PUBLICATION" "$NODE_SDK" "$BOT_EXAMPLE" "$SHIMO_WORKER" "$WEBAPP" "$WEBAPP_SKILLHUB" "$WEBAPP_UX" "$DEPENDENCY_REVIEW" "$VALIDATION" "$DOCKER_IMAGES"
           echo "publication-repair-source-paired=$REPAIR_SOURCE_PAIRED"
           echo "publication-repair-material-paired=$REPAIR_MATERIAL_PAIRED"
           echo "group-device-sharing=$GROUP_SHARING"
-          if [[ "$GROUP_SHARING" != success || "$BACKEND" != success || "$REPAIR_SOURCE_PAIRED" != success || "$REPAIR_MATERIAL_PAIRED" != success || "$NODE_SDK" != success || "$BOT_EXAMPLE" != success || "$SHIMO_WORKER" != success || "$WEBAPP" != success || \
+          if [[ "$GROUP_SHARING" != success || "$BACKEND" != success || "$BACKEND_DB" != success || "$BACKEND_DB_MYSQL" != success || "$BACKEND_PUBLICATION" != success || "$REPAIR_SOURCE_PAIRED" != success || "$REPAIR_MATERIAL_PAIRED" != success || "$NODE_SDK" != success || "$BOT_EXAMPLE" != success || "$SHIMO_WORKER" != success || "$WEBAPP" != success || "$WEBAPP_SKILLHUB" != success || "$WEBAPP_UX" != success || \
                 "$VALIDATION" != success || "$DOCKER_IMAGES" != success || \
                 ("$DEPENDENCY_REVIEW" != success && "$DEPENDENCY_REVIEW" != skipped) ]]; then
             echo 'One or more CI suites did not succeed.' >&2
             exit 1
           fi
           echo 'All parallel CI suites passed.'
+
+  backend_db_mysql:
+    name: Backend DB contracts (mysql)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: cats_test
+          MYSQL_USER: catsco
+          MYSQL_PASSWORD: catsco_test
+          MYSQL_ROOT_PASSWORD: catsco_root_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ucatsco -pcatsco_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Cache Go build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-backend-db-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-backend-db-
+
+      - name: Verify restricted MySQL schema failure
+        env:
+          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
+          CATS_SESSION_FORK_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+          CATS_SESSION_FORK_MYSQL_EXPECT_PERMISSION_DENIED: "1"
+        run: |
+          test "$(docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -Nse 'SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators')" = $'1\t0'
+          go test ./server/db/mysql -run '^TestSessionForkMySQLRestrictedSchema$' -count=1 -v
+
+      - name: Configure dedicated CI MySQL trigger prerequisite
+        env:
+          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
+        run: |
+          # Only this disposable service is configured as administrator. All Go
+          # integration tests still connect as the database-scoped catsco user.
+          docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -e 'SET GLOBAL log_bin_trust_function_creators = 1'
+          test "$(docker exec -e MYSQL_PWD=catsco_root_test "$MYSQL_CONTAINER_ID" mysql -uroot -Nse 'SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators')" = $'1\t1'
+
+      - name: Test MySQL session fork contract
+        env:
+          CATS_SESSION_FORK_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: |
+          test -n "$CATS_SESSION_FORK_MYSQL_TEST_DSN"
+          go test ./server/db/mysql -run '^TestSessionForkMySQL' -count=1 -v
+
+      - name: Test MySQL message search and conversation task durability
+        env:
+          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: |
+          test -n "$CATS_MYSQL_TEST_DSN"
+          go test ./server/db/mysql -run '^Test(MySQLMessageSearch(VisibleText|NativeIndex|IndexMigration|GramMigration|GramContainment|WithoutExtensionPrivileges)|MySQLConversationTask)' -count=1 -v
+
+      - name: Test MySQL Artifact Runtime and application metadata
+        env:
+          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: go test ./server/db/mysql -run 'TestMySQL(ArtifactRuntimeEventSequenceFollowsCommitOrder|AdminUserSearch|ArtifactAppMetadataPersistence)' -count=1 -v
+
+      - name: Test MySQL service agent store
+        env:
+          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: go test ./server/db/mysql -run '^TestMySQLService' -count=1 -v
+
+      - name: Test MySQL multi-device selection contract
+        env:
+          CATS_MYSQL_TEST_DSN: catsco:catsco_test@tcp(127.0.0.1:3306)/cats_test?parseTime=true&charset=utf8mb4
+        run: go test ./server/db/mysql -run '^TestDeviceSelection' -count=1 -v
+
+  webapp_skillhub:
+    name: Webapp SkillHub phase 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+
+      - name: Restore webapp dependencies
+        id: webapp-node-modules
+        uses: actions/cache@v4
+        with:
+          path: webapp/node_modules
+          key: ${{ runner.os }}-node24-webapp-${{ hashFiles('webapp/package-lock.json') }}
+
+      - name: Install webapp dependencies
+        if: steps.webapp-node-modules.outputs.cache-hit != 'true'
+        working-directory: webapp
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: SkillHub phase 1 mandatory regression
+        run: npm run test:skillhub-phase1
+
+  webapp_ux:
+    name: Webapp UX and visual stability
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+
+      - name: Restore webapp dependencies
+        id: webapp-node-modules
+        uses: actions/cache@v4
+        with:
+          path: webapp/node_modules
+          key: ${{ runner.os }}-node24-webapp-${{ hashFiles('webapp/package-lock.json') }}
+
+      - name: Install webapp dependencies
+        if: steps.webapp-node-modules.outputs.cache-hit != 'true'
+        working-directory: webapp
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Build webapp
+        working-directory: webapp
+        run: npm run build
+
+      # Compare both builds using the same Chromium, runner and fixtures.
+      - name: Checkout the previous webapp for interaction tests
+        id: ux-base
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.created && !github.event.forced && !github.event.deleted)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          path: ux-base
+          sparse-checkout: webapp
+          persist-credentials: false
+
+      - name: Build comparison webapp
+        if: steps.ux-base.outcome == 'success'
+        working-directory: ux-base/webapp
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run build
+
+      - name: Measure interactions and check visual stability
+        id: ux
+        working-directory: webapp
+        run: |
+          if ! command -v google-chrome >/dev/null; then
+            npx --no-install playwright-core install --with-deps chromium
+          fi
+          args=()
+          if [[ -f ../ux-base/webapp/build/index.html ]]; then args+=(--baseline ../ux-base/webapp/build); fi
+          npm run test:ux -- "${args[@]}"
+
+      - name: Keep UX samples and screenshots
+        if: always() && (steps.ux.outcome == 'success' || steps.ux.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: webapp-ux
+          path: webapp/ux-results/
+          retention-days: 7
