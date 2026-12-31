@@ -6,6 +6,13 @@ server path such as `/srv/catscompany-prod`.
 It is designed to deploy the exact same GHCR image tag that has already passed
 the test deployment workflow.
 
+On rollout, the deploy compares each new revision image's `RootFS.Layers` and
+image config with the image behind the current effective tag. Unchanged
+services keep their previous tag so Compose does not recreate their containers;
+changed, missing, or uncomparable images use the tested revision tag.
+`IMAGE_TAG` still records the deployed revision, and `remote-rollback.sh`
+resets every per-service tag to `PREVIOUS_REVISION`.
+
 This production scaffold runs the GHCR image behind host nginx. Keep the stack
 root as `/srv/catscompany-prod` so the existing GitHub Actions deployment
 workflow can continue to upload compose, env, and release files to the expected

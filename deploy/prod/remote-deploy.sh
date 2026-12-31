@@ -72,6 +72,51 @@ wait_for_worker_health() {
   return 1
 }
 
+env_tag_value() {
+  local key="$1"
+  local file="$2"
+  local value
+  value="$(sed -n "s/^${key}=//p" "$file" | tail -n 1 | tr -d '\r')"
+  value="${value%\"}"
+  value="${value#\"}"
+  value="${value%\'}"
+  value="${value#\'}"
+  printf '%s\n' "$value" | tr -d '[:space:]'
+}
+
+image_fingerprint() {
+  local image="$1"
+  local inspected
+  command -v docker >/dev/null 2>&1 || return 1
+  inspected="$(docker image inspect --format '{{json .RootFS.Layers}} {{json .Config}}' "$image" 2>/dev/null)" || return 1
+  [ -n "$inspected" ] || return 1
+  printf '%s' "$inspected" | sha256sum | awk '{print $1}'
+}
+
+service_image_tag() {
+  local service="$1"
+  local image_repo="$2"
+  local revision="$3"
+  local current_tag="$4"
+  local new_fingerprint current_fingerprint
+
+  if [ -z "$current_tag" ] || [ "$current_tag" = "$revision" ]; then
+    printf '%s\n' "$revision"
+    return 0
+  fi
+
+  new_fingerprint="$(image_fingerprint "${image_repo}:${revision}")" || new_fingerprint=""
+  current_fingerprint="$(image_fingerprint "${image_repo}:${current_tag}")" || current_fingerprint=""
+  if [ -n "$new_fingerprint" ] && [ "$new_fingerprint" = "$current_fingerprint" ]; then
+    echo "${service}: image layers/config unchanged (${current_tag}); reusing existing tag" >&2
+    printf '%s\n' "$current_tag"
+    return 0
+  fi
+
+  echo "${service}: image changed or unavailable for comparison; using ${revision}" >&2
+  printf '%s\n' "$revision"
+}
+
 if [ -z "$revision" ]; then
   echo "usage: $0 <stack-root> <revision>" >&2
   exit 1
@@ -129,6 +174,7 @@ fi
 # The prod environment requests activation; only a checked candidate can
 # persist it. Do not inherit a local Compose override or a stale prod.env bit.
 unset CATSCO_TASK_INPUTS CATSCO_TASK_ZOS_ENDPOINT CATSCO_TASK_ZOS_REGION CATSCO_TASK_ZOS_BUCKET
+unset SERVER_IMAGE_TAG SHIMO_WORKER_IMAGE_TAG WEB_IMAGE_TAG WEBSITE_IMAGE_TAG
 export TASK_INPUTS_REQUESTED="${TASK_INPUTS_REQUESTED:-0}"
 if [ "${TASK_PRIVATE_ZOS:-0}" = 1 ]; then
   # Pin the reviewed destination; credentials stay in the existing server env.
@@ -140,6 +186,7 @@ if [ "$TASK_INPUTS_REQUESTED" = 1 ] || { [ "${TASK_PRIVATE_ZOS:-0}" = 1 ] && [ "
   if (
     cd "$compose_dir" || exit 1
     export IMAGE_TAG="$revision"
+    export SERVER_IMAGE_TAG="$revision"
     if [ "${SKIP_IMAGE_PULL:-0}" != 1 ]; then
       compose -f "$compose_file" --env-file "$env_file" pull server || exit 1
     fi
@@ -164,6 +211,7 @@ case "$(printf '%s' "${OC_DB_DRIVER:-$db_driver}" | tr '[:upper:]' '[:lower:]')"
     (
       cd "$compose_dir" || exit 1
       export IMAGE_TAG="$revision"
+      export SERVER_IMAGE_TAG="$revision"
       export DREAMINA_IMAGE_TAG="$revision"
       if [ "${SKIP_IMAGE_PULL:-0}" != "1" ]; then
         compose -f "$compose_file" --env-file "$env_file" pull server || exit 1
@@ -195,6 +243,10 @@ updates = {
     "GHCR_OWNER": "${GHCR_OWNER:-}",
     "IMAGE_TAG": "$revision",
     "DREAMINA_IMAGE_TAG": "$revision",
+    "SERVER_IMAGE_TAG": "$revision",
+    "SHIMO_WORKER_IMAGE_TAG": "$revision",
+    "WEB_IMAGE_TAG": "$revision",
+    "WEBSITE_IMAGE_TAG": "$revision",
     "CATSCO_IMAGE_TIMEOUT_SECONDS": "${CATSCO_IMAGE_TIMEOUT_SECONDS:-540}",
     "CATSCO_ARTIFACT_INDEX_URL": os.environ.get("CATSCO_ARTIFACT_INDEX_URL", ""),
     "CATSCO_ARTIFACT_MANAGEMENT_URL": os.environ.get("CATSCO_ARTIFACT_MANAGEMENT_URL", ""),
@@ -260,6 +312,67 @@ if [ "${SKIP_IMAGE_PULL:-0}" != "1" ]; then
     compose -f "$compose_file" --env-file "$candidate_env" pull server dreamina-worker web website
   )
 fi
+
+registry="$(env_tag_value GHCR_REGISTRY "$candidate_env")"
+owner="$(env_tag_value GHCR_OWNER "$candidate_env")"
+current_image_tag="$(env_tag_value IMAGE_TAG "$env_file")"
+current_server_tag="$(env_tag_value SERVER_IMAGE_TAG "$env_file")"
+current_dreamina_tag="$(env_tag_value DREAMINA_IMAGE_TAG "$env_file")"
+current_shimo_worker_tag="$(env_tag_value SHIMO_WORKER_IMAGE_TAG "$env_file")"
+current_web_tag="$(env_tag_value WEB_IMAGE_TAG "$env_file")"
+current_website_tag="$(env_tag_value WEBSITE_IMAGE_TAG "$env_file")"
+current_server_tag="${current_server_tag:-$current_image_tag}"
+current_dreamina_tag="${current_dreamina_tag:-$current_image_tag}"
+current_shimo_worker_tag="${current_shimo_worker_tag:-$current_image_tag}"
+current_web_tag="${current_web_tag:-$current_image_tag}"
+current_website_tag="${current_website_tag:-$current_image_tag}"
+
+effective_server_tag="$revision"
+effective_dreamina_tag="$revision"
+effective_shimo_worker_tag="$revision"
+effective_web_tag="$revision"
+effective_website_tag="$revision"
+if [ -n "$registry" ] && [ -n "$owner" ]; then
+  effective_server_tag="$(service_image_tag "server/creation-review" "${registry}/${owner}/cats-company-server" "$revision" "$current_server_tag")"
+  effective_dreamina_tag="$(service_image_tag dreamina-worker "${registry}/${owner}/cats-company-dreamina-worker" "$revision" "$current_dreamina_tag")"
+  effective_shimo_worker_tag="$(service_image_tag shimo-worker "${registry}/${owner}/cats-company-shimo-worker" "$revision" "$current_shimo_worker_tag")"
+  effective_web_tag="$(service_image_tag web "${registry}/${owner}/cats-company-web" "$revision" "$current_web_tag")"
+  effective_website_tag="$(service_image_tag website "${registry}/${owner}/cats-company-website" "$revision" "$current_website_tag")"
+else
+  echo "GHCR_REGISTRY or GHCR_OWNER missing; using revision tags for all services" >&2
+fi
+
+echo "effective image tags: server=${effective_server_tag} dreamina-worker=${effective_dreamina_tag} shimo-worker=${effective_shimo_worker_tag} web=${effective_web_tag} website=${effective_website_tag}" >&2
+
+python3 - <<PY
+from pathlib import Path
+
+p = Path(r"$candidate_env")
+text = p.read_text(encoding="utf-8", errors="replace").replace("\ufeff", "")
+updates = {
+    "SERVER_IMAGE_TAG": "$effective_server_tag",
+    "DREAMINA_IMAGE_TAG": "$effective_dreamina_tag",
+    "SHIMO_WORKER_IMAGE_TAG": "$effective_shimo_worker_tag",
+    "WEB_IMAGE_TAG": "$effective_web_tag",
+    "WEBSITE_IMAGE_TAG": "$effective_website_tag",
+}
+lines = []
+seen = set()
+for raw_line in text.splitlines():
+    if "=" in raw_line and not raw_line.lstrip().startswith("#"):
+        key, _, _ = raw_line.partition("=")
+        if key in updates:
+            lines.append(f"{key}={updates[key]}")
+            seen.add(key)
+            continue
+    lines.append(raw_line)
+
+for key, value in updates.items():
+    if key not in seen:
+        lines.append(f"{key}={value}")
+
+p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
 
 if [ -f "$root/CURRENT_REVISION" ]; then
   cp "$root/CURRENT_REVISION" "$root/PREVIOUS_REVISION"

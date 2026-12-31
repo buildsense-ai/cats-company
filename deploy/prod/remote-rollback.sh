@@ -68,7 +68,11 @@ text = p.read_text(encoding="utf-8", errors="replace").replace("\ufeff", "")
 updates = {
     "CATSCO_TASK_INPUTS": "0",
     "IMAGE_TAG": "$previous_revision",
+    "SERVER_IMAGE_TAG": "$previous_revision",
     "DREAMINA_IMAGE_TAG": "$worker_revision",
+    "SHIMO_WORKER_IMAGE_TAG": "$previous_revision",
+    "WEB_IMAGE_TAG": "$previous_revision",
+    "WEBSITE_IMAGE_TAG": "$previous_revision",
 }
 lines = []
 seen = set()
