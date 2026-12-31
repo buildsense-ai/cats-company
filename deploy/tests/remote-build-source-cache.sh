@@ -62,7 +62,7 @@ chmod +x "$fake_bin/docker"
 run_build() {
   local target_revision="${1:?revision is required}"
   local web_mode="${2:-pull}"
-  local alpine_repository="${3:-https://mirrors.aliyun.com/alpine}"
+  local alpine_repository="${3:-https://mirrors.cloud.tencent.com/alpine}"
   PATH="$fake_bin:$PATH" \
   FAKE_DOCKER_LOG="$docker_log" \
   FAKE_DOCKER_IMAGES="$docker_images" \
@@ -80,6 +80,10 @@ fallback_output="$(run_build "$fallback_revision" pull 2>&1)"
 
 [ "$(grep -c '^build ' "$docker_log")" -eq 10 ]
 [ "$(grep -c '^pull ' "$docker_log")" -eq 1 ]
+while IFS= read -r build_line; do
+  grep -Fq -- '--network host' <<<"$build_line"
+  grep -Fq -- '--build-arg BUILDKIT_INLINE_CACHE=1' <<<"$build_line"
+done < <(grep '^build ' "$docker_log")
 [ -f "$cache_root/source/$revision/reuse-marker" ]
 grep -q 'Building web image locally' <<<"$first_output"
 # Assert every web build, including pull fallback, rather than accidentally
@@ -88,7 +92,7 @@ for image in cats-company-server cats-company-web; do
   build_lines="$(grep "^build ghcr.io/buildsense-ai/${image}:" "$docker_log")"
   [ "$(wc -l <<<"$build_lines")" -eq 2 ]
   while IFS= read -r build_line; do
-    grep -Fq -- '--build-arg APK_REPOSITORY=https://mirrors.aliyun.com/alpine' <<<"$build_line"
+    grep -Fq -- '--build-arg APK_REPOSITORY=https://mirrors.cloud.tencent.com/alpine' <<<"$build_line"
   done <<<"$build_lines"
 done
 grep '^build .*cats-company-web:' "$docker_log" | grep -q -- '--build-arg NPM_REGISTRY=https://registry.npmmirror.com'
