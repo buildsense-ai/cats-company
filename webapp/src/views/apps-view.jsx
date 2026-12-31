@@ -78,6 +78,55 @@ function normalizeApps(result) {
 }
 
 const NEW_APPLICATION_HOSTS = new Set(['artifact.catsco.cc', 'artifact.catsco.cn']);
+const APP_ID_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/;
+
+function validAppId(value) {
+  const id = String(value || '').trim();
+  return APP_ID_PATTERN.test(id) ? id : '';
+}
+
+function readHistoryAppId(userUID) {
+  if (!userUID) return '';
+  const entry = window.history?.state?.ccView;
+  if (!entry || entry.view !== 'apps' || String(entry.uid ?? '') !== userUID) return '';
+  return validAppId(entry.app);
+}
+
+function ownsAppsHistory(userUID) {
+  if (!userUID || !window.history) return false;
+  const entry = window.history.state?.ccView;
+  if (entry && typeof entry === 'object') {
+    return entry.view === 'apps' && String(entry.uid ?? '') === userUID;
+  }
+  return new URLSearchParams(window.location.search).get('view') === 'apps';
+}
+
+// Persist only the application ID (never short-lived launch URLs or codes) on
+// the browser's current tab history entry when this page owns the workspace
+// route, so F5 reloads and Back/Forward keep the active Artifact while sidebar
+// tab switches naturally clear it.
+function writeHistoryAppId(user, appId) {
+  const userUID = String(user?.uid || '');
+  if (!ownsAppsHistory(userUID)) return;
+  const current = window.history.state;
+  const state = current && typeof current === 'object' ? current : {};
+  const existingView = state.ccView && typeof state.ccView === 'object'
+    && String(state.ccView.uid ?? '') === userUID
+    ? state.ccView
+    : { uid: user?.uid, view: 'apps' };
+  try {
+    if (appId) {
+      const next = { ...state, ccView: { ...existingView, uid: user?.uid, view: 'apps', app: appId } };
+      if (existingView.app === appId) window.history.replaceState(next, '');
+      else window.history.pushState(next, '');
+    } else if (state.ccView?.app) {
+      const { app: _removed, ...restView } = existingView;
+      window.history.replaceState({ ...state, ccView: { ...restView, uid: user?.uid, view: 'apps' } }, '');
+    }
+  } catch {
+    // Embedded browsers may disable history state updates; local state still works.
+  }
+}
 
 // The sidebar Applications page is the new shared gateway catalog. Older
 // platform Artifact URLs may still be returned by a mixed Agent roster, but
@@ -300,10 +349,10 @@ function AppsViewSession({ user = null, initialManageableOnly = false, viewState
   const [error, setError] = useState('');
   const [selectedApp, setSelectedApp] = useState(null);
   const [permissionApp, setPermissionApp] = useState(null);
-  const [reviewAppId, setReviewAppId] = useState(() => {
-    const id = new URLSearchParams(window.location.search).get('app_review') || '';
-    return /^[a-z][a-z0-9_-]{0,47}$/.test(id) ? id : '';
-  });
+  const [reviewAppId, setReviewAppId] = useState(() => (
+    validAppId(new URLSearchParams(window.location.search).get('app_review'))
+  ));
+  const [historyAppId, setHistoryAppId] = useState(() => readHistoryAppId(userUID));
   const [openingID, setOpeningID] = useState('');
   const [launchFailure, setLaunchFailure] = useState(null);
   const [manageableOnly, setManageableOnly] = useState(() => Boolean(cachedView?.manageableOnly ?? initialManageableOnly));
@@ -354,10 +403,12 @@ function AppsViewSession({ user = null, initialManageableOnly = false, viewState
     }
   }, [viewStateRef, userUID]);
 
+  const activeAppId = selectedApp?.id || reviewAppId || historyAppId;
+
   useLayoutEffect(() => {
     // .cc-apps-page is the scrolling element (height: 100%; overflow: auto).
-    if (!selectedApp && listRef.current) listRef.current.scrollTop = listScrollTopRef.current;
-  }, [selectedApp]);
+    if (!activeAppId && listRef.current) listRef.current.scrollTop = listScrollTopRef.current;
+  }, [activeAppId]);
 
   useEffect(() => {
     if (!loading) {
@@ -556,8 +607,10 @@ function AppsViewSession({ user = null, initialManageableOnly = false, viewState
     revokeActiveOpenRef();
     activeOpenRefRef.current = openRef;
     rememberListScroll();
+    writeHistoryAppId(user, id);
+    setHistoryAppId(id);
     setSelectedApp({ ...app, viewerURL });
-  }, [rememberListScroll, requestDetach, revokeActiveOpenRef, userUID]);
+  }, [rememberListScroll, requestDetach, revokeActiveOpenRef, user, userUID]);
 
   const returnToList = useCallback(() => {
     launchRequestRef.current += 1;
@@ -565,13 +618,40 @@ function AppsViewSession({ user = null, initialManageableOnly = false, viewState
     setOpeningID('');
     setLaunchFailure(null);
     setSelectedApp(null);
+    setHistoryAppId('');
     if (reviewAppId) {
       const url = new URL(window.location.href);
       url.searchParams.delete('app_review');
-      window.history.replaceState(window.history.state, '', url);
+      const current = window.history.state;
+      const state = current && typeof current === 'object' ? current : {};
+      const { app: _removed, ...restView } = state.ccView && typeof state.ccView === 'object' ? state.ccView : {};
+      const nextState = userUID ? { ...state, ccView: { ...restView, uid: user?.uid, view: 'apps' } } : window.history.state;
+      window.history.replaceState(nextState, '', url);
       setReviewAppId('');
+      return;
     }
-  }, [reviewAppId, revokeActiveOpenRef]);
+    writeHistoryAppId(user, '');
+  }, [reviewAppId, revokeActiveOpenRef, user, userUID]);
+
+  useEffect(() => {
+    const syncFromHistory = () => {
+      const nextReviewId = validAppId(new URLSearchParams(window.location.search).get('app_review'));
+      const nextHistoryId = readHistoryAppId(userUID);
+      setReviewAppId(nextReviewId);
+      setHistoryAppId(nextHistoryId);
+      if (!nextReviewId && !nextHistoryId) {
+        launchRequestRef.current += 1;
+        revokeActiveOpenRef();
+        setOpeningID('');
+        setLaunchFailure(null);
+        setSelectedApp(null);
+      } else if (nextHistoryId) {
+        setSelectedApp(current => (current && String(current.id) === nextHistoryId ? current : null));
+      }
+    };
+    window.addEventListener('popstate', syncFromHistory);
+    return () => window.removeEventListener('popstate', syncFromHistory);
+  }, [revokeActiveOpenRef, userUID]);
 
   useEffect(() => {
     if (!quickLaunch || quickLaunch.uid !== userUID) return;
@@ -618,10 +698,11 @@ function AppsViewSession({ user = null, initialManageableOnly = false, viewState
     </div>
   );
 
-  if (selectedApp || reviewAppId) {
-    const app = selectedApp || { id: reviewAppId };
+  if (activeAppId) {
+    const catalogApp = apps.find(item => String(item.id) === String(activeAppId));
+    const app = selectedApp ? { ...catalogApp, ...selectedApp } : (catalogApp || { id: activeAppId });
     return <ArtifactReviewViewer key={app.id} app={app} reviewDrafts={reviewDrafts} dedicated={Boolean(reviewAppId)} onBack={returnToList}
-      onOpenWindow={selectedApp && !openingID ? () => openApp(selectedApp, 'window') : undefined}
+      onOpenWindow={!openingID ? () => openApp(app, 'window') : undefined}
       footer={<>{launchNotice}{detachDialog}</>} />;
   }
 

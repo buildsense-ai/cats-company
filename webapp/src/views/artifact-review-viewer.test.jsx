@@ -236,3 +236,81 @@ test('retries the same batch with its common instruction and message ID', async 
   expect(session.drafts).toEqual([]);
   expect(session.input).toBe('');
 });
+
+test('refreshes only the active Artifact iframe, retiring active annotation bindings while keeping staged drafts', async () => {
+  const origin = new URL(app.viewerURL).origin;
+  const open = { open_ref: 'open-1', app_id: app.id, app_origin: origin, agent_uid: 42, topic_id: 'review' };
+  api.requestArtifactLaunch.mockResolvedValueOnce({ open_binding: open });
+  const stagedDraft = {
+    number: 1,
+    id: 'draft-1',
+    body: '已保存批注',
+    selection: { id: 'draft-1', agentUid: 42, topicId: 'review', origin },
+  };
+  const session = { drafts: [stagedDraft], input: '保留修改说明', pending: 0 };
+  await act(async () => root.render(<ArtifactReviewViewer app={app} reviewDrafts={new Map([[app.id, session]])} />));
+
+  const body = container.querySelector('.cc-app-review-body');
+  const firstFrame = body.querySelector('iframe');
+  const source = firstFrame.contentWindow;
+  const posted = vi.spyOn(source, 'postMessage').mockImplementation(() => {});
+
+  await click(container.querySelector('[aria-label="批注应用"]'));
+  const [{ session_id, request_id, contract_version }] = posted.mock.calls[0];
+  await act(async () => window.dispatchEvent(new MessageEvent('message', {
+    origin,
+    source,
+    data: {
+      type: 'catsco.gateway.annotation.ready.v1',
+      session_id,
+      contract_version,
+      request_id,
+      capabilities: ['region', 'element'],
+      page: { path: '/lesson/' },
+    },
+  })));
+  expect(body.hasAttribute('data-selecting')).toBe(true);
+
+  const nextLaunch = defer();
+  api.requestArtifactLaunch.mockReturnValueOnce(nextLaunch.promise);
+  const refreshBtn = container.querySelector('[aria-label="刷新应用"]');
+  await click(refreshBtn);
+
+  expect(refreshBtn.disabled).toBe(true);
+  expect(refreshBtn.getAttribute('aria-busy')).toBe('true');
+  expect(refreshBtn.querySelector('.is-spinning')).toBeTruthy();
+  expect(body.hasAttribute('data-selecting')).toBe(false);
+  expect(api.revokeArtifactOpenBinding).toHaveBeenCalledWith('open-1');
+  expect(api.requestArtifactLaunch).toHaveBeenLastCalledWith({ app: 'lesson' });
+
+  await act(async () => nextLaunch.resolve({ launch_url: 'https://artifact.catsco.cc/_launch/lesson?code=fresh' }));
+
+  const reloadedFrame = body.querySelector('iframe');
+  expect(reloadedFrame).not.toBe(firstFrame);
+  expect(reloadedFrame.src).toBe('https://artifact.catsco.cc/_launch/lesson?code=fresh');
+  expect(refreshBtn.disabled).toBe(false);
+  expect(session.drafts).toEqual([stagedDraft]);
+  expect(body.querySelector('.cc-app-review-dock textarea').value).toBe('保留修改说明');
+  posted.mockRestore();
+});
+
+test('keeps the current Artifact frame mounted when a refresh fails and recovers on retry', async () => {
+  await act(async () => root.render(<ArtifactReviewViewer app={app} />));
+  const initialFrame = container.querySelector('iframe');
+
+  api.requestArtifactLaunch.mockRejectedValueOnce(new Error('gateway_offline'));
+  await click(container.querySelector('[aria-label="刷新应用"]'));
+
+  expect(container.querySelector('iframe')).toBe(initialFrame);
+  expect(initialFrame.src).toBe('https://artifact.catsco.cc/lesson/');
+  expect(container.textContent).toContain('暂时无法刷新应用，请重试。');
+
+  api.requestArtifactLaunch.mockResolvedValueOnce({
+    launch_url: 'https://artifact.catsco.cc/_launch/lesson?code=retry-ok',
+  });
+  await click(container.querySelector('[aria-label="刷新应用"]'));
+
+  expect(container.textContent).not.toContain('暂时无法刷新应用，请重试。');
+  expect(container.querySelector('iframe')).not.toBe(initialFrame);
+  expect(container.querySelector('iframe').src).toBe('https://artifact.catsco.cc/_launch/lesson?code=retry-ok');
+});

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, ExternalLink, Pencil, X } from 'lucide-react';
+import { RefreshCw } from '../widgets/desktop-icons';
 import { api, getAuthRevision, resolveMediaURL } from '../api';
 import {
   artifactOpenBindingUsable, createGatewayAnnotationHost, GATEWAY_ANNOTATIONS_CONTRACT,
@@ -102,6 +103,8 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
   const [session] = useState(() => reviewDrafts?.get(id) || { drafts: [], input: '', comment: '', pending: 0 });
   const [title, setTitle] = useState(app.title || id);
   const [url, setURL] = useState(app.viewerURL || '');
+  const [frameVersion, setFrameVersion] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [access, setAccess] = useState('');
@@ -139,7 +142,12 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
   const conversationRead = useRef(null);
   const [progress, setProgress] = useState('');
   const accessRef = useRef('');
+  const launchSeq = useRef(0);
   const authority = useRef(getAuthRevision()).current;
+
+  useEffect(() => {
+    if (app.title) setTitle(current => (current === id ? app.title : current));
+  }, [app.title, id]);
 
   const setDrafts = useCallback(update => {
     session.drafts = update(session.drafts);
@@ -279,20 +287,59 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
     };
   }, [authority, loadAccess, retire, clearTimers, session]);
   useEffect(() => {
-    if (app.viewerURL) return;
+    if (app.viewerURL) return undefined;
     let cancelled = false;
+    const seq = ++launchSeq.current;
     async function openPreview() {
       try {
         const result = await api.requestArtifactLaunch({ app: id });
-        if (!result.launch_url) throw new Error('missing launch URL');
-        if (!cancelled) setURL(result.launch_url);
+        if (!result?.launch_url) throw new Error('missing launch URL');
+        if (cancelled || seq !== launchSeq.current) {
+          if (result?.open_binding?.open_ref) void api.revokeArtifactOpenBinding(result.open_binding.open_ref).catch(() => {});
+          return;
+        }
+        setURL(result.launch_url);
       } catch {
-        if (!cancelled) setPreviewFailed(true);
+        if (!cancelled && seq === launchSeq.current) setPreviewFailed(true);
       }
     }
     void openPreview();
     return () => { cancelled = true; };
   }, [app.viewerURL, id, previewAttempt]);
+
+  async function refreshApp() {
+    if (refreshing || sendLock.current || sending || (!url && !previewFailed)) return;
+    if (!url) {
+      setPreviewFailed(false);
+      setPreviewAttempt(attempt => attempt + 1);
+      return;
+    }
+    const seq = ++launchSeq.current;
+    if (captureRef.current?.draftId) delete session.edits?.[captureRef.current.draftId];
+    if (mode || captureRef.current) stop();
+    connectingRef.current = false;
+    setConnecting(false);
+    retire();
+    setNotice(null);
+    setRefreshing(true);
+    try {
+      const result = await api.requestArtifactLaunch({ app: id });
+      if (!result?.launch_url) throw new Error('missing launch URL');
+      if (!active.current || getAuthRevision() !== authority || seq !== launchSeq.current) {
+        if (result?.open_binding?.open_ref) void api.revokeArtifactOpenBinding(result.open_binding.open_ref).catch(() => {});
+        return;
+      }
+      setPreviewFailed(false);
+      setURL(result.launch_url);
+      setFrameVersion(version => version + 1);
+    } catch {
+      if (active.current && getAuthRevision() === authority && seq === launchSeq.current) {
+        setNotice({ text: '暂时无法刷新应用，请重试。' });
+      }
+    } finally {
+      if (active.current && seq === launchSeq.current) setRefreshing(false);
+    }
+  }
 
   const approved = canReview(access);
   useEffect(() => {
@@ -617,6 +664,12 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
         {access === 'pending' && <><span role="status">待审批</span><button type="button" className="oc-btn oc-btn-default" onClick={() => loadAccess()}>检查审批结果</button></>}
         {deniedStates[access] && <span role="status">{deniedStates[access]}</span>}
         {access === 'error' && <button type="button" className="oc-btn oc-btn-default" onClick={() => loadAccess()}>重试读取批注权限</button>}
+        <button type="button" className="cc-apps-viewer-refresh" aria-label="刷新应用"
+          aria-busy={refreshing || undefined} disabled={refreshing || sending || (!url && !previewFailed)}
+          title={refreshing ? '正在刷新…' : '刷新应用'} onClick={() => void refreshApp()}>
+          <RefreshCw size={16} aria-hidden="true" className={refreshing ? 'is-spinning' : ''} />
+          <span>{refreshing ? '刷新中' : '刷新'}</span>
+        </button>
         {onOpenWindow && <button type="button" className="cc-apps-viewer-external" onClick={onOpenWindow} title="新页面打开"><ExternalLink size={16} aria-hidden="true" /><span>新页面打开</span></button>}
       </div>
     </div>
@@ -633,7 +686,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
     {!url && !previewFailed && <p className="cc-app-review-notice" role="status">正在打开应用…</p>}
     {dedicated && url && access === 'unavailable' && <p className="cc-app-review-notice" role="status">这个应用的批注申请暂时不可用。</p>}
     <div className="cc-app-review-body" data-selecting={mode && !capture || undefined}>
-      {url && <iframe ref={iframe} onLoad={setupFrame} className="cc-apps-viewer-frame" src={url} title={title}
+      {url && <iframe key={frameVersion} ref={iframe} onLoad={setupFrame} className="cc-apps-viewer-frame" src={url} title={title}
         sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads" referrerPolicy="no-referrer" />}
       {approved && url && <ArtifactReviewDock minimized={dockMinimized}
         onMinimize={() => { setDockMinimized(true); setConversationOpen(false); }}
