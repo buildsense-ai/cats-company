@@ -28,6 +28,13 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_messages_search_grams_gin
   ON messages USING gin (message_search_grams_v1(message_search_document_v1(msg_type, content, content_blocks)));
 `
 
+func messageSearchIndexState(ctx context.Context, conn *sql.Conn, indexName string) (exists, valid bool, err error) {
+	err = conn.QueryRowContext(ctx, `SELECT count(*) > 0, COALESCE(bool_and(indisvalid), false)
+		FROM pg_index WHERE indexrelid = to_regclass($1)
+	`, indexName).Scan(&exists, &valid)
+	return exists, valid, err
+}
+
 // indexName and indexDDL are internal constants, never request input.
 func ensureMessageSearchIndexDDL(ctx context.Context, conn *sql.Conn, indexName, indexDDL string) error {
 	const lock = `SELECT pg_advisory_lock(hashtextextended(current_schema() || '.message-search-index', 0))`
@@ -36,10 +43,8 @@ func ensureMessageSearchIndexDDL(ctx context.Context, conn *sql.Conn, indexName,
 		return err
 	}
 	defer conn.ExecContext(ctx, unlock)
-	var exists, valid bool
-	if err := conn.QueryRowContext(ctx, `SELECT count(*) > 0, COALESCE(bool_and(indisvalid), false)
-		FROM pg_index WHERE indexrelid = to_regclass($1)
-	`, indexName).Scan(&exists, &valid); err != nil {
+	exists, valid, err := messageSearchIndexState(ctx, conn, indexName)
+	if err != nil {
 		return err
 	}
 	if valid {
@@ -55,6 +60,6 @@ func ensureMessageSearchIndexDDL(ctx context.Context, conn *sql.Conn, indexName,
 	}
 	// Statistics let custom plans choose ordered history reads for common
 	// terms and the GIN index for selective ones after the initial build.
-	_, err := conn.ExecContext(ctx, `ANALYZE messages`)
+	_, err = conn.ExecContext(ctx, `ANALYZE messages`)
 	return err
 }

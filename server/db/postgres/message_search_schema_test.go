@@ -1,8 +1,10 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,10 +29,11 @@ func TestMessageSearchExtensionFailurePolicy(t *testing.T) {
 			}
 			defer db.Close()
 			mock.ExpectQuery("SELECT EXISTS .*pg_extension").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			mock.ExpectQuery("SELECT count.*pg_index").WithArgs(messageSearchGramIndexName).WillReturnRows(sqlmock.NewRows([]string{"exists", "valid"}).AddRow(false, false))
 			mock.ExpectExec(createMessageSearchExtension).WillReturnError(&pgconn.PgError{Code: tc.code})
 			if tc.fallback {
 				mock.ExpectExec("SELECT pg_advisory_lock").WillReturnResult(sqlmock.NewResult(0, 1))
-				mock.ExpectQuery("SELECT count.*pg_index").WithArgs("idx_messages_search_grams_gin").WillReturnRows(sqlmock.NewRows([]string{"exists", "valid"}).AddRow(false, false))
+				mock.ExpectQuery("SELECT count.*pg_index").WithArgs(messageSearchGramIndexName).WillReturnRows(sqlmock.NewRows([]string{"exists", "valid"}).AddRow(false, false))
 				mock.ExpectExec("CREATE INDEX CONCURRENTLY").WillReturnResult(sqlmock.NewResult(0, 0))
 				mock.ExpectExec("ANALYZE messages").WillReturnResult(sqlmock.NewResult(0, 0))
 				mock.ExpectExec("SELECT pg_advisory_unlock").WillReturnResult(sqlmock.NewResult(0, 1))
@@ -48,6 +51,93 @@ func TestMessageSearchExtensionFailurePolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestMessageSearchValidGramIndexSkipsExtensionAttempt(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery("SELECT EXISTS .*pg_extension").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT count.*pg_index").WithArgs(messageSearchGramIndexName).WillReturnRows(sqlmock.NewRows([]string{"exists", "valid"}).AddRow(true, true))
+	a := &Adapter{db: db}
+	if err := a.ensureMessageSearchIndex(); err != nil {
+		t.Fatal(err)
+	}
+	if a.messageSearchIndexReady.Load() || !a.messageSearchGramIndexReady.Load() {
+		t.Fatal("valid built-in index did not enable gram search")
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("valid built-in index logged startup noise: %q", logs.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMessageSearchInvalidGramIndexRepairsWithoutExtensionAttempt(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery("SELECT EXISTS .*pg_extension").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT count.*pg_index").WithArgs(messageSearchGramIndexName).WillReturnRows(sqlmock.NewRows([]string{"exists", "valid"}).AddRow(true, false))
+	mock.ExpectExec("SELECT pg_advisory_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT count.*pg_index").WithArgs(messageSearchGramIndexName).WillReturnRows(sqlmock.NewRows([]string{"exists", "valid"}).AddRow(true, false))
+	mock.ExpectExec("DROP INDEX CONCURRENTLY").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("CREATE INDEX CONCURRENTLY").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("ANALYZE messages").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("SELECT pg_advisory_unlock").WillReturnResult(sqlmock.NewResult(0, 1))
+	a := &Adapter{db: db}
+	if err := a.ensureMessageSearchIndex(); err != nil {
+		t.Fatal(err)
+	}
+	if a.messageSearchIndexReady.Load() || !a.messageSearchGramIndexReady.Load() {
+		t.Fatal("repaired built-in index did not enable gram search")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMessageSearchExtensionDeniedLogsConciseFallbackNotice(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery("SELECT EXISTS .*pg_extension").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT count.*pg_index").WithArgs(messageSearchGramIndexName).WillReturnRows(sqlmock.NewRows([]string{"exists", "valid"}).AddRow(false, false))
+	mock.ExpectExec(createMessageSearchExtension).WillReturnError(&pgconn.PgError{Code: "42501", Message: `permission denied to create extension "pg_trgm"`})
+	mock.ExpectExec("SELECT pg_advisory_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT count.*pg_index").WithArgs(messageSearchGramIndexName).WillReturnRows(sqlmock.NewRows([]string{"exists", "valid"}).AddRow(false, false))
+	mock.ExpectExec("CREATE INDEX CONCURRENTLY").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("ANALYZE messages").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("SELECT pg_advisory_unlock").WillReturnResult(sqlmock.NewResult(0, 1))
+	a := &Adapter{db: db}
+	if err := a.ensureMessageSearchIndex(); err != nil {
+		t.Fatal(err)
+	}
+	if !a.messageSearchGramIndexReady.Load() {
+		t.Fatal("denied extension did not enable gram search")
+	}
+	logText := logs.String()
+	if !strings.Contains(logText, "using built-in gram index") || strings.Contains(logText, "ERROR:") || strings.Count(logText, "\n") != 1 {
+		t.Fatalf("unexpected fallback notice: %q", logText)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 

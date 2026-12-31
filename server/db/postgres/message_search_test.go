@@ -70,4 +70,10 @@ func TestPostgresMessageSearchQueryFiltersAccessInSelection(t *testing.T) {
 	if strings.Contains(postgresMessageSearchQuery, "CONCAT_WS(' ',") {
 		t.Error("filename fields must be matched independently")
 	}
+	if !strings.Contains(postgresMessageSearchGramQuery, "message_search_grams_v1(message_search_document_v1") {
+		t.Error("built-in gram query must keep the gram prefilter")
+	}
+	if strings.Contains(postgresMessageSearchGramQuery, " LIKE ") {
+		t.Error("built-in gram query must not duplicate document extraction with LIKE")
+	}
 }

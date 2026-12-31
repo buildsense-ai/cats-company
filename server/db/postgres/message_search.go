@@ -40,8 +40,8 @@ const readableTopicsCTE = `readable_topics AS MATERIALIZED (
 // topic before the final merge preserves ordering and avoids scanning every match.
 // Keep sender and content filters inside the lateral lookup, before its limit.
 // CASE defers full block-schema validation until the visible fields match.
-// The immutable document and trigram index prefilter rare/absent substrings;
-// the predicates below remain authoritative for visibility and exact matching.
+// The immutable gram prefilter narrows rare/absent substrings; the predicates
+// below remain authoritative for visibility and exact matching.
 const postgresMessageSearchQueryPrefix = `
 WITH ` + readableTopicsCTE + `, normalized_messages AS (
   SELECT messages.*,
@@ -181,11 +181,15 @@ LIMIT ($4::int + $5::int)
 ORDER BY m.created_at DESC, m.id DESC
 LIMIT $4 OFFSET $5`
 
+// Gram containment is already a superset of literal matches. Re-evaluating
+// message_search_document_v1 with LIKE for every candidate duplicates JSON
+// extraction and dominates selective searches; the exact field predicates below
+// still reject any non-contiguous gram candidates.
 const postgresMessageSearchGramPrefilter = `AND message_search_grams_v1(message_search_document_v1(m.msg_type, m.content, m.content_blocks))
     @> message_search_grams_v1(lower($3))
 `
 
-const postgresMessageSearchGramQuery = postgresMessageSearchQueryPrefix + postgresMessageSearchGramPrefilter + postgresMessageSearchIndexPrefilter + postgresMessageSearchQuerySuffix
+const postgresMessageSearchGramQuery = postgresMessageSearchQueryPrefix + postgresMessageSearchGramPrefilter + postgresMessageSearchQuerySuffix
 
 const postgresMessageSearchQuery = postgresMessageSearchQueryPrefix + postgresMessageSearchIndexPrefilter + postgresMessageSearchQuerySuffix
 
