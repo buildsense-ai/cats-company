@@ -625,15 +625,62 @@ export function buildYearReviewAtlasModel(review, actsInput) {
   };
 }
 
-export function buildSankeyRibbons(rows, width = 520, originY = 360, topY = 90, totalH = 540, fullDepth = 200) {
+export function buildSankeyRibbons(
+  rows,
+  width = 520,
+  originY = 360,
+  topY = 90,
+  totalH = 540,
+  fullDepth = 200,
+  { slotAligned = false } = {},
+) {
   if (!Array.isArray(rows) || rows.length === 0) return [];
   const sum = Math.max(1, rows.reduce((acc, r) => acc + (Number(r.count) || 0), 0));
   const depth = fullDepth * Math.min(1, 0.42 + 0.19 * (rows.length - 1));
+  const slotH = totalH / rows.length;
   const gap = (totalH - depth) / rows.length;
   let used = 0;
+  let usedLeft = 0;
 
   return rows.map((row, idx) => {
     const count = Math.max(0, Number(row.count) || 0);
+    if (slotAligned) {
+      const hLeft = Math.max(3.2, (fullDepth * count) / sum);
+      const hRight = Math.max(5, Math.min(Math.max(6, slotH - 10), (depth * count) / sum));
+      const centerY = topY + (idx + 0.5) * slotH;
+      const a = originY - fullDepth / 2 + usedLeft;
+      const b = centerY - hRight / 2;
+      usedLeft += hLeft;
+
+      const c1 = (width * 0.64).toFixed(1);
+      const c2 = (width * 0.56).toFixed(1);
+      const curvePair = (f) => {
+        const y0 = a + hLeft * f;
+        const y1 = b + hRight * f;
+        return `M0 ${y0.toFixed(2)} C${c1} ${y0.toFixed(2)} ${c2} ${y1.toFixed(2)} ${width} ${y1.toFixed(2)}`;
+      };
+      const areaD = `${curvePair(0)} L${width} ${(b + hRight).toFixed(2)} C${c2} ${(b + hRight).toFixed(2)} ${c1} ${(a + hLeft).toFixed(2)} 0 ${(a + hLeft).toFixed(2)} Z`;
+
+      const filamentCount = Math.max(3, Math.min(16, Math.round(hRight / 4.8)));
+      const filaments = [];
+      for (let j = 0; j <= filamentCount; j += 1) {
+        const u = j / filamentCount;
+        const warped = Math.max(0, Math.min(1, u - 0.068 * Math.sin(Math.PI * 2 * u)));
+        filaments.push({
+          d: curvePair(warped),
+          edge: j === 0 || j === filamentCount,
+        });
+      }
+
+      return {
+        index: idx,
+        centerY: Number(centerY.toFixed(2)),
+        bandHeight: Number(hRight.toFixed(2)),
+        areaD,
+        filaments,
+      };
+    }
+
     const h = Math.max(4, (depth * count) / sum);
     const k = fullDepth / Math.max(1, depth);
     const centerY = topY + gap * (idx + 0.5) + used + h / 2;
@@ -827,7 +874,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
     return {
       themeId: 'dark',
       isDark: true,
-      useSerifDisplay: false,
+      useSerifDisplay: true,
       surface: '#232325',
       atlasSurface: '#232325',
       surfaceGlow: 'rgba(41, 188, 149, 0.12)',
@@ -856,7 +903,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
     return {
       themeId: 'liquid-green',
       isDark: true,
-      useSerifDisplay: false,
+      useSerifDisplay: true,
       surface: '#1A1C1D',
       atlasSurface: '#1B201F',
       surfaceGlow: 'rgba(41, 188, 149, 0.15)',
@@ -885,7 +932,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
     return {
       themeId: 'liquid',
       isDark: false,
-      useSerifDisplay: false,
+      useSerifDisplay: true,
       surface: '#F7F9FE',
       atlasSurface: '#F7F9FE',
       surfaceGlow: 'rgba(86, 98, 217, 0.11)',
@@ -980,7 +1027,7 @@ export function resolveYearReviewPosterPalette(rootEl) {
   return {
     themeId: 'light',
     isDark: false,
-    useSerifDisplay: false,
+    useSerifDisplay: true,
     surface: '#FFFFFF',
     atlasSurface: '#FFFFFF',
     surfaceGlow: 'rgba(41, 188, 149, 0.10)',
@@ -1018,7 +1065,7 @@ export function drawYearReviewPosterOnCanvas(canvas, review, { scale = 2, rootEl
   ctx.save();
   ctx.scale(scale, scale);
 
-  const fontSerif = 'Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", SimSun, serif';
+  const fontSerif = '"Iowan Old Style", Baskerville, Georgia, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", SimSun, serif';
   const fontSans = '"Inter Variable", "Noto Sans SC Variable", "Inter", "PingFang SC", "Noto Sans SC", sans-serif';
   const fontMono = '"JetBrains Mono Variable", "JetBrains Mono", "SFMono-Regular", Menlo, monospace';
   const fontDisplay = p.useSerifDisplay ? fontSerif : fontSans;
@@ -1293,7 +1340,7 @@ export function drawYearReviewAtlasOnCanvas(
   const softInk = p.inkSecondary;
   const sea = p.secondaryAccent;
   const copper = p.peakDot;
-  const fontSerif = 'Baskerville, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", serif';
+  const fontSerif = '"Iowan Old Style", Baskerville, Georgia, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", serif';
   const fontSans = '"Inter Variable", "Noto Sans SC Variable", "PingFang SC", sans-serif';
   const fontMono = '"JetBrains Mono Variable", "SFMono-Regular", Menlo, monospace';
   const fontDisplay = p.useSerifDisplay ? fontSerif : fontSans;

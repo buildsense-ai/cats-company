@@ -909,7 +909,7 @@ describe('YearReviewModal', () => {
     rootEl.setAttribute('data-theme', 'light');
     const lightPalette = resolveYearReviewPosterPalette(rootEl);
     expect(lightPalette.isDark).toBe(false);
-    expect(lightPalette.useSerifDisplay).toBe(false);
+    expect(lightPalette.useSerifDisplay).toBe(true);
     expect(lightPalette.surface.toLowerCase()).toBe('#ffffff');
     expect(lightPalette.accent.toLowerCase()).toBe('#29bc95');
     expect(lightPalette.waveColors.every((c) => !/#de8a4e|#c8583c/i.test(c))).toBe(true);
@@ -917,14 +917,14 @@ describe('YearReviewModal', () => {
     rootEl.setAttribute('data-theme', 'dark');
     const darkPalette = resolveYearReviewPosterPalette(rootEl);
     expect(darkPalette.isDark).toBe(true);
-    expect(darkPalette.useSerifDisplay).toBe(false);
+    expect(darkPalette.useSerifDisplay).toBe(true);
     expect(darkPalette.surface).not.toBe(lightPalette.surface);
 
     rootEl.setAttribute('data-theme', 'liquid');
     rootEl.removeAttribute('data-liquid-variant');
     const liquidPalette = resolveYearReviewPosterPalette(rootEl);
     expect(liquidPalette.isDark).toBe(false);
-    expect(liquidPalette.useSerifDisplay).toBe(false);
+    expect(liquidPalette.useSerifDisplay).toBe(true);
     expect(liquidPalette.surface.toLowerCase()).toBe('#f7f9fe');
     expect(liquidPalette.accent.toLowerCase()).toBe('#5662d9');
     expect(liquidPalette.secondaryAccent.toLowerCase()).toBe('#7548cf');
@@ -933,7 +933,7 @@ describe('YearReviewModal', () => {
     rootEl.setAttribute('data-liquid-variant', 'green');
     const liquidGreenPalette = resolveYearReviewPosterPalette(rootEl);
     expect(liquidGreenPalette.isDark).toBe(true);
-    expect(liquidGreenPalette.useSerifDisplay).toBe(false);
+    expect(liquidGreenPalette.useSerifDisplay).toBe(true);
     expect(liquidGreenPalette.accent.toLowerCase()).toBe('#29bc95');
 
     rootEl.removeAttribute('data-liquid-variant');
@@ -1200,8 +1200,9 @@ describe('YearReviewModal', () => {
     expect(tideTokens['--yr-paper'].toLowerCase()).toBe('#faf7ef');
     expect(tideNightTokens['--yr-paper'].toLowerCase()).toBe('#172b40');
 
-    // Non-tide themes use Inter/sans display voice; tide uses Songti literary serif
-    expect(baseTokens['--yr-font-display']).toContain('--cc-font-sans');
+    // All 6 themes pair theme-native paper stock and UI chrome (--cc-font-sans) with literary serif folio voices
+    expect(baseTokens['--yr-font-display']).toContain('Songti SC');
+    expect(baseTokens['--yr-font-sans']).toContain('--cc-font-sans');
     expect(tideTokens['--yr-font-display']).toContain('Songti SC');
 
     const rootSysTokens = Object.fromEntries(
@@ -1717,5 +1718,70 @@ describe('YearReviewModal', () => {
     expect(strandRule).not.toMatch(/\b(both|forwards)\b/);
     expect(tickRule).toMatch(/animation:[^;]*\bbackwards\b/);
     expect(tickRule).not.toMatch(/\b(both|forwards)\b/);
+  });
+
+  it('keeps Chinese prose captions off monospace while preserving tabular numerals for engraving coordinates', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
+    const proseSelectors = [
+      /\.cc-yr-days-row\s+dt\s*\{([^}]+)\}/,
+      /\.cc-yr-trifold-hint\s*\{([^}]+)\}/,
+      /\.cc-yr-exec-topology\s*\{([^}]+)\}/,
+      /\.cc-yr-redacted-note\s*\{([^}]+)\}/,
+      /\.cc-yr-ring-unit\s*\{([^}]+)\}/,
+    ];
+    proseSelectors.forEach((re) => {
+      const rule = css.match(re)?.[1] || '';
+      expect(rule).toBeTruthy();
+      expect(rule).not.toContain('--yr-font-mono');
+    });
+  });
+
+  it('locks cross-month station pins to milestone columns and feeds multi-stop wave-dye Sankey streams into each lane center', async () => {
+    const richWithJourney = {
+      ...fullFixture,
+      journey: [
+        { date: '02/10', day: 40, title: '起草架构基线与接口契约', project: '年度架构演进' },
+        { date: '05/20', day: 139, title: '压测网关连接池与多端回归', project: '年度架构演进' },
+        { date: '08/14', day: 225, title: '打通跨电脑构建缓存与回滚', project: '跨端构建流水线' },
+        { date: '11/15', day: 318, title: '完成 Q4 财报自动化核对交付', project: 'Q4 财报自动化' },
+      ],
+      cross_month_links: 3,
+    };
+
+    api.getYearReview.mockResolvedValueOnce(richWithJourney);
+    await act(async () => {
+      root.render(<YearReviewModal onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+    });
+    await flush();
+
+    // 1. Cross-month chain pins align at ((i + 0.5) / N) of viewBox width and render polychrome arch filaments
+    const chainSpread = container.querySelector('[data-yr-spread="chain"]');
+    const chainSvg = chainSpread?.querySelector('svg.cc-yr-chain-svg');
+    const viewWidth = Number((chainSvg?.getAttribute('viewBox') || '0 0 1200 360').split(/\s+/)[2]);
+    const stationRipples = Array.from(chainSvg?.querySelectorAll('circle.cc-yr-pin-ripple') || []);
+    expect(stationRipples.length).toBe(4);
+    stationRipples.forEach((pin, idx) => {
+      const cxRatio = Number(pin.getAttribute('cx')) / viewWidth;
+      expect(cxRatio).toBeCloseTo((idx + 0.5) / 4, 3);
+    });
+    const firstArchPaths = chainSvg.querySelector('.cc-yr-flow-reveal')?.querySelectorAll('path') || [];
+    expect(firstArchPaths.length).toBeGreaterThanOrEqual(48);
+
+    // 2. Execution Sankey bands use 5-stop wave-dye linearGradients, dual continuous streams, and slot-locked row centers
+    const execSpread = container.querySelector('[data-yr-spread="execution"]');
+    const sankeySvg = execSpread?.querySelector('svg.cc-yr-sankey-svg');
+    const sankeyBands = Array.from(sankeySvg?.querySelectorAll('[data-sankey-lane]') || []);
+    expect(sankeyBands.length).toBe(5);
+    const sankeyHeight = Number((sankeySvg?.getAttribute('viewBox') || '0 0 320 320').split(/\s+/)[3]);
+    sankeyBands.forEach((band, idx) => {
+      const areaFill = band.querySelector('path')?.getAttribute('fill') || '';
+      const gradMatch = areaFill.match(/^url\(#([^)]+)\)$/);
+      expect(gradMatch).toBeTruthy();
+      const grad = sankeySvg.querySelector(`#${gradMatch[1]}`);
+      expect(grad?.querySelectorAll('stop').length).toBeGreaterThanOrEqual(5);
+      expect(band.querySelectorAll('.cc-yr-flow-stream[pathLength="1"]').length).toBeGreaterThanOrEqual(2);
+      const rightY = Number(band.getAttribute('data-target-y'));
+      expect(rightY / sankeyHeight).toBeCloseTo((idx + 0.5) / sankeyBands.length, 3);
+    });
   });
 });
