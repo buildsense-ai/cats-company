@@ -324,6 +324,177 @@ sleep() { :; }
         self.assertIn("shimo_state_uid=1000", script)
 
 
+    def write_executable(self, path, content):
+        path.write_text(content, encoding="utf-8")
+        path.chmod(0o755)
+
+    def env_map(self, path):
+        values = {}
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, _, value = line.partition("=")
+                values[key] = value
+        return values
+
+    def test_prod_compose_uses_per_service_image_tags(self):
+        compose = (ROOT / "deploy/prod/docker-compose.yml").read_text(encoding="utf-8")
+        for image in (
+            "cats-company-server:${SERVER_IMAGE_TAG:-${IMAGE_TAG}}",
+            "cats-company-dreamina-worker:${DREAMINA_IMAGE_TAG:?DREAMINA_IMAGE_TAG is required}",
+            "cats-company-shimo-worker:${SHIMO_WORKER_IMAGE_TAG:-${IMAGE_TAG}}",
+            "cats-company-web:${WEB_IMAGE_TAG:-${IMAGE_TAG}}",
+            "cats-company-website:${WEBSITE_IMAGE_TAG:-${IMAGE_TAG}}",
+        ):
+            self.assertIn(image, compose)
+
+    def test_prod_deploy_reuses_unchanged_service_tags(self):
+        script = ROOT / "deploy/prod/remote-deploy.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "compose").mkdir()
+            (root / "compose/docker-compose.yml").touch()
+            (root / "compose/sync-artifact-node-env.py").touch()
+            (root / "env").mkdir()
+            (root / "env/prod.env").write_text(
+                "GHCR_REGISTRY=ghcr.io\n"
+                "GHCR_OWNER=buildsense-ai\n"
+                "OC_DB_DRIVER=postgres\n"
+                "IMAGE_TAG=oldrelease\n"
+                "DREAMINA_IMAGE_TAG=oldrelease\n"
+                "SHIMO_WORKER_IMAGE_TAG=oldshimo\n"
+                "WEB_IMAGE_TAG=olderweb\n"
+                "WEBSITE_IMAGE_TAG=oldwebsite\n",
+                encoding="utf-8",
+            )
+            (root / "CURRENT_REVISION").write_text("oldrelease\n", encoding="utf-8")
+            (root / "bin").mkdir()
+            (root / "bin/dreamina").touch(mode=0o755)
+            login = root / "data/dreamina-home/.local/share/dreamina/byted_cli_user_token.json"
+            login.parent.mkdir(parents=True)
+            login.touch()
+            self.write_executable(root / "sudo", "#!/usr/bin/env bash\nexit 1\n")
+            self.write_executable(root / "chown", "#!/usr/bin/env bash\nexit 0\n")
+            self.write_executable(
+                root / "docker",
+                "#!/usr/bin/env bash\n"
+                "image=\"\"\n"
+                "for arg in \"$@\"; do image=\"$arg\"; done\n"
+                "case \"$image\" in\n"
+                "  */cats-company-server:candidate|*/cats-company-server:oldrelease) echo '[\"layers-server\"] {\"Env\":[]}' ;;\n"
+                "  */cats-company-dreamina-worker:candidate) echo '[\"layers-dreamina-new\"] {\"Env\":[]}' ;;\n"
+                "  */cats-company-dreamina-worker:oldrelease) echo '[\"layers-dreamina-old\"] {\"Env\":[]}' ;;\n"
+                "  */cats-company-shimo-worker:candidate|*/cats-company-shimo-worker:oldshimo) echo '[\"layers-shimo\"] {\"Env\":[]}' ;;\n"
+                "  */cats-company-web:candidate|*/cats-company-web:olderweb) echo '[\"layers-web\"] {\"Env\":[]}' ;;\n"
+                "  *) echo \"No such image: $image\" >&2; exit 1 ;;\n"
+                "esac\n",
+            )
+            self.write_executable(
+                root / "docker-compose",
+                "#!/usr/bin/env bash\n"
+                "printf '%s\\n' \"$*\" >> \"$MOCK_CALLS\"\n"
+                "env_file=\"\"\n"
+                "prev=\"\"\n"
+                "for arg in \"$@\"; do\n"
+                "  if [ \"$prev\" = \"--env-file\" ]; then env_file=\"$arg\"; fi\n"
+                "  prev=\"$arg\"\n"
+                "done\n"
+                "shift 4\n"
+                "case \"$1\" in\n"
+                "  up) if [ -n \"${MOCK_UP_ENV:-}\" ]; then cp \"$env_file\" \"$MOCK_UP_ENV\"; fi; exit 0 ;;\n"
+                "  ps) echo '\"Health\":\"healthy\"'; exit 0 ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            self.write_executable(root / "curl", "#!/usr/bin/env bash\nexit 0\n")
+            calls = root / "calls"
+            up_env = root / "up.env"
+            runtime = {
+                **os.environ,
+                "PATH": f"{root}:{os.environ['PATH']}",
+                "SKIP_IMAGE_PULL": "1",
+                "GHCR_OWNER": "buildsense-ai",
+                "GHCR_USERNAME": "",
+                "GHCR_TOKEN": "",
+                "MOCK_CALLS": str(calls),
+                "MOCK_UP_ENV": str(up_env),
+            }
+            result = subprocess.run(
+                ["bash", str(script), str(root), "candidate"],
+                env=runtime, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = {
+                "IMAGE_TAG": "candidate",
+                "SERVER_IMAGE_TAG": "oldrelease",
+                "DREAMINA_IMAGE_TAG": "candidate",
+                "SHIMO_WORKER_IMAGE_TAG": "oldshimo",
+                "WEB_IMAGE_TAG": "olderweb",
+                "WEBSITE_IMAGE_TAG": "candidate",
+            }
+            for path in (root / "env/prod.env", up_env):
+                values = self.env_map(path)
+                self.assertEqual(values["GHCR_OWNER"], "buildsense-ai")
+                for key, value in expected.items():
+                    self.assertEqual(values[key], value, path)
+            self.assertIn(
+                "server/creation-review: image layers/config unchanged (oldrelease); reusing existing tag",
+                result.stderr,
+            )
+            self.assertIn(
+                "effective image tags: server=oldrelease dreamina-worker=candidate shimo-worker=oldshimo web=olderweb website=candidate",
+                result.stderr,
+            )
+
+    def test_prod_rollback_resets_per_service_image_tags(self):
+        rollback = ROOT / "deploy/prod/remote-rollback.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "compose").mkdir()
+            (root / "compose/docker-compose.yml").touch()
+            (root / "env").mkdir()
+            env_file = root / "env/prod.env"
+            env_file.write_text(
+                "GHCR_REGISTRY=ghcr.io\n"
+                "GHCR_OWNER=buildsense-ai\n"
+                "IMAGE_TAG=newrelease\n"
+                "SERVER_IMAGE_TAG=newrelease\n"
+                "DREAMINA_IMAGE_TAG=newrelease\n"
+                "SHIMO_WORKER_IMAGE_TAG=newrelease\n"
+                "WEB_IMAGE_TAG=newrelease\n"
+                "WEBSITE_IMAGE_TAG=newrelease\n",
+                encoding="utf-8",
+            )
+            (root / "CURRENT_REVISION").write_text("newrelease\n", encoding="utf-8")
+            (root / "PREVIOUS_REVISION").write_text("oldrelease\n", encoding="utf-8")
+            (root / "ROLLOUT_ATTEMPT").write_text("new-attempt\n", encoding="utf-8")
+            self.write_executable(root / "docker", "#!/usr/bin/env bash\nexit 0\n")
+            self.write_executable(
+                root / "docker-compose",
+                "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$MOCK_CALLS\"\nexit 0\n",
+            )
+            self.write_executable(root / "curl", "#!/usr/bin/env bash\nexit 0\n")
+            calls = root / "calls"
+            runtime = {
+                **os.environ,
+                "PATH": f"{root}:{os.environ['PATH']}",
+                "SKIP_IMAGE_PULL": "1",
+                "MOCK_CALLS": str(calls),
+            }
+            result = subprocess.run(
+                ["bash", str(rollback), str(root), "new-attempt"],
+                env=runtime, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            values = self.env_map(env_file)
+            for key in (
+                "IMAGE_TAG", "SERVER_IMAGE_TAG", "DREAMINA_IMAGE_TAG",
+                "SHIMO_WORKER_IMAGE_TAG", "WEB_IMAGE_TAG", "WEBSITE_IMAGE_TAG",
+            ):
+                self.assertEqual(values[key], "oldrelease", key)
+            self.assertEqual((root / "CURRENT_REVISION").read_text(encoding="utf-8").strip(), "oldrelease")
+            self.assertIn("rolled back production stack to revision oldrelease", result.stdout)
+
+
 class ProdReleaseGateTest(unittest.TestCase):
     revision = "a" * 40
     repository = "buildsense-ai/cats-company"

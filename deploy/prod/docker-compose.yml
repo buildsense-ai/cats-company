@@ -1,6 +1,6 @@
 services:
   server:
-    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-server:${IMAGE_TAG}"
+    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-server:${SERVER_IMAGE_TAG:-${IMAGE_TAG}}"
     restart: unless-stopped
     # Reap orphaned descendants from cloud-worker shell commands.
     init: true
@@ -416,7 +416,7 @@ services:
 
   shimo-worker:
     profiles: ["shimo"]
-    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-shimo-worker:${IMAGE_TAG}"
+    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-shimo-worker:${SHIMO_WORKER_IMAGE_TAG:-${IMAGE_TAG}}"
     restart: unless-stopped
     environment:
       SHIMO_WORKER_TOKEN: "${CATSCO_SHIMO_WORKER_TOKEN:-}"
@@ -448,7 +448,7 @@ services:
 
   # Same release image as server, with a separate runtime, volume and credentials.
   creation-review:
-    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-server:${IMAGE_TAG}"
+    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-server:${SERVER_IMAGE_TAG:-${IMAGE_TAG}}"
     command: ["python3", "-B", "/opt/creation-review/server.py", "--data", "/var/lib/qingjian-review"]
     init: true
     restart: unless-stopped
@@ -470,7 +470,7 @@ services:
       - prodnet
 
   web:
-    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-web:${IMAGE_TAG}"
+    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-web:${WEB_IMAGE_TAG:-${IMAGE_TAG}}"
     restart: unless-stopped
     # docker sends SIGQUIT (the image's STOPSIGNAL): nginx drains open
     # connections and the default 10s grace was consumed on every deploy,
@@ -493,7 +493,7 @@ services:
       - prodnet
 
   website:
-    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-website:${IMAGE_TAG}"
+    image: "${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER}/cats-company-website:${WEBSITE_IMAGE_TAG:-${IMAGE_TAG}}"
     restart: unless-stopped
     volumes:
       - "${PROD_WEBSITE_PUBLIC_ROOT:-/srv/catscompany-prod/website-public}:/opt/catsco-website-public:ro"
