@@ -34,7 +34,7 @@ func TestCommercialRecordsActionsProjectionAndFilters(t *testing.T) {
 	defer db.Close()
 	adapter := &Adapter{db: db}
 	mock.ExpectQuery(`FROM commercial_ops_actions`).
-		WithArgs(int64(116), "484efdad", "failed", 20, 40).
+		WithArgs(int64(116), "484efdad", "failed", "", 20, 40).
 		WillReturnRows(sqlmock.NewRows([]string{"total", "records"}).
 			AddRow(int64(2), []byte(`[{"operation_id":"484efdad-787e-4b2f-bc99-fcf5b22474cd"}]`)))
 

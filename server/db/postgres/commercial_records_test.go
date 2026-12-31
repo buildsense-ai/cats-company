@@ -80,6 +80,9 @@ func TestPostgresCommercialRecordsBeyondFirstHundred(t *testing.T) {
 	if strings.Contains(string(page.Records), "private-request") || strings.Contains(string(page.Records), "client_request_id") {
 		t.Fatal("private order metadata leaked")
 	}
+	if rows[0]["kind"] != "plan" || rows[0]["is_paid"] != true {
+		t.Fatalf("missing order kind/payment projection: %#v", rows[0])
+	}
 	q.Offset = 0
 	q.Status = "created"
 	page, err = db.ListCommercialRecords(context.Background(), q)
@@ -98,6 +101,18 @@ func TestPostgresCommercialRecordsBeyondFirstHundred(t *testing.T) {
 	if err != nil || page.Total != 1 {
 		t.Fatalf("search: %v %#v", err, page)
 	}
+	q.Search = ""
+	q.PaymentState = "paid"
+	page, err = db.ListCommercialRecords(context.Background(), q)
+	if err != nil || page.Total != 103 {
+		t.Fatalf("paid filter: %v %#v", err, page)
+	}
+	q.PaymentState = "unpaid"
+	page, err = db.ListCommercialRecords(context.Background(), q)
+	if err != nil || page.Total != 102 {
+		t.Fatalf("unpaid filter: %v %#v", err, page)
+	}
+	q.PaymentState = ""
 	for _, kind := range []string{"invites", "payment-events", "entitlements", "operator-events"} {
 		_, err := db.ListCommercialRecords(context.Background(), types.CommercialRecordsQuery{Kind: kind, Limit: 20})
 		if err != nil {
