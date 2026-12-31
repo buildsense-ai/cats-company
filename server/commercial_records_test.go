@@ -26,8 +26,9 @@ func TestCommercialRecordsAuthAndPagination(t *testing.T) {
 		query  string
 		status int
 	}{
-		{"kind=orders&offset=100&limit=20&uid=38&q=order&status=fulfilled", 200},
+		{"kind=orders&offset=100&limit=20&uid=38&q=order&status=fulfilled&payment_state=paid", 200},
 		{"kind=unknown", 400}, {"kind=orders&offset=-1", 400}, {"kind=orders&limit=0", 400}, {"kind=orders&limit=101", 400}, {"kind=orders&uid=bad", 400},
+		{"kind=orders&payment_state=maybe", 400}, {"kind=invites&payment_state=paid", 400},
 	} {
 		r := httptest.NewRecorder()
 		h.HandleRecords(r, commercialOpsRequest(http.MethodGet, "/api/account/commercial-ops/records?"+tc.query, ""))
@@ -35,7 +36,7 @@ func TestCommercialRecordsAuthAndPagination(t *testing.T) {
 			t.Fatalf("%s: %d %s", tc.query, r.Code, r.Body.String())
 		}
 	}
-	if store.calls != 1 || store.query.Offset != 100 || store.query.UID != 38 || store.query.Status != "fulfilled" {
+	if store.calls != 1 || store.query.Offset != 100 || store.query.UID != 38 || store.query.Status != "fulfilled" || store.query.PaymentState != "paid" {
 		t.Fatalf("query lost: %#v", store)
 	}
 	for _, method := range []string{http.MethodPost, http.MethodDelete} {

@@ -22,7 +22,7 @@ func (h *CommercialOpsHandler) HandleRecords(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	query := r.URL.Query()
-	q := types.CommercialRecordsQuery{Kind: query.Get("kind"), Search: strings.TrimSpace(query.Get("q")), Status: strings.TrimSpace(query.Get("status")), Limit: 20}
+	q := types.CommercialRecordsQuery{Kind: query.Get("kind"), Search: strings.TrimSpace(query.Get("q")), Status: strings.TrimSpace(query.Get("status")), PaymentState: strings.TrimSpace(query.Get("payment_state")), Limit: 20}
 	switch q.Kind {
 	// actions is the durable operator-action history. It stays readable after
 	// the worker it created is gone, which is the only place an operator can
@@ -49,6 +49,16 @@ func (h *CommercialOpsHandler) HandleRecords(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		q.UID = value
+	}
+	if q.PaymentState != "" {
+		if q.Kind != "orders" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payment_state requires kind=orders"})
+			return
+		}
+		if q.PaymentState != "paid" && q.PaymentState != "unpaid" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payment_state"})
+			return
+		}
 	}
 	if q.Limit < 1 || q.Limit > 100 || q.Offset > 1000000 || len(q.Search) > 200 || len(q.Status) > 64 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid record filters"})

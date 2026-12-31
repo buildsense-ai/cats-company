@@ -3,12 +3,13 @@ package types
 import "encoding/json"
 
 type CommercialRecordsQuery struct {
-	Kind   string
-	UID    int64
-	Search string
-	Status string
-	Limit  int
-	Offset int
+	Kind         string
+	UID          int64
+	Search       string
+	Status       string
+	PaymentState string
+	Limit        int
+	Offset       int
 }
 
 type CommercialRecordsPage struct {

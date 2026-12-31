@@ -13,9 +13,11 @@ func (a *Adapter) ListCommercialRecords(ctx context.Context, q types.CommercialR
 	var projection, from, search, state, uid string
 	switch q.Kind {
 	case "orders":
-		projection = `id, order_no, uid, plan_slug, plan_name, amount_fen, channel, status,
+		projection = `id, order_no, uid, kind, plan_slug, plan_name, amount_fen, channel, status,
 			provider_trade_no, paid_at, fulfilled_at, expires_at, closed_at,
-			refund_request_no, refunded_at, LEFT(last_error, 500) AS last_error, created_at`
+			refund_request_no, refunded_at, LEFT(last_error, 500) AS last_error,
+			(paid_at IS NOT NULL OR status IN ('paid','fulfilled','refunding','refunded')) AS is_paid,
+			created_at`
 		from, search, state, uid = "commercial_orders", "order_no || ' ' || plan_name || ' ' || COALESCE(provider_trade_no,'')", "status", "uid"
 	case "invites":
 		projection = `i.id, i.code, i.plan_id, p.slug AS plan_slug, p.name AS plan_name, i.max_redemptions, i.redeemed_count,
@@ -53,17 +55,22 @@ func (a *Adapter) ListCommercialRecords(ctx context.Context, q types.CommercialR
 	if q.Limit < 1 || q.Limit > 100 || q.Offset < 0 || q.Offset > 1000000 {
 		return nil, fmt.Errorf("invalid pagination")
 	}
+	paymentFilter := "($4 = '' OR TRUE)"
+	if q.Kind == "orders" {
+		paymentFilter = `($4 = '' OR ($4 = 'paid' AND (paid_at IS NOT NULL OR status IN ('paid','fulfilled','refunding','refunded'))) OR ($4 = 'unpaid' AND paid_at IS NULL AND status NOT IN ('paid','fulfilled','refunding','refunded')))`
+	}
 	// Count and page share one statement/snapshot, including an empty last page.
 	sql := fmt.Sprintf(`WITH filtered AS NOT MATERIALIZED (
 		SELECT %s FROM %s
 		WHERE ($1::bigint = 0 OR %s = $1) AND ($2 = '' OR (%s) ILIKE '%%' || $2 || '%%')
 		  AND ($3 = '' OR %s = $3)
-	), page AS (SELECT * FROM filtered ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5)
+		  AND %s
+	), page AS (SELECT * FROM filtered ORDER BY created_at DESC, id DESC LIMIT $5 OFFSET $6)
 	SELECT (SELECT COUNT(*) FROM filtered),
 	       COALESCE(jsonb_agg(to_jsonb(page) ORDER BY created_at DESC, id DESC), '[]'::jsonb)
-	FROM page`, projection, from, uid, search, state)
+	FROM page`, projection, from, uid, search, state, paymentFilter)
 	page := &types.CommercialRecordsPage{Limit: q.Limit, Offset: q.Offset}
-	if err := a.db.QueryRowContext(ctx, sql, q.UID, q.Search, q.Status, q.Limit, q.Offset).Scan(&page.Total, &page.Records); err != nil {
+	if err := a.db.QueryRowContext(ctx, sql, q.UID, q.Search, q.Status, q.PaymentState, q.Limit, q.Offset).Scan(&page.Total, &page.Records); err != nil {
 		return nil, fmt.Errorf("list commercial records: %w", err)
 	}
 	page.HasMore = int64(q.Offset+q.Limit) < page.Total
