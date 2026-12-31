@@ -47,6 +47,10 @@ jobs:
             directory: bots/xiaoba-ts
             lockfile: bots/xiaoba-ts/package-lock.json
             scope: ""
+          - name: Shimo worker
+            directory: services/shimo-browser-worker
+            lockfile: services/shimo-browser-worker/package-lock.json
+            scope: ""
     steps:
       - name: Checkout
         uses: actions/checkout@v6
