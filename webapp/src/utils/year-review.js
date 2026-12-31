@@ -661,7 +661,7 @@ export function buildSankeyRibbons(
       };
       const areaD = `${curvePair(0)} L${width} ${(b + hRight).toFixed(2)} C${c2} ${(b + hRight).toFixed(2)} ${c1} ${(a + hLeft).toFixed(2)} 0 ${(a + hLeft).toFixed(2)} Z`;
 
-      const filamentCount = Math.max(3, Math.min(16, Math.round(hRight / 4.8)));
+      const filamentCount = Math.max(4, Math.min(16, Math.round(hRight / 9.6) * 2));
       const filaments = [];
       for (let j = 0; j <= filamentCount; j += 1) {
         const u = j / filamentCount;

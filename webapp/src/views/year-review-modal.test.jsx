@@ -1720,23 +1720,102 @@ describe('YearReviewModal', () => {
     expect(tickRule).not.toMatch(/\b(both|forwards)\b/);
   });
 
-  it('keeps Chinese prose captions off monospace while preserving tabular numerals for engraving coordinates', () => {
+  it('releases Atlas tile entrance animations and matches paper settle angles so intaglio sibling dimming and hover lift work under normal motion', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
-    const proseSelectors = [
-      /\.cc-yr-days-row\s+dt\s*\{([^}]+)\}/,
-      /\.cc-yr-trifold-hint\s*\{([^}]+)\}/,
-      /\.cc-yr-exec-topology\s*\{([^}]+)\}/,
-      /\.cc-yr-redacted-note\s*\{([^}]+)\}/,
-      /\.cc-yr-ring-unit\s*\{([^}]+)\}/,
-    ];
-    proseSelectors.forEach((re) => {
-      const rule = css.match(re)?.[1] || '';
-      expect(rule).toBeTruthy();
-      expect(rule).not.toContain('--yr-font-mono');
-    });
+
+    const atlasTileAnim = css.match(/\.cc-yr-spread\.is-active\s+\.cc-yr-atlas-tile\s*\{([^}]+)\}/)?.[1] || '';
+    expect(atlasTileAnim).toMatch(/animation:[^;]*\byr-open-leaf\b[^;]*\bbackwards\b/);
+    expect(atlasTileAnim).not.toMatch(/\b(both|forwards)\b/);
+
+    const backingBaseAngle = css.match(/\.cc-yr-backing-leaf\s*\{[^}]*transform:\s*rotate\(([^)]+)\)/)?.[1];
+    const backingSettleTo = css.match(/@keyframes\s+yr-paper-settle\s*\{[\s\S]*?to\s*\{[^}]*rotate\(([^)]+)\)/)?.[1];
+    expect(backingBaseAngle).toBeTruthy();
+    expect(backingSettleTo).toBe(backingBaseAngle);
+
+    const paperBaseAngle = css.match(/\.cc-yr-paper-leaf\s*\{[^}]*transform:\s*rotate\(([^)]+)\)/)?.[1];
+    const paperGlideTo = css.match(/@keyframes\s+yr-paper-glide\s*\{[\s\S]*?to\s*\{[^}]*rotate\(([^)]+)\)/)?.[1];
+    expect(paperBaseAngle).toBeTruthy();
+    expect(paperGlideTo).toBe(paperBaseAngle);
   });
 
-  it('locks cross-month station pins to milestone columns and feeds multi-stop wave-dye Sankey streams into each lane center', async () => {
+  it('renders zero Chinese characters inside any monospace-styled element across full and legacy payloads and leaves zero dead CSS classes', async () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
+    const modalJsx = readFileSync(resolve(process.cwd(), 'src/views/year-review-modal.jsx'), 'utf8');
+    const inviteJsx = readFileSync(resolve(process.cwd(), 'src/widgets/year-review-invitation.jsx'), 'utf8');
+    const combinedJsx = `${modalJsx}\n${inviteJsx}`;
+
+    // 1. Every .cc-yr-* class defined in year-review.css must be referenced in JSX (zero dead styles)
+    const allDefinedClasses = [...new Set([...css.matchAll(/\.(cc-yr-[\w-]+)/g)].map((m) => m[1]))];
+    const unusedClasses = allDefinedClasses.filter((cls) => !combinedJsx.includes(cls));
+    expect(unusedClasses).toEqual([]);
+
+    // 2. Collect every selector block in year-review.css that sets font-family: var(--yr-font-mono)
+    const monoClasses = new Set();
+    const ruleRegex = /([^{}@]+)\{([^{}]+)\}/g;
+    let match = ruleRegex.exec(css);
+    while (match) {
+      const [, selectorGroup, body] = match;
+      if (/font-family:\s*var\(--yr-font-mono\)/.test(body)) {
+        for (const clsMatch of selectorGroup.matchAll(/\.(cc-yr-[\w-]+)/g)) {
+          monoClasses.add(clsMatch[1]);
+        }
+      }
+      match = ruleRegex.exec(css);
+    }
+    expect(monoClasses.size).toBeGreaterThan(0);
+
+    const richAllChapters = {
+      ...fullFixture,
+      revisit: {
+        label: '年度架构演进',
+        gap_days: 99,
+        start_day: 40,
+        end_day: 139,
+        start_date: '2026-02-10',
+        end_date: '2026-05-20',
+        before_title: '起草架构基线与多端接口契约',
+        after_title: '压测网关连接池与同步回归',
+        active_days: [40, 68, 74, 139, 196, 251, 288, 316],
+      },
+      journey: [
+        { date: '02/10', day: 40, title: '起草架构基线与接口契约', project: '年度架构演进' },
+        { date: '05/20', day: 139, title: '压测网关连接池与多端回归', project: '年度架构演进' },
+        { date: '11/15', day: 318, title: '完成 Q4 财报自动化核对交付', project: 'Q4 财报自动化' },
+      ],
+      cross_month_links: 2,
+    };
+
+    const legacyNoDaily = {
+      ...fullFixture,
+      daily_turns: [],
+      first_active_date: '',
+      last_active_date: '',
+      streak_start_date: '',
+      streak_end_date: '',
+    };
+
+    for (const payload of [richAllChapters, legacyNoDaily]) {
+      api.getYearReview.mockResolvedValueOnce(payload);
+      await act(async () => {
+        root.render(<YearReviewModal year={payload === legacyNoDaily ? 2025 : 2026} onClose={vi.fn()} returnFocusRef={{ current: opener }} />);
+      });
+      await flush();
+
+      const violations = [];
+      for (const cls of monoClasses) {
+        container.querySelectorAll(`.${cls}`).forEach((el) => {
+          const text = (el.textContent || '').trim();
+          if (/\p{Script=Han}/u.test(text)) {
+            violations.push(`.${cls}: "${text}"`);
+          }
+        });
+      }
+      expect(violations).toEqual([]);
+    }
+  });
+
+  it('co-scrolls cross-month SVG pins with single-row milestone columns across breakpoints and terminates drawn Sankey Bezier curves at each lane slot midpoint', async () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/css/year-review.css'), 'utf8');
     const richWithJourney = {
       ...fullFixture,
       journey: [
@@ -1754,34 +1833,77 @@ describe('YearReviewModal', () => {
     });
     await flush();
 
-    // 1. Cross-month chain pins align at ((i + 0.5) / N) of viewBox width and render polychrome arch filaments
+    // 1. Cross-month chain wraps both SVG and stops inside a shared co-scrolling .cc-yr-chain-track
+    // and never overrides .cc-yr-chain-stops to 2-col or 1-col grids at narrow breakpoints.
     const chainSpread = container.querySelector('[data-yr-spread="chain"]');
-    const chainSvg = chainSpread?.querySelector('svg.cc-yr-chain-svg');
-    const viewWidth = Number((chainSvg?.getAttribute('viewBox') || '0 0 1200 360').split(/\s+/)[2]);
-    const stationRipples = Array.from(chainSvg?.querySelectorAll('circle.cc-yr-pin-ripple') || []);
-    expect(stationRipples.length).toBe(4);
+    const chainScroll = chainSpread?.querySelector('.cc-yr-chain-track-scroll');
+    const chainTrack = chainScroll?.querySelector('.cc-yr-chain-track');
+    expect(chainTrack).toBeTruthy();
+    expect(chainTrack.style.getPropertyValue('--stop-count')).toBe('4');
+
+    const chainSvg = chainTrack.querySelector('svg.cc-yr-chain-svg');
+    const chainStopsWrap = chainTrack.querySelector('.cc-yr-chain-stops');
+    const stopNodes = Array.from(chainStopsWrap?.querySelectorAll('.cc-yr-chain-stop') || []);
+    expect(chainSvg).toBeTruthy();
+    expect(stopNodes.length).toBe(4);
+
+    const [,, vbWStr] = (chainSvg.getAttribute('viewBox') || '').split(/\s+/);
+    const viewWidth = Number(vbWStr);
+    const stationRipples = Array.from(chainSvg.querySelectorAll('circle.cc-yr-pin-ripple'));
+    expect(stationRipples.length).toBe(stopNodes.length);
     stationRipples.forEach((pin, idx) => {
-      const cxRatio = Number(pin.getAttribute('cx')) / viewWidth;
-      expect(cxRatio).toBeCloseTo((idx + 0.5) / 4, 3);
+      const cx = Number(pin.getAttribute('cx'));
+      expect(cx / viewWidth).toBeCloseTo((idx + 0.5) / stopNodes.length, 4);
     });
     const firstArchPaths = chainSvg.querySelector('.cc-yr-flow-reveal')?.querySelectorAll('path') || [];
     expect(firstArchPaths.length).toBeGreaterThanOrEqual(48);
 
-    // 2. Execution Sankey bands use 5-stop wave-dye linearGradients, dual continuous streams, and slot-locked row centers
+    const chainStopsDecls = [...css.matchAll(/\.cc-yr-chain-stops\s*\{([^}]+)\}/g)].map((m) => m[1]);
+    expect(chainStopsDecls.length).toBe(1);
+    expect(chainStopsDecls[0]).toMatch(/grid-template-columns:\s*repeat\(var\(--stop-count/);
+    expect(css).toMatch(/\.cc-yr-chain-track-scroll\s*\{[^}]*overflow-x:\s*auto/);
+    expect(css).toMatch(/\.cc-yr-chain-track\s*\{[^}]*min-width:\s*calc\(var\(--stop-count/);
+
+    // 2. Execution Sankey: parse actual drawn Bezier path terminal coordinates at x = viewWidth
+    // and verify they land at the midpoint of each equal-height lane row slot.
     const execSpread = container.querySelector('[data-yr-spread="execution"]');
-    const sankeySvg = execSpread?.querySelector('svg.cc-yr-sankey-svg');
+    const sankeyStage = execSpread?.querySelector('.cc-yr-sankey-stage');
+    const sankeySvg = sankeyStage?.querySelector('svg.cc-yr-sankey-svg');
+    const laneButtons = Array.from(sankeyStage?.querySelectorAll('.cc-yr-lane-list .cc-yr-lane-row') || []);
     const sankeyBands = Array.from(sankeySvg?.querySelectorAll('[data-sankey-lane]') || []);
-    expect(sankeyBands.length).toBe(5);
-    const sankeyHeight = Number((sankeySvg?.getAttribute('viewBox') || '0 0 320 320').split(/\s+/)[3]);
+
+    expect(laneButtons.length).toBe(5);
+    expect(sankeyBands.length).toBe(laneButtons.length);
+    expect(sankeyStage.style.getPropertyValue('--lane-count')).toBe(String(laneButtons.length));
+    expect(sankeySvg.getAttribute('preserveAspectRatio')).toBe('none');
+
+    const [, , sankeyWStr, sankeyHStr] = (sankeySvg.getAttribute('viewBox') || '').split(/\s+/);
+    const sankeyW = Number(sankeyWStr);
+    const sankeyH = Number(sankeyHStr);
+
     sankeyBands.forEach((band, idx) => {
-      const areaFill = band.querySelector('path')?.getAttribute('fill') || '';
+      const expectedSlotMidY = ((idx + 0.5) / laneButtons.length) * sankeyH;
+      const areaPath = band.querySelector('path');
+      const areaFill = areaPath?.getAttribute('fill') || '';
       const gradMatch = areaFill.match(/^url\(#([^)]+)\)$/);
       expect(gradMatch).toBeTruthy();
-      const grad = sankeySvg.querySelector(`#${gradMatch[1]}`);
-      expect(grad?.querySelectorAll('stop').length).toBeGreaterThanOrEqual(5);
-      expect(band.querySelectorAll('.cc-yr-flow-stream[pathLength="1"]').length).toBeGreaterThanOrEqual(2);
-      const rightY = Number(band.getAttribute('data-target-y'));
-      expect(rightY / sankeyHeight).toBeCloseTo((idx + 0.5) / sankeyBands.length, 3);
+      expect(sankeySvg.querySelector(`#${gradMatch[1]}`)?.querySelectorAll('stop').length).toBeGreaterThanOrEqual(5);
+
+      const areaD = areaPath?.getAttribute('d') || '';
+      const rightEdgeMatch = areaD.match(new RegExp(`\\s${sankeyW}\\s+([\\d.]+)\\s+L${sankeyW}\\s+([\\d.]+)`));
+      expect(rightEdgeMatch).toBeTruthy();
+      const yTop = Number(rightEdgeMatch[1]);
+      const yBottom = Number(rightEdgeMatch[2]);
+      expect(yBottom).toBeGreaterThan(yTop);
+      expect((yTop + yBottom) / 2).toBeCloseTo(expectedSlotMidY, 1);
+
+      const streams = Array.from(band.querySelectorAll('.cc-yr-flow-stream[pathLength="1"]'));
+      expect(streams.length).toBeGreaterThanOrEqual(2);
+      const leadD = streams[0].getAttribute('d') || '';
+      const leadEndMatch = leadD.match(/([\d.]+)\s+([\d.]+)$/);
+      expect(leadEndMatch).toBeTruthy();
+      expect(Number(leadEndMatch[1])).toBeCloseTo(sankeyW, 2);
+      expect(Number(leadEndMatch[2])).toBeCloseTo(expectedSlotMidY, 1);
     });
   });
 });

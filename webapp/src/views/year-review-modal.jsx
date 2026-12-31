@@ -435,12 +435,12 @@ function DaysStationerySheet({ review, active }) {
         <div className="cc-yr-days-prose">
           {review.firstActiveDate && (
             <p className="cc-yr-cue-line" style={{ '--cue-delay': '420ms' }}>
-              {review.year} 年的第一次协作，始于 <strong>{review.firstActiveDate}</strong>。
+              {review.year} 年的第一次协作，始于 <strong className="cc-yr-date-ink">{review.firstActiveDate}</strong>。
             </p>
           )}
           {review.lastActiveDate && review.lastActiveDate !== review.firstActiveDate && (
             <p className="cc-yr-cue-line" style={{ '--cue-delay': '610ms' }}>
-              最近一次落笔，留在 <strong>{review.lastActiveDate}</strong>。
+              最近一次落笔，留在 <strong className="cc-yr-date-ink">{review.lastActiveDate}</strong>。
             </p>
           )}
           <p className="cc-yr-cue-line is-note" style={{ '--cue-delay': '800ms' }}>
@@ -580,7 +580,7 @@ function DailyRingSheet({ review }) {
               : '每一个并肩推进的日子，都留下了刻度。'}
           </h3>
           {(review.streakStartDate && review.streakEndDate) && (
-            <p className="cc-yr-mono-meta cc-yr-cue-line" style={{ '--cue-delay': '960ms' }}>
+            <p className="cc-yr-ring-meta cc-yr-cue-line" style={{ '--cue-delay': '960ms' }}>
               从 {review.streakStartDate} 到 {review.streakEndDate}
               {review.peakWindow ? ` · 常在${review.peakWindow}` : ''}
               {review.lateNightDays > 0 ? ` · ${review.lateNightDays} 个深夜仍在守候` : ''}
@@ -697,7 +697,7 @@ function MonthlyAlmanacTrifold({
             ) : (
               <div key={`agg-${current.month}`} className="cc-yr-pinned-calendar" aria-hidden="true">
                 <span className="cc-yr-paper-sticker" />
-                <p className="cc-yr-mono-meta">已知年度节律摘要</p>
+                <p className="cc-yr-almanac-agg-head">已知年度节律摘要</p>
                 <p className="cc-yr-plate-caption">
                   全年并肩活跃 {review.activeDays} 天
                   {review.longestStreakDays > 1 ? ` · 最长连续 ${review.longestStreakDays} 天` : ''}
@@ -1452,13 +1452,13 @@ function RevisitDialSheet({ review, isRedacted }) {
 
         <div className="cc-yr-revisit-pair">
           <div className="cc-yr-cue-line" style={{ '--cue-delay': '640ms' }}>
-            <span className="cc-yr-mono-meta" style={{ color: PAPER_BLUE }}>
+            <span className="cc-yr-revisit-date" style={{ color: PAPER_BLUE }}>
               {formatChineseDate(rev.startDate) || dayIndexToDateLabel(review.year, rev.startDay)}
             </span>
             <p>{isRedacted ? '首次阶段推进记录' : (rev.beforeTitle || rev.label)}</p>
           </div>
           <div className="cc-yr-cue-line" style={{ '--cue-delay': '1560ms' }}>
-            <span className="cc-yr-mono-meta" style={{ color: CINNABAR }}>
+            <span className="cc-yr-revisit-date" style={{ color: CINNABAR }}>
               {formatChineseDate(rev.endDate) || dayIndexToDateLabel(review.year, rev.endDay)}
             </span>
             <p>{isRedacted ? '后续接力推进记录' : (rev.afterTitle || rev.label)}</p>
@@ -1532,160 +1532,168 @@ function CrossMonthChainTrifold({ review, isRedacted }) {
             </p>
           </header>
 
-          <svg viewBox="0 0 1200 364" className="cc-yr-chain-svg" aria-hidden="true">
-            <defs>
-              <linearGradient
-                id="yr-chain-axis-grad"
-                gradientUnits="userSpaceOnUse"
-                x1={axisStartX}
-                y1="336"
-                x2={axisEndX}
-                y2="336"
-              >
-                <stop offset="0%" style={{ stopColor: 'var(--yr-spec-1)' }} />
-                <stop offset="50%" style={{ stopColor: 'var(--yr-spec-3)' }} />
-                <stop offset="100%" style={{ stopColor: 'var(--yr-ink-peak)' }} />
-              </linearGradient>
-            </defs>
-            {segments.map((seg, idx) => {
-              const segColor = idx % 2 === 0 ? PAPER_BLUE : CINNABAR;
-              const segDelay = 480 + idx * 520;
-              return (
-                <g key={seg.key}>
-                  <g className="cc-yr-flow-reveal" style={{ '--flow-delay': `${segDelay}ms` }}>
-                    {seg.filaments.map((fl, fIdx) => (
-                      <path
-                        key={fIdx}
-                        d={fl.d}
-                        fill="none"
-                        stroke={fl.stroke}
-                        strokeWidth={fl.major ? 1.18 : 0.56}
-                        opacity={fl.major ? 0.68 : 0.44}
-                      />
-                    ))}
-                    {seg.leadD && (
-                      <path
-                        d={seg.leadD}
-                        pathLength="1"
-                        fill="none"
-                        stroke={segColor}
-                        strokeWidth="2.15"
-                        className="cc-yr-live-stroke is-auto"
-                        style={{ '--trace-delay': `${segDelay + 90}ms` }}
-                      />
-                    )}
-                    {seg.echoD && (
-                      <path
-                        d={seg.echoD}
-                        pathLength="1"
-                        fill="none"
-                        stroke={CINNABAR}
-                        strokeWidth="1.25"
-                        className="cc-yr-live-stroke is-auto"
-                        style={{ '--trace-delay': `${segDelay + 260}ms` }}
-                      />
-                    )}
-                  </g>
-                  <text
-                    x={seg.midX}
-                    y="272"
-                    textAnchor="middle"
-                    className="cc-yr-chain-gap cc-yr-cue-line"
-                    style={{ '--cue-delay': `${segDelay + 220}ms` }}
+          <div className="cc-yr-chain-track-scroll">
+            <div className="cc-yr-chain-track" style={{ '--stop-count': count }}>
+              <svg viewBox="0 0 1200 364" className="cc-yr-chain-svg" aria-hidden="true">
+                <defs>
+                  <linearGradient
+                    id="yr-chain-axis-grad"
+                    gradientUnits="userSpaceOnUse"
+                    x1={axisStartX}
+                    y1="336"
+                    x2={axisEndX}
+                    y2="336"
                   >
-                    +{seg.dt} 天
-                  </text>
-                </g>
-              );
-            })}
-            {stops.map((stop, idx) => {
-              const cx = xAt(idx);
-              const color = idx === 0 ? PAPER_BLUE : CINNABAR;
-              const pinDelay = 360 + idx * 520;
-              return (
-                <g key={`${stop.day}-${idx}`}>
-                  <line
-                    x1={cx}
-                    y1="172"
-                    x2={cx}
-                    y2="292"
-                    stroke={INK_MUTED}
-                    strokeOpacity="0.38"
-                    strokeWidth="1"
-                    strokeDasharray="2.5 3.5"
-                    className="cc-yr-cue-line"
-                    style={{ '--cue-delay': `${pinDelay + 70}ms` }}
-                  />
-                  <circle
-                    cx={cx}
-                    cy="172"
-                    r="17"
-                    fill="none"
-                    stroke={color}
-                    strokeWidth="1.25"
-                    className="cc-yr-pin-ripple"
-                    style={{ '--pin-delay': `${pinDelay + 40}ms` }}
-                  />
-                  <g className="cc-yr-pin-land" style={{ '--pin-delay': `${pinDelay}ms` }}>
-                    <circle cx={cx} cy="172" r="10.5" fill="var(--yr-paper)" stroke={color} strokeWidth="1.45" />
-                    <circle cx={cx} cy="172" r="5.2" fill={color} />
-                  </g>
-                </g>
-              );
-            })}
+                    <stop offset="0%" style={{ stopColor: 'var(--yr-spec-1)' }} />
+                    <stop offset="50%" style={{ stopColor: 'var(--yr-spec-3)' }} />
+                    <stop offset="100%" style={{ stopColor: 'var(--yr-ink-peak)' }} />
+                  </linearGradient>
+                </defs>
+                {segments.map((seg, idx) => {
+                  const segColor = idx % 2 === 0 ? PAPER_BLUE : CINNABAR;
+                  const segDelay = 480 + idx * 520;
+                  return (
+                    <g key={seg.key}>
+                      <g className="cc-yr-flow-reveal" style={{ '--flow-delay': `${segDelay}ms` }}>
+                        {seg.filaments.map((fl, fIdx) => (
+                          <path
+                            key={fIdx}
+                            d={fl.d}
+                            fill="none"
+                            stroke={fl.stroke}
+                            strokeWidth={fl.major ? 1.18 : 0.56}
+                            opacity={fl.major ? 0.68 : 0.44}
+                          />
+                        ))}
+                        {seg.leadD && (
+                          <path
+                            d={seg.leadD}
+                            pathLength="1"
+                            fill="none"
+                            stroke={segColor}
+                            strokeWidth="2.15"
+                            className="cc-yr-live-stroke is-auto"
+                            style={{ '--trace-delay': `${segDelay + 90}ms` }}
+                          />
+                        )}
+                        {seg.echoD && (
+                          <path
+                            d={seg.echoD}
+                            pathLength="1"
+                            fill="none"
+                            stroke={CINNABAR}
+                            strokeWidth="1.25"
+                            className="cc-yr-live-stroke is-auto"
+                            style={{ '--trace-delay': `${segDelay + 260}ms` }}
+                          />
+                        )}
+                      </g>
+                      <text
+                        x={seg.midX}
+                        y="272"
+                        textAnchor="middle"
+                        className="cc-yr-chain-gap cc-yr-cue-line"
+                        style={{ '--cue-delay': `${segDelay + 220}ms` }}
+                      >
+                        <tspan className="cc-yr-chain-gap-num">+{seg.dt}</tspan>
+                        {' '}
+                        天
+                      </text>
+                    </g>
+                  );
+                })}
+                {stops.map((stop, idx) => {
+                  const cx = xAt(idx);
+                  const color = idx === 0 ? PAPER_BLUE : CINNABAR;
+                  const pinDelay = 360 + idx * 520;
+                  return (
+                    <g key={`${stop.day}-${idx}`}>
+                      <line
+                        x1={cx}
+                        y1="172"
+                        x2={cx}
+                        y2="292"
+                        stroke={INK_MUTED}
+                        strokeOpacity="0.38"
+                        strokeWidth="1"
+                        strokeDasharray="2.5 3.5"
+                        className="cc-yr-cue-line"
+                        style={{ '--cue-delay': `${pinDelay + 70}ms` }}
+                      />
+                      <circle
+                        cx={cx}
+                        cy="172"
+                        r="17"
+                        fill="none"
+                        stroke={color}
+                        strokeWidth="1.25"
+                        className="cc-yr-pin-ripple"
+                        style={{ '--pin-delay': `${pinDelay + 40}ms` }}
+                      />
+                      <g className="cc-yr-pin-land" style={{ '--pin-delay': `${pinDelay}ms` }}>
+                        <circle cx={cx} cy="172" r="10.5" fill="var(--yr-paper)" stroke={color} strokeWidth="1.45" />
+                        <circle cx={cx} cy="172" r="5.2" fill={color} />
+                      </g>
+                    </g>
+                  );
+                })}
 
-            {/* Annual timeline register bar along the bottom of the tri-fold */}
-            <g className="cc-yr-chain-register" style={{ '--cue-delay': `${520 + (count - 1) * 520}ms` }}>
-              <line x1={regPad} y1="336" x2={1200 - regPad} y2="336" stroke={INK_MUTED} strokeOpacity="0.34" strokeWidth="1.05" />
-              <line
-                x1={axisStartX}
-                y1="336"
-                x2={axisEndX}
-                y2="336"
-                stroke="url(#yr-chain-axis-grad)"
-                strokeWidth="3.2"
-                strokeLinecap="round"
-                className="cc-yr-rule-draw"
-              />
-              {review.hasDailyTurns && review.dailyTurns.map((turns, dIdx) => {
-                if (turns <= 0 && dIdx % 7 !== 0) return null;
-                const ux = dayToAxisX(dIdx);
-                return (
+                {/* Annual timeline register bar along the bottom of the tri-fold */}
+                <g className="cc-yr-chain-register" style={{ '--cue-delay': `${520 + (count - 1) * 520}ms` }}>
+                  <line x1={regPad} y1="336" x2={1200 - regPad} y2="336" stroke={INK_MUTED} strokeOpacity="0.34" strokeWidth="1.05" />
                   <line
-                    key={dIdx}
-                    x1={ux}
-                    y1="332"
-                    x2={ux}
-                    y2={turns > 0 ? 321 : 328}
-                    stroke={turns > 0 ? PAPER_BLUE : TICK_MUTED}
-                    strokeWidth={turns > 0 ? 1.2 : 0.8}
-                    opacity={turns > 0 ? 0.78 : 0.4}
+                    x1={axisStartX}
+                    y1="336"
+                    x2={axisEndX}
+                    y2="336"
+                    stroke="url(#yr-chain-axis-grad)"
+                    strokeWidth="3.2"
+                    strokeLinecap="round"
+                    className="cc-yr-rule-draw"
                   />
-                );
-              })}
-              {stops.map((s, idx) => (
-                <circle
-                  key={`reg-${s.day}-${idx}`}
-                  cx={dayToAxisX(s.day)}
-                  cy="336"
-                  r="4.3"
-                  fill={idx === 0 ? PAPER_BLUE : CINNABAR}
-                />
-              ))}
-            </g>
-          </svg>
+                  {review.hasDailyTurns && review.dailyTurns.map((turns, dIdx) => {
+                    if (turns <= 0 && dIdx % 7 !== 0) return null;
+                    const ux = dayToAxisX(dIdx);
+                    return (
+                      <line
+                        key={dIdx}
+                        x1={ux}
+                        y1="332"
+                        x2={ux}
+                        y2={turns > 0 ? 321 : 328}
+                        stroke={turns > 0 ? PAPER_BLUE : TICK_MUTED}
+                        strokeWidth={turns > 0 ? 1.2 : 0.8}
+                        opacity={turns > 0 ? 0.78 : 0.4}
+                      />
+                    );
+                  })}
+                  {stops.map((s, idx) => (
+                    <circle
+                      key={`reg-${s.day}-${idx}`}
+                      cx={dayToAxisX(s.day)}
+                      cy="336"
+                      r="4.3"
+                      fill={idx === 0 ? PAPER_BLUE : CINNABAR}
+                    />
+                  ))}
+                </g>
+              </svg>
 
-          <div className="cc-yr-chain-stops" style={{ '--stop-count': count }}>
-            {stops.map((stop, idx) => (
-              <div
-                key={`${stop.date}-${idx}`}
-                className="cc-yr-chain-stop cc-yr-cue-line"
-                style={{ '--cue-delay': `${430 + idx * 520}ms` }}
-              >
-                <span className="cc-yr-chain-date">{stop.date}</span>
-                <strong>{isRedacted ? `阶段里程碑 #${idx + 1}` : stop.title}</strong>
+              <div className="cc-yr-chain-stops">
+                {stops.map((stop, idx) => (
+                  <div
+                    key={`${stop.date}-${idx}`}
+                    className="cc-yr-chain-stop cc-yr-cue-line"
+                    style={{ '--cue-delay': `${430 + idx * 520}ms` }}
+                  >
+                    <span className={/\p{Script=Han}/u.test(stop.date) ? 'cc-yr-revisit-date' : 'cc-yr-chain-date'}>
+                      {stop.date}
+                    </span>
+                    <strong>{isRedacted ? `阶段里程碑 #${idx + 1}` : stop.title}</strong>
+                  </div>
+                ))}
               </div>
-            ))}
+            </div>
           </div>
 
           <p className="cc-yr-trifold-hint cc-yr-cue-line" style={{ '--cue-delay': `${640 + (count - 1) * 520}ms` }}>
@@ -2410,6 +2418,8 @@ export default function YearReviewModal({
   const handleStagePointerDown = (event) => {
     if (!review || review.mode !== 'full' || !event.isPrimary || event.button !== 0) return;
     if (event.target.closest('button, a, input, label, canvas, table')) return;
+    const scroller = event.target.closest('.cc-yr-chain-track-scroll');
+    if (scroller && scroller.scrollWidth > scroller.clientWidth + 2) return;
     pointerGestureRef.current = {
       id: event.pointerId,
       x: event.clientX,
@@ -2423,6 +2433,8 @@ export default function YearReviewModal({
     pointerGestureRef.current = null;
     if (!g || g.id !== event.pointerId || g.act !== activeAct) return;
     if (event.target.closest('button, a, input, label, canvas, table')) return;
+    const scroller = event.target.closest('.cc-yr-chain-track-scroll');
+    if (scroller && scroller.scrollWidth > scroller.clientWidth + 2) return;
     const dx = event.clientX - g.x;
     const dy = event.clientY - g.y;
     if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {

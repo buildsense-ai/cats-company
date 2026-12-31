@@ -1234,10 +1234,6 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   width: min(92vw, 668px);
 }
 
-.cc-yr-sheet--manuscript {
-  width: min(93vw, 668px);
-}
-
 .cc-yr-backing-leaf {
   position: absolute;
   inset: 5px -5px -5px 5px;
@@ -1450,14 +1446,6 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   text-wrap: pretty;
 }
 
-.cc-yr-mono-meta {
-  margin: 0 0 6px;
-  font-family: var(--yr-font-mono);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--yr-paper-muted);
-}
-
 .cc-yr-plate-caption {
   margin: 6px auto 0;
   max-width: 44ch;
@@ -1657,8 +1645,9 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 
 .cc-yr-cal-weekdays {
   margin-bottom: 6px;
-  font-family: var(--yr-font-mono);
-  font-size: 10.5px;
+  font-family: var(--yr-font-sans);
+  font-size: 11px;
+  font-weight: 500;
   color: var(--yr-paper-muted);
 }
 
@@ -1770,9 +1759,14 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 .cc-yr-exec-layout {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(268px, 1.02fr) minmax(0, 1.88fr);
-  gap: 28px;
+  grid-template-columns: minmax(232px, 0.94fr) minmax(0, 1.92fr);
+  gap: clamp(18px, 2.4vw, 28px);
   align-items: center;
+}
+
+.cc-yr-exec-left,
+.cc-yr-exec-right {
+  min-width: 0;
 }
 
 .cc-yr-exec-hero {
@@ -1887,21 +1881,22 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 
 .cc-yr-lane-table-head {
   display: grid;
-  grid-template-columns: minmax(148px, 0.84fr) minmax(0, 1.38fr);
+  grid-template-columns: minmax(108px, 0.68fr) minmax(0, 1.38fr);
   gap: 0;
   align-items: end;
 }
 
 .cc-yr-lane-cols-head {
   display: grid;
-  grid-template-columns: 10px minmax(104px, 1.28fr) 88px 52px 44px;
+  grid-template-columns: 8px minmax(88px, 1fr) minmax(56px, 84px) 44px 38px;
   align-items: center;
-  gap: 10px;
-  padding: 0 10px 6px;
+  gap: 8px;
+  padding: 0 8px 6px;
   border-bottom: 1px solid var(--yr-paper-line);
   font-family: var(--yr-font-sans);
   font-size: 11px;
   color: var(--yr-paper-muted);
+  min-width: 0;
 }
 
 .cc-yr-lane-cols-head .is-col-num {
@@ -1910,7 +1905,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 
 .cc-yr-sankey-stage {
   display: grid;
-  grid-template-columns: minmax(148px, 0.84fr) minmax(0, 1.38fr);
+  grid-template-columns: minmax(108px, 0.68fr) minmax(0, 1.38fr);
   align-items: stretch;
   gap: 0;
 }
@@ -1926,14 +1921,16 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   display: grid;
   grid-template-rows: repeat(var(--lane-count, 1), minmax(54px, 1fr));
   gap: 0;
+  min-width: 0;
 }
 
 .cc-yr-lane-row {
   display: grid;
-  grid-template-columns: 10px minmax(104px, 1.28fr) 88px 52px 44px;
+  grid-template-columns: 8px minmax(88px, 1fr) minmax(56px, 84px) 44px 38px;
   align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
+  gap: 8px;
+  padding: 6px 8px;
+  min-width: 0;
   border: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--yr-paper-line) 72%, transparent);
   border-radius: 0;
@@ -2210,6 +2207,19 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   color: var(--yr-paper-muted);
 }
 
+.cc-yr-chain-track-scroll {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 4px;
+}
+
+.cc-yr-chain-track {
+  width: 100%;
+  min-width: calc(var(--stop-count, 3) * 136px);
+}
+
 .cc-yr-chain-svg {
   width: 100%;
   height: auto;
@@ -2217,9 +2227,15 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 }
 
 .cc-yr-chain-gap {
+  font-family: var(--yr-font-sans);
+  font-size: 13.5px;
+  fill: var(--yr-paper-muted);
+}
+
+.cc-yr-chain-gap-num {
   font-family: var(--yr-font-mono);
   font-size: 14.5px;
-  fill: var(--yr-paper-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .cc-yr-chain-stops {
@@ -2231,7 +2247,8 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 }
 
 .cc-yr-chain-stop {
-  padding: 0 10px;
+  padding: 0 8px;
+  min-width: 0;
 }
 
 .cc-yr-chain-date {
@@ -2702,10 +2719,6 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   .cc-yr-project-ridge-row {
     grid-template-columns: minmax(120px, 1fr) minmax(140px, 196px);
   }
-  .cc-yr-chain-stops {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 8px;
-  }
   .cc-yr-poster-frame {
     max-width: 310px;
     margin: 0 auto;
@@ -2750,8 +2763,8 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
   }
-  .cc-yr-chain-stops {
-    grid-template-columns: minmax(0, 1fr);
+  .cc-yr-chain-stop strong {
+    font-size: 13.5px;
   }
   .cc-yr-atlas-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -2854,7 +2867,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   .cc-yr-spread.is-active .cc-yr-cue-line,
   .cc-yr-spread.is-active .cc-yr-days-row,
   .cc-yr-spread.is-active .cc-yr-lane-row {
-    animation: yr-cue-rise 580ms var(--cue-delay, 0ms) cubic-bezier(0.22, 0.78, 0.24, 1) both;
+    animation: yr-cue-rise 580ms var(--cue-delay, 0ms) cubic-bezier(0.22, 0.78, 0.24, 1) backwards;
   }
 
   /* Opening Book Mark Unfold (Cover & Atlas) */
@@ -2901,13 +2914,13 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
 
   /* Physical Stationery Paper Glide & Settle onto Desk */
   .cc-yr-spread.is-active .cc-yr-backing-leaf {
-    animation: yr-paper-settle 940ms 80ms cubic-bezier(0.2, 0.78, 0.22, 1) both;
+    animation: yr-paper-settle 940ms 80ms cubic-bezier(0.2, 0.78, 0.22, 1) backwards;
   }
   .cc-yr-spread.is-active .cc-yr-paper-leaf:not(.cc-yr-archive-leaf) {
-    animation: yr-paper-glide 960ms 110ms cubic-bezier(0.2, 0.78, 0.22, 1) both;
+    animation: yr-paper-glide 960ms 110ms cubic-bezier(0.2, 0.78, 0.22, 1) backwards;
   }
   .cc-yr-spread.is-active .cc-yr-archive-leaf {
-    animation: yr-paper-glide-flat 920ms 110ms cubic-bezier(0.2, 0.78, 0.22, 1) both;
+    animation: yr-paper-glide-flat 920ms 110ms cubic-bezier(0.2, 0.78, 0.22, 1) backwards;
   }
   .cc-yr-spread.is-active .cc-yr-days-ledger {
     transform-origin: 0% 50%;
@@ -3015,7 +3028,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
     --wing-dx: -28px;
   }
   .cc-yr-spread.is-active .cc-yr-atlas-tile {
-    animation: yr-open-leaf 860ms calc(140ms + var(--leaf-lag, 220ms)) cubic-bezier(0.16, 0.76, 0.21, 1) both;
+    animation: yr-open-leaf 860ms calc(140ms + var(--leaf-lag, 220ms)) cubic-bezier(0.16, 0.76, 0.21, 1) backwards;
   }
   .cc-yr-spread.is-active .cc-yr-atlas-heatmap-reveal {
     animation: yr-reveal-weeks 940ms calc(220ms + var(--leaf-lag, 220ms)) cubic-bezier(0.24, 0.6, 0.25, 1) both;
@@ -3175,7 +3188,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   }
   to {
     opacity: 1;
-    transform: rotate(-1.6deg);
+    transform: rotate(-1.75deg);
   }
 }
 
@@ -3186,7 +3199,7 @@ html body #year-review-dialog:is(:focus, :focus-visible) {
   }
   to {
     opacity: 1;
-    transform: rotate(0.85deg);
+    transform: rotate(0.75deg);
   }
 }
 
