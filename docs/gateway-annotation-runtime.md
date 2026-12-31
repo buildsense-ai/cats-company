@@ -51,6 +51,8 @@ sdk?.setRevision('r8');
 
 - 短点击（最大轴位移 ≤6px）捕获起点 element，要求仍在当前 document 且非敏感 subtree。
 - 点击可读的同源 iframe 内控件时，按边框和缩放换算到最外层视口，逐层裁剪后仅提交 `region`，不透传子页面选择器或文字。最多向内定位三层。无法读取的嵌入页面和过大的布局容器会提示用户拖框选择。
+- 桌面端在批注模式下可以用滚轮或触控板浏览可读的同源子页面。光标下的列表优先滚动，到边界后按页面的滚动设置交给上层。Ctrl 或 Command 加滚轮仍由浏览器处理。退出批注即移除滚轮监听。
+- 在「应用与能力」中添加批注后可直接滚动到下一处，已添加的批注保留原截图。点击「查看批注」或按 Esc 回到草稿，确认发送前不会提交。未添加的选区随滚动失效，保留文字供重新选取。
 - 最大轴位移 >6px 解析为 region，使用 **mouseup 实际坐标**；先与 viewport 求交。正面积的窄框有效，零面积拖动丢弃，不能退回 element。
 - mouseup 只发布一次，浏览器随后 click 被消费，不追加 element；拦截 document capture 的 pointer down/up、mouse down/move/up、click/dblclick/auxclick，避免 app 元素普通事件/默认操作。SDK 无法撤回在安装前已经运行的 window capture 监听，应用全局监听时序仍需真实浏览器验证。
 - `select` 必须包含合法正面积 `target.rect`、`coordinate_space:'viewport'` 和 `viewport`。element 无 bbox/完全不可见时 fail closed，不捏造点坐标。发布后保留高亮，直到父页面 off/new mode、导航、revision/session 更换或下一次选择。

@@ -1,5 +1,6 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Simulate } from 'react-dom/test-utils';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import ArtifactReviewViewer from './artifact-review-viewer';
 import ArtifactAnnotationPermissions from '../widgets/artifact-annotation-permissions';
@@ -133,7 +134,7 @@ test('accepts 6.8s conversation reads and retains the reply across a polling err
   expect(container.textContent).toContain('已经完成');
 });
 
-test('the composer yields its area only while targeting and keeps the same draft on selection and Escape', async () => {
+async function startReview() {
   const origin = new URL(app.viewerURL).origin;
   const open = { open_ref: 'abc', app_id: app.id, app_origin: origin, agent_uid: 42, topic_id: 'review' };
   api.requestArtifactLaunch.mockResolvedValue({ open_binding: open });
@@ -150,11 +151,17 @@ test('the composer yields its area only while targeting and keeps the same draft
       page: { path: '/lesson/' }, ...extra },
   })));
   await emit('ready', { request_id, capabilities: ['region', 'element'] });
-  expect(body.hasAttribute('data-selecting')).toBe(true);
-  await emit('target', { selection: { id: 'target', kind: 'region', label: '日期', target: {
+  const select = (id = 'target', scroll_y = 0) => emit('target', { selection: { id, kind: 'region', label: '日期', target: {
     rect: { x: 0.3, y: 0.4, width: 0.5, height: 0.5 }, coordinate_space: 'viewport',
-    viewport: { width: 1000, height: 800, scroll_x: 0, scroll_y: 0 },
+    viewport: { width: 1000, height: 800, scroll_x: 0, scroll_y },
   } } });
+  return { body, dock, posted, emit, select, session: sessions.get(app.id) };
+}
+
+test('the composer yields its area only while targeting and keeps the same draft on selection and Escape', async () => {
+  const { body, dock, posted, emit, select } = await startReview();
+  expect(body.hasAttribute('data-selecting')).toBe(true);
+  await select();
   expect(body.hasAttribute('data-selecting')).toBe(false);
   await click(document.querySelector('[aria-label="取消批注"]'));
   expect(body.hasAttribute('data-selecting')).toBe(true);
@@ -162,6 +169,35 @@ test('the composer yields its area only while targeting and keeps the same draft
   expect(body.hasAttribute('data-selecting')).toBe(false);
   expect(body.querySelector('.cc-app-review-dock')).toBe(dock);
   expect(dock.querySelector('textarea').value).toBe('保留要求');
+  posted.mockRestore();
+});
+
+test('keeps targeting between additions and reviews all drafts together after scrolling', async () => {
+  const { body, dock, posted, emit, select, session } = await startReview();
+  for (let n = 1; n <= 2; n++) {
+    if (n > 1) await emit('page');
+    await select('order-' + n, (n - 1) * 400);
+    const text = document.querySelector('.gateway-annotation-popover textarea');
+    expect(text.value).toBe('');
+    await act(async () => {
+      text.value = '核对订单 ' + n;
+      Simulate.change(text);
+    });
+    // This fixture has no renderer. The text-only option uses the same staging path.
+    await click(document.querySelector('.gateway-annotation-screenshots input[type="checkbox"]'));
+    await click(button('添加批注'));
+    expect(body.hasAttribute('data-selecting')).toBe(true);
+    expect(document.querySelector('.gateway-annotation-popover')).toBeNull();
+    expect(button(`查看批注（${n}）`).getAttribute('aria-pressed')).toBe('true');
+  }
+  await click(button('查看批注（2）'));
+  expect(body.hasAttribute('data-selecting')).toBe(false);
+  expect(session.drafts.map(d => [d.body, d.selection.target.viewport.scroll_y])).toEqual([
+    ['核对订单 1', 0], ['核对订单 2', 400],
+  ]);
+  expect(dock.querySelector('textarea').value).toBe('保留要求');
+  expect(api.sendArtifactAnnotations).not.toHaveBeenCalled();
+  expect(api.requestArtifactLaunch).toHaveBeenCalledTimes(1);
   posted.mockRestore();
 });
 
