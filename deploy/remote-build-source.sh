@@ -34,6 +34,10 @@ touch "$source_bundle" "$source_root"
 # mirror and allow overrides via REMOTE_NPM_REGISTRY.
 npm_registry="${REMOTE_NPM_REGISTRY:-https://registry.npmmirror.com}"
 
+# Remote builds run with host networking, Tencent Cloud's Alpine mirror, and
+# BuildKit inline cache metadata. The previous default mirror stalled package
+# downloads inside the bridge network, and inline metadata lets --cache-from
+# reuse unchanged layers even after the local BuildKit cache is pruned.
 cd "$source_root"
 
 # Reuse layers from the last deployed revision whenever that image is still
@@ -65,8 +69,10 @@ else
   server_cache_args=()
   while IFS= read -r arg; do [ -n "$arg" ] && server_cache_args+=("$arg"); done < <(cache_args_for "ghcr.io/${owner}/cats-company-server")
   timeout "$server_build_timeout" docker build --progress=plain "${server_cache_args[@]}" \
+    --network host \
+    --build-arg BUILDKIT_INLINE_CACHE=1 \
     --build-arg GOPROXY="${REMOTE_GOPROXY:-https://goproxy.cn,direct}" \
-    --build-arg APK_REPOSITORY="${REMOTE_ALPINE_REPOSITORY:-https://mirrors.aliyun.com/alpine}" \
+    --build-arg APK_REPOSITORY="${REMOTE_ALPINE_REPOSITORY:-https://mirrors.cloud.tencent.com/alpine}" \
     -f deploy/Dockerfile.server \
     -t "$server_image" \
     .
@@ -81,6 +87,8 @@ else
   dreamina_cache_args=()
   while IFS= read -r arg; do [ -n "$arg" ] && dreamina_cache_args+=("$arg"); done < <(cache_args_for "ghcr.io/${owner}/cats-company-dreamina-worker")
   timeout "$dreamina_build_timeout" docker build --progress=plain "${dreamina_cache_args[@]}" \
+    --network host \
+    --build-arg BUILDKIT_INLINE_CACHE=1 \
     -f deploy/Dockerfile.dreamina \
     -t "$dreamina_image" \
     .
@@ -95,6 +103,8 @@ else
   shimo_cache_args=()
   while IFS= read -r arg; do [ -n "$arg" ] && shimo_cache_args+=("$arg"); done < <(cache_args_for "ghcr.io/${owner}/cats-company-shimo-worker")
   timeout "$shimo_worker_build_timeout" docker build --progress=plain "${shimo_cache_args[@]}" \
+    --network host \
+    --build-arg BUILDKIT_INLINE_CACHE=1 \
     --build-arg DEBIAN_MIRROR="${REMOTE_DEBIAN_MIRROR:-http://mirrors.ustc.edu.cn/debian}" \
     --build-arg DEBIAN_SECURITY_MIRROR="${REMOTE_DEBIAN_SECURITY_MIRROR:-http://mirrors.ustc.edu.cn/debian-security}" \
     -f services/shimo-browser-worker/Dockerfile \
@@ -142,10 +152,12 @@ build_web_image() {
   web_base_image="$(resolve_web_base_image)"
   echo "Building web image locally (timeout ${fallback_build_timeout}s)."
   timeout "$fallback_build_timeout" docker build --progress=plain \
+    --network host \
+    --build-arg BUILDKIT_INLINE_CACHE=1 \
     --build-arg REACT_APP_API_BASE="${REMOTE_WEB_REACT_APP_API_BASE:-}" \
     --build-arg NGINX_BROTLI_BASE_IMAGE="$web_base_image" \
     --build-arg NPM_REGISTRY="$npm_registry" \
-    --build-arg APK_REPOSITORY="${REMOTE_ALPINE_REPOSITORY:-https://mirrors.aliyun.com/alpine}" \
+    --build-arg APK_REPOSITORY="${REMOTE_ALPINE_REPOSITORY:-https://mirrors.cloud.tencent.com/alpine}" \
     -f deploy/Dockerfile.nginx \
     -t "$web_image" \
     .
@@ -187,6 +199,8 @@ build_website_image() {
   website_build_timeout="${REMOTE_WEBSITE_BUILD_TIMEOUT_SECONDS:-900}"
   echo "Building website image locally (timeout ${website_build_timeout}s)."
   timeout "$website_build_timeout" docker build --progress=plain \
+    --network host \
+    --build-arg BUILDKIT_INLINE_CACHE=1 \
     --build-arg VITE_APP_BASE_URL="${REMOTE_WEBSITE_APP_BASE_URL:-https://app.catsco.cn}" \
     --build-arg NPM_REGISTRY="$npm_registry" \
     -f deploy/Dockerfile.website \

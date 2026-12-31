@@ -38,11 +38,18 @@ class DeployTestWorkflowTest(unittest.TestCase):
         web_build = re.search(r"(?ms)^build_web_image\(\) \{\n(.*?)^\}", script)
         self.assertIsNotNone(web_build)
         self.assertIn(
-            '--build-arg APK_REPOSITORY="${REMOTE_ALPINE_REPOSITORY:-https://mirrors.aliyun.com/alpine}"',
+            '--build-arg APK_REPOSITORY="${REMOTE_ALPINE_REPOSITORY:-https://mirrors.cloud.tencent.com/alpine}"',
             web_build.group(1),
         )
         self.assertIn('-f deploy/Dockerfile.nginx', web_build.group(1))
         self.assertIn('-t "$web_image"', web_build.group(1))
+
+    def test_remote_builds_use_host_network_and_inline_cache(self):
+        script = (ROOT / "deploy/remote-build-source.sh").read_text(encoding="utf-8")
+        self.assertEqual(script.count("docker build --progress=plain"), 5)
+        self.assertEqual(script.count("--network host"), 5)
+        self.assertEqual(script.count("--build-arg BUILDKIT_INLINE_CACHE=1"), 5)
+        self.assertNotIn("mirrors.aliyun.com", script)
 
     def test_web_alpine_mirror_is_set_before_package_install_in_build_stage(self):
         contents = (ROOT / "deploy/Dockerfile.nginx").read_text(encoding="utf-8")
