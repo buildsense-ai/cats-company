@@ -99,9 +99,7 @@ a transaction. Its rollback order remains 000057 down, then 000056 down.
 
 Search retains a read-only transaction with `SET LOCAL plan_cache_mode =
 force_custom_plan`. This lets PostgreSQL choose an index for selective terms
-and ordered history reads for common terms. The built-in gram query does not
-re-evaluate the document with `LIKE`; the exact visible-field predicates reject
-the rare non-contiguous gram candidates. The built-in index supports Unicode
+and ordered history reads for common terms. The built-in index supports Unicode
 and punctuation byte triples. Two ASCII characters have no triple and use the
 document filter directly; such searches can still scan history and retain the
 eight-second request budget.
