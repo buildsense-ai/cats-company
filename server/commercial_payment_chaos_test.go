@@ -491,10 +491,14 @@ func TestCommercialRelayDeployRetriesAreBounded(t *testing.T) {
 	syncer := newCommercialDeploySyncer(store, relay)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	syncer.Start(ctx)
+	// Queue duplicates before the worker starts so every Enqueue coalesces
+	// into the initial generation. Starting between enqueues lets a fast first
+	// failure trigger the fresh-update path and makes the request count depend
+	// on scheduler timing.
 	for range 100 {
 		syncer.Enqueue(38)
 	}
+	syncer.Start(ctx)
 
 	deadline := time.Now().Add(time.Second)
 	for relay.requestCount.Load() < 3 && time.Now().Before(deadline) {
