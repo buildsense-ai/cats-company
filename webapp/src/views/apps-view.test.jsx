@@ -1115,6 +1115,11 @@ describe('AppsView', () => {
     expect(container.querySelector('[aria-label="共享应用"]').scrollTop).toBe(320);
 
     // Browser Forward mints a fresh launch credential instead of reusing a spent code.
+    // Any slow launch started from the catalogue before Forward must be cancelled.
+    let finishSlowLaunch;
+    mocks.requestArtifactLaunch.mockImplementationOnce(() => new Promise(resolve => { finishSlowLaunch = resolve; }));
+    await act(async () => { container.querySelector('[aria-label="打开应用 Saturday 演示应用"]').click(); });
+
     mocks.requestArtifactLaunch.mockResolvedValueOnce({
       launch_url: 'https://artifact.catsco.cc/_launch/friend-demo?code=forward-code',
     });
@@ -1122,6 +1127,13 @@ describe('AppsView', () => {
     await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')); });
     expect(container.querySelector('iframe')?.src)
       .toBe('https://artifact.catsco.cc/_launch/friend-demo?code=forward-code');
+
+    await act(async () => {
+      finishSlowLaunch({ launch_url: 'https://artifact.catsco.cc/_launch/saturday-demo?code=stale-slow' });
+    });
+    expect(container.querySelector('iframe')?.src)
+      .toBe('https://artifact.catsco.cc/_launch/friend-demo?code=forward-code');
+    expect(window.history.state.ccView.app).toBe('friend-demo');
 
     // Another account must never inherit user 7's open Artifact from history.state.
     await act(async () => { root.render(<AppsView user={{ uid: 8 }} viewStateRef={viewStateRef} />); });

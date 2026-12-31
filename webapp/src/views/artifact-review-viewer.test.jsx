@@ -314,3 +314,29 @@ test('keeps the current Artifact frame mounted when a refresh fails and recovers
   expect(container.querySelector('iframe')).not.toBe(initialFrame);
   expect(container.querySelector('iframe').src).toBe('https://artifact.catsco.cc/_launch/lesson?code=retry-ok');
 });
+
+test('prevents refresh and annotation handshake from racing while either operation is in flight', async () => {
+  const pendingRefresh = defer();
+  api.requestArtifactLaunch.mockReturnValueOnce(pendingRefresh.promise);
+  await act(async () => root.render(<ArtifactReviewViewer app={app} />));
+
+  const annotateBtn = container.querySelector('[aria-label="批注应用"]');
+  const refreshBtn = container.querySelector('[aria-label="刷新应用"]');
+
+  await click(refreshBtn);
+  expect(refreshBtn.disabled).toBe(true);
+  expect(annotateBtn.disabled).toBe(true);
+
+  await act(async () => pendingRefresh.resolve({ launch_url: 'https://artifact.catsco.cc/_launch/lesson?code=done' }));
+  expect(refreshBtn.disabled).toBe(false);
+  expect(annotateBtn.disabled).toBe(false);
+
+  const pendingBinding = defer();
+  api.requestArtifactLaunch.mockReturnValueOnce(pendingBinding.promise);
+  await click(annotateBtn);
+  expect(annotateBtn.disabled).toBe(true);
+  expect(refreshBtn.disabled).toBe(true);
+
+  await act(async () => pendingBinding.resolve({}));
+  expect(refreshBtn.disabled).toBe(false);
+});

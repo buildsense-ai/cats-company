@@ -637,16 +637,20 @@ function AppsViewSession({ user = null, initialManageableOnly = false, viewState
     const syncFromHistory = () => {
       const nextReviewId = validAppId(new URLSearchParams(window.location.search).get('app_review'));
       const nextHistoryId = readHistoryAppId(userUID);
+      launchRequestRef.current += 1;
+      setOpeningID('');
+      setLaunchFailure(null);
       setReviewAppId(nextReviewId);
       setHistoryAppId(nextHistoryId);
       if (!nextReviewId && !nextHistoryId) {
-        launchRequestRef.current += 1;
         revokeActiveOpenRef();
-        setOpeningID('');
-        setLaunchFailure(null);
         setSelectedApp(null);
       } else if (nextHistoryId) {
-        setSelectedApp(current => (current && String(current.id) === nextHistoryId ? current : null));
+        setSelectedApp(current => {
+          if (current && String(current.id) === nextHistoryId) return current;
+          revokeActiveOpenRef();
+          return null;
+        });
       }
     };
     window.addEventListener('popstate', syncFromHistory);

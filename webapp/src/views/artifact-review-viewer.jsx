@@ -308,13 +308,14 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
   }, [app.viewerURL, id, previewAttempt]);
 
   async function refreshApp() {
-    if (refreshing || sendLock.current || sending || (!url && !previewFailed)) return;
+    if (refreshing || connectingRef.current || connecting || sendLock.current || sending || (!url && !previewFailed)) return;
     if (!url) {
       setPreviewFailed(false);
       setPreviewAttempt(attempt => attempt + 1);
       return;
     }
     const seq = ++launchSeq.current;
+    wantsMode.current = false;
     if (captureRef.current?.draftId) delete session.edits?.[captureRef.current.draftId];
     if (mode || captureRef.current) stop();
     connectingRef.current = false;
@@ -458,7 +459,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
 
   async function start() {
     if (mode) { stop(); setNotice(null); return; }
-    if (connectingRef.current || sendLock.current || captureRef.current || !approved) return;
+    if (refreshing || connectingRef.current || sendLock.current || captureRef.current || !approved) return;
     if (artifactOpenBindingUsable(binding.current?.openBinding) && host.current?.readyCapabilities().length) {
       wantsMode.current = true;
       if (host.current.setMode('select')) { setMode(true); setNotice(null); }
@@ -655,7 +656,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
         {access === 'owner' && <button type="button" className="oc-btn oc-btn-default" onClick={() => setManageOpen(true)}>批注权限</button>}
         {approved && (
           <button type="button" className={`file-annotation-mode${mode ? ' is-active' : ''}`}
-            aria-label="批注应用" aria-pressed={mode} aria-busy={connecting} disabled={connecting || sending || Boolean(editingDraft) || !url}
+            aria-label="批注应用" aria-pressed={mode} aria-busy={connecting} disabled={refreshing || connecting || sending || Boolean(editingDraft) || !url}
             title={mode ? '退出批注（Esc）' : selectionHint} onClick={start}>
             <Pencil size={16} aria-hidden="true" /><span>{connecting ? '正在连接…' : mode ? '退出批注' : '批注'}</span>
           </button>
@@ -665,7 +666,7 @@ export default function ArtifactReviewViewer({ app, reviewDrafts, onBack, onOpen
         {deniedStates[access] && <span role="status">{deniedStates[access]}</span>}
         {access === 'error' && <button type="button" className="oc-btn oc-btn-default" onClick={() => loadAccess()}>重试读取批注权限</button>}
         <button type="button" className="cc-apps-viewer-refresh" aria-label="刷新应用"
-          aria-busy={refreshing || undefined} disabled={refreshing || sending || (!url && !previewFailed)}
+          aria-busy={refreshing || undefined} disabled={refreshing || connecting || sending || (!url && !previewFailed)}
           title={refreshing ? '正在刷新…' : '刷新应用'} onClick={() => void refreshApp()}>
           <RefreshCw size={16} aria-hidden="true" className={refreshing ? 'is-spinning' : ''} />
           <span>{refreshing ? '刷新中' : '刷新'}</span>
