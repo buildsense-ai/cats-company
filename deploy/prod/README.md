@@ -63,11 +63,16 @@ index automatically; no message-column backfill is needed.
 When `pg_trgm` is available in `public`, startup reuses the original trigram GIN
 index. If extension installation is denied or unavailable, startup builds
 `idx_messages_search_grams_gin` with PostgreSQL's built-in GIN array operator
-class. `message_search_grams_v1` packs each three-byte UTF-8 sequence into an
-integer and returns sorted unique keys. Every literal substring contains all
-its query's byte triples, so array containment preserves all potential matches;
-exact field checks remove extra candidates. This path requires ordinary schema
-and index ownership, not extension installation privileges.
+class. On later startups, an existing built-in index (valid or interrupted) is
+reused or repaired without retrying extension installation. The extension is
+only attempted when neither the extension nor the built-in index exists; if
+installation is denied, startup logs one concise fallback notice instead of the
+raw extension error. `message_search_grams_v1` packs each three-byte UTF-8
+sequence into an integer and returns sorted unique keys. Every literal
+substring contains all its query's byte triples, so array containment preserves
+all potential matches; exact field checks remove extra candidates. This path
+requires ordinary schema and index ownership, not extension installation
+privileges.
 
 Both indexes build with `CREATE INDEX CONCURRENTLY`, serialized per schema.
 Startup repairs an invalid interrupted build and analyzes messages after initial

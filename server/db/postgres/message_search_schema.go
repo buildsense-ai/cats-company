@@ -22,6 +22,11 @@ func (a *Adapter) ensureMessageSearchIndex() error {
 	return a.ensureMessageSearchIndexOnConn(ctx, conn)
 }
 
+const (
+	messageSearchTrigramIndexName = "idx_messages_search_document_trgm"
+	messageSearchGramIndexName    = "idx_messages_search_grams_gin"
+)
+
 func (a *Adapter) ensureMessageSearchIndexOnConn(ctx context.Context, conn *sql.Conn) error {
 	a.messageSearchIndexReady.Store(false)
 	a.messageSearchGramIndexReady.Store(false)
@@ -29,21 +34,41 @@ func (a *Adapter) ensureMessageSearchIndexOnConn(ctx context.Context, conn *sql.
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')`).Scan(&extensionInstalled); err != nil {
 		return fmt.Errorf("check message search extension: %w", err)
 	}
-	if !extensionInstalled {
-		if _, err := conn.ExecContext(ctx, createMessageSearchExtension); err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && (pgErr.Code == "42501" || pgErr.Code == "0A000") {
-				// Use the built-in GIN array operator class when managed databases
-				// reserve extension installation for an administrator.
-				log.Printf("pg_trgm installation unavailable: %v; using built-in message search gram index", err)
-				err = ensureMessageSearchIndexDDL(ctx, conn, "idx_messages_search_grams_gin", createMessageSearchGramIndex)
-				a.messageSearchGramIndexReady.Store(err == nil)
-				return err
-			}
-			return fmt.Errorf("install message search extension: %w", err)
-		}
+	if extensionInstalled {
+		err := ensureMessageSearchIndexDDL(ctx, conn, messageSearchTrigramIndexName, createMessageSearchIndex)
+		a.messageSearchIndexReady.Store(err == nil)
+		return err
 	}
-	err := ensureMessageSearchIndexDDL(ctx, conn, "idx_messages_search_document_trgm", createMessageSearchIndex)
+	// Reuse the built-in index when it already exists. Retrying an extension
+	// install that the application role cannot perform only adds startup noise
+	// and a failed DDL statement on every boot.
+	exists, valid, err := messageSearchIndexState(ctx, conn, messageSearchGramIndexName)
+	if err != nil {
+		return fmt.Errorf("check message search gram index: %w", err)
+	}
+	if exists {
+		if valid {
+			a.messageSearchGramIndexReady.Store(true)
+			return nil
+		}
+		err = ensureMessageSearchIndexDDL(ctx, conn, messageSearchGramIndexName, createMessageSearchGramIndex)
+		a.messageSearchGramIndexReady.Store(err == nil)
+		return err
+	}
+	// Only try the optional extension when there is no built-in index yet.
+	if _, err := conn.ExecContext(ctx, createMessageSearchExtension); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && (pgErr.Code == "42501" || pgErr.Code == "0A000") {
+			// Use the built-in GIN array operator class when managed databases
+			// reserve extension installation for an administrator.
+			log.Printf("message search: pg_trgm unavailable (SQLSTATE %s); using built-in gram index", pgErr.Code)
+			err = ensureMessageSearchIndexDDL(ctx, conn, messageSearchGramIndexName, createMessageSearchGramIndex)
+			a.messageSearchGramIndexReady.Store(err == nil)
+			return err
+		}
+		return fmt.Errorf("install message search extension: %w", err)
+	}
+	err = ensureMessageSearchIndexDDL(ctx, conn, messageSearchTrigramIndexName, createMessageSearchIndex)
 	a.messageSearchIndexReady.Store(err == nil)
 	return err
 }
