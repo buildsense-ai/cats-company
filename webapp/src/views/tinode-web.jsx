@@ -90,6 +90,12 @@ import {
   writeStoredUserProfile,
 } from '../utils/user-profile';
 import {
+  DEFAULT_YEAR_REVIEW_YEAR,
+  hasYearReviewOpenParam,
+  resolveYearReviewEntry,
+  stripYearReviewOpenParam,
+} from '../utils/year-review';
+import {
   THEME_STORAGE_KEY,
   isLiquidTheme,
   isLiquidThemeUnlocked,
@@ -857,6 +863,12 @@ function TinodeWebApp({ location }) {
   const [relayLinkHandled, setRelayLinkHandled] = useState(false);
   const [showYearReviewModal, setShowYearReviewModal] = useState(false);
   const [yearReviewLinkHandled, setYearReviewLinkHandled] = useState(false);
+  const yearReviewEntry = resolveYearReviewEntry({
+    isTide,
+    search,
+    requestedOpen,
+    yearReviewLinkHandled,
+  });
   const relayAdminRevision = viewerUid && getToken() ? getAuthRevision() : null;
   const [relayAdminAccess, setRelayAdminAccess] = useState(null);
   const relayAdminAllowed = relayAdminRevision !== null
@@ -871,7 +883,7 @@ function TinodeWebApp({ location }) {
     && !downloadLinkPending
     && !showDesktopConnectModal
     && !showRelayModal
-    && !showYearReviewModal
+    && !(yearReviewEntry.enabled && showYearReviewModal)
     && !showWorkspaceOnboardingReplay
     && !workspaceOnboardingDismissedInSession
     && (showOnboardingPreview || (shouldShowWorkspaceOnboarding(user)
@@ -879,7 +891,7 @@ function TinodeWebApp({ location }) {
         channelDeviceLink,
         channelAccountLink,
         relayLinkPending: requestedOpen === 'relay' && !relayLinkHandled,
-        yearReviewLinkPending: requestedOpen === 'year-review' && !yearReviewLinkHandled,
+        yearReviewLinkPending: yearReviewEntry.deferOnboarding,
       })));
 
   const [guidedDeviceVisit, setGuidedDeviceVisit] = useState(false);
@@ -932,21 +944,38 @@ function TinodeWebApp({ location }) {
   const closeYearReviewModal = useCallback(() => {
     setShowYearReviewModal(false);
     setYearReviewLinkHandled(true);
-    if (requestedOpen === 'year-review') {
-      const params = new URLSearchParams(search);
-      params.delete('open');
-      const query = params.toString();
-      navigateBrowserPath(pathname + (query ? '?' + query : '') + hash, { replace: true });
+    if (hasYearReviewOpenParam(search)) {
+      const nextSearch = stripYearReviewOpenParam(search);
+      navigateBrowserPath(pathname + nextSearch + hash, { replace: true });
     }
-  }, [requestedOpen, search, pathname, hash]);
+  }, [search, pathname, hash]);
 
   useEffect(() => {
     setRelayLinkHandled(false);
     setYearReviewLinkHandled(false);
-    if (requestedOpen === 'relay') setShowRelayModal(true);
-    if (requestedOpen === 'year-review') setShowYearReviewModal(true);
+  }, [pathname, search, hash]);
+
+  useEffect(() => {
+    if (requestedOpen === 'relay' && !relayLinkHandled) setShowRelayModal(true);
+    if (yearReviewEntry.openFromDeepLink) {
+      setShowYearReviewModal(true);
+    } else if (yearReviewEntry.shouldStripStaleDeepLink) {
+      setShowYearReviewModal(false);
+      const nextSearch = stripYearReviewOpenParam(search);
+      navigateBrowserPath(pathname + nextSearch + hash, { replace: true });
+    }
     if (requestedOpen === 'download' && downloadLinkPending) openDesktopModal('download');
-  }, [downloadLinkPending, openDesktopModal, requestedOpen]);
+  }, [
+    downloadLinkPending,
+    hash,
+    openDesktopModal,
+    pathname,
+    relayLinkHandled,
+    requestedOpen,
+    search,
+    yearReviewEntry.openFromDeepLink,
+    yearReviewEntry.shouldStripStaleDeepLink,
+  ]);
 
   useEffect(() => {
     // A token without its cached profile is being recovered below. Keep
@@ -2619,9 +2648,9 @@ function TinodeWebApp({ location }) {
             <button type="button" role="menuitem" className="v3-popover-item" onClick={() => { setShowProfilePopover(false); setShowRelayModal(true); }}>
               <KeyRound size={16} style={{marginRight: 10}} /> 套餐与权益
             </button>
-            {!isTide && (
+            {yearReviewEntry.enabled && (
               <button type="button" role="menuitem" className="v3-popover-item" onClick={() => { setShowProfilePopover(false); setShowYearReviewModal(true); }}>
-                <CalendarRange size={16} strokeWidth={1.8} style={{marginRight: 10}} /> 2026 年度总结
+                <CalendarRange size={16} strokeWidth={1.8} style={{marginRight: 10}} /> {DEFAULT_YEAR_REVIEW_YEAR} 年度总结
               </button>
             )}
             <AgentSettingsMenu
@@ -2816,8 +2845,8 @@ function TinodeWebApp({ location }) {
                     key={taskDraft?.key || NEW_TASK_DRAFT_KEY}
                     referrals={referrals}
                     allowFirstVisitHint={!showAutomaticWorkspaceOnboarding && !showWorkspaceOnboardingReplay
-                      && !showDesktopConnectModal && !showRelayModal && !showYearReviewModal && !showProfileEditor && !showAccountSwitcher}
-                    onOpenYearReview={!isTide ? () => setShowYearReviewModal(true) : undefined}
+                      && !showDesktopConnectModal && !showRelayModal && !(yearReviewEntry.enabled && showYearReviewModal) && !showProfileEditor && !showAccountSwitcher}
+                    onOpenYearReview={yearReviewEntry.enabled ? () => setShowYearReviewModal(true) : undefined}
                     libraryGuideTarget={libraryGuideTarget}
                     personalHomeGuideTarget={personalHomeGuideTarget}
                     deviceGuideTarget={deviceGuideTarget}
@@ -2898,7 +2927,7 @@ function TinodeWebApp({ location }) {
           onClose={() => setShowProfileEditor(false)}
           onSaved={handleUserUpdated}
           onOpenRelay={() => setShowRelayModal(true)}
-          onOpenYearReview={() => setShowYearReviewModal(true)}
+          onOpenYearReview={yearReviewEntry.enabled ? () => setShowYearReviewModal(true) : undefined}
           onOpenFeedback={() => setShowFeedbackModal(true)}
           onOpenDownload={() => openDesktopModal('download')}
           onOpenDesktopConnect={() => openDesktopModal('connect')}
@@ -2953,7 +2982,7 @@ function TinodeWebApp({ location }) {
             hasOwnAssistant={draftAgent?.relation === 'owner' || draftAgent?.is_owner}
             onDismiss={dismissAutomaticWorkspaceOnboarding}
             onChoosePlan={() => { setOpenRelayPlanChooser(true); setShowRelayModal(true); }}
-            secondaryModalOpen={showDesktopConnectModal || showRelayModal || showYearReviewModal}
+            secondaryModalOpen={showDesktopConnectModal || showRelayModal || (yearReviewEntry.enabled && showYearReviewModal)}
           />
         </LazyPanel>
       )}
@@ -2968,7 +2997,7 @@ function TinodeWebApp({ location }) {
               setShowWorkspaceOnboardingReplay(false);
             }}
             onChoosePlan={() => { setOpenRelayPlanChooser(true); setShowRelayModal(true); }}
-            secondaryModalOpen={showDesktopConnectModal || showRelayModal || showYearReviewModal}
+            secondaryModalOpen={showDesktopConnectModal || showRelayModal || (yearReviewEntry.enabled && showYearReviewModal)}
           />
         </LazyPanel>
       )}
@@ -2982,7 +3011,7 @@ function TinodeWebApp({ location }) {
         />
       )}
 
-      {showYearReviewModal && (
+      {yearReviewEntry.enabled && showYearReviewModal && (
         <LazyPanel label="年度工作总结" onFailure={closeYearReviewModal}>
           <YearReviewModal
             returnFocusRef={profileTriggerRef}

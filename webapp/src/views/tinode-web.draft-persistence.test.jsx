@@ -27,6 +27,7 @@ vi.mock('../api', () => {
     confirmConversationDevice: vi.fn(),
     getGroupInfo: vi.fn().mockResolvedValue({}),
     getMe: mocks.getMe,
+    getYearReview: vi.fn().mockResolvedValue({}),
     getWikiMemoryAvailability: vi.fn().mockResolvedValue({ enabled: false }),
     getRelayAdminAccess: vi.fn().mockResolvedValue({ allowed: false }),
     getServiceAgentsCatalogAccess: vi.fn().mockResolvedValue({ allowed: false }),
@@ -289,6 +290,7 @@ beforeEach(() => {
     status: 'selected', selected_device_id: 'office', selected_owner_uid: 1, revision: 'r2',
   });
   api.disbandGroup.mockReset().mockResolvedValue({});
+  api.getYearReview.mockReset().mockResolvedValue({});
   mocks.getMe.mockReset().mockResolvedValue({ uid: 1, username: 'cats', created_at: '2026-01-01T00:00:00Z' });
   mocks.redeemRelayInvite.mockReset().mockResolvedValue({ ok: true });
   mocks.updateMe.mockReset().mockResolvedValue({ uid: 1, username: 'cats', display_name: 'Cats' });
@@ -1185,6 +1187,102 @@ test('clears one-shot apps deep-link query params when switching from Applicatio
     expect(window.location.search).toBe('');
     expect(window.history.state?.ccView).toMatchObject({ view: 'chats' });
     expect(mocks.messageProps.topic).toBe('p2p_1_2');
+  } finally {
+    window.history.replaceState(null, '', '/');
+  }
+});
+
+function LiveLocationWorkspace() {
+  const [loc, setLoc] = React.useState(() => ({
+    pathname: window.location.pathname,
+    search: window.location.search,
+    hash: window.location.hash,
+  }));
+  React.useLayoutEffect(() => {
+    const sync = () => setLoc({
+      pathname: window.location.pathname,
+      search: window.location.search,
+      hash: window.location.hash,
+    });
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
+  return <TinodeWeb location={loc} />;
+}
+
+test('retires year-review workspace entries, strips stale ?open=year-review via replaceState, and keeps new-user onboarding unblocked', async () => {
+  setCachedUser('2026-12-31T00:00:00Z');
+  window.history.replaceState(null, '', '/?open=year-review&source=mail#keep');
+  const replaceSpy = vi.spyOn(window.history, 'replaceState');
+  const pushSpy = vi.spyOn(window.history, 'pushState');
+  try {
+    await act(async () => {
+      root.render(<LiveLocationWorkspace />);
+    });
+
+    await vi.waitFor(() => {
+      expect(window.location.search).toBe('?source=mail');
+      expect(window.location.hash).toBe('#keep');
+      expect(document.querySelector('#workspace-onboarding-title')).not.toBeNull();
+    });
+    expect(replaceSpy).toHaveBeenCalled();
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(api.getYearReview).not.toHaveBeenCalled();
+    expect(document.querySelector('#year-review-dialog')).toBeNull();
+    expect(container.querySelector('.cc-yr-empty-banner')).toBeNull();
+
+    const profileTrigger = container.querySelector('[aria-label="cats，打开个人菜单"]');
+    expect(profileTrigger).not.toBeNull();
+    await act(async () => {
+      profileTrigger.click();
+    });
+    const menuTexts = [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim());
+    expect(menuTexts).toContain('设置与资料');
+    expect(menuTexts.some((text) => text.includes('年度总结'))).toBe(false);
+
+    const settingsItem = [...document.querySelectorAll('[role="menuitem"]')]
+      .find((el) => el.textContent.trim() === '设置与资料');
+    await act(async () => {
+      settingsItem.click();
+    });
+    const profileDialog = document.querySelector('#profile-editor-title')?.closest('[role="dialog"]') || document.body;
+    expect(profileDialog.textContent).not.toContain('年度总结');
+    expect(profileDialog.textContent).not.toContain('年度档案');
+  } finally {
+    replaceSpy.mockRestore();
+    pushSpy.mockRestore();
+    window.history.replaceState(null, '', '/');
+  }
+});
+
+test('strips only open=year-review when duplicate open query params coexist initially or arrive via popstate', async () => {
+  window.history.replaceState(null, '', '/?open=year-review&open=download&src=mail#keep');
+  try {
+    await act(async () => {
+      root.render(<LiveLocationWorkspace />);
+    });
+
+    await vi.waitFor(() => {
+      expect(window.location.search).toBe('?open=download&src=mail');
+      expect(window.location.hash).toBe('#keep');
+      expect(container.querySelector('[data-testid="desktop-connect-modal"]')?.dataset.mode).toBe('download');
+    });
+    expect(api.getYearReview).not.toHaveBeenCalled();
+
+    await act(async () => {
+      container.querySelector('[data-testid="desktop-connect-modal"] button').click();
+    });
+
+    await act(async () => {
+      window.history.pushState(null, '', '/?open=download&open=year-review&src=chat#anchor');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    await vi.waitFor(() => {
+      expect(window.location.search).toBe('?open=download&src=chat');
+      expect(window.location.hash).toBe('#anchor');
+    });
+    expect(api.getYearReview).not.toHaveBeenCalled();
   } finally {
     window.history.replaceState(null, '', '/');
   }

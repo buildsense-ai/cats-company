@@ -13,6 +13,7 @@ import UserReferralsPanel from './user-referrals-panel';
 import { IMAGE_UPLOAD_ACCEPT, validateImageUpload } from '../utils/upload-rules';
 import { setShowThinkingPreference, useShowThinkingPreference } from '../utils/show-thinking-preference';
 import useDialogBehavior from '../utils/use-dialog-behavior';
+import { DEFAULT_YEAR_REVIEW_YEAR } from '../utils/year-review';
 import {
   ArrowLeft,
   ArrowRightLeft,
@@ -363,7 +364,7 @@ export default function ProfileEditor({
                 {theme !== 'tide' && onOpenYearReview && (
                   <button type="button" onClick={() => openMobileDestination(onOpenYearReview)}>
                     <span className="oc-profile-mobile-home-icon" aria-hidden="true"><CalendarRange size={24} /></span>
-                    <span>2026 年度总结</span>
+                    <span>{DEFAULT_YEAR_REVIEW_YEAR} 年度总结</span>
                     <ChevronRight size={21} aria-hidden="true" />
                   </button>
                 )}
@@ -661,7 +662,7 @@ export default function ProfileEditor({
                   >
                     <span className="oc-profile-mobile-row-icon" aria-hidden="true"><CalendarRange size={22} /></span>
                     <div className="oc-settings-list-text">
-                      <div>2026 年度总结</div>
+                      <div>{DEFAULT_YEAR_REVIEW_YEAR} 年度总结</div>
                       <div className="oc-settings-secondary">回顾这一年与 AI 员工的协作、执行与交付记录。</div>
                     </div>
                     <ChevronRight className="oc-profile-mobile-row-chevron" size={20} aria-hidden="true" />

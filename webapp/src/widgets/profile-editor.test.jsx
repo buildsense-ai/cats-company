@@ -16,6 +16,7 @@ vi.mock('../api', () => ({
 
 import ProfileEditor from './profile-editor';
 import UserReferralsPanel from './user-referrals-panel';
+import { DEFAULT_YEAR_REVIEW_YEAR } from '../utils/year-review';
 import { api } from '../api';
 
 describe('ProfileEditor settings', () => {
@@ -447,20 +448,28 @@ describe('ProfileEditor settings', () => {
     expect(onThemeChange).toHaveBeenCalledWith('liquid-green');
   });
 
-  it('opens the 2026 year review from both mobile home and account settings', async () => {
+  it('omits year review entries when offline and opens the year review when onOpenYearReview is provided', async () => {
+    const expectedLabel = `${DEFAULT_YEAR_REVIEW_YEAR} 年度总结`;
     const onClose = vi.fn();
+    await renderEditor({ onClose });
+    expect(container.textContent).not.toContain(expectedLabel);
+    expect(container.textContent).not.toContain('年度档案');
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+
     const onOpenYearReview = vi.fn();
     await renderEditor({ onClose, onOpenYearReview });
 
     const mobileBtn = Array.from(container.querySelectorAll('.oc-profile-mobile-home button'))
-      .find((button) => button.textContent.includes('2026 年度总结'));
+      .find((button) => button.textContent.includes(expectedLabel));
     expect(mobileBtn).toBeTruthy();
     await act(async () => Simulate.click(mobileBtn));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenYearReview).toHaveBeenCalledTimes(1);
 
     const desktopBtn = Array.from(container.querySelectorAll('.oc-profile-account-section button'))
-      .find((button) => button.textContent.includes('2026 年度总结'));
+      .find((button) => button.textContent.includes(expectedLabel));
     expect(desktopBtn).toBeTruthy();
     await act(async () => Simulate.click(desktopBtn));
     expect(onClose).toHaveBeenCalledTimes(2);
