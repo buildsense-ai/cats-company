@@ -43,3 +43,9 @@
 ## 测试
 
 本地 Python 需安装 Pillow。在服务目录中执行 python test_review.py -v。设置 ART_SERVER、ART_CLI 为本地 catsco-artifacts 服务及 CLI 的可执行文件绝对路径以覆盖真实部署和 Git 快照测试。测试使用临时目录及回环端口。前端在 webapp 下执行 npm test -- src/widgets/creation-entry.test.jsx src/widgets/qingjian-model.test.jsx 和 npm run build。
+
+### 对话策展
+
+编辑器可从全部已上架版本中选展，最多 12 件。对话只改当前画布。手动保存或发布时，网页把尚未入选的参展编号放到 `add_candidates`。服务端只接受本次参展编号的子集，并在同一事务中核对版本状态、加入候选、记入审核日志和保存展览。发布时仍需核验各作品的线上版本。未提供该字段的旧客户端沿用原有候选限制。
+
+工作台对话默认沿用最近选用且属于当前账号的助手。只有本轮关联的最终答复才能修改草稿。勾选「看封面」会随本轮工作台请求附上最多 12 张已上架作品的封面缩略图，适用于支持图片的模型。切换「直接对话」使用账号的 GLM-5.3-Flash 额度，不新建个人任务。

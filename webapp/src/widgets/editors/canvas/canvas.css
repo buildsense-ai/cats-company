@@ -317,3 +317,6 @@ aside nav button{font-size:14px;gap:6px}
  .commands .solid{margin-left:3px}
  .commands .icon svg{display:block}
 }
+
+.candidate-count{font-size:12px;line-height:1.4;color:#536750;max-width:10em}
+@media(max-width:899px){.candidate-count{display:none}}

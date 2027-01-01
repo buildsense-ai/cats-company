@@ -62,6 +62,41 @@ class PosterTest(unittest.TestCase):
         with self.db:
             return server.dispatch(self.db,(uid,'test',''),body or {},op,SimpleNamespace(verify=lambda r:None))
 
+    def test_manual_save_can_select_only_approved_exhibits_atomically(self):
+        with self.db:
+            self.db.execute("INSERT INTO submissions(seq,id,state,owner) VALUES(12,'app:other','approved','artist')")
+            self.db.execute("INSERT INTO submissions(seq,id,state,owner) VALUES(13,'app:pending','pending','artist')")
+        issue = dict(title='周末',subtitle='来喝一碗汤。',order=[12,11],rev=0)
+        save = dict(issue,add_candidates=[12])
+        def chosen():
+            return list(row[0] for row in self.db.execute('SELECT seq FROM shortlist ORDER BY seq'))
+        with self.assertRaises(Problem):
+            self.call('draft',issue)
+        with self.assertRaises(Problem):
+            self.call('draft',save,uid='other')
+        for bad in [dict(save,order=[13],add_candidates=[13]),dict(save,add_candidates=[12,13]),
+                    dict(save,add_candidates=[12,12]),dict(save,add_candidates=['12']),
+                    dict(save,rev=1),dict(save,design={'bad':1})]:
+            with self.assertRaises(Problem):
+                self.call('draft',bad)
+            self.assertEqual(chosen(),[11])
+        self.assertIsNone(self.call('draft',save)['live'])
+        self.assertEqual(chosen(),[11,12])
+        result = self.call('publish',dict(save,rev=1))
+        self.assertEqual(result['live']['order'],[12,11])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM review_log WHERE seq=12 AND action='select'").fetchone()[0],1)
+
+    def test_manual_publish_checks_new_selections_before_shortlisting(self):
+        with self.db:
+            self.db.execute("DELETE FROM shortlist")
+        issue = dict(title='展览',subtitle='导语',order=[11],rev=0,add_candidates=[11])
+        def reject(row):
+            raise Problem(409,'not live')
+        with self.assertRaises(Problem), self.db:
+            server.dispatch(self.db,('1598','test',''),issue,'publish',SimpleNamespace(verify=reject))
+        self.assertIsNone(self.db.execute('SELECT seq FROM shortlist').fetchone())
+        self.assertEqual(self.call('publish',issue)['live']['order'],[11])
+
     def test_roundtrip_and_private_layers(self):
         state=self.call('draft',self.issue)
         self.assertIsNone(self.call('gallery',uid='')['issue'])

@@ -139,10 +139,15 @@ def edit(db,uid,op,body,verify,field):
         check(isinstance(order,list) and len(order)<=12 and
               all(type(n)==int and 0<n<2**63 for n in order) and len(set(order))==len(order),
               '请选择不重复的参展作品，最多 12 件')
+        additions=body.get('add_candidates',[])
+        check(isinstance(additions,list) and len(additions)<=len(order) and
+              all(type(n)==int and n in order for n in additions) and len(set(additions))==len(additions),
+              '只能将本次参展作品加入候选')
         rows=[]
         for n in order:
-            r=db.execute("""SELECT submissions.id,owner,release,url,commit_id FROM submissions JOIN shortlist USING(seq)
-                         WHERE seq=? AND state='approved'""",(n,)).fetchone()
+            r=db.execute("""SELECT id,owner,release,url,commit_id FROM submissions
+                         WHERE seq=? AND state='approved' AND (? OR seq IN (SELECT seq FROM shortlist))""",
+                         (n,n in additions)).fetchone()
             check(r,'请先将已上架的作品加入策展候选',409)
             rows.append(r)
         template='again' if title=='再来一次' and [slug(r) for r in rows]==AGAIN else 'standard'
@@ -162,4 +167,9 @@ def edit(db,uid,op,body,verify,field):
     if 'design' in body:
         issue['template']='canvas'
         issue['design']=store_design(db,body['design'],issue['order'])
+    # Only the manual draft/publish transaction may extend the shortlist.
+    # Revalidated above under the write lock, including each approved version.
+    for seq in body.get('add_candidates',[]):
+        if db.execute('INSERT OR IGNORE INTO shortlist VALUES (?)',(seq,)).rowcount:
+            audit(db,seq,uid,'select')
     return store(db,uid,op,issue,issue if op=='publish' else live)

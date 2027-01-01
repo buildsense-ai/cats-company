@@ -34,7 +34,7 @@ test('no-op, discussion and clarification do not create a new draft',()=>{
 });
 
 test('keeps independent edits but never accepts invalid settings or unapproved works',()=>{
-  for(const patch of [{order:[2,2]},{order:[2,8]},{order:['2']},{notes:{3:'没选中'}},{photo:3},
+  for(const patch of [{order:[2,2]},{order:[2,8]},{order:['02']},{notes:{3:'没选中'}},{photo:3},
     {photo:'https://invalid.example'},{bg:{upload:'x'}},{bg:{kind:'other'}},
     {colors:{title:'red'}},{button:'a'.repeat(11)},{exhibit:{chapters:{9:'未选'}}}]){
     const partial=plan({title:'去玩吧',...patch});
@@ -244,3 +244,60 @@ test.each([['search_empty','没有找到'],['search_timeout','超时'],['search_
     await expect(askWeb(api)).rejects.toThrow(reason);
     expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
   });
+
+test('never guesses gallery IDs or silently drops a work after normalizing numbers',()=>{
+  const direction={title:'游乐场夜光票根',layout:'gallery',paper:'#112233',ink:'#ffffff',accent:'#ffaabb'};
+  const make=patch=>readPlan(JSON.stringify({reply:'好了',patch}),draft,works,{direction});
+  const content={intro:'进场啦。',exhibit:{story:'先领一张票。'}};
+  for(const order of [['2',2],['8'],['02'],['2.0'],['2e0'],[true],[null],[' 2'],['2件'],['9007199254740993']]){
+    expect(()=>make({...content,order})).toThrow(/作品/);
+  }
+  expect(()=>make({...content,intro:'甲'.repeat(91)})).toThrow(/导语.*90/);
+  expect(()=>make({...content,exhibit:{story:'甲'.repeat(241)}})).toThrow(/手记.*240/);
+  expect(()=>make({order:[2],intro:'进场啦。'})).toThrow(/缺少策展手记/);
+});
+
+test('website inspiration in a follow-up stays read-only and leaves private feedback out of search',async()=>{
+  const text='不够精美，参考一下其他的网站呢';
+  expect(wantsSearch(text)).toBe(true);
+  expect(wantsSearch('有点挤，可以参考一下别人的官网吗？')).toBe(true);
+  expect(wantsSearch('不联网，参考一下其他的网站呢')).toBe(false);
+  expect(wantsSearch('标题改成参考一下其他网站')).toBe(false);
+  expect(wantsSearch('先别参考其他网站')).toBe(false);
+  expect(suggestedQuery(text)).toBe('线上展览 网站设计 作品陈列 案例');
+  expect(suggestedQuery('不够精美，参考一下博物馆的官网')).toContain('博物馆');
+  expect(makeRequest(draft,works,'phone',[],text).referenceOnly).toBe(true);
+  expect(makeRequest(draft,works,'phone',[],'参考其他网站，帮我改成紫色',true).referenceOnly).toBeFalsy();
+  const api=curatorAPI();
+  api.previewBotPrompt.mockResolvedValueOnce({answer:'{"reply":"用留白把第一张票根衬出来 [1]。","patch":{}}',sources:onlineSources});
+  const capture=vi.fn();
+  const plan=await askCurator(api,draft,works,'desktop',[],text,new AbortController().signal,draft,suggestedQuery(text),capture);
+  expect(plan).toMatchObject({reply:'用留白把第一张票根衬出来 [1]。',next:null,changes:[]});
+  expect(plan.sources).toHaveLength(1);
+  expect(capture).not.toHaveBeenCalled();
+  expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
+  expect(api.previewBotPrompt.mock.calls[0][1]).not.toContain('patch');
+});
+
+test('plain advice outside known search phrases is readable and can never modify the draft',async()=>{
+  const api=curatorAPI();
+  api.previewBotPrompt.mockResolvedValueOnce({answer:'开场可以只放一张票根，让人先猜猜今晚有什么。'});
+  const reply=await askCurator(api,draft,works,'phone',[],'好像少了点什么，你怎么看？',new AbortController().signal);
+  expect(reply).toMatchObject({next:null,changes:[],reply:'开场可以只放一张票根，让人先猜猜今晚有什么。'});
+  expect(reply.notice).toContain('画布未改动');
+  expect(api.previewBotPrompt).toHaveBeenCalledTimes(1);
+  for(const bad of ['建议如下：{"patch":','{"reply":"没写完','\x60\x60\x60json\n{"patch":{}}','[{"patch":{}}]','文字'.repeat(801)]){
+    expect(()=>readPlan(bad,draft,works)).toThrow();
+  }
+});
+
+test('prioritizes explicitly named works without copying private submission fields or cover data',()=>{
+  const list=Array.from({length:500},(_,i)=>({seq:100+i,title:'作品'+i,brief:'介绍'.repeat(55)}));
+  list.push({seq:777,title:'随手手账',note:'private-note',cover:'sensitive-image',code:'raw-code'});
+  const text='挑一些精美的项目串起来，可以有随手手账';
+  const {prompt}=makeRequest(draft,[...works,...list],'desktop',[],text);
+  expect(prompt).toContain('随手手账');
+  expect(prompt).not.toMatch(/private-note|sensitive-image|raw-code|not-for-chat/);
+  expect(wantsSearch(text)).toBe(false);
+  expect(plan({order:['3','2']}).next.order).toEqual([3,2]);
+});

@@ -30,7 +30,7 @@ function encodeImage(bitmap){
 }
 
 export function Curator(props){
-  const entries=props.entries.filter(r=>r.candidate&&r.state==='approved');
+  const entries=props.entries.filter(r=>r.state==='approved');
   return <CanvasScope entries={entries}><Editor {...props}/></CanvasScope>;
 }
 
@@ -45,6 +45,8 @@ function Editor({board,run,busy,details,buffer,update,studio,owner}){
   const full=order.length>=12||order.length===data.length;
   const {title,intro,order:chosen,...design}=s;
   const issue={title,subtitle:intro,order:chosen,design};
+  const additions=order.filter(n=>!lookup[n].candidate);
+  if(additions.length)issue.add_candidates=additions;
   design.notes=Object.fromEntries(order.filter(seq=>s.notes[seq]).map(seq=>[seq,s.notes[seq]]));
   if(s.exhibit)design.exhibit=selectedExhibit(s.exhibit,order);
   const ready=title.trim()&&intro.trim()&&order.length>0&&!stale;
@@ -206,6 +208,7 @@ function Editor({board,run,busy,details,buffer,update,studio,owner}){
         {wide?<PanelRightOpen/>:<PanelRightClose/>}
       </button>
       <button className="ghost" onClick={()=>togglePreview(true)}><Eye size={17}/>预览</button>
+      {!!additions.length&&<span className="candidate-count" title="保存草稿或发布时才会加入策展候选">保存时加入候选 {additions.length} 件</span>}
       <button className="ghost save" disabled={!dirty||stale} onClick={()=>save()}><Save size={16}/>保存草稿</button>
       {!studio?.local&&<button className="solid" disabled={!ready||published} onClick={()=>open('publish')}>{published?'已发布':board.live?'更新展览':'发布展览'}</button>}
     </div>}</div></header>
@@ -228,7 +231,7 @@ function Editor({board,run,busy,details,buffer,update,studio,owner}){
       {!preview&&<aside ref={pane}>
         {talking?<CuratorChat local={studio?.local} chat={chat} show={s} count={data.length} close={toggleChat} undo={()=>rewind()} lastKey={last.current.key} disabled={stale}
           scopeName={scope?.work?lookup[scope.work].title:focusNames[scope?.layer]} unselect={()=>aim(null)} tune={()=>manualPart(scope)}
-          restore={state=>{if(state.order.some(key=>!lookup[key]))return notify('部分作品已移出候选，无法恢复这一版');aim(null);edit(state,null,true);notify('已恢复到画布，可撤销')}}/>:<>
+          restore={state=>{if(state.order.some(key=>!lookup[key]))return notify('部分作品已下架，无法恢复这一版');aim(null);edit(state,null,true);notify('已恢复到画布，可撤销')}}/>:<>
         <nav>{[[PanelsTopLeft,'展厅',5],[Palette,'背景',3],[Image,'配图',0],[Type,'文字',1],[LayoutGrid,'作品',2]].map(([Icon,name,i])=><button key={i} aria-pressed={tab===i} onClick={()=>toTab(i,false)}><Icon size={17}/>{name}</button>)}</nav>
         <button className="resume-chat" onClick={toggleChat}><ArrowLeft size={14}/>回到策展对话</button>
         <div className="settings" key={tab}>
@@ -247,7 +250,7 @@ function Editor({board,run,busy,details,buffer,update,studio,owner}){
             <ChapterFields {...{s,id,edit}}/>
             <button className="link" onClick={()=>details(lookup[id])}>查看作品详情</button>
             <button className="link" disabled={!lookup[id].cover} onClick={()=>{pick(id);setTab(0)}}><Image size={15}/>用这件作品作封面</button></>}
-          <p className="hint">可选入最多 12 件作品。请先将已上架的作品加入策展候选。</p>
+          <p className="hint">最多选 12 件已上架作品。保存或发布时，参展作品会加入候选。</p>
           </>}
         </div>
         </>}
