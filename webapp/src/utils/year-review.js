@@ -2,31 +2,56 @@ export const DEFAULT_YEAR_REVIEW_YEAR = 2026;
 export const YEAR_REVIEW_AVAILABLE = false;
 
 export function isYearReviewAvailable({ available = YEAR_REVIEW_AVAILABLE } = {}) {
-  return Boolean(available);
+  return available === true;
+}
+
+export function hasYearReviewOpenParam(search = '') {
+  return new URLSearchParams(search).getAll('open').includes('year-review');
+}
+
+export function stripYearReviewOpenParam(search = '') {
+  const params = new URLSearchParams(search);
+  if (!params.getAll('open').includes('year-review')) {
+    const existing = params.toString();
+    return existing ? `?${existing}` : '';
+  }
+  const next = new URLSearchParams();
+  for (const [key, value] of params.entries()) {
+    if (key === 'open' && value === 'year-review') continue;
+    next.append(key, value);
+  }
+  const serialized = next.toString();
+  return serialized ? `?${serialized}` : '';
 }
 
 export function resolveYearReviewEntry({
   isTide = false,
+  search = '',
   requestedOpen = '',
   yearReviewLinkHandled = false,
   available = YEAR_REVIEW_AVAILABLE,
 } = {}) {
   const isAvailable = isYearReviewAvailable({ available });
   const enabled = isAvailable && !isTide;
-  const openFromDeepLink = enabled && requestedOpen === 'year-review' && !yearReviewLinkHandled;
+  const hasDeepLink = search
+    ? hasYearReviewOpenParam(search)
+    : requestedOpen === 'year-review';
+  const primaryOpen = search
+    ? (new URLSearchParams(search).get('open') || '')
+    : requestedOpen;
+  const openFromDeepLink = enabled && primaryOpen === 'year-review' && !yearReviewLinkHandled;
   return {
     enabled,
     openFromDeepLink,
     deferOnboarding: openFromDeepLink,
-    shouldStripStaleDeepLink: !isAvailable && requestedOpen === 'year-review',
+    shouldStripStaleDeepLink: !isAvailable && hasDeepLink,
   };
 }
 
-const DISMISSED_BANNER_PREFIX = 'cc_year_review_2026_banner_dismissed:';
-
-export function yearReviewBannerStorageKey(uid) {
+export function yearReviewBannerStorageKey(uid, year = DEFAULT_YEAR_REVIEW_YEAR) {
   const normalized = String(uid || '').trim();
-  return normalized ? `${DISMISSED_BANNER_PREFIX}${normalized}` : '';
+  const normalizedYear = Number(year) || DEFAULT_YEAR_REVIEW_YEAR;
+  return normalized ? `cc_year_review_${normalizedYear}_banner_dismissed:${normalized}` : '';
 }
 
 export function isLeapYear(year) {

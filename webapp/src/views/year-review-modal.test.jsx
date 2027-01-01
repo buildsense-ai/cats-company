@@ -14,6 +14,8 @@ import { api } from '../api';
 import YearReviewModal from './year-review-modal';
 import YearReviewInvitation from '../widgets/year-review-invitation';
 import {
+  DEFAULT_YEAR_REVIEW_YEAR,
+  YEAR_REVIEW_AVAILABLE,
   buildActivityHeatmapMatrix,
   buildShareSummaryText,
   buildYearReviewActs,
@@ -24,6 +26,8 @@ import {
   normalizeYearReview,
   resolveYearReviewEntry,
   resolveYearReviewPosterPalette,
+  stripYearReviewOpenParam,
+  yearReviewBannerStorageKey,
 } from '../utils/year-review';
 import { shouldDeferWorkspaceOnboarding } from './tinode-web';
 
@@ -295,13 +299,28 @@ describe('YearReviewModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('hides workspace invitation and ?open=year-review deep-link triggers by default after campaign retirement while preserving reusable opt-in behavior', async () => {
+  it('defaults the current campaign gate to offline across invitation and entry resolution', async () => {
+    const onOpen = vi.fn();
+    expect(YEAR_REVIEW_AVAILABLE).toBe(false);
+    expect(isYearReviewAvailable()).toBe(false);
+    expect(resolveYearReviewEntry({ requestedOpen: 'year-review' })).toEqual({
+      enabled: false,
+      openFromDeepLink: false,
+      deferOnboarding: false,
+      shouldStripStaleDeepLink: true,
+    });
+
+    await act(async () => {
+      root.render(<YearReviewInvitation userId="42" onOpen={onOpen} />);
+    });
+    expect(container.querySelector('.cc-yr-empty-banner')).toBeNull();
+  });
+
+  it('disables triggers when available is false and preserves reusable opt-in behavior when available is true', async () => {
     window.localStorage.clear();
     const onOpen = vi.fn();
 
-    // Default retired state: entry helper disables all triggers, strips stale deep links, and does not defer onboarding.
-    expect(isYearReviewAvailable()).toBe(false);
-    const retiredDeepLink = resolveYearReviewEntry({ requestedOpen: 'year-review' });
+    const retiredDeepLink = resolveYearReviewEntry({ available: false, requestedOpen: 'year-review' });
     expect(retiredDeepLink).toEqual({
       enabled: false,
       openFromDeepLink: false,
@@ -311,7 +330,7 @@ describe('YearReviewModal', () => {
     expect(shouldDeferWorkspaceOnboarding({ yearReviewLinkPending: retiredDeepLink.deferOnboarding })).toBe(false);
 
     await act(async () => {
-      root.render(<YearReviewInvitation userId="42" onOpen={onOpen} />);
+      root.render(<YearReviewInvitation userId="42" available={false} onOpen={onOpen} />);
     });
     expect(container.querySelector('.cc-yr-empty-banner')).toBeNull();
 
@@ -332,7 +351,7 @@ describe('YearReviewModal', () => {
 
     const openBtn = container.querySelector('button[data-action="open-year-review"]');
     expect(openBtn).toBeTruthy();
-    expect(container.textContent).toContain('2026 年度来信');
+    expect(container.textContent).toContain(`${DEFAULT_YEAR_REVIEW_YEAR} 年度来信`);
     await act(async () => openBtn.click());
     expect(onOpen).toHaveBeenCalledTimes(1);
 
@@ -351,6 +370,62 @@ describe('YearReviewModal', () => {
       root.render(<YearReviewInvitation userId="43" available onOpen={onOpen} />);
     });
     expect(container.querySelector('.cc-yr-empty-banner')).toBeTruthy();
+  });
+
+  it('isolates banner dismissal keys per campaign year so dismissing 2026 does not silence 2027', async () => {
+    window.localStorage.clear();
+    const onOpen = vi.fn();
+
+    await act(async () => {
+      root.render(<YearReviewInvitation userId="42" year={2026} available onOpen={onOpen} />);
+    });
+    expect(container.querySelector('.cc-yr-empty-banner')).toBeTruthy();
+    await act(async () => {
+      container.querySelector('button[data-action="dismiss-year-review-banner"]').click();
+    });
+    expect(window.localStorage.getItem('cc_year_review_2026_banner_dismissed:42')).toBe('dismissed');
+    expect(container.querySelector('.cc-yr-empty-banner')).toBeNull();
+
+    await act(async () => {
+      root.render(<YearReviewInvitation userId="42" year={2027} available onOpen={onOpen} />);
+    });
+    expect(container.querySelector('.cc-yr-empty-banner')).toBeTruthy();
+    expect(container.textContent).toContain('2027 年度来信');
+    await act(async () => {
+      container.querySelector('button[data-action="dismiss-year-review-banner"]').click();
+    });
+    expect(window.localStorage.getItem(yearReviewBannerStorageKey('42', 2027))).toBe('dismissed');
+    expect(window.localStorage.getItem('cc_year_review_2026_banner_dismissed:42')).toBe('dismissed');
+  });
+
+  it('enforces strict boolean campaign gate and strips only open=year-review from duplicate open query params', async () => {
+    const onOpen = vi.fn();
+    expect(isYearReviewAvailable({ available: true })).toBe(true);
+    expect(isYearReviewAvailable({ available: false })).toBe(false);
+    expect(isYearReviewAvailable({ available: 'false' })).toBe(false);
+    expect(isYearReviewAvailable({ available: '0' })).toBe(false);
+    expect(isYearReviewAvailable({ available: 1 })).toBe(false);
+
+    expect(resolveYearReviewEntry({ available: 'false', requestedOpen: 'year-review' })).toEqual({
+      enabled: false,
+      openFromDeepLink: false,
+      deferOnboarding: false,
+      shouldStripStaleDeepLink: true,
+    });
+    expect(resolveYearReviewEntry({ available: false, search: '?open=download&open=year-review&src=mail' })).toEqual({
+      enabled: false,
+      openFromDeepLink: false,
+      deferOnboarding: false,
+      shouldStripStaleDeepLink: true,
+    });
+    expect(stripYearReviewOpenParam('?open=year-review&open=download&src=mail')).toBe('?open=download&src=mail');
+    expect(stripYearReviewOpenParam('?open=download&open=year-review&src=mail')).toBe('?open=download&src=mail');
+    expect(stripYearReviewOpenParam('?open=year-review')).toBe('');
+
+    await act(async () => {
+      root.render(<YearReviewInvitation userId="44" available="false" onOpen={onOpen} />);
+    });
+    expect(container.querySelector('.cc-yr-empty-banner')).toBeNull();
   });
 
   it('activates full-viewport opaque curtain in redacted mode and directs clipboard failures to poster export instead of screenshots', async () => {

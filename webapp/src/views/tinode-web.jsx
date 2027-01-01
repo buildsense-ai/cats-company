@@ -91,7 +91,9 @@ import {
 } from '../utils/user-profile';
 import {
   DEFAULT_YEAR_REVIEW_YEAR,
+  hasYearReviewOpenParam,
   resolveYearReviewEntry,
+  stripYearReviewOpenParam,
 } from '../utils/year-review';
 import {
   THEME_STORAGE_KEY,
@@ -863,6 +865,7 @@ function TinodeWebApp({ location }) {
   const [yearReviewLinkHandled, setYearReviewLinkHandled] = useState(false);
   const yearReviewEntry = resolveYearReviewEntry({
     isTide,
+    search,
     requestedOpen,
     yearReviewLinkHandled,
   });
@@ -941,26 +944,25 @@ function TinodeWebApp({ location }) {
   const closeYearReviewModal = useCallback(() => {
     setShowYearReviewModal(false);
     setYearReviewLinkHandled(true);
-    if (requestedOpen === 'year-review') {
-      const params = new URLSearchParams(search);
-      params.delete('open');
-      const query = params.toString();
-      navigateBrowserPath(pathname + (query ? '?' + query : '') + hash, { replace: true });
+    if (hasYearReviewOpenParam(search)) {
+      const nextSearch = stripYearReviewOpenParam(search);
+      navigateBrowserPath(pathname + nextSearch + hash, { replace: true });
     }
-  }, [requestedOpen, search, pathname, hash]);
+  }, [search, pathname, hash]);
 
   useEffect(() => {
     setRelayLinkHandled(false);
     setYearReviewLinkHandled(false);
-    if (requestedOpen === 'relay') setShowRelayModal(true);
-    if (yearReviewEntry.enabled && requestedOpen === 'year-review') {
+  }, [pathname, search, hash]);
+
+  useEffect(() => {
+    if (requestedOpen === 'relay' && !relayLinkHandled) setShowRelayModal(true);
+    if (yearReviewEntry.openFromDeepLink) {
       setShowYearReviewModal(true);
     } else if (yearReviewEntry.shouldStripStaleDeepLink) {
       setShowYearReviewModal(false);
-      const params = new URLSearchParams(search);
-      params.delete('open');
-      const query = params.toString();
-      navigateBrowserPath(pathname + (query ? '?' + query : '') + hash, { replace: true });
+      const nextSearch = stripYearReviewOpenParam(search);
+      navigateBrowserPath(pathname + nextSearch + hash, { replace: true });
     }
     if (requestedOpen === 'download' && downloadLinkPending) openDesktopModal('download');
   }, [
@@ -968,9 +970,10 @@ function TinodeWebApp({ location }) {
     hash,
     openDesktopModal,
     pathname,
+    relayLinkHandled,
     requestedOpen,
     search,
-    yearReviewEntry.enabled,
+    yearReviewEntry.openFromDeepLink,
     yearReviewEntry.shouldStripStaleDeepLink,
   ]);
 
