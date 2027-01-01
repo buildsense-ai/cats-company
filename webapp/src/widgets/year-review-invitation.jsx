@@ -1,12 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { MailOpen, X } from 'lucide-react';
 import { readStorageValue, writeStorageValue } from '../utils/storage-access';
-import { DEFAULT_YEAR_REVIEW_YEAR, yearReviewBannerStorageKey } from '../utils/year-review';
+import {
+  DEFAULT_YEAR_REVIEW_YEAR,
+  YEAR_REVIEW_AVAILABLE,
+  yearReviewBannerStorageKey,
+} from '../utils/year-review';
 import '../css/year-review.css';
 
 export default function YearReviewInvitation({
   userId,
   year = DEFAULT_YEAR_REVIEW_YEAR,
+  available = YEAR_REVIEW_AVAILABLE,
   onOpen,
 }) {
   const storageKey = yearReviewBannerStorageKey(userId);
@@ -18,7 +23,7 @@ export default function YearReviewInvitation({
     setDismissed(!storageKey || readStorageValue(storageKey) === 'dismissed');
   }, [storageKey]);
 
-  if (!storageKey || dismissed) return null;
+  if (!available || !onOpen || !storageKey || dismissed) return null;
 
   const handleDismiss = () => {
     writeStorageValue(storageKey, 'dismissed');

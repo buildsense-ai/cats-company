@@ -447,8 +447,15 @@ describe('ProfileEditor settings', () => {
     expect(onThemeChange).toHaveBeenCalledWith('liquid-green');
   });
 
-  it('opens the 2026 year review from both mobile home and account settings', async () => {
+  it('omits year review entries when offline and opens the year review when onOpenYearReview is provided', async () => {
     const onClose = vi.fn();
+    await renderEditor({ onClose });
+    expect(container.textContent).not.toContain('2026 年度总结');
+    expect(container.textContent).not.toContain('年度档案');
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+
     const onOpenYearReview = vi.fn();
     await renderEditor({ onClose, onOpenYearReview });
 

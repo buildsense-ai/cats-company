@@ -1,4 +1,26 @@
 export const DEFAULT_YEAR_REVIEW_YEAR = 2026;
+export const YEAR_REVIEW_AVAILABLE = false;
+
+export function isYearReviewAvailable({ available = YEAR_REVIEW_AVAILABLE } = {}) {
+  return Boolean(available);
+}
+
+export function resolveYearReviewEntry({
+  isTide = false,
+  requestedOpen = '',
+  yearReviewLinkHandled = false,
+  available = YEAR_REVIEW_AVAILABLE,
+} = {}) {
+  const isAvailable = isYearReviewAvailable({ available });
+  const enabled = isAvailable && !isTide;
+  const openFromDeepLink = enabled && requestedOpen === 'year-review' && !yearReviewLinkHandled;
+  return {
+    enabled,
+    openFromDeepLink,
+    deferOnboarding: openFromDeepLink,
+    shouldStripStaleDeepLink: !isAvailable && requestedOpen === 'year-review',
+  };
+}
 
 const DISMISSED_BANNER_PREFIX = 'cc_year_review_2026_banner_dismissed:';
 

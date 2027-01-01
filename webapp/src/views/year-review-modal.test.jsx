@@ -19,8 +19,10 @@ import {
   buildYearReviewActs,
   drawYearReviewAtlasOnCanvas,
   drawYearReviewPosterOnCanvas,
+  isYearReviewAvailable,
   monthOffsetInYear,
   normalizeYearReview,
+  resolveYearReviewEntry,
   resolveYearReviewPosterPalette,
 } from '../utils/year-review';
 import { shouldDeferWorkspaceOnboarding } from './tinode-web';
@@ -293,13 +295,39 @@ describe('YearReviewModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a dismissible workspace envelope invitation once per user and defers onboarding for ?open=year-review', async () => {
-    expect(shouldDeferWorkspaceOnboarding({ yearReviewLinkPending: true })).toBe(true);
+  it('hides workspace invitation and ?open=year-review deep-link triggers by default after campaign retirement while preserving reusable opt-in behavior', async () => {
     window.localStorage.clear();
-
     const onOpen = vi.fn();
+
+    // Default retired state: entry helper disables all triggers, strips stale deep links, and does not defer onboarding.
+    expect(isYearReviewAvailable()).toBe(false);
+    const retiredDeepLink = resolveYearReviewEntry({ requestedOpen: 'year-review' });
+    expect(retiredDeepLink).toEqual({
+      enabled: false,
+      openFromDeepLink: false,
+      deferOnboarding: false,
+      shouldStripStaleDeepLink: true,
+    });
+    expect(shouldDeferWorkspaceOnboarding({ yearReviewLinkPending: retiredDeepLink.deferOnboarding })).toBe(false);
+
     await act(async () => {
       root.render(<YearReviewInvitation userId="42" onOpen={onOpen} />);
+    });
+    expect(container.querySelector('.cc-yr-empty-banner')).toBeNull();
+
+    // Opt-in active state preserved for future annual campaigns:
+    const activeDeepLink = resolveYearReviewEntry({ available: true, requestedOpen: 'year-review' });
+    expect(activeDeepLink).toEqual({
+      enabled: true,
+      openFromDeepLink: true,
+      deferOnboarding: true,
+      shouldStripStaleDeepLink: false,
+    });
+    expect(resolveYearReviewEntry({ available: true, isTide: true, requestedOpen: 'year-review' }).enabled).toBe(false);
+    expect(shouldDeferWorkspaceOnboarding({ yearReviewLinkPending: activeDeepLink.deferOnboarding })).toBe(true);
+
+    await act(async () => {
+      root.render(<YearReviewInvitation userId="42" available onOpen={onOpen} />);
     });
 
     const openBtn = container.querySelector('button[data-action="open-year-review"]');
@@ -313,14 +341,14 @@ describe('YearReviewModal', () => {
     await act(async () => dismissBtn.click());
     expect(container.querySelector('.cc-yr-empty-banner')).toBeNull();
 
-    // Remounting for the same user stays dismissed; another user still sees it.
+    // Remounting for the same user stays dismissed; another user still sees it when campaign is active.
     await act(async () => {
-      root.render(<YearReviewInvitation userId="42" onOpen={onOpen} />);
+      root.render(<YearReviewInvitation userId="42" available onOpen={onOpen} />);
     });
     expect(container.querySelector('.cc-yr-empty-banner')).toBeNull();
 
     await act(async () => {
-      root.render(<YearReviewInvitation userId="43" onOpen={onOpen} />);
+      root.render(<YearReviewInvitation userId="43" available onOpen={onOpen} />);
     });
     expect(container.querySelector('.cc-yr-empty-banner')).toBeTruthy();
   });
